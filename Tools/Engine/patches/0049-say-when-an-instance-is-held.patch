@@ -1,0 +1,143 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Sat, 26 Dec 2026 11:31:19 +1000
+Subject: [PATCH] say when an instance is held
+
+---
+ engine/hvf/vmm/src/features.rs               |  5 ++-
+ engine/hvf/vmm/src/instance.rs               | 34 ++++++++++++++------
+ engine/hvf/vmm/src/instance/tests/updates.rs | 33 +++++++++++++++++++
+ 3 files changed, 62 insertions(+), 10 deletions(-)
+
+diff --git a/engine/hvf/vmm/src/features.rs b/engine/hvf/vmm/src/features.rs
+index 5455bf5d2550e3448338eba3f92afaa2b1e0897e..f2d335e9ae3321aa8a4cd81a6a05836793710550 100644
+--- a/engine/hvf/vmm/src/features.rs
++++ b/engine/hvf/vmm/src/features.rs
+@@ -5,7 +5,7 @@
+ //! from before `features` answers with an error, and has none of them.
+ 
+ /// Every word, in alphabetical order.
+-pub const FEATURES: [&str; 18] = [
++pub const FEATURES: [&str; 19] = [
+     // Cameras of `--cameras` tell Android which way they look (virtio/media.rs).
+     "camera-facing",
+     // A frame event means new pixels, so an idle display sends none (frames.rs).
+@@ -14,6 +14,9 @@ pub const FEATURES: [&str; 18] = [
+     "data-size",
+     // SIGTERM and the end of the parent ask Android's guest service to shut down.
+     "guest-shutdown",
++    // `state` ends with `held=yes` while an engine or an update holds the
++    // instance, and a moved folder is no longer written to (instance.rs).
++    "instance-held",
+     // One folder for each release, and `avo-vmm state` (instance.rs).
+     "instance-state",
+     // `microphone on` reaches a recording that already runs (virtio/sound.rs).
+diff --git a/engine/hvf/vmm/src/instance.rs b/engine/hvf/vmm/src/instance.rs
+index e79d3b07ee5ba0cf28094471d39386538adf6752..de159a24c0601e59bf2163c03552d0140d1b58de 100644
+--- a/engine/hvf/vmm/src/instance.rs
++++ b/engine/hvf/vmm/src/instance.rs
+@@ -565,6 +565,15 @@ fn clones(path: &Path) -> bool {
+     }
+ }
+ 
++/// Whether an engine or an update holds the instance now. An app that wants
++/// to move the folder asks this, because an engine can outlive it by half a
++/// minute. The question is a shared lock on vm.lock that goes at once, so it
++/// takes the instance from nobody for longer than a moment. It makes no file.
++fn held(instance: &Path) -> bool {
++    let file = File::options().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | O_CLOFORK).open(instance.join("vm.lock"));
++    file.is_ok_and(|file| matches!(file.try_lock_shared(), Err(fs::TryLockError::WouldBlock)))
++}
++
+ /// What `avo-vmm state` prints. Changes nothing and waits for nobody.
+ pub fn state(instance: &Path) -> io::Result<String> {
+     let (found, unstarted) = match metadata(instance)? {
+@@ -581,11 +590,13 @@ pub fn state(instance: &Path) -> io::Result<String> {
+         None => (Look::Nothing, false),
+     };
+     let clone = if clones(instance) { "yes" } else { "no" };
++    // The last key of every line, and only there while somebody holds it.
++    let held = if held(instance) { " held=yes" } else { "" };
+     let ready = match found {
+-        Look::OldLayout => return Ok("state=old-layout".into()),
+-        Look::NewLayout => return Ok("state=new-layout".into()),
+-        Look::Damaged(reason) => return Ok(format!("state=damaged reason={reason}")),
+-        Look::Nothing | Look::Manifest(Manifest { ready: None, .. }) => return Ok(format!("state=none clone={clone}")),
++        Look::OldLayout => return Ok(format!("state=old-layout{held}")),
++        Look::NewLayout => return Ok(format!("state=new-layout{held}")),
++        Look::Damaged(reason) => return Ok(format!("state=damaged reason={reason}{held}")),
++        Look::Nothing | Look::Manifest(Manifest { ready: None, .. }) => return Ok(format!("state=none clone={clone}{held}")),
+         Look::Manifest(Manifest { ready: Some(ready), .. }) => ready,
+     };
+     let Release { number, label, vbmeta, facts } = &ready.current;
+@@ -607,7 +618,7 @@ pub fn state(instance: &Path) -> io::Result<String> {
+         Boot::Orange => line.push_str(" boot=orange"),
+         Boot::Green(key) => write!(line, " boot=green key={key}").unwrap(),
+     }
+-    write!(line, " data-size={} clone={clone}", ready.sizes[0]).unwrap();
++    write!(line, " data-size={} clone={clone}{held}", ready.sizes[0]).unwrap();
+     Ok(line)
+ }
+ 
+@@ -634,11 +645,16 @@ fn lock(instance: &Path) -> Result<Lock, Problem> {
+     if !found.is_file() || found.nlink() != 1 {
+         return Err(io::Error::other("invalid instance lock").into());
+     }
+-    match file.try_lock() {
+-        Ok(()) => Ok(Lock { _file: file, _folder: folder }),
+-        Err(fs::TryLockError::WouldBlock) => Err(busy()),
+-        Err(fs::TryLockError::Error(e)) => Err(e.into()),
++    // `state` holds a shared lock for the moment of its question. That is no
++    // engine, so a start looks again a few times before it gives up.
++    for _ in 0..20 {
++        match file.try_lock() {
++            Ok(()) => return Ok(Lock { _file: file, _folder: folder }),
++            Err(fs::TryLockError::WouldBlock) => std::thread::sleep(std::time::Duration::from_millis(5)),
++            Err(fs::TryLockError::Error(e)) => return Err(e.into()),
++        }
+     }
++    Err(busy())
+ }
+ 
+ /// Finds the instance's disks, or makes them for a first start.
+diff --git a/engine/hvf/vmm/src/instance/tests/updates.rs b/engine/hvf/vmm/src/instance/tests/updates.rs
+index 240c82c76b2cf6caf9080aa80b10b201e18e578b..88a1c91ac1e52763b59ee2c64ed503297614cf09 100644
+--- a/engine/hvf/vmm/src/instance/tests/updates.rs
++++ b/engine/hvf/vmm/src/instance/tests/updates.rs
+@@ -900,3 +900,36 @@ fn the_parser_takes_its_own_text_and_nothing_else() {
+     }
+     assert!(taken > 100, "{taken}");
+ }
++
++#[test]
++fn state_says_when_an_engine_holds_the_instance() {
++    let place = Place::installed("held");
++    assert!(!place.state().contains("held="), "{}", place.state());
++    let engine = place.hold();
++    assert!(place.state().ends_with(" clone=yes held=yes"), "{}", place.state());
++    assert_eq!(word(place.update_to(&SECOND)), "busy");
++    drop(engine);
++    assert!(!place.state().contains("held="), "{}", place.state());
++    // An update holds it too, and so does what is left of an instance.
++    let manifest = place.manifest();
++    place.set_manifest("no manifest");
++    let lock = lock(&place.instance).ok().unwrap();
++    assert_eq!(place.state(), "state=damaged reason=manifest held=yes");
++    drop(lock);
++    assert_eq!(place.state(), "state=damaged reason=manifest");
++    place.set_manifest(manifest);
++    // The question is a shared lock of a moment. A start that meets it waits
++    // that moment, and is not refused.
++    let asking = File::open(place.instance.join("vm.lock")).unwrap();
++    asking.lock_shared().unwrap();
++    let asked = std::thread::spawn(move || {
++        std::thread::sleep(std::time::Duration::from_millis(30));
++        drop(asking);
++    });
++    drop(place.hold());
++    asked.join().unwrap();
++    // Asking makes no lock file where there is none.
++    let place = Place::new("held-none");
++    assert_eq!(place.state(), "state=none clone=yes");
++    assert!(!place.instance.exists());
++}

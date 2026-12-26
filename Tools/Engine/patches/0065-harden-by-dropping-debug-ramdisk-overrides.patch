@@ -13,10 +13,10 @@ images carry their own EGL and shader cache settings.
  3 files changed, 5 insertions(+), 22 deletions(-)
 
 diff --git a/engine/hvf/vmm/src/android.rs b/engine/hvf/vmm/src/android.rs
-index 51d3837d7e27df4265d2b136101b670c669a9e02..0fff8a2250301c4bfe9817092a2e2df6e140a8d6 100644
+index 968d1b56eb7245ee7f077cbe07c5913b75817cab..d64e9855a186b388fb776e93f900bc0c5230d5ba 100644
 --- a/engine/hvf/vmm/src/android.rs
 +++ b/engine/hvf/vmm/src/android.rs
-@@ -101,6 +101,7 @@ pub fn load(boot: &Path, init_boot: Option<&Path>, vendor_boot: &Path) -> Result
+@@ -102,6 +102,7 @@ pub fn load(boot: &[u8], init_boot: Option<&[u8]>, vendor_boot: &[u8]) -> Result
  /// An uncompressed cpio archive ("newc") of regular files, for appending to
  /// the initrd: the kernel unpacks every archive of a concatenated initrd
  /// into the same root, later files replacing earlier ones.
@@ -24,7 +24,7 @@ index 51d3837d7e27df4265d2b136101b670c669a9e02..0fff8a2250301c4bfe9817092a2e2df6
  pub fn cpio_newc(files: &[(&str, &[u8])]) -> Vec<u8> {
      fn pad(out: &mut Vec<u8>) {
          while out.len() % 4 != 0 {
-@@ -140,22 +141,6 @@ pub fn cpio_newc(files: &[(&str, &[u8])]) -> Vec<u8> {
+@@ -141,22 +142,6 @@ pub fn cpio_newc(files: &[(&str, &[u8])]) -> Vec<u8> {
      out
  }
  
@@ -48,12 +48,12 @@ index 51d3837d7e27df4265d2b136101b670c669a9e02..0fff8a2250301c4bfe9817092a2e2df6
  /// initrd: text, NUL padding to 4 bytes, size, checksum, "#BOOTCONFIG\n".
  pub fn append_bootconfig(initrd: &mut Vec<u8>, text: &str) {
 diff --git a/engine/hvf/vmm/src/cuttlefish.rs b/engine/hvf/vmm/src/cuttlefish.rs
-index 674f7193418d24d942404b4553c349c7539f0999..0cc7979fb37488ea8329b4d2b55a906cbba9a1ea 100644
+index 65aeb4f0e6d4a0cad4fa5532d67b3a317f899cd6..2abc35c9d42672532a09639ab34ed931c1f7ae33 100644
 --- a/engine/hvf/vmm/src/cuttlefish.rs
 +++ b/engine/hvf/vmm/src/cuttlefish.rs
-@@ -787,13 +787,10 @@ fn boot(options: &Options, instance: &Instance, renderer: Option<&RenderHost>, b
-     let bootconfig = bootconfig(options, &images.vendor_bootconfig)?;
-     keep_bootconfig(&options.instance, &bootconfig).map_err(|e| format!("bootconfig.txt: {e}"))?;
+@@ -826,13 +826,10 @@ fn boot(options: &Options, instance: &Instance, renderer: Option<&RenderHost>, b
+     let bootconfig = bootconfig(options, disks, &images.vendor_bootconfig)?;
+     keep_bootconfig(instance.folder(), &bootconfig).map_err(|e| format!("bootconfig.txt: {e}"))?;
      let mut initrd = images.ramdisk;
 -    // GPU mode's properties first: the device profile's replace them.
 -    let mut properties = crate::virtio::gpu::guest::graphics_properties(&options.gpu).to_string();

@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Sat, 26 Dec 2026 17:03:47 +1000
+Subject: [PATCH] let a snapshot replace no engine file
+
+---
+ engine/hvf/vmm/src/control.rs | 18 +++++++++++++-----
+ 1 file changed, 13 insertions(+), 5 deletions(-)
+
+diff --git a/engine/hvf/vmm/src/control.rs b/engine/hvf/vmm/src/control.rs
+index 3e9dba29098476481986ebd0a64f989c82e6841b..4d514593452bf2fb2860b2d3174b7a77bd7a02a6 100644
+--- a/engine/hvf/vmm/src/control.rs
++++ b/engine/hvf/vmm/src/control.rs
+@@ -504,11 +504,13 @@ impl Controls {
+ 
+     /// A `snapshot` destination: one name in the instance directory, so the
+     /// command cannot overwrite an arbitrary file the user can write. The
+-    /// engine has that folder open, and writes there wherever a path to it
+-    /// leads by the time the frame comes (instance.rs).
++    /// name ends in `.bmp`, which nothing does that the engine keeps there:
++    /// not the manifest, a lock, a log or a disks folder. The engine has that
++    /// folder open, and writes there wherever a path to it leads by the time
++    /// the frame comes (instance.rs).
+     fn snapshot_to(&self, name: &str) -> Result<Snapshot, String> {
+-        if name.is_empty() || name.starts_with('.') || name.contains('/') {
+-            return Err("snapshot path must be one name, for a file in the instance directory".into());
++        if !crate::instance::is_label(name) || name.starts_with('.') || !name.ends_with(".bmp") || name.len() == 4 {
++            return Err("snapshot path must be one name that ends in .bmp, for a file in the instance directory".into());
+         }
+         let (folder, name) = (self.snapshot_dir.clone(), name.to_string());
+         Ok(Box::new(move |image| {
+@@ -1028,7 +1030,9 @@ mod tests {
+         assert!(controls.run(0, "snapshot 0 /tmp/evil.bmp").is_err(), "an absolute path outside is refused");
+         assert!(controls.run(0, "snapshot 0 ../escape.bmp").is_err(), "a parent-dir escape is refused");
+         assert!(controls.run(0, &format!("snapshot 0 {}", dir.join("shot.bmp").display())).is_err(), "a path is refused, wherever it leads");
+-        for name in ["sub/shot.bmp", ".", "..", ".instance.manifest"] {
++        // Nor any name that the engine uses itself. The reviewer's sixth finding.
++        for name in ["sub/shot.bmp", ".", "..", ".instance.manifest", "instance.manifest", "vm.lock", "disks-1", "started", "kernel.log",
++                     "bootconfig.txt", "oemlock_state", ".bmp", ".shot.bmp", "shot.bmp.partial", "shot"] {
+             assert!(controls.run(0, &format!("snapshot 0 {name}")).is_err(), "{name}");
+         }
+         // The frame goes into the folder that is open, and not to where its
+@@ -1038,8 +1042,12 @@ mod tests {
+         std::os::unix::fs::symlink(&theirs, dir.join("shot.bmp")).unwrap();
+         std::fs::rename(&dir, &aside).unwrap();
+         std::fs::create_dir(&dir).unwrap();
++        // What is beside the name stays, whatever it is called.
++        std::fs::write(aside.join(".shot.bmp"), b"somebody's").unwrap();
+         controls.snapshot_to("shot.bmp").unwrap()(b"BM a frame");
+         assert_eq!(std::fs::read(aside.join("shot.bmp")).unwrap(), b"BM a frame");
++        assert_eq!(std::fs::read(aside.join(".shot.bmp")).unwrap(), b"somebody's");
++        assert_eq!(std::fs::read_dir(&aside).unwrap().count(), 2, "and no file of the writer's is left");
+         assert!(!std::fs::symlink_metadata(aside.join("shot.bmp")).unwrap().is_symlink());
+         assert_eq!(std::fs::read(&theirs).unwrap(), b"theirs");
+         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "nothing where the folder was");

@@ -1,0 +1,194 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Sat, 26 Dec 2026 16:59:36 +1000
+Subject: [PATCH] keep sockets out of the instance folder
+
+---
+ engine/hvf/vmm/src/control.rs      |  2 +-
+ engine/hvf/vmm/src/cuttlefish.rs   | 35 ++++++++++++++++++++++--------
+ engine/hvf/vmm/src/main.rs         |  8 +++++--
+ engine/hvf/vmm/src/modem.rs        |  2 +-
+ engine/hvf/vmm/src/virtio/vsock.rs |  2 +-
+ 5 files changed, 35 insertions(+), 14 deletions(-)
+
+diff --git a/engine/hvf/vmm/src/control.rs b/engine/hvf/vmm/src/control.rs
+index 080de0f6619393b239ad8afd6cfe993ddcb41bc0..3e9dba29098476481986ebd0a64f989c82e6841b 100644
+--- a/engine/hvf/vmm/src/control.rs
++++ b/engine/hvf/vmm/src/control.rs
+@@ -735,7 +735,7 @@ pub fn serve(path: &Path, controls: Arc<Controls>) -> Result<(), String> {
+     if previous.is_some() {
+         return Ok(());
+     }
+-    let _ = std::fs::remove_file(path);
++    crate::instance::stale_socket(path).map_err(|e| format!("{}: {e}", path.display()))?;
+     let listener = UnixListener::bind(path).map_err(|e| format!("{}: {e}", path.display()))?;
+     std::thread::Builder::new()
+         .name("control".into())
+diff --git a/engine/hvf/vmm/src/cuttlefish.rs b/engine/hvf/vmm/src/cuttlefish.rs
+index b7a52e7c74a2e81bc41398b8761a50ff1516b95c..ac74c78af4d4a194f0926f02dee7d78c1271ef36 100644
+--- a/engine/hvf/vmm/src/cuttlefish.rs
++++ b/engine/hvf/vmm/src/cuttlefish.rs
+@@ -45,6 +45,7 @@ pub struct Options {
+     pub disks: PathBuf,
+     /// Where the sockets go (vsock.sock, control.sock, console.sock); the
+     /// instance directory unless the path would be too long for a socket.
++    /// Where the sockets go. Never the instance's folder, or one in it.
+     pub runtime: PathBuf,
+     /// A separate upstream data disk cannot safely be paired with our metadata.
+     pub userdata: Option<PathBuf>,
+@@ -562,7 +563,7 @@ fn serve_console(path: &Path, input: ConsoleInput, clients: Arc<Mutex<Vec<UnixSt
+         clients.lock().unwrap().extend(attached);
+         return Ok(());
+     }
+-    let _ = std::fs::remove_file(path);
++    instance::stale_socket(path).map_err(|e| format!("{}: {e}", path.display()))?;
+     let listener = UnixListener::bind(path).map_err(|e| format!("{}: {e}", path.display()))?;
+     std::thread::spawn(move || {
+         for stream in listener.incoming() {
+@@ -782,8 +783,19 @@ pub fn run(options: Options) -> Result<(), String> {
+     if options.userdata.is_some() || options.disks != options.instance {
+         return Err("Emulatte keeps all disks in --instance. Separate --userdata and --disks paths are unsupported".into());
+     }
+-    // Before a first start copies gigabytes.
+-    instance::private_directory(&options.runtime).map_err(|e| format!("{}: {e}", options.runtime.display()))?;
++    // The sockets are made by their paths, because no call takes a folder for
++    // that. So they get a folder of their own, which the engine keeps open,
++    // and never the instance's or one in it. Before a first start copies
++    // gigabytes.
++    let runtime = options.runtime.clone();
++    if runtime == options.instance {
++        return Err("a start needs --runtime DIR: a private folder for the engine's sockets, outside the instance".into());
++    }
++    let sockets = instance::hold_runtime(instance::private_directory(&runtime).map_err(|e| format!("{}: {e}", runtime.display()))?);
++    let inside = || "--runtime must not be the instance's folder, or a folder in it".to_string();
++    if Folder::open(&options.instance).is_ok_and(|instance| instance.holds(sockets).unwrap_or(true)) {
++        return Err(inside());
++    }
+     // The instance's path counts once, in `prepare`. From there on the
+     // engine has the folder and the disks of this start open, and reaches
+     // every file of the instance through those (instance.rs).
+@@ -797,6 +809,10 @@ pub fn run(options: Options) -> Result<(), String> {
+     };
+     let prepared = instance::prepare(&request).map_err(|problem| instance_problem(&options.instance, problem))?;
+     let instance = INSTANCE.get_or_init(|| prepared);
++    // Once more with the folder that is open, however its path was written.
++    if instance.folder().holds(sockets).unwrap_or(true) {
++        return Err(inside());
++    }
+     modem::CELLULAR.set(options.cellular);
+     crate::virtio::sound::MICROPHONE.set(options.microphone);
+     // MARK: GPU — the renderer starts once, before the first boot, and
+@@ -818,7 +834,7 @@ pub fn run(options: Options) -> Result<(), String> {
+     };
+     // Bluetooth's controller, like the renderer, lives through guest reboots.
+     let bluetooth = match &options.bluetooth {
+-        Some(controller) => match instance.folder().fresh("bluetooth.log").map_err(|e| format!("bluetooth.log: {e}")).and_then(|log| Bluetooth::start(controller, &options.runtime, log)) {
++        Some(controller) => match instance.folder().fresh("bluetooth.log").map_err(|e| format!("bluetooth.log: {e}")).and_then(|log| Bluetooth::start(controller, &runtime, log)) {
+             Ok(bluetooth) => {
+                 *BLUETOOTH.lock().unwrap() = Some(bluetooth.clone());
+                 Some(bluetooth)
+@@ -867,6 +883,7 @@ pub fn run(options: Options) -> Result<(), String> {
+ }
+ 
+ fn boot(options: &Options, instance: &Instance, renderer: Option<&RenderHost>, bluetooth: Option<&Arc<Bluetooth>>) -> Result<machine::Stop, String> {
++    let runtime = options.runtime.as_path();
+     let disks = instance.disks();
+     let image = |name: &str| disks.read(name).map_err(|e| format!("{name}: {e}"));
+     // Another init_boot.img is somebody's own file, and not the instance's.
+@@ -960,8 +977,8 @@ fn boot(options: &Options, instance: &Instance, renderer: Option<&RenderHost>, b
+         let console = Console::new(sink);
+         match index {
+             1 => {
+-                serve_console(&options.runtime.join("console.sock"), console.input(), console_clients.clone())?;
+-                watch_parent(console.input(), &options.runtime);
++                serve_console(&runtime.join("console.sock"), console.input(), console_clients.clone())?;
++                watch_parent(console.input(), runtime);
+             }
+             5 => {
+                 if let Some(bluetooth) = bluetooth { bluetooth.connect(console.input()) }
+@@ -980,8 +997,8 @@ fn boot(options: &Options, instance: &Instance, renderer: Option<&RenderHost>, b
+     sensors.connect(sensor_ports[0].clone(), sensor_ports[1].clone());
+     machine.add_virtio(Box::new(Rng::default()));
+     // Guest CID 3 like Cuttlefish's first instance.
+-    let vsock = Vsock::new(3, &options.runtime.join("vsock.sock")).map_err(|e| format!("vsock: {e}"))?;
+-    modem::serve(&options.runtime.join(format!("vsock.sock_{}", modem::PORT)))?;
++    let vsock = Vsock::new(3, &runtime.join("vsock.sock")).map_err(|e| format!("vsock: {e}"))?;
++    modem::serve(&runtime.join(format!("vsock.sock_{}", modem::PORT)))?;
+     machine.add_virtio(Box::new(vsock));
+ 
+     if let Some(bluetooth) = bluetooth {
+@@ -1022,7 +1039,7 @@ fn boot(options: &Options, instance: &Instance, renderer: Option<&RenderHost>, b
+     let controls = Controls::new(touchscreens, keyboard.sender(), gamepad.sender(), displays, frame_handle,
+                                  options.display, gnss, sensors.clone(), instance.folder().clone(), options.output.clone());
+     machine.add_virtio(Box::new(keyboard));
+-    control::serve(&options.runtime.join("control.sock"), controls)?;
++    control::serve(&runtime.join("control.sock"), controls)?;
+ 
+     // Cuttlefish's three NICs: eth0 (mobile data, renamed buried_eth0),
+     // eth1 (Ethernet) and eth2, which setup_wifi wraps in virt_wifi as wlan0
+diff --git a/engine/hvf/vmm/src/main.rs b/engine/hvf/vmm/src/main.rs
+index bdc91092c6c50910d391eee5eb5c464439d387c0..7912500cd02265bac0ee799fe5d194ffa7cc84ba 100644
+--- a/engine/hvf/vmm/src/main.rs
++++ b/engine/hvf/vmm/src/main.rs
+@@ -2,7 +2,7 @@
+ //! (scripts/fetch-cuttlefish.sh) on Hypervisor.framework with crosvm-style
+ //! virtio-pci devices.
+ //!
+-//!   avo-vmm cuttlefish <image dir> [--instance DIR] [--runtime DIR] [--data-size-gib N]
++//!   avo-vmm cuttlefish <image dir> --runtime DIR [--instance DIR] [--data-size-gib N]
+ //!                       [--label TEXT]
+ //!                       [--cpus N] [--mem MiB] [--display WxH] [--density DPI]
+ //!                       [--timeout SECONDS] [--properties FILE] [--verbose]
+@@ -116,6 +116,8 @@
+ //! and logcat.log (hvc2). The runtime directory holds the sockets:
+ //! vsock.sock (guest vsock ports, docs/engine.md), control.sock (displays,
+ //! input, frame events; control.rs) and console.sock (the serial console).
++//! A start needs one, and it is never the instance directory or inside it:
++//! a socket is made by its path, and an instance is not reached by one.
+ //!
+ //! The guest's Wi-Fi and mobile data reach the Mac's network through
+ //! user-mode NAT (net.rs).
+@@ -176,7 +178,7 @@ fn version() -> String {
+     format!("avo-vmm {} {VARIANT}", env!("CARGO_PKG_VERSION"))
+ }
+ 
+-const USAGE: &str = "usage: avo-vmm cuttlefish <image dir> [--instance DIR] [--runtime DIR] [--data-size-gib N] [--label TEXT] [--cpus N] [--mem MiB] \
++const USAGE: &str = "usage: avo-vmm cuttlefish <image dir> --runtime DIR [--instance DIR] [--data-size-gib N] [--label TEXT] [--cpus N] [--mem MiB] \
+ [--display WxH] [--density DPI] [--timeout S] [--properties FILE] [--verbose] [--gpu 2d|gfxstream] [--gfxstream-dir DIR] [--bluetooth CONTROLLER] [--init-boot FILE] \
+ [--hwc client|host] [--shared-dir DIR] [--refresh-rate HZ] [--cellular TYPE:BARS] [--cameras LIST] [--no-microphone] [--cpu-clusters LIST] \
+ [--output-gain GAIN] [--output-muted] [--hardware NAME] [--exit-on-reboot] [--allow-host-loopback] [--allow-local-network] [--return-free-memory] [--return-free-space] [--support-dir DIR]
+@@ -349,6 +351,8 @@ fn parse(args: &[String]) -> Result<Options, String> {
+     // As the app finds it. Without a home there are no leases either.
+     let support = support.unwrap_or_else(|| std::env::home_dir().unwrap_or_default().join("Library/Application Support/Emulatte"));
+     let instance = instance.unwrap_or_else(|| images.with_file_name("instance"));
++    // The instance's folder is where earlier engines put their sockets. A
++    // start refuses that now (cuttlefish.rs), so it needs --runtime.
+     let runtime = runtime.unwrap_or_else(|| instance.clone());
+     let disks = disks.unwrap_or_else(|| instance.clone());
+     Ok(Options {
+diff --git a/engine/hvf/vmm/src/modem.rs b/engine/hvf/vmm/src/modem.rs
+index 4bf61506e92345117cb5b82a5dba64c85bd4e608..3b3290e7bc85e18d4a6d5981ede33148bdd9f9ee 100644
+--- a/engine/hvf/vmm/src/modem.rs
++++ b/engine/hvf/vmm/src/modem.rs
+@@ -240,7 +240,7 @@ pub fn serve(path: &Path) -> Result<(), String> {
+     if SERVING.swap(true, Ordering::SeqCst) {
+         return Ok(());
+     }
+-    let _ = std::fs::remove_file(path);
++    crate::instance::stale_socket(path).map_err(|e| format!("modem: {}: {e}", path.display()))?;
+     let listener = UnixListener::bind(path).map_err(|e| format!("modem: {}: {e}", path.display()))?;
+     std::thread::Builder::new()
+         .name("avo-modem".into())
+diff --git a/engine/hvf/vmm/src/virtio/vsock.rs b/engine/hvf/vmm/src/virtio/vsock.rs
+index a16216a0597b79d8a62457d0090aff9a387362f8..72db668ec10dceb4751159a2b340f30b81eef9d3 100644
+--- a/engine/hvf/vmm/src/virtio/vsock.rs
++++ b/engine/hvf/vmm/src/virtio/vsock.rs
+@@ -208,7 +208,7 @@ impl Vsock {
+         });
+         let mut current = CURRENT.lock().unwrap();
+         if current.is_none() {
+-            let _ = std::fs::remove_file(socket_path);
++            crate::instance::stale_socket(socket_path)?;
+             let listener = UnixListener::bind(socket_path)?;
+             std::thread::Builder::new()
+                 .name("vsock-accept".into())

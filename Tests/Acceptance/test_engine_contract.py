@@ -34,16 +34,16 @@ class SchemaTests(unittest.TestCase):
         fields = {
             "features": {"variants", "sim", "smoke", "releaseRequired", "diskCounters",
                          "measuredDiskCounters"},
-            "commands": {"args", "sim", "reply", "errors", "errorPrefix", "errorExamples"},
+            "commands": {"args", "sim", "reply", "errors", "errorPrefix", "errorExamples", "lockedErrors"},
             "events": {"args", "sim"},
             "verbs": {"args", "options", "engineOnly", "feature"},
-            "flags": {"arg", "feature"},
-            "exits": {"constant", "subject", "words", "partition", "feature", "updateWords", "guardedWords"},
-            "state": {"type", "values", "updateValues"},
+            "flags": {"arg", "feature", "required"},
+            "exits": {"constant", "subject", "words", "partition", "feature", "updateWords", "guardedWords", "lockedWords"},
+            "state": {"type", "values", "updateValues", "lockedValues"},
         }
         metadata = {"version", "variants", "samples", "engineStages", "activeEngine"}
         self.assertEqual(set(CONTRACT), fields.keys() | metadata)
-        self.assertEqual(ENGINES, ["main", "instances", "updates", "extended", "guarded", "measured", "audio"])
+        self.assertEqual(ENGINES, ["main", "instances", "updates", "extended", "guarded", "measured", "audio", "locked"])
         self.assertEqual(CONTRACT["version"], 2)
         self.assertIn(CONTRACT["activeEngine"], ENGINES)
         self.assertEqual(set(CONTRACT["variants"]), {"avo-vmm", "avo-vmm-dev"})
@@ -53,7 +53,7 @@ class SchemaTests(unittest.TestCase):
                     self.assertLessEqual(item.keys(), allowed | {"status", "app"})
                     self.assertIn(item["status"], ENGINES)
                     self.assertIn(item.get("app"), (None, "main", "held", "network", "space", "guarded"))
-                    self.assertIn(item.get("smoke"), (None, "main", "held", "network", "space", "guarded", "optional"))
+                    self.assertIn(item.get("smoke"), (None, "main", "held", "network", "space", "guarded", "locked", "optional"))
                     if "sim" in item:
                         self.assertIs(item["sim"], True)
                     if group == "features":
@@ -471,6 +471,8 @@ class SimulatorTests(unittest.TestCase):
                 self.assertIn(f"{counter}=0", source)
         if "allowLocalNetwork=" in source:
             stages.add("network")
+        if "held=yes" in (script.parent / "instances.py").read_text():
+            stages.add("locked")
         if ENGINES.index(CONTRACT["activeEngine"]) >= ENGINES.index("guarded") or "args.if_unstarted" in source:
             stages.add("guarded")
             self.assertIn('parser.add_argument("--if-unstarted", type=disk_number)', source)

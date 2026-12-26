@@ -1,0 +1,3098 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Sat, 26 Dec 2026 15:41:36 +1000
+Subject: [PATCH] reach an instance through its open folder
+
+---
+ engine/hvf/vmm/src/android.rs                 |  23 +-
+ engine/hvf/vmm/src/bluetooth.rs               |   8 +-
+ engine/hvf/vmm/src/control.rs                 |  64 +-
+ engine/hvf/vmm/src/cuttlefish.rs              | 202 ++--
+ engine/hvf/vmm/src/disk.rs                    |  12 +-
+ engine/hvf/vmm/src/frames.rs                  |  53 +-
+ engine/hvf/vmm/src/instance.rs                | 865 ++++++++++++------
+ engine/hvf/vmm/src/instance/tests.rs          |  63 +-
+ engine/hvf/vmm/src/instance/tests/updates.rs  | 417 +++++++--
+ engine/hvf/vmm/src/main.rs                    |   2 +-
+ engine/hvf/vmm/src/milestones.rs              |   3 +-
+ engine/hvf/vmm/src/oemlock.rs                 |  24 +-
+ engine/hvf/vmm/src/sparse.rs                  |  30 +-
+ .../hvf/vmm/src/virtio/gpu/surfaces/real.rs   |   4 +-
+ engine/hvf/vmm/src/virtio/sound/tap.rs        |   7 +-
+ 15 files changed, 1236 insertions(+), 541 deletions(-)
+
+diff --git a/engine/hvf/vmm/src/android.rs b/engine/hvf/vmm/src/android.rs
+index 51d3837d7e27df4265d2b136101b670c669a9e02..968d1b56eb7245ee7f077cbe07c5913b75817cab 100644
+--- a/engine/hvf/vmm/src/android.rs
++++ b/engine/hvf/vmm/src/android.rs
+@@ -23,9 +23,6 @@ fn round(n: usize, to: usize) -> usize {
+     n.div_ceil(to) * to
+ }
+ 
+-fn read(path: &Path) -> Result<Vec<u8>, String> {
+-    std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))
+-}
+ 
+ /// boot.img or init_boot.img, header v3/v4: (kernel, ramdisk).
+ fn parse_boot(data: &[u8], name: &str) -> Result<(Vec<u8>, Vec<u8>), String> {
+@@ -83,16 +80,20 @@ fn parse_vendor_boot(data: &[u8]) -> Result<(Vec<u8>, String, String), String> {
+     Ok((selected, cmdline, bootconfig))
+ }
+ 
+-pub fn load(boot: &Path, init_boot: Option<&Path>, vendor_boot: &Path) -> Result<BootImages, String> {
+-    let (kernel, boot_ramdisk) = parse_boot(&read(boot)?, "boot")?;
++fn read(path: &Path) -> Result<Vec<u8>, String> {
++    std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))
++}
++
++pub fn load(boot: &[u8], init_boot: Option<&[u8]>, vendor_boot: &[u8]) -> Result<BootImages, String> {
++    let (kernel, boot_ramdisk) = parse_boot(boot, "boot")?;
+     if kernel.len() < 64 || &kernel[56..60] != b"ARM\x64" {
+         return Err("boot: the kernel is not an uncompressed arm64 Image".into());
+     }
+     let generic_ramdisk = match init_boot {
+-        Some(path) => parse_boot(&read(path)?, "init_boot")?.1,
++        Some(image) => parse_boot(image, "init_boot")?.1,
+         None => boot_ramdisk,
+     };
+-    let (mut ramdisk, vendor_cmdline, vendor_bootconfig) = parse_vendor_boot(&read(vendor_boot)?)?;
++    let (mut ramdisk, vendor_cmdline, vendor_bootconfig) = parse_vendor_boot(vendor_boot)?;
+     // Concatenated compressed cpio archives; later files win.
+     ramdisk.extend_from_slice(&generic_ramdisk);
+     Ok(BootImages { kernel, ramdisk, vendor_cmdline, vendor_bootconfig })
+@@ -256,13 +257,11 @@ fn chained_partitions(vbmeta: &[u8]) -> Vec<String> {
+ /// SHA-256 of the top-level vbmeta followed by every chained vbmeta, in the
+ /// order libavb loads them. `partition_image` maps a partition name to its
+ /// image file.
+-pub fn vbmeta_digest(vbmeta_image: &Path, partition_image: impl Fn(&str) -> Option<std::path::PathBuf>) -> Result<(usize, String), String> {
+-    let top = read(vbmeta_image)?;
+-    let top = vbmeta_struct(&top).ok_or("vbmeta.img: no vbmeta struct")?.to_vec();
++pub fn vbmeta_digest(vbmeta_image: &[u8], partition_image: impl Fn(&str) -> Result<Option<Vec<u8>>, String>) -> Result<(usize, String), String> {
++    let top = vbmeta_struct(vbmeta_image).ok_or("vbmeta.img: no vbmeta struct")?.to_vec();
+     let mut all = top.clone();
+     for name in chained_partitions(&top) {
+-        let Some(path) = partition_image(&name) else { continue };
+-        let data = read(&path)?;
++        let Some(data) = partition_image(&name)? else { continue };
+         let chained = vbmeta_struct(&data).or_else(|| footer_vbmeta(&data)).ok_or(format!("{name}: no vbmeta"))?;
+         all.extend_from_slice(chained);
+     }
+diff --git a/engine/hvf/vmm/src/bluetooth.rs b/engine/hvf/vmm/src/bluetooth.rs
+index 24c66b9d96d26e5f6c0d2ae5e2c6853aa7db89f4..cfebb703181928d1dff3fe74859ae33a6f920dbe 100644
+--- a/engine/hvf/vmm/src/bluetooth.rs
++++ b/engine/hvf/vmm/src/bluetooth.rs
+@@ -56,13 +56,14 @@ pub struct Bluetooth {
+ impl Bluetooth {
+     /// Starts the controller (`rootcanal`, else netsimd) and connects to its
+     /// HCI port in the background.
+-    pub fn start(controller: &Path, runtime: &Path, instance: &Path) -> Result<Arc<Bluetooth>, String> {
++    /// `log` is bluetooth.log, which whoever has the instance's folder
++    /// opens there.
++    pub fn start(controller: &Path, runtime: &Path, log: std::fs::File) -> Result<Arc<Bluetooth>, String> {
+         // The HCI port, and Root Canal's three unused ones: all different.
+         let ports = free_ports(4)?;
+         let port = ports[0];
+         let files = runtime.join("bluetooth");
+         std::fs::create_dir_all(&files).map_err(|e| format!("{}: {e}", files.display()))?;
+-        let log = std::fs::File::create(instance.join("bluetooth.log")).map_err(|e| format!("bluetooth.log: {e}"))?;
+         let mut command = Command::new(controller);
+         if controller.file_name().is_some_and(|name| name == "rootcanal") {
+             command.arg(format!("--hci_port={port}"));
+@@ -260,7 +261,8 @@ mod tests {
+         let controller = std::env::var("AVO_BLUETOOTH_CONTROLLER").expect("AVO_BLUETOOTH_CONTROLLER");
+         let root = std::env::temp_dir().join(format!("avo-bluetooth-{}", std::process::id()));
+         std::fs::create_dir_all(&root).unwrap();
+-        let bluetooth = Bluetooth::start(Path::new(&controller), &root, &root).unwrap();
++        let log = std::fs::File::create(root.join("bluetooth.log")).unwrap();
++        let bluetooth = Bluetooth::start(Path::new(&controller), &root, log).unwrap();
+         let deadline = Instant::now() + CONNECT_TIMEOUT;
+         while bluetooth.state.lock().unwrap().stream.is_none() {
+             assert!(Instant::now() < deadline, "no HCI port; see {}", root.join("bluetooth.log").display());
+diff --git a/engine/hvf/vmm/src/control.rs b/engine/hvf/vmm/src/control.rs
+index 6a32b87a30d84da2d73a2e926713a45fde3a661d..5d77ccd636c7a6e7b2317e616be5a51eb5ab0296 100644
+--- a/engine/hvf/vmm/src/control.rs
++++ b/engine/hvf/vmm/src/control.rs
+@@ -17,7 +17,7 @@
+ //!                                    sticks -32768..=32767 with y down,
+ //!                                    triggers 0..=1023, hat -1..=1 (y down)
+ //! snapshot <index> <path>            next frame of a scanout as a BMP
+-//!                                     (path must be inside the instance dir)
++//!                                     (path is one name, in the instance dir)
+ //! location <lat> <lng> [alt] [accuracy] [speed] [bearing]   GPS fix for Android (gnss.rs)
+ //! location off                       no fix
+ //! shake                              the phone shaken for a second: the
+@@ -106,7 +106,8 @@
+ 
+ use crate::gnss::{Fix, Gnss};
+ use crate::sensors::{Motion, Sensors};
+-use crate::frames::FrameHandle;
++use crate::frames::{FrameHandle, Snapshot};
++use crate::instance::Folder;
+ use crate::virtio::gpu::surfaces::{Connection, ffi::Peer};
+ use crate::virtio::sound::gain;
+ use crate::virtio::gpu::{DisplayControl, MAX_SCANOUTS, edid};
+@@ -115,7 +116,7 @@ use std::collections::{HashMap, VecDeque};
+ use std::io::{BufRead, BufReader, Write};
+ use std::net::Shutdown;
+ use std::os::unix::net::{UnixListener, UnixStream};
+-use std::path::{Path, PathBuf};
++use std::path::Path;
+ use std::sync::{Arc, Condvar, LazyLock, Mutex};
+ use std::time::Duration;
+ 
+@@ -426,8 +427,9 @@ pub struct Controls {
+     pub primary: (u32, u32),
+     pub gnss: Arc<Gnss>,
+     pub sensors: Arc<Sensors>,
+-    /// Where `snapshot` may write (the instance directory); nothing else.
+-    snapshot_dir: PathBuf,
++    /// Where `snapshot` may write (the instance directory, open); nothing
++    /// else.
++    snapshot_dir: Arc<Folder>,
+     touch: Mutex<Vec<TouchState>>,
+     pad: Mutex<PadState>,
+     /// Locked for as long as an input takes to go out, so that letting go
+@@ -438,15 +440,14 @@ pub struct Controls {
+ 
+ impl Controls {
+     pub fn new(touchscreens: Vec<InputSender>, keyboard: InputSender, gamepad: InputSender, displays: DisplayControl,
+-               frames: FrameHandle, primary: (u32, u32), gnss: Arc<Gnss>, sensors: Arc<Sensors>, snapshot_dir: PathBuf, output: gain::Control) -> Arc<Controls> {
++                frames: FrameHandle, primary: (u32, u32), gnss: Arc<Gnss>, sensors: Arc<Sensors>, snapshot_dir: Arc<Folder>, output: gain::Control) -> Arc<Controls> {
+         // The process's streams: a subscription goes on across guest reboots.
+         Controls::with_subscribers(touchscreens, keyboard, gamepad, displays, frames, primary, gnss, sensors, snapshot_dir, output, SUBSCRIBERS.clone())
+     }
+ 
+     fn with_subscribers(touchscreens: Vec<InputSender>, keyboard: InputSender, gamepad: InputSender, displays: DisplayControl,
+-                        frames: FrameHandle, primary: (u32, u32), gnss: Arc<Gnss>, sensors: Arc<Sensors>, snapshot_dir: PathBuf,
++                        frames: FrameHandle, primary: (u32, u32), gnss: Arc<Gnss>, sensors: Arc<Sensors>, snapshot_dir: Arc<Folder>,
+                         output: gain::Control, subscribers: Arc<Mutex<Vec<Subscriber>>>) -> Arc<Controls> {
+-        let snapshot_dir = snapshot_dir.canonicalize().unwrap_or(snapshot_dir);
+         let touch = Mutex::new((0..touchscreens.len()).map(|_| TouchState::default()).collect());
+         let fanout = subscribers.clone();
+         // Only queues: events come from the render thread and vCPUs, often
+@@ -501,15 +502,20 @@ impl Controls {
+         }
+     }
+ 
+-    /// A `snapshot` destination, kept inside the instance directory so the
+-    /// command cannot overwrite an arbitrary file the user can write.
+-    fn snapshot_path(&self, path: &str) -> Result<PathBuf, String> {
+-        let requested = Path::new(path);
+-        let full = if requested.is_absolute() { requested.to_path_buf() } else { self.snapshot_dir.join(requested) };
+-        if full.components().any(|c| c == std::path::Component::ParentDir) || !full.starts_with(&self.snapshot_dir) {
+-            return Err("snapshot path must be inside the instance directory".into());
++    /// A `snapshot` destination: one name in the instance directory, so the
++    /// command cannot overwrite an arbitrary file the user can write. The
++    /// engine has that folder open, and writes there wherever a path to it
++    /// leads by the time the frame comes (instance.rs).
++    fn snapshot_to(&self, name: &str) -> Result<Snapshot, String> {
++        if name.is_empty() || name.starts_with('.') || name.contains('/') {
++            return Err("snapshot path must be one name, for a file in the instance directory".into());
+         }
+-        Ok(full)
++        let (folder, name) = (self.snapshot_dir.clone(), name.to_string());
++        Ok(Box::new(move |image| {
++            if let Err(e) = folder.put(&name, image) {
++                eprintln!("[vmm] snapshot {name}: {e}");
++            }
++        }))
+     }
+ 
+     fn gamepad(&self, by: u64, report: GamepadReport) {
+@@ -662,7 +668,7 @@ impl Controls {
+             Some("snapshot") => {
+                 let index = int(1)? as usize;
+                 let path = words.get(2).ok_or("snapshot needs a path")?;
+-                self.frames.snapshot(index, self.snapshot_path(path)?);
++                self.frames.snapshot(index, self.snapshot_to(path)?);
+             }
+             Some("tap") => {
+                 let (x, y) = self.scale(int(1)? as i32, int(2)? as i32);
+@@ -805,6 +811,7 @@ pub fn serve(path: &Path, controls: Arc<Controls>) -> Result<(), String> {
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++    use std::path::PathBuf;
+ 
+     fn summary(events: &[Event]) -> Vec<(u16, i32)> {
+         events.iter().map(|e| (e.code, e.value)).collect()
+@@ -1002,12 +1009,13 @@ mod tests {
+ 
+     fn machine_with(name: &str, subscribers: Arc<Mutex<Vec<Subscriber>>>) -> (Arc<Controls>, PathBuf) {
+         let dir = std::env::temp_dir().join(format!("avo-control-{name}-{}", std::process::id()));
+-        let frames = crate::frames::SharedFrames::new(&dir, false).unwrap();
++        std::fs::create_dir_all(&dir).unwrap();
++        let frames = crate::frames::SharedFrames::new(false);
+         let handle = frames.handle();
+         let displays = crate::virtio::gpu::Gpu::new(&[(64, 64)], Box::new(frames)).control();
+         let sender = || input::Input::new(input::Description::keyboard("Test Keyboard")).sender();
+         let controls = Controls::with_subscribers(vec![sender()], sender(), sender(), displays, handle, (64, 64), Gnss::new(),
+-                                                  Sensors::new(), dir.clone(), gain::Control::default(), subscribers);
++                                                  Sensors::new(), Arc::new(Folder::open(&dir).unwrap()), gain::Control::default(), subscribers);
+         (controls, dir)
+     }
+ 
+@@ -1017,6 +1025,24 @@ mod tests {
+         assert!(controls.run(0, "snapshot 0 shot.bmp").is_ok(), "a plain name goes in the instance dir");
+         assert!(controls.run(0, "snapshot 0 /tmp/evil.bmp").is_err(), "an absolute path outside is refused");
+         assert!(controls.run(0, "snapshot 0 ../escape.bmp").is_err(), "a parent-dir escape is refused");
++        assert!(controls.run(0, &format!("snapshot 0 {}", dir.join("shot.bmp").display())).is_err(), "a path is refused, wherever it leads");
++        for name in ["sub/shot.bmp", ".", "..", ".instance.manifest"] {
++            assert!(controls.run(0, &format!("snapshot 0 {name}")).is_err(), "{name}");
++        }
++        // The frame goes into the folder that is open, and not to where its
++        // path leads by then, nor through a link under the name.
++        let (aside, theirs) = (dir.with_extension("aside"), dir.with_extension("theirs"));
++        std::fs::write(&theirs, b"theirs").unwrap();
++        std::os::unix::fs::symlink(&theirs, dir.join("shot.bmp")).unwrap();
++        std::fs::rename(&dir, &aside).unwrap();
++        std::fs::create_dir(&dir).unwrap();
++        controls.snapshot_to("shot.bmp").unwrap()(b"BM a frame");
++        assert_eq!(std::fs::read(aside.join("shot.bmp")).unwrap(), b"BM a frame");
++        assert!(!std::fs::symlink_metadata(aside.join("shot.bmp")).unwrap().is_symlink());
++        assert_eq!(std::fs::read(&theirs).unwrap(), b"theirs");
++        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "nothing where the folder was");
++        std::fs::remove_file(theirs).unwrap();
++        std::fs::remove_dir_all(aside).unwrap();
+         std::fs::remove_dir_all(dir).unwrap();
+     }
+ 
+diff --git a/engine/hvf/vmm/src/cuttlefish.rs b/engine/hvf/vmm/src/cuttlefish.rs
+index fc7a450c7d183a0f2ec6192ddf99a2b3c1a830e6..72928466a439225a9e652ffc3c17881a6afb408f 100644
+--- a/engine/hvf/vmm/src/cuttlefish.rs
++++ b/engine/hvf/vmm/src/cuttlefish.rs
+@@ -5,7 +5,7 @@ use crate::bluetooth::Bluetooth;
+ use crate::camera;
+ use crate::cpu;
+ use crate::gnss::Gnss;
+-use crate::instance::{self, Instance};
++use crate::instance::{self, Folder, Instance};
+ use crate::oemlock::OemLock;
+ use crate::android;
+ use crate::control::{self, Controls, TOUCH_RANGE};
+@@ -104,10 +104,8 @@ pub struct Options {
+ 
+ /// Keeps what Android was told beside the logs, for whoever looks into a
+ /// problem. Nothing reads it back.
+-fn keep_bootconfig(instance: &Path, bootconfig: &str) -> io::Result<()> {
+-    let partial = instance.join(".bootconfig.txt");
+-    fs::write(&partial, bootconfig)?;
+-    fs::rename(&partial, instance.join("bootconfig.txt"))
++fn keep_bootconfig(instance: &Folder, bootconfig: &str) -> io::Result<()> {
++    instance.put("bootconfig.txt", bootconfig.as_bytes())
+ }
+ 
+ /// The boot state of this engine's starts (`bootconfig`).
+@@ -116,9 +114,8 @@ fn boot_state() -> instance::Boot {
+ }
+ 
+ /// Looks at a release before an instance gets it.
+-fn check_release(images: &Path) -> Result<instance::Identity, instance::Problem> {
+-    let vbmeta = |name: &str| Some(images.join(format!("{name}.img"))).filter(|path| path.exists());
+-    let (_, vbmeta) = android::vbmeta_digest(&images.join("vbmeta.img"), vbmeta).map_err(io::Error::other)?;
++fn check_release(images: &Folder) -> Result<instance::Identity, instance::Problem> {
++    let (_, vbmeta) = vbmeta_digest(images).map_err(io::Error::other)?;
+     // Nobody signed what the images say about themselves.
+     Ok(instance::Identity { vbmeta, facts: None, rollback: instance::Indexes::new() })
+ }
+@@ -126,6 +123,13 @@ fn check_release(images: &Path) -> Result<instance::Identity, instance::Problem>
+ /// The instance this process holds, once it does.
+ static INSTANCE: std::sync::OnceLock<Instance> = std::sync::OnceLock::new();
+ 
++/// The size and digest of all vbmeta structs of the images in a folder that
++/// is open: no name there leads anywhere else.
++fn vbmeta_digest(images: &Folder) -> Result<(usize, String), String> {
++    let read = |name: &str| images.read(format!("{name}.img")).map_err(|e| format!("{name}.img: {e}"));
++    android::vbmeta_digest(&read("vbmeta")?, |name| if images.has(format!("{name}.img")) { read(name).map(Some) } else { Ok(None) })
++}
++
+ /// `update-confirm` on the control socket.
+ pub fn confirm_update(number: u32) -> Result<(), String> {
+     INSTANCE.get().ok_or("there is no instance")?.confirm(number)
+@@ -149,11 +153,12 @@ pub fn update(options: UpdateOptions) -> Result<(), String> {
+         Some(images) => instance::update(&instance::Update { instance, images, label, boot, check }),
+         None => instance::revert(instance, &boot, check, *if_unstarted),
+     };
+-    done.map_err(|problem| match problem {
++    // The state of the folder that was changed, wherever the path leads now.
++    let state = done.map_err(|problem| match problem {
+         instance::Problem::Io(e) => instance_problem(instance, instance::Problem::Update("io", e.to_string())),
+         problem => instance_problem(instance, problem),
+     })?;
+-    println!("{}", instance::state(instance).map_err(|e| format!("{}: {e}", instance.display()))?);
++    println!("{state}");
+     Ok(())
+ }
+ 
+@@ -181,9 +186,10 @@ fn instance_problem(instance: &Path, problem: instance::Problem) -> String {
+ }
+ 
+ /// Cuttlefish's os_composite disk: A/B boot partitions, vbmeta, super and data.
+-fn composite_disk(options: &Options) -> Result<CompositeDisk, String> {
+-    let image = |name: &str| options.images.join(format!("{name}.img"));
+-    let local = |name: &str| options.disks.join(format!("{name}.img"));
++/// Each file is opened in `disks`, the folder of this start that is open.
++fn composite_disk(disks: &Folder) -> Result<CompositeDisk, String> {
++    let image = |name: &str| PathBuf::from(format!("{name}.img"));
++    let local = image;
+     let mut specs = Vec::new();
+     let ab = |name: &str, path: PathBuf, specs: &mut Vec<PartitionSpec>| {
+         for slot in ["_a", "_b"] {
+@@ -201,18 +207,15 @@ fn composite_disk(options: &Options) -> Result<CompositeDisk, String> {
+         specs.push(PartitionSpec { name: format!("vbmeta{slot}"), path: local("vbmeta"), read_only: false });
+     }
+     for name in ["vbmeta_system", "vbmeta_system_dlkm", "vbmeta_vendor_dlkm", "vendor_boot"] {
+-        if image(name).exists() {
++        if disks.has(image(name)) {
+             ab(name, image(name), &mut specs);
+         }
+     }
+-    CompositeDisk::new(&specs, "avo-os-composite").map_err(|e| e.to_string())
++    CompositeDisk::open(&specs, "avo-os-composite", |spec| disks.disk(&spec.path, !spec.read_only)).map_err(|e| e.to_string())
+ }
+ 
+-fn bootconfig(options: &Options, vendor: &str) -> Result<String, String> {
+-    let (vbmeta_size, vbmeta_digest) = android::vbmeta_digest(&options.disks.join("vbmeta.img"), |name| {
+-        let path = options.images.join(format!("{name}.img"));
+-        path.exists().then_some(path)
+-    })?;
++fn bootconfig(options: &Options, disks: &Folder, vendor: &str) -> Result<String, String> {
++    let (vbmeta_size, vbmeta_digest) = vbmeta_digest(disks)?;
+     let mut entries = android::parse_bootconfig(vendor);
+     let mut set = |k: &str, v: &str| entries.push((k.to_string(), v.to_string()));
+     // What Cuttlefish's bootloader and launcher pass (bootconfig_args.cpp).
+@@ -287,7 +290,10 @@ fn bootconfig(options: &Options, vendor: &str) -> Result<String, String> {
+ /// not fill the Mac's disk.
+ struct CappedLog {
+     file: std::fs::File,
+-    path: PathBuf,
++    /// The instance's folder, open, and the log's name there. A path could
++    /// lead to another instance's log by the time this one moves on.
++    folder: Arc<Folder>,
++    name: String,
+     written: u64,
+     limit: u64,
+ }
+@@ -297,28 +303,32 @@ struct CappedLog {
+ const LOG_LIMIT: u64 = 16 << 20;
+ 
+ /// A log's older half, beside it: logcat.log's is logcat.1.log.
+-fn older_half(path: &Path) -> PathBuf {
+-    path.with_extension("1.log")
++fn older_half(name: &str) -> String {
++    Path::new(name).with_extension("1.log").display().to_string()
+ }
+ 
+ impl CappedLog {
+-    /// A new, empty log at `path`. An older half from an earlier boot goes:
+-    /// it would read as this one's.
+-    fn create(path: PathBuf, limit: u64) -> std::io::Result<CappedLog> {
+-        let _ = std::fs::remove_file(older_half(&path));
+-        let file = std::fs::File::create(&path)?;
+-        Ok(CappedLog { file, path, written: 0, limit })
++    /// A new, empty log under `name` in `folder`. An older half from an
++    /// earlier boot goes: it would read as this one's. A link under the name
++    /// goes too, and nothing is written through it.
++    fn create(folder: Arc<Folder>, name: &str, limit: u64) -> std::io::Result<CappedLog> {
++        let _ = folder.remove(older_half(name));
++        let file = folder.fresh(name).or_else(|_| {
++            folder.remove(name)?;
++            folder.create(name)
++        })?;
++        Ok(CappedLog { file, folder, name: name.into(), written: 0, limit })
+     }
+ 
+     fn rotate(&mut self) {
+         use std::io::{Seek, SeekFrom};
+         self.written = 0;
+         let _ = self.file.flush();
+-        let rotated = std::fs::rename(&self.path, older_half(&self.path)).and_then(|_| std::fs::File::create(&self.path));
++        let rotated = self.folder.rename(&self.name, older_half(&self.name)).and_then(|_| self.folder.create(&self.name));
+         match rotated {
+             Ok(file) => self.file = file,
+             Err(e) => {
+-                let name = self.path.file_name().unwrap_or_default().to_string_lossy();
++                let name = &self.name;
+                 eprintln!("[vmm] {name}: {e}; capping the current log file in place");
+                 let _ = self.file.set_len(0);
+                 let _ = self.file.seek(SeekFrom::Start(0));
+@@ -708,26 +718,26 @@ fn bcb_wipes_data(bcb: &[u8]) -> bool {
+         && bcb_field(&bcb[BCB_RECOVERY]).split(|&b| b == b'\n').any(|line| line == b"--wipe_data")
+ }
+ 
+-fn read_bcb(misc: &Path) -> Option<Vec<u8>> {
++/// `misc` is the disk, open since the start: the one in the folder that this
++/// engine holds, whatever has its path by now.
++fn read_bcb(misc: &fs::File) -> Option<Vec<u8>> {
+     use std::os::unix::fs::FileExt;
+-    let file = std::fs::File::open(misc).ok()?;
+     let mut bcb = vec![0u8; BCB_SIZE];
+-    file.read_exact_at(&mut bcb, 0).ok()?;
++    misc.read_exact_at(&mut bcb, 0).ok()?;
+     Some(bcb)
+ }
+ 
+ /// Drops a recovery request left on misc before a boot: no recovery runs
+ /// here, and one an older avo-vmm ignored must not wipe the data at some
+ /// later reboot. Only a request made during a boot counts (`run`).
+-fn clear_recovery_request(misc: &Path) -> Result<(), String> {
++fn clear_recovery_request(misc: &fs::File) -> Result<(), String> {
+     use std::os::unix::fs::FileExt;
+     let Some(bcb) = read_bcb(misc) else { return Ok(()) };
+     if !bcb_field(&bcb[..32]).starts_with(b"boot-recovery") {
+         return Ok(());
+     }
+     eprintln!("[vmm] dropping a recovery request left on misc");
+-    let file = std::fs::OpenOptions::new().write(true).open(misc).map_err(|e| format!("misc: {e}"))?;
+-    file.write_all_at(&[0u8; BCB_SIZE], 0).map_err(|e| format!("misc: {e}"))
++    misc.write_all_at(&[0u8; BCB_SIZE], 0).map_err(|e| format!("misc: {e}"))
+ }
+ 
+ /// Set once gfxstream is loaded: its C++ static destructors may crash after
+@@ -761,7 +771,7 @@ fn keep_new_files_private() {
+     unsafe { libc::umask(0o077) };
+ }
+ 
+-pub fn run(mut options: Options) -> Result<(), String> {
++pub fn run(options: Options) -> Result<(), String> {
+     // What Android makes in a shared folder is for whom the starter says.
+     if options.shared_dir.is_none() {
+         keep_new_files_private();
+@@ -772,6 +782,9 @@ pub fn run(mut options: Options) -> Result<(), String> {
+     }
+     // Before a first start copies gigabytes.
+     instance::private_directory(&options.runtime).map_err(|e| format!("{}: {e}", options.runtime.display()))?;
++    // The instance's path counts once, in `prepare`. From there on the
++    // engine has the folder and the disks of this start open, and reaches
++    // every file of the instance through those (instance.rs).
+     let request = instance::Request {
+         instance: &options.instance,
+         images: &options.images,
+@@ -782,8 +795,6 @@ pub fn run(mut options: Options) -> Result<(), String> {
+     };
+     let prepared = instance::prepare(&request).map_err(|problem| instance_problem(&options.instance, problem))?;
+     let instance = INSTANCE.get_or_init(|| prepared);
+-    options.disks = instance.disks();
+-    options.images = options.disks.clone();
+     modem::CELLULAR.set(options.cellular);
+     crate::virtio::sound::MICROPHONE.set(options.microphone);
+     // MARK: GPU — the renderer starts once, before the first boot, and
+@@ -805,7 +816,7 @@ pub fn run(mut options: Options) -> Result<(), String> {
+     };
+     // Bluetooth's controller, like the renderer, lives through guest reboots.
+     let bluetooth = match &options.bluetooth {
+-        Some(controller) => match Bluetooth::start(controller, &options.runtime, &options.instance) {
++        Some(controller) => match instance.folder().fresh("bluetooth.log").map_err(|e| format!("bluetooth.log: {e}")).and_then(|log| Bluetooth::start(controller, &options.runtime, log)) {
+             Ok(bluetooth) => {
+                 *BLUETOOTH.lock().unwrap() = Some(bluetooth.clone());
+                 Some(bluetooth)
+@@ -818,7 +829,7 @@ pub fn run(mut options: Options) -> Result<(), String> {
+         None => None,
+     };
+     // A guest reboot (PSCI SYSTEM_RESET) builds a fresh machine.
+-    let misc = options.disks.join("misc.img");
++    let misc = instance.disks().disk("misc.img", true).map_err(|e| format!("misc: {e}"))?;
+     loop {
+         clear_recovery_request(&misc)?;
+         let stop = boot(&options, instance, renderer.as_ref(), bluetooth.as_ref())?;
+@@ -837,7 +848,7 @@ pub fn run(mut options: Options) -> Result<(), String> {
+                 exit(EXIT_GUEST_REBOOT);
+             }
+             machine::Stop::Reset => {
+-                instance::check(&options.instance).map_err(|problem| instance_problem(&options.instance, problem))?;
++                instance.check().map_err(|problem| instance_problem(&options.instance, problem))?;
+                 eprintln!("[vmm] guest rebooted");
+             }
+             machine::Stop::Failed => {
+@@ -854,11 +865,17 @@ pub fn run(mut options: Options) -> Result<(), String> {
+ }
+ 
+ fn boot(options: &Options, instance: &Instance, renderer: Option<&RenderHost>, bluetooth: Option<&Arc<Bluetooth>>) -> Result<machine::Stop, String> {
+-    let image_init_boot = options.images.join("init_boot.img");
+-    let init_boot = options.init_boot.as_deref().or(Some(image_init_boot.as_path()).filter(|p| p.exists()));
+-    let images = android::load(&options.images.join("boot.img"), init_boot, &options.images.join("vendor_boot.img"))?;
+-    let bootconfig = bootconfig(options, &images.vendor_bootconfig)?;
+-    keep_bootconfig(&options.instance, &bootconfig).map_err(|e| format!("bootconfig.txt: {e}"))?;
++    let disks = instance.disks();
++    let image = |name: &str| disks.read(name).map_err(|e| format!("{name}: {e}"));
++    // Another init_boot.img is somebody's own file, and not the instance's.
++    let init_boot = match &options.init_boot {
++        Some(path) => Some(fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?),
++        None if disks.has("init_boot.img") => Some(image("init_boot.img")?),
++        None => None,
++    };
++    let images = android::load(&image("boot.img")?, init_boot.as_deref(), &image("vendor_boot.img")?)?;
++    let bootconfig = bootconfig(options, disks, &images.vendor_bootconfig)?;
++    keep_bootconfig(instance.folder(), &bootconfig).map_err(|e| format!("bootconfig.txt: {e}"))?;
+     let mut initrd = images.ramdisk;
+     // GPU mode's properties first: the device profile's replace them.
+     let mut properties = crate::virtio::gpu::guest::graphics_properties(&options.gpu).to_string();
+@@ -872,7 +889,7 @@ fn boot(options: &Options, instance: &Instance, renderer: Option<&RenderHost>, b
+     // traps once per character, hvc0 once per buffer.
+     let cmdline = format!("{} earlycon=pl011,mmio32,0x9000000 console=hvc0", images.vendor_cmdline.trim());
+ 
+-    let log = |name: &str| CappedLog::create(options.instance.join(name), LOG_LIMIT).map_err(|e| format!("{name}: {e}"));
++    let log = |name: &str| CappedLog::create(instance.folder().clone(), name, LOG_LIMIT).map_err(|e| format!("{name}: {e}"));
+     let kernel_file = Arc::new(Mutex::new(log("kernel.log")?));
+     let milestones = Arc::new(Milestones::default());
+     let kernel_log = || -> Box<dyn Write + Send> {
+@@ -888,12 +905,20 @@ fn boot(options: &Options, instance: &Instance, renderer: Option<&RenderHost>, b
+     // The composer (display_framebuffer_format=bgra, the only family the
+     // guest's virtio-gpu driver scans out) fills those buffers with RGBA bytes.
+     // On the GPU each resource's own format says what its bytes are.
+-    let frames =
+-        SharedFrames::new(&options.instance.join("frames"), renderer.is_none()).map_err(|e| format!("frames: {e}"))?;
++    let frames = SharedFrames::new(renderer.is_none());
++    // Files from an earlier version, before shared memory, are stale: the
++    // frame layouts, and the ring of what Android plays.
++    for (folder, stale) in [("frames", ".frames"), ("audio", "playback.ring")] {
++        if let Ok(Some(folder)) = instance.folder().sub(folder) {
++            for name in folder.names().unwrap_or_default().iter().filter(|name| name.to_string_lossy().ends_with(stale)) {
++                let _ = folder.remove(name);
++            }
++        }
++    }
+     let frame_handle = frames.handle();
+     let _ = milestones.events.set(frame_handle.clone());
+ 
+-    let disk = composite_disk(options)?;
++    let disk = composite_disk(disks)?;
+     if options.verbose {
+         for (name, start, size) in disk.layout() {
+             eprintln!("[vmm] partition {name:20} at {:>8} MiB, {:>8} KiB", start >> 20, size >> 10);
+@@ -913,7 +938,9 @@ fn boot(options: &Options, instance: &Instance, renderer: Option<&RenderHost>, b
+     // /dev/gnss1 (hvc7): the GNSS HAL asks for the Mac's location here.
+     let gnss = Gnss::new();
+     // /dev/hvc10: the OEM lock HAL, which Settings › Developer options waits on.
+-    let oemlock = OemLock::new(Some(options.instance.join("oemlock_state")));
++    // Without its file the lock's state lasts as long as this process.
++    let kept = instance.folder().kept("oemlock_state");
++    let oemlock = OemLock::new(kept.map_err(|e| eprintln!("[vmm] oemlock_state: {e}; the OEM lock forgets its state when Android stops")).ok());
+     let mut consoles: Vec<Box<dyn VirtioDevice>> = Vec::new();
+     for index in 0..20 {
+         let sink: Option<Sink> = match index {
+@@ -990,7 +1017,7 @@ fn boot(options: &Options, instance: &Instance, renderer: Option<&RenderHost>, b
+     // Mobile accept only controllers whose name they know.
+     let gamepad = Input::new(Description::gamepad("Xbox Wireless Controller"));
+     let controls = Controls::new(touchscreens, keyboard.sender(), gamepad.sender(), displays, frame_handle,
+-                                 options.display, gnss, sensors.clone(), options.instance.clone(), options.output.clone());
++                                 options.display, gnss, sensors.clone(), instance.folder().clone(), options.output.clone());
+     machine.add_virtio(Box::new(keyboard));
+     control::serve(&options.runtime.join("control.sock"), controls)?;
+ 
+@@ -1013,8 +1040,7 @@ fn boot(options: &Options, instance: &Instance, renderer: Option<&RenderHost>, b
+     machine.add_virtio_functions(nics);
+     // Speaker and microphone: the Mac's default output and input. What
+     // Android plays also goes to screen recordings (virtio/sound/tap.rs).
+-    let audio = options.instance.join("audio");
+-    if let Some(event) = crate::virtio::sound::tap::open(&std::path::absolute(&audio).unwrap_or(audio)) {
++    if let Some(event) = crate::virtio::sound::tap::open() {
+         sound_events.emit_sticky(event);
+     }
+     let mut sound = Sound::new();
+@@ -1168,15 +1194,24 @@ mod recovery_request_tests {
+         disk.resize(1 << 20, 0);
+         disk[40_000] = 7; // misc's other messages (virtual A/B) stay
+         std::fs::write(&misc, &disk).unwrap();
+-        clear_recovery_request(&misc).unwrap();
+-        let after = std::fs::read(&misc).unwrap();
++        let held = std::fs::File::options().read(true).write(true).open(&misc).unwrap();
++        // The folder moves, and another instance with a request of its own
++        // takes its place. That one is not this engine's to drop.
++        let aside = dir.with_extension("aside");
++        std::fs::rename(&dir, &aside).unwrap();
++        std::fs::create_dir_all(&dir).unwrap();
++        std::fs::write(&misc, &disk).unwrap();
++        clear_recovery_request(&held).unwrap();
++        assert_eq!(std::fs::read(&misc).unwrap(), disk, "the disk that has the path now");
++        let after = std::fs::read(aside.join("misc.img")).unwrap();
+         assert!(after[..BCB_SIZE].iter().all(|&b| b == 0));
+         assert_eq!(after[40_000], 7);
+         assert_eq!(after.len(), 1 << 20);
+-        // Nothing to drop: untouched, and a missing misc is fine.
+-        clear_recovery_request(&misc).unwrap();
++        // Nothing to drop: untouched.
++        clear_recovery_request(&held).unwrap();
++        assert_eq!(std::fs::read(aside.join("misc.img")).unwrap(), after);
+         std::fs::remove_dir_all(&dir).unwrap();
+-        clear_recovery_request(&misc).unwrap();
++        std::fs::remove_dir_all(&aside).unwrap();
+     }
+ }
+ 
+@@ -1254,7 +1289,7 @@ mod exit_tests {
+             unsafe { libc::umask(0) };
+             keep_new_files_private();
+             let folder = Path::new(folder);
+-            drop(CappedLog::create(folder.join("kernel.log"), LOG_LIMIT).unwrap());
++            drop(CappedLog::create(Arc::new(Folder::open(folder).unwrap()), "kernel.log", LOG_LIMIT).unwrap());
+             drop(UnixListener::bind(folder.join("control.sock")).unwrap());
+             fs::create_dir(folder.join("frames")).unwrap();
+             fs::write(folder.join("bootconfig.txt"), b"").unwrap();
+@@ -1321,7 +1356,7 @@ mod log_tests {
+         // An earlier boot's older half is not this boot's.
+         std::fs::write(instance.join("logcat.1.log"), b"earlier boot").unwrap();
+         let path = instance.join("logcat.log");
+-        let mut log = CappedLog::create(path.clone(), LOG_LIMIT).unwrap();
++        let mut log = CappedLog::create(Arc::new(Folder::open(&instance).unwrap()), "logcat.log", LOG_LIMIT).unwrap();
+         assert!(!instance.join("logcat.1.log").exists());
+         let chunk = [b'x'; 1 << 16];
+         for _ in 0..LOG_LIMIT / chunk.len() as u64 {
+@@ -1340,7 +1375,7 @@ mod log_tests {
+         let instance = std::env::temp_dir().join(format!("avo-kernel-log-{}", std::process::id()));
+         std::fs::create_dir_all(&instance).unwrap();
+         std::fs::write(instance.join("kernel.1.log"), b"earlier boot").unwrap();
+-        let log = Arc::new(Mutex::new(CappedLog::create(instance.join("kernel.log"), 4096).unwrap()));
++        let log = Arc::new(Mutex::new(CappedLog::create(Arc::new(Folder::open(&instance).unwrap()), "kernel.log", 4096).unwrap()));
+         assert!(!instance.join("kernel.1.log").exists(), "an earlier boot's older half goes");
+         // The kernel log's two writers (earlycon's PL011, then hvc0) take
+         // turns: 100 KB through a cap of 4 KiB.
+@@ -1356,4 +1391,43 @@ mod log_tests {
+         assert!(std::fs::read(instance.join("kernel.log")).unwrap().ends_with(b"last line\n"), "both writers go on in the new file");
+         std::fs::remove_dir_all(&instance).unwrap();
+     }
++
++    /// A log is a name in the folder that the engine has open. A path to it
++    /// may lead into another instance by the time the log moves on.
++    #[test]
++    fn a_log_stays_in_the_folder_it_began_in() {
++        let instance = std::env::temp_dir().join(format!("avo-log-moved-{}", std::process::id()));
++        let (aside, theirs) = (instance.with_extension("aside"), instance.with_extension("theirs"));
++        std::fs::create_dir_all(&instance).unwrap();
++        // A link where the log goes is not followed. The log takes its place.
++        std::fs::write(&theirs, b"theirs").unwrap();
++        std::os::unix::fs::symlink(&theirs, instance.join("kernel.log")).unwrap();
++        let mut log = CappedLog::create(Arc::new(Folder::open(&instance).unwrap()), "kernel.log", 4096).unwrap();
++        log.write_all(b"first\n").unwrap();
++        assert_eq!(std::fs::read(&theirs).unwrap(), b"theirs");
++        assert!(std::fs::symlink_metadata(instance.join("kernel.log")).unwrap().is_file());
++        // The folder moves, and another instance takes its place.
++        std::fs::rename(&instance, &aside).unwrap();
++        std::fs::create_dir_all(&instance).unwrap();
++        for name in ["kernel.log", "kernel.1.log"] {
++            std::fs::write(instance.join(name), b"another instance's").unwrap();
++        }
++        log.write_all(&[b'x'; 4096]).unwrap();
++        log.write_all(b"next\n").unwrap();
++        for name in ["kernel.log", "kernel.1.log"] {
++            assert_eq!(std::fs::read(instance.join(name)).unwrap(), b"another instance's", "{name}");
++        }
++        assert_eq!(std::fs::read(aside.join("kernel.1.log")).unwrap(), [b'x'; 4096]);
++        assert!(std::fs::read(aside.join("kernel.log")).unwrap().ends_with(b"next\n"));
++        // Nor does the log move on through a link that somebody put there.
++        std::fs::remove_file(aside.join("kernel.1.log")).unwrap();
++        std::os::unix::fs::symlink(&theirs, aside.join("kernel.1.log")).unwrap();
++        log.write_all(&[b'y'; 4096]).unwrap();
++        log.write_all(b"last\n").unwrap();
++        assert_eq!(std::fs::read(&theirs).unwrap(), b"theirs");
++        assert!(std::fs::read(aside.join("kernel.log")).unwrap().ends_with(b"last\n"));
++        std::fs::remove_dir_all(&instance).unwrap();
++        std::fs::remove_dir_all(&aside).unwrap();
++        std::fs::remove_file(&theirs).unwrap();
++    }
+ }
+diff --git a/engine/hvf/vmm/src/disk.rs b/engine/hvf/vmm/src/disk.rs
+index 97a0e9e2e951a937ab3737b726aaedc7a5eb0510..e88f116981fe1e77528feb79059cd39ce1852c5f 100644
+--- a/engine/hvf/vmm/src/disk.rs
++++ b/engine/hvf/vmm/src/disk.rs
+@@ -100,14 +100,16 @@ const LINUX_DATA: [u8; 16] = [
+ 
+ impl CompositeDisk {
+     pub fn new(specs: &[PartitionSpec], disk_seed: &str) -> io::Result<CompositeDisk> {
++        CompositeDisk::open(specs, disk_seed, |spec| std::fs::OpenOptions::new().read(true).write(!spec.read_only).open(&spec.path))
++    }
++
++    /// `open` gives each partition's file. An instance's disks come from a
++    /// folder that is open, and `path` is then a name in that (instance.rs).
++    pub fn open(specs: &[PartitionSpec], disk_seed: &str, open: impl Fn(&PartitionSpec) -> io::Result<File>) -> io::Result<CompositeDisk> {
+         let mut partitions = Vec::new();
+         let mut offset = ALIGN;
+         for spec in specs {
+-            let file = std::fs::OpenOptions::new()
+-                .read(true)
+-                .write(!spec.read_only)
+-                .open(&spec.path)
+-                .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", spec.path.display())))?;
++            let file = open(spec).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", spec.path.display())))?;
+             let size = file.metadata()?.len().next_multiple_of(4096).max(4096);
+             let discard_block = if spec.name == "userdata" && !spec.read_only {
+                 discard::block_size(&file).unwrap_or_else(|error| {
+diff --git a/engine/hvf/vmm/src/frames.rs b/engine/hvf/vmm/src/frames.rs
+index 029c4de519e71b2eb9610bb08a776529617f3ec4..df47e7f27df831c9800ecd7a5ee90aaffc38f607 100644
+--- a/engine/hvf/vmm/src/frames.rs
++++ b/engine/hvf/vmm/src/frames.rs
+@@ -33,7 +33,6 @@
+ 
+ use crate::stats::{self, STATS};
+ use crate::virtio::gpu::{Format, Frame, FrameSink, FrameTarget, MAX_SCANOUTS};
+-use std::path::{Path, PathBuf};
+ use std::sync::atomic::{Ordering, fence};
+ use std::sync::{Arc, Mutex, OnceLock};
+ use std::time::{Duration, Instant};
+@@ -242,17 +241,21 @@ pub struct SharedFrames {
+     /// The `frames` event of each live layout, for late subscribers.
+     layouts: Arc<Mutex<Vec<Option<String>>>>,
+     /// Latest frame per scanout as BMP on request (bring-up aid).
+-    snapshot_requests: Arc<Mutex<Vec<(usize, PathBuf)>>>,
++    snapshot_requests: Arc<Mutex<Vec<(usize, Snapshot)>>>,
+     sticky: Arc<Mutex<Vec<String>>>,
+ }
+ 
++/// Takes a frame as a BMP. Whoever asks for a snapshot knows where it goes:
++/// this module has no folder.
++pub type Snapshot = Box<dyn FnOnce(&[u8]) + Send>;
++
+ /// Lets the control server subscribe to events and ask for snapshots.
+ #[derive(Clone)]
+ pub struct FrameHandle {
+     watched: Arc<Mutex<Option<Watched>>>,
+     events: Arc<Mutex<Option<EventSink>>>,
+     layouts: Arc<Mutex<Vec<Option<String>>>>,
+-    snapshot_requests: Arc<Mutex<Vec<(usize, PathBuf)>>>,
++    snapshot_requests: Arc<Mutex<Vec<(usize, Snapshot)>>>,
+     /// State events (`gpu active …`, `gpu first-frame …`) that every new
+     /// subscriber hears again after the layouts, one per kind.
+     sticky: Arc<Mutex<Vec<String>>>,
+@@ -289,9 +292,9 @@ impl FrameHandle {
+         self.emit(event);
+     }
+ 
+-    /// Writes the next frame of `scanout` to `path` as a BMP.
+-    pub fn snapshot(&self, scanout: usize, path: PathBuf) {
+-        self.snapshot_requests.lock().unwrap().push((scanout, path));
++    /// Gives the next frame of `scanout` to `write` as a BMP.
++    pub fn snapshot(&self, scanout: usize, write: Snapshot) {
++        self.snapshot_requests.lock().unwrap().push((scanout, write));
+     }
+ 
+     /// Forgets what a new subscriber would hear first.
+@@ -310,15 +313,8 @@ impl FrameHandle {
+ }
+ 
+ impl SharedFrames {
+-    pub fn new(directory: &Path, swap_red_blue: bool) -> std::io::Result<SharedFrames> {
+-        std::fs::create_dir_all(directory)?;
+-        // Layout files from an earlier version, before shared memory, are stale.
+-        for entry in std::fs::read_dir(directory)?.flatten() {
+-            if entry.path().extension().is_some_and(|e| e == "frames") {
+-                let _ = std::fs::remove_file(entry.path());
+-            }
+-        }
+-        Ok(SharedFrames {
++    pub fn new(swap_red_blue: bool) -> SharedFrames {
++        SharedFrames {
+             swap_red_blue,
+             surfaces: (0..MAX_SCANOUTS).map(|_| None).collect(),
+             failed: vec![None; MAX_SCANOUTS],
+@@ -330,7 +326,7 @@ impl SharedFrames {
+             layouts: Arc::new(Mutex::new(vec![None; MAX_SCANOUTS])),
+             snapshot_requests: Arc::new(Mutex::new(Vec::new())),
+             sticky: Arc::new(Mutex::new(Vec::new())),
+-        })
++        }
+     }
+ 
+     pub fn handle(&self) -> FrameHandle {
+@@ -403,12 +399,12 @@ impl SharedFrames {
+         self.emit(event);
+     }
+ 
+-    /// Snapshot paths waiting for the next frame of `index`.
+-    fn take_snapshots(&self, index: usize) -> Vec<PathBuf> {
++    /// Snapshots waiting for the next frame of `index`.
++    fn take_snapshots(&self, index: usize) -> Vec<Snapshot> {
+         let mut pending = self.snapshot_requests.lock().unwrap();
+         let (now, later): (Vec<_>, Vec<_>) = pending.drain(..).partition(|(scanout, _)| *scanout == index);
+         *pending = later;
+-        now.into_iter().map(|(_, path)| path).collect()
++        now.into_iter().map(|(_, write)| write).collect()
+     }
+ }
+ 
+@@ -450,8 +446,8 @@ impl FrameSink for SharedFrames {
+     }
+ 
+     fn snapshot(&mut self, frame: Frame) {
+-        for path in self.take_snapshots(frame.scanout) {
+-            let _ = std::fs::write(&path, bmp(&frame));
++        for write in self.take_snapshots(frame.scanout) {
++            write(&bmp(&frame));
+         }
+     }
+ 
+@@ -475,8 +471,8 @@ impl FrameSink for SharedFrames {
+         }
+         self.surfaces[index].as_mut().unwrap().copy(&frame, rotate);
+         self.publish_next(index);
+-        for path in self.take_snapshots(index) {
+-            let _ = std::fs::write(&path, bmp(&frame));
++        for write in self.take_snapshots(index) {
++            write(&bmp(&frame));
+         }
+     }
+ 
+@@ -564,8 +560,8 @@ impl SharedFrames {
+             let surface = self.surfaces[scanout].as_ref().unwrap();
+             let frame = Frame { scanout, width: surface.width, height: surface.height, stride: surface.width as usize * 4, format: surface.format, pixels: surface.newest() };
+             let image = bmp(&frame);
+-            for path in snapshots {
+-                let _ = std::fs::write(&path, &image);
++            for write in snapshots {
++                write(&image);
+             }
+         }
+     }
+@@ -600,11 +596,13 @@ pub fn bmp(frame: &Frame) -> Vec<u8> {
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++    use std::path::PathBuf;
+ 
+     #[test]
+     fn frames_are_published_in_shared_memory() {
+         let dir = std::env::temp_dir().join(format!("avo-frames-test-{}", std::process::id()));
+-        let mut frames = SharedFrames::new(&dir, false).unwrap();
++        std::fs::create_dir_all(&dir).unwrap();
++        let mut frames = SharedFrames::new(false);
+         let events = Arc::new(Mutex::new(Vec::new()));
+         let collected = events.clone();
+         frames.handle().set_events(Arc::new(move |e| collected.lock().unwrap().push(e)));
+@@ -638,7 +636,8 @@ mod tests {
+ 
+     fn collecting(name: &str) -> (SharedFrames, Arc<Mutex<Vec<String>>>, PathBuf) {
+         let dir = std::env::temp_dir().join(format!("avo-frames-{name}-{}", std::process::id()));
+-        let frames = SharedFrames::new(&dir, false).unwrap();
++        std::fs::create_dir_all(&dir).unwrap();
++        let frames = SharedFrames::new(false);
+         let events = Arc::new(Mutex::new(Vec::new()));
+         let collected = events.clone();
+         frames.handle().set_events(Arc::new(move |e| collected.lock().unwrap().push(e)));
+diff --git a/engine/hvf/vmm/src/instance.rs b/engine/hvf/vmm/src/instance.rs
+index de159a24c0601e59bf2163c03552d0140d1b58de..e1206335857f1cedd1679701a6f19421bde43ad2 100644
+--- a/engine/hvf/vmm/src/instance.rs
++++ b/engine/hvf/vmm/src/instance.rs
+@@ -21,15 +21,24 @@
+ //!
+ //! The folder's owner can write all of this. It protects against accidents
+ //! and against the guest, which reaches the disks alone.
++//!
++//! One accident is that the folder moves, or that another takes its place,
++//! while an engine or an update works on it. A path leads somewhere else then,
++//! at any moment. So the path is used once, to open the folder. Everything
++//! after that goes through the open `Folder`: each name is looked up in the
++//! folder itself, wherever that is by now, and never through a link.
+ 
+ use crate::{android, sparse};
+ use std::collections::BTreeMap;
++use std::ffi::{CStr, CString, OsStr, OsString};
+ use std::fmt::Write as _;
+ use std::fs::{self, File};
+ use std::io::{self, Read, Write};
+-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+-use std::path::{Path, PathBuf};
+-use std::sync::Mutex;
++use std::os::fd::{AsRawFd, FromRawFd};
++use std::os::unix::ffi::{OsStrExt, OsStringExt};
++use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
++use std::path::Path;
++use std::sync::{Arc, Mutex};
+ 
+ const MANIFEST: &str = "instance.manifest";
+ const MANIFEST_MAX: u64 = 64 << 10;
+@@ -85,7 +94,7 @@ pub struct Identity {
+ }
+ 
+ /// Looks at the images in a folder. None may be older than the indexes say.
+-pub type Check<'a> = &'a dyn Fn(&Path, &Indexes) -> Result<Identity, Problem>;
++pub type Check<'a> = &'a dyn Fn(&Folder, &Indexes) -> Result<Identity, Problem>;
+ 
+ /// One `disks-<n>` folder.
+ #[derive(Clone, Debug, PartialEq, Eq)]
+@@ -171,7 +180,7 @@ impl From<io::Error> for Problem {
+ }
+ 
+ /// What a start asks for. Only a first one uses the images, the size and the
+-/// label.
++/// label. The instance's path is used once, to open its folder.
+ pub struct Request<'a> {
+     pub instance: &'a Path,
+     pub images: &'a Path,
+@@ -207,46 +216,294 @@ fn step() {
+     tests::step();
+ }
+ 
+-/// Makes `path` if it is not there, then checks that only this account can
+-/// open it: it holds the disks, the logs, or sockets that control Android.
+-pub fn private_directory(path: &Path) -> io::Result<()> {
+-    fs::DirBuilder::new().recursive(true).mode(0o700).create(path)?;
+-    check_private(path)
++/// A folder that is open. Whoever has one has the folder itself and not a
++/// path to it, so nothing that happens to its name or to the folders above it
++/// changes what a call here reaches.
++pub struct Folder(File);
++
++/// What a name in a folder is. A link is a link here, wherever it leads.
++struct Found {
++    kind: libc::mode_t,
++    links: u64,
++    size: u64,
++    place: (u64, u64),
+ }
+ 
+-fn check_private(path: &Path) -> io::Result<()> {
+-    let metadata = fs::symlink_metadata(path)?;
+-    // SAFETY: geteuid has no preconditions and cannot fail.
+-    let user = unsafe { libc::geteuid() };
+-    if !metadata.is_dir() || metadata.uid() != user || metadata.mode() & 0o077 != 0 {
+-        return Err(io::Error::other("must be a real folder that belongs to you with mode 0700"));
++impl Found {
++    #[allow(clippy::unnecessary_cast)]
++    fn new(found: &libc::stat) -> Found {
++        Found { kind: found.st_mode & libc::S_IFMT, links: found.st_nlink as u64, size: found.st_size as u64, place: (found.st_dev as u64, found.st_ino as u64) }
++    }
++
++    fn is_folder(&self) -> bool {
++        self.kind == libc::S_IFDIR
++    }
++
++    fn is_file(&self) -> bool {
++        self.kind == libc::S_IFREG
++    }
++
++    /// A plain file with something in it, and no other name.
++    fn plain(&self) -> bool {
++        self.is_file() && self.links == 1 && self.size > 0
+     }
+-    Ok(())
+ }
+ 
+-fn metadata(path: &Path) -> io::Result<Option<fs::Metadata>> {
+-    match fs::symlink_metadata(path) {
+-        Ok(metadata) => Ok(Some(metadata)),
+-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+-        Err(e) => Err(e),
++/// The same of a file that is open.
++fn plain(found: &fs::Metadata) -> bool {
++    found.is_file() && found.nlink() == 1 && found.len() > 0
++}
++
++/// One name in a folder: no path, and not the folder itself or the one above.
++fn one_name(name: &OsStr) -> io::Result<CString> {
++    let bytes = name.as_bytes();
++    if bytes.is_empty() || bytes == b"." || bytes == b".." || bytes.contains(&b'/') {
++        return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a name in a folder"));
+     }
++    Ok(CString::new(bytes)?)
+ }
+ 
+-/// A plain file with something in it, and no other name.
+-fn plain(metadata: &fs::Metadata) -> bool {
+-    metadata.is_file() && metadata.nlink() == 1 && metadata.len() > 0
++fn done(result: libc::c_int) -> io::Result<libc::c_int> {
++    if result < 0 { Err(io::Error::last_os_error()) } else { Ok(result) }
+ }
+ 
+-fn sync_folder(path: &Path) -> io::Result<()> {
+-    #[cfg(test)]
+-    if tests::SYNC_FAILS.get() {
+-        return Err(io::Error::other("the folder cannot be synced"));
++/// Whether an open failed because the name has something that is no folder,
++/// or a link.
++fn no_folder(e: &io::Error) -> bool {
++    matches!(e.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR))
++}
++
++fn real_folder(e: io::Error) -> io::Error {
++    if no_folder(&e) { io::Error::other("must be a real folder that belongs to you with mode 0700") } else { e }
++}
++
++impl Folder {
++    /// The one use of an instance's path. Its last name has to be the folder
++    /// and no link to one.
++    pub fn open(path: &Path) -> io::Result<Folder> {
++        Folder::open_at(libc::AT_FDCWD, &CString::new(path.as_os_str().as_bytes())?, libc::O_NOFOLLOW)
++    }
++
++    /// A folder that somebody gives us to read from, which may be a link.
++    pub fn open_given(path: &Path) -> io::Result<Folder> {
++        Folder::open_at(libc::AT_FDCWD, &CString::new(path.as_os_str().as_bytes())?, 0)
++    }
++
++    /// O_CLOFORK because the instance's folder is its lock. O_NONBLOCK so
++    /// that a FIFO under the name keeps nobody waiting before it is refused.
++    fn open_at(from: libc::c_int, name: &CStr, flags: libc::c_int) -> io::Result<Folder> {
++        let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NONBLOCK | libc::O_CLOEXEC | O_CLOFORK | flags;
++        // SAFETY: a C string. The descriptor is new and nobody else's.
++        unsafe { Ok(Folder(File::from_raw_fd(done(libc::openat(from, name.as_ptr(), flags))?))) }
++    }
++
++    fn fd(&self) -> libc::c_int {
++        self.0.as_raw_fd()
++    }
++
++    /// A folder in this one. None if nothing has the name.
++    pub fn sub(&self, name: impl AsRef<OsStr>) -> io::Result<Option<Folder>> {
++        match Folder::open_at(self.fd(), &one_name(name.as_ref())?, libc::O_NOFOLLOW) {
++            Ok(folder) => Ok(Some(folder)),
++            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
++            Err(e) => Err(e),
++        }
++    }
++
++    /// Opens what has `name` here. Never through a link, and a FIFO keeps
++    /// nobody waiting.
++    fn open_any(&self, name: impl AsRef<OsStr>, flags: libc::c_int) -> io::Result<File> {
++        let name = one_name(name.as_ref())?;
++        let flags = flags | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
++        // SAFETY: a C string. The descriptor is new and nobody else's.
++        unsafe { Ok(File::from_raw_fd(done(libc::openat(self.fd(), name.as_ptr(), flags, 0o600))?)) }
++    }
++
++    /// The same, if that is a regular file with no other name.
++    fn open_file(&self, name: impl AsRef<OsStr>, flags: libc::c_int) -> io::Result<File> {
++        let file = self.open_any(name, flags)?;
++        let found = file.metadata()?;
++        if !found.is_file() || found.nlink() != 1 {
++            return Err(io::Error::other("must be a regular file without links"));
++        }
++        Ok(file)
++    }
++
++    /// A file here, to read.
++    pub fn file(&self, name: impl AsRef<OsStr>) -> io::Result<File> {
++        self.open_file(name, libc::O_RDONLY)
++    }
++
++    /// A file here, to read and to write. `writes` is false for an image.
++    pub fn disk(&self, name: impl AsRef<OsStr>, writes: bool) -> io::Result<File> {
++        self.open_file(name, if writes { libc::O_RDWR } else { libc::O_RDONLY })
++    }
++
++    /// All of a file here.
++    pub fn read(&self, name: impl AsRef<OsStr>) -> io::Result<Vec<u8>> {
++        let mut bytes = Vec::new();
++        self.file(name)?.read_to_end(&mut bytes)?;
++        Ok(bytes)
++    }
++
++    /// A new file. A name that is taken, by a link too, is an error.
++    pub fn create(&self, name: impl AsRef<OsStr>) -> io::Result<File> {
++        self.open_file(name, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL)
++    }
++
++    /// The file under `name` to read and write, made if it is not there.
++    pub fn kept(&self, name: impl AsRef<OsStr>) -> io::Result<File> {
++        self.open_file(name, libc::O_RDWR | libc::O_CREAT)
++    }
++
++    /// The same, and empty: a log starts here.
++    pub fn fresh(&self, name: impl AsRef<OsStr>) -> io::Result<File> {
++        let file = self.kept(name)?;
++        file.set_len(0)?;
++        Ok(file)
++    }
++
++    /// A small file that is whole or not there: written beside its name, and
++    /// then renamed.
++    pub fn put(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
++        let partial = format!(".{name}");
++        if self.found(&partial)?.is_some() {
++            self.remove(&partial)?;
++        }
++        self.create(&partial)?.write_all(bytes)?;
++        self.rename(&partial, name)
++    }
++
++    /// What has `name` here, without following a link.
++    fn found(&self, name: impl AsRef<OsStr>) -> io::Result<Option<Found>> {
++        let name = one_name(name.as_ref())?;
++        // SAFETY: a C string, and a struct of plain numbers for the answer.
++        unsafe {
++            let mut found: libc::stat = std::mem::zeroed();
++            match done(libc::fstatat(self.fd(), name.as_ptr(), &mut found, libc::AT_SYMLINK_NOFOLLOW)) {
++                Ok(_) => Ok(Some(Found::new(&found))),
++                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
++                Err(e) => Err(e),
++            }
++        }
++    }
++
++    /// Whether something has `name` here.
++    pub fn has(&self, name: impl AsRef<OsStr>) -> bool {
++        matches!(self.found(name), Ok(Some(_)))
++    }
++
++    /// Whether `found` is this folder.
++    fn is(&self, found: &Found) -> io::Result<bool> {
++        let own = self.0.metadata()?;
++        Ok(found.is_folder() && found.place == (own.dev(), own.ino()))
++    }
++
++    /// Every name here.
++    pub fn names(&self) -> io::Result<Vec<OsString>> {
++        // A stream of its own, so that two readers do not share a position.
++        let again = Folder::open_at(self.fd(), c".", 0)?;
++        let mut names = Vec::new();
++        // SAFETY: the stream takes the descriptor over and closes it. An
++        // entry is read before the next call, and its name is a C string.
++        unsafe {
++            let stream = libc::fdopendir(again.fd());
++            if stream.is_null() {
++                return Err(io::Error::last_os_error());
++            }
++            std::mem::forget(again);
++            loop {
++                *libc::__error() = 0;
++                let entry = libc::readdir(stream);
++                if entry.is_null() {
++                    let e = io::Error::last_os_error();
++                    libc::closedir(stream);
++                    return if e.raw_os_error() == Some(0) { Ok(names) } else { Err(e) };
++                }
++                let name = CStr::from_ptr((*entry).d_name.as_ptr()).to_bytes();
++                if name != b"." && name != b".." {
++                    names.push(OsString::from_vec(name.to_vec()));
++                }
++            }
++        }
++    }
++
++    /// Removes a file here, or a link, and never a folder.
++    pub fn remove(&self, name: impl AsRef<OsStr>) -> io::Result<()> {
++        let name = one_name(name.as_ref())?;
++        // SAFETY: a C string.
++        done(unsafe { libc::unlinkat(self.fd(), name.as_ptr(), 0) }).map(drop)
++    }
++
++    /// Removes `folder`, which is empty, from here. A name is all that the
++    /// call takes, and something else may have it by now. That stays, and a
++    /// folder with anything in it stays in any case.
++    fn remove_folder(&self, name: &str, folder: &Folder) -> io::Result<()> {
++        if !self.found(name)?.is_some_and(|found| folder.is(&found).unwrap_or(false)) {
++            return Err(io::Error::other(format!("{name} is another folder than it was")));
++        }
++        let name = one_name(name.as_ref())?;
++        // SAFETY: a C string.
++        done(unsafe { libc::unlinkat(self.fd(), name.as_ptr(), libc::AT_REMOVEDIR) }).map(drop)
++    }
++
++    /// Both names are in this folder.
++    pub fn rename(&self, from: impl AsRef<OsStr>, to: impl AsRef<OsStr>) -> io::Result<()> {
++        let (from, to) = (one_name(from.as_ref())?, one_name(to.as_ref())?);
++        // SAFETY: two C strings.
++        done(unsafe { libc::renameat(self.fd(), from.as_ptr(), self.fd(), to.as_ptr()) }).map(drop)
++    }
++
++    /// A new folder here, for this account alone.
++    fn make(&self, name: &str) -> io::Result<Folder> {
++        let c_name = one_name(name.as_ref())?;
++        // SAFETY: a C string.
++        done(unsafe { libc::mkdirat(self.fd(), c_name.as_ptr(), 0o700) })?;
++        self.sub(name)?.ok_or_else(|| io::Error::other(format!("{name} is gone")))
++    }
++
++    fn sync(&self) -> io::Result<()> {
++        #[cfg(test)]
++        if tests::SYNC_FAILS.get() {
++            return Err(io::Error::other("the folder cannot be synced"));
++        }
++        self.0.sync_all()
++    }
++
++    /// Only this account can open it: it holds the disks, the logs, or
++    /// sockets that control Android.
++    fn check_private(&self) -> io::Result<()> {
++        let found = self.0.metadata()?;
++        // SAFETY: geteuid has no preconditions and cannot fail.
++        let user = unsafe { libc::geteuid() };
++        if !found.is_dir() || found.uid() != user || found.mode() & 0o077 != 0 {
++            return Err(io::Error::other("must be a real folder that belongs to you with mode 0700"));
++        }
++        Ok(())
+     }
+-    File::open(path)?.sync_all()
+ }
+ 
+-fn folder(instance: &Path, number: u32) -> PathBuf {
+-    instance.join(format!("disks-{number}"))
++/// Makes `path` if it is not there, then checks that only this account can
++/// open it, and gives it open.
++pub fn private_directory(path: &Path) -> io::Result<Folder> {
++    fs::DirBuilder::new().recursive(true).mode(0o700).create(path)?;
++    let folder = Folder::open(path).map_err(real_folder)?;
++    folder.check_private()?;
++    Ok(folder)
++}
++
++/// The name of a release's folder in the instance.
++fn disks(number: u32) -> String {
++    format!("disks-{number}")
++}
++
++/// A release's folder, open. None if its name has no folder: nothing at all,
++/// a file, or a link.
++fn release(instance: &Folder, number: u32) -> io::Result<Option<Folder>> {
++    match instance.sub(disks(number)) {
++        Err(e) if no_folder(&e) => Ok(None),
++        other => other,
++    }
+ }
+ 
+ /// A name for images: 1 to 128 of A-Z, a-z, 0-9, '.', '_' and '-'.
+@@ -394,35 +651,50 @@ impl Manifest {
+     }
+ 
+     /// Whole or not at all: a synced copy, one rename, and the folder synced.
+-    fn write(&self, instance: &Path) -> io::Result<()> {
+-        let partial = instance.join(format!(".{MANIFEST}"));
+-        if metadata(&partial)?.is_some() {
++    fn write(&self, instance: &Folder) -> io::Result<()> {
++        let partial = format!(".{MANIFEST}");
++        if instance.found(&partial)?.is_some() {
+             step();
+-            fs::remove_file(&partial)?;
++            instance.remove(&partial)?;
+         }
+         step();
+-        let mut file = File::options().write(true).create_new(true).mode(0o600).open(&partial)?;
++        let mut file = instance.create(&partial)?;
+         step();
+         file.write_all(self.text().as_bytes())?;
+         file.sync_all()?;
+         step();
+-        fs::rename(&partial, instance.join(MANIFEST))?;
++        instance.rename(&partial, MANIFEST)?;
+         step();
+-        sync_folder(instance)
++        instance.sync()
++    }
++
++    /// Writes it as what counts from now on. The rename may be done, and only
++    /// the sync after it failed. Then the disk has the change, and whoever
++    /// looks goes by the disk, so the answer does too.
++    fn save(&self, instance: &Folder) -> io::Result<()> {
++        let written = self.write(instance);
++        match written {
++            Err(e) if manifest_text(instance).ok().flatten().as_deref() != Some(self.text().as_bytes()) => Err(e),
++            _ => Ok(()),
++        }
+     }
+ }
+ 
+ /// The manifest's bytes, if there is one.
+-fn manifest_text(instance: &Path) -> io::Result<Option<Vec<u8>>> {
+-    let path = instance.join(MANIFEST);
+-    match metadata(&path)? {
++fn manifest_text(instance: &Folder) -> io::Result<Option<Vec<u8>>> {
++    match instance.found(MANIFEST)? {
+         None => return Ok(None),
+         // Nothing this engine wrote: unreadable, and never waited for.
+-        Some(found) if !found.is_file() || found.len() > MANIFEST_MAX => return Ok(Some(Vec::new())),
++        Some(found) if !found.is_file() || found.size > MANIFEST_MAX => return Ok(Some(Vec::new())),
+         Some(_) => {}
+     }
+-    match File::options().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&path) {
++    // An engine may rename a new one over it at this moment. The one that
++    // is open then has no name left, and is still what was asked for.
++    match instance.open_any(MANIFEST, libc::O_RDONLY) {
+         Ok(file) => {
++            if !file.metadata()?.is_file() {
++                return Ok(Some(Vec::new()));
++            }
+             let mut text = Vec::new();
+             file.take(MANIFEST_MAX + 1).read_to_end(&mut text)?;
+             Ok(Some(text))
+@@ -433,13 +705,12 @@ fn manifest_text(instance: &Path) -> io::Result<Option<Vec<u8>>> {
+ }
+ 
+ /// The numbers of the `disks-` folders, or of whatever has such a name. A
+-/// number that is written in another way than `folder` writes it, or that is
++/// number that is written in another way than `disks` writes it, or that is
+ /// too large, counts as 0: no manifest names that, so nobody overlooks the
+ /// folder and nobody removes it.
+-fn numbers(instance: &Path) -> io::Result<Vec<u32>> {
++fn numbers(instance: &Folder) -> io::Result<Vec<u32>> {
+     let mut found = Vec::new();
+-    for entry in fs::read_dir(instance)? {
+-        let name = entry?.file_name();
++    for name in instance.names()? {
+         let digits = name.to_str().and_then(|name| name.strip_prefix("disks-"));
+         let digits = digits.filter(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()));
+         found.extend(digits.map(|digits| digits.parse::<u32>().ok().filter(|number| number.to_string() == digits).unwrap_or(0)));
+@@ -448,40 +719,38 @@ fn numbers(instance: &Path) -> io::Result<Vec<u32>> {
+ }
+ 
+ /// Whether each folder of `ready` has everything, at the size it had.
+-fn whole(instance: &Path, ready: &Ready) -> io::Result<bool> {
+-    for release in ready.releases() {
+-        if !whole_folder(&folder(instance, release.number), ready)? {
+-            return Ok(false);
++fn whole(instance: &Folder, ready: &Ready) -> io::Result<bool> {
++    for number in ready.releases().map(|release| release.number) {
++        match release(instance, number)? {
++            Some(folder) if whole_folder(&folder, ready)? => {}
++            _ => return Ok(false),
+         }
+     }
+     Ok(true)
+ }
+ 
+-fn whole_folder(folder: &Path, ready: &Ready) -> io::Result<bool> {
+-    if !metadata(folder)?.is_some_and(|folder| folder.is_dir()) {
+-        return Ok(false);
+-    }
++fn whole_folder(folder: &Folder, ready: &Ready) -> io::Result<bool> {
+     for name in IMAGES {
+-        if !metadata(&folder.join(name))?.is_some_and(|file| plain(&file)) {
++        if !folder.found(name)?.is_some_and(|file| file.plain()) {
+             return Ok(false);
+         }
+     }
+     for ((name, _), size) in DATA.iter().zip(ready.sizes) {
+-        if !metadata(&folder.join(name))?.is_some_and(|file| plain(&file) && file.len() == size) {
++        if !folder.found(name)?.is_some_and(|file| file.plain() && file.size == size) {
+             return Ok(false);
+         }
+     }
+     Ok(true)
+ }
+ 
+-fn judge(instance: &Path, text: Option<&[u8]>) -> io::Result<Look> {
++fn judge(instance: &Folder, text: Option<&[u8]>) -> io::Result<Look> {
+     let there = numbers(instance)?;
+     let Some(text) = text else {
+         if !there.is_empty() {
+             return Ok(Look::Damaged("no-manifest"));
+         }
+         for name in OLD_LAYOUT {
+-            if metadata(&instance.join(name))?.is_some() {
++            if instance.found(name)?.is_some() {
+                 return Ok(Look::OldLayout);
+             }
+         }
+@@ -499,9 +768,10 @@ fn judge(instance: &Path, text: Option<&[u8]>) -> io::Result<Look> {
+     }
+     for number in there {
+         let removable = manifest.making == Some(number) || manifest.dropping == Some(number);
+-        let known = manifest.ready.iter().flat_map(Ready::releases).any(|release| release.number == number) || removable && metadata(&folder(instance, number))?.is_none_or(|folder| folder.is_dir());
++        // What the engine may remove has to be a folder, or it is not ours.
++        let known = manifest.ready.iter().flat_map(Ready::releases).any(|release| release.number == number) || removable && instance.found(disks(number))?.is_none_or(|folder| folder.is_folder());
+         // An older manifest calls disks unfinished that Android has run from.
+-        let ran = manifest.making == Some(number) && metadata(&folder(instance, number).join(STARTED))?.is_some();
++        let ran = manifest.making == Some(number) && release(instance, number)?.is_some_and(|folder| !matches!(folder.found(STARTED), Ok(None)));
+         if !known || ran {
+             return Ok(Look::Damaged("unknown-disks"));
+         }
+@@ -511,7 +781,7 @@ fn judge(instance: &Path, text: Option<&[u8]>) -> io::Result<Look> {
+ 
+ /// Reads the instance without its lock. An engine may change it meanwhile, so
+ /// a finding only counts if the manifest is the same afterwards.
+-fn look(instance: &Path) -> io::Result<Look> {
++fn look(instance: &Folder) -> io::Result<Look> {
+     settled(|| manifest_text(instance), |text| judge(instance, text))
+ }
+ 
+@@ -533,62 +803,84 @@ fn settled<T>(mut read: impl FnMut() -> io::Result<Option<Vec<u8>>>, mut judge:
+ /// Whether Android has certainly never run from the current disks of an update
+ /// that waits. Every doubt says that it may have: whoever hears yes here can
+ /// throw them away without asking anybody.
+-fn unstarted(instance: &Path, ready: &Ready) -> bool {
+-    let folder = folder(instance, ready.current.number);
++fn unstarted(instance: &Folder, ready: &Ready) -> bool {
++    let Ok(Some(folder)) = release(instance, ready.current.number) else { return false };
+     ready.waiting.as_ref().is_some_and(|waiting| waiting.attempts == 0)
+-        && matches!(metadata(&folder.join(STARTED)), Ok(None))
++        && matches!(folder.found(STARTED), Ok(None))
+         // The mark is missing from a folder that is there, and not with it.
+         && matches!(whole_folder(&folder, ready), Ok(true))
+ }
+ 
+-/// Whether the volume of `path`, or of the folder it will be in, clones files.
+-fn clones(path: &Path) -> bool {
+-    let Some(path) = std::path::absolute(path).ok().and_then(|path| path.ancestors().find(|path| path.exists()).map(Path::to_path_buf)) else {
+-        return false;
+-    };
+-    let Ok(path) = std::ffi::CString::new(path.into_os_string().into_encoded_bytes()) else { return false };
++/// Whether the volume of `folder` clones files.
++fn clones(folder: &Folder) -> bool {
+     #[repr(C, packed(4))]
+     struct Answer {
+         length: u32,
+         capabilities: libc::vol_capabilities_attr_t,
+     }
+     // SAFETY: both structs are plain numbers, for which zero is valid. The
+-    // call reads the path and the list, and writes no more than the answer.
++    // call reads the list, and writes no more than the answer.
+     unsafe {
+         let mut list: libc::attrlist = std::mem::zeroed();
+         list.bitmapcount = libc::ATTR_BIT_MAP_COUNT;
+         list.volattr = libc::ATTR_VOL_INFO | libc::ATTR_VOL_CAPABILITIES;
+         let mut answer: Answer = std::mem::zeroed();
+-        let done = libc::getattrlist(path.as_ptr(), (&raw mut list).cast(), (&raw mut answer).cast(), size_of::<Answer>(), 0);
++        let done = libc::fgetattrlist(folder.fd(), (&raw mut list).cast(), (&raw mut answer).cast(), size_of::<Answer>(), 0);
+         let (has, valid) = (answer.capabilities.capabilities, answer.capabilities.valid);
+         done == 0 && has[libc::VOL_CAPABILITIES_INTERFACES] & valid[libc::VOL_CAPABILITIES_INTERFACES] & libc::VOL_CAP_INT_CLONE != 0
+     }
+ }
+ 
++/// The same of the volume that a folder at `path` would be on: there is no
++/// instance, so the nearest folder above that exists answers.
++fn would_clone(path: &Path) -> bool {
++    let near = std::path::absolute(path).ok().and_then(|path| path.ancestors().find_map(|path| Folder::open_given(path).ok()));
++    near.is_some_and(|folder| clones(&folder))
++}
++
++/// Whether somebody else has `file` locked, asked with a shared lock that
++/// goes at once.
++fn taken(file: &File) -> bool {
++    match file.try_lock_shared() {
++        Ok(()) => {
++            let _ = file.unlock();
++            false
++        }
++        Err(fs::TryLockError::WouldBlock) => true,
++        Err(fs::TryLockError::Error(_)) => false,
++    }
++}
++
+ /// Whether an engine or an update holds the instance now. An app that wants
+ /// to move the folder asks this, because an engine can outlive it by half a
+-/// minute. The question is a shared lock on vm.lock that goes at once, so it
+-/// takes the instance from nobody for longer than a moment. It makes no file.
+-fn held(instance: &Path) -> bool {
+-    let file = File::options().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | O_CLOFORK).open(instance.join("vm.lock"));
+-    file.is_ok_and(|file| matches!(file.try_lock_shared(), Err(fs::TryLockError::WouldBlock)))
++/// minute. A holder has two locks, on the folder and on vm.lock, and either
++/// says so: a restore may have put another vm.lock there, which nobody has
++/// locked. The question takes the instance from nobody for longer than a
++/// moment, and makes no file.
++fn held(instance: &Folder) -> bool {
++    taken(&instance.0) || instance.open_file("vm.lock", libc::O_RDONLY | O_CLOFORK).is_ok_and(|file| taken(&file))
+ }
+ 
+ /// What `avo-vmm state` prints. Changes nothing and waits for nobody.
+ pub fn state(instance: &Path) -> io::Result<String> {
+-    let (found, unstarted) = match metadata(instance)? {
+-        Some(_) => {
+-            check_private(instance)?;
+-            // Both of the same moment, or an engine that clears up could make
+-            // used disks look unused.
+-            settled(|| manifest_text(instance), |text| {
+-                let found = judge(instance, text)?;
+-                let unstarted = matches!(&found, Look::Manifest(Manifest { ready: Some(ready), .. }) if unstarted(instance, ready));
+-                Ok((found, unstarted))
+-            })?
+-        }
+-        None => (Look::Nothing, false),
+-    };
++    match Folder::open(instance) {
++        Ok(folder) => told(&folder),
++        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(format!("state=none clone={}", if would_clone(instance) { "yes" } else { "no" })),
++        Err(e) => Err(real_folder(e)),
++    }
++}
++
++/// The line about a folder that is open. Whoever holds the instance itself
++/// lets go of its locks first: asking who holds it would take them.
++fn told(instance: &Folder) -> io::Result<String> {
++    instance.check_private()?;
++    // Both of the same moment, or an engine that clears up could make used
++    // disks look unused.
++    let (found, unstarted) = settled(|| manifest_text(instance), |text| {
++        let found = judge(instance, text)?;
++        let unstarted = matches!(&found, Look::Manifest(Manifest { ready: Some(ready), .. }) if unstarted(instance, ready));
++        Ok((found, unstarted))
++    })?;
+     let clone = if clones(instance) { "yes" } else { "no" };
+     // The last key of every line, and only there while somebody holds it.
+     let held = if held(instance) { " held=yes" } else { "" };
+@@ -622,70 +914,74 @@ pub fn state(instance: &Path) -> io::Result<String> {
+     Ok(line)
+ }
+ 
+-/// The instance is its holder's, through two locks. vm.lock is the one that
+-/// engines before this took. A restore of the folder puts a new vm.lock in
+-/// its place, which a second engine could then lock, so the folder itself is
+-/// locked as well. That lock also goes with the folder when it moves.
+-struct Lock {
+-    _file: File,
+-    _folder: File,
+-}
+-
+-fn lock(instance: &Path) -> Result<Lock, Problem> {
+-    let busy = || Problem::Refused("busy", "another engine uses it".into());
+-    let folder = File::options().read(true).custom_flags(libc::O_NOFOLLOW | O_CLOFORK).open(instance)?;
+-    match folder.try_lock() {
+-        Ok(()) => {}
+-        Err(fs::TryLockError::WouldBlock) => return Err(busy()),
+-        Err(fs::TryLockError::Error(e)) => return Err(e.into()),
+-    }
+-    let file = File::options().write(true).create(true).truncate(false).mode(0o600)
+-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | O_CLOFORK).open(instance.join("vm.lock"))?;
+-    let found = file.metadata()?;
+-    if !found.is_file() || found.nlink() != 1 {
+-        return Err(io::Error::other("invalid instance lock").into());
+-    }
+-    // `state` holds a shared lock for the moment of its question. That is no
+-    // engine, so a start looks again a few times before it gives up.
++/// Takes a lock that nobody but `state` should have. That holds a shared one
++/// for the moment of its question and is no engine, so a start looks again a
++/// few times before it gives up.
++fn take(file: &File) -> Result<(), Problem> {
+     for _ in 0..20 {
+         match file.try_lock() {
+-            Ok(()) => return Ok(Lock { _file: file, _folder: folder }),
++            Ok(()) => return Ok(()),
+             Err(fs::TryLockError::WouldBlock) => std::thread::sleep(std::time::Duration::from_millis(5)),
+             Err(fs::TryLockError::Error(e)) => return Err(e.into()),
+         }
+     }
+-    Err(busy())
++    Err(Problem::Refused("busy", "another engine uses it".into()))
++}
++
++/// The instance is its holder's, through two locks. The first is on the
++/// folder itself, the one that is open, and goes with it wherever it moves.
++/// vm.lock is the one that engines before this took, so it is taken too. A
++/// restore of the folder puts a new vm.lock in its place, which a second
++/// engine could lock, and that is why it does not do alone. The folder's lock
++/// lasts as long as the `Folder`, and the other as long as the file from here.
++fn lock(instance: &Folder) -> Result<File, Problem> {
++    take(&instance.0)?;
++    let file = instance.open_file("vm.lock", libc::O_WRONLY | libc::O_CREAT | O_CLOFORK).map_err(|e| io::Error::new(e.kind(), format!("vm.lock: {e}")))?;
++    take(&file)?;
++    Ok(file)
+ }
+ 
+ /// Finds the instance's disks, or makes them for a first start.
+ pub fn prepare(request: &Request) -> Result<Instance, Problem> {
+-    let instance = request.instance;
+-    private_directory(instance)?;
++    let instance = private_directory(request.instance)?;
+     // Before the lock, which makes vm.lock: an instance that is refused
+     // stays exactly as it is. Under the lock once more, for good.
+-    checked(instance)?;
+-    let lock = lock(instance)?;
+-    let manifest = checked(instance)?;
++    checked(&instance)?;
++    let lock = lock(&instance)?;
++    let manifest = checked(&instance)?;
+     same_boot_state(&manifest, &request.boot)?;
+-    let mut manifest = clear(instance, manifest)?;
++    let mut manifest = clear(&instance, manifest)?;
+     if manifest.ready.is_none() {
+-        let made = make(request, &mut manifest);
++        let made = Images::open(request.images).and_then(|images| make(&instance, &images, request, &mut manifest));
+         if made.is_err() {
+             // The next start would do it too. The first problem counts.
+-            let _ = clear(instance, manifest.clone());
++            let _ = clear(&instance, manifest.clone());
+         }
+         made?;
+     }
++    let ready = manifest.ready.as_ref().expect("found or made above");
++    let number = ready.current.number;
++    // The disks of this start, held from here on like the instance. They
++    // were whole a moment ago, by their name. Now it is this folder that is.
++    let disks = match release(&instance, number)? {
++        Some(disks) if whole_folder(&disks, ready)? => disks,
++        _ => return Err(Problem::Refused("damaged", "a disk is missing or has another size. Restore the whole folder".into())),
++    };
+     let held = Held { manifest, running: Indexes::new(), counted: false, asked: false, begun: false };
+-    Ok(Instance { folder: instance.into(), held: Mutex::new(held), _lock: lock })
++    Ok(Instance { folder: Arc::new(instance), disks: Arc::new(disks), number, held: Mutex::new(held), _lock: lock })
+ }
+ 
+ /// An instance that starts. It is this process's until that ends, and only one
+ /// thread at a time changes it.
+ pub struct Instance {
+-    folder: PathBuf,
++    /// The instance's folder, open and locked since `prepare`. Whatever this
++    /// process reads, writes or removes in the instance, it reaches from here.
++    folder: Arc<Folder>,
++    /// The folder with the images and disks of this start, likewise.
++    disks: Arc<Folder>,
++    number: u32,
+     held: Mutex<Held>,
+-    _lock: Lock,
++    _lock: File,
+ }
+ 
+ struct Held {
+@@ -706,22 +1002,15 @@ impl Held {
+     }
+ 
+     /// Changes the manifest, on the disk first.
+-    fn change(&mut self, instance: &Path, change: impl FnOnce(&mut Manifest)) -> io::Result<()> {
++    fn change(&mut self, instance: &Folder, change: impl FnOnce(&mut Manifest)) -> io::Result<()> {
+         let mut manifest = self.manifest.clone();
+         change(&mut manifest);
+-        if let Err(e) = manifest.write(instance) {
+-            // The rename may be done, and only the sync after it failed. Then
+-            // the disk has the change, and the next start goes by the disk.
+-            let there = manifest_text(instance).ok().flatten();
+-            if there.as_deref() != Some(manifest.text().as_bytes()) {
+-                return Err(e);
+-            }
+-        }
++        manifest.save(instance)?;
+         self.manifest = manifest;
+         Ok(())
+     }
+ 
+-    fn count(&mut self, instance: &Path, counts: bool) -> io::Result<()> {
++    fn count(&mut self, instance: &Folder, counts: bool) -> io::Result<()> {
+         if self.ready().waiting.is_some() && self.counted != counts {
+             self.change(instance, |manifest| {
+                 let waiting = manifest.ready.as_mut().and_then(|ready| ready.waiting.as_mut()).expect("looked above");
+@@ -734,9 +1023,20 @@ impl Held {
+ }
+ 
+ impl Instance {
++    /// The instance's folder, for its logs and whatever else the engine keeps
++    /// beside the disks.
++    pub fn folder(&self) -> &Arc<Folder> {
++        &self.folder
++    }
++
+     /// The folder with the images and disks to start.
+-    pub fn disks(&self) -> PathBuf {
+-        folder(&self.folder, self.held.lock().unwrap().ready().current.number)
++    pub fn disks(&self) -> &Arc<Folder> {
++        &self.disks
++    }
++
++    /// The number of that folder.
++    pub fn number(&self) -> u32 {
++        self.number
+     }
+ 
+     /// Whether an update waits for `confirm`.
+@@ -744,23 +1044,22 @@ impl Instance {
+         self.held.lock().unwrap().ready().waiting.is_some()
+     }
+ 
+-    /// Whether the path still leads to the folder that this process locked.
+-    /// Both locks go along when an app moves the folder under a running
+-    /// engine. The path does not: it may lead nowhere then, or to another
+-    /// instance. Nothing is written or removed there.
+-    fn in_place(&self) -> io::Result<()> {
+-        let (held, there) = (self._lock._folder.metadata()?, fs::symlink_metadata(&self.folder)?);
+-        if (held.dev(), held.ino()) != (there.dev(), there.ino()) {
+-            return Err(io::Error::other("the instance folder was moved or replaced while the engine ran"));
++    /// Whether the instance is still what it was, before a guest starts
++    /// again: sound, with the manifest this process wrote last, and with the
++    /// disks it has open under their name.
++    pub fn check(&self) -> Result<(), Problem> {
++        let held = self.held.lock().unwrap();
++        let same = checked(&self.folder)? == held.manifest && self.folder.found(disks(self.number))?.is_some_and(|found| self.disks.is(&found).unwrap_or(false));
++        if !same {
++            return Err(Problem::Refused("damaged", "the instance changed while the engine ran. Start it again".into()));
+         }
+         Ok(())
+     }
+ 
+     /// Comes right before Android runs, from images with these indexes.
+     pub fn begin(&self, running: Indexes) -> io::Result<()> {
+-        self.in_place()?;
+         // From here on the folder holds somebody's data.
+-        mark_started(&self.disks())?;
++        mark_started(&self.disks)?;
+         let mut held = self.held.lock().unwrap();
+         (held.running, held.begun) = (running, true);
+         let counts = !held.asked;
+@@ -772,7 +1071,7 @@ impl Instance {
+     pub fn asked_to_stop(&self) {
+         let mut held = self.held.lock().unwrap();
+         held.asked = true;
+-        if let Err(e) = self.in_place().and_then(|()| held.count(&self.folder, false)) {
++        if let Err(e) = held.count(&self.folder, false) {
+             eprintln!("[vmm] this start counts as a failed one: {e}");
+         }
+     }
+@@ -792,7 +1091,6 @@ impl Instance {
+         if !held.begun {
+             return Err("Android has not started from these disks yet".into());
+         }
+-        self.in_place().map_err(|e| format!("not saved: {e}"))?;
+         let running = held.running.clone();
+         let saved = held.change(&self.folder, |manifest| {
+             let ready = manifest.ready.as_mut().expect("looked above");
+@@ -813,70 +1111,86 @@ impl Instance {
+     }
+ }
+ 
+-/// An instance that is there, for a change to it that no engine makes.
+-fn open(instance: &Path, boot: &Boot) -> Result<(Lock, Manifest, Ready), Problem> {
++/// An instance that is there, for a change to it that no engine makes: its
++/// folder, open and locked, and the lock on vm.lock.
++fn open(path: &Path, boot: &Boot) -> Result<(Folder, File, Manifest, Ready), Problem> {
+     if *boot == Boot::Orange {
+         return Err(Problem::Update("developer", "this engine starts any image, so it cannot tell a good update".into()));
+     }
+     let none = || Problem::Refused("none", "there is no instance in this folder".into());
+-    metadata(instance)?.ok_or_else(none)?;
+-    check_private(instance)?;
+-    if checked(instance)?.ready.is_none() {
++    let instance = match Folder::open(path) {
++        Ok(instance) => instance,
++        Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(none()),
++        Err(e) => return Err(real_folder(e).into()),
++    };
++    instance.check_private()?;
++    if checked(&instance)?.ready.is_none() {
+         return Err(none());
+     }
+-    let lock = lock(instance)?;
+-    let manifest = checked(instance)?;
++    let lock = lock(&instance)?;
++    let manifest = checked(&instance)?;
+     same_boot_state(&manifest, boot)?;
+     let ready = manifest.ready.clone().ok_or_else(none)?;
+-    Ok((lock, manifest, ready))
++    Ok((instance, lock, manifest, ready))
++}
++
++/// What `state` says about an instance that an update or a going back has
++/// just changed: about the folder they worked in, wherever its path leads by
++/// now. Their locks go first.
++fn changed(instance: Folder, lock: File) -> Result<String, Problem> {
++    drop(lock);
++    instance.0.unlock()?;
++    Ok(told(&instance)?)
+ }
+ 
+ /// Puts a new release beside the one that is there, to start from now on.
+-pub fn update(update: &Update) -> Result<(), Problem> {
+-    let instance = update.instance;
+-    let (_lock, manifest, ready) = open(instance, &update.boot)?;
++/// Gives the new state of the instance.
++pub fn update(update: &Update) -> Result<String, Problem> {
++    let (instance, lock, manifest, ready) = open(update.instance, &update.boot)?;
+     if ready.waiting.is_some() {
+         return Err(Problem::Update("pending", "another update waits. Confirm it or go back first".into()));
+     }
+-    if !clones(instance) {
++    if !clones(&instance) {
+         return Err(no_clone());
+     }
+-    let mut manifest = clear(instance, manifest)?;
+-    room(to_copy(update.images, instance)?, free(instance)?)?;
+-    let made = add(update, &mut manifest, ready);
++    let mut manifest = clear(&instance, manifest)?;
++    let images = Images::open(update.images)?;
++    room(to_copy(&images, &instance)?, free(&instance)?)?;
++    let made = add(&instance, &images, update, &mut manifest, ready);
+     if made.is_err() {
+-        let _ = clear(instance, manifest);
++        let _ = clear(&instance, manifest);
+     }
+     made.map_err(|problem| match problem {
+         Problem::Io(e) if e.kind() == io::ErrorKind::StorageFull => Problem::Update("no-space", format!("the disk ran full: {e}")),
+         other => other,
+-    })
++    })?;
++    changed(instance, lock)
+ }
+ 
+-fn add(update: &Update, manifest: &mut Manifest, ready: Ready) -> Result<(), Problem> {
+-    let old = folder(update.instance, ready.current.number);
+-    let (new, ()) = build(update.instance, update.images, manifest, |folder| {
++fn add(instance: &Folder, images: &Images, update: &Update, manifest: &mut Manifest, ready: Ready) -> Result<(), Problem> {
++    let old = release(instance, ready.current.number)?.ok_or_else(|| io::Error::other("the current disks are gone"))?;
++    let (new, folder, ()) = build(instance, images, manifest, |folder| {
+         DATA.iter().try_for_each(|(name, _)| {
+             eprintln!("[vmm] cloning {name}");
+-            clone(&old.join(name), &folder.join(name))
++            clone(&old, folder, name)
+         })
+     })?;
+-    let found = (update.check)(&folder(update.instance, new), &ready.rollback)?;
++    let found = (update.check)(&folder, &ready.rollback)?;
+     if let Some(why) = older(found.facts.as_ref(), ready.current.facts.as_ref()) {
+         return Err(Problem::Update("older", why));
+     }
+     let current = Release { number: new, label: update.label.into(), vbmeta: found.vbmeta, facts: found.facts };
+     let waiting = Some(Waiting { previous: ready.current, attempts: 0 });
+     *manifest = Manifest { last: new, ready: Some(Ready { current, waiting, ..ready }), ..Manifest::default() };
+-    Ok(manifest.write(update.instance)?)
++    Ok(manifest.write(instance)?)
+ }
+ 
+ /// Makes the release from before the update the current one again, and throws
+ /// the new disks away. With `if_unstarted` only if those have that number and
+ /// Android has certainly never run from them: then nobody has to be asked.
+-pub fn revert(instance: &Path, boot: &Boot, check: Check, if_unstarted: Option<u32>) -> Result<(), Problem> {
++pub fn revert(instance: &Path, boot: &Boot, check: Check, if_unstarted: Option<u32>) -> Result<String, Problem> {
+     let not_unused = |why: String| Problem::Update("not-unused", why);
+-    let (_lock, manifest, ready) = open(instance, boot).map_err(|problem| match problem {
++    let (instance, lock, manifest, ready) = open(instance, boot).map_err(|problem| match problem {
+         // Disks that nobody can judge are not certainly unused.
+         Problem::Refused("damaged", why) if if_unstarted.is_some() => not_unused(why),
+         Problem::Io(e) if if_unstarted.is_some() => not_unused(e.to_string()),
+@@ -890,23 +1204,24 @@ pub fn revert(instance: &Path, boot: &Boot, check: Check, if_unstarted: Option<u
+         if ready.current.number != number {
+             return Err(not_unused(format!("the current disks are {}", ready.current.number)));
+         }
+-        if !unstarted(instance, &ready) {
++        if !unstarted(&instance, &ready) {
+             return Err(not_unused("Android may have run from these disks. Ask before going back".into()));
+         }
+     }
+-    let found = check(&folder(instance, previous.number), &ready.rollback)?;
++    let before = release(&instance, previous.number)?.ok_or_else(|| io::Error::other("the disks from before are gone"))?;
++    let found = check(&before, &ready.rollback)?;
+     if found.vbmeta != previous.vbmeta {
+         return Err(another_release());
+     }
+     let dropping = Some(ready.current.number);
+     let ready = Some(Ready { current: previous, waiting: None, ..ready });
+-    let manifest = Manifest { dropping, ready, ..clear(instance, manifest)? };
+-    manifest.write(instance)?;
++    let manifest = Manifest { dropping, ready, ..clear(&instance, manifest)? };
++    manifest.write(&instance)?;
+     // It is done. The next start clears up otherwise.
+-    if let Err(e) = clear(instance, manifest) {
++    if let Err(e) = clear(&instance, manifest) {
+         eprintln!("[vmm] the new disks are still there: {e}");
+     }
+-    Ok(())
++    changed(instance, lock)
+ }
+ 
+ fn another_release() -> Problem {
+@@ -932,15 +1247,44 @@ fn no_clone() -> Problem {
+     Problem::Update("no-clone", "this volume cannot clone files. APFS can".into())
+ }
+ 
++/// A folder of images that somebody gives us, open, and its path for what
++/// people read.
++struct Images<'a> {
++    folder: Folder,
++    path: &'a Path,
++}
++
++impl Images<'_> {
++    fn open(path: &Path) -> Result<Images<'_>, Problem> {
++        let folder = Folder::open_given(path).map_err(|e| named(path, e))?;
++        Ok(Images { folder, path })
++    }
++
++    fn named(&self, name: &str, e: io::Error) -> io::Error {
++        io::Error::new(e.kind(), format!("{}/{name}: {e}", self.path.display()))
++    }
++
++    /// One of them, open: a plain file with something in it, and no other
++    /// name. Whoever copies it copies what was looked at here.
++    fn image(&self, name: &str) -> io::Result<(File, fs::Metadata)> {
++        let links = |e: io::Error| if e.raw_os_error() == Some(libc::ELOOP) { io::Error::other("must be a nonempty regular file without links") } else { e };
++        let file = self.folder.open_any(name, libc::O_RDONLY).map_err(|e| self.named(name, links(e)))?;
++        let found = file.metadata()?;
++        if !plain(&found) {
++            return Err(self.named(name, io::Error::other("must be a nonempty regular file without links")));
++        }
++        Ok((file, found))
++    }
++}
++
+ /// Bytes of `images` that have to be written again, not cloned.
+-fn to_copy(images: &Path, instance: &Path) -> io::Result<u64> {
+-    let volume = fs::metadata(instance)?.dev();
++fn to_copy(images: &Images, instance: &Folder) -> io::Result<u64> {
++    let volume = instance.0.metadata()?.dev();
+     let mut bytes = 0;
+     for name in IMAGES {
+-        let path = images.join(name);
+-        let found = image(&path)?;
++        let (file, found) = images.image(name)?;
+         // A sparse image is about as long as what it unpacks to takes.
+-        bytes += if sparse::is_sparse(&path).map_err(|e| named(&path, e))? {
++        bytes += if sparse::is_sparse(&file).map_err(|e| images.named(name, e))? {
+             found.len()
+         } else if found.dev() != volume {
+             found.blocks() * 512
+@@ -951,18 +1295,15 @@ fn to_copy(images: &Path, instance: &Path) -> io::Result<u64> {
+     Ok(bytes)
+ }
+ 
+-fn free(path: &Path) -> io::Result<u64> {
++fn free(instance: &Folder) -> io::Result<u64> {
+     #[cfg(test)]
+     if let Some(free) = tests::FREE.get() {
+         return Ok(free);
+     }
+-    let path = c_path(path)?;
+-    // SAFETY: a C string, and a struct of plain numbers for the answer.
++    // SAFETY: an open folder, and a struct of plain numbers for the answer.
+     unsafe {
+         let mut answer: libc::statvfs = std::mem::zeroed();
+-        if libc::statvfs(path.as_ptr(), &mut answer) != 0 {
+-            return Err(io::Error::last_os_error());
+-        }
++        done(libc::fstatvfs(instance.fd(), &mut answer))?;
+         Ok(answer.f_bavail as u64 * answer.f_frsize as u64)
+     }
+ }
+@@ -976,21 +1317,19 @@ fn room(copied: u64, free: u64) -> Result<(), Problem> {
+ }
+ 
+ /// A clone and never a copy: two copies of the data may not fit.
+-fn clone(source: &Path, target: &Path) -> Result<(), Problem> {
++fn clone(old: &Folder, new: &Folder, name: &str) -> Result<(), Problem> {
++    let named = |e: io::Error| io::Error::new(e.kind(), format!("{name}: {e}"));
++    let source = old.file(name).map_err(named)?;
+     // An engine that was killed may have left writes behind.
+-    File::open(source)?.sync_all()?;
+-    let (from, to) = (c_path(source)?, c_path(target)?);
++    source.sync_all()?;
++    let to = one_name(name.as_ref())?;
+     step();
+-    // SAFETY: two C strings.
+-    if unsafe { libc::clonefile(from.as_ptr(), to.as_ptr(), 0) } != 0 {
++    // SAFETY: an open file, an open folder and a C string.
++    if unsafe { libc::fclonefileat(source.as_raw_fd(), new.fd(), to.as_ptr(), 0) } != 0 {
+         let e = io::Error::last_os_error();
+-        return Err(if e.raw_os_error() == Some(libc::ENOTSUP) { no_clone() } else { named(source, e).into() });
++        return Err(if e.raw_os_error() == Some(libc::ENOTSUP) { no_clone() } else { named(e).into() });
+     }
+-    Ok(File::open(target)?.sync_all()?)
+-}
+-
+-fn c_path(path: &Path) -> io::Result<std::ffi::CString> {
+-    Ok(std::ffi::CString::new(path.as_os_str().as_encoded_bytes())?)
++    Ok(new.file(name)?.sync_all()?)
+ }
+ 
+ fn named(path: &Path, e: io::Error) -> io::Error {
+@@ -998,7 +1337,7 @@ fn named(path: &Path, e: io::Error) -> io::Error {
+ }
+ 
+ /// The manifest of an instance that is sound, or a new one.
+-fn checked(instance: &Path) -> Result<Manifest, Problem> {
++fn checked(instance: &Folder) -> Result<Manifest, Problem> {
+     let refused = |word, why: &str| Err(Problem::Refused(word, why.into()));
+     match look(instance)? {
+         Look::Manifest(manifest) => Ok(manifest),
+@@ -1012,11 +1351,6 @@ fn checked(instance: &Path) -> Result<Manifest, Problem> {
+     }
+ }
+ 
+-/// Whether the instance is still what it was, before a guest starts again.
+-pub fn check(instance: &Path) -> Result<(), Problem> {
+-    checked(instance).map(drop)
+-}
+-
+ /// A boot state is for good: Android could not read its data in another.
+ fn same_boot_state(manifest: &Manifest, is: &Boot) -> Result<(), Problem> {
+     let was = match &manifest.ready {
+@@ -1032,26 +1366,26 @@ fn same_boot_state(manifest: &Manifest, is: &Boot) -> Result<(), Problem> {
+ }
+ 
+ /// Removes the folders that `manifest` gives up, and then says so.
+-fn clear(instance: &Path, manifest: Manifest) -> io::Result<Manifest> {
++fn clear(instance: &Folder, manifest: Manifest) -> io::Result<Manifest> {
+     let gone: Vec<u32> = [manifest.making, manifest.dropping].into_iter().flatten().collect();
+     if gone.is_empty() {
+         return Ok(manifest);
+     }
+     for number in gone {
+-        let folder = folder(instance, number);
+-        if metadata(&folder)?.is_none() {
+-            continue;
+-        }
+-        eprintln!("[vmm] removing {}", folder.display());
+-        for entry in fs::read_dir(&folder)? {
++        let name = disks(number);
++        // Only a folder, held open, and what is in that. A link under the
++        // name is an error, and wherever it leads stays as it is.
++        let Some(folder) = instance.sub(&name)? else { continue };
++        eprintln!("[vmm] removing {name}");
++        for entry in folder.names()? {
+             step();
+-            fs::remove_file(entry?.path())?;
++            folder.remove(&entry)?;
+         }
+         step();
+-        fs::remove_dir(&folder)?;
++        instance.remove_folder(&name, &folder)?;
+     }
+     step();
+-    sync_folder(instance)?;
++    instance.sync()?;
+     let manifest = Manifest { making: None, dropping: None, ..manifest };
+     manifest.write(instance)?;
+     Ok(manifest)
+@@ -1060,78 +1394,66 @@ fn clear(instance: &Path, manifest: Manifest) -> io::Result<Manifest> {
+ /// Makes a folder with `images`, and with the data disks that `data` puts
+ /// there. The manifest names it before it is there, as one to remove. Whoever
+ /// calls this turns it into a release.
+-fn build<T>(instance: &Path, images: &Path, manifest: &mut Manifest, data: impl FnOnce(&Path) -> Result<T, Problem>) -> Result<(u32, T), Problem> {
++fn build<T>(instance: &Folder, images: &Images, manifest: &mut Manifest, data: impl FnOnce(&Folder) -> Result<T, Problem>) -> Result<(u32, Folder, T), Problem> {
+     let number = manifest.last.checked_add(1).ok_or_else(|| io::Error::other("no numbers for disks are left"))?;
+     *manifest = Manifest { last: number, making: Some(number), ..manifest.clone() };
+     manifest.write(instance)?;
+-    let folder = folder(instance, number);
+     step();
+-    fs::DirBuilder::new().mode(0o700).create(&folder)?;
++    let folder = instance.make(&disks(number))?;
+     for name in IMAGES {
+         eprintln!("[vmm] preparing {name}");
+-        copy(&images.join(name), &folder.join(name))?;
++        copy(images, &folder, name)?;
+     }
+     let data = data(&folder)?;
+     step();
+-    sync_folder(&folder)?;
+-    sync_folder(instance)?;
+-    Ok((number, data))
++    folder.sync()?;
++    instance.sync()?;
++    Ok((number, folder, data))
+ }
+ 
+ /// Makes the first disks.
+-fn make(request: &Request, manifest: &mut Manifest) -> Result<(), Problem> {
+-    let (number, sizes) = build(request.instance, request.images, manifest, |folder| {
++fn make(instance: &Folder, images: &Images, request: &Request, manifest: &mut Manifest) -> Result<(), Problem> {
++    let (number, folder, sizes) = build(instance, images, manifest, |folder| {
+         let mut sizes = [0; 4];
+         for ((name, fixed), size) in DATA.iter().zip(&mut sizes) {
+             eprintln!("[vmm] preparing {name}");
+-            let target = folder.join(name);
+             *size = match if *name == "userdata.img" { request.data_size } else { *fixed } {
+                 Some(size) => {
+                     step();
+-                    let file = File::options().write(true).create_new(true).mode(0o600).open(&target)?;
++                    let file = folder.create(name)?;
+                     file.set_len(size)?;
+                     file.sync_all()?;
+                     size
+                 }
+-                None => copy(&request.images.join(name), &target)?,
++                None => copy(images, folder, name)?,
+             };
+         }
+         Ok(sizes)
+     })?;
+     // Nothing older has run here, so the indexes begin with this release's.
+-    let found = (request.check)(&folder(request.instance, number), &Indexes::new())?;
++    let found = (request.check)(&folder, &Indexes::new())?;
+     let current = Release { number, label: request.label.into(), vbmeta: found.vbmeta, facts: found.facts };
+     let ready = Ready { current, waiting: None, boot: request.boot.clone(), sizes, rollback: found.rollback };
+     *manifest = Manifest { last: number, ready: Some(ready), ..Manifest::default() };
+-    Ok(manifest.write(request.instance)?)
+-}
+-
+-/// What the file system says about an image that somebody gives us.
+-fn image(path: &Path) -> io::Result<fs::Metadata> {
+-    let found = fs::symlink_metadata(path).map_err(|e| named(path, e))?;
+-    if !plain(&found) {
+-        return Err(named(path, io::Error::other("must be a nonempty regular file without links")));
+-    }
+-    Ok(found)
++    Ok(manifest.write(instance)?)
+ }
+ 
+ /// Copies an image, which may be a sparse one, and gives its size.
+-fn copy(source: &Path, target: &Path) -> io::Result<u64> {
+-    let named = |e| named(source, e);
+-    let found = image(source)?;
++fn copy(images: &Images, target: &Folder, name: &str) -> io::Result<u64> {
++    let named = |e| images.named(name, e);
++    let (source, found) = images.image(name)?;
+     step();
+-    let size = if sparse::is_sparse(source).map_err(named)? {
+-        sparse::unsparse(source, target).map_err(named)?
++    let size = if sparse::is_sparse(&source).map_err(named)? {
++        sparse::unsparse(&source, &mut target.create(name)?).map_err(named)?
+     } else {
++        clone_or_copy(&source, target, name).map_err(named)?;
+         // Either keeps the mode of the image. The folder is private.
+-        clone_or_copy(source, target).map_err(named)?;
+-        let copied = File::open(target)?;
++        let copied = target.file(name)?;
+         copied.set_permissions(fs::Permissions::from_mode(0o600))?;
+         copied.sync_all()?;
+         found.len()
+     };
+-    let copied = fs::symlink_metadata(target)?;
+-    if !plain(&copied) || copied.len() != size {
++    if !target.found(name)?.is_some_and(|copied| copied.plain() && copied.size == size) {
+         return Err(named(io::Error::other("the copy is not complete")));
+     }
+     Ok(size)
+@@ -1139,32 +1461,31 @@ fn copy(source: &Path, target: &Path) -> io::Result<u64> {
+ 
+ /// An APFS clone, or on another volume a copy without the holes: a raw
+ /// super.img is 8 GiB long, and three quarters of that are holes.
+-fn clone_or_copy(source: &Path, target: &Path) -> io::Result<()> {
+-    let (from, to) = (c_path(source)?, c_path(target)?);
+-    // SAFETY: two C strings, and no state.
+-    let done = unsafe {
+-        libc::clonefile(from.as_ptr(), to.as_ptr(), 0) == 0 || copy_data(&from, &to) == 0
+-    };
+-    if done { Ok(()) } else { Err(io::Error::last_os_error()) }
++fn clone_or_copy(source: &File, target: &Folder, name: &str) -> io::Result<()> {
++    let to = one_name(name.as_ref())?;
++    // SAFETY: an open file, an open folder and a C string.
++    if unsafe { libc::fclonefileat(source.as_raw_fd(), target.fd(), to.as_ptr(), 0) } == 0 {
++        return Ok(());
++    }
++    copy_data(source, &target.create(name)?)
+ }
+ 
+-/// # Safety
+-/// Both have to be C strings, as they are.
+-unsafe fn copy_data(from: &std::ffi::CStr, to: &std::ffi::CStr) -> libc::c_int {
+-    let flags = libc::COPYFILE_DATA | libc::COPYFILE_DATA_SPARSE | libc::COPYFILE_EXCL;
+-    unsafe { libc::copyfile(from.as_ptr(), to.as_ptr(), std::ptr::null_mut(), flags) }
++/// The data of an open file into a new one, both from their start.
++fn copy_data(source: &File, target: &File) -> io::Result<()> {
++    let flags = libc::COPYFILE_DATA | libc::COPYFILE_DATA_SPARSE;
++    // SAFETY: two open files, and no state.
++    done(unsafe { libc::fcopyfile(source.as_raw_fd(), target.as_raw_fd(), std::ptr::null_mut(), flags) }).map(drop)
+ }
+ 
+ /// Marks `disks` as holding somebody's data.
+-fn mark_started(disks: &Path) -> io::Result<()> {
+-    let mark = disks.join(STARTED);
+-    if metadata(&mark)?.is_some() {
++fn mark_started(disks: &Folder) -> io::Result<()> {
++    if disks.found(STARTED)?.is_some() {
+         return Ok(());
+     }
+     step();
+-    File::options().write(true).create_new(true).mode(0o600).open(&mark)?.sync_all()?;
++    disks.create(STARTED)?.sync_all()?;
+     step();
+-    sync_folder(disks)
++    disks.sync()
+ }
+ 
+ #[cfg(test)]
+diff --git a/engine/hvf/vmm/src/instance/tests.rs b/engine/hvf/vmm/src/instance/tests.rs
+index 39ffd4bb12b7f4108e26e5092bc03e8a7f759b40..e74c289a95958e75e15db62b6eae25e9c2d5a596 100644
+--- a/engine/hvf/vmm/src/instance/tests.rs
++++ b/engine/hvf/vmm/src/instance/tests.rs
+@@ -3,8 +3,9 @@
+ //! yet needs a model instead.
+ 
+ use super::*;
+-use std::cell::Cell;
++use std::cell::{Cell, RefCell};
+ use std::panic::AssertUnwindSafe;
++use std::path::PathBuf;
+ 
+ mod updates;
+ 
+@@ -15,11 +16,25 @@ thread_local! {
+     pub static SYNC_FAILS: Cell<bool> = const { Cell::new(false) };
+     /// Changes this thread may still make before it crashes.
+     static LEFT: Cell<Option<u32>> = const { Cell::new(None) };
++    /// What somebody else does right before a change of this thread, and
++    /// how many changes come before that one.
++    static OTHER: RefCell<Option<(u32, Box<dyn FnOnce()>)>> = const { RefCell::new(None) };
+ }
+ 
+ struct Crash;
+ 
+ pub fn step() {
++    let due = OTHER.with_borrow_mut(|other| match other {
++        Some((0, _)) => other.take().map(|(_, does)| does),
++        Some((before, _)) => {
++            *before -= 1;
++            None
++        }
++        None => None,
++    });
++    if let Some(does) = due {
++        does();
++    }
+     let left = LEFT.get();
+     LEFT.set(left.map(|left| left.wrapping_sub(1)));
+     if left == Some(0) {
+@@ -39,6 +54,25 @@ fn crash<T>(at: u32, work: impl FnOnce() -> T) -> Option<T> {
+     }
+ }
+ 
++/// Where a release's folder is, for a test that puts things there itself.
++fn folder(instance: &Path, number: u32) -> PathBuf {
++    instance.join(disks(number))
++}
++
++/// A folder as the engine has it.
++fn opened(path: &Path) -> Folder {
++    Folder::open(path).unwrap()
++}
++
++/// Runs `work`, with `other` right before its `at`th change: what an app or
++/// a restore does to the folder while an engine is in the middle of
++/// something. Also says whether `work` got that far.
++fn meanwhile<T>(at: u32, other: impl FnOnce() + 'static, work: impl FnOnce() -> T) -> (T, bool) {
++    OTHER.set(Some((at, Box::new(other))));
++    let done = work();
++    (done, OTHER.take().is_none())
++}
++
+ struct Place {
+     root: PathBuf,
+     images: PathBuf,
+@@ -83,7 +117,7 @@ impl Place {
+     fn start(&self) -> PathBuf {
+         let instance = prepare(&self.request()).unwrap();
+         instance.begin(Indexes::new()).unwrap();
+-        instance.disks()
++        folder(&self.instance, instance.number())
+     }
+ 
+     fn state(&self) -> String {
+@@ -140,8 +174,8 @@ impl Drop for Place {
+ }
+ 
+ /// Finds nothing but the digest, like the developer engine.
+-fn unsigned(images: &Path, _: &Indexes) -> Result<Identity, Problem> {
+-    let vbmeta = fs::read(images.join("vbmeta.img"))?;
++fn unsigned(images: &Folder, _: &Indexes) -> Result<Identity, Problem> {
++    let vbmeta = images.read("vbmeta.img")?;
+     if !vbmeta.starts_with(b"AVB0") {
+         return Err(io::Error::other("no vbmeta struct").into());
+     }
+@@ -195,7 +229,7 @@ fn a_first_start_makes_the_instance_and_later_ones_find_it() {
+         ..place.request()
+     })
+     .unwrap();
+-    assert_eq!((again.disks(), place.everything()), (disks, before));
++    assert_eq!((folder(&place.instance, again.number()), place.everything()), (disks, before));
+ }
+ 
+ #[test]
+@@ -232,7 +266,7 @@ fn new_files_are_private_whatever_the_images_are() {
+     })
+     .unwrap();
+     instance.begin(Indexes::new()).unwrap();
+-    let disks = instance.disks();
++    let disks = folder(&place.instance, instance.number());
+     assert_eq!(fs::read(disks.join("vbmeta.img")).unwrap(), raw);
+     assert_eq!(
+         fs::metadata(disks.join("userdata.img")).unwrap().len(),
+@@ -282,7 +316,7 @@ fn a_crash_at_any_moment_leaves_no_instance_or_a_whole_one() {
+             fs::read(place.images.join("boot.img")).unwrap()
+         );
+         assert_eq!(
+-            numbers(&place.instance).unwrap().len(),
++            numbers(&opened(&place.instance)).unwrap().len(),
+             1,
+             "{at}: nothing is left behind"
+         );
+@@ -364,7 +398,7 @@ fn a_folder_goes_only_if_the_manifest_gives_it_up() {
+         let _ = crash(at, || prepare(&place.request()));
+     }
+     assert_eq!(place.start(), disks(3));
+-    assert_eq!(numbers(&place.instance).unwrap(), [3]);
++    assert_eq!(numbers(&opened(&place.instance)).unwrap(), [3]);
+     assert_eq!(place.manifest(), Manifest { making: None, dropping: None, ..manifest }.text());
+ }
+ 
+@@ -453,7 +487,7 @@ fn disks_that_changed_outside_are_noticed() {
+         .unwrap();
+     place.is_refused("state=damaged reason=disks", "damaged");
+     assert!(matches!(
+-        check(&place.instance),
++        checked(&opened(&place.instance)),
+         Err(Problem::Refused("damaged", _))
+     ));
+ }
+@@ -496,7 +530,7 @@ fn an_instance_stays_in_its_boot_state() {
+     assert!(why.contains("orange") && why.contains("green"), "{why}");
+     assert_eq!(place.everything(), before);
+     // One that a verifying engine made says more.
+-    let Look::Manifest(manifest) = look(&place.instance).unwrap() else {
++    let Look::Manifest(manifest) = look(&opened(&place.instance)).unwrap() else {
+         panic!()
+     };
+     let ready = manifest.ready.clone().unwrap();
+@@ -583,7 +617,7 @@ fn a_first_start_that_fails_leaves_nothing_in_the_way() {
+         assert_eq!(
+             (
+                 place.state().as_str(),
+-                numbers(&place.instance).unwrap().len()
++                numbers(&opened(&place.instance)).unwrap().len()
+             ),
+             ("state=none clone=yes", 0)
+         );
+@@ -647,7 +681,8 @@ fn state_is_right_while_an_engine_works() {
+                     last: 1,
+                     ..Manifest::default()
+                 };
+-                make(&place.request(), &mut manifest).unwrap();
++                let (instance, images) = (opened(&place.instance), Images::open(&place.images).ok().unwrap());
++                make(&instance, &images, &place.request(), &mut manifest).unwrap();
+                 // And away again, as disks that are given up.
+                 let current = manifest.ready.as_ref().unwrap().current.number;
+                 Manifest {
+@@ -655,10 +690,10 @@ fn state_is_right_while_an_engine_works() {
+                     ready: None,
+                     ..manifest.clone()
+                 }
+-                .write(&place.instance)
++                .write(&opened(&place.instance))
+                 .unwrap();
+                 clear(
+-                    &place.instance,
++                    &opened(&place.instance),
+                     Manifest {
+                         dropping: Some(current),
+                         ready: None,
+diff --git a/engine/hvf/vmm/src/instance/tests/updates.rs b/engine/hvf/vmm/src/instance/tests/updates.rs
+index 88a1c91ac1e52763b59ee2c64ed503297614cf09..4d6f09474477d5ed1937733c1256d0808f9b2e12 100644
+--- a/engine/hvf/vmm/src/instance/tests/updates.rs
++++ b/engine/hvf/vmm/src/instance/tests/updates.rs
+@@ -12,13 +12,13 @@ struct Release<'a> {
+ const FIRST: Release = Release { index: 7, facts: "17 2026-12-05 2026-12-05 2026-12-05" };
+ const SECOND: Release = Release { index: 8, facts: "17 2027-01-05 2027-01-05 2027-01-05" };
+ 
+-fn check(images: &Path, stored: &Indexes) -> Result<Identity, Problem> {
++fn check(images: &Folder, stored: &Indexes) -> Result<Identity, Problem> {
+     let Identity { vbmeta, .. } = unsigned(images, stored)?;
+-    let index = u64::from_be_bytes(fs::read(images.join("vbmeta.img"))?[112..120].try_into().unwrap());
++    let index = u64::from_be_bytes(images.read("vbmeta.img")?[112..120].try_into().unwrap());
+     if stored.get("0").is_some_and(|highest| index < *highest) {
+         return Err(Problem::NotVerified("vbmeta".into(), "rollback", "it is older".into()));
+     }
+-    let boot = fs::read_to_string(images.join("boot.img"))?;
++    let boot = String::from_utf8(images.read("boot.img")?).map_err(io::Error::other)?;
+     let words: Vec<&str> = boot.trim_end_matches('\0').split(' ').collect();
+     let facts = match words[..] {
+         [android, system, vendor, boot] => Some(Facts { android: android.into(), patches: [system, vendor, boot].map(String::from) }),
+@@ -56,28 +56,28 @@ impl Place {
+     /// A start, up to where Android runs.
+     fn begin(&self) -> Instance {
+         let instance = self.hold();
+-        instance.begin(check(&instance.disks(), &Indexes::new()).unwrap().rollback).unwrap();
++        instance.begin(check(instance.disks(), &Indexes::new()).unwrap().rollback).unwrap();
+         instance
+     }
+ 
+     /// A start that Android writes `data` in, and that nobody ended.
+     fn run(&self, data: &str) -> Instance {
+         let instance = self.begin();
+-        fs::write(instance.disks().join("userdata.img"), format!("{data:4096}")).unwrap();
++        fs::write(folder(&self.instance, instance.number()).join("userdata.img"), format!("{data:4096}")).unwrap();
+         instance
+     }
+ 
+     fn update_to(&self, release: &Release) -> Result<(), Problem> {
+         let images = self.release(release);
+-        update(&Update { instance: &self.instance, images, label: "second", boot: green(), check: &check })
++        update(&Update { instance: &self.instance, images, label: "second", boot: green(), check: &check }).map(drop)
+     }
+ 
+     fn revert(&self) -> Result<(), Problem> {
+-        revert(&self.instance, &green(), &check, None)
++        revert(&self.instance, &green(), &check, None).map(drop)
+     }
+ 
+     fn revert_unused(&self, number: u32) -> Result<(), Problem> {
+-        revert(&self.instance, &green(), &check, Some(number))
++        revert(&self.instance, &green(), &check, Some(number)).map(drop)
+     }
+ 
+     /// Nobody may take the current disks for unused, and going back unasked
+@@ -100,14 +100,14 @@ impl Place {
+     }
+ 
+     fn folders(&self) -> Vec<u32> {
+-        let mut found = numbers(&self.instance).unwrap();
++        let mut found = numbers(&opened(&self.instance)).unwrap();
+         found.sort_unstable();
+         found
+     }
+ }
+ 
+ /// The word of an update that did not happen.
+-fn word(done: Result<(), Problem>) -> &'static str {
++fn word<T: std::fmt::Debug>(done: Result<T, Problem>) -> &'static str {
+     match done {
+         Err(Problem::Update(word, _) | Problem::Refused(word, _) | Problem::NotVerified(_, word, _)) => word,
+         other => panic!("{other:?}"),
+@@ -120,7 +120,7 @@ fn an_update_waits_until_somebody_confirms_it() {
+     let first = place.state();
+     place.update_to(&SECOND).unwrap();
+     let state = place.state();
+-    let digest = |number| unsigned(&folder(&place.instance, number), &Indexes::new()).unwrap().vbmeta;
++    let digest = |number| unsigned(&opened(&folder(&place.instance, number)), &Indexes::new()).unwrap().vbmeta;
+     let key = "a".repeat(64);
+     assert_eq!(
+         state,
+@@ -145,7 +145,7 @@ fn an_update_waits_until_somebody_confirms_it() {
+     let old = folder(&place.instance, 1);
+     let untouched = fs::read(old.join("userdata.img")).unwrap();
+     let running = place.run("written by 2");
+-    assert!(running.is_pending() && running.disks().ends_with("disks-2"));
++    assert!(running.is_pending() && running.number() == 2);
+     assert_eq!((place.says("attempts"), place.data(2)), ("1".into(), "written by 2".into()));
+     assert_eq!(fs::read(old.join("userdata.img")).unwrap(), untouched);
+     // Android may have answered for other disks than the app thinks.
+@@ -273,7 +273,7 @@ fn every_doubt_about_the_disks_leaves_both_copies() {
+     File::options().write(true).open(new.join("misc.img")).unwrap().set_len(1 << 20).unwrap();
+     fs::rename(&new, &away).unwrap();
+     // Also if it went after everything else had looked at it.
+-    assert!(!unstarted(&place.instance, manifest.ready.as_ref().unwrap()));
++    assert!(!unstarted(&opened(&place.instance), manifest.ready.as_ref().unwrap()));
+     place.may_be_used(2, "no folder");
+     fs::rename(&away, &new).unwrap();
+     let text = place.manifest();
+@@ -461,7 +461,7 @@ fn a_crash_at_any_moment_leaves_one_release_with_its_own_data() {
+             drop(place.hold());
+             let state = place.says("state");
+             let current: u32 = place.says("current").parse().unwrap();
+-            let index = check(&folder(&place.instance, current), &Indexes::new()).unwrap().rollback["0"];
++            let index = check(&opened(&folder(&place.instance, current)), &Indexes::new()).unwrap().rollback["0"];
+             assert_eq!((index, place.says("label")), if current == 1 { (7, "first".into()) } else { (8, "second".into()) }, "{name} {at}");
+             assert_eq!(place.data(current), if current == 2 && !before.is_empty() && (name != "first start" || done) { "written by 2" } else { "written by 1" }, "{name} {at}");
+             assert_eq!(place.folders(), if state == "pending" { vec![1, 2] } else { vec![current] }, "{name} {at}");
+@@ -565,8 +565,7 @@ fn a_copy_leaves_the_holes_out() {
+     let mut file = File::create(&from).unwrap();
+     file.write_all(&[1; 65536]).unwrap();
+     file.set_len(1 << 30).unwrap();
+-    // SAFETY: two C strings.
+-    assert_eq!(unsafe { copy_data(&c_path(&from).unwrap(), &c_path(&to).unwrap()) }, 0);
++    copy_data(&File::open(&from).unwrap(), &File::create(&to).unwrap()).unwrap();
+     let found = fs::metadata(&to).unwrap();
+     assert_eq!(found.len(), 1 << 30);
+     assert!(found.blocks() * 512 < 1 << 20, "{} blocks", found.blocks());
+@@ -589,55 +588,12 @@ fn a_volume_without_clones() {
+     fs::create_dir(&images).unwrap();
+     place.release(&SECOND);
+     IMAGES.iter().for_each(|name| _ = fs::copy(place.images.join(name), images.join(name)).unwrap());
+-    let needed = to_copy(&images, &place.instance).unwrap();
+-    assert_eq!((needed, to_copy(&place.images, &place.instance).unwrap()), (8 * 4096, 0));
++    let to_copy = |images: &Path| to_copy(&Images::open(images).ok().unwrap(), &opened(&place.instance)).unwrap();
++    assert_eq!((to_copy(&images), to_copy(&place.images)), (8 * 4096, 0));
+     update(&Update { instance: &place.instance, images: &images, label: "far", boot: green(), check: &check }).unwrap();
+     assert_eq!((place.says("label"), place.data(2)), ("far".into(), "written by 1".into()));
+ }
+ 
+-#[test]
+-fn a_confirm_waits_until_android_runs() {
+-    let place = Place::installed("early");
+-    place.update_to(&SECOND).unwrap();
+-    // The control socket listens before the start is counted.
+-    let instance = place.hold();
+-    assert_eq!(instance.confirm(2).unwrap_err(), "Android has not started from these disks yet");
+-    assert!(place.state().starts_with("state=pending attempts=0 started=no "), "{}", place.state());
+-    assert_eq!(place.folders(), [1, 2], "the release from before is still there");
+-    // Once it runs, the same confirm raises the indexes as it should.
+-    instance.begin(check(&instance.disks(), &Indexes::new()).unwrap().rollback).unwrap();
+-    instance.confirm(2).unwrap();
+-    assert_eq!((place.says("state"), place.says("rollback"), place.folders()), ("confirmed".into(), "8".into(), vec![2]));
+-}
+-
+-#[test]
+-fn a_confirm_that_reached_the_disk_is_saved() {
+-    let place = Place::installed("half-saved");
+-    place.update_to(&SECOND).unwrap();
+-    let instance = place.run("written by 2");
+-    // The rename is done, and the sync of the folder after it fails. The next
+-    // start would go by the disk, so the answer does too.
+-    SYNC_FAILS.set(true);
+-    let done = instance.confirm(2);
+-    SYNC_FAILS.set(false);
+-    assert_eq!((done, instance.is_pending()), (Ok(()), false));
+-    assert_eq!((place.says("state"), place.says("rollback")), ("confirmed".into(), "8".into()));
+-    // Nor could the old disks go for good then. The next start sees to it.
+-    drop(instance);
+-    drop(place.hold());
+-    assert_eq!(place.folders(), [2]);
+-    // A write that never got as far as the rename is still not saved.
+-    let place = Place::installed("unsaved-early");
+-    place.update_to(&SECOND).unwrap();
+-    let instance = place.run("written by 2");
+-    fs::create_dir(place.instance.join(".instance.manifest")).unwrap();
+-    SYNC_FAILS.set(true);
+-    let done = instance.confirm(2);
+-    SYNC_FAILS.set(false);
+-    assert!(done.unwrap_err().starts_with("not saved: "));
+-    assert!(instance.is_pending() && place.state().starts_with("state=pending "));
+-}
+-
+ #[test]
+ fn a_replaced_lock_file_lets_no_second_engine_in() {
+     let place = Place::installed("relock");
+@@ -674,34 +630,6 @@ fn a_refused_start_or_update_leaves_no_lock_file() {
+     assert!(!place.instance.join("vm.lock").exists());
+ }
+ 
+-#[test]
+-fn an_engine_writes_only_into_the_folder_it_holds() {
+-    let place = Place::installed("moved");
+-    place.update_to(&SECOND).unwrap();
+-    let engine = place.begin();
+-    // The app moves the folder aside while the engine lives, and puts another
+-    // instance there. Its own locks allow that.
+-    let other = Place::installed("moved-other");
+-    fs::rename(&place.instance, place.root.join("aside")).unwrap();
+-    fs::rename(&other.instance, &place.instance).unwrap();
+-    let before = place.everything();
+-    assert!(place.state().starts_with("state=confirmed current=1 label=first "), "{}", place.state());
+-    // The parent is gone: the engine would take its start out of `attempts`.
+-    engine.asked_to_stop();
+-    assert_eq!(place.everything(), before, "the instance that is there now is not this engine's");
+-    assert!(engine.confirm(2).unwrap_err().starts_with("not saved: "));
+-    assert!(engine.begin(Indexes::new()).is_err());
+-    assert_eq!(place.everything(), before);
+-    // Where it went, it is as the engine left it, and still that engine's.
+-    fs::rename(&place.instance, &other.instance).unwrap();
+-    fs::rename(place.root.join("aside"), &place.instance).unwrap();
+-    assert!(place.state().starts_with("state=pending attempts=1 started=yes current=2 "), "{}", place.state());
+-    engine.asked_to_stop();
+-    assert_eq!(place.says("attempts"), "0");
+-    engine.confirm(2).unwrap();
+-    assert_eq!(place.folders(), [2]);
+-}
+-
+ fn private(path: &Path) {
+     fs::DirBuilder::new().mode(0o700).create(path).unwrap();
+ }
+@@ -913,7 +841,7 @@ fn state_says_when_an_engine_holds_the_instance() {
+     // An update holds it too, and so does what is left of an instance.
+     let manifest = place.manifest();
+     place.set_manifest("no manifest");
+-    let lock = lock(&place.instance).ok().unwrap();
++    let lock = lock(&opened(&place.instance)).ok().unwrap();
+     assert_eq!(place.state(), "state=damaged reason=manifest held=yes");
+     drop(lock);
+     assert_eq!(place.state(), "state=damaged reason=manifest");
+@@ -933,3 +861,312 @@ fn state_says_when_an_engine_holds_the_instance() {
+     assert_eq!(place.state(), "state=none clone=yes");
+     assert!(!place.instance.exists());
+ }
++
++/// Every name under `root`, with what its file holds or where its link leads.
++fn contents(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
++    fn list(root: &Path, folder: &Path, all: &mut BTreeMap<PathBuf, Vec<u8>>) {
++        for entry in fs::read_dir(folder).unwrap() {
++            let path = entry.unwrap().path();
++            let found = fs::symlink_metadata(&path).unwrap();
++            let holds = if found.is_dir() {
++                list(root, &path, all);
++                b"a folder".to_vec()
++            } else if found.is_symlink() {
++                fs::read_link(&path).unwrap().into_os_string().into_encoded_bytes()
++            } else if found.len() < 1 << 20 {
++                fs::read(&path).unwrap()
++            } else {
++                // The blank disks are large, and nothing but zeros.
++                found.len().to_string().into_bytes()
++            };
++            all.insert(path.strip_prefix(root).unwrap().into(), holds);
++        }
++    }
++    let mut all = BTreeMap::new();
++    list(root, root, &mut all);
++    all
++}
++
++/// What can happen to an instance's folder while an engine or an update
++/// works in it. Its locks allow both.
++#[derive(Clone, Copy, Debug)]
++enum Swap {
++    /// An app moves it aside and puts another instance there.
++    Folder,
++    /// The same, with a link that leads to the other instance.
++    Link,
++}
++
++impl Swap {
++    fn swap(self, place: &Place, other: &Place) -> impl FnOnce() + 'static {
++        let (aside, instance, other) = (place.root.join("aside"), place.instance.clone(), other.instance.clone());
++        move || {
++            fs::rename(&instance, aside).unwrap();
++            match self {
++                Swap::Folder => fs::rename(other, instance).unwrap(),
++                Swap::Link => std::os::unix::fs::symlink(other, instance).unwrap(),
++            }
++        }
++    }
++
++    /// Where the other instance is after that.
++    fn other<'a>(self, place: &'a Place, other: &'a Place) -> &'a Path {
++        match self {
++            Swap::Folder => &place.instance,
++            Swap::Link => &other.instance,
++        }
++    }
++}
++
++/// Runs `work` on a copy of `from` once for each change it makes, and swaps
++/// the folder right before that change. `held` is what an engine did before.
++/// Whatever takes the folder's place has to stay as it is, and the folder
++/// that went aside has to end in the `state` that `work` ends in anywhere.
++fn swapped<H>(name: &str, from: &dyn Fn() -> Place, hold: impl Fn(&Place) -> H, work: impl Fn(&Place, H), state: &str, folders: &[u32]) {
++    let another = Place::installed("swap-another");
++    for kind in [Swap::Folder, Swap::Link] {
++        let mut changes = 0;
++        loop {
++            let (place, other) = (from(), copied(&another, "swap-other"));
++            let before = contents(&other.instance);
++            let held = hold(&place);
++            let ((), swapped) = meanwhile(changes, kind.swap(&place, &other), || work(&place, held));
++            if !swapped {
++                break;
++            }
++            let why = format!("{name}, {kind:?}, before change {changes}");
++            assert_eq!(contents(kind.other(&place, &other)), before, "{why}");
++            let aside = Place { instance: place.root.join("aside"), images: place.images.clone(), root: place.root.clone() };
++            assert!(aside.state().starts_with(state), "{why}: {}", aside.state());
++            assert_eq!(aside.folders(), folders, "{why}");
++            // The copies share a root. This one must not take it along.
++            std::mem::forget(aside);
++            changes += 1;
++        }
++        assert!(changes >= 4, "{name}: {changes} changes, so the swap came in the middle of it");
++    }
++}
++
++#[test]
++fn whatever_takes_the_folders_place_is_never_touched() {
++    let base = Place::installed("swap");
++    let waiting = copied(&base, "swap-waiting");
++    waiting.update_to(&SECOND).unwrap();
++    let running = copied(&waiting, "swap-running");
++    drop(running.run("written by 2"));
++    let fresh = || Place::new("swap-at");
++    let (base, waiting, running) = (|| copied(&base, "swap-at"), || copied(&waiting, "swap-at"), || copied(&running, "swap-at"));
++    let indexes = |engine: &Instance| check(engine.disks(), &Indexes::new()).unwrap().rollback;
++    // An engine that holds the instance. The reviewer's first finding: the
++    // confirm answered success, and the other instance lost its disks.
++    swapped("confirm", &running, Place::begin, |_, engine| engine.confirm(2).unwrap(), "state=confirmed current=2 ", &[2]);
++    swapped("begin", &waiting, Place::hold, |_, engine| engine.begin(indexes(&engine)).unwrap(), "state=pending attempts=1 started=yes ", &[1, 2]);
++    swapped("stop", &running, Place::begin, |_, engine| engine.asked_to_stop(), "state=pending attempts=1 started=yes ", &[1, 2]);
++    // Whoever changes it without an engine. The second finding.
++    let line = |done: Result<String, Problem>, state: &str| assert!(done.unwrap().starts_with(state), "it prints the state of the folder it changed");
++    let update = |place: &Place, ()| {
++        let images = place.release(&SECOND);
++        line(update(&Update { instance: &place.instance, images, label: "second", boot: green(), check: &check }), "state=pending attempts=0 started=no current=2 ");
++    };
++    swapped("update", &base, |_| (), update, "state=pending attempts=0 started=no current=2 ", &[1, 2]);
++    let back = |place: &Place, ()| line(revert(&place.instance, &green(), &check, None), "state=confirmed current=1 ");
++    swapped("go back", &running, |_| (), back, "state=confirmed current=1 ", &[1]);
++    swapped("go back unasked", &waiting, |_| (), |place, ()| place.revert_unused(2).unwrap(), "state=confirmed current=1 ", &[1]);
++    let first = |place: &Place, ()| drop(prepare(&Request { boot: green(), check: &check, ..place.request() }).unwrap());
++    swapped("first start", &fresh, |place| _ = place.release(&FIRST), first, "state=confirmed current=1 ", &[1]);
++}
++
++/// While the new images are being verified is when an update takes longest.
++#[test]
++fn a_swap_while_an_update_is_verified_changes_only_the_folder_it_holds() {
++    for kind in [Swap::Folder, Swap::Link] {
++        let (place, other) = (Place::installed("verify"), Place::installed("verify-other"));
++        let before = contents(&other.instance);
++        let swap = std::cell::Cell::new(Some(kind.swap(&place, &other)));
++        let verify = |images: &Folder, stored: &Indexes| {
++            if let Some(swap) = swap.take() {
++                swap();
++            }
++            check(images, stored)
++        };
++        let images = place.release(&SECOND);
++        let done = update(&Update { instance: &place.instance, images, label: "second", boot: green(), check: &verify });
++        assert!(done.unwrap().starts_with("state=pending attempts=0 started=no current=2 "), "{kind:?}");
++        assert_eq!(contents(kind.other(&place, &other)), before, "{kind:?}");
++    }
++}
++
++/// The reviewer's first finding, last part: `disks-1` became a link, and the
++/// cleanup emptied the folder that it led to.
++#[test]
++fn a_link_in_place_of_disks_is_never_followed() {
++    type Work = fn(&Place) -> bool;
++    let base = Place::installed("links");
++    base.update_to(&SECOND).unwrap();
++    drop(base.run("written by 2"));
++    let confirm: Work = |place| place.begin().confirm(2).is_ok();
++    let back: Work = |place| place.revert().is_ok();
++    for (name, work, number) in [("confirm", confirm, 1), ("go back", back, 2)] {
++        for at in 0.. {
++            let place = copied(&base, "links-at");
++            // Somebody else's folder, with files of the same names.
++            let (disks, away, elsewhere) = (folder(&place.instance, number), place.root.join("away"), place.root.join("elsewhere"));
++            private(&elsewhere);
++            for entry in fs::read_dir(&disks).unwrap() {
++                fs::write(elsewhere.join(entry.unwrap().file_name()), b"theirs").unwrap();
++            }
++            let theirs = contents(&elsewhere);
++            let (link, leads_to) = (disks.clone(), elsewhere.clone());
++            let other = move || {
++                // Towards the end the engine has removed the folder itself.
++                let _ = fs::rename(&link, away);
++                std::os::unix::fs::symlink(leads_to, link).unwrap();
++            };
++            let (_, swapped) = meanwhile(at, other, || work(&place));
++            if !swapped {
++                assert!(at >= 20, "{name}: {at} changes, so the link came in the middle of the cleanup too");
++                break;
++            }
++            assert_eq!(contents(&elsewhere), theirs, "{name} {at}: what the link leads to");
++            assert!(fs::symlink_metadata(&disks).unwrap().is_symlink(), "{name} {at}: the link stays too");
++            // Nor does the next start go through it, or `state`.
++            let _ = prepare(&Request { boot: green(), check: &check, ..place.request() });
++            let _ = place.state();
++            assert_eq!(contents(&elsewhere), theirs, "{name} {at}: after another start");
++        }
++    }
++}
++
++#[test]
++fn a_confirm_waits_until_android_runs() {
++    let place = Place::installed("early");
++    place.update_to(&SECOND).unwrap();
++    // The control socket listens before the start is counted.
++    let instance = place.hold();
++    assert_eq!(instance.confirm(2).unwrap_err(), "Android has not started from these disks yet");
++    assert!(place.state().starts_with("state=pending attempts=0 started=no "), "{}", place.state());
++    assert_eq!(place.folders(), [1, 2], "the release from before is still there");
++    // Once it runs, the same confirm raises the indexes as it should.
++    instance.begin(check(instance.disks(), &Indexes::new()).unwrap().rollback).unwrap();
++    instance.confirm(2).unwrap();
++    assert_eq!((place.says("state"), place.says("rollback"), place.folders()), ("confirmed".into(), "8".into(), vec![2]));
++}
++
++#[test]
++fn a_confirm_that_reached_the_disk_is_saved() {
++    let place = Place::installed("half-saved");
++    place.update_to(&SECOND).unwrap();
++    let instance = place.run("written by 2");
++    // The rename is done, and the sync of the folder after it fails. The next
++    // start would go by the disk, so the answer does too.
++    SYNC_FAILS.set(true);
++    let done = instance.confirm(2);
++    SYNC_FAILS.set(false);
++    assert_eq!((done, instance.is_pending()), (Ok(()), false));
++    assert_eq!((place.says("state"), place.says("rollback")), ("confirmed".into(), "8".into()));
++    // Nor could the old disks go for good then. The next start sees to it.
++    drop(instance);
++    drop(place.hold());
++    assert_eq!(place.folders(), [2]);
++    // A write that never got as far as the rename is still not saved.
++    let place = Place::installed("unsaved-early");
++    place.update_to(&SECOND).unwrap();
++    let instance = place.run("written by 2");
++    fs::create_dir(place.instance.join(".instance.manifest")).unwrap();
++    SYNC_FAILS.set(true);
++    let done = instance.confirm(2);
++    SYNC_FAILS.set(false);
++    assert!(done.unwrap_err().starts_with("not saved: "));
++    assert!(instance.is_pending() && place.state().starts_with("state=pending "));
++}
++
++/// Ends the test if `work` waits for something, as an open of a FIFO does.
++fn promptly<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
++    let (done, wait) = std::sync::mpsc::channel();
++    std::thread::spawn(move || done.send(work()));
++    wait.recv_timeout(std::time::Duration::from_secs(10)).expect("it waits for something")
++}
++
++#[test]
++fn whatever_is_in_the_lock_files_place_the_folder_says_who_holds_it() {
++    let place = Place::installed("lock-file");
++    let lock = place.instance.join("vm.lock");
++    let (instance, request) = (place.instance.clone(), move |instance: &Path, images: &Path| {
++        let (instance, images) = (instance.to_path_buf(), images.to_path_buf());
++        promptly(move || prepare(&Request { instance: &instance, images: &images, data_size: None, label: "first", boot: green(), check: &check }).map(drop))
++    });
++    let says = move || promptly({
++        let instance = instance.clone();
++        move || state(&instance).unwrap()
++    });
++    let fifo = || {
++        let path = std::ffi::CString::new(lock.as_os_str().as_encoded_bytes()).unwrap();
++        // SAFETY: a C string.
++        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
++    };
++    let engine = place.hold();
++    assert!(says().ends_with(" held=yes"));
++    // The reviewer's fourth finding: a restore replaced vm.lock, and `state`
++    // no longer saw the engine.
++    fs::remove_file(&lock).unwrap();
++    assert!(says().ends_with(" held=yes"), "no lock file: {}", says());
++    fs::write(&lock, b"").unwrap();
++    assert!(says().ends_with(" held=yes"), "another lock file: {}", says());
++    fs::remove_file(&lock).unwrap();
++    fifo();
++    assert!(says().ends_with(" held=yes"), "a FIFO: {}", says());
++    assert_eq!(word(request(&place.instance, &place.images)), "busy");
++    drop(engine);
++    // Nobody waits for the other end of a FIFO, and nobody locks one.
++    assert!(!says().contains("held="), "{}", says());
++    assert!(matches!(request(&place.instance, &place.images), Err(Problem::Io(_))));
++    assert!(fs::symlink_metadata(&lock).unwrap().file_type().is_fifo());
++    // Nor does anybody follow a link, to lock or to make what it leads to.
++    use std::os::unix::fs::FileTypeExt;
++    for there in [true, false] {
++        fs::remove_file(&lock).unwrap();
++        let theirs = place.root.join("theirs");
++        if there {
++            fs::write(&theirs, b"theirs").unwrap();
++        }
++        std::os::unix::fs::symlink(&theirs, &lock).unwrap();
++        assert!(matches!(request(&place.instance, &place.images), Err(Problem::Io(_))), "{there}");
++        assert!(matches!(place.update_to(&SECOND), Err(Problem::Io(_))), "{there}");
++        assert!(!says().contains("held="), "{}", says());
++        assert_eq!(fs::read(&theirs).ok(), there.then(|| b"theirs".to_vec()));
++        let _ = fs::remove_file(&theirs);
++    }
++    // A file with a second name could be somebody else's as well.
++    fs::remove_file(&lock).unwrap();
++    fs::write(&lock, b"").unwrap();
++    fs::hard_link(&lock, place.root.join("second")).unwrap();
++    assert!(matches!(request(&place.instance, &place.images), Err(Problem::Io(_))));
++    fs::remove_file(place.root.join("second")).unwrap();
++    drop(place.hold());
++}
++
++#[test]
++fn a_start_keeps_the_disks_it_opened() {
++    let place = Place::installed("kept");
++    let engine = place.run("written by 1");
++    engine.check().ok().unwrap();
++    // Somebody puts other disks under their name while Android runs.
++    let (disks, aside) = (folder(&place.instance, 1), place.root.join("aside"));
++    fs::rename(&disks, &aside).unwrap();
++    private(&disks);
++    for entry in fs::read_dir(&aside).unwrap() {
++        let entry = entry.unwrap();
++        fs::copy(entry.path(), disks.join(entry.file_name())).unwrap();
++    }
++    fs::write(disks.join("userdata.img"), format!("{:4096}", "another")).unwrap();
++    // The engine goes on with the ones it has, and does not start again.
++    assert_eq!(String::from_utf8(engine.disks().read("userdata.img").unwrap()).unwrap().trim_end(), "written by 1");
++    assert!(matches!(engine.check(), Err(Problem::Refused("damaged", _))));
++    // Nor after a manifest that this engine did not write.
++    fs::remove_dir_all(&disks).unwrap();
++    fs::rename(&aside, &disks).unwrap();
++    engine.check().ok().unwrap();
++    let manifest = Manifest::parse(&place.manifest()).unwrap().unwrap();
++    Manifest { last: 5, ..manifest }.write(&opened(&place.instance)).unwrap();
++    assert!(matches!(engine.check(), Err(Problem::Refused("damaged", _))));
++}
+diff --git a/engine/hvf/vmm/src/main.rs b/engine/hvf/vmm/src/main.rs
+index 57b25901315443eab6b3a97bbe898005305201ad..bdc91092c6c50910d391eee5eb5c464439d387c0 100644
+--- a/engine/hvf/vmm/src/main.rs
++++ b/engine/hvf/vmm/src/main.rs
+@@ -111,7 +111,7 @@
+ //! --data-size-gib creates a blank sparse userdata.img on first use only.
+ //! Without it, a new instance starts with the image's userdata template.
+ //! The instance directory keeps the images and disks of its release (disks-1/;
+-//! instance.rs), shared-memory frames (frames/) and the logs:
++//! instance.rs) and the logs:
+ //! kernel.log (earlycon, then hvc0), console.log (hvc1, the Android shell)
+ //! and logcat.log (hvc2). The runtime directory holds the sockets:
+ //! vsock.sock (guest vsock ports, docs/engine.md), control.sock (displays,
+diff --git a/engine/hvf/vmm/src/milestones.rs b/engine/hvf/vmm/src/milestones.rs
+index f1c8a2e31800d633805ec45287b3dfc951bfc72a..d73c21218c67f6099ece3e2a0ecd4f96b057acce 100644
+--- a/engine/hvf/vmm/src/milestones.rs
++++ b/engine/hvf/vmm/src/milestones.rs
+@@ -124,7 +124,8 @@ mod tests {
+     #[test]
+     fn each_is_told_once_on_time_and_to_whoever_comes_later() {
+         let dir = std::env::temp_dir().join(format!("avo-milestones-{}", std::process::id()));
+-        let handle = SharedFrames::new(&dir, false).unwrap().handle();
++        std::fs::create_dir_all(&dir).unwrap();
++        let handle = SharedFrames::new(false).handle();
+         let heard = Arc::new(Mutex::new(Vec::new()));
+         let sink = heard.clone();
+         handle.set_events(Arc::new(move |event| sink.lock().unwrap().push(event)));
+diff --git a/engine/hvf/vmm/src/oemlock.rs b/engine/hvf/vmm/src/oemlock.rs
+index d0ac433e72010f03248eac093863fc3a0a31158b..a9c7710cfc62eb74464c4f48e913b40d14fa7928 100644
+--- a/engine/hvf/vmm/src/oemlock.rs
++++ b/engine/hvf/vmm/src/oemlock.rs
+@@ -12,7 +12,8 @@
+ 
+ use crate::virtio::console::ConsoleInput;
+ use std::io::Write;
+-use std::path::PathBuf;
++use std::fs::File;
++use std::os::unix::fs::FileExt;
+ use std::sync::{Arc, Mutex};
+ 
+ const ALLOWED_BY_CARRIER: u32 = 0;
+@@ -30,18 +31,16 @@ const RESPONSE: u32 = 1 << 31;
+ 
+ pub struct OemLock {
+     state: Mutex<u8>,
+-    /// Where the state is kept between boots; None keeps it in memory.
+-    file: Option<PathBuf>,
++    /// Where the state is kept between boots, open (the instance's folder
++    /// has it, instance.rs); None keeps it in memory.
++    file: Option<File>,
+     input: Mutex<Option<ConsoleInput>>,
+ }
+ 
+ impl OemLock {
+-    pub fn new(file: Option<PathBuf>) -> Arc<OemLock> {
+-        let state = file
+-            .as_ref()
+-            .and_then(|file| std::fs::read(file).ok())
+-            .and_then(|bytes| bytes.first().copied())
+-            .unwrap_or(DEFAULT_STATE);
++    pub fn new(file: Option<File>) -> Arc<OemLock> {
++        let mut byte = [0];
++        let state = file.as_ref().and_then(|file| file.read_exact_at(&mut byte, 0).ok()).map_or(DEFAULT_STATE, |()| byte[0]);
+         Arc::new(OemLock { state: Mutex::new(state), file, input: Mutex::new(None) })
+     }
+ 
+@@ -72,7 +71,7 @@ impl OemLock {
+                 if next != *state {
+                     *state = next;
+                     if let Some(file) = &self.file {
+-                        let _ = std::fs::write(file, [next]);
++                        let _ = file.write_all_at(&[next], 0);
+                     }
+                 }
+                 value
+@@ -169,10 +168,11 @@ mod tests {
+     fn the_state_is_kept_between_boots() {
+         let file = std::env::temp_dir().join(format!("avo-oemlock-{}", std::process::id()));
+         let _ = std::fs::remove_file(&file);
+-        let first = OemLock::new(Some(file.clone()));
++        let open = || File::options().read(true).write(true).create(true).truncate(false).open(&file).ok();
++        let first = OemLock::new(open());
+         first.answer(ALLOWED_BY_DEVICE, &[0]);
+         first.answer(LOCKED, &[1]);
+-        let second = OemLock::new(Some(file.clone()));
++        let second = OemLock::new(open());
+         assert_eq!(second.answer(ALLOWED_BY_DEVICE, &[]).unwrap()[8], 0);
+         assert_eq!(second.answer(LOCKED, &[]).unwrap()[8], 1);
+         let _ = std::fs::remove_file(&file);
+diff --git a/engine/hvf/vmm/src/sparse.rs b/engine/hvf/vmm/src/sparse.rs
+index d440b552c24cacf8109516bf77cc70a12dfbe4b0..68f81bd5b3a51d003ae62fbc6a74d8c801b8e09e 100644
+--- a/engine/hvf/vmm/src/sparse.rs
++++ b/engine/hvf/vmm/src/sparse.rs
+@@ -4,8 +4,7 @@
+ 
+ use std::fs::File;
+ use std::io::{self, Read, Seek, SeekFrom, Write};
+-use std::os::unix::fs::OpenOptionsExt;
+-use std::path::Path;
++use std::os::unix::fs::FileExt;
+ 
+ const MAGIC: u32 = 0xed26_ff3a;
+ const RAW: u16 = 0xcac1;
+@@ -13,16 +12,18 @@ const FILL: u16 = 0xcac2;
+ const DONT_CARE: u16 = 0xcac3;
+ const CRC32: u16 = 0xcac4;
+ 
+-pub fn is_sparse(path: &Path) -> io::Result<bool> {
++/// Both take files that are open: whoever calls has looked at them, and a
++/// name could lead to another file by now.
++pub fn is_sparse(file: &File) -> io::Result<bool> {
+     let mut magic = [0u8; 4];
+-    let mut file = File::open(path)?;
+-    file.read_exact(&mut magic)?;
++    file.read_exact_at(&mut magic, 0)?;
+     Ok(u32::from_le_bytes(magic) == MAGIC)
+ }
+ 
+-/// Writes the expanded image of `source` to `destination` (replacing it).
+-pub fn unsparse(source: &Path, destination: &Path) -> io::Result<u64> {
+-    let mut input = io::BufReader::with_capacity(1 << 20, File::open(source)?);
++/// Writes the expanded image of `source` to `output`, a new and empty file.
++pub fn unsparse(mut source: &File, output: &mut File) -> io::Result<u64> {
++    source.seek(SeekFrom::Start(0))?;
++    let mut input = io::BufReader::with_capacity(1 << 20, source);
+     let mut header = [0u8; 28];
+     input.read_exact(&mut header)?;
+     let field = |at: usize| u32::from_le_bytes(header[at..at + 4].try_into().unwrap());
+@@ -41,8 +42,6 @@ pub fn unsparse(source: &Path, destination: &Path) -> io::Result<u64> {
+     }
+     skip(&mut input, file_header_size - 28)?;
+ 
+-    let temporary = destination.with_extension("partial");
+-    let mut output = File::options().write(true).create_new(true).mode(0o600).open(&temporary)?;
+     let mut position = 0u64;
+     let mut buffer = vec![0u8; 1 << 20];
+     for _ in 0..chunks {
+@@ -97,7 +96,6 @@ pub fn unsparse(source: &Path, destination: &Path) -> io::Result<u64> {
+     }
+     output.set_len(size)?;
+     output.sync_all()?;
+-    std::fs::rename(&temporary, destination)?;
+     Ok(size)
+ }
+ 
+@@ -143,8 +141,12 @@ mod tests {
+         let source = dir.join("in.img");
+         let destination = dir.join("out.img");
+         std::fs::write(&source, &image).unwrap();
++        let source = File::open(&source).unwrap();
+         assert!(is_sparse(&source).unwrap());
+-        assert_eq!(unsparse(&source, &destination).unwrap(), 4 * 4096);
++        // Wherever the file was read to before.
++        (&source).seek(SeekFrom::End(0)).unwrap();
++        let mut output = File::create(&destination).unwrap();
++        assert_eq!(unsparse(&source, &mut output).unwrap(), 4 * 4096);
+         let raw = std::fs::read(&destination).unwrap();
+         assert_eq!(raw.len(), 4 * 4096);
+         assert!(raw[..4096].iter().all(|&b| b == 7));
+@@ -158,10 +160,10 @@ mod tests {
+         let dir = std::env::temp_dir().join(format!("avo-sparse-header-{}", std::process::id()));
+         std::fs::create_dir_all(&dir).unwrap();
+         // A folder opens and then fails to read, as a failing drive does.
+-        assert!(is_sparse(&dir).is_err());
++        assert!(is_sparse(&File::open(&dir).unwrap()).is_err());
+         let short = dir.join("short.img");
+         std::fs::write(&short, [0x3a, 0xff]).unwrap();
+-        assert_eq!(is_sparse(&short).unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
++        assert_eq!(is_sparse(&File::open(&short).unwrap()).unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+         std::fs::remove_dir_all(dir).unwrap();
+     }
+ }
+diff --git a/engine/hvf/vmm/src/virtio/gpu/surfaces/real.rs b/engine/hvf/vmm/src/virtio/gpu/surfaces/real.rs
+index 600d25b5499f466e01a86bfe9f50ace7c35ff960..282e5d2bea1634442d35053fc6f418621b4c3917 100644
+--- a/engine/hvf/vmm/src/virtio/gpu/surfaces/real.rs
++++ b/engine/hvf/vmm/src/virtio/gpu/surfaces/real.rs
+@@ -380,7 +380,7 @@ impl Desk {
+             host.surfaces.is_some(),
+             "build the renderer from this repository"
+         );
+-        let frames = SharedFrames::new(&dir.join("frames"), false).unwrap();
++        let frames = SharedFrames::new(false);
+         let handle = frames.handle();
+         let gpu = Gpu::with_renderer(displays, Box::new(frames), host.clone(), handle.clone());
+         let input = || Input::new(Description::keyboard("Test Keyboard")).sender();
+@@ -393,7 +393,7 @@ impl Desk {
+             displays[0],
+             Gnss::new(),
+             Sensors::new(),
+-            dir.clone(),
++            Arc::new(crate::instance::Folder::open(&dir).unwrap()),
+             Default::default(),
+         );
+         let ring = Arc::new(AtomicBool::new(true));
+diff --git a/engine/hvf/vmm/src/virtio/sound/tap.rs b/engine/hvf/vmm/src/virtio/sound/tap.rs
+index 3078d6cd38edefbef75d8d06cb15ced063cd9ffd..a5beca58c4bbcdd924892bbe675720e3d25032e8 100644
+--- a/engine/hvf/vmm/src/virtio/sound/tap.rs
++++ b/engine/hvf/vmm/src/virtio/sound/tap.rs
+@@ -31,7 +31,6 @@
+ //! the time of its own first frame. 512 slots of about 20 ms keep some ten
+ //! seconds, far more than a reader polling a few times a second needs.
+ 
+-use std::path::Path;
+ use std::sync::atomic::{Ordering, fence};
+ use std::sync::{Mutex, OnceLock};
+ 
+@@ -160,11 +159,9 @@ static RING: OnceLock<Option<Mutex<Ring>>> = OnceLock::new();
+ 
+ /// Makes the process's ring (the first call; a guest reboot keeps it) and
+ /// returns the event that announces it, nil when the shared memory could
+-/// not be made. `directory` held the ring as a file before: one left there
+-/// by an earlier version goes.
+-pub fn open(directory: &Path) -> Option<String> {
++/// not be made.
++pub fn open() -> Option<String> {
+     let ring = RING.get_or_init(|| {
+-        let _ = std::fs::remove_file(directory.join("playback.ring"));
+         match Ring::create(&crate::shm::name("audio"), SLOTS, SLOT_SIZE) {
+             Ok(ring) => Some(Mutex::new(ring)),
+             Err(e) => {

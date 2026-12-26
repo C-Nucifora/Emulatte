@@ -1,0 +1,145 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Sat, 26 Dec 2026 10:14:07 +1000
+Subject: [PATCH] confirm an update only once android runs
+
+---
+ engine/hvf/vmm/src/instance.rs               | 24 +++++++++--
+ engine/hvf/vmm/src/instance/tests.rs         |  2 +
+ engine/hvf/vmm/src/instance/tests/updates.rs | 43 ++++++++++++++++++++
+ 3 files changed, 66 insertions(+), 3 deletions(-)
+
+diff --git a/engine/hvf/vmm/src/instance.rs b/engine/hvf/vmm/src/instance.rs
+index ec0b02fcf60d6320738e4c6e1008bbe482f466ca..9988377cea0e624f8e54270941a2006ec7886fbd 100644
+--- a/engine/hvf/vmm/src/instance.rs
++++ b/engine/hvf/vmm/src/instance.rs
+@@ -237,6 +237,10 @@ fn plain(metadata: &fs::Metadata) -> bool {
+ }
+ 
+ fn sync_folder(path: &Path) -> io::Result<()> {
++    #[cfg(test)]
++    if tests::SYNC_FAILS.get() {
++        return Err(io::Error::other("the folder cannot be synced"));
++    }
+     File::open(path)?.sync_all()
+ }
+ 
+@@ -611,7 +615,7 @@ pub fn prepare(request: &Request) -> Result<Instance, Problem> {
+         }
+         made?;
+     }
+-    let held = Held { manifest, running: Indexes::new(), counted: false, asked: false };
++    let held = Held { manifest, running: Indexes::new(), counted: false, asked: false, begun: false };
+     Ok(Instance { folder: instance.into(), held: Mutex::new(held), _lock: lock })
+ }
+ 
+@@ -631,6 +635,8 @@ struct Held {
+     counted: bool,
+     /// Whether somebody asked for its end.
+     asked: bool,
++    /// Whether `begin` came: Android runs, and `running` says from what.
++    begun: bool,
+ }
+ 
+ impl Held {
+@@ -642,7 +648,14 @@ impl Held {
+     fn change(&mut self, instance: &Path, change: impl FnOnce(&mut Manifest)) -> io::Result<()> {
+         let mut manifest = self.manifest.clone();
+         change(&mut manifest);
+-        manifest.write(instance)?;
++        if let Err(e) = manifest.write(instance) {
++            // The rename may be done, and only the sync after it failed. Then
++            // the disk has the change, and the next start goes by the disk.
++            let there = manifest_text(instance).ok().flatten();
++            if there.as_deref() != Some(manifest.text().as_bytes()) {
++                return Err(e);
++            }
++        }
+         self.manifest = manifest;
+         Ok(())
+     }
+@@ -675,7 +688,7 @@ impl Instance {
+         // From here on the folder holds somebody's data.
+         mark_started(&self.disks())?;
+         let mut held = self.held.lock().unwrap();
+-        held.running = running;
++        (held.running, held.begun) = (running, true);
+         let counts = !held.asked;
+         held.count(&self.folder, counts)
+     }
+@@ -700,6 +713,11 @@ impl Instance {
+         if ready.waiting.is_none() {
+             return Ok(());
+         }
++        // The control socket listens before Android runs. A confirm from then
++        // would raise no index, and throw the old release away for nothing.
++        if !held.begun {
++            return Err("Android has not started from these disks yet".into());
++        }
+         let running = held.running.clone();
+         let saved = held.change(&self.folder, |manifest| {
+             let ready = manifest.ready.as_mut().expect("looked above");
+diff --git a/engine/hvf/vmm/src/instance/tests.rs b/engine/hvf/vmm/src/instance/tests.rs
+index c4cf2d7f22895b5196aa61c38f861874631c1aad..39ffd4bb12b7f4108e26e5092bc03e8a7f759b40 100644
+--- a/engine/hvf/vmm/src/instance/tests.rs
++++ b/engine/hvf/vmm/src/instance/tests.rs
+@@ -11,6 +11,8 @@ mod updates;
+ thread_local! {
+     /// What `free` finds, if a test says so.
+     pub static FREE: Cell<Option<u64>> = const { Cell::new(None) };
++    /// Whether a folder's sync fails, as on a disk that gives up.
++    pub static SYNC_FAILS: Cell<bool> = const { Cell::new(false) };
+     /// Changes this thread may still make before it crashes.
+     static LEFT: Cell<Option<u32>> = const { Cell::new(None) };
+ }
+diff --git a/engine/hvf/vmm/src/instance/tests/updates.rs b/engine/hvf/vmm/src/instance/tests/updates.rs
+index d6b1d984448b70f4940748dce18182e866e71c3b..3ff90ce4f58c9632d02083bb86a5eeacda880efb 100644
+--- a/engine/hvf/vmm/src/instance/tests/updates.rs
++++ b/engine/hvf/vmm/src/instance/tests/updates.rs
+@@ -594,3 +594,46 @@ fn a_volume_without_clones() {
+     update(&Update { instance: &place.instance, images: &images, label: "far", boot: green(), check: &check }).unwrap();
+     assert_eq!((place.says("label"), place.data(2)), ("far".into(), "written by 1".into()));
+ }
++
++#[test]
++fn a_confirm_waits_until_android_runs() {
++    let place = Place::installed("early");
++    place.update_to(&SECOND).unwrap();
++    // The control socket listens before the start is counted.
++    let instance = place.hold();
++    assert_eq!(instance.confirm(2).unwrap_err(), "Android has not started from these disks yet");
++    assert!(place.state().starts_with("state=pending attempts=0 started=no "), "{}", place.state());
++    assert_eq!(place.folders(), [1, 2], "the release from before is still there");
++    // Once it runs, the same confirm raises the indexes as it should.
++    instance.begin(check(&instance.disks(), &Indexes::new()).unwrap().rollback).unwrap();
++    instance.confirm(2).unwrap();
++    assert_eq!((place.says("state"), place.says("rollback"), place.folders()), ("confirmed".into(), "8".into(), vec![2]));
++}
++
++#[test]
++fn a_confirm_that_reached_the_disk_is_saved() {
++    let place = Place::installed("half-saved");
++    place.update_to(&SECOND).unwrap();
++    let instance = place.run("written by 2");
++    // The rename is done, and the sync of the folder after it fails. The next
++    // start would go by the disk, so the answer does too.
++    SYNC_FAILS.set(true);
++    let done = instance.confirm(2);
++    SYNC_FAILS.set(false);
++    assert_eq!((done, instance.is_pending()), (Ok(()), false));
++    assert_eq!((place.says("state"), place.says("rollback")), ("confirmed".into(), "8".into()));
++    // Nor could the old disks go for good then. The next start sees to it.
++    drop(instance);
++    drop(place.hold());
++    assert_eq!(place.folders(), [2]);
++    // A write that never got as far as the rename is still not saved.
++    let place = Place::installed("unsaved-early");
++    place.update_to(&SECOND).unwrap();
++    let instance = place.run("written by 2");
++    fs::create_dir(place.instance.join(".instance.manifest")).unwrap();
++    SYNC_FAILS.set(true);
++    let done = instance.confirm(2);
++    SYNC_FAILS.set(false);
++    assert!(done.unwrap_err().starts_with("not saved: "));
++    assert!(instance.is_pending() && place.state().starts_with("state=pending "));
++}
