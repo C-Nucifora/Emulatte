@@ -128,6 +128,18 @@ class OutputMuteTests(unittest.TestCase):
         self.assertEqual(self.reads, [(1, b"dOut"), (17, b"mute"), (1, b"dOut"), (23, b"mute")])
         child.kill.assert_called_once_with()
 
+    def test_watchdog_retries_failed_and_ineffective_kills_until_exit(self):
+        child = Mock()
+        child.kill.side_effect = [PermissionError("first signal failed"), None, None]
+        child.wait.side_effect = [subprocess.TimeoutExpired("engine", 0.1),
+                                  subprocess.TimeoutExpired("engine", 0.1), -signal.SIGKILL]
+        with self.assertRaisesRegex(ValueError, "unmuted"):
+            with MuteGuard(AudioLab(Mock())) as guard:
+                guard.attach(child)
+                guard.abort(ValueError("unmuted"))
+        self.assertEqual(child.kill.call_count, 3)
+        self.assertEqual([call.kwargs for call in child.wait.call_args_list], [{"timeout": 0.1}] * 3)
+
     def test_failed_stop_kills_engine(self):
         child = Mock()
         device = Mock(side_effect=OSError("adb disconnected"))
