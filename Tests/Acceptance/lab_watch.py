@@ -1,5 +1,6 @@
 """A single grant owns the reader, the displayed node IDs and every action."""
 
+from contextlib import contextmanager
 import json
 import re
 import socket
@@ -38,25 +39,34 @@ class Watch:
         self.locks = 0
         self.timing = Timing(self)
 
-    def run(self, stack, commands):
+    def connect(self, stack):
         status = self.guest.call("a11y.status")
         session(stack, self.guest, self.grant, status)
-        sock, stream = watch(stack, self.guest, self.args.display, self.grant)
+        return watch(stack, self.guest, self.args.display, self.grant)
+
+    def run(self, stack, commands):
         if not self.args.interactive:
+            sock, stream = self.connect(stack)
             if not self.args.once:
                 sock.settimeout(None)
             self.read(stream)
             return
 
+        with self.live(stack):
+            for line in commands:
+                if line.strip():
+                    self.command(json.loads(line))
+
+    @contextmanager
+    def live(self, stack):
         # Continue draining the watch while the operator types or an action waits for focus.
+        sock, stream = self.connect(stack)
         sock.settimeout(None)
         reader = threading.Thread(target=self.listen, args=(stream,))
         reader.start()
         try:
             self.wait_for(lambda: self.seq > 0)
-            for line in commands:
-                if line.strip():
-                    self.command(json.loads(line))
+            yield self
         finally:
             try:
                 sock.shutdown(socket.SHUT_RDWR)
@@ -98,7 +108,7 @@ class Watch:
                     continue
                 require(event == "snapshot", "Accessibility watch ended")
                 self.seq, self.nodes, self.focus, _ = validate_snapshot(reply, self.seq)
-                if self.args.command == "field":
+                if self.args.command == "field" and not getattr(self.args, "fixture", False):
                     # Show enough structure to select a field without recording other text.
                     keys = ("id", "role", "bounds", "focused", "password")
                     reply = dict(reply, nodes=[{k: n[k] for k in keys if k in n}

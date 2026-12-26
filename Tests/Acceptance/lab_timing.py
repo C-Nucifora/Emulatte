@@ -121,7 +121,8 @@ class Timing:
                             fields=len(self.ordinary), masked=len(masked), ids=masked)
 
     def focus(self, node, settle=0.5):
-        self.watch.command({"node": node, "action": "focus"})
+        if self.watch.focus != node:
+            self.watch.command({"node": node, "action": "focus"})
         self.watch.wait_for(lambda: self.watch.focus == node)
         # Let the uncached reread happen and give a button time to finish the previous editor.
         time.sleep(settle)

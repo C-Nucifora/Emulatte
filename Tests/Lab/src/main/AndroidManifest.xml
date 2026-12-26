@@ -8,6 +8,7 @@
         tools:node="remove"/>
     <application android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:allowBackup="false" android:label="Emulatte lab tests" android:testOnly="true">
+        <receiver android:name="androidx.profileinstaller.ProfileInstallReceiver" tools:node="remove"/>
         <activity android:name=".LabActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
