@@ -43,9 +43,10 @@ public struct GuestFiles: Sendable {
     public let cause: any Error
 
     public var advice: String {
-      let folder = file.deletingLastPathComponent().lastPathComponent
+      // Two folders can have the same name, so show the path.
+      let folder = file.deletingLastPathComponent().path
       return
-        "Emulatte couldn’t delete the unfinished file “\(file.lastPathComponent)” in “\(folder)”. The file is hidden. In Finder, press Command-Shift-Period to show it, then delete it."
+        "In the Finder, open “\(folder)” and look for “\(file.lastPathComponent)”. If you don’t see it, press Command-Shift-Period to show hidden files. Then move the file to the Trash."
     }
 
     public var errorDescription: String? {
@@ -311,7 +312,8 @@ public struct GuestFiles: Sendable {
       guard code == 0 else { throw code == EEXIST ? exists : Self.fileError(code) }
     } catch {
       try? output.close()
-      guard calls.remove(stage.path) == 0 else { throw UnfinishedFile(file: stage, cause: error) }
+      let code = calls.remove(stage.path)
+      guard code == 0 || code == ENOENT else { throw UnfinishedFile(file: stage, cause: error) }
       throw error
     }
   }

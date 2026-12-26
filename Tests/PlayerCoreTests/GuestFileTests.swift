@@ -276,8 +276,28 @@
             #expect(left == [unfinished.file.lastPathComponent])
             let text = unfinished.localizedDescription
             #expect(text.hasPrefix("There isn’t enough space available on this disk."))
-            #expect(text.contains("couldn’t delete the unfinished file “\(left[0])”"))
+            #expect(text.contains("open “\(folder.path)” and look for “\(left[0])”"))
           })
+      }
+    }
+
+    /// Another program can delete the partial file first. Then nothing is left to report.
+    @Test func aPartialFileThatIsAlreadyGoneKeepsTheOriginalError() async throws {
+      var calls = GuestFiles.FileCalls()
+      calls.publish = { from, _ in
+        unlink(from)
+        return ENOENT
+      }
+      try await withTemporaryFolder { folder in
+        try await withGuest(
+          script: sendsAFile,
+          test: { [calls] client in
+            let files = GuestFiles(socketPath: client.socketPath, calls: calls) { _ in 1 << 30 }
+            await expectError(POSIXError(.ENOENT)) {
+              _ = try await files.receive { _ in folder.appending(path: "notes.txt") }
+            }
+          })
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
       }
     }
 
@@ -299,7 +319,9 @@
             let files = GuestFiles(socketPath: client.socketPath, calls: calls) { _ in 1 << 30 }
             let (counts, received) = AsyncStream.makeStream(of: Int64.self)
             let transfer = Task {
-              try await files.receive(
+              // Ends the wait below if the transfer fails before any progress.
+              defer { received.finish() }
+              return try await files.receive(
                 progress: { received.yield($0) },
                 destination: { _ in folder.appending(path: "notes.txt") })
             }
@@ -319,7 +341,7 @@
               let unfinished = try #require(error as? GuestFiles.UnfinishedFile)
               #expect(unfinished.cause is CancellationError)
               #expect(left == [unfinished.file.lastPathComponent])
-              #expect(unfinished.localizedDescription.hasPrefix("Emulatte couldn’t delete"))
+              #expect(unfinished.localizedDescription.hasPrefix("In the Finder, open"))
             }
           })
       }

@@ -28,7 +28,10 @@ package enum VolumeSpace {
     #endif
   }
 
-  /// Nil for figures that can't be true. The first two count blocks.
+  /// Nil for figures that can't be true. The first two count blocks. A volume whose size in bytes
+  /// overflows, or a share that reports no total, is unknown too. If no other reading works, a
+  /// file from Android without a size, a compressed package and the image install are refused.
+  /// A file with a size is still accepted up to that size.
   package static func bytes(available: UInt64, total: UInt64, block: UInt64) -> UInt64? {
     guard block > 0, total > 0, available <= total,
       !total.multipliedReportingOverflow(by: block).overflow
