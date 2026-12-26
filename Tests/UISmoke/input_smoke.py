@@ -702,9 +702,13 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     # Exercise AppKit's real target lookup, then leave the saved profile intact.
     tool("command", pid, "Game", "Edit Game Controls…")
 
+    # Wait steps have no handles. Check both ends of the recorded swipe.
+    macro_handles = {"Combo step 1", "Combo step 3", "End of Combo step 3",
+                     "Trio step 1", "Loop step 1", "Pace step 1", "Pace step 3"}
+
     def canvas():
         names = set(buttons())
-        if {"Save", "Combo step 1", "End of Combo step 3"} <= names:
+        if "Save" in names and macro_handles <= names:
             return "Tap" in names
         return None
 
@@ -757,10 +761,8 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
 
     # Start from a known tab stop. Keyboard navigation changes which other
     # controls are in the loop. Observe each move before posting another Tab.
-    before = wait("Delete before layout traversal", lambda: tool("button-state", pid, "Delete"))
-    with obs.pressed(tool, "click", pid, "Tap") as uncertain:
-        if uncertain and before != "disabled":
-            raise RuntimeError("A control was already selected before layout traversal")
+    wait("No selection before layout traversal", lambda: tool("button-state", pid, "Delete") == "disabled")
+    with obs.pressed(tool, "click", pid, "Tap"):
         wait("Tap selected for layout traversal", lambda: hid("label-ready", pid) == "ready"
              and tool("button-state", pid, "Delete") == "enabled")
     hid("label-focus", pid)
@@ -799,7 +801,7 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
         return ({"Cancel", "Replace Controls"} <= set(buttons(presence=True))
                 and tool("row-state", pid, "Movement and Mouse Look") == "selected")
 
-    saved = profile.read_bytes()
+    before_layout = profile.read_bytes()
     obs.delivered_tap(driver, pid, 49)  # Space
     wait("Space opened the layout chooser", chooser)
     obs.delivered_tap(driver, pid, 36)  # Return defaults to Cancel.
@@ -819,16 +821,16 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     def pad_on_canvas():
         names = set(buttons())
         return ({"Up", "Down", "Left", "Right", "Button 1", "Button 2"} <= names
-                and names.isdisjoint({"Replace Controls", "Tap", "Combo step 1"}))
+                and names.isdisjoint({"Replace Controls", "Tap"} | macro_handles))
 
     with obs.pressed(tool, "click", pid, "Replace Controls"):
         wait("The pad replaced the old controls", pad_on_canvas)
     wait("Replace Controls returned focus to Starting Layout",
          lambda: starting_layout_button(editor_stop()))
-    if profile.read_bytes() != saved:
+    if profile.read_bytes() != before_layout:
         raise RuntimeError("Choosing a layout changed the saved profile")
     obs.delivered_tap(driver, pid, 6, "command")
-    check_history("One undo restored the tap and recorded macro", True)
+    check_history("One undo restored Tap and all four macros", True)
     obs.delivered_tap(driver, pid, 13, "command")
     wait("Closed the editor", lambda: json.loads(tool("state", pid))["titles"] == ["Plum"])
 
