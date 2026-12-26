@@ -176,9 +176,9 @@ Every message from the launcher is 16 bytes. A file or a text follows the rules 
 
 | Offset | Size | Field | Values |
 | --- | --- | --- | --- |
-| 0 | 1 | Version | 1 |
+| 0 | 1 | Version | 2 |
 | 1 | 1 | Kind | See below |
-| 2 | 2 | Deadline | When the launcher stops waiting, in hundredths of a second on the clock that doesn't run while the Mac sleeps. Only the low 16 bits. 0 if it waits as long as it takes |
+| 2 | 2 | Deadline | When the launcher stops waiting, in hundredths of a second on the clock that doesn't run while the Mac sleeps. Only the low 16 bits. 0 if it doesn't say. The manager never works longer on a request than its usual limit. Only a file has none |
 | 4 | 4 | Length | Bytes of text after this message, for kind 7 only. Otherwise 0 |
 | 8 | 8 | ID | Chosen by the launcher, never 0 and never repeated on one link |
 
@@ -207,6 +207,9 @@ The answer is 16 bytes in the engine's answer format, with the connected descrip
 | 22 | The launcher has 64 requests waiting |
 | 23 | The last window of this panel hasn't settled |
 | 24 | The engine has stopped answering |
+| 25 | The launcher and the manager speak different versions of this link |
+
+Every version keeps the places of the version, the result, the length and the ID. The manager answers a request of another version with result 25 and doesn't carry it out. A launcher treats an answer of another version the same way. The person reads: "This app and Emulatte are different versions. Quit this app and open it again. If that doesn’t help, quit Emulatte and open it again too." The first version had no deadline and never shipped. The engine's channel is a format of its own and stays at 1.
 
 - **The launcher never names a panel, an app or a role.** The manager reads the package and activity from the bundle it verified. It finds the panel by looking at the leases ([SessionRecord.swift](../../Shared/PlayerCore/SessionRecord.swift)): the one that is locked and names this session and this process.
 - Kinds 3 to 8 need a fixed panel. The manager checks the lease again for each.
@@ -238,11 +241,13 @@ A lease ends when the launcher closes its window, quits or crashes. The kernel f
 
 A panel changes hands only when nothing of its last window can still arrive. The manager waits for the answers to three things, without a time limit: the record that ends the lease, the commands that release the touches and unplug the panel, and any launch or drop that Android may already have. A command that was sent can't be called back, so giving up on it would let it hit the next window. The engine orders its records, but not a record against a command on another connection.
 
-If the engine leaves one of its own three commands unanswered for 10 seconds, it counts as not answering. All unplugs share one connection, so more of them would only queue behind the first, and handing out other panels would use those up too. Until the answer comes, no window gets a panel, and a new one is refused at once with result 24. Open windows go on. The library shows the same sentence with its button to Android Runtime. When everything overdue has been answered, that ends by itself and the panels are free again. The manager doesn't open more connections to get around an engine that has stopped answering.
+The manager times each command to the engine on its own, on its control connection and on the channel. The engine counts as not answering exactly while one of them is older than 10 seconds. Nothing else is part of that time, neither work on the Mac's side nor the sum of several commands. On the channel the time starts when the record goes out. On the control connection the engine reads a command only after it has finished the last, so the time starts when the command is sent and all earlier ones have answers. Otherwise fifteen windows that close together could look like a stall.
+
+All unplugs share one connection, so more of them would only queue behind one that stalls, and handing out other panels would use those up too. While the engine doesn't answer, no window gets a panel, and a new one is refused at once with result 24. Open windows go on. The library shows the same sentence with its button to Android Runtime. All that ends by itself with the answer. The manager doesn't open more connections to get around an engine that has stopped answering.
 
 A launch or drop that waits for Android doesn't count for this. Its panel is listed as occupied until then, so the next launcher takes another one.
 
-The manager refuses a request 2 seconds before its launcher stops waiting, so that the person gets a reason and not only silence. The time counts from the arrival of the request and covers everything the manager does with it. A launcher can write any deadline, but that only affects its own answer.
+The manager refuses a request 2 seconds before its launcher stops waiting, so that the person gets a reason and not only silence. The time counts from the arrival of the request and covers everything the manager does with it. A launcher can make that time shorter than usual but not longer. A request that arrives with no time left is refused and never started. Only the end of a drop still counts then, because its files would otherwise go with the next drop.
 
 Lookups and imports of a closed window are cancelled. After Android has named the display, the manager checks that the lease is still the same one before it acts. A launch or drop that has gone out is not cancelled, because closing the connection would only hide its answer.
 
@@ -308,7 +313,7 @@ Everything else is refused there, including `list`, `launch`, `content.offer`, `
 | Requests of one launcher waiting at the manager | 64 | Manager | One that misbehaves must not use up the manager's memory. A launcher has 13 at most when everything happens at once. Answers that it hasn't read yet count too, and at 128 the manager closes the link | An error that says to wait, or to quit the app and open it again. After a closed link the window closes |
 | The engine takes a window's connection | 10 seconds | Manager | A stalled engine must not hold a launcher's request | "Android isn't ready. Wait a moment and try again." |
 | A launcher waits for a connection | 20 seconds | Launcher | The manager gives up 2 seconds sooner, whatever its own steps took, so that its reason arrives | "Android isn't ready. Wait a moment and try again." |
-| The engine answers the end of a lease, a touch release or an unplug | 10 seconds | Manager | These take moments, also under load. An engine that needs longer would use up all panels | "Android has stopped answering. Restart Android to open more windows." It goes away when the engine answers |
+| The engine answers a command from the manager | 10 seconds for each | Manager | Each takes moments, also under load. An engine that needs longer would use up all panels | "Android has stopped answering. Restart Android to open more windows." It goes away when the engine answers |
 | A window waits for a panel whose last window hasn't settled | 10 seconds | Manager | That takes moments, or never ends if the engine stalls | "The last window on this Android display hasn't closed yet. Quit this app and open it again." It then gets another panel |
 | A launcher waits for its panel | 20 seconds | Launcher | Longer than the manager's own wait | "Emulatte didn't answer in time" |
 | Asking Android what its image can do | 5 seconds | Manager | A start must not wait longer for it. A window's first connection asks again | Nothing at a start. Later "Android isn't ready. Wait a moment and try again." |
