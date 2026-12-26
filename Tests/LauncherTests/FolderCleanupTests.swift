@@ -31,31 +31,111 @@ struct FolderCleanupTests {
     }
   }
 
-  /// The app decides that an instance is gone, and only later gets to its launchers.
-  @Test func automaticCleanupStopsWhenTheInstanceIsBack() throws {
-    try withFolder { folder in
-      let files = FileManager.default
-      let instance = folder.appending(path: "Work"), launcher = folder.appending(path: "key")
-      try files.createDirectory(at: launcher, withIntermediateDirectories: false)
-      func isGone(_ path: String) -> Bool { !files.fileExists(atPath: path) }
-      var ledger = LauncherLedger()
-      _ = ledger.record(["com.example/Main"], instance: instance.path, confirming: nil)
-      let deleted = ledger.deleted(where: isGone)
-      #expect(deleted == [instance.path])
-      try files.createDirectory(at: instance, withIntermediateDirectories: false)
-      func clean() -> Bool {
-        ledger.forget(instance: instance.path) { _ in
-          try FolderCleanup.trash([launcher], isCurrent: { isGone(instance.path) }) {
-            try files.removeItem(at: $0)
-          }
-        }
+  /// One launcher's folder, with what the app remembers about it. The clean-up
+  /// goes through the same steps as the app's, up to the saved window position.
+  private struct Cleanup {
+    let folder: URL
+    var ledger = LauncherLedger()
+    var isPlacementKept = true
+    var isGone = true
+
+    init(_ folder: URL, bundles: [String] = ["Notes.app", "Notes copy.app"]) throws {
+      self.folder = folder
+      for name in bundles { try add(name) }
+      _ = ledger.record(["com.example/Main"], instance: "/Work", confirming: nil)
+    }
+
+    func add(_ name: String) throws {
+      try FileManager.default.createDirectory(
+        at: folder.appending(path: name), withIntermediateDirectories: false)
+    }
+
+    var names: [String] {
+      ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).sorted()
+    }
+    var isClaimKept: Bool { !ledger.deleted(where: { _ in true }).isEmpty }
+
+    /// `change` runs right before the final check of each move, and `after` once
+    /// that item has moved. Both get the number of items moved so far.
+    mutating func run(
+      change: (inout Self, Int) throws -> Void = { _, _ in },
+      after: (inout Self, Int) throws -> Void = { _, _ in }
+    ) -> Bool {
+      var state = self
+      var moved = 0
+      var updated = ledger
+      let done = updated.forget(instance: "/Work") { _ in
+        try FolderCleanup.trash(
+          in: folder, owns: { $0.pathExtension == "app" },
+          isCurrent: {
+            try? change(&state, moved)
+            return state.isGone
+          },
+          move: {
+            try FileManager.default.removeItem(at: $0)
+            moved += 1
+            try after(&state, moved)
+          })
+        guard state.isGone else { throw CancellationError() }
+        state.isPlacementKept = false
       }
-      let early = clean()
-      #expect(!early && files.fileExists(atPath: launcher.path))
-      #expect(ledger.deleted(where: { _ in true }) == [instance.path])
-      try files.removeItem(at: instance)
-      let late = clean()
-      #expect(late && !files.fileExists(atPath: launcher.path))
+      self = state
+      ledger = updated
+      return done
+    }
+  }
+
+  @Test func automaticCleanupTakesEveryBundleAndItsFolder() throws {
+    try withFolder { folder in
+      var cleanup = try Cleanup(folder)
+      try Data().write(to: folder.appending(path: ".DS_Store"))
+      let done = cleanup.run()
+      #expect(done && !cleanup.isClaimKept && !cleanup.isPlacementKept)
+      #expect(!FileManager.default.fileExists(atPath: folder.path))
+    }
+  }
+
+  @Test(arguments: [false, true])
+  func aFileAddedDuringCleanupStays(afterTheLastCheck: Bool) throws {
+    try withFolder { folder in
+      func add() throws { try Data("mine".utf8).write(to: folder.appending(path: "Keep.txt")) }
+      var cleanup = try Cleanup(folder, bundles: ["Notes.app"])
+      let done =
+        afterTheLastCheck
+        ? cleanup.run(after: { _, _ in try add() }) : cleanup.run(change: { _, _ in try add() })
+      #expect(done && cleanup.names == ["Keep.txt"])
+      #expect(try Data(contentsOf: folder.appending(path: "Keep.txt")) == Data("mine".utf8))
+    }
+  }
+
+  @Test func aDuplicateAddedDuringCleanupIsNotForgotten() throws {
+    try withFolder { folder in
+      var cleanup = try Cleanup(folder, bundles: ["Notes.app"])
+      try Data().write(to: folder.appending(path: "Keep.txt"))
+      let early = cleanup.run(change: { state, _ in try state.add("Notes copy.app") })
+      #expect(!early && cleanup.names == ["Keep.txt", "Notes copy.app"])
+      #expect(cleanup.isClaimKept && cleanup.isPlacementKept)
+      let late = cleanup.run()
+      #expect(late && cleanup.names == ["Keep.txt"])
+      #expect(!cleanup.isClaimKept && !cleanup.isPlacementKept)
+    }
+  }
+
+  @Test func anInstanceThatReturnsBetweenTwoMovesKeepsTheRest() throws {
+    try withFolder { folder in
+      var cleanup = try Cleanup(folder)
+      let done = cleanup.run(after: { state, _ in state.isGone = false })
+      #expect(!done && cleanup.names == ["Notes.app"])
+      #expect(cleanup.isClaimKept && cleanup.isPlacementKept)
+    }
+  }
+
+  @Test func anInstanceThatIsBackKeepsEverything() throws {
+    try withFolder { folder in
+      var cleanup = try Cleanup(folder)
+      let done = cleanup.run(change: { state, _ in state.isGone = false })
+      #expect(!done && cleanup.names == ["Notes copy.app", "Notes.app"])
+      #expect(cleanup.isClaimKept && cleanup.isPlacementKept)
     }
   }
 
