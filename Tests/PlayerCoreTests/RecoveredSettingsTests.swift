@@ -577,3 +577,77 @@ extension RecoveredSettingsTests {
     #expect(old.filter { !FileManager.default.fileExists(atPath: $0.path) } == [old[0]])
   }
 }
+
+/// Equal timestamps exercise the filename tie-break on coarse clocks.
+struct RecoveryRotationTests {
+  private let limit = RecoveredSettings.valueBytes
+
+  private struct Generator: RandomNumberGenerator {
+    var seed: UInt64 = 42
+
+    mutating func next() -> UInt64 {
+      seed = seed &* 6364136223846793005 &+ 1442695040888963407
+      return seed
+    }
+  }
+
+  private func copies(_ sizes: [Int]) -> [RecoveredSettings.Copy] {
+    sizes.enumerated().map { index, size in
+      var info = stat()
+      info.st_size = off_t(size)
+      let name = String(format: "%03d", index)
+      return RecoveredSettings.Copy(url: URL(fileURLWithPath: "/" + name), info: info, record: name)
+    }
+  }
+
+  private func removed(_ copies: [RecoveredSettings.Copy], adding bytes: Int = 1, locked: Set<Int> = []) -> [Int] {
+    var result: [Int] = []
+    RecoveredSettings.prune(copies, record: "new", adding: bytes) { copy in
+      let index = Int(copy.record)!
+      result.append(index)
+      return !locked.contains(index)
+    }
+    return result
+  }
+
+  @Test func oneRemovalSavesTheOnlyCopiesOfFortySettings() {
+    let old = copies(Array(repeating: 1, count: 40) + Array(repeating: limit, count: 4))
+    #expect(removed(old) == [40])
+  }
+
+  @Test func bytesDecideWhenBothLimitsAreExceeded() {
+    let old = copies([0, limit + 1] + Array(repeating: 1, count: 122) + Array(repeating: limit, count: 4))
+    #expect(removed(old) == [124])
+  }
+
+  @Test func zeroCountedBytesNeverPayForBytePressure() {
+    let old = copies([0, limit + 1] + Array(repeating: limit, count: 4))
+    #expect(removed(old, locked: [2, 3, 4, 5]) == [2, 3, 4, 5])
+  }
+
+  @Test func listingOrderDoesNotChooseBetweenCopies() {
+    let old = copies([limit / 2, limit, limit, limit, limit])
+    // A full copy must go first. The oldest half copy then clears the rest.
+    var generator = Generator()
+    for _ in 0..<20 {
+      #expect(removed(old.shuffled(using: &generator), adding: limit) == [1, 0])
+    }
+  }
+
+  @Test func noSmallerSetWouldFreeEnoughBytes() {
+    // All settings have one copy, so every candidate is in the same floor.
+    var generator = Generator()
+    for _ in 0..<100 {
+      let sizes = (0..<8).map { _ in Int.random(in: 1...limit, using: &generator) }
+      let excess = sizes.reduce(limit, +) - RecoveredSettings.folderBytes
+      let lost = removed(copies(sizes), adding: limit)
+      #expect(lost.reduce(0) { $0 + sizes[$1] } >= excess)
+      var minimum = sizes.count
+      for mask in 0..<(1 << sizes.count) where mask.nonzeroBitCount < minimum {
+        let freed = sizes.indices.reduce(0) { $0 + (mask & (1 << $1) == 0 ? 0 : sizes[$1]) }
+        if freed >= excess { minimum = mask.nonzeroBitCount }
+      }
+      #expect(lost.count == minimum)
+    }
+  }
+}
