@@ -101,8 +101,8 @@ two measurements only, use a clean developer checkout with the
 [remix build inputs](../../Android/Image/remix/README.md#update-the-guest-service)
 in `$work`. Set `PATCHES` to the absolute path of **this** Tests/Acceptance
 directory. The focus trace applies to the train at `b95b6160` and the password
-changes at `8d9932d3`. The additional mark counter requires the latter.
-On Linux, run this in the guest source checkout at `8d9932d3`:
+changes at `ab6e49e1`. The additional mark counter requires the latter.
+On Linux, run this in the guest source checkout at `ab6e49e1`:
 
 ```sh
 labgit() { env -u HTTPS_PROXY -u https_proxy -u HTTP_PROXY -u http_proxy -u ALL_PROXY -u all_proxy git "$@"; }
@@ -231,7 +231,7 @@ the last line. Repeat in a Compose list and a web app, using fresh sessions.
 
 Report `new` from the final row. Recycled views can reuse identities, so
 the count need not equal 1,000. This counts exact insertions, excluding
-temporary masks, duplicates and marks that only enter overflow history.
+temporary masks, duplicate marks and fields in already collapsed windows.
 
 #### Case 6. Nested content and reconnect
 

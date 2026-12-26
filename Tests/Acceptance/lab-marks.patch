@@ -1,18 +1,18 @@
 --- a/Android/GuestService/src/org/local/emulatte/guest/A11yIds.java
 +++ b/Android/GuestService/src/org/local/emulatte/guest/A11yIds.java
-@@ -40,2 +40,7 @@
+@@ -44,2 +44,7 @@
          private int mCount;
 +        private long mAdditions;
 +
 +        synchronized long additions() {
 +            return mAdditions;
 +        }
-         private final A11yHistory mHistory = new A11yHistory();
-@@ -79,2 +84,3 @@
-             window.keys.add(key);
+         private boolean mMaskUnknown;
+@@ -73,2 +78,3 @@
+             keys.add(key);
 +            ++mAdditions;
-             if (++mCount <= MAX_TOTAL_SECRETS) {
-@@ -146,2 +152,6 @@
+             if (keys.size() >= 2) {
+@@ -139,2 +145,6 @@
  
 +    long additions() {
 +        return mSecret.additions();
