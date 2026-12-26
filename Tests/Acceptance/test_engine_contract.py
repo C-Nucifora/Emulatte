@@ -41,9 +41,9 @@ class SchemaTests(unittest.TestCase):
             "exits": {"constant", "subject", "words", "partition", "feature", "updateWords", "guardedWords"},
             "state": {"type", "values", "updateValues"},
         }
-        metadata = {"version", "variants", "samples", "engineStages", "activeEngine"}
+        metadata = {"version", "variants", "samples", "engineStages", "activeEngine", "connections"}
         self.assertEqual(set(CONTRACT), fields.keys() | metadata)
-        self.assertEqual(ENGINES, ["main", "instances", "updates", "extended", "guarded", "measured", "audio"])
+        self.assertEqual(ENGINES, ["main", "instances", "updates", "extended", "guarded", "measured", "audio", "admission"])
         self.assertEqual(CONTRACT["version"], 2)
         self.assertIn(CONTRACT["activeEngine"], ENGINES)
         self.assertEqual(set(CONTRACT["variants"]), {"avo-vmm", "avo-vmm-dev"})
@@ -117,6 +117,27 @@ class SchemaTests(unittest.TestCase):
             self.assertTrue(commands[name]["errorExamples"])
             for example in commands[name]["errorExamples"]:
                 self.assertTrue(example.startswith(commands[name]["errorPrefix"]))
+
+    def test_connections(self):
+        passed = CONTRACT["connections"]
+        self.assertEqual(CONTRACT["flags"][passed["flag"]]["feature"], passed["feature"])
+        self.assertCountEqual(CONTRACT["features"][passed["feature"]]["variants"], CONTRACT["variants"])
+        for name in ("record", "answer"):
+            end = 0
+            for offset, size in passed[name].values():
+                self.assertEqual(offset, end)
+                end += size
+            self.assertEqual(end, passed["bytes"])
+        self.assertCountEqual(passed["displays"], [f"{kind} {role}" for kind in passed["kinds"] for role in passed["roles"]])
+        self.assertNotIn(passed["leaseEnd"]["kind"], passed["kinds"].values())
+        self.assertEqual(passed["guestPorts"].keys(), passed["roles"].keys())
+        self.assertLessEqual(passed["windowCommands"].keys(), CONTRACT["commands"].keys())
+        for name, reach in passed["windowCommands"].items():
+            forms = CONTRACT["commands"][name]["args"]
+            # A command that names a display is never open to every window.
+            self.assertEqual("own" in reach, any("<display>" in form for form in forms), name)
+        for example in passed["errorExamples"]:
+            self.assertTrue(example.startswith(passed["errorPrefix"]))
 
     def test_guarded_revert(self):
         guard = CONTRACT["flags"]["--if-unstarted"]

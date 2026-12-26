@@ -1,0 +1,291 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Sat, 26 Dec 2026 10:34:06 +0000
+Subject: [PATCH] harden by serving only passed connections
+
+---
+ engine/hvf/vmm/src/control.rs      |  9 ++++++--
+ engine/hvf/vmm/src/cuttlefish.rs   | 28 ++++++++++++++++-------
+ engine/hvf/vmm/src/main.rs         | 26 ++++++++++-----------
+ engine/hvf/vmm/src/virtio/vsock.rs | 36 +++++++++++++++++++-----------
+ 4 files changed, 62 insertions(+), 37 deletions(-)
+
+diff --git a/engine/hvf/vmm/src/control.rs b/engine/hvf/vmm/src/control.rs
+index 87327580b36433c93147e9618e29efc763eb06ac..08e315b400177495d491c17b3de675f6fe903c4f 100644
+--- a/engine/hvf/vmm/src/control.rs
++++ b/engine/hvf/vmm/src/control.rs
+@@ -119,8 +119,11 @@ use crate::virtio::input::{self, Event, GamepadReport, InputSender};
+ use std::collections::{HashMap, VecDeque};
+ use std::io::{BufRead, BufReader, Read, Write};
+ use std::net::Shutdown;
+-use std::os::unix::net::{UnixListener, UnixStream};
++#[cfg(test)]
++use std::os::unix::net::UnixListener;
++use std::os::unix::net::UnixStream;
+ use std::path::{Path, PathBuf};
++#[cfg(test)]
+ use std::sync::atomic::{AtomicBool, Ordering};
+ use std::sync::{Arc, Condvar, LazyLock, Mutex};
+ use std::time::Duration;
+@@ -817,7 +820,9 @@ pub fn attach(controls: Arc<Controls>) {
+     drop(previous);
+ }
+ 
+-/// Serves the connections to `path` as the app's own. Once per process.
++/// Serves the connections to `path` as the app's own. Only the tests have it
++/// here: this engine has no socket that a program could connect to.
++#[cfg(test)]
+ pub fn listen(path: &Path) -> Result<(), String> {
+     static LISTENING: AtomicBool = AtomicBool::new(false);
+     if LISTENING.swap(true, Ordering::SeqCst) {
+diff --git a/engine/hvf/vmm/src/cuttlefish.rs b/engine/hvf/vmm/src/cuttlefish.rs
+index 0a009961b7eef94db3c51551fd0cc92e648e192c..36fc34f59d84190d2f4b9d8068703798a5c2afd5 100644
+--- a/engine/hvf/vmm/src/cuttlefish.rs
++++ b/engine/hvf/vmm/src/cuttlefish.rs
+@@ -45,8 +45,8 @@ pub struct Options {
+     pub instance: PathBuf,
+     /// The instance's data disks, beside its images (instance.rs).
+     pub disks: PathBuf,
+-    /// Where the sockets go (vsock.sock, control.sock, console.sock); the
+-    /// instance directory unless the path would be too long for a socket.
++    /// A private folder of the app's for this run. This engine puts no socket
++    /// there.
+     pub runtime: PathBuf,
+     /// A separate upstream data disk cannot safely be paired with our metadata.
+     pub userdata: Option<PathBuf>,
+@@ -626,9 +626,13 @@ fn app_gone() -> ! {
+     power_off("the app closed its connections", Duration::from_secs(30))
+ }
+ 
+-/// The channel of `--connections-stdin`.
++/// The channel of `--connections-stdin`. Without it nobody could reach
++/// Android, not even to stop it.
+ fn channel(options: &Options) -> Result<Option<passed::Channel>, String> {
+-    options.connections_stdin.then(passed::Channel::from_stdin).transpose()
++    if !options.connections_stdin {
++        return Err("this engine needs --connections-stdin. It has no sockets in the runtime folder".into());
++    }
++    passed::Channel::from_stdin().map(Some)
+ }
+ 
+ /// A user build does not expose a root shell. Ask the signed service
+@@ -1029,9 +1033,7 @@ fn boot(options: &Options, instance: &Instance, trust: &Trust, renderer: Option<
+     sensors.connect(sensor_ports[0].clone(), sensor_ports[1].clone());
+     machine.add_virtio(Box::new(Rng::default()));
+     // Guest CID 3 like Cuttlefish's first instance.
+-    let vsock_path = options.runtime.join("vsock.sock");
+-    let vsock = Vsock::new(3, Some(vsock_path.clone()));
+-    vsock::listen(&vsock_path).map_err(|e| format!("vsock: {e}"))?;
++    let vsock = Vsock::new(3, None);
+     machine.add_virtio(Box::new(vsock));
+ 
+     if let Some(bluetooth) = bluetooth {
+@@ -1073,7 +1075,6 @@ fn boot(options: &Options, instance: &Instance, trust: &Trust, renderer: Option<
+                                  options.display, gnss, sensors.clone(), options.instance.clone(), options.output.clone());
+     machine.add_virtio(Box::new(keyboard));
+     control::attach(controls);
+-    control::listen(&options.runtime.join("control.sock"))?;
+     if let Some(channel) = CHANNEL.lock().unwrap().take() {
+         channel.serve(|| app_gone())?;
+     }
+@@ -1189,6 +1190,17 @@ mod shutdown_tests {
+         fs::remove_file(path).unwrap();
+     }
+ 
++    #[test]
++    fn a_start_without_a_channel_is_refused_and_leaves_nothing_to_connect_to() {
++        let root = std::env::temp_dir().join(format!("avo-no-channel-{}", std::process::id()));
++        fs::create_dir_all(&root).unwrap();
++        let folder = root.display().to_string();
++        let options = crate::parse(&[folder.clone(), "--runtime".into(), folder.clone(), "--instance".into(), folder]).unwrap();
++        assert!(run(options).unwrap_err().contains("--connections-stdin"));
++        assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
++        fs::remove_dir_all(root).unwrap();
++    }
++
+     #[test]
+     fn a_shutdown_waits_for_a_slow_answer() {
+         // The service reads the request and only hangs up much later.
+diff --git a/engine/hvf/vmm/src/main.rs b/engine/hvf/vmm/src/main.rs
+index 5bbb62299fa1abad46b3728fb1b4f2c4a7c53aac..61027876613263167e3b8e2817b13aed0f105202 100644
+--- a/engine/hvf/vmm/src/main.rs
++++ b/engine/hvf/vmm/src/main.rs
+@@ -7,7 +7,7 @@
+ //!                       [--cpus N] [--mem MiB] [--display WxH] [--density DPI]
+ //!                       [--timeout SECONDS] [--properties FILE] [--verbose]
+ //!                       [--gpu 2d|gfxstream] [--gfxstream-dir DIR] [--hwc client|host]
+-//!                       [--shared-dir DIR] [--refresh-rate HZ] [--bluetooth CONTROLLER]
++//!                       [--shared-dir DIR] [--refresh-rate HZ]
+ //!                       [--cellular TYPE:BARS] [--cameras LIST]
+ //!                       [--no-microphone] [--cpu-clusters LIST] [--hardware NAME]
+ //!                       [--allow-host-loopback] [--allow-local-network] [--return-free-memory] [--return-free-space] [--support-dir DIR]
+@@ -39,7 +39,8 @@
+ //!
+ //! --connections-stdin says that standard input is a Unix stream socket, on
+ //! which the app passes connections with a role each (passed.rs). When it
+-//! closes, those connections end and Android powers off.
++//! closes, those connections end and Android powers off. This engine has no
++//! sockets of its own and does not start without the flag.
+ //!
+ //! --version prints a line like the first one of the log, which ends with
+ //! the engine's variant: `avo-vmm 0.1.0 developer` or `avo-vmm 0.1.0 release`.
+@@ -66,10 +67,7 @@
+ //! --shared-dir gives Android a folder on the Mac (virtio-fs, tag
+ //! avo_shared; virtio/fs.rs), which the daemon mounts at /sdcard/Avo Shared.
+ //!
+-//! --bluetooth starts that controller as Android's Bluetooth controller
+-//! (bluetooth.rs): Avo's own `rootcanal` (scripts/build-bluetooth.sh), or the
+-//! Android Emulator's netsimd (Root Canal inside); without it Android's
+-//! Bluetooth has no controller and stays off.
++//! --bluetooth is refused: Android's Bluetooth stays off.
+ //!
+ //! --cellular gives the modem a SIM from the start, registered on a network
+ //! type (gprs, edge, umts, hspa, lte, nr) with 0..4 signal bars, e.g.
+@@ -125,9 +123,8 @@
+ //! The instance directory keeps the images and disks of its release (disks-1/;
+ //! instance.rs), shared-memory frames (frames/) and the logs:
+ //! kernel.log (earlycon, then hvc0), console.log (hvc1, the Android shell)
+-//! and logcat.log (hvc2). The runtime directory holds the sockets:
+-//! vsock.sock (guest vsock ports, docs/engine.md), control.sock (displays,
+-//! input, frame events; control.rs) and console.sock (the serial console).
++//! and logcat.log (hvc2). The runtime directory is the
++//! app's: this engine keeps no socket there.
+ //!
+ //! The guest's Wi-Fi and mobile data reach the Mac's network through
+ //! user-mode NAT (net.rs).
+@@ -191,9 +188,9 @@ fn version() -> String {
+ }
+ 
+ const USAGE: &str = "usage: avo-vmm cuttlefish <image dir> [--instance DIR] [--runtime DIR] [--data-size-gib N] [--label TEXT] [--cpus N] [--mem MiB] \
+-[--display WxH] [--density DPI] [--timeout S] [--properties FILE] [--verbose] [--gpu 2d|gfxstream] [--gfxstream-dir DIR] [--bluetooth CONTROLLER] \
++[--display WxH] [--density DPI] [--timeout S] [--properties FILE] [--verbose] [--gpu 2d|gfxstream] [--gfxstream-dir DIR] \
+ [--hwc client|host] [--shared-dir DIR] [--refresh-rate HZ] [--cellular TYPE:BARS] [--cameras LIST] [--no-microphone] [--cpu-clusters LIST] \
+-[--output-gain GAIN] [--output-muted] [--hardware NAME] [--exit-on-reboot] [--connections-stdin] [--allow-host-loopback] [--allow-local-network] [--return-free-memory] [--return-free-space] [--support-dir DIR] --avb-key FILE [--avb-min-rollback INDEX]
++[--output-gain GAIN] [--output-muted] [--hardware NAME] [--exit-on-reboot] --connections-stdin [--allow-host-loopback] [--allow-local-network] [--return-free-memory] [--return-free-space] [--support-dir DIR] --avb-key FILE [--avb-min-rollback INDEX]
+        avo-vmm state --instance DIR
+        avo-vmm update <image dir> | --revert [--if-unstarted N] --instance DIR --avb-key FILE [--label TEXT] [--avb-min-rollback INDEX]";
+ 
+@@ -230,7 +227,6 @@ fn parse(args: &[String]) -> Result<Options, String> {
+     let mut verbose = false;
+     let mut properties = None;
+     let mut shared_dir = None;
+-    let mut bluetooth = None;
+     let mut avb_key = None;
+     let mut avb_min_rollback = 0;
+     let mut cellular = None;
+@@ -280,7 +276,8 @@ fn parse(args: &[String]) -> Result<Options, String> {
+             "--gfxstream-dir" => gfxstream_dir = Some(PathBuf::from(value(i)?)),
+             "--hwc" => hwc = Some(value(i)?),
+             "--shared-dir" => shared_dir = Some(PathBuf::from(value(i)?)),
+-            "--bluetooth" => bluetooth = Some(PathBuf::from(value(i)?)),
++            // Its controller listens on this Mac's own TCP ports, for any program.
++            "--bluetooth" => return Err("--bluetooth is only for the developer engine".into()),
+             // The guest would have another one on its disk than it runs.
+             "--init-boot" => return Err("--init-boot is only for the developer engine".into()),
+             "--avb-key" => avb_key = Some(PathBuf::from(value(i)?)),
+@@ -378,7 +375,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
+     Ok(Options {
+         images, instance, disks, runtime, userdata, data_size_bytes, label: label.unwrap_or("-".into()), cpus, memory_mib, display, density, timeout, verbose,
+         properties, gpu, shared_dir, output,
+-        bluetooth, avb_key, avb_min_rollback, cellular, cameras, cpu, hardware, microphone, host_loopback, local_network, return_free_memory, return_free_space, support, exit_on_reboot, refresh_rate, connections_stdin,
++        bluetooth: None, avb_key, avb_min_rollback, cellular, cameras, cpu, hardware, microphone, host_loopback, local_network, return_free_memory, return_free_space, support, exit_on_reboot, refresh_rate, connections_stdin,
+     })
+ }
+ 
+@@ -526,6 +523,7 @@ mod tests {
+         assert!(parse(&args(&["--disks"])).is_err(), "needs a value");
+         assert_eq!(options.shared_dir, None);
+         assert!(parse(&args(&["--init-boot", "/vm/magisk/init_boot.img"])).is_err(), "only what is signed runs");
++        assert!(parse(&args(&["--bluetooth", "/usr/local/bin/rootcanal"])).is_err(), "it would listen on TCP ports");
+         assert_eq!((options.avb_key, options.avb_min_rollback), (None, 0));
+         let signed = parse(&args(&["--avb-key", "/k", "--avb-min-rollback", "1796428803"])).unwrap();
+         assert_eq!((signed.avb_key, signed.avb_min_rollback), (Some("/k".into()), 1_796_428_803));
+diff --git a/engine/hvf/vmm/src/virtio/vsock.rs b/engine/hvf/vmm/src/virtio/vsock.rs
+index b100a666205dbeb51d13ce41df3d71320e929a7b..2ee6fbed487e0cfe6483db1e423864b041082816 100644
+--- a/engine/hvf/vmm/src/virtio/vsock.rs
++++ b/engine/hvf/vmm/src/virtio/vsock.rs
+@@ -1,10 +1,10 @@
+-//! virtio-vsock (virtio 1.2 §5.10) with Firecracker-style "hybrid" host
+-//! sockets, the contract in docs/engine.md:
++//! virtio-vsock (virtio 1.2 §5.10). This engine has no socket that a program
++//! could connect to:
+ //!
+-//! - Host to guest: connect to the Unix socket `<path>`, write
+-//!   `CONNECT <port>\n`, read `OK <host port>\n`; the stream is raw after that.
+-//! - Guest to host port N: the device connects to the Unix socket `<path>_N`.
+-//!   The modem's port has no socket: the modem is in this process (modem.rs).
++//! - Host to guest: the app passes a connection (passed.rs), whose client
++//!   writes `CONNECT <port>\n` and reads `OK <host port>\n`; the stream is raw
++//!   after that. The app chose the guest's port, not the client.
++//! - Guest to host: only the modem's port answers, in this process (modem.rs).
+ //!
+ //! macOS has no AF_VSOCK, so this is the whole transport.
+ 
+@@ -16,9 +16,13 @@ use std::collections::{HashMap, VecDeque};
+ use std::io::{BufRead, BufReader, Read, Write};
+ use std::net::Shutdown;
+ use std::os::fd::AsRawFd;
+-use std::os::unix::net::{UnixListener, UnixStream};
++#[cfg(test)]
++use std::os::unix::net::UnixListener;
++use std::os::unix::net::UnixStream;
+ use std::path::{Path, PathBuf};
+-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
++#[cfg(test)]
++use std::sync::atomic::AtomicBool;
++use std::sync::atomic::{AtomicU64, Ordering};
+ use std::sync::{Arc, Condvar, Mutex};
+ use std::time::Duration;
+ 
+@@ -219,8 +223,8 @@ impl Vsock {
+     }
+ }
+ 
+-/// Serves host connections on `path`, replacing any old socket. Once per
+-/// process: a guest reboot keeps it.
++/// Serves host connections on `path`. Only the tests have it here.
++#[cfg(test)]
+ pub fn listen(path: &Path) -> std::io::Result<()> {
+     static LISTENING: AtomicBool = AtomicBool::new(false);
+     if LISTENING.swap(true, Ordering::SeqCst) {
+@@ -257,6 +261,7 @@ const WINDOW_SERVICE: u32 = 5702;
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub enum To {
+     /// The port its CONNECT line names.
++    #[cfg(test)]
+     Named,
+     /// This port, whatever the line says.
+     Port(u32),
+@@ -312,11 +317,13 @@ fn host_connect(shared: Arc<Shared>, stream: UnixStream, to: To, ticket: Option<
+     if reader.read_line(&mut line).is_err() {
+         return;
+     }
++    #[cfg_attr(not(test), allow(unused_variables))]
+     let Some(port) = line.trim().strip_prefix("CONNECT ").and_then(|p| p.trim().parse::<u32>().ok()) else {
+         let _ = (&stream).write_all(b"ERROR bad request\n");
+         return;
+     };
+     let (port, first) = match to {
++        #[cfg(test)]
+         To::Named => (port, None),
+         To::Port(port) => (port, None),
+         To::Window(display) => (WINDOW_SERVICE, Some(display)),
+@@ -468,12 +475,15 @@ fn drain(shared: Arc<Shared>, key: Key, serial: u64, mut stream: UnixStream) {
+ }
+ 
+ /// The Mac's end of a connection that the guest makes to `port`.
+-fn host_service(services: Option<&Path>, port: u32) -> std::io::Result<UnixStream> {
++fn host_service(#[cfg_attr(not(test), allow(unused))] services: Option<&Path>, port: u32) -> std::io::Result<UnixStream> {
+     if port == crate::modem::PORT {
+         return crate::modem::connect();
+     }
+-    let socket = services.ok_or(std::io::ErrorKind::NotFound)?;
+-    UnixStream::connect(format!("{}_{port}", socket.display()))
++    #[cfg(test)]
++    if let Some(socket) = services {
++        return UnixStream::connect(format!("{}_{port}", socket.display()));
++    }
++    Err(std::io::ErrorKind::NotFound.into())
+ }
+ 
+ /// Moves pending packets into guest receive buffers.

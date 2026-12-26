@@ -76,7 +76,7 @@ git commit -a --fixup <commit>
 git rebase --autosquash upstream
 ```
 
-Run the tests with a short `TMPDIR`, because five of them open Unix sockets. To test the developer engine, first check out the last commit before the `harden` commits.
+Run the tests with a short `TMPDIR`, because some of them open Unix sockets. To test the developer engine, first check out the last commit before the `harden` commits.
 
 ```sh
 mkdir -p /tmp/avo
@@ -387,7 +387,8 @@ Run [the image verifier](../../Android/Image/verify-images.md) before choosing t
 
 Both engines have these changes.
 
-- When the parent process exits or the engine gets `SIGTERM`, it asks `EmulatteGuestService` to shut Android down over vsock port 5701. The engine allows 30 seconds after parent exit or 10 seconds after `SIGTERM` and exits with status 1 if Android stays up. It tries to reach the service every 500 ms and sends one request, even if both happen. From then on it refuses `pause`. A normal Stop waits for the guest unless the user confirms a forced stop. A `SIGTERM` before any virtual CPU has run ends the engine at once. After that every stop asks, also while Android still boots. Until the first unlock nobody answers, so such a stop takes the whole 10 seconds and ends with status 1.
+- With `--connections-stdin` the app passes each connection to the engine with a role. `avo-vmm` works only that way. See [Connections from the app](#connections-from-the-app).
+- When the parent process exits, the app closes the channel for connections or the engine gets `SIGTERM`, it asks `EmulatteGuestService` to shut Android down over vsock port 5701. It makes that connection inside its own process. The engine allows 30 seconds after parent exit or a closed channel, or 10 seconds after `SIGTERM`, and exits with status 1 if Android stays up. It tries to reach the service every 500 ms and sends one request, even if several of these happen. From then on it refuses `pause`. A normal Stop waits for the guest unless the user confirms a forced stop. A `SIGTERM` or a closed channel before any virtual CPU has run ends the engine at once. After that every stop asks, also while Android still boots. Until the first unlock nobody answers, so such a stop takes the whole 10 seconds and ends with status 1.
 - Keys, touches, the gamepad and motion last only as long as the connection that set them. See [Input that lasts](#input-that-lasts).
 - `--data-size-gib` creates a sparse data disk. The engine checks the writable disks as one set and rejects malformed sparse images.
 - A display change that arrives while the guest acknowledges an earlier one is signalled again.
@@ -416,6 +417,8 @@ The `harden` patches make these changes. The developer engine doesn't have them.
 | `super` and `vbmeta` in the guest | Read-only | Writable |
 | `--init-boot` | Refused | Boots that file |
 | SELinux in the boot configuration | Enforcing | Permissive |
+| Sockets in the runtime folder | None. It needs `--connections-stdin` | `control.sock` and `vsock.sock`, also with `--connections-stdin` |
+| `--bluetooth` | Refused, because the controller listens on TCP ports of this Mac | Starts the controller |
 | Serial console | Off, and there is no `console.sock` | On, through `console.sock` and `console.log` |
 | Shutdown after parent exit or `SIGTERM` | Guest service | Guest service and `su 0 reboot -p` on the console |
 | `--properties` | Rejected | Added to the ramdisk as `adb_debug.prop` with `force_debuggable` |
@@ -540,6 +543,7 @@ The virtual link has no IPv6. The rules cover IPv6 addresses all the same, inclu
 | `--avb-min-rollback INDEX` | 0 | The lowest rollback index that may run, for all images |
 | `--allow-local-network` | Off | Lets Android reach local devices and the Mac's network addresses. See [Access to the Mac's own servers](#access-to-the-macs-own-servers) |
 | `--allow-host-loopback` | Off | Lets Android reach the Mac's `127.0.0.1` at `10.0.2.2` |
+| `--connections-stdin` | Off. `avo-vmm` needs it | Takes [connections from the app](#connections-from-the-app) on standard input |
 | `--output-gain N` | 1 | Sets linear [speaker gain](#speaker-gain-and-mute) from 0 to 1 before the first sample |
 | `--output-muted` | Off | Starts with the speakers muted. Screen recordings still include Android audio |
 | `--return-free-memory` | Off | Gives memory that Android has free back to the Mac. See [Free memory](#free-memory) |
@@ -548,7 +552,7 @@ The virtual link has no IPv6. The rules cover IPv6 addresses all the same, inclu
 | `--version` | | Prints the version and the variant, then exits |
 | `--features` | | Prints what the engine supports, then exits. See [Ask what the engine supports](#ask-what-the-engine-supports) |
 
-`control.sock` takes one command per line and answers `ok` or `error <message>`. These are ours.
+A control connection takes one command per line and answers `ok` or `error <message>`. It comes [from the app](#connections-from-the-app), or through `control.sock` in the developer engine. These commands are ours.
 
 | Command | Effect |
 | --- | --- |
@@ -564,6 +568,88 @@ The virtual link has no IPv6. The rules cover IPv6 addresses all the same, inclu
 | `surface-enable`, `surface-accept`, `surface-release`, `surface-refresh`, `surface-fallback` | The window's side of [Frames in IOSurfaces](#frames-in-iosurfaces) |
 | `motion <ax> <ay> <az> <gx> <gy> <gz> <mx> <my> <mz>` | Sets the accelerometer in m/s², the gyroscope in rad/s and the magnetometer in µT |
 | `motion off` | Returns to a phone standing upright and still, the default |
+
+### Connections from the app
+
+A named socket serves any program of the same user, and macOS can't say for sure who connected to one. So the app makes a socket pair for every connection, passes one end to the engine and keeps the other or gives it to a launcher.
+
+Start the engine with `--connections-stdin` and one end of a `SOCK_STREAM` Unix socket pair as standard input. Check for `passed-connections` in `--features` first. Every other kind of standard input ends the engine with status 1 and `error: --connections-stdin needs a Unix stream socket as standard input`. `avo-vmm` without the flag ends the same way before it creates anything.
+
+#### Records
+
+Send a record of 16 bytes. One that passes a connection carries exactly one descriptor in `SCM_RIGHTS`. Numbers are little-endian. The descriptor is a connected Unix stream socket.
+
+| Offset | Size | Field | Values |
+| --- | --- | --- | --- |
+| 0 | 1 | Version | 1 |
+| 1 | 1 | Kind | 1 control, 2 guest, 3 lease ended |
+| 2 | 1 | Role | 1 manager, 2 window |
+| 3 | 1 | Display | See below |
+| 4 | 4 | Reserved | 0 |
+| 8 | 8 | ID | Yours, not 0. The engine only repeats it and doesn't look for duplicates |
+
+| Kind and role | Display | Where it leads |
+| --- | --- | --- |
+| Control, manager | 255 | Every command |
+| Control, window | 0 to 15 | The [commands for a window](#what-a-window-may-do), for this display only |
+| Guest, manager | 255 | Guest port 5701 |
+| Guest, window | 1 to 15, or 255 until the window holds its lease | Guest port 5702. The engine first writes this one byte to the guest |
+| Lease ended, window | 0 to 15, without a descriptor | [Ends the connections](#when-a-lease-ends) of this window |
+
+The engine answers each record with 16 bytes, in order.
+
+| Offset | Size | Field | Values |
+| --- | --- | --- | --- |
+| 0 | 1 | Version | 1 |
+| 1 | 1 | Result | See below |
+| 2 | 6 | Reserved | 0 |
+| 8 | 8 | ID | From the record |
+
+| Result | Meaning |
+| --- | --- |
+| 0 | Accepted |
+| 1 | Unknown version |
+| 2 | Kind, role and display don't go together, a reserved byte is not 0 or the ID is 0 |
+| 3 | No descriptor, more than one, or one that is not a Unix stream socket. For kind 3, any descriptor |
+| 4 | No room for the connection. Those that are open are not affected. Try again when some have closed |
+
+- Keep your copy of the descriptor until the answer arrives, then close it. While your copy is open, the client doesn't see the engine close the connection.
+- The first answer comes once the engine has set up Android's devices. A start that copies or checks images takes longer. The engine never waits for a record and starts Android without one.
+- After a refused record the channel goes on. The engine closes all descriptors of that record.
+- The engine takes one record after another and has no limit per second. Records that it hasn't read yet wait in the socket's buffer, and then your `sendmsg` waits. Read the answers, or both sides wait.
+- An answer says nothing about the client. The engine doesn't wait for the client's first byte.
+- Close the channel to end everything. The engine first ends every connection that came over it and then shuts Android down. A process that ends does the same. So mark your end close-on-exec, or a child of yours keeps it open.
+
+On a guest connection the client writes `CONNECT <port>` and a line feed within 10 seconds, reads `OK <number>` or an answer that starts with `ERROR`, and then sends its request. The port has to be a number and has no effect. The role decides. Wait for the answer before you send the request, because bytes that arrive together with the first line can get lost. The guest service answers one request on each connection, so expect to pass many.
+
+The display is the number of the panel in the engine, not Android's display ID. The engine takes the byte only from the record and never falls back from port 5702 to 5701. If the guest refuses the connection, the client gets `ERROR connection refused` and needs a new one. An older image without `window-port` in `image.features` doesn't listen on 5702.
+
+Only passed connections keep a window to its display. A program that can open the developer engine's `vsock.sock` can ask for port 5701, or for 5702 with a byte of its choice.
+
+#### When a lease ends
+
+The engine can't see leases. When a window loses its lease, send kind 3 with the window role and its display. Wait for the answer before you pass a connection for the next window of that display.
+
+The engine ends every connection that was passed for this display with the window role, control and guest. Once it has answered, no command of that window runs, and nothing more of it goes to Android, even if the client sent it earlier. Android can still finish a request that it had already received. Connections with display 255 have no window yet and stay open. The guest allows only `list` and `displays` on them.
+
+If you forget the record, the engine ends a window's guest connections when the last control connection for its display closes. A single one that closes is not enough, because an event stream can drop and reconnect. The engine notices a closed event stream only when it next has an event for it. It can't tell the old window from the next one. So if the old one keeps a control connection open, its connections stay, and the next window shares the display with it.
+
+#### What a window may do
+
+| Command | On a window's connection |
+| --- | --- |
+| `features`, `stats` | Yes |
+| `key`, `gamepad`, `motion` | Yes. Android has one of each for all displays |
+| `display`, `touch` | Its own display |
+| `subscribe <display>` | Its own display, and no other one beside it |
+| `subscribe none` | Yes |
+| `subscribe` | No, because it covers every display |
+| `surface-enable`, `surface-accept`, `surface-release`, `surface-refresh`, `surface-fallback` | Its own display |
+| Every other command, and any that is added later | No |
+
+A refused command gets `error not allowed` and the connection goes on. A line longer than 64 KiB gets `error the line is too long` and closes the connection. Check only the `error ` prefix. The rest can change.
+
+An event stream of a window carries all events that aren't about a display, as every stream does. Among them are the microphone, the camera, sound, milestones and a full disk.
 
 #### Input that lasts
 
@@ -605,7 +691,7 @@ A display's keys appear once it has had a frame, and an `mmio` key once it has c
 
 ### Ask what the engine supports
 
-Turn an app feature on because the engine lists its word, not because of a version number. Once the engine runs, send `features` on `control.sock`. Before it starts, run `avo-vmm --features`, because an engine exits when it gets a flag it doesn't know. An older engine answers `error unknown command: features`, or prints its usage and exits with status 1. Treat both as an empty list.
+Turn an app feature on because the engine lists its word, not because of a version number. Once the engine runs, send `features` on a control connection. Before it starts, run `avo-vmm --features`, because an engine exits when it gets a flag it doesn't know. An older engine answers `error unknown command: features`, or prints its usage and exits with status 1. Treat both as an empty list.
 
 | Word | What you can rely on |
 | --- | --- |
@@ -622,6 +708,7 @@ Turn an app feature on because the engine lists its word, not because of a versi
 | `min-rollback` | `--avb-min-rollback`. Only in `avo-vmm` |
 | `motion` | The `motion` command |
 | `output-gain` | [Speaker gain and mute](#speaker-gain-and-mute) at launch and on the control socket |
+| `passed-connections` | `--connections-stdin` and the roles. See [Connections from the app](#connections-from-the-app) |
 | `private-folders` | `--instance` and `--runtime` must be yours with mode 0700, or the engine refuses to start |
 | `return-free-memory` | `--return-free-memory` |
 | `return-free-space` | `--return-free-space` |
@@ -636,7 +723,7 @@ Only the release engine lists `guarded-revert`, `min-rollback`, `updates-in-plac
 
 ### Check the engine contract
 
-[contract.json](contract.json) records the words each variant advertises, the lines on `control.sock`, the arguments the app passes, exit codes and the fields of a `state` reply. The tests read it directly. There is no code generation.
+[contract.json](contract.json) records the words each variant advertises, the lines on a control connection, the records that pass one, the arguments the app passes, exit codes and the fields of a `state` reply. The tests read it directly. There is no code generation.
 
 Version 2 lists the patch series in `engineStages`. Each series includes the earlier ones. An entry's `status` gives the first series that implements it.
 
@@ -649,10 +736,11 @@ Version 2 lists the patch series in `engineStages`. Each series includes the ear
 | `guarded` | Automatic rollback under the instance lock at `6d3e0ba` |
 | `measured` | Punch times and volumes that can't punch holes at `e31ae01` |
 | `audio` | Per-instance speaker gain and mute |
+| `admission` | Connections from the app |
 
 `measuredDiskCounters` lists the counters that came with `measured`. No feature word came with them, and earlier engines advertise `stats` and `return-free-space` without them. A client has to look for each key and accept that it is missing.
 
-The default check uses `activeEngine`, now `audio`. Change it in the same commit that promotes a patch series. An unexpected feature or missing module fails the check. To check an older series, use its own checkout script and patches and name the stage explicitly, for example `python3 -B Tests/Acceptance/check_engine.py "$engine_dir" --engine updates`.
+The default check uses `activeEngine`, now `admission`. Change it in the same commit that promotes a patch series. An unexpected feature or missing module fails the check. To check an older series, use its own checkout script and patches and name the stage explicitly, for example `python3 -B Tests/Acceptance/check_engine.py "$engine_dir" --engine updates`.
 
 `app` groups the words Swift uses by client code. The base client uses `main`, instance updates use `held`, the local network switch uses `network`, disk space return uses `space` and automatic rollback uses `guarded`. `sim` marks the acceptance simulator's subset. `smoke` records what the UI fixture advertises, including the optional surface test.
 
@@ -926,7 +1014,7 @@ While an update is pending, the engine works like this.
 - A request to erase the data ends it with 82 instead of 76. **Never erase the data of a pending instance.** The old data is untouched, so offer to go back instead.
 - Android's writes take new space, because the old disks keep theirs.
 
-`update-confirm <current>` on `control.sock` ends the update. Send it once the guest service has answered `image.info` with the fingerprint of the new release. The service starts after the first unlock, so a person at the lock screen has not failed. [Milestones](#milestones) don't confirm anything.
+`update-confirm <current>` on the app's control connection ends the update. Send it once the guest service has answered `image.info` with the fingerprint of the new release. The service starts after the first unlock, so a person at the lock screen has not failed. [Milestones](#milestones) don't confirm anything.
 
 | State | Answer |
 | --- | --- |
@@ -975,6 +1063,9 @@ The app starts with 4 virtual CPUs, 4096 MiB of memory, a 720 × 1280 display an
 | Signed part of `system_other` | Up to 2 GiB. It stays in memory. |
 | Parts in one request for free disk space | 126, like the segments of any other disk request |
 | Size of one request for free disk space | 2^32 - 1 sectors of 512 bytes together, just under 2 TiB. This is the largest number the device can state |
+| Open connections from the app | The smaller of an eighth of the process's file limit and a quarter of `kern.num_taskthreads`. One uses up to four descriptors and two threads |
+| A line on a window's control connection | 64 KiB. Longer ones close it |
+| The `CONNECT` line on a guest connection | 256 bytes, within 10 seconds |
 | Free space for an update | 2 GiB, and the size of the images that can't be cloned. The 2 GiB are an estimate of what the first boot of a new release writes |
 
 Display 0 belongs to Android System. Displays 1 to 15 each support ten touch contacts, with one keyboard and one gamepad across the VM. Android's multi-file EGL cache is 128 MiB. The engine's Mac GPU cache uses up to 2 GiB, a 512 MiB file limit and a 30-day retention period. Console logs rotate at 16 MiB. The hybrid vsock transport accepts up to 256 guest-initiated connections and uses a 256 KiB host receive buffer per connection. Darwin's Unix socket paths leave 103 bytes for the complete path before the terminating NUL.

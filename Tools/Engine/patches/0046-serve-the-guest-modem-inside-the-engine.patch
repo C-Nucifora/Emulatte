@@ -1,0 +1,163 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Sat, 26 Dec 2026 10:27:58 +0000
+Subject: [PATCH] serve the guest modem inside the engine
+
+---
+ engine/hvf/vmm/src/cuttlefish.rs   |  1 -
+ engine/hvf/vmm/src/modem.rs        | 41 +++++++-----------------------
+ engine/hvf/vmm/src/virtio/vsock.rs | 34 ++++++++++++++++++++-----
+ 3 files changed, 37 insertions(+), 39 deletions(-)
+
+diff --git a/engine/hvf/vmm/src/cuttlefish.rs b/engine/hvf/vmm/src/cuttlefish.rs
+index fc7a450c7d183a0f2ec6192ddf99a2b3c1a830e6..008b44094f4996d113a7b742313067334a85d192 100644
+--- a/engine/hvf/vmm/src/cuttlefish.rs
++++ b/engine/hvf/vmm/src/cuttlefish.rs
+@@ -951,7 +951,6 @@ fn boot(options: &Options, instance: &Instance, renderer: Option<&RenderHost>, b
+     machine.add_virtio(Box::new(Rng::default()));
+     // Guest CID 3 like Cuttlefish's first instance.
+     let vsock = Vsock::new(3, &options.runtime.join("vsock.sock")).map_err(|e| format!("vsock: {e}"))?;
+-    modem::serve(&options.runtime.join(format!("vsock.sock_{}", modem::PORT)))?;
+     machine.add_virtio(Box::new(vsock));
+ 
+     if let Some(bluetooth) = bluetooth {
+diff --git a/engine/hvf/vmm/src/modem.rs b/engine/hvf/vmm/src/modem.rs
+index 4bf61506e92345117cb5b82a5dba64c85bd4e608..37e1dd1e450f601803a18e45d6890af7f738f3e8 100644
+--- a/engine/hvf/vmm/src/modem.rs
++++ b/engine/hvf/vmm/src/modem.rs
+@@ -37,9 +37,7 @@
+ use std::collections::BTreeMap;
+ use std::io::{BufRead, BufReader, Write};
+ use std::net::Shutdown;
+-use std::os::unix::net::{UnixListener, UnixStream};
+-use std::path::Path;
+-use std::sync::atomic::{AtomicBool, Ordering};
++use std::os::unix::net::UnixStream;
+ use std::sync::{Arc, LazyLock, Mutex};
+ use std::time::Duration;
+ 
+@@ -230,35 +228,14 @@ impl Cellular {
+     }
+ }
+ 
+-/// Answers modem connections from the guest on `path`, the vsock device's
+-/// socket for guest connections to [`PORT`]. Once per process: the modem
+-/// keeps nothing of a connection after it, and a listener made again at every
+-/// guest reboot would leave the last one's thread waiting on a socket nobody
+-/// reaches.
+-pub fn serve(path: &Path) -> Result<(), String> {
+-    static SERVING: AtomicBool = AtomicBool::new(false);
+-    if SERVING.swap(true, Ordering::SeqCst) {
+-        return Ok(());
+-    }
+-    let _ = std::fs::remove_file(path);
+-    let listener = UnixListener::bind(path).map_err(|e| format!("modem: {}: {e}", path.display()))?;
+-    std::thread::Builder::new()
+-        .name("avo-modem".into())
+-        .spawn(move || {
+-            for stream in listener.incoming() {
+-                let stream = match stream {
+-                    Ok(stream) => stream,
+-                    // Back off instead of spinning when the fd table is full.
+-                    Err(_) => {
+-                        std::thread::sleep(Duration::from_millis(100));
+-                        continue;
+-                    }
+-                };
+-                let _ = std::thread::Builder::new().name("avo-modem-session".into()).spawn(move || session(stream, &CELLULAR));
+-            }
+-        })
+-        .map_err(|e| format!("modem: {e}"))?;
+-    Ok(())
++/// A new connection to the modem: the end for whoever speaks for the guest
++/// (the vsock device, on [`PORT`]). The modem is part of this process, so no
++/// socket in the runtime folder leads to it. It keeps nothing of a connection
++/// after it.
++pub fn connect() -> std::io::Result<UnixStream> {
++    let (ours, guests) = UnixStream::pair()?;
++    std::thread::Builder::new().name("avo-modem-session".into()).spawn(move || session(ours, &CELLULAR))?;
++    Ok(guests)
+ }
+ 
+ fn session(stream: UnixStream, cellular: &Cellular) {
+diff --git a/engine/hvf/vmm/src/virtio/vsock.rs b/engine/hvf/vmm/src/virtio/vsock.rs
+index a16216a0597b79d8a62457d0090aff9a387362f8..86262d2ccaed8c2ce3edb903811786aaac28128b 100644
+--- a/engine/hvf/vmm/src/virtio/vsock.rs
++++ b/engine/hvf/vmm/src/virtio/vsock.rs
+@@ -4,6 +4,7 @@
+ //! - Host to guest: connect to the Unix socket `<path>`, write
+ //!   `CONNECT <port>\n`, read `OK <host port>\n`; the stream is raw after that.
+ //! - Guest to host port N: the device connects to the Unix socket `<path>_N`.
++//!   The modem's port has no socket: the modem is in this process (modem.rs).
+ //!
+ //! macOS has no AF_VSOCK, so this is the whole transport.
+ 
+@@ -402,6 +403,14 @@ fn drain(shared: Arc<Shared>, key: Key, serial: u64, mut stream: UnixStream) {
+     }
+ }
+ 
++/// The Mac's end of a connection that the guest makes to `port`.
++fn host_service(socket: &Path, port: u32) -> std::io::Result<UnixStream> {
++    if port == crate::modem::PORT {
++        return crate::modem::connect();
++    }
++    UnixStream::connect(format!("{}_{port}", socket.display()))
++}
++
+ /// Moves pending packets into guest receive buffers.
+ fn flush(state: &mut State) {
+     let Some(active) = state.active.as_mut() else { return };
+@@ -530,9 +539,7 @@ impl Shared {
+                     }
+                     return reset(state);
+                 }
+-                // The guest connects to a host service: <socket>_<port>.
+-                let path = PathBuf::from(format!("{}_{}", state.socket_path.display(), header.dst_port));
+-                let Ok(stream) = UnixStream::connect(&path) else { return reset(state) };
++                let Ok(stream) = host_service(&state.socket_path, header.dst_port) else { return reset(state) };
+                 let Ok(reader) = stream.try_clone() else { return reset(state) };
+                 let connection = Connection {
+                     peer_buffer: header.buf_alloc,
+@@ -852,7 +859,7 @@ mod tests {
+         }
+     }
+ 
+-    /// A host service beside `socket` on `port` (the modem's, say).
++    /// A host service beside `socket` on `port`.
+     fn service(socket: &Path, port: u32) -> (UnixListener, PathBuf) {
+         let path = PathBuf::from(format!("{}_{port}", socket.display()));
+         let _ = std::fs::remove_file(&path);
+@@ -863,9 +870,9 @@ mod tests {
+     fn a_guest_past_its_connection_cap_is_refused() {
+         let socket = std::env::temp_dir().join(format!("avo-vsock-cap-{}.sock", std::process::id()));
+         // A service that takes connections and never answers: each stays open.
+-        let (_listener, path) = service(&socket, 9600);
++        let (_listener, path) = service(&socket, 9602);
+         let shared = device(&socket, 4);
+-        let key = |port: u32| Key { host_port: 9600, guest_port: 40000 + port };
++        let key = |port: u32| Key { host_port: 9602, guest_port: 40000 + port };
+         for port in 0..5 {
+             from_guest(&shared, key(port), OP_REQUEST, 0, &[]);
+         }
+@@ -882,6 +889,21 @@ mod tests {
+         let _ = std::fs::remove_file(&path);
+     }
+ 
++    #[test]
++    fn the_modem_answers_the_guest_without_a_socket_beside_the_device() {
++        let nowhere = std::env::temp_dir().join(format!("avo-vsock-none-{}.sock", std::process::id()));
++        let shared = device(&nowhere, 4);
++        let modem = Key { host_port: crate::modem::PORT, guest_port: 40000 };
++        let other = Key { host_port: crate::modem::PORT + 1, guest_port: 40000 };
++        from_guest(&shared, modem, OP_REQUEST, 0, &[]);
++        from_guest(&shared, other, OP_REQUEST, 0, &[]);
++        assert_eq!(told(&shared, other), [OP_RST], "nothing listens");
++        from_guest(&shared, modem, OP_RW, 0, b"AT\r");
++        let answered = || shared.state.lock().unwrap().pending.iter().any(|(h, data)| h.op == OP_RW && data == b"OK\r");
++        assert!(until(answered), "{:?}", told(&shared, modem));
++        close_all(&shared);
++    }
++
+     #[test]
+     fn a_guest_connection_made_again_on_its_ports_ends_the_old_one() {
+         let socket = std::env::temp_dir().join(format!("avo-vsock-again-{}.sock", std::process::id()));

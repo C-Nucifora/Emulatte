@@ -1,0 +1,222 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Sat, 26 Dec 2026 10:28:52 +0000
+Subject: [PATCH] ask android to stop without a socket
+
+---
+ engine/hvf/vmm/src/cuttlefish.rs   | 34 ++++++++++-----------
+ engine/hvf/vmm/src/virtio/vsock.rs | 47 ++++++++++++++++++++++++++++--
+ 2 files changed, 60 insertions(+), 21 deletions(-)
+
+diff --git a/engine/hvf/vmm/src/cuttlefish.rs b/engine/hvf/vmm/src/cuttlefish.rs
+index 008b44094f4996d113a7b742313067334a85d192..1fd53a94487d7eec3cec62c65a193e2715fd5ff4 100644
+--- a/engine/hvf/vmm/src/cuttlefish.rs
++++ b/engine/hvf/vmm/src/cuttlefish.rs
+@@ -373,8 +373,6 @@ impl Write for Tee {
+ 
+ /// The shell console of the machine that runs now (a reboot builds a new one).
+ static SHELL: Mutex<Option<ConsoleInput>> = Mutex::new(None);
+-/// EmulatteGuestService accepts shutdown only from the host CID.
+-static GUEST_SOCKET: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+ static WATCH: std::sync::Once = std::sync::Once::new();
+ 
+ /// SIGTERM (the Mac shutting down, a `kill`) powers Android off cleanly, as
+@@ -417,11 +415,13 @@ fn handle_termination() {
+ /// read or write of a try waits for its peer.
+ const GUEST_RETRY: Duration = Duration::from_millis(500);
+ 
+-/// Emulatte protocol v1, also used if the Mac app quits unexpectedly.
+-fn connect_guest(path: &Path) -> std::io::Result<UnixStream> {
++/// Emulatte protocol v1, also used if the Mac app quits unexpectedly. `dial`
++/// makes a connection to the guest service, which accepts a shutdown only from
++/// the host CID: `vsock::service`, or a test's.
++fn connect_guest(dial: impl Fn() -> std::io::Result<UnixStream>) -> std::io::Result<UnixStream> {
+     use std::io::{BufRead, BufReader, Error, ErrorKind};
+ 
+-    let mut socket = UnixStream::connect(path)?;
++    let mut socket = dial()?;
+     // A peer that accepts and then says nothing costs one try, not all of them.
+     socket.set_read_timeout(Some(GUEST_RETRY))?;
+     socket.set_write_timeout(Some(GUEST_RETRY))?;
+@@ -437,13 +437,13 @@ fn connect_guest(path: &Path) -> std::io::Result<UnixStream> {
+     Ok(socket)
+ }
+ 
+-fn request_shutdown(path: &Path, wait: Duration) -> std::io::Result<()> {
++fn request_shutdown(dial: impl Fn() -> std::io::Result<UnixStream>, wait: Duration) -> std::io::Result<()> {
+     let deadline = std::time::Instant::now() + wait;
+     // A booting guest may not have unlocked its primary user yet. Retry
+     // only the handshake. Once the request starts, never send it twice.
+     let mut socket = loop {
+         let started = std::time::Instant::now();
+-        match connect_guest(path) {
++        match connect_guest(&dial) {
+             Ok(socket) => break socket,
+             Err(error) if std::time::Instant::now() >= deadline => return Err(error),
+             Err(_) => std::thread::sleep(GUEST_RETRY.saturating_sub(started.elapsed())),
+@@ -461,7 +461,7 @@ fn request_shutdown(path: &Path, wait: Duration) -> std::io::Result<()> {
+ /// parent can go away and SIGTERM can come within the same second. All of it
+ /// runs on a thread of its own, because the gate waits for devices and must not
+ /// hold up the watchdog that calls this.
+-fn begin_shutdown(begun: &std::sync::Once, gate: &'static crate::pause::Gate, path: Option<PathBuf>, wait: Duration) {
++fn begin_shutdown(begun: &std::sync::Once, gate: &'static crate::pause::Gate, dial: impl Fn() -> std::io::Result<UnixStream> + Send + 'static, wait: Duration) {
+     begun.call_once(|| {
+         std::thread::spawn(move || {
+             // A paused Android would never read it.
+@@ -469,9 +469,7 @@ fn begin_shutdown(begun: &std::sync::Once, gate: &'static crate::pause::Gate, pa
+             if let Some(shell) = SHELL.lock().unwrap().as_ref() {
+                 shell.send(b"\nsu 0 reboot -p\n");
+             }
+-            if let Some(path) = path
+-                && let Err(error) = request_shutdown(&path, wait)
+-            {
++            if let Err(error) = request_shutdown(dial, wait) {
+                 eprintln!("[vmm] shutdown request: {error}");
+             }
+         });
+@@ -485,7 +483,7 @@ fn power_off(why: &str, wait: Duration) -> ! {
+     if let Some(instance) = INSTANCE.get() {
+         instance.asked_to_stop();
+     }
+-    begin_shutdown(&BEGUN, &crate::pause::GATE, GUEST_SOCKET.get().cloned(), wait);
++    begin_shutdown(&BEGUN, &crate::pause::GATE, crate::virtio::vsock::service, wait);
+     std::thread::sleep(wait);
+     eprintln!("[vmm] Android did not power off; exiting");
+     exit(1);
+@@ -494,12 +492,11 @@ fn power_off(why: &str, wait: Duration) -> ! {
+ /// When the process that started avo-vmm (the Runtime Daemon) goes away,
+ /// Android powers off cleanly through its shell console or the guest service
+ /// instead of running on as an orphan that holds the disks and the instance lock.
+-fn watch_parent(shell: ConsoleInput, runtime: &Path) {
++fn watch_parent(shell: ConsoleInput) {
+     unsafe extern "C" {
+         fn getppid() -> i32;
+     }
+     *SHELL.lock().unwrap() = Some(shell);
+-    GUEST_SOCKET.get_or_init(|| runtime.join("vsock.sock"));
+     WATCH.call_once(|| {
+         let parent = unsafe { getppid() };
+         if parent <= 1 {
+@@ -931,7 +928,7 @@ fn boot(options: &Options, instance: &Instance, renderer: Option<&RenderHost>, b
+         match index {
+             1 => {
+                 serve_console(&options.runtime.join("console.sock"), console.input(), console_clients.clone())?;
+-                watch_parent(console.input(), &options.runtime);
++                watch_parent(console.input());
+             }
+             5 => {
+                 if let Some(bluetooth) = bluetooth { bluetooth.connect(console.input()) }
+@@ -1095,7 +1092,7 @@ mod shutdown_tests {
+     fn a_peer_that_says_nothing_costs_one_try() {
+         let (path, requests) = service("silent", 2);
+         let from = path.clone();
+-        std::thread::spawn(move || request_shutdown(&from, Duration::from_secs(10)));
++        std::thread::spawn(move || request_shutdown(|| UnixStream::connect(&from), Duration::from_secs(10)));
+         let started = std::time::Instant::now();
+         let request = requests.recv_timeout(Duration::from_secs(5)).expect("the third try gets through");
+         assert_eq!(request, br#"{"v":1,"op":"shutdown"}"#);
+@@ -1115,7 +1112,7 @@ mod shutdown_tests {
+             std::thread::sleep(GUEST_RETRY * 3);
+         });
+         let started = std::time::Instant::now();
+-        request_shutdown(&path, Duration::from_secs(10)).unwrap();
++        request_shutdown(|| UnixStream::connect(&path), Duration::from_secs(10)).unwrap();
+         assert!(started.elapsed() >= GUEST_RETRY * 3, "the connection stays open until then");
+         fs::remove_file(path).unwrap();
+     }
+@@ -1127,7 +1124,8 @@ mod shutdown_tests {
+         let (path, requests) = service("once", 0);
+         assert_eq!(GATE.pause(Duration::from_secs(1)), Ok(true));
+         for wait in [30, 10] {
+-            begin_shutdown(&BEGUN, &GATE, Some(path.clone()), Duration::from_secs(wait));
++            let to = path.clone();
++            begin_shutdown(&BEGUN, &GATE, move || UnixStream::connect(&to), Duration::from_secs(wait));
+         }
+         requests.recv_timeout(Duration::from_secs(5)).expect("a request");
+         assert!(!GATE.is_paused(), "Android runs again");
+diff --git a/engine/hvf/vmm/src/virtio/vsock.rs b/engine/hvf/vmm/src/virtio/vsock.rs
+index 86262d2ccaed8c2ce3edb903811786aaac28128b..6d405f217371ff0e6c9ceed06980bfece8fa590e 100644
+--- a/engine/hvf/vmm/src/virtio/vsock.rs
++++ b/engine/hvf/vmm/src/virtio/vsock.rs
+@@ -225,7 +225,7 @@ impl Vsock {
+                         };
+                         let Some(shared) = CURRENT.lock().unwrap().clone() else { continue };
+                         // No thread to be had: the client's stream closes.
+-                        let _ = spawn("vsock-connect", move || host_connect(shared, stream));
++                        let _ = spawn("vsock-connect", move || host_connect(shared, stream, To::Named));
+                     }
+                 })?;
+         }
+@@ -234,6 +234,33 @@ impl Vsock {
+     }
+ }
+ 
++/// The guest service's port that takes every operation.
++pub const SERVICE: u32 = 5701;
++
++/// Where a host connection goes in the guest.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum To {
++    /// The port its CONNECT line names.
++    Named,
++    /// This port, whatever the line says.
++    Port(u32),
++}
++
++/// Connects `stream` to the guest as a client of the socket is, for the
++/// machine that runs now. It returns before the client says anything.
++pub fn open(stream: UnixStream, to: To) -> std::io::Result<()> {
++    let shared = CURRENT.lock().unwrap().clone().ok_or(std::io::ErrorKind::NotConnected)?;
++    spawn("vsock-connect", move || host_connect(shared, stream, to))
++}
++
++/// The engine's own connection to the guest service. No socket in the
++/// runtime folder is involved.
++pub fn service() -> std::io::Result<UnixStream> {
++    let (ours, stream) = UnixStream::pair()?;
++    open(stream, To::Port(SERVICE))?;
++    Ok(ours)
++}
++
+ /// Starts one of a connection's threads. When the process has no thread to
+ /// give (at its limit), the caller answers that (RST, a closed stream)
+ /// instead of the engine panicking.
+@@ -242,7 +269,7 @@ fn spawn(name: &str, body: impl FnOnce() + Send + 'static) -> std::io::Result<()
+ }
+ 
+ /// A host client asked for a guest port.
+-fn host_connect(shared: Arc<Shared>, stream: UnixStream) {
++fn host_connect(shared: Arc<Shared>, stream: UnixStream, to: To) {
+     // The CONNECT line is short; bound the wait and the length so a client
+     // that never sends a newline cannot hold the thread or grow the buffer
+     // (the stream becomes non-blocking once connected, so this timeout is
+@@ -261,6 +288,10 @@ fn host_connect(shared: Arc<Shared>, stream: UnixStream) {
+         let _ = (&stream).write_all(b"ERROR bad request\n");
+         return;
+     };
++    let port = match to {
++        To::Named => port,
++        To::Port(port) => port,
++    };
+     let mut state = shared.state.lock().unwrap();
+     let host_port = state.next_port;
+     state.next_port = state.next_port.wrapping_add(1).max(1024);
+@@ -703,7 +734,17 @@ mod tests {
+         let _late = ask();
+         assert!(until(|| connections(&second) == 1), "the next machine's device gets new clients");
+         assert_eq!(connections(&first), 1);
+-        let _ = std::fs::remove_file(&path);
++
++        // The engine's own connection needs no socket, and its line cannot
++        // lead it to another port.
++        std::fs::remove_file(&path).unwrap();
++        let mut own = super::service().unwrap();
++        own.write_all(b"CONNECT 5555\n").unwrap();
++        assert!(until(|| connections(&second) == 2));
++        let state = second.shared.state.lock().unwrap();
++        let mut ports: Vec<u32> = state.connections.keys().map(|key| key.guest_port).collect();
++        ports.sort_unstable();
++        assert_eq!(ports, [5555, SERVICE]);
+     }
+ 
+     /// A device with one connected host client, and the client's end.

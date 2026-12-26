@@ -1,0 +1,2098 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Sat, 26 Dec 2026 10:32:27 +0000
+Subject: [PATCH] take connections with a role from the app
+
+---
+ engine/hvf/vmm/src/control.rs                 | 301 ++++++++--
+ engine/hvf/vmm/src/cuttlefish.rs              |  39 +-
+ engine/hvf/vmm/src/features.rs                |   4 +-
+ engine/hvf/vmm/src/main.rs                    |  17 +-
+ engine/hvf/vmm/src/passed.rs                  | 436 ++++++++++++++
+ engine/hvf/vmm/src/passed/tests.rs            | 562 ++++++++++++++++++
+ .../hvf/vmm/src/virtio/gpu/surfaces/real.rs   |   3 +-
+ engine/hvf/vmm/src/virtio/vsock.rs            | 262 ++++++--
+ 8 files changed, 1505 insertions(+), 119 deletions(-)
+ create mode 100644 engine/hvf/vmm/src/passed.rs
+ create mode 100644 engine/hvf/vmm/src/passed/tests.rs
+
+diff --git a/engine/hvf/vmm/src/control.rs b/engine/hvf/vmm/src/control.rs
+index 6a32b87a30d84da2d73a2e926713a45fde3a661d..87327580b36433c93147e9618e29efc763eb06ac 100644
+--- a/engine/hvf/vmm/src/control.rs
++++ b/engine/hvf/vmm/src/control.rs
+@@ -75,6 +75,10 @@
+ //!                                     frames (camera.rs)
+ //! ```
+ //!
++//! The app may pass a connection for one window (passed.rs). It gets `error
++//! not allowed` for what is not in the window's list there, and goes on. A
++//! line of more than 64 KiB closes it.
++//!
+ //! Besides the frame events (frames.rs), subscribers get `microphone` when
+ //! Android starts recording (virtio/sound.rs): the daemon asks the user for
+ //! microphone access in its own name then. `sound playback on|off` and
+@@ -105,6 +109,7 @@
+ //! a new subscriber hears them again after the layouts.
+ 
+ use crate::gnss::{Fix, Gnss};
++use crate::passed::{Role, Ticket};
+ use crate::sensors::{Motion, Sensors};
+ use crate::frames::FrameHandle;
+ use crate::virtio::gpu::surfaces::{Connection, ffi::Peer};
+@@ -112,10 +117,11 @@ use crate::virtio::sound::gain;
+ use crate::virtio::gpu::{DisplayControl, MAX_SCANOUTS, edid};
+ use crate::virtio::input::{self, Event, GamepadReport, InputSender};
+ use std::collections::{HashMap, VecDeque};
+-use std::io::{BufRead, BufReader, Write};
++use std::io::{BufRead, BufReader, Read, Write};
+ use std::net::Shutdown;
+ use std::os::unix::net::{UnixListener, UnixStream};
+ use std::path::{Path, PathBuf};
++use std::sync::atomic::{AtomicBool, Ordering};
+ use std::sync::{Arc, Condvar, LazyLock, Mutex};
+ use std::time::Duration;
+ 
+@@ -219,6 +225,11 @@ fn parse_gamepad(words: &[&str]) -> Result<GamepadReport, String> {
+ /// per display change).
+ const SUBSCRIBER_BACKLOG: usize = 1024;
+ 
++/// The longest line a window's connection may send, in bytes. Its longest
++/// command, a touch with every finger down, takes a few hundred. Without an
++/// end a line would grow in this process's memory for as long as it came.
++const WINDOW_LINE: u64 = 64 * 1024;
++
+ /// The scanout of a `frame <index> <sequence>` line.
+ fn frame_scanout(line: &str) -> Option<&str> {
+     line.strip_prefix("frame ")?.split(' ').next()
+@@ -284,7 +295,7 @@ impl Outbox {
+ /// low) is waited out where it happened: dropping the daemon's only
+ /// subscription for it would freeze its windows, and starting the line
+ /// again would send part of it twice.
+-fn write_line(writer: &mut impl Write, bytes: &[u8], closed: impl Fn() -> bool) -> bool {
++pub fn write_line(writer: &mut impl Write, bytes: &[u8], closed: impl Fn() -> bool) -> bool {
+     let mut sent = 0;
+     while sent < bytes.len() {
+         match writer.write(&bytes[sent..]) {
+@@ -305,7 +316,7 @@ fn write_line(writer: &mut impl Write, bytes: &[u8], closed: impl Fn() -> bool)
+ 
+ /// Whether the other end of `stream` is closed. One that only stopped sending
+ /// still listens.
+-fn hung_up(stream: &UnixStream) -> bool {
++pub fn hung_up(stream: &UnixStream) -> bool {
+     use std::os::fd::AsRawFd;
+     let mut fd = libc::pollfd { fd: stream.as_raw_fd(), events: libc::POLLOUT, revents: 0 };
+     unsafe { libc::poll(&mut fd, 1, 0) == 1 && disconnected(fd.revents) }
+@@ -327,6 +338,8 @@ struct Subscriber {
+     /// Shut down when the subscriber is dropped, which ends a write that
+     /// is stuck.
+     stream: UnixStream,
++    /// If the app passed the connection.
++    _ticket: Option<Ticket>,
+ }
+ 
+ impl Subscriber {
+@@ -352,7 +365,7 @@ impl Subscriber {
+                 }
+             }
+         })?;
+-        Ok(Subscriber { displays, peer: Peer::of(&stream), outbox, stream })
++        Ok(Subscriber { displays, peer: Peer::of(&stream), outbox, stream, _ticket: None })
+     }
+ 
+     fn connected(&self) -> bool {
+@@ -473,8 +486,9 @@ impl Controls {
+     }
+ 
+     /// Turns a connection into an event stream with the frames of `displays`.
+-    fn subscribe(&self, stream: UnixStream, displays: u32) {
+-        let Ok(subscriber) = Subscriber::start(stream, displays) else { return };
++    fn subscribe(&self, stream: UnixStream, displays: u32, ticket: Option<Ticket>) {
++        let Ok(mut subscriber) = Subscriber::start(stream, displays) else { return };
++        subscriber._ticket = ticket;
+         let peer = subscriber.peer;
+         // The layouts that already exist are queued and the subscriber
+         // registered under one lock, so no event falls between the two.
+@@ -722,11 +736,91 @@ impl Drop for Hand {
+     }
+ }
+ 
+-pub fn serve(path: &Path, controls: Arc<Controls>) -> Result<(), String> {
++/// Serves a connection that the app passed (passed.rs). It returns before the
++/// client says anything.
++pub fn open(stream: UnixStream, role: Role, ticket: Ticket) -> std::io::Result<()> {
++    std::thread::Builder::new().name("control".into()).spawn(move || converse(stream, role, Some(ticket))).map(|_| ())
++}
++
++/// Runs the commands of one connection until it closes. The ticket goes with
++/// the connection, also into an event stream.
++fn converse(stream: UnixStream, role: Role, ticket: Option<Ticket>) {
++    let Ok(mut writer) = stream.try_clone() else { return };
++    let mut reader = BufReader::new(stream);
++    let longest = if role == Role::Manager { u64::MAX } else { WINDOW_LINE };
++    // The manager's commands may take long, and end with it.
++    let gate = ticket.as_ref().filter(|_| role != Role::Manager).map(Ticket::gate).unwrap_or_default();
++    // Its surfaces and its input go with it, however this thread ends.
++    let mut connection = Connection::new();
++    let hand = Hand(connection.id());
++    let mut line = String::new();
++    loop {
++        line.clear();
++        match (&mut reader).take(longest).read_line(&mut line) {
++            Ok(0) | Err(_) => return,
++            Ok(n) if n as u64 == longest && !line.ends_with('\n') => {
++                let _ = writer.write_all(b"error the line is too long\n");
++                return;
++            }
++            Ok(_) => {}
++        }
++        let line = line.trim_end_matches(['\n', '\r']);
++        let words: Vec<&str> = line.split_whitespace().collect();
++        if !role.may(&words) {
++            if writer.write_all(b"error not allowed\n").is_err() {
++                return;
++            }
++            continue;
++        }
++        if line.trim() == "camera feed" {
++            if writer.write_all(b"ok\n").is_ok()
++                && let Err(e) = crate::camera::read_feed(&crate::camera::HUB, &mut reader)
++            {
++                eprintln!("[vmm] camera feed: {e}");
++            }
++            return;
++        }
++        let Some(controls) = CURRENT.lock().unwrap().clone() else { return };
++        let subscription = (words.first() == Some(&"subscribe")).then(|| parse_displays(&words[1..]));
++        if let Some(Ok(displays)) = subscription {
++            if writer.write_all(b"ok\n").is_ok() {
++                gate.run(|| controls.subscribe(writer, displays, ticket));
++            }
++            return;
++        }
++        let Some(result) = gate.run(|| match subscription {
++            Some(Err(e)) => Err(e),
++            _ if words.first().is_some_and(|word| word.starts_with("surface-")) => match controls.displays.surfaces() {
++                Some(surfaces) => surfaces.command(&mut connection, &writer, &words),
++                None => Err("there is no renderer that makes surfaces".into()),
++            },
++            _ => controls.run(hand.0, line),
++        }) else { return };
++        let reply = match result {
++            Ok(()) if words == ["output-level"] => format!("ok {}\n", controls.output.line()),
++            Ok(()) if words == ["stats"] => format!("ok {}\n", crate::stats::STATS.line()),
++            Ok(()) if words == ["features"] => format!("ok {}\n", crate::features::line()),
++            Ok(()) => "ok\n".to_string(),
++            Err(e) => format!("error {e}\n"),
++        };
++        if writer.write_all(reply.as_bytes()).is_err() {
++            return;
++        }
++    }
++}
++
++/// Makes `controls` those of the machine that runs now, for every connection.
++pub fn attach(controls: Arc<Controls>) {
+     // The old machine's controls (and with them its frames) go after the
+     // lock is released.
+     let previous = CURRENT.lock().unwrap().replace(controls);
+-    if previous.is_some() {
++    drop(previous);
++}
++
++/// Serves the connections to `path` as the app's own. Once per process.
++pub fn listen(path: &Path) -> Result<(), String> {
++    static LISTENING: AtomicBool = AtomicBool::new(false);
++    if LISTENING.swap(true, Ordering::SeqCst) {
+         return Ok(());
+     }
+     let _ = std::fs::remove_file(path);
+@@ -744,58 +838,7 @@ pub fn serve(path: &Path, controls: Arc<Controls>) -> Result<(), String> {
+                         continue;
+                     }
+                 };
+-                std::thread::spawn(move || {
+-                    let Ok(mut writer) = stream.try_clone() else { return };
+-                    let mut reader = BufReader::new(stream);
+-                    // Its surfaces and its input go with it, however this
+-                    // thread ends.
+-                    let mut connection = Connection::new();
+-                    let hand = Hand(connection.id());
+-                    let mut line = String::new();
+-                    loop {
+-                        line.clear();
+-                        match reader.read_line(&mut line) {
+-                            Ok(0) | Err(_) => return,
+-                            Ok(_) => {}
+-                        }
+-                        let line = line.trim_end_matches(['\n', '\r']);
+-                        if line.trim() == "camera feed" {
+-                            if writer.write_all(b"ok\n").is_ok()
+-                                && let Err(e) = crate::camera::read_feed(&crate::camera::HUB, &mut reader)
+-                            {
+-                                eprintln!("[vmm] camera feed: {e}");
+-                            }
+-                            return;
+-                        }
+-                        let Some(controls) = CURRENT.lock().unwrap().clone() else { return };
+-                        let words: Vec<&str> = line.split_whitespace().collect();
+-                        let subscription = (words.first() == Some(&"subscribe")).then(|| parse_displays(&words[1..]));
+-                        if let Some(Ok(displays)) = subscription {
+-                            if writer.write_all(b"ok\n").is_ok() {
+-                                controls.subscribe(writer, displays);
+-                            }
+-                            return;
+-                        }
+-                        let result = match subscription {
+-                            Some(Err(e)) => Err(e),
+-                            _ if words.first().is_some_and(|word| word.starts_with("surface-")) => match controls.displays.surfaces() {
+-                                Some(surfaces) => surfaces.command(&mut connection, &writer, &words),
+-                                None => Err("there is no renderer that makes surfaces".into()),
+-                            },
+-                            _ => controls.run(hand.0, line),
+-                        };
+-                        let reply = match result {
+-                            Ok(()) if words == ["output-level"] => format!("ok {}\n", controls.output.line()),
+-                            Ok(()) if words == ["stats"] => format!("ok {}\n", crate::stats::STATS.line()),
+-                            Ok(()) if words == ["features"] => format!("ok {}\n", crate::features::line()),
+-                            Ok(()) => "ok\n".to_string(),
+-                            Err(e) => format!("error {e}\n"),
+-                        };
+-                        if writer.write_all(reply.as_bytes()).is_err() {
+-                            return;
+-                        }
+-                    }
+-                });
++                let _ = std::thread::Builder::new().spawn(move || converse(stream, Role::Manager, None));
+             }
+         })
+         .map_err(|e| e.to_string())?;
+@@ -980,7 +1023,6 @@ mod tests {
+ 
+     #[test]
+     fn dropping_a_subscriber_ends_a_write_that_is_stuck() {
+-        use std::io::Read;
+         let (ours, mut theirs) = UnixStream::pair().unwrap();
+         // Before the subscriber can go: on a socket whose peer is gone
+         // macOS refuses SO_RCVTIMEO with EINVAL.
+@@ -1020,8 +1062,12 @@ mod tests {
+         std::fs::remove_dir_all(dir).unwrap();
+     }
+ 
++    /// Connections work on the process's one machine.
++    static ONE_MACHINE: Mutex<()> = Mutex::new(());
++
+     #[test]
+     fn connections_go_on_with_the_next_machine_and_let_go_of_the_last() {
++        let _only = ONE_MACHINE.lock().unwrap_or_else(|e| e.into_inner());
+         let path = std::env::temp_dir().join(format!("avo-control-{}.sock", std::process::id()));
+         let connect = || {
+             let stream = UnixStream::connect(&path).unwrap();
+@@ -1034,7 +1080,8 @@ mod tests {
+             line
+         };
+         let (first, first_dir) = machine("first");
+-        serve(&path, first).unwrap();
++        attach(first);
++        listen(&path).unwrap();
+         let (mut events, mut subscription) = connect();
+         subscription.write_all(b"subscribe\n").unwrap();
+         assert_eq!(line(&mut events), "ok\n");
+@@ -1083,7 +1130,8 @@ mod tests {
+         // A guest reboot.
+         let gone = Arc::downgrade(&CURRENT.lock().unwrap().clone().unwrap());
+         let (second, second_dir) = machine("second");
+-        serve(&path, second.clone()).unwrap();
++        attach(second.clone());
++        listen(&path).unwrap();
+         let deadline = std::time::Instant::now() + Duration::from_secs(5);
+         while gone.strong_count() > 0 && std::time::Instant::now() < deadline {
+             std::thread::sleep(Duration::from_millis(10));
+@@ -1099,6 +1147,129 @@ mod tests {
+         let _ = std::fs::remove_file(&path);
+     }
+ 
++    /// A passed connection: the client's reader and writer.
++    fn passed(role: Role) -> (BufReader<UnixStream>, UnixStream) {
++        let (ours, theirs) = UnixStream::pair().unwrap();
++        theirs.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
++        std::thread::spawn(move || converse(ours, role, None));
++        (BufReader::new(theirs.try_clone().unwrap()), theirs)
++    }
++
++    #[test]
++    fn a_windows_connection_reaches_its_own_display_only() {
++        let _only = ONE_MACHINE.lock().unwrap_or_else(|e| e.into_inner());
++        let (controls, dir) = machine_with("window", Arc::default());
++        attach(controls.clone());
++        for index in [1, 2] {
++            controls.displays.set_display(index, Some((64, 64, 60)));
++        }
++        let line = |reader: &mut BufReader<UnixStream>| {
++            let mut line = String::new();
++            reader.read_line(&mut line).unwrap();
++            line.trim_end().to_string()
++        };
++        let (mut answers, mut window) = passed(Role::Window(1));
++        let mut ask = |command: &str| {
++            writeln!(window, "{command}").unwrap();
++            line(&mut answers)
++        };
++        // Only the manager's, another display's, and every display's.
++        let muted = controls.output.line();
++        for command in ["pause", "microphone on", "update-confirm 1", "output-mute on", "output-level", "snapshot 1 a.bmp", "camera feed",
++                        "display 2 off", "touch 2 1:5:5", "touch 0 1:5:5", "subscribe", "subscribe 2", "subscribe 1 2",
++                        "surface-enable 1 2 6D8DC5AA-CF49-4733-BA33-00AEA6CEA19A", "no-such-command", ""] {
++            assert_eq!(ask(command), "error not allowed", "{command}");
++        }
++        assert!(!crate::pause::GATE.is_paused());
++        assert_eq!(controls.output.line(), muted);
++        assert!(controls.touchscreens[2].take_queued().is_empty() && controls.touchscreens[0].take_queued().is_empty());
++        // The connection goes on, and its own display works.
++        controls.displays.flush_solid(1, [2; 4]);
++        assert_eq!(ask("touch 1 1:5:5"), "ok");
++        assert!(!controls.touchscreens[1].take_queued().is_empty());
++        assert_eq!(ask("key 30 1"), "ok");
++        assert!(ask("features").contains("passed-connections"));
++        assert!(ask("stats").starts_with("ok "));
++        assert!(ask("surface-enable 1 1 6D8DC5AA-CF49-4733-BA33-00AEA6CEA19A").starts_with("error there is no renderer"));
++        assert_eq!(ask("subscribe 1"), "ok");
++        // Frames of display 1, and none of display 2.
++        assert!(line(&mut answers).starts_with("frames 1 "));
++        assert_eq!(line(&mut answers), "frame 1 1");
++        controls.displays.flush_solid(2, [3; 4]);
++        controls.displays.flush_solid(1, [4; 4]);
++        assert_eq!(line(&mut answers), "frame 1 2");
++        // A stream takes no more commands, not even for its own display.
++        let _ = window.write_all(b"display 1 off\n");
++
++        // Without frames, for the pause state.
++        let (mut events, mut quiet) = passed(Role::Window(2));
++        quiet.write_all(b"subscribe none\n").unwrap();
++        assert_eq!(line(&mut events), "ok");
++        controls.displays.flush_solid(1, [5; 4]);
++        controls.displays.flush_solid(2, [5; 4]);
++        controls.frames.emit("paused".into());
++        assert_eq!(line(&mut events), "paused");
++
++        // The manager may do all of it.
++        let (mut answers, mut manager) = passed(Role::Manager);
++        for command in ["output-mute off", "touch 2", "display 2 off"] {
++            writeln!(manager, "{command}").unwrap();
++            assert_eq!(line(&mut answers), "ok", "{command}");
++        }
++        std::fs::remove_dir_all(dir).unwrap();
++    }
++
++    #[test]
++    fn a_window_that_was_ended_runs_nothing_it_had_sent() {
++        let _only = ONE_MACHINE.lock().unwrap_or_else(|e| e.into_inner());
++        let (controls, dir) = machine_with("ended", Arc::default());
++        attach(controls.clone());
++        for command in ["key 30 1\n", "touch 1 1:5:5\n", "subscribe none\n"] {
++            let (ours, mut theirs) = UnixStream::pair().unwrap();
++            theirs.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
++            theirs.write_all(command.as_bytes()).unwrap();
++            // Its bytes are here. The window's lease ends before they are read.
++            let ticket = Ticket::of_a_window(&ours, 1);
++            ticket.gate().shut();
++            converse(ours, Role::Window(1), Some(ticket));
++            let mut answer = String::new();
++            theirs.read_to_string(&mut answer).unwrap();
++            assert!(answer.is_empty() || command.starts_with("subscribe") && answer == "ok\n", "{answer}");
++        }
++        assert!(controls.keyboard.take_queued().is_empty() && controls.touchscreens[1].take_queued().is_empty());
++        assert!(controls.subscribers.lock().unwrap().is_empty());
++        std::fs::remove_dir_all(dir).unwrap();
++    }
++
++    #[test]
++    fn a_line_without_an_end_closes_a_windows_connection() {
++        let _only = ONE_MACHINE.lock().unwrap_or_else(|e| e.into_inner());
++        let (controls, dir) = machine_with("line", Arc::default());
++        attach(controls);
++        let line = |length: usize| [&b"motion"[..], &vec![b' '; length - 7], b"\n"].concat();
++        let longest = WINDOW_LINE as usize;
++        let send = |role, bytes: Vec<u8>| {
++            let (mut answers, mut client) = passed(role);
++            // The connection may close before it has read everything.
++            let writing = std::thread::spawn(move || {
++                let _ = client.write_all(&bytes);
++                let _ = client.shutdown(Shutdown::Write);
++            });
++            let mut answer = String::new();
++            // Closed with bytes unread, which some systems report as a reset.
++            let _ = answers.read_to_string(&mut answer);
++            writing.join().unwrap();
++            answer
++        };
++        assert_eq!(send(Role::Window(1), line(longest + 1)), "error the line is too long\n");
++        assert_eq!(send(Role::Window(1), vec![b'x'; longest * 4]), "error the line is too long\n");
++        let known = send(Role::Window(1), line(100));
++        assert_eq!(send(Role::Window(1), line(longest)), known, "the longest is a command like any other");
++        assert_eq!(send(Role::Manager, line(longest * 4)), known, "no limit for the manager");
++        assert!(known.starts_with("error ") && !known.contains("too long"), "{known}");
++        std::fs::remove_dir_all(dir).unwrap();
++    }
++
+     #[test]
+     fn whoever_set_an_input_last_lets_go_of_it_by_leaving() {
+         let (controls, dir) = machine_with("held", Arc::default());
+@@ -1171,7 +1342,7 @@ mod tests {
+     fn subscription(controls: &Controls, displays: u32) -> BufReader<UnixStream> {
+         let (ours, theirs) = UnixStream::pair().unwrap();
+         theirs.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+-        controls.subscribe(ours, displays);
++        controls.subscribe(ours, displays, None);
+         BufReader::new(theirs)
+     }
+ 
+@@ -1284,7 +1455,7 @@ mod tests {
+         let (controls, dir) = machine_with("draws", Arc::default());
+         let (ours, theirs) = UnixStream::pair().unwrap();
+         theirs.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+-        controls.subscribe(ours, u32::MAX);
++        controls.subscribe(ours, u32::MAX, None);
+         let mut events = BufReader::new(theirs).lines().map(Result::unwrap);
+         for index in [1, 2] {
+             controls.displays.set_display(index, Some((64, 64, 60)));
+diff --git a/engine/hvf/vmm/src/cuttlefish.rs b/engine/hvf/vmm/src/cuttlefish.rs
+index 1fd53a94487d7eec3cec62c65a193e2715fd5ff4..caedd3074fb346c82c709ec0fa54704fb7e276f2 100644
+--- a/engine/hvf/vmm/src/cuttlefish.rs
++++ b/engine/hvf/vmm/src/cuttlefish.rs
+@@ -7,6 +7,7 @@ use crate::cpu;
+ use crate::gnss::Gnss;
+ use crate::instance::{self, Instance};
+ use crate::oemlock::OemLock;
++use crate::passed;
+ use crate::android;
+ use crate::control::{self, Controls, TOUCH_RANGE};
+ use crate::disk::{CompositeDisk, PartitionSpec};
+@@ -27,7 +28,7 @@ use crate::virtio::media::Media;
+ use crate::virtio::net::Net;
+ use crate::virtio::rng::Rng;
+ use crate::virtio::sound::Sound;
+-use crate::virtio::vsock::Vsock;
++use crate::virtio::vsock::{self, Vsock};
+ use crate::virtio::VirtioDevice;
+ use std::fs;
+ use std::io::{self, Read, Write};
+@@ -100,6 +101,8 @@ pub struct Options {
+     /// A guest reboot ends the process (EXIT_GUEST_REBOOT) instead of
+     /// building a new machine: the daemon starts Android again its own way.
+     pub exit_on_reboot: bool,
++    /// Standard input is a channel with connections (passed.rs).
++    pub connections_stdin: bool,
+ }
+ 
+ /// Keeps what Android was told beside the logs, for whoever looks into a
+@@ -373,6 +376,8 @@ impl Write for Tee {
+ 
+ /// The shell console of the machine that runs now (a reboot builds a new one).
+ static SHELL: Mutex<Option<ConsoleInput>> = Mutex::new(None);
++/// The app's connections, until the first machine is there to serve them.
++static CHANNEL: Mutex<Option<passed::Channel>> = Mutex::new(None);
+ static WATCH: std::sync::Once = std::sync::Once::new();
+ 
+ /// SIGTERM (the Mac shutting down, a `kill`) powers Android off cleanly, as
+@@ -483,12 +488,30 @@ fn power_off(why: &str, wait: Duration) -> ! {
+     if let Some(instance) = INSTANCE.get() {
+         instance.asked_to_stop();
+     }
+-    begin_shutdown(&BEGUN, &crate::pause::GATE, crate::virtio::vsock::service, wait);
++    begin_shutdown(&BEGUN, &crate::pause::GATE, vsock::service, wait);
+     std::thread::sleep(wait);
+     eprintln!("[vmm] Android did not power off; exiting");
+     exit(1);
+ }
+ 
++/// The app closed the channel with its connections: it quit, or it died.
++fn app_gone() -> ! {
++    if !crate::machine::VCPUS_RAN.load(std::sync::atomic::Ordering::Relaxed) {
++        // As for SIGTERM: `boot` may be about to count this start.
++        if let Some(instance) = INSTANCE.get() {
++            instance.asked_to_stop();
++        }
++        eprintln!("[vmm] the app closed its connections before Android started; exiting");
++        exit(1);
++    }
++    power_off("the app closed its connections", Duration::from_secs(30))
++}
++
++/// The channel of `--connections-stdin`.
++fn channel(options: &Options) -> Result<Option<passed::Channel>, String> {
++    options.connections_stdin.then(passed::Channel::from_stdin).transpose()
++}
++
+ /// When the process that started avo-vmm (the Runtime Daemon) goes away,
+ /// Android powers off cleanly through its shell console or the guest service
+ /// instead of running on as an orphan that holds the disks and the instance lock.
+@@ -759,6 +782,8 @@ fn keep_new_files_private() {
+ }
+ 
+ pub fn run(mut options: Options) -> Result<(), String> {
++    // Before there is a child to inherit it.
++    *CHANNEL.lock().unwrap() = channel(&options)?;
+     // What Android makes in a shared folder is for whom the starter says.
+     if options.shared_dir.is_none() {
+         keep_new_files_private();
+@@ -947,7 +972,9 @@ fn boot(options: &Options, instance: &Instance, renderer: Option<&RenderHost>, b
+     sensors.connect(sensor_ports[0].clone(), sensor_ports[1].clone());
+     machine.add_virtio(Box::new(Rng::default()));
+     // Guest CID 3 like Cuttlefish's first instance.
+-    let vsock = Vsock::new(3, &options.runtime.join("vsock.sock")).map_err(|e| format!("vsock: {e}"))?;
++    let vsock_path = options.runtime.join("vsock.sock");
++    let vsock = Vsock::new(3, Some(vsock_path.clone()));
++    vsock::listen(&vsock_path).map_err(|e| format!("vsock: {e}"))?;
+     machine.add_virtio(Box::new(vsock));
+ 
+     if let Some(bluetooth) = bluetooth {
+@@ -988,7 +1015,11 @@ fn boot(options: &Options, instance: &Instance, renderer: Option<&RenderHost>, b
+     let controls = Controls::new(touchscreens, keyboard.sender(), gamepad.sender(), displays, frame_handle,
+                                  options.display, gnss, sensors.clone(), options.instance.clone(), options.output.clone());
+     machine.add_virtio(Box::new(keyboard));
+-    control::serve(&options.runtime.join("control.sock"), controls)?;
++    control::attach(controls);
++    control::listen(&options.runtime.join("control.sock"))?;
++    if let Some(channel) = CHANNEL.lock().unwrap().take() {
++        channel.serve(|| app_gone())?;
++    }
+ 
+     // Cuttlefish's three NICs: eth0 (mobile data, renamed buried_eth0),
+     // eth1 (Ethernet) and eth2, which setup_wifi wraps in virt_wifi as wlan0
+diff --git a/engine/hvf/vmm/src/features.rs b/engine/hvf/vmm/src/features.rs
+index 5455bf5d2550e3448338eba3f92afaa2b1e0897e..325808ec91c8a6e31759a7a4f67430aa5920ad15 100644
+--- a/engine/hvf/vmm/src/features.rs
++++ b/engine/hvf/vmm/src/features.rs
+@@ -5,7 +5,7 @@
+ //! from before `features` answers with an error, and has none of them.
+ 
+ /// Every word, in alphabetical order.
+-pub const FEATURES: [&str; 18] = [
++pub const FEATURES: [&str; 19] = [
+     // Cameras of `--cameras` tell Android which way they look (virtio/media.rs).
+     "camera-facing",
+     // A frame event means new pixels, so an idle display sends none (frames.rs).
+@@ -28,6 +28,8 @@ pub const FEATURES: [&str; 18] = [
+     "motion",
+     // Speaker gain and mute at launch and on the control socket.
+     "output-gain",
++    // `--connections-stdin`: the app passes each connection with a role (passed.rs).
++    "passed-connections",
+     // `--instance` and `--runtime` have to be this user's with mode 0700.
+     "private-folders",
+     // `--return-free-memory` (virtio/balloon.rs).
+diff --git a/engine/hvf/vmm/src/main.rs b/engine/hvf/vmm/src/main.rs
+index 57b25901315443eab6b3a97bbe898005305201ad..31e5db86d7a05854f367787cf2a67a47d0ee0193 100644
+--- a/engine/hvf/vmm/src/main.rs
++++ b/engine/hvf/vmm/src/main.rs
+@@ -26,6 +26,10 @@
+ //! Android has certainly never run from them. The engine must
+ //! not run. This one answers `developer`: an update needs signed images.
+ //!
++//! --connections-stdin says that standard input is a Unix stream socket, on
++//! which the app passes connections with a role each (passed.rs). When it
++//! closes, those connections end and Android powers off.
++//!
+ //! --version prints a line like the first one of the log, which ends with
+ //! the engine's variant: `avo-vmm 0.1.0 developer` or `avo-vmm 0.1.0 release`.
+ //!
+@@ -154,6 +158,7 @@ mod milestones;
+ mod modem;
+ mod net;
+ mod oemlock;
++mod passed;
+ mod pause;
+ mod pci;
+ mod sensors;
+@@ -179,7 +184,7 @@ fn version() -> String {
+ const USAGE: &str = "usage: avo-vmm cuttlefish <image dir> [--instance DIR] [--runtime DIR] [--data-size-gib N] [--label TEXT] [--cpus N] [--mem MiB] \
+ [--display WxH] [--density DPI] [--timeout S] [--properties FILE] [--verbose] [--gpu 2d|gfxstream] [--gfxstream-dir DIR] [--bluetooth CONTROLLER] [--init-boot FILE] \
+ [--hwc client|host] [--shared-dir DIR] [--refresh-rate HZ] [--cellular TYPE:BARS] [--cameras LIST] [--no-microphone] [--cpu-clusters LIST] \
+-[--output-gain GAIN] [--output-muted] [--hardware NAME] [--exit-on-reboot] [--allow-host-loopback] [--allow-local-network] [--return-free-memory] [--return-free-space] [--support-dir DIR]
++[--output-gain GAIN] [--output-muted] [--hardware NAME] [--exit-on-reboot] [--connections-stdin] [--allow-host-loopback] [--allow-local-network] [--return-free-memory] [--return-free-space] [--support-dir DIR]
+        avo-vmm state --instance DIR
+        avo-vmm update <image dir> | --revert [--if-unstarted N] --instance DIR --avb-key FILE [--label TEXT] [--avb-min-rollback INDEX]";
+ 
+@@ -225,6 +230,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
+     let output = virtio::sound::gain::Control::default();
+     let mut microphone = true;
+     let mut exit_on_reboot = false;
++    let mut connections_stdin = false;
+     let mut host_loopback = false;
+     let mut local_network = false;
+     let mut return_free_memory = false;
+@@ -311,6 +317,11 @@ fn parse(args: &[String]) -> Result<Options, String> {
+                 i += 1;
+                 continue;
+             }
++            "--connections-stdin" => {
++                connections_stdin = true;
++                i += 1;
++                continue;
++            }
+             "--return-free-memory" => {
+                 return_free_memory = true;
+                 i += 1;
+@@ -354,7 +365,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
+     Ok(Options {
+         images, instance, disks, runtime, userdata, data_size_bytes, label: label.unwrap_or("-".into()), cpus, memory_mib, display, density, timeout, verbose,
+         properties, gpu, shared_dir, output,
+-        bluetooth, init_boot, cellular, cameras, cpu, hardware, microphone, host_loopback, local_network, return_free_memory, return_free_space, support, exit_on_reboot, refresh_rate,
++        bluetooth, init_boot, cellular, cameras, cpu, hardware, microphone, host_loopback, local_network, return_free_memory, return_free_space, support, exit_on_reboot, refresh_rate, connections_stdin,
+     })
+ }
+ 
+@@ -504,6 +515,8 @@ mod tests {
+         // Reboots stay in the process unless the daemon asks otherwise.
+         assert!(!options.exit_on_reboot);
+         assert!(parse(&args(&["--exit-on-reboot"])).unwrap().exit_on_reboot);
++        assert!(!options.connections_stdin);
++        assert!(parse(&args(&["--connections-stdin"])).unwrap().connections_stdin);
+         // Display 0 at 60 Hz unless the daemon picks another rate.
+         assert_eq!(options.refresh_rate, 60);
+         assert_eq!(parse(&args(&["--refresh-rate", "120"])).unwrap().refresh_rate, 120);
+diff --git a/engine/hvf/vmm/src/passed.rs b/engine/hvf/vmm/src/passed.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..83270367b4b51e7e8238e0750827a49beccb6ea7
+--- /dev/null
++++ b/engine/hvf/vmm/src/passed.rs
+@@ -0,0 +1,436 @@
++//! Connections that the app hands the engine (`--connections-stdin`). A named
++//! socket serves any program of the same user, and the kernel cannot say for
++//! sure who connected to one. So the app makes a socket pair for each
++//! connection, keeps one end or gives it to a launcher, and passes the other
++//! on a channel: the Unix stream socket that is this process's standard input.
++//!
++//! A record is 16 bytes with one descriptor (SCM_RIGHTS). Numbers are
++//! little-endian.
++//!
++//! | Offset | Size | Field    | Values                                      |
++//! |--------|------|----------|---------------------------------------------|
++//! | 0      | 1    | version  | 1                                           |
++//! | 1      | 1    | kind     | 1 control, 2 guest, 3 lease ended           |
++//! | 2      | 1    | role     | 1 manager, 2 window                         |
++//! | 3      | 1    | display  | control window 0 to 15, guest window 1 to 15 |
++//! |        |      |          | or 255 (no display yet), manager 255        |
++//! | 4      | 4    | reserved | 0                                           |
++//! | 8      | 8    | id       | the app's, not 0                            |
++//!
++//! Each gets 16 bytes back: version, result, six zero bytes and the id. The
++//! answer does not wait for the connection to say anything. The length is
++//! fixed, so the channel goes on after a refused record.
++//!
++//! The role is the connection's for good, and nothing its client sends can
++//! change it.
++//!
++//! Kind 3 has no descriptor. It has the window role and a display from 0 to
++//! 15, and ends every connection that came for a window of that display. The
++//! app sends it when a window's lease ends and passes nothing for the next
++//! window there before the answer: by then nothing of the old one runs.
++//!
++//! When the channel ends, every connection that came over it ends,
++//! and Android powers off.
++
++use crate::virtio::vsock::{self, To};
++use std::collections::HashMap;
++use std::fs::File;
++use std::io::{Error, ErrorKind};
++use std::mem::{size_of, size_of_val, zeroed};
++use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
++use std::os::unix::net::UnixStream;
++use std::sync::atomic::{AtomicU64, Ordering};
++use std::sync::{Arc, Mutex};
++use std::time::Duration;
++
++const RECORD: usize = 16;
++const VERSION: u8 = 1;
++/// The display of a record that has none.
++const NO_DISPLAY: u8 = 255;
++/// Android's displays: 0 is its own, the others are the windows'.
++const DISPLAYS: u8 = crate::virtio::gpu::MAX_SCANOUTS as u8;
++
++/// Room for descriptors beside one part of a record, in 8-byte words. macOS
++/// refuses to send more than 2 KiB of them at once. Any that did not fit would
++/// stay open in this process without a name.
++const RIGHTS: usize = 4096 / 8;
++
++// What a record is answered with.
++const ACCEPTED: u8 = 0;
++const BAD_VERSION: u8 = 1;
++const BAD_FIELDS: u8 = 2;
++const BAD_DESCRIPTOR: u8 = 3;
++const NO_RESOURCES: u8 = 4;
++
++/// What a control connection may do.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Role {
++    Manager,
++    /// Of the window for this display.
++    Window(u8),
++}
++
++impl Role {
++    /// Whether a connection may run the command `words`. A window's gets what
++    /// is listed here, so a command added later is not for it.
++    pub fn may(self, words: &[&str]) -> bool {
++        let Role::Window(own) = self else { return true };
++        let own = |display: &str| display.parse() == Ok(own as i64);
++        match words {
++            // Android has one keyboard, gamepad and set of sensors.
++            ["features" | "stats" | "key" | "gamepad" | "motion", ..] => true,
++            ["subscribe", "none"] => true,
++            ["subscribe", display] | ["display" | "touch", display, ..] => own(display),
++            // After the protocol's version.
++            ["surface-enable" | "surface-accept" | "surface-fallback" | "surface-refresh" | "surface-release", _, display, ..] => own(display),
++            _ => false,
++        }
++    }
++}
++
++/// What a record says its connection is for.
++#[derive(Debug, PartialEq, Eq)]
++enum Purpose {
++    Control(Role),
++    Guest(To),
++}
++
++/// What a record asks for.
++#[derive(Debug, PartialEq, Eq)]
++enum Request {
++    Connect(Purpose),
++    /// The window for this display lost its lease.
++    End(u8),
++}
++
++/// None if the fields do not go together.
++fn request(kind: u8, role: u8, display: u8) -> Option<Request> {
++    let purpose = match (kind, role, display) {
++        (1, 1, NO_DISPLAY) => Purpose::Control(Role::Manager),
++        (1, 2, 0..DISPLAYS) => Purpose::Control(Role::Window(display)),
++        (2, 1, NO_DISPLAY) => Purpose::Guest(To::Port(vsock::SERVICE)),
++        (2, 2, 1..DISPLAYS | NO_DISPLAY) => Purpose::Guest(To::Window(display)),
++        (3, 2, 0..DISPLAYS) => return Some(Request::End(display)),
++        _ => return None,
++    };
++    Some(Request::Connect(purpose))
++}
++
++/// What a passed connection was admitted for, and whether it still counts.
++struct Passed {
++    /// Shared, so that whoever ends it needs no descriptor to spare.
++    stream: Arc<UnixStream>,
++    gate: Arc<Gate>,
++    /// The display, for a window's.
++    window: Option<u8>,
++    control: bool,
++}
++
++/// Lets a window's commands through until its connection is ended. A command
++/// runs with the gate held, so once `shut` returns none is running, and none
++/// that the client had already sent will.
++#[derive(Default)]
++pub struct Gate(Mutex<bool>);
++
++impl Gate {
++    /// None once the connection was ended.
++    pub fn run<T>(&self, command: impl FnOnce() -> T) -> Option<T> {
++        let ended = self.0.lock().unwrap();
++        (!*ended).then(command)
++    }
++
++    pub fn shut(&self) {
++        *self.0.lock().unwrap() = true;
++    }
++
++    fn is_shut(&self) -> bool {
++        *self.0.lock().unwrap()
++    }
++}
++
++/// The connections of one channel that are open, to end them with it.
++#[derive(Clone, Default)]
++struct Open(Arc<Mutex<HashMap<u64, Passed>>>);
++
++impl Open {
++    /// The ticket goes wherever the connection does.
++    fn admit(&self, stream: &UnixStream, purpose: &Purpose) -> std::io::Result<Ticket> {
++        static NEXT: AtomicU64 = AtomicU64::new(1);
++        let number = NEXT.fetch_add(1, Ordering::Relaxed);
++        let (window, control) = match *purpose {
++            Purpose::Control(Role::Window(display)) => (Some(display), true),
++            Purpose::Guest(To::Window(display)) => (Some(display), false),
++            Purpose::Control(_) => (None, true),
++            Purpose::Guest(_) => (None, false),
++        };
++        let gate = Arc::new(Gate::default());
++        let passed = Passed { stream: Arc::new(stream.try_clone()?), gate: gate.clone(), window, control };
++        self.0.lock().unwrap().insert(number, passed);
++        Ok(Ticket { open: self.clone(), number, gate })
++    }
++
++    fn count(&self) -> usize {
++        self.0.lock().unwrap().len()
++    }
++
++    /// Ends the connections that `which` picks. When it returns, nothing a
++    /// window sent on them runs any more, and nothing of any is on its way to
++    /// the guest. A command of the manager's that already runs goes on.
++    fn end(&self, which: impl Fn(&Passed) -> bool) {
++        // Not with the lock held: a command may be dropping a ticket.
++        let picked: Vec<_> = {
++            let open = self.0.lock().unwrap();
++            open.values().filter(|passed| which(passed)).map(|passed| (passed.stream.clone(), passed.gate.clone())).collect()
++        };
++        for (stream, gate) in &picked {
++            gate.shut();
++            let _ = stream.shutdown(std::net::Shutdown::Both);
++        }
++        if !picked.is_empty() {
++            vsock::cut();
++        }
++    }
++}
++
++/// Goes with a passed connection. Dropping it lets go of the channel's copy
++/// of the descriptor, without which the other end would not see the close.
++pub struct Ticket {
++    open: Open,
++    number: u64,
++    gate: Arc<Gate>,
++}
++
++impl Ticket {
++    pub fn gate(&self) -> Arc<Gate> {
++        self.gate.clone()
++    }
++
++    pub fn is_ended(&self) -> bool {
++        self.gate.is_shut()
++    }
++}
++
++#[cfg(test)]
++impl Ticket {
++    /// Of a window's guest connection.
++    pub fn of_a_window(stream: &UnixStream, display: u8) -> Ticket {
++        Open::default().admit(stream, &Purpose::Guest(To::Window(display))).unwrap()
++    }
++}
++
++impl Drop for Ticket {
++    fn drop(&mut self) {
++        let mut open = self.open.0.lock().unwrap();
++        let Some(Passed { window, control: true, .. }) = open.remove(&self.number) else { return };
++        // In case the app does not say that a lease ended: a window without a
++        // control connection has no guest connections either. Its event stream
++        // may come and go meanwhile, so one that is left keeps them.
++        let left = open.values().any(|passed| passed.control && passed.window == window && !crate::control::hung_up(&passed.stream));
++        drop(open);
++        if window.is_some() && !left {
++            // Never a control connection: this thread may be in its gate.
++            self.open.end(|passed| !passed.control && passed.window == window);
++        }
++    }
++}
++
++/// The app's end of `--connections-stdin`.
++pub struct Channel(UnixStream);
++
++impl Channel {
++    /// Takes standard input, and leaves /dev/null there. Called before the
++    /// engine starts another program, which must not hold the channel open.
++    pub fn from_stdin() -> Result<Channel, String> {
++        // SAFETY: a new descriptor for this process's standard input, or -1.
++        let fd = unsafe { libc::fcntl(0, libc::F_DUPFD_CLOEXEC, 3) };
++        // SAFETY: nothing else has the new descriptor.
++        let stream = (fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd) }).and_then(unix_stream);
++        let stream = stream.ok_or("--connections-stdin needs a Unix stream socket as standard input")?;
++        let null = File::open("/dev/null").map_err(|e| format!("/dev/null: {e}"))?;
++        // SAFETY: both are open descriptors of this process.
++        if unsafe { libc::dup2(null.as_raw_fd(), 0) } < 0 {
++            return Err(format!("standard input: {}", Error::last_os_error()));
++        }
++        Ok(Channel(stream))
++    }
++
++    /// Takes connections on a thread of its own until the channel ends, then
++    /// ends them all and calls `gone`.
++    pub fn serve(self, gone: impl FnOnce() + Send + 'static) -> Result<(), String> {
++        let most = most_connections();
++        std::thread::Builder::new()
++            .name("connections".into())
++            .spawn(move || {
++                serve(&self.0, most, hand_over);
++                gone();
++            })
++            .map(|_| ())
++            .map_err(|e| format!("connections: {e}"))
++    }
++}
++
++/// `fd` in the way std has one, if it is a Unix stream socket.
++fn unix_stream(fd: OwnedFd) -> Option<UnixStream> {
++    let (mut kind, mut len) = (0, size_of::<libc::c_int>() as libc::socklen_t);
++    // SAFETY: the kernel writes at most `len` bytes, the integer's size.
++    let result = unsafe { libc::getsockopt(fd.as_raw_fd(), libc::SOL_SOCKET, libc::SO_TYPE, (&raw mut kind).cast(), &mut len) };
++    let stream = UnixStream::from(fd);
++    // std gives an address only for a socket of the Unix family.
++    (result == 0 && kind == libc::SOCK_STREAM && stream.local_addr().is_ok()).then_some(stream)
++}
++
++/// How many passed connections may be open at once. One takes up to four
++/// descriptors and two threads, so all of them take at most half of what this
++/// process may have. Android's own files and flows need the rest.
++fn most_connections() -> usize {
++    // SAFETY: the calls write to the variables they are given and no further.
++    unsafe {
++        let mut files: libc::rlimit = zeroed();
++        let files = if libc::getrlimit(libc::RLIMIT_NOFILE, &mut files) == 0 { files.rlim_cur } else { 256 };
++        #[cfg(target_os = "macos")]
++        let threads = {
++            let (mut threads, mut size) = (0 as libc::c_int, size_of::<libc::c_int>());
++            let name = c"kern.num_taskthreads";
++            let known = libc::sysctlbyname(name.as_ptr(), (&raw mut threads).cast(), &mut size, std::ptr::null_mut(), 0) == 0;
++            if known && threads > 0 { threads as u64 } else { 2048 }
++        };
++        #[cfg(not(target_os = "macos"))]
++        let threads = 2048;
++        (files / 8).min(threads / 4).max(1) as usize
++    }
++}
++
++/// Gives a connection to the code that serves it.
++fn hand_over(purpose: Purpose, stream: UnixStream, ticket: Ticket) -> std::io::Result<()> {
++    match purpose {
++        Purpose::Control(role) => crate::control::open(stream, role, ticket),
++        Purpose::Guest(to) => vsock::open(stream, to, Some(ticket)),
++    }
++}
++
++/// Answers records until the channel ends, then ends its connections.
++fn serve(channel: &UnixStream, most: usize, hand_over: impl Fn(Purpose, UnixStream, Ticket) -> std::io::Result<()>) {
++    let open = Open::default();
++    while let Some(parcel) = receive(channel) {
++        let mut answer = [0; RECORD];
++        answer[0] = VERSION;
++        answer[8..].copy_from_slice(&parcel.record[8..]);
++        answer[1] = match admit(parcel, &open, most, &hand_over) {
++            Ok(()) => ACCEPTED,
++            Err(result) => result,
++        };
++        if !crate::control::write_line(&mut &*channel, &answer, || false) {
++            break;
++        }
++    }
++    open.end(|_| true);
++}
++
++/// Every descriptor it does not hand over closes here.
++fn admit(
++    parcel: Parcel,
++    open: &Open,
++    most: usize,
++    hand_over: &impl Fn(Purpose, UnixStream, Ticket) -> std::io::Result<()>,
++) -> Result<(), u8> {
++    let [version, kind, role, display, rest @ ..] = parcel.record;
++    if version != VERSION {
++        return Err(BAD_VERSION);
++    }
++    let (reserved, id) = rest.split_at(4);
++    let request = request(kind, role, display).filter(|_| reserved == [0; 4] && id != [0; 8]).ok_or(BAD_FIELDS)?;
++    if parcel.lost {
++        return Err(NO_RESOURCES);
++    }
++    let purpose = match request {
++        Request::Connect(purpose) => purpose,
++        Request::End(_) if !parcel.descriptors.is_empty() => return Err(BAD_DESCRIPTOR),
++        Request::End(display) => {
++            open.end(|passed| passed.window == Some(display));
++            return Ok(());
++        }
++    };
++    let [descriptor] = <[OwnedFd; 1]>::try_from(parcel.descriptors).map_err(|_| BAD_DESCRIPTOR)?;
++    let stream = unix_stream(descriptor).ok_or(BAD_DESCRIPTOR)?;
++    if open.count() >= most {
++        return Err(NO_RESOURCES);
++    }
++    let ready = stream.set_nonblocking(false).and_then(|()| open.admit(&stream, &purpose));
++    ready.and_then(|ticket| hand_over(purpose, stream, ticket)).map_err(|_| NO_RESOURCES)
++}
++
++/// A record and what came with it.
++struct Parcel {
++    record: [u8; RECORD],
++    descriptors: Vec<OwnedFd>,
++    /// The kernel dropped descriptors: this process had no room for them.
++    lost: bool,
++}
++
++/// The next record. None once the channel ends, also inside a record.
++fn receive(channel: &UnixStream) -> Option<Parcel> {
++    let mut parcel = Parcel { record: [0; RECORD], descriptors: Vec::new(), lost: false };
++    let mut filled = 0;
++    while filled < RECORD {
++        // Never past this record, whose bytes may come in parts. A descriptor
++        // may come with any of them.
++        match receive_part(channel, &mut parcel.record[filled..], &mut parcel.descriptors) {
++            Ok((0, _)) => return None,
++            Ok((n, lost)) => {
++                filled += n;
++                parcel.lost |= lost;
++            }
++            Err(e) if e.kind() == ErrorKind::Interrupted => {}
++            // macOS drops descriptors it cannot place and keeps the bytes.
++            Err(e)
++                if matches!(e.raw_os_error(), Some(libc::EMFILE | libc::ENFILE | libc::EMSGSIZE | libc::ENOBUFS | libc::ENOMEM))
++                    && !crate::control::hung_up(channel) =>
++            {
++                parcel.lost = true;
++                std::thread::sleep(Duration::from_millis(10));
++            }
++            Err(_) => return None,
++        }
++    }
++    Some(parcel)
++}
++
++/// Reads once. Returns the bytes, and whether descriptors were dropped.
++fn receive_part(channel: &UnixStream, bytes: &mut [u8], descriptors: &mut Vec<OwnedFd>) -> std::io::Result<(usize, bool)> {
++    let mut part = libc::iovec { iov_base: bytes.as_mut_ptr().cast(), iov_len: bytes.len() };
++    // Words, because the kernel's headers in it need their alignment.
++    let mut rights = [0u64; RIGHTS];
++    // SAFETY: the message points at `bytes` and `rights` with their sizes, and
++    // both outlive it. The CMSG functions stay inside what the kernel filled.
++    // Each descriptor there is new, and nothing else owns it.
++    unsafe {
++        let mut message: libc::msghdr = zeroed();
++        message.msg_iov = &mut part;
++        message.msg_iovlen = 1;
++        message.msg_control = rights.as_mut_ptr().cast();
++        message.msg_controllen = size_of_val(&rights) as _;
++        let n = libc::recvmsg(channel.as_raw_fd(), &mut message, 0);
++        if n < 0 {
++            return Err(Error::last_os_error());
++        }
++        let mut header = libc::CMSG_FIRSTHDR(&message);
++        while !header.is_null() {
++            if (*header).cmsg_level == libc::SOL_SOCKET && (*header).cmsg_type == libc::SCM_RIGHTS {
++                let size = (*header).cmsg_len as usize - libc::CMSG_LEN(0) as usize;
++                let first = libc::CMSG_DATA(header).cast::<RawFd>();
++                for i in 0..size / size_of::<RawFd>() {
++                    let fd = first.add(i).read_unaligned();
++                    // The engine starts its one child, Bluetooth's controller,
++                    // before it reads the channel.
++                    libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
++                    descriptors.push(OwnedFd::from_raw_fd(fd));
++                }
++            }
++            header = libc::CMSG_NXTHDR(&message, header);
++        }
++        Ok((n as usize, message.msg_flags & libc::MSG_CTRUNC != 0))
++    }
++}
++
++#[cfg(test)]
++mod tests;
+diff --git a/engine/hvf/vmm/src/passed/tests.rs b/engine/hvf/vmm/src/passed/tests.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..0d3e450a7b6083880e4cae25602a4346c16652d6
+--- /dev/null
++++ b/engine/hvf/vmm/src/passed/tests.rs
+@@ -0,0 +1,562 @@
++use super::*;
++use std::io::{Read, Write};
++use std::os::unix::net::UnixDatagram;
++use std::process::{Command, Stdio};
++use std::sync::mpsc;
++use std::thread::JoinHandle;
++use std::time::Instant;
++
++const LONG: Duration = Duration::from_secs(10);
++
++fn record(kind: u8, role: u8, display: u8, id: u64) -> [u8; RECORD] {
++    let mut record = [0; RECORD];
++    record[..4].copy_from_slice(&[VERSION, kind, role, display]);
++    record[8..].copy_from_slice(&id.to_le_bytes());
++    record
++}
++
++/// One `sendmsg`, as the app sends a record.
++fn send(channel: &UnixStream, bytes: &[u8], descriptors: &[RawFd]) {
++    let mut part = libc::iovec { iov_base: bytes.as_ptr().cast_mut().cast(), iov_len: bytes.len() };
++    let mut rights = [0u64; 64];
++    // SAFETY: the message points at `bytes` and `rights`, which outlive it,
++    // and the descriptors fit in `rights`.
++    unsafe {
++        let mut message: libc::msghdr = zeroed();
++        message.msg_iov = &mut part;
++        message.msg_iovlen = 1;
++        if !descriptors.is_empty() {
++            let size = size_of_val(descriptors);
++            assert!(libc::CMSG_SPACE(size as _) as usize <= size_of_val(&rights));
++            message.msg_control = rights.as_mut_ptr().cast();
++            message.msg_controllen = libc::CMSG_SPACE(size as _) as _;
++            let header = libc::CMSG_FIRSTHDR(&message);
++            (*header).cmsg_level = libc::SOL_SOCKET;
++            (*header).cmsg_type = libc::SCM_RIGHTS;
++            (*header).cmsg_len = libc::CMSG_LEN(size as _) as _;
++            std::ptr::copy_nonoverlapping(descriptors.as_ptr().cast::<u8>(), libc::CMSG_DATA(header), size);
++        }
++        assert_eq!(libc::sendmsg(channel.as_raw_fd(), &message, 0), bytes.len() as isize, "{}", Error::last_os_error());
++    }
++}
++
++fn pair() -> (UnixStream, UnixStream) {
++    let (ours, theirs) = UnixStream::pair().unwrap();
++    for stream in [&ours, &theirs] {
++        stream.set_read_timeout(Some(LONG)).unwrap();
++    }
++    (ours, theirs)
++}
++
++/// Whether the other end of `stream` is closed everywhere.
++fn ended(mut stream: &UnixStream) -> bool {
++    stream.read(&mut [0]).is_ok_and(|n| n == 0)
++}
++
++type Handed = (Purpose, UnixStream, Ticket);
++
++/// The app's side of a channel, and what the engine handed over from it.
++struct App {
++    channel: UnixStream,
++    handed: mpsc::Receiver<Handed>,
++    serving: JoinHandle<()>,
++}
++
++impl App {
++    fn new(most: usize) -> App {
++        let (channel, engine) = pair();
++        engine.set_read_timeout(None).unwrap();
++        let (sender, handed) = mpsc::channel();
++        let serving = std::thread::spawn(move || {
++            serve(&engine, most, |purpose, stream, ticket| sender.send((purpose, stream, ticket)).map_err(|_| ErrorKind::Other.into()))
++        });
++        App { channel, handed, serving }
++    }
++
++    fn answer(&self) -> (u8, u64) {
++        let mut answer = [0; RECORD];
++        (&self.channel).read_exact(&mut answer).unwrap();
++        assert_eq!((answer[0], &answer[2..8]), (VERSION, &[0; 6][..]));
++        (answer[1], u64::from_le_bytes(answer[8..].try_into().unwrap()))
++    }
++
++    /// Passes one end of a new pair with `record`: the result, the other end
++    /// and what the engine got.
++    fn pass(&self, record: [u8; RECORD]) -> (u8, UnixStream, Option<Handed>) {
++        let (ours, theirs) = pair();
++        send(&self.channel, &record, &[theirs.as_raw_fd()]);
++        let (result, id) = self.answer();
++        assert_eq!(id.to_le_bytes(), record[8..], "the answer names its record");
++        // Kept until the answer, as the app does.
++        drop(theirs);
++        (result, ours, self.handed.try_recv().ok())
++    }
++
++    fn still_works(&self) {
++        let (result, _ours, handed) = self.pass(record(1, 1, 255, 77));
++        assert_eq!(result, ACCEPTED);
++        assert_eq!(handed.unwrap().0, Purpose::Control(Role::Manager));
++    }
++}
++
++#[test]
++fn a_window_may_use_its_display_and_nothing_of_another() {
++    let window = Role::Window(3);
++    let may = |line: &str| window.may(&line.split_whitespace().collect::<Vec<_>>());
++    let pool = "7 21DD25AD-367C-4818-B350-E0F9290366C2";
++    for line in ["features", "stats", "key 30 1", "gamepad 0 0 0 0 0 0 0 0 0", "motion off", "subscribe none", "subscribe 3",
++                 "display 3 640 480 60", "display 3 off", "touch 3", "touch 3 1:5:5"] {
++        assert!(may(line), "{line}");
++    }
++    for line in ["subscribe", "subscribe 0", "subscribe 4", "subscribe 3 4", "subscribe 4 3", "subscribe 3 none", "subscribe 33",
++                 "display", "display 0 640 480", "display 4 off", "display x off", "display -3 off", "touch", "touch 0 1:5:5", "touch 13"] {
++        assert!(!may(line), "{line}");
++    }
++    for name in ["enable", "accept", "fallback", "refresh", "release"] {
++        assert!(may(&format!("surface-{name} 1 3 {pool}")), "{name}");
++        for other in ["1 4", "1 0", "3 4", "1", ""] {
++            assert!(!may(&format!("surface-{name} {other}")), "{name} {other}");
++        }
++    }
++    for line in ["", "camera feed", "cellular off", "location off", "microphone on", "microphone off", "network off", "output-gain 1",
++                 "output-mute on", "output-level", "pause", "resume", "shake", "snapshot 3 a.bmp", "swipe 1 1 2 2", "tap 1 1",
++                 "update-confirm 1", "surface-other 1 3", "surface 1 3", "later", "FEATURES", "none", "3"] {
++        assert!(!may(line), "{line}");
++        assert!(Role::Manager.may(&line.split_whitespace().collect::<Vec<_>>()), "the manager may ask for anything: {line}");
++    }
++}
++
++#[test]
++fn only_fields_that_go_together_make_a_connection() {
++    for kind in 0..=255 {
++        for role in 0..=255 {
++            for display in 0..=255 {
++                let expected = match (kind, role) {
++                    (1, 1) if display == 255 => Purpose::Control(Role::Manager),
++                    (1, 2) if display < 16 => Purpose::Control(Role::Window(display)),
++                    (2, 1) if display == 255 => Purpose::Guest(To::Port(5701)),
++                    (2, 2) if display == 255 || (1..16).contains(&display) => Purpose::Guest(To::Window(display)),
++                    (3, 2) if display < 16 => {
++                        assert_eq!(request(kind, role, display), Some(Request::End(display)));
++                        continue;
++                    }
++                    _ => {
++                        assert_eq!(request(kind, role, display), None, "{kind} {role} {display}");
++                        continue;
++                    }
++                };
++                assert_eq!(request(kind, role, display), Some(Request::Connect(expected)), "{kind} {role} {display}");
++            }
++        }
++    }
++}
++
++#[test]
++fn a_record_hands_over_its_connection() {
++    let app = App::new(8);
++    for (fields, expected) in [
++        ((1, 1, 255), Purpose::Control(Role::Manager)),
++        ((1, 2, 0), Purpose::Control(Role::Window(0))),
++        ((2, 1, 255), Purpose::Guest(To::Port(5701))),
++        ((2, 2, 15), Purpose::Guest(To::Window(15))),
++        ((2, 2, 255), Purpose::Guest(To::Window(255))),
++    ] {
++        let (result, mut ours, handed) = app.pass(record(fields.0, fields.1, fields.2, u64::MAX));
++        assert_eq!(result, ACCEPTED);
++        let (purpose, mut stream, ticket) = handed.unwrap();
++        assert_eq!(purpose, expected);
++        // SAFETY: only reads the descriptor's flags.
++        assert_eq!(unsafe { libc::fcntl(stream.as_raw_fd(), libc::F_GETFD) }, libc::FD_CLOEXEC, "for no child");
++        ours.write_all(b"hi").unwrap();
++        let mut heard = [0; 2];
++        stream.read_exact(&mut heard).unwrap();
++        assert_eq!(&heard, b"hi");
++        // Whoever serves it closes it: the client sees that at once.
++        drop((stream, ticket));
++        assert!(ended(&ours));
++    }
++}
++
++#[test]
++fn a_refused_record_costs_only_its_own_descriptors() {
++    let app = App::new(8);
++    let good = record(1, 1, 255, 5);
++    let with = |at: usize, value: u8| {
++        let mut record = good;
++        record[at] = value;
++        record
++    };
++    for (record, expected) in [
++        (with(0, 0), BAD_VERSION),
++        (with(0, 2), BAD_VERSION),
++        (with(1, 3), BAD_FIELDS), // the end of a manager's lease
++        (with(1, 4), BAD_FIELDS),
++        (record(3, 2, 1, 5), BAD_DESCRIPTOR), // the end of a lease has none
++        (with(2, 0), BAD_FIELDS),
++        (with(3, 1), BAD_FIELDS), // a manager with a display
++        (record(1, 2, 255, 5), BAD_FIELDS), // a window's control connection without one
++        (record(2, 2, 0, 5), BAD_FIELDS),
++        (with(4, 1), BAD_FIELDS),
++        (with(7, 1), BAD_FIELDS),
++        (with(8, 0), BAD_FIELDS), // no id
++    ] {
++        let (result, ours, handed) = app.pass(record);
++        assert_eq!(result, expected, "{record:?}");
++        assert!(handed.is_none());
++        assert!(ended(&ours), "{record:?} left its descriptor open");
++    }
++
++    send(&app.channel, &good, &[]);
++    assert_eq!(app.answer(), (BAD_DESCRIPTOR, 5), "none");
++    // As many as fit in one message here. All of them close.
++    let many: Vec<_> = (0..100).map(|_| pair()).collect();
++    for count in [2, 100] {
++        let descriptors: Vec<RawFd> = many[..count].iter().map(|(_, theirs)| theirs.as_raw_fd()).collect();
++        send(&app.channel, &good, &descriptors);
++        assert_eq!(app.answer(), (BAD_DESCRIPTOR, 5), "{count}");
++    }
++    for (ours, theirs) in many {
++        drop(theirs);
++        assert!(ended(&ours));
++    }
++    let null = File::open("/dev/null").unwrap();
++    let (datagram, _other) = UnixDatagram::pair().unwrap();
++    let internet = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
++    for wrong in [null.as_raw_fd(), datagram.as_raw_fd(), internet.as_raw_fd()] {
++        send(&app.channel, &good, &[wrong]);
++        assert_eq!(app.answer(), (BAD_DESCRIPTOR, 5), "not a Unix stream socket");
++    }
++    app.still_works();
++}
++
++#[test]
++fn a_record_may_come_in_parts() {
++    let app = App::new(8);
++    let bytes = record(1, 2, 4, 9);
++    // The descriptor with either part.
++    for first in [true, false] {
++        let (ours, theirs) = pair();
++        let descriptor = [theirs.as_raw_fd()];
++        send(&app.channel, &bytes[..5], if first { &descriptor } else { &[] });
++        std::thread::sleep(Duration::from_millis(50));
++        send(&app.channel, &bytes[5..], if first { &[] } else { &descriptor });
++        assert_eq!(app.answer(), (ACCEPTED, 9));
++        assert_eq!(app.handed.recv_timeout(LONG).unwrap().0, Purpose::Control(Role::Window(4)));
++        drop(theirs);
++        assert!(ended(&ours));
++    }
++    // One with each part is two.
++    let (ours, theirs) = pair();
++    for part in [&bytes[..8], &bytes[8..]] {
++        send(&app.channel, part, &[theirs.as_raw_fd()]);
++    }
++    assert_eq!(app.answer(), (BAD_DESCRIPTOR, 9));
++    drop(theirs);
++    assert!(ended(&ours));
++    // Two records at once are two, each with its own descriptor.
++    let pairs = [pair(), pair()];
++    for (id, (_, theirs)) in pairs.iter().enumerate() {
++        send(&app.channel, &record(1, 2, id as u8, id as u64 + 1), &[theirs.as_raw_fd()]);
++    }
++    for id in 0..2 {
++        assert_eq!(app.answer(), (ACCEPTED, id + 1));
++        assert_eq!(app.handed.recv_timeout(LONG).unwrap().0, Purpose::Control(Role::Window(id as u8)));
++    }
++}
++
++#[test]
++fn the_end_of_the_channel_ends_every_connection() {
++    for inside_a_record in [false, true] {
++        let app = App::new(8);
++        let connections: Vec<_> = (0..4)
++            .map(|n| {
++                let (result, ours, handed) = app.pass(record(1 + n % 2, 2, 1 + n, 1));
++                assert_eq!(result, ACCEPTED);
++                (ours, handed.unwrap())
++            })
++            .collect();
++        // One that never says a word, and one that is over already.
++        let mut connections = connections.into_iter();
++        drop(connections.next());
++        let (_left, theirs) = pair();
++        if inside_a_record {
++            send(&app.channel, &record(1, 1, 255, 1)[..15], &[theirs.as_raw_fd()]);
++        }
++        drop(app.channel);
++        app.serving.join().unwrap();
++        // The engine's side still has its descriptors. Both ends hear it.
++        for (ours, (_, stream, _ticket)) in connections {
++            assert!(ended(&ours) && ended(&stream));
++        }
++    }
++}
++
++fn is_open(mut stream: &UnixStream) -> bool {
++    stream.set_nonblocking(true).unwrap();
++    let read = stream.read(&mut [0]);
++    stream.set_nonblocking(false).unwrap();
++    read.is_err_and(|e| e.kind() == ErrorKind::WouldBlock)
++}
++
++#[test]
++fn the_end_of_a_lease_ends_every_connection_of_its_window() {
++    let app = App::new(16);
++    let pass = |kind, role, display| {
++        let (result, ours, handed) = app.pass(record(kind, role, display, 1));
++        assert_eq!(result, ACCEPTED);
++        (ours, handed.unwrap())
++    };
++    let old = [pass(1, 2, 3), pass(1, 2, 3), pass(2, 2, 3), pass(2, 2, 3)];
++    let others = [pass(1, 2, 4), pass(2, 2, 4), pass(2, 2, 255), pass(1, 1, 255), pass(2, 1, 255)];
++    let end = |display| {
++        send(&app.channel, &record(3, 2, display, 8), &[]);
++        assert_eq!(app.answer(), (ACCEPTED, 8));
++    };
++    // A command that runs holds the answer up, so none runs after it.
++    let gate = old[0].1.2.gate();
++    let (running, started) = mpsc::channel();
++    let command = std::thread::spawn(move || {
++        gate.run(|| {
++            running.send(()).unwrap();
++            std::thread::sleep(Duration::from_millis(200));
++            Instant::now()
++        })
++    });
++    started.recv_timeout(LONG).unwrap();
++    end(3);
++    let answered = Instant::now();
++    assert!(command.join().unwrap().unwrap() <= answered);
++    for (ours, (_, stream, ticket)) in &old {
++        assert!(ended(ours) && ended(stream));
++        assert!(ticket.is_ended() && ticket.gate().run(|| ()).is_none(), "nor any that was already sent");
++    }
++    // The engine still has the old ones' descriptors. The next window works.
++    let next = [pass(1, 2, 3), pass(2, 2, 3)];
++    drop(old);
++    for (ours, (_, _, ticket)) in others.iter().chain(&next) {
++        assert!(is_open(ours) && !ticket.is_ended());
++    }
++    end(9); // nobody
++}
++
++/// For an app that forgets to say it.
++#[test]
++fn a_windows_guest_connections_end_with_its_last_control_connection() {
++    let app = App::new(16);
++    let pass = |kind, display| {
++        let (_, ours, handed) = app.pass(record(kind, 2, display, 1));
++        (ours, handed.unwrap())
++    };
++    let early = pass(2, 3);
++    let (window, events) = (pass(1, 3), pass(1, 3));
++    let guest = pass(2, 3);
++    let (other, others_window) = (pass(2, 4), pass(1, 4));
++    // An event stream comes and goes while the window is open.
++    drop(events.1);
++    assert!(is_open(&early.0) && is_open(&guest.0));
++    let stale = pass(1, 3);
++    // Its client is gone, and the engine has not noticed yet.
++    drop(stale.0);
++    drop(window.1);
++    assert!(ended(&early.0) && ended(&guest.0));
++    assert!(is_open(&other.0) && is_open(&others_window.0));
++    drop(stale.1);
++}
++
++#[test]
++fn a_full_engine_refuses_and_recovers() {
++    let app = App::new(2);
++    let (_, _first, first) = app.pass(record(1, 1, 255, 1));
++    let (_, _second, second) = app.pass(record(2, 2, 1, 2));
++    assert!(first.is_some() && second.is_some());
++    let (result, refused, handed) = app.pass(record(1, 1, 255, 3));
++    assert_eq!(result, NO_RESOURCES);
++    assert!(handed.is_none() && ended(&refused), "and the client is not left waiting");
++    drop(first);
++    app.still_works();
++
++    // The code that serves it had no thread to give.
++    let App { channel, handed, serving } = App::new(2);
++    drop(handed);
++    let app = App { channel, handed: mpsc::channel().1, serving };
++    for id in 1..5 {
++        let (result, refused, _) = app.pass(record(1, 1, 255, id));
++        assert_eq!(result, NO_RESOURCES, "a failed one takes no place");
++        assert!(ended(&refused));
++    }
++}
++
++/// Each request to the guest is a connection of its own.
++#[test]
++fn many_short_connections_leave_nothing_behind() {
++    const COUNT: u64 = 5000;
++    let app = App::new(2);
++    let started = Instant::now();
++    for id in 1..=COUNT {
++        let (result, ours, handed) = app.pass(record(2, 2, 1 + (id % 15) as u8, id));
++        assert_eq!(result, ACCEPTED, "connection {id}");
++        drop(handed);
++        assert!(ended(&ours));
++    }
++    eprintln!("{:.0} records a second", COUNT as f64 / started.elapsed().as_secs_f64());
++}
++
++#[test]
++fn records_wait_while_the_app_leaves_answers_unread() {
++    const COUNT: u64 = 3000;
++    let App { channel, handed, serving } = App::new(usize::MAX);
++    let reader = channel.try_clone().unwrap();
++    let sender = std::thread::spawn(move || {
++        let (_ours, theirs) = pair();
++        for id in 1..=COUNT {
++            // macOS can run out of socket buffers for a moment.
++            send_patiently(&channel, &record(1, 1, 255, id), theirs.as_raw_fd());
++        }
++        (channel, theirs)
++    });
++    std::thread::sleep(Duration::from_millis(200));
++    let app = App { channel: reader, handed, serving };
++    for id in 1..=COUNT {
++        assert_eq!(app.answer(), (ACCEPTED, id), "none is lost, and they stay in order");
++        drop(app.handed.recv_timeout(LONG).unwrap());
++    }
++    drop(sender.join().unwrap());
++}
++
++fn send_patiently(channel: &UnixStream, record: &[u8; RECORD], descriptor: RawFd) {
++    let started = Instant::now();
++    while started.elapsed() < LONG {
++        if std::panic::catch_unwind(|| send(channel, record, &[descriptor])).is_ok() {
++            return;
++        }
++        std::thread::sleep(Duration::from_millis(5));
++    }
++    panic!("the channel stayed full");
++}
++
++#[test]
++fn room_is_what_the_process_may_have() {
++    let most = most_connections();
++    assert!((1..=1 << 20).contains(&most), "{most}");
++    eprintln!("at most {most} connections");
++}
++
++const CHILD: &str = "AVO_TEST_PASSED";
++
++/// Runs in a process of its own, below.
++#[test]
++fn engine_with_a_channel() {
++    let Ok(kind) = std::env::var(CHILD) else { return };
++    let channel = match Channel::from_stdin() {
++        Ok(channel) => channel,
++        Err(e) => {
++            println!("refused: {e}");
++            return;
++        }
++    };
++    if kind == "refused" {
++        return println!("taken");
++    }
++    assert_eq!(std::io::stdin().read(&mut [0]).unwrap(), 0, "/dev/null");
++    let (handed, received) = mpsc::channel();
++    let channel = channel.0;
++    let (gone, ending) = mpsc::channel();
++    std::thread::spawn(move || {
++        serve(&channel, 8, |_, stream, ticket| handed.send((stream, ticket)).map_err(|_| ErrorKind::Other.into()));
++        gone.send(()).unwrap();
++    });
++    let connection = received.recv_timeout(LONG).unwrap();
++    // It outlives this process, and has none of its descriptors.
++    let sleeper = Command::new("/bin/sleep").arg("20").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
++    println!("sleeper {}", sleeper.id());
++    if kind == "dies" {
++        std::process::abort();
++    }
++    ending.recv_timeout(LONG).expect("the end of the channel");
++    drop(connection);
++    println!("gone");
++}
++
++fn engine(kind: &str, stdin: impl Into<Stdio>) -> std::process::Child {
++    Command::new(std::env::current_exe().unwrap())
++        .args(["--exact", "passed::tests::engine_with_a_channel", "--nocapture"])
++        .env(CHILD, kind)
++        .stdin(stdin)
++        .stdout(Stdio::piped())
++        .stderr(Stdio::null())
++        .spawn()
++        .unwrap()
++}
++
++#[test]
++fn standard_input_is_the_channel_and_no_child_holds_it_open() {
++    for kind in ["ends", "dies"] {
++        let (channel, theirs) = pair();
++        let child = engine(kind, OwnedFd::from(theirs));
++        let (ours, passed) = pair();
++        send(&channel, &record(1, 1, 255, 1), &[passed.as_raw_fd()]);
++        let mut answer = [0; RECORD];
++        (&channel).read_exact(&mut answer).unwrap();
++        assert_eq!(answer[1], ACCEPTED);
++        drop(passed);
++        let output = if kind == "dies" {
++            // The sleeper lives on, and still both ends close with the engine.
++            assert!(ended(&channel) && ended(&ours));
++            child.wait_with_output().unwrap()
++        } else {
++            // Long enough for the sleeper to be there.
++            std::thread::sleep(Duration::from_millis(300));
++            drop(channel);
++            assert!(ended(&ours));
++            child.wait_with_output().unwrap()
++        };
++        let output = String::from_utf8_lossy(&output.stdout).into_owned();
++        assert_eq!(output.contains("gone"), kind == "ends", "{output}");
++        let sleeper = output.split("sleeper ").nth(1).and_then(|rest| rest.split_whitespace().next()).unwrap().to_string();
++        assert!(Command::new("/bin/kill").arg(&sleeper).status().unwrap().success(), "it was still there");
++    }
++}
++
++#[test]
++fn standard_input_has_to_be_a_unix_stream_socket() {
++    let (datagram, _other) = UnixDatagram::pair().unwrap();
++    for (stdin, taken) in [
++        (Stdio::null(), false),
++        (Stdio::piped(), false),
++        (OwnedFd::from(datagram).into(), false),
++        (OwnedFd::from(pair().0).into(), true),
++    ] {
++        let output = engine("refused", stdin).wait_with_output().unwrap();
++        let output = String::from_utf8_lossy(&output.stdout).into_owned();
++        assert_eq!(output.contains("taken"), taken, "{output}");
++        assert_eq!(output.contains("refused: --connections-stdin needs a Unix stream socket"), !taken, "{output}");
++    }
++}
++
++/// Which process has a window's surfaces is read from the other end of its
++/// connection (surfaces.rs). The app made that end and a launcher uses it.
++#[cfg(target_os = "macos")]
++#[test]
++fn a_passed_connection_names_the_process_that_uses_it() {
++    use crate::virtio::gpu::surfaces::ffi::Peer;
++    let app = App::new(8);
++    let (ours, theirs) = pair();
++    send(&app.channel, &record(1, 2, 1, 1), &[theirs.as_raw_fd()]);
++    assert_eq!(app.answer(), (ACCEPTED, 1));
++    drop(theirs);
++    let (_, mut stream, _ticket) = app.handed.recv_timeout(LONG).unwrap();
++    assert_eq!(Peer::of(&stream).unwrap().pid(), std::process::id());
++    // The launcher: writes a command and reads its answer.
++    let output = OwnedFd::from(ours.try_clone().unwrap());
++    let mut launcher =
++        Command::new("/bin/sh").args(["-c", "echo features; read answer; sleep 20"]).stdin(OwnedFd::from(ours)).stdout(output).spawn().unwrap();
++    let mut line = [0; 9];
++    stream.read_exact(&mut line).unwrap();
++    assert_eq!(&line, b"features\n");
++    assert_eq!(Peer::of(&stream).unwrap().pid(), launcher.id(), "the last process that used it, not the one that made it");
++    stream.write_all(b"ok\n").unwrap();
++    std::thread::sleep(Duration::from_millis(200));
++    assert_eq!(Peer::of(&stream).unwrap().pid(), launcher.id());
++    launcher.kill().unwrap();
++    launcher.wait().unwrap();
++}
+diff --git a/engine/hvf/vmm/src/virtio/gpu/surfaces/real.rs b/engine/hvf/vmm/src/virtio/gpu/surfaces/real.rs
+index 600d25b5499f466e01a86bfe9f50ace7c35ff960..b50eba5e3100a13e5de2ba918bf64efca04efbd5 100644
+--- a/engine/hvf/vmm/src/virtio/gpu/surfaces/real.rs
++++ b/engine/hvf/vmm/src/virtio/gpu/surfaces/real.rs
+@@ -398,7 +398,8 @@ impl Desk {
+         );
+         let ring = Arc::new(AtomicBool::new(true));
+         let socket = dir.join("control.sock");
+-        control::serve(&socket, controls.clone()).unwrap();
++        control::attach(controls.clone());
++        control::listen(&socket).unwrap();
+         (
+             Desk {
+                 dir,
+diff --git a/engine/hvf/vmm/src/virtio/vsock.rs b/engine/hvf/vmm/src/virtio/vsock.rs
+index 6d405f217371ff0e6c9ceed06980bfece8fa590e..b100a666205dbeb51d13ce41df3d71320e929a7b 100644
+--- a/engine/hvf/vmm/src/virtio/vsock.rs
++++ b/engine/hvf/vmm/src/virtio/vsock.rs
+@@ -11,13 +11,14 @@
+ use super::queue::Queue;
+ use super::{Active, Interrupt, VirtioDevice};
+ use crate::memory::GuestMemory;
++use crate::passed::Ticket;
+ use std::collections::{HashMap, VecDeque};
+ use std::io::{BufRead, BufReader, Read, Write};
+ use std::net::Shutdown;
+ use std::os::fd::AsRawFd;
+ use std::os::unix::net::{UnixListener, UnixStream};
+ use std::path::{Path, PathBuf};
+-use std::sync::atomic::{AtomicU64, Ordering};
++use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+ use std::sync::{Arc, Condvar, Mutex};
+ use std::time::Duration;
+ 
+@@ -131,6 +132,10 @@ struct Connection {
+     serial: u64,
+     /// The guest opened it (OP_REQUEST): it counts toward the guest's cap.
+     from_guest: bool,
++    /// A byte of the engine's for the guest, before the host stream's data.
++    first: Option<u8>,
++    /// If the app passed the connection.
++    ticket: Option<Ticket>,
+ }
+ 
+ impl Connection {
+@@ -153,6 +158,8 @@ impl Connection {
+             ending: 0,
+             serial: SERIAL.fetch_add(1, Ordering::Relaxed),
+             from_guest: false,
++            first: None,
++            ticket: None,
+         }
+     }
+ 
+@@ -163,7 +170,8 @@ impl Connection {
+ 
+ struct State {
+     guest_cid: u64,
+-    socket_path: PathBuf,
++    /// The guest's connections to host port N go to `<this>_N`.
++    services: Option<PathBuf>,
+     active: Option<Active>,
+     connections: HashMap<Key, Connection>,
+     /// Packets waiting for receive buffers.
+@@ -191,13 +199,12 @@ pub struct Vsock {
+ static CURRENT: Mutex<Option<Arc<Shared>>> = Mutex::new(None);
+ 
+ impl Vsock {
+-    /// Serves host connections on `socket_path` (created the first time,
+-    /// replacing any old one; a guest reboot keeps it).
+-    pub fn new(guest_cid: u64, socket_path: &Path) -> std::io::Result<Vsock> {
++    /// The device of the machine that runs from now on.
++    pub fn new(guest_cid: u64, services: Option<PathBuf>) -> Vsock {
+         let shared = Arc::new(Shared {
+             state: Mutex::new(State {
+                 guest_cid,
+-                socket_path: socket_path.to_path_buf(),
++                services,
+                 active: None,
+                 connections: HashMap::new(),
+                 pending: VecDeque::new(),
+@@ -207,35 +214,44 @@ impl Vsock {
+             }),
+             changed: Condvar::new(),
+         });
+-        let mut current = CURRENT.lock().unwrap();
+-        if current.is_none() {
+-            let _ = std::fs::remove_file(socket_path);
+-            let listener = UnixListener::bind(socket_path)?;
+-            std::thread::Builder::new()
+-                .name("vsock-accept".into())
+-                .spawn(move || {
+-                    for stream in listener.incoming() {
+-                        let stream = match stream {
+-                            Ok(stream) => stream,
+-                            // Back off instead of spinning when the fd table is full.
+-                            Err(_) => {
+-                                std::thread::sleep(Duration::from_millis(100));
+-                                continue;
+-                            }
+-                        };
+-                        let Some(shared) = CURRENT.lock().unwrap().clone() else { continue };
+-                        // No thread to be had: the client's stream closes.
+-                        let _ = spawn("vsock-connect", move || host_connect(shared, stream, To::Named));
+-                    }
+-                })?;
+-        }
+-        *current = Some(shared.clone());
+-        Ok(Vsock { shared })
++        *CURRENT.lock().unwrap() = Some(shared.clone());
++        Vsock { shared }
++    }
++}
++
++/// Serves host connections on `path`, replacing any old socket. Once per
++/// process: a guest reboot keeps it.
++pub fn listen(path: &Path) -> std::io::Result<()> {
++    static LISTENING: AtomicBool = AtomicBool::new(false);
++    if LISTENING.swap(true, Ordering::SeqCst) {
++        return Ok(());
+     }
++    let _ = std::fs::remove_file(path);
++    let listener = UnixListener::bind(path)?;
++    std::thread::Builder::new()
++        .name("vsock-accept".into())
++        .spawn(move || {
++            for stream in listener.incoming() {
++                let stream = match stream {
++                    Ok(stream) => stream,
++                    // Back off instead of spinning when the fd table is full.
++                    Err(_) => {
++                        std::thread::sleep(Duration::from_millis(100));
++                        continue;
++                    }
++                };
++                let Some(shared) = CURRENT.lock().unwrap().clone() else { continue };
++                // No thread to be had: the client's stream closes.
++                let _ = spawn("vsock-connect", move || host_connect(shared, stream, To::Named, None));
++            }
++        })
++        .map(|_| ())
+ }
+ 
+ /// The guest service's port that takes every operation.
+ pub const SERVICE: u32 = 5701;
++/// Its port that takes only what a window needs.
++const WINDOW_SERVICE: u32 = 5702;
+ 
+ /// Where a host connection goes in the guest.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+@@ -244,20 +260,32 @@ pub enum To {
+     Named,
+     /// This port, whatever the line says.
+     Port(u32),
++    /// The guest service's port for windows, whatever the line says. The guest
++    /// reads this byte before anything of the client's: the window's display,
++    /// or 255 before it has one.
++    Window(u8),
+ }
+ 
+ /// Connects `stream` to the guest as a client of the socket is, for the
+ /// machine that runs now. It returns before the client says anything.
+-pub fn open(stream: UnixStream, to: To) -> std::io::Result<()> {
++pub fn open(stream: UnixStream, to: To, ticket: Option<Ticket>) -> std::io::Result<()> {
+     let shared = CURRENT.lock().unwrap().clone().ok_or(std::io::ErrorKind::NotConnected)?;
+-    spawn("vsock-connect", move || host_connect(shared, stream, to))
++    spawn("vsock-connect", move || host_connect(shared, stream, to, ticket))
++}
++
++/// Ends the guest's side of every passed connection whose ticket is ended. The
++/// guest gets nothing more of them, not even what their clients had sent and
++/// it has not taken yet.
++pub fn cut() {
++    let Some(shared) = CURRENT.lock().unwrap().clone() else { return };
++    shared.cut();
+ }
+ 
+ /// The engine's own connection to the guest service. No socket in the
+ /// runtime folder is involved.
+ pub fn service() -> std::io::Result<UnixStream> {
+     let (ours, stream) = UnixStream::pair()?;
+-    open(stream, To::Port(SERVICE))?;
++    open(stream, To::Port(SERVICE), None)?;
+     Ok(ours)
+ }
+ 
+@@ -269,7 +297,7 @@ fn spawn(name: &str, body: impl FnOnce() + Send + 'static) -> std::io::Result<()
+ }
+ 
+ /// A host client asked for a guest port.
+-fn host_connect(shared: Arc<Shared>, stream: UnixStream, to: To) {
++fn host_connect(shared: Arc<Shared>, stream: UnixStream, to: To, ticket: Option<Ticket>) {
+     // The CONNECT line is short; bound the wait and the length so a client
+     // that never sends a newline cannot hold the thread or grow the buffer
+     // (the stream becomes non-blocking once connected, so this timeout is
+@@ -288,15 +316,20 @@ fn host_connect(shared: Arc<Shared>, stream: UnixStream, to: To) {
+         let _ = (&stream).write_all(b"ERROR bad request\n");
+         return;
+     };
+-    let port = match to {
+-        To::Named => port,
+-        To::Port(port) => port,
++    let (port, first) = match to {
++        To::Named => (port, None),
++        To::Port(port) => (port, None),
++        To::Window(display) => (WINDOW_SERVICE, Some(display)),
+     };
+     let mut state = shared.state.lock().unwrap();
++    // Asked with the lock held, which `cut` takes after it was ended.
++    if ticket.as_ref().is_some_and(Ticket::is_ended) {
++        return;
++    }
+     let host_port = state.next_port;
+     state.next_port = state.next_port.wrapping_add(1).max(1024);
+     let key = Key { host_port, guest_port: port };
+-    state.connections.insert(key, Connection::new(Phase::Connecting, stream));
++    state.connections.insert(key, Connection { first, ticket, ..Connection::new(Phase::Connecting, stream) });
+     let header = control(&state, key, OP_REQUEST);
+     state.pending.push_back((header, Vec::new()));
+     flush(&mut state);
+@@ -435,10 +468,11 @@ fn drain(shared: Arc<Shared>, key: Key, serial: u64, mut stream: UnixStream) {
+ }
+ 
+ /// The Mac's end of a connection that the guest makes to `port`.
+-fn host_service(socket: &Path, port: u32) -> std::io::Result<UnixStream> {
++fn host_service(services: Option<&Path>, port: u32) -> std::io::Result<UnixStream> {
+     if port == crate::modem::PORT {
+         return crate::modem::connect();
+     }
++    let socket = services.ok_or(std::io::ErrorKind::NotFound)?;
+     UnixStream::connect(format!("{}_{port}", socket.display()))
+ }
+ 
+@@ -483,9 +517,17 @@ fn pump(shared: Arc<Shared>, key: Key, serial: u64, mut stream: UnixStream) {
+         let credit = {
+             let mut state = shared.state.lock().unwrap();
+             loop {
+-                match state.connections.get(&key).filter(|c| c.serial == serial) {
++                match live(&mut state, key, serial) {
+                     None => return,
+-                    Some(c) if c.credit() > 0 => break c.credit() as usize,
++                    Some(c) if c.credit() > 0 => match c.first.take() {
++                        None => break c.credit() as usize,
++                        Some(byte) => {
++                            c.sent = c.sent.wrapping_add(1);
++                            let header = control(&state, key, OP_RW);
++                            state.pending.push_back((header, vec![byte]));
++                            flush(&mut state);
++                        }
++                    },
+                     Some(_) => state = shared.changed.wait(state).unwrap(),
+                 }
+             }
+@@ -523,6 +565,22 @@ fn pump(shared: Arc<Shared>, key: Key, serial: u64, mut stream: UnixStream) {
+ }
+ 
+ impl Shared {
++    fn cut(&self) {
++        let mut state = self.state.lock().unwrap();
++        let ended: Vec<Key> =
++            state.connections.iter().filter(|(_, c)| c.ticket.as_ref().is_some_and(Ticket::is_ended)).map(|(key, _)| *key).collect();
++        for key in ended {
++            if let Some(connection) = state.connections.remove(&key) {
++                let _ = connection.stream.shutdown(Shutdown::Both);
++            }
++            state.pending.retain(|(header, _)| (header.src_port, header.dst_port) != (key.host_port, key.guest_port));
++            let rst = control(&state, key, OP_RST);
++            state.pending.push_back((rst, Vec::new()));
++        }
++        flush(&mut state);
++        self.changed.notify_all();
++    }
++
+     fn transmit(self: &Arc<Self>) {
+         let mut state = self.state.lock().unwrap();
+         let Some(mut active) = state.active.take() else { return };
+@@ -570,7 +628,7 @@ impl Shared {
+                     }
+                     return reset(state);
+                 }
+-                let Ok(stream) = host_service(&state.socket_path, header.dst_port) else { return reset(state) };
++                let Ok(stream) = host_service(state.services.as_deref(), header.dst_port) else { return reset(state) };
+                 let Ok(reader) = stream.try_clone() else { return reset(state) };
+                 let connection = Connection {
+                     peer_buffer: header.buf_alloc,
+@@ -726,10 +784,12 @@ mod tests {
+             stream.write_all(b"CONNECT 5555\n").unwrap();
+             stream
+         };
+-        let first = Vsock::new(3, &path).unwrap();
++        let first = Vsock::new(3, None);
++        listen(&path).unwrap();
+         let _early = ask();
+         assert!(until(|| connections(&first) == 1));
+-        let second = Vsock::new(3, &path).unwrap();
++        let second = Vsock::new(3, None);
++        listen(&path).unwrap();
+         assert!(until(|| Arc::strong_count(&first.shared) == 1), "nothing but the old device keeps its state");
+         let _late = ask();
+         assert!(until(|| connections(&second) == 1), "the next machine's device gets new clients");
+@@ -751,7 +811,7 @@ mod tests {
+     fn connected() -> (Arc<Shared>, Key, UnixStream) {
+         let state = State {
+             guest_cid: 3,
+-            socket_path: PathBuf::new(),
++            services: None,
+             active: None,
+             connections: HashMap::new(),
+             pending: VecDeque::new(),
+@@ -876,7 +936,7 @@ mod tests {
+     fn device(socket: &Path, limit: usize) -> Arc<Shared> {
+         let state = State {
+             guest_cid: 3,
+-            socket_path: socket.to_path_buf(),
++            services: Some(socket.to_path_buf()),
+             active: None,
+             connections: HashMap::new(),
+             pending: VecDeque::new(),
+@@ -945,6 +1005,116 @@ mod tests {
+         close_all(&shared);
+     }
+ 
++    /// A client that asks for port 5701 on a connection `to`: what the guest
++    /// gets once it answers, and the client's end.
++    fn asked(to: To, client: &[u8]) -> (u32, Vec<u8>, UnixStream) {
++        let shared = device(Path::new("/nowhere"), 4);
++        let (ours, mut theirs) = UnixStream::pair().unwrap();
++        theirs.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
++        let connecting = {
++            let shared = shared.clone();
++            std::thread::spawn(move || host_connect(shared, ours, to, None))
++        };
++        theirs.write_all(b"CONNECT 5701\n").unwrap();
++        connecting.join().unwrap();
++        let key = *shared.state.lock().unwrap().connections.keys().next().unwrap();
++        assert_eq!(told(&shared, key), [OP_REQUEST], "nothing more before the guest answers");
++        from_guest(&shared, key, OP_RESPONSE, 0, &[]);
++        let mut hello = [0; 8];
++        theirs.read_exact(&mut hello).unwrap();
++        assert_eq!(&hello, b"OK 1024\n");
++        theirs.write_all(client).unwrap();
++        theirs.shutdown(Shutdown::Write).unwrap();
++        assert!(until(|| told(&shared, key).contains(&OP_SHUTDOWN)));
++        let state = shared.state.lock().unwrap();
++        let heard = state.pending.iter().filter(|(h, _)| h.op == OP_RW).flat_map(|(_, data)| data.clone()).collect::<Vec<u8>>();
++        assert_eq!(state.connections[&key].sent as usize, heard.len(), "the byte counts against the guest's credit");
++        (key.guest_port, heard, theirs)
++    }
++
++    #[test]
++    fn the_guest_reads_a_windows_display_before_anything_the_window_says() {
++        for display in [1, 15, 255] {
++            let (port, heard, _client) = asked(To::Window(display), b"\x07hello");
++            assert_eq!((port, &heard[..]), (5702, &[&[display], &b"\x07hello"[..]].concat()[..]));
++            // Also before a client that says nothing.
++            assert_eq!(asked(To::Window(display), b"").1, [display]);
++        }
++        let (port, heard, _client) = asked(To::Port(SERVICE), b"hello");
++        assert_eq!((port, &heard[..]), (5701, &b"hello"[..]), "the manager's has no such byte");
++        assert_eq!(asked(To::Named, b"hello").1, b"hello");
++    }
++
++    #[test]
++    fn a_window_the_guest_refuses_is_not_led_to_another_port() {
++        let shared = device(Path::new("/nowhere"), 4);
++        let connect = || {
++            let (ours, mut theirs) = UnixStream::pair().unwrap();
++            theirs.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
++            theirs.write_all(b"CONNECT 5701\n").unwrap();
++            host_connect(shared.clone(), ours, To::Window(3), None);
++            let state = shared.state.lock().unwrap();
++            (*state.connections.keys().max_by_key(|key| key.host_port).unwrap(), theirs)
++        };
++        let (refused, mut client) = connect();
++        from_guest(&shared, refused, OP_RST, 0, &[]);
++        let mut answer = String::new();
++        client.read_to_string(&mut answer).unwrap();
++        assert_eq!(answer, "ERROR connection refused\n");
++        assert_eq!(shared.state.lock().unwrap().pending.len(), 1, "one request, and none for 5701");
++        // The next connection is a new one.
++        let (accepted, mut client) = connect();
++        assert_eq!([refused.guest_port, accepted.guest_port], [5702; 2]);
++        from_guest(&shared, accepted, OP_RESPONSE, 0, &[]);
++        let mut hello = [0; 3];
++        client.read_exact(&mut hello).unwrap();
++        assert_eq!(&hello, b"OK ");
++        close_all(&shared);
++    }
++
++    #[test]
++    fn the_guest_hears_nothing_more_of_a_window_that_was_ended() {
++        let shared = device(Path::new("/nowhere"), 4);
++        let connect = |display| {
++            let (ours, mut theirs) = UnixStream::pair().unwrap();
++            theirs.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
++            theirs.write_all(b"CONNECT 5702\n").unwrap();
++            let ticket = Ticket::of_a_window(&ours, display);
++            let gate = ticket.gate();
++            host_connect(shared.clone(), ours, To::Window(display), Some(ticket));
++            let state = shared.state.lock().unwrap();
++            (state.connections.keys().max_by_key(|key| key.host_port).copied(), theirs, gate)
++        };
++        let (old, mut client, gate) = connect(3);
++        let (other, _other_client, _) = connect(4);
++        let (old, other) = (old.unwrap(), other.unwrap());
++        for key in [old, other] {
++            from_guest(&shared, key, OP_RESPONSE, 0, &[]);
++        }
++        client.write_all(b"request").unwrap();
++        let sent = || shared.state.lock().unwrap().pending.iter().any(|(_, data)| data == b"request");
++        assert!(until(sent), "it waits for the guest to take it");
++        // More than the guest's credit: the rest is still in the socket.
++        let _ = client.set_nonblocking(true);
++        while client.write(&[0; 4096]).is_ok() {}
++        gate.shut();
++        shared.cut();
++        assert_eq!(told(&shared, old), [OP_RST], "the guest never hears what it had not taken");
++        std::thread::sleep(Duration::from_millis(100));
++        assert_eq!(told(&shared, old), [OP_RST], "nor what the client had sent");
++        assert!(shared.state.lock().unwrap().connections.contains_key(&other), "another window's goes on");
++        assert_eq!(told(&shared, other)[..2], [OP_REQUEST, OP_RW]);
++
++        // Ended while its first line was still being read.
++        let (ours, mut theirs) = UnixStream::pair().unwrap();
++        let ticket = Ticket::of_a_window(&ours, 3);
++        ticket.gate().shut();
++        theirs.write_all(b"CONNECT 5702\n").unwrap();
++        host_connect(shared.clone(), ours, To::Window(3), Some(ticket));
++        assert_eq!(shared.state.lock().unwrap().connections.len(), 1);
++        close_all(&shared);
++    }
++
+     #[test]
+     fn a_guest_connection_made_again_on_its_ports_ends_the_old_one() {
+         let socket = std::env::temp_dir().join(format!("avo-vsock-again-{}.sock", std::process::id()));

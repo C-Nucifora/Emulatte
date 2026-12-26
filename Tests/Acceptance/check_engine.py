@@ -27,10 +27,21 @@ def sources(revision):
         if name in ("main.rs", "control.rs", "features.rs", "cuttlefish.rs", "instance.rs",
                     "avb.rs", "stats.rs", "milestones.rs", "frames.rs", "camera.rs", "modem.rs", "sensors.rs",
                     "gnss.rs", "link.rs", "virtio/gpu/render.rs",
-                    "virtio/gpu/surfaces.rs", "virtio/sound/tap.rs"):
+                    "virtio/gpu/surfaces.rs", "virtio/sound/tap.rs", "virtio/vsock.rs", "passed.rs"):
             source = git("show", f"{revision}:{path}")
             result[name] = without_comments(source.split("mod tests {")[0])
     return result
+
+
+def shipped(revision):
+    """Every file's code without what only the tests are built with."""
+    root = "engine/hvf/"
+    for path in git("ls-tree", "--name-only", "-r", revision, root).splitlines():
+        if not path.endswith(".rs") or path.endswith("tests.rs") or "/tests/" in path or path.endswith("surfaces/real.rs"):
+            continue
+        source = without_comments(git("show", f"{revision}:{path}"))
+        source = re.sub(r'^#\[cfg\(test\)\]\s*(?:pub )?(?:mod|fn) \w+.*?^\}', "", source, flags=re.M | re.S)
+        yield path[len(root):], re.sub(r'#\[cfg\(test\)\]\s*use [^;]*;', "", source)
 
 
 def parser_flags(body):
@@ -45,7 +56,8 @@ class EngineTests(unittest.TestCase):
     def setUpClass(cls):
         commits = git("log", "--reverse", "--format=%H %s", "upstream..series").splitlines()
         first = next(line.split()[0] for line in commits if line.split()[1] == "harden")
-        cls.builds = {"avo-vmm": sources("series"), "avo-vmm-dev": sources(first + "^")}
+        cls.revisions = {"avo-vmm": "series", "avo-vmm-dev": first + "^"}
+        cls.builds = {binary: sources(revision) for binary, revision in cls.revisions.items()}
         cls.stages = ENGINES[:ENGINES.index(ENGINE) + 1]
 
     def entries(self, group):
@@ -275,6 +287,78 @@ class EngineTests(unittest.TestCase):
                     self.assertIn(f'format!("{prefix}', confirm)
                 self.assertIn("ready.waiting.take()", confirm)
                 self.assertIn("ready.rollback.entry(location)", confirm)
+
+    def test_connections(self):
+        if "admission" not in self.stages:
+            self.skipTest("before --connections-stdin")
+        passed = CONTRACT["connections"]
+        for binary, files in self.builds.items():
+            with self.subTest(binary=binary):
+                source, vsock, control = files["passed.rs"], files["virtio/vsock.rs"], files["control.rs"]
+                numbers = {name: int(value) for text in (source, vsock)
+                           for name, value in re.findall(r'const (\w+): \w+ = (\d+);', text)}
+                self.assertEqual((numbers["RECORD"], numbers["VERSION"], numbers["NO_DISPLAY"]),
+                                 (passed["bytes"], passed["version"], passed["noDisplay"]))
+                self.assertEqual([numbers[name] for name in ("ACCEPTED", "BAD_VERSION", "BAD_FIELDS", "BAD_DESCRIPTOR",
+                                                             "NO_RESOURCES")], list(passed["results"].values()))
+                self.assertEqual((numbers["SERVICE"], numbers["WINDOW_SERVICE"]),
+                                 (passed["guestPorts"]["manager"], passed["guestPorts"]["window"]))
+                self.assertIn("To::Window(display) => (WINDOW_SERVICE, Some(display))", vsock)
+                self.assertIn("To::Port(port) => (port, None)", vsock)
+                purpose = source.split("fn request(")[1].split("\n}")[0]
+                arms = re.findall(r'\((\d), (\d), ([^)]*)\) => Purpose::(\w+)\((\w+)::(\w+)', purpose)
+                kinds, roles = passed["kinds"], passed["roles"]
+                shown = {"NO_DISPLAY": (None, None, True), "0..DISPLAYS": (0, 15, False), "1..DISPLAYS | NO_DISPLAY": (1, 15, True)}
+                self.assertEqual({(int(kind), int(role)): shown[display] for kind, role, display, *_ in arms},
+                                 {(kinds[kind], roles[role]): (entry.get("first"), entry.get("last"), entry["none"])
+                                  for name, entry in passed["displays"].items() for kind, role in [name.split()]})
+                end = passed["leaseEnd"]
+                self.assertIn(f'({end["kind"]}, {roles[end["role"]]}, 0..DISPLAYS) => return Some(Request::End(display))', purpose)
+                self.assertIn("Request::End(_) if !parcel.descriptors.is_empty() => return Err(BAD_DESCRIPTOR)", source)
+                self.assertRegex(source.split("fn end(")[1].split("\n    }")[0], r"(?s)gate\.shut\(\);.*shutdown\(.*vsock::cut\(\);")
+                may = source.split("pub fn may(")[1].split("\n    }")[0]
+                self.assertIn("_ => false", may)
+                reach = {}
+                for pattern, allowed in re.findall(r'^\s+(\[.*\]) => (true|own\(display\)),', may, re.M):
+                    for word in quoted(pattern):
+                        if word != "none":
+                            reach.setdefault(word, set()).add("any" if allowed == "true" else "own")
+                self.assertIn('["subscribe", "none"] => true', may)
+                self.assertEqual(reach.pop("subscribe"), {"any", "own"})
+                self.assertEqual(reach, {name: {value} for name, value in passed["windowCommands"].items() if name != "subscribe"})
+                # The role is asked before anything runs, also before the camera feed.
+                converse = control.split("fn converse(")[1].split("\n}")[0]
+                self.assertLess(converse.index("if !role.may(&words)"), converse.index('"camera feed"'))
+                for example in passed["errorExamples"]:
+                    self.assertIn(f'b"{example}\\n"', converse)
+                limits = passed["limits"]
+                self.assertEqual(limits["windowLineBytes"], 64 * 1024)
+                self.assertIn("const WINDOW_LINE: u64 = 64 * 1024;", control)
+                self.assertIn(f'clone.take({limits["connectLineBytes"]})', vsock)
+                self.assertIn(f'set_read_timeout(Some(Duration::from_secs({limits["connectSeconds"]})))', vsock)
+                self.assertIn(f'(files / {limits["filesPerConnection"]}).min(threads / {limits["threadsPerConnection"]})', source)
+
+    def test_only_the_developer_engine_listens(self):
+        if "admission" not in self.stages:
+            self.skipTest("before --connections-stdin")
+        listening = {}
+        for binary, revision in self.revisions.items():
+            listening[binary] = {path for path, source in shipped(revision)
+                                 if re.search(r'Listener::bind|libc::listen\b|libc::bind\b', source)}
+        src = "vmm/src/"
+        # Bluetooth's controller is the one TCP user, and the release engine refuses its flag.
+        self.assertEqual(listening["avo-vmm"], {src + "bluetooth.rs"})
+        self.assertEqual(listening["avo-vmm-dev"], {src + name for name in ("bluetooth.rs", "control.rs", "cuttlefish.rs",
+                                                                            "virtio/vsock.rs")})
+        release, developer = (self.builds[binary] for binary in ("avo-vmm", "avo-vmm-dev"))
+        self.assertIn('"--bluetooth" => return Err(', release["main.rs"])
+        self.assertIn("bluetooth: None,", release["main.rs"])
+        for name in ("control.sock", "vsock.sock", "console.sock"):
+            self.assertIn(f'"{name}"', developer["cuttlefish.rs"])
+            for path, source in shipped(self.revisions["avo-vmm"]):
+                self.assertNotIn(name, source, path)
+        self.assertRegex(release["cuttlefish.rs"], r'if !options\.connections_stdin \{\s*return Err\(')
+        self.assertIn("Vsock::new(3, None)", release["cuttlefish.rs"])
 
     def test_exits(self):
         for binary, files in self.builds.items():
