@@ -2,6 +2,9 @@ package org.local.emulatte.guest;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 /**
  * Edits the colon-separated list in Android's {@code enabled_accessibility_services} setting.
@@ -24,6 +27,30 @@ final class A11yServiceList {
     static String remove(String list, String packageName, String className) {
         List<String> entries = others(list, packageName, className);
         return entries.isEmpty() ? null : String.join(":", entries);
+    }
+
+    /**
+     * Settings can remove the same entry between our read and write. Even if the final strings
+     * match, keep consent only if we changed the list and nobody else wrote it.
+     */
+    static boolean disable(String packageName, String className, Supplier<Integer> generation,
+            Supplier<String> read, Predicate<String> update, Runnable onEmpty) {
+        Integer before = generation.get();
+        String list = read.get();
+        if (!contains(list, packageName, className)) {
+            return false;
+        }
+        String others = remove(list, packageName, className);
+        boolean changed = update.test(others);
+        String stored = read.get();
+        if (!changed || !Objects.equals(others, stored) || before == null
+                || !Objects.equals(before + 1, generation.get())) {
+            return false;
+        }
+        if (others == null) {
+            onEmpty.run();
+        }
+        return true;
     }
 
     private static List<String> entries(String list) {

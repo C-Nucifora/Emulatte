@@ -1,14 +1,17 @@
 package org.local.emulatte.guest;
 
 import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.os.Bundle;
 import android.provider.Settings;
 import android.system.ErrnoException;
 import android.system.Os;
 import android.system.OsConstants;
 import android.system.StructPollfd;
 import android.util.Log;
+import android.util.MemoryIntArray;
 
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -277,28 +280,42 @@ final class A11ySession {
         }
     }
 
-    /**
-     * Returns false, and changes nothing, if our entry has already gone. Android has no way to
-     * compare and write in one step, so a change by someone else between the two is lost.
-     */
     private static boolean disable(Context context, boolean wasOff) {
         ContentResolver resolver = context.getContentResolver();
-        // Read the list again. Any service can have been turned on or off in the meantime.
-        String services = services(context);
-        String packageName = context.getPackageName();
-        String className = A11yBridge.class.getName();
-        if (!A11yServiceList.contains(services, packageName, className)) {
-            return false;
+        String name = Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES;
+        return A11yServiceList.disable(context.getPackageName(),
+                A11yBridge.class.getName(), () -> generation(resolver, name),
+                () -> services(context), others -> {
+                    // Unlike putString, update reports whether this write changed the setting.
+                    ContentValues values = new ContentValues();
+                    values.put(Settings.Secure.NAME, name);
+                    values.put(Settings.Secure.VALUE, others);
+                    return resolver.update(Settings.Secure.getUriFor(name), values, null, null) == 1;
+                }, () -> {
+                    if (wasOff) {
+                        Settings.Secure.putInt(resolver, Settings.Secure.ACCESSIBILITY_ENABLED, 0);
+                    }
+                });
+    }
+
+    /** Read the per-setting counter that Android uses to invalidate its Settings cache. */
+    private static Integer generation(ContentResolver resolver, String name) {
+        Bundle args = new Bundle();
+        args.putString(Settings.CALL_METHOD_TRACK_GENERATION_KEY, null);
+        Bundle result = resolver.call(Settings.Secure.CONTENT_URI,
+                Settings.CALL_METHOD_GET_SECURE, name, args);
+        if (result == null) {
+            return null;
         }
-        String others = A11yServiceList.remove(services, packageName, className);
-        if (!Settings.Secure.putString(
-                resolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, others)) {
-            throw new IllegalStateException();
+        try (MemoryIntArray array = result.getParcelable(
+                Settings.CALL_METHOD_TRACK_GENERATION_KEY, MemoryIntArray.class)) {
+            if (array != null && result.containsKey(Settings.CALL_METHOD_GENERATION_KEY)) {
+                return result.getInt(Settings.CALL_METHOD_GENERATION_KEY);
+            }
+        } catch (IOException ignored) {
+            // Without a reliable counter we cannot attribute the change to this session.
         }
-        if (wasOff && others == null) {
-            Settings.Secure.putInt(resolver, Settings.Secure.ACCESSIBILITY_ENABLED, 0);
-        }
-        return true;
+        return null;
     }
 
     private static String services(Context context) {

@@ -224,6 +224,36 @@ final class A11yStreamTest {
                 equal(List.of("remove", "save", "remove", "save", "remove", "save"), device.steps);
             }
         });
+        test("consent: Settings removes the bridge between the read and the write", () -> {
+            for (String others : new String[] {null, OTHER}) {
+                A11yConsent original = A11yConsent.fresh();
+                FakeDevice device = new FakeDevice(original, others);
+                device.open(original);
+                device.offDuringWrite = true;
+                check(refuses(device.close(), original));
+                equal(others, device.services);
+                check(refuses(device.saved, original));
+            }
+        });
+        test("consent: an unverified removal cannot keep the revision", () -> {
+            String list = A11yServiceList.add(OTHER, APP, BRIDGE);
+            for (boolean changed : new boolean[] {false, true}) {
+                String[] value = {list};
+                int[] generation = {0};
+                check(!A11yServiceList.disable(APP, BRIDGE, () -> generation[0], () -> value[0],
+                        others -> {
+                            generation[0]++;
+                            value[0] = changed ? list : others;
+                            return changed;
+                        }, () -> { throw new AssertionError(); }));
+            }
+            String[] value = {list};
+            check(!A11yServiceList.disable(APP, BRIDGE, () -> null, () -> value[0], others -> {
+                value[0] = others;
+                return true;
+            }, () -> { throw new AssertionError(); }));
+            equal(OTHER, value[0]);
+        });
         test("consent: turning the service off sticks if the guest dies during a close", () -> {
             List<String> lost = new java.util.ArrayList<>();
             for (int off = 1; off <= 2; off++) {
@@ -379,6 +409,8 @@ final class A11yStreamTest {
         String services;
         boolean storesList = true;
         boolean turnedOff;
+        boolean offDuringWrite;
+        int generation;
         int offBefore;
         int deathBefore;
 
@@ -412,6 +444,7 @@ final class A11yStreamTest {
         void turnOff() {
             if (listed()) {
                 services = A11yServiceList.remove(services, APP, BRIDGE);
+                generation++;
                 turnedOff = true;
             }
         }
@@ -429,14 +462,17 @@ final class A11yStreamTest {
         @Override
         public boolean remove() {
             step("remove");
-            if (!listed()) {
-                return false;
-            }
-            if (!storesList) {
-                throw new IllegalStateException();
-            }
-            services = A11yServiceList.remove(services, APP, BRIDGE);
-            return true;
+            return A11yServiceList.disable(APP, BRIDGE, () -> generation, () -> services, others -> {
+                if (!storesList) {
+                    throw new IllegalStateException();
+                }
+                if (offDuringWrite) {
+                    turnOff();
+                }
+                services = others;
+                generation++;
+                return true;
+            }, () -> check(!offDuringWrite && services == null));
         }
 
         @Override

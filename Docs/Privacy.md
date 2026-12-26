@@ -32,7 +32,7 @@ When you use VoiceOver or Switch Control, Emulatte asks once per instance for pe
 
 Turning both Mac features off pauses sharing. To withdraw permission, choose **Emulatte > Settings > Android accessibility > Stop Sharing Android Text and Controls**. You can do this while a local instance is stopped. Select it in **Android Runtime** first. If another program runs Android, connect to that instance first.
 
-You can also turn off Emulatte Guest Service in **Android Settings > Accessibility**. Once Emulatte detects the change, sharing stays off until you choose **Share Android Text and Controls…** in Emulatte Settings and give permission again. Android can miss a change made just as a session closes. To be sure sharing stays off, stop it in Emulatte Settings.
+You can also turn off Emulatte Guest Service in **Android Settings > Accessibility**. Once Emulatte detects the change, sharing stays off until you choose **Share Android Text and Controls…** in Emulatte Settings and give permission again. If you switch another accessibility service on or off as the session closes, Emulatte may ask for permission again even if you left the service on.
 
 [Going back to an earlier Android version](Instances.md) turns off sharing for that instance. If Android gets a new identity or you switch connection modes, Emulatte won’t repeat the prompt or carry over an approval. Use Settings to share again.
 
