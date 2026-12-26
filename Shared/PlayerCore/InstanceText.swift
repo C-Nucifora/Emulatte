@@ -113,6 +113,9 @@ public enum InstanceText {
     return [advice, contents, space, usage?.sharingNote, effects].compactMap { $0 }.joined(separator: " ")
   }
 
+  package static let cannotCheckRemoval =
+    "Emulatte couldn’t check whether Android is using this folder, so it stayed in place. Once you’ve checked that Android has stopped and no update is running, you can move the folder to the Trash in the Finder."
+
   static let noDisks =
     "The engine found no Android disks in this folder. Restore the whole folder from a backup, or set up a new Android instance with an empty data disk."
 
