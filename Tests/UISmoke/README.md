@@ -261,7 +261,9 @@ An image set says in `init_boot.img` how it behaves, such as `behaviour=refuse`.
 * **Managing instances.** The running Android has a disabled Remove Instance
   button. With Android stopped, the driver renames an instance and checks the
   rest of its record. It cancels removal, then confirms it. The other instance
-  stays selected with its own consent. Removing the last one returns to setup.
+  stays selected with its own consent. The first instance’s decision stays
+  until the driver removes its last dated copy. Removing the last live
+  instance returns to setup.
   The driver then removes the temporary preferences domain.
 * The manager, launchers and simulator exit normally. The driver checks the
   system and user log folders for new player, engine, Python and WindowServer

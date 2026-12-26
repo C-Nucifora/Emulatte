@@ -112,8 +112,8 @@ def set_aside_instances(root, identifier, releases):
 
 def sharing_manager(program, home, env, stack, choices):
     """Give the disposable manager its own writable UserDefaults domain."""
-    # CFFIXED_USER_HOME moves the instance folders. A plist written there
-    # directly need not be what the macOS preferences service sees.
+    # CFFIXED_USER_HOME moves instance folders. The other walks use the
+    # account's real Emulatte preferences. Only this copy gets its own domain.
     domain = f"org.local.emulatte.smoke.{uuid4()}"
     bundle = home / "Emulatte.app"
     shutil.copytree(program.parents[2], bundle, symlinks=True)
@@ -698,8 +698,18 @@ def walk(driver, program, output, home, stack):
     remaining = folder.parent / other
     last = record(remaining)
     wait("Removed only the first instance and selected the other",
-         lambda: not folder.exists() and permission not in (choices := saved())
+         lambda: not folder.exists() and sibling.exists() and (choices := saved()).get(permission) == "denied"
          and choices.get(revoked) == "revoked" and manageable(last))
+    click("Manage Instances")
+    wait("Last dated copy is available", lambda: enabled(move_sibling))
+    tool("open-dialog", manager, move_sibling)
+    question = f"Move {sibling_name} to the Trash?"
+    wait("Removal names the last dated copy", lambda: question in texts())
+    tool("dismiss-alert", manager, question, "Move to Trash")
+    wait("Removing the last dated copy cleared only its own decision",
+         lambda: not sibling.exists() and permission not in (choices := saved())
+         and choices.get(revoked) == "revoked" and manageable(last))
+    click("Hide Instance List")
     tool("dismiss-alert", manager, remove_question(last["name"], other), "Move to Trash")
     wait("Removing the last instance returns to setup",
          lambda: not remaining.exists() and revoked not in (choices := saved()) and not selection(choices)
