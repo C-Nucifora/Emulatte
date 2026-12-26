@@ -50,6 +50,21 @@ struct LinkOfferTests {
     #expect(state.offer(event, from: new) == false)
   }
 
+  @Test(arguments: [Int32(0), -1])
+  func invalidDisplayEndsThePreviousWatch(_ display: Int32) throws {
+    var state = LinkOffers(session: session)
+    let old = try begin(&state)
+    let first = try offer(1)
+    let next = try offer(2)
+    #expect(state.offer(first, from: old) == true)
+    #expect(state.begin(display: display) == nil)
+    #expect(state.take(seq: 1, from: old) == nil)
+    #expect(state.offer(next, from: old) == false)
+    let fresh = try begin(&state)
+    #expect(fresh.watch != old.watch)
+    #expect(state.offer(first, from: fresh) == true)
+  }
+
   @Test(arguments: LinkOffers.End.allCases)
   func clearsPendingOffer(_ reason: LinkOffers.End) throws {
     var state = LinkOffers(session: session)
