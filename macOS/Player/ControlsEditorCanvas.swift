@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import GameControls
 import SwiftUI
@@ -15,6 +16,11 @@ struct ControlsEditorCanvas: View {
       let warned = Set(model.warnings.flatMap(\.controls))
       ZStack(alignment: .topLeading) {
         if live { Color.clear } else { picture(size) }
+        if !model.guides.isEmpty {
+          alignmentGuides
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
         // Mouse-look covers a large area, so it goes under everything else.
         ForEach(model.draft.stackedControls) { control in
           let fit = model.fit(control)
@@ -26,7 +32,14 @@ struct ControlsEditorCanvas: View {
       }
       .frame(width: size.width, height: size.height)
       .overlay {
-        if live, let selected = model.selected {
+        if let problem = model.alignmentProblem {
+          Text(problem)
+            .font(.callout)
+            .padding(8)
+            .background(.black.opacity(0.9), in: RoundedRectangle(cornerRadius: 6))
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        } else if live, let selected = model.selected {
           let fit = model.fit(selected)
           if let note = ControlsEditorNames.adjustment(fit), let position = fit.handles.first?.1 {
             Text(note)
@@ -46,6 +59,50 @@ struct ControlsEditorCanvas: View {
     .padding(live ? 0 : 12)
     .background(live ? Color.clear : Color.black)
     .environment(\.colorScheme, .dark)
+  }
+
+  private var alignmentGuides: some View {
+    let guides = model.guides.compactMap { guide -> (ControlAxis, ControlPoint, String)? in
+      guard let other = model.draft.controls.first(where: { $0.id == guide.reference }),
+        let center = other.alignmentCenter(aspect: model.aspect)
+      else { return nil }
+      return (guide.axis, center, ControlsEditorNames.handle(.body, of: other))
+    }
+    return Canvas { context, size in
+      let picture = ControlPlacement(size: size)
+      for (axis, center, name) in guides {
+        let p = picture.position(center)
+        let row = axis == .row
+        var line = Path()
+        line.move(to: row ? CGPoint(x: 0, y: p.y) : CGPoint(x: p.x, y: 0))
+        line.addLine(to: row ? CGPoint(x: size.width, y: p.y) : CGPoint(x: p.x, y: size.height))
+        context.stroke(line, with: .color(.black), style: StrokeStyle(lineWidth: 3, dash: [6, 4]))
+        context.stroke(line, with: .color(.white), style: StrokeStyle(lineWidth: 1, dash: [6, 4]))
+
+        // Put the tick and label on the side with more room, clear of the marker.
+        let dx: CGFloat = p.x < size.width / 2 ? 1 : -1
+        let dy: CGFloat = p.y < size.height / 2 ? 1 : -1
+        let tick = row ? CGPoint(x: p.x + dx * 54, y: p.y) : CGPoint(x: p.x, y: p.y + dy * 28)
+        var mark = Path()
+        mark.move(to: row ? CGPoint(x: tick.x, y: tick.y - 5) : CGPoint(x: tick.x - 5, y: tick.y))
+        mark.addLine(to: row ? CGPoint(x: tick.x, y: tick.y + 5) : CGPoint(x: tick.x + 5, y: tick.y))
+        context.stroke(mark, with: .color(.black), lineWidth: 3)
+        context.stroke(mark, with: .color(.white), lineWidth: 1)
+
+        var label = context.resolve(Text(name).font(.caption.bold()))
+        label.shading = .color(.white)
+        let extent = label.measure(in: size)
+        let width = min(size.width, extent.width + 12)
+        let height = min(size.height, extent.height + 6)
+        let x = tick.x + (row ? 0 : dx * (width / 2 + 8))
+        let y = tick.y + (row ? dy * (height / 2 + 8) : 0)
+        let box = CGRect(
+          x: min(max(0, x - width / 2), size.width - width),
+          y: min(max(0, y - height / 2), size.height - height), width: width, height: height)
+        context.fill(Path(roundedRect: box, cornerRadius: 5), with: .color(.black))
+        context.draw(label, in: box.insetBy(dx: 6, dy: 3))
+      }
+    }
   }
 
   private func picture(_ size: CGSize) -> some View {
@@ -166,7 +223,9 @@ struct ControlsEditorCanvas: View {
   {
     DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.space))
       .onChanged { value in
-        model.drag(control.id, handle, by: value.translation, in: size)
+        model.drag(
+          control.id, handle, by: value.translation, in: size,
+          option: NSEvent.modifierFlags.contains(.option))
       }
       .onEnded { _ in model.endDrag() }
   }

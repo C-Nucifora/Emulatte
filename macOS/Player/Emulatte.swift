@@ -444,6 +444,7 @@ func installMenus(name: String, library: LibraryDelegate? = nil) {
       withTitle: "Place Game Controls…", action: #selector(LauncherDelegate.placeGameControls(_:)),
       keyEquivalent: ""
     ).target = NSApp.delegate
+    (NSApp.delegate as? LauncherDelegate)?.alignmentMenu.install(in: game)
     let mapping = game.addItem(
       withTitle: "Enable Game Controls", action: #selector(LauncherDelegate.toggleGameControls(_:)),
       keyEquivalent: "")

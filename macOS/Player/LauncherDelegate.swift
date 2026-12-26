@@ -30,6 +30,7 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
   private var waitingText: NSTextField?
   private var manager: NSRunningApplication?
   private var sessionID: UUID?
+  let alignmentMenu = ControlsAlignmentMenu()
   let muteItem = NSMenuItem(title: "", action: #selector(LauncherDelegate.setMute(_:)), keyEquivalent: "")
   private var reopenAfterClose = false
 

@@ -36,9 +36,17 @@ If a joystick in a saved layout would reach past the picture’s edge, Emulatte 
 
 To adjust an existing layout, choose **Game > Place Game Controls…**. The game keeps running while you move the markers. Your clicks and drags move the controls without touching the game.
 
-Press Tab or Shift-Tab to select a handle, then move it with the arrow keys. If the editing bar gets in the way, click the arrow beside **Done**.
+Press Tab or Shift-Tab to select a handle. An arrow key moves it one point. Hold Shift to move it ten points. If the editing bar gets in the way, click the arrow beside **Done**.
 
 Press Command-S to save in place. If game controls were off, they stay off. Click **Done** or press Escape to finish. Unsaved changes stay in the editor. Click inside the game before you play again.
+
+## Line up controls
+
+In the editor or over the game, drag a button, joystick or mouse-look area close to another control’s row or column. A dashed line shows when their centers line up. Hold Option to drag freely. To turn snapping off for all games, clear **Game > Snap to Controls**. Emulatte remembers your choice.
+
+To line up two controls exactly, select the one you want to move. Choose **Game > Align Controls > Match Row With** or **Match Column With**, then choose the other control. These commands work even with snapping off. If a joystick or mouse-look area won’t fit at that position, it stays where it is.
+
+**Edit > Undo** reverses one drag or command. Click **Save** to keep the new positions. You can still move each control independently.
 
 ## Look around with the mouse
 
