@@ -15,6 +15,57 @@ struct AccessibilityConsentTests {
 
   private let first = GuestAccessibilityStatus(instance: UUID(), revision: UUID(), revoked: false)
 
+  @Test func olderStatusRepliesCanOmitEitherSwitchField() throws {
+    let identity = #""instance":"\#(first.instance)","revision":"\#(first.revision)""#
+    func decode(_ flags: String) throws -> GuestAccessibilityStatus {
+      try JSONDecoder().decode(GuestAccessibilityStatus.self, from: Data("{\(identity)\(flags)}".utf8))
+    }
+    let old = try decode("")
+    #expect(old.enabled == nil && old.revoked == nil)
+    #expect(try decode(#","revoked":false"#) == first)
+    let current = try decode(#","enabled":true,"revoked":true"#)
+    #expect(current.enabled == true && current.revoked == true)
+    try withDefaults { defaults in
+      let consent = AccessibilityConsent(managedInstance: nil, defaults: defaults)
+      let attempt = consent.begin()
+      #expect(consent.check(old, attempt: attempt) == .ask)
+      consent.answer(true, attempt: attempt)
+      #expect(consent.ready(attempt: attempt))
+      #expect(consent.check(first, attempt: consent.begin()) == .allowed)
+      #expect(consent.check(current, attempt: consent.begin()) == .revoked)
+    }
+  }
+
+  @Test(arguments: [true, false])
+  func theAndroidSwitchAloneCannotGrantOrWithdrawPermission(enabled: Bool) throws {
+    try withDefaults { defaults in
+      let idle = GuestAccessibilityStatus(
+        instance: first.instance, revision: first.revision, revoked: false, enabled: false)
+      let access = AccessibilityConsent(managedInstance: nil, defaults: defaults)
+      let attempt = access.begin()
+      #expect(access.check(idle, attempt: attempt) == .ask)
+      access.answer(true, attempt: attempt)
+      #expect(access.ready(attempt: attempt))
+
+      let next = AccessibilityConsent(managedInstance: nil, defaults: defaults)
+      #expect(next.check(idle, attempt: next.begin()) == .allowed)
+      let off = GuestAccessibilityStatus(
+        instance: first.instance, revision: UUID(), revoked: true, enabled: enabled)
+      #expect(next.check(off, attempt: next.begin()) == .revoked)
+      #expect(!next.canTurnOff)
+      let restarted = AccessibilityConsent(managedInstance: nil, defaults: defaults)
+      #expect(restarted.check(idle, attempt: restarted.begin()) == .revoked)
+      #expect(restarted.check(off, attempt: restarted.begin()) == .revoked)
+      restarted.requestPermission()
+      let fresh = restarted.begin()
+      #expect(restarted.check(off, attempt: fresh) == .ask)
+      restarted.answer(true, attempt: fresh)
+      #expect(restarted.ready(attempt: fresh))
+      let key = "accessibilitySharing.attached.\(first.instance)"
+      #expect(defaults.string(forKey: key) == off.revision.uuidString)
+    }
+  }
+
   @Test func forgettingOneInstanceLeavesTheOtherOwnersChoices() throws {
     try withDefaults { defaults in
       let id = UUID(), other = UUID(), shared = UUID(), local = UUID()
