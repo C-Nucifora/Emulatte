@@ -283,6 +283,7 @@ public struct GuestFiles: Sendable {
     var package: String?
     var name: String?
     var size: Int64?
+    var modified: Int64?
     var limit: Int64?
 
     func write(to socket: GuestSocket) throws {

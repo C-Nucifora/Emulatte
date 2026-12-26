@@ -165,7 +165,7 @@ Do not half-close a connection during an operation. The guest treats it as a dis
 | `clipboard.get` | none | `text` |
 | `clipboard.set` | `text` | none |
 | `clipboard.watch` | none | event stream |
-| `file.import` | `name`, `size`, then raw bytes | `name` |
+| `file.import` | `name`, `size`, optional `modified`, then raw bytes | `name` |
 | `diagnostics.log` | none | none, then raw bytes and a final reply |
 | `file.export` | none, then `file.accept` | see below |
 | `content.offer` | `display`, `package`, and either `files` or `text` | none |
@@ -600,8 +600,23 @@ There is no additional fixed size cap. The guest checks the reserve while
 copying and after syncing. Other apps can still consume space during a write.
 
 ```json
-{"v":1,"op":"file.import","name":"notes.pdf","size":1234}
+{"v":1,"op":"file.import","name":"notes.pdf","size":1234,"modified":1609556645000}
 ```
+
+`modified` is an optional integer in milliseconds since the Unix epoch,
+like the time in a shared folder entry. The guest accepts zero through
+its wall clock at request time, inclusive. Missing, non-integer, negative
+and future values leave the normal download time in place. The Mac
+encoder declares the field but does not yet send it.
+
+The guest sets the pending file's modification time after writing it.
+If storage cannot set the time, the import still completes. Android
+[rescans on publication](https://android.googlesource.com/platform/packages/providers/MediaProvider/+/android-17.0.0_r2/src/com/android/providers/media/MediaProvider.java#10292)
+and reads the file time in whole seconds. The [photo picker](https://android.googlesource.com/platform/packages/providers/MediaProvider/+/android-17.0.0_r2/src/com/android/providers/media/photopicker/data/ExternalDbFacade.java#108)
+uses the capture date Android could extract, then the file time. Android
+may need a time zone or GPS time to interpret old EXIF dates. Downloads
+and the image or video collection share one row. The guest leaves type
+detection to Android. See the [import date check](../../Tests/Lab/README.md#check-import-dates).
 
 `name` must be one file name, not `.` or `..`, without `/` or NUL. The guest prefixes `_` to `.nomedia` and to names that look like MediaStore's `.pending-` or `.trashed-` files.
 

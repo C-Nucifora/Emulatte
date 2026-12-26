@@ -28,6 +28,8 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
 import java.util.Locale;
 import java.util.UUID;
@@ -42,6 +44,7 @@ final class DownloadImport {
             throws RequestException, IOException, JSONException {
         String name = downloadName(RequestHandler.requireString(request, "name"));
         long size = RequestHandler.requireInteger(request, "size");
+        FileTime modified = DownloadTime.parse(request.opt("modified"), System.currentTimeMillis());
         if (size < 0) {
             throw new RequestException("size must be non-negative");
         }
@@ -51,7 +54,8 @@ final class DownloadImport {
         try {
             requireUnlocked(context);
             ContentValues values = new ContentValues();
-            values.put(Downloads.DISPLAY_NAME, pendingName(name));
+            String stagingName = pendingName(name);
+            values.put(Downloads.DISPLAY_NAME, stagingName);
             values.put(Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/");
             values.put(Downloads.IS_PENDING, 1);
             pending = StorageWait.retry(() -> resolver.insert(
@@ -62,6 +66,10 @@ final class DownloadImport {
             }
 
             write(context, pending, in, size);
+            if (modified != null) {
+                requireUnlocked(context);
+                setModified(resolver, pending, stagingName, modified);
+            }
             // MediaProvider starts the batch transaction before choosing a unique destination.
             // Concurrent imports can stream independently without racing the final rename.
             ArrayList<ContentProviderOperation> operations = new ArrayList<>();
@@ -90,6 +98,20 @@ final class DownloadImport {
                     // MediaStore expires pending rows if the provider is unavailable.
                 }
             }
+        }
+    }
+
+    private static void setModified(ContentResolver resolver, Uri pending, String stagingName,
+            FileTime modified) {
+        // Publishing clears DATE_MODIFIED. Set the underlying file time before the scan instead.
+        try (Cursor cursor = resolver.query(pending, new String[] {Downloads.DATA}, PENDING, null, null)) {
+            if (cursor != null && cursor.moveToFirst() && !cursor.isNull(0)) {
+                Path downloads = Environment.getExternalStoragePublicDirectory(
+                        Environment.DIRECTORY_DOWNLOADS).toPath();
+                DownloadTime.apply(downloads, Path.of(cursor.getString(0)), stagingName, modified);
+            }
+        } catch (IOException | RuntimeException ignored) {
+            // If storage cannot preserve this optional time, keep the completed download.
         }
     }
 
