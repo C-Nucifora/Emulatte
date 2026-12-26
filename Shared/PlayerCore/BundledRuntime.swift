@@ -46,6 +46,12 @@ public struct BundledRuntime: Equatable, Sendable {
     return bundle.pathExtension == "app" ? bundle : nil
   }
 
+  static func info(in app: URL) -> [String: Any]? {
+    let metadata = app.appending(path: "Contents/Info.plist")
+    guard let bytes = try? RecordFile.read(metadata, limit: 1 << 20) else { return nil }
+    return try? PropertyListSerialization.propertyList(from: bytes, format: nil) as? [String: Any]
+  }
+
   /// Presence is enough here. A damaged engine or renderer fails the checks at
   /// start and doesn't quietly turn the app into a development build.
   public init?(app: URL) {
@@ -55,10 +61,7 @@ public struct BundledRuntime: Equatable, Sendable {
         || lstat(app.appending(path: "Contents/Helpers/avo-vmm-dev").path, &info) == 0
     else { return nil }
     self.app = app
-    let metadata = app.appending(path: "Contents/Info.plist")
-    let plist = (try? RecordFile.read(metadata, limit: 1 << 20)).flatMap {
-      try? PropertyListSerialization.propertyList(from: $0, format: nil) as? [String: Any]
-    }
+    let plist = Self.info(in: app)
     let build = plist?["CFBundleVersion"] as? String
     version = (plist?["CFBundleShortVersionString"] as? String).map { short in
       build.map { "\(short) (\($0))" } ?? short

@@ -31,6 +31,7 @@
         try data.write(to: fake.app.appending(path: "Contents/Info.plist"))
         let changed = try #require(BundledRuntime(app: fake.app))
         #expect(changed.version == nil)
+        #expect(throws: PlayerError.self) { try changed.floors(isRelease: true) }
         #expect(changed.rendererVersion == nil)
         #expect(throws: PlayerError.self) { try RuntimeChecks.publicKey(fake.key, bundled: changed) }
       }
