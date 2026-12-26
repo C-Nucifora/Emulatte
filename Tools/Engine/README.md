@@ -588,7 +588,9 @@ When the engine checks who is watching a display, it drops disconnected streams 
 | `disk.syncs` | Partitions those flushes synced |
 | `disk.discards`, `disk.discard_bytes` | Requests that name free parts of the data disk, and the bytes they named, also in parts that the engine refused |
 | `disk.discard_rejected`, `disk.discard_errors` | Parts outside the data disk, empty or with unknown flags, and requests that got an error |
-| `disk.punched_bytes`, `disk.punch_errors` | Bytes the engine took out of the file, and tries that failed. Both stay 0 without `--return-free-space` |
+| `disk.punched_bytes`, `disk.punch_errors` | Bytes the engine took out of the file, and tries that failed. These and the next three stay 0 without `--return-free-space` |
+| `disk.punch_unsupported` | 1 once the volume has said that it can't punch holes. Nothing comes back on this volume. An engine without this key doesn't tell you |
+| `disk.punch_us`, `disk.punch_max_us` | The total time those requests took in microseconds, and the longest single request. Android's other disk requests wait meanwhile |
 | `net.tcp`, `net.udp` | Network flows open now |
 | `net.udp_unsent` | UDP datagrams from Android that the Mac did not take, such as one that is too large or for an address without a route. The log gives each reason at most once a minute, and never the address |
 | `memory.reports` | Times the guest named free memory, up to 32 blocks each. Stays 0 without `--return-free-memory`, or if the guest has not loaded its balloon driver |
@@ -639,8 +641,11 @@ Version 2 lists the patch series in `engineStages`. Each series includes the ear
 | `updates` | Verified boot, rollback protection and in-place updates at `c3f421d` |
 | `extended` | Local network guard and disk discard at `6a543ab` |
 | `guarded` | Automatic rollback under the instance lock at `6d3e0ba` |
+| `measured` | Punch times and volumes that can't punch holes at `e31ae01` |
 
-The default check uses `activeEngine`, now `guarded`. Change it in the same commit that promotes a patch series. An unexpected feature or missing module fails the check. To check an older series, use its own checkout script and patches and name the stage explicitly, for example `python3 -B Tests/Acceptance/check_engine.py "$engine_dir" --engine updates`.
+`measuredDiskCounters` lists the counters that came with `measured`. No feature word came with them, and earlier engines advertise `stats` and `return-free-space` without them. A client has to look for each key and accept that it is missing.
+
+The default check uses `activeEngine`, now `measured`. Change it in the same commit that promotes a patch series. An unexpected feature or missing module fails the check. To check an older series, use its own checkout script and patches and name the stage explicitly, for example `python3 -B Tests/Acceptance/check_engine.py "$engine_dir" --engine updates`.
 
 `app` groups the words Swift uses by client code. The base client uses `main`, instance updates use `held`, the local network switch uses `network`, disk space return uses `space` and automatic rollback uses `guarded`. `sim` marks the acceptance simulator's subset. `smoke` records what the UI fixture advertises, including the optional surface test.
 
@@ -781,10 +786,17 @@ With the flag, the engine punches holes in `userdata.img` where Android says tha
 
 - Only the data disk takes part. The engine checks every range of a request first, and changes nothing if one is wrong. Android then gets an error, also without the flag.
 - It gives back whole blocks of the Mac's file system, which are 4 KiB on APFS, and leaves smaller ends alone.
-- If the Mac can't punch a hole, Android gets an error for that request. The engine doesn't try again.
+- If a punch fails, Android gets an error for that request. The engine doesn't try again.
+- If the volume can't punch holes at all, the engine finds out at the first try. It logs that once, sets `disk.punch_unsupported` to 1 and stops trying until Android starts again. Android gets no error, because nothing is lost. The errors that mean this are `ENOTSUP`, `EOPNOTSUPP`, `ENOTTY` and `ENODEV`.
+- Failed punches have a log limit of their own, one line a minute. Other disk errors have the same limit apart from it, so neither hides the other. The line gives the offset in `userdata.img` and the length.
+- Android's disk requests stay in order. While a write waits for room on a full Mac disk, a discard after it waits too, even if it would make room.
 - Space comes back only when nothing else shares it. While an [update](#update-an-instance) is pending, the disks from before it still use theirs and stay as they are. APFS snapshots and other clones of the file do the same.
 
-This is not a way to erase data safely. No Android image has run with it yet.
+This is not a way to erase data safely.
+
+Android has run with the flag once, on one Mac. The engine punched about 522 MiB, `userdata.img` went from 701 to 184 MiB, and the files that were checked were intact. Nobody has cut the power, run it for long or checked the file system afterwards. The flag stays off by default until that is done.
+
+The engine's tests punch real holes on APFS. They compare random requests with a model, also on a clone. They kill the process at random moments and check that every request that had its answer is there, flushed or not. That shows what a crash of the engine leaves behind. macOS keeps it in memory, so it doesn't show that a flush reaches the drive or what a power cut leaves. The tests need `TMPDIR` on APFS and fail elsewhere. One mounts a small exFAT disk image and gives each `hdiutil` call at most 60 seconds.
 
 ### Instance storage
 
@@ -955,7 +967,7 @@ The [ad hoc Mac bundle](../Release/README.md) built from `236018a7` supplied the
 
 On the first run the [acceptance runner](../../Tests/Acceptance/README.md#choose-checks) waited for a picture on an empty display before launching the app again. That wait timed out. On restart, the corrected runner checked removal and reattachment first, then required new app content after launch. Settings drew on display 2, resized to 960 × 720 and reopened at 720 × 1280 on display 3. These checks read the shared frame ring. They do not cover native windows, IOSurface presentation, local network filtering, microphone or discard behaviour.
 
-The engine's own tests pass for both engines, with 324 passed and 5 ignored for `avo-vmm`, and 303 passed and 4 ignored for `avo-vmm-dev`. That leaves out the six [that need the hypervisor](#tests-that-need-the-hypervisor). Four ignored tests need the Mac's audio output, a Bluetooth controller, a [renderer](#frames-in-iosurfaces) and a volume that can't clone files. The last two pass too. The fifth takes a folder with a stock, remixed or release image set in `EMULATTE_STOCK_IMAGES`. It accepts the images with their key and finds their Android version, and refuses another key, a flipped bit in each image and a lower rollback index. It passes for a remix and for a signed release.
+The engine's own tests pass for both engines, with 335 passed and 5 ignored for `avo-vmm`, and 314 passed and 4 ignored for `avo-vmm-dev`. That leaves out the six [that need the hypervisor](#tests-that-need-the-hypervisor). Four ignored tests need the Mac's audio output, a Bluetooth controller, a [renderer](#frames-in-iosurfaces) and a volume that can't clone files. The last two pass too. The fifth takes a folder with a stock, remixed or release image set in `EMULATTE_STOCK_IMAGES`. It accepts the images with their key and finds their Android version, and refuses another key, a flipped bit in each image and a lower rollback index. It passes for a remix and for a signed release.
 
 Before verified boot, both engines booted stock and remixed Android 17 images on an M3 Pro. The release engine now refuses those images. Device tests covered the features of patches 0001 to 0018. Patches 0027 and 0028 ran on a guest as separate changes. A second start of a remixed instance opened its data without an image folder. Current [Android images](../../Android/Image/README.md#boot-milestones) include the four init actions. Older images can boot without sending milestones.
 
