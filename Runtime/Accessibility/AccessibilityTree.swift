@@ -186,7 +186,7 @@ final class AccessibilityTree: InputAccessibility {
       for child in node.children.reversed() { pending.append((child, element)) }
     }
 
-    nextNavigation = nextNavigation.filter { $0.value.hasHeadings }
+    nextNavigation = nextNavigation.filter { $0.value.hasHeadings || $0.value.hasLandmarks }
     if nextNavigation != navigation { layoutChanged = true }
     navigation = nextNavigation
     for element in next.values { element.state.updateTable() }

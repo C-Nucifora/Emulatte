@@ -77,11 +77,12 @@ public struct GuestAccessibilityNode: Decodable, Sendable {
   private let enabled: Bool?
   public var isEnabled: Bool { enabled ?? true }
 
+  // A missing action or label can set the flag even if the value is complete.
+  var truncationNotice: String? { truncated == true ? "Some content was omitted." : nil }
+
   package var accessibilityHelp: String? {
     let detail = help ?? (role.isField ? nil : hint)
-    guard truncated == true else { return detail }
-    // A missing action or label can set the flag even if the value is complete.
-    let notice = "Some content was omitted."
+    guard let notice = truncationNotice else { return detail }
     guard let detail, !detail.isEmpty, password != true else { return notice }
     return notice + " " + detail
   }

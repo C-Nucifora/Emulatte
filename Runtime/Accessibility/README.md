@@ -165,11 +165,17 @@ more than 1,500 distinct rows or columns, omit that array to avoid allocating
 an object per position. The threshold matches the guest snapshot node limit.
 Counts and direct cell lookup still work. A high index alone costs one entry.
 
-Each Android window with named heading flags offers AppKit’s
+Each Android window with a heading flag offers AppKit’s
 [Heading rotor](https://developer.apple.com/documentation/appkit/nsaccessibilitycustomrotor/rotortype/heading).
 It targets the original controls in reading order. A heading button remains
-a button. Android sends no heading level. Include plain AXHeading nodes
-in the same search and leave older snapshots without flags unchanged.
+a button. AppKit describes unnamed targets. Android sends no heading level.
+Include plain AXHeading nodes in the same search and leave older snapshots
+without flags unchanged.
+
+The [Landmark rotor](https://developer.apple.com/documentation/appkit/nsaccessibilitycustomrotor/rotortype/landmark)
+lists each named pane or container once. If a node has two different titles,
+read the pane title first, then the container title. Neither rotor changes
+the target’s label. Both skip password nodes and mark incomplete results.
 
 ## Guest behavior
 
@@ -272,6 +278,10 @@ The test suites allow one minute per test to catch stalled reads.
    Control. Start Android and withdraw permission from Settings. Turn on
    VoiceOver. Check sharing stays off, with no prompt or new Android service.
    Repeat with an attached guest and confirm other instances keep their choices.
-9. Open a field longer than 4 KiB. Verify that AXValue is read-only and
-   keyboard edits preserve the unseen suffix. Try a revealed password,
-   a localized Compose switch and a field with a separate label.
+9. Open a field longer than 4 KiB. Check its help for the omission notice.
+   Verify that accessibility cannot replace or select its text and keyboard
+   edits preserve the unseen suffix. Try a revealed password, a localized
+   Compose switch and a field with a separate label.
+10. Press VO-U and find a heading button in Headings. Jump to it and press
+    it. In Landmarks, find a named pane and container. Check that each jump
+    stays in its Android window. Lock Android and check both lists clear.
