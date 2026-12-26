@@ -36,6 +36,21 @@ struct InstalledLaunchersTests {
     #expect(!absent { _ in item(work) })
   }
 
+  @Test(arguments: ["Notes.app", "Notes.APP", "key/Notes.APP", "key/extra/Notes.app"])
+  func movedOrRenamedBundlesKeepTheWarning(_ path: String) throws {
+    let files = FileManager.default
+    let root = files.temporaryDirectory.appending(component: UUID().uuidString)
+    defer { try? files.removeItem(at: root) }
+    try files.createDirectory(at: root.appending(path: path), withIntermediateDirectories: true)
+    var inspected = 0
+    let absent = InstalledLaunchers.confirmsAbsence(of: home, in: root) { _ in
+      inspected += 1
+      return item(home)
+    }
+    #expect(!absent)
+    #expect(inspected == (path == "key/Notes.APP" ? 1 : 0))
+  }
+
   @Test func oneInstanceNeverShowsItsName() {
     for installed in [InstalledLaunchers(), InstalledLaunchers([item(home)])] {
       #expect(installed.naming(app(home), instance: "Home").instanceName == nil)

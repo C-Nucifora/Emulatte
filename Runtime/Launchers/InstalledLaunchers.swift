@@ -37,13 +37,19 @@ public struct InstalledLaunchers: Sendable {
     let files = FileManager.default
     do {
       for name in try files.contentsOfDirectory(atPath: root.path) {
+        // A bundle dragged out of its identity folder cannot be attributed.
+        guard !name.lowercased().hasSuffix(".app") else { return false }
         let folder = root.appending(component: name)
         guard lstat(folder.path, &info) == 0 else { return false }
         if info.st_mode & S_IFMT == S_IFREG { continue }
         guard info.st_mode & S_IFMT == S_IFDIR else { return false }
-        for app in try files.contentsOfDirectory(atPath: folder.path) where app.hasSuffix(".app") {
-          guard let item = try read(folder.appending(component: app)), item.owner != owner else {
-            return false
+        for app in try files.contentsOfDirectory(atPath: folder.path) {
+          let entry = folder.appending(component: app)
+          if app.lowercased().hasSuffix(".app") {
+            guard let item = try read(entry), item.owner != owner else { return false }
+          } else {
+            // A deeper folder could hide a launcher. Don't walk unrelated trees.
+            guard lstat(entry.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return false }
           }
         }
       }
