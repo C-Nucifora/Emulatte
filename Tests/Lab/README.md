@@ -413,6 +413,13 @@ python3 -B "$SOURCE/Tests/Acceptance/lab.py" --runtime "$RUNTIME" --adb "$SERIAL
   cases service-off --allow-accessibility
 ```
 
+For both Compose variants, `revealed` disconnects with the ordinary field
+focused, opens a fresh watch, then samples before moving focus again.
+Compare the Android window numbers in the two `registration` rows. Wire
+node IDs can repeat across sessions. Check every `clear-text` row, including
+sequence 1, even if the following sample is masked. On a toggle timeout,
+`uncached` in the fixture steps means the guest accepted an uncached read.
+
 Each sample reports `truncated`, `ordinary_masked` and
 `since_first_snapshot_ms` (host monotonic time from the first snapshot
 of this watch until sampling). An unavailable ordinary field gives

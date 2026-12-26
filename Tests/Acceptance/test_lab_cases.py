@@ -59,6 +59,8 @@ class CasesTest(unittest.TestCase):
         if self.sim.locked:
             peer.reply(dict(event="locked"))
             return
+        if self.kind == "compose" and not peer.sequence:
+            self.trace.append(f"{peer.display} window {len(self.trace) + 1}")
         nodes = []
 
         def add(role, label, **fields):
@@ -284,6 +286,21 @@ class CasesTest(unittest.TestCase):
         self.assertEqual(observed, [(kind, animated) for kind in ("native", "compose", "web")
                                     for animated in (False, True)])
         self.assertEqual([r["fixture"] for r in rows if r.get("event") == "unavailable"], ["browser"])
+
+        reconnect = [r for r in rows if r.get("event") == "reconnect"]
+        self.assertEqual([r["animated"] for r in reconnect], [False, True])
+        for row in reconnect:
+            self.assertTrue(row["masked"] and not row["ordinary_masked"])
+            self.assertEqual((row["focus"], row["seq"]), (5, 1))
+        for animated in (False, True):
+            sample = [r for r in rows if r.get("event") == "sample" and r["fixture"] == "compose"
+                      and r["animated"] == animated and r["watch"] == "reconnect"]
+            self.assertEqual([r["phase"] for r in sample], ["revealed-unfocused", "revealed-focused",
+                                                           "revealed-unfocused", "hidden-again"])
+            windows = [r["windows"] for r in rows if r.get("event") == "registration"
+                       and r["animated"] == animated]
+            self.assertEqual(len(windows), 2)
+            self.assertNotEqual(*windows)
 
     def test_samples_identify_ambiguous_masking_and_time_since_first_snapshot(self):
         rows = self.run_cases("nested")
