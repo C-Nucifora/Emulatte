@@ -642,13 +642,13 @@ Version 2 lists the patch series in `engineStages`. Each series includes the ear
 
 The default check uses `activeEngine`, now `guarded`. Change it in the same commit that promotes a patch series. An unexpected feature or missing module fails the check. To check an older series, use its own checkout script and patches and name the stage explicitly, for example `python3 -B Tests/Acceptance/check_engine.py "$engine_dir" --engine updates`.
 
-`app` groups the words Swift uses by client code. The base client uses `main`, instance updates use `held`, the local network switch uses `network` and automatic rollback uses `guarded`. `sim` marks the acceptance simulator's subset. `smoke` records what the UI fixture advertises, including the optional surface test.
+`app` groups the words Swift uses by client code. The base client uses `main`, instance updates use `held`, the local network switch uses `network`, disk space return uses `space` and automatic rollback uses `guarded`. `sim` marks the acceptance simulator's subset. `smoke` records what the UI fixture advertises, including the optional surface test.
 
 `releaseRequired` marks the three words packaging requires. Both binaries advertise `local-network-guard`. Only the release binary advertises `verified-boot` and `min-rollback`, along with `updates-in-place` and `guarded-revert`. Both binaries parse the update verb. The developer binary refuses changes with exit 80 and the word `developer`.
 
 The boot `args` give the app's fixed arguments. `options` lists optional groups and `engineOnly` lists other flags the parser accepts. With a rollback floor the app passes `--avb-min-rollback` on boot, update and revert. The minimum image sequence applies to downloads and new instances. It never goes to the engine. `updateWords` and `updateValues` extend exit 81 and the state reply from the updates series onward.
 
-Both variants keep local network access and disk space reclamation off by default. The network switch passes `--allow-local-network` only with user consent and `local-network-guard`. Host loopback has a separate flag. The engine reports the discard counters in `diskCounters` even without `--return-free-space`. That flag enables hole punching. The app does not pass it.
+Both variants keep local network access and disk space reclamation off by default. The network switch passes `--allow-local-network` only with user consent and `local-network-guard`. Host loopback has a separate flag. The engine reports the discard counters in `diskCounters` even without `--return-free-space`. The app passes the flag only if the engine lists `return-free-space` and the instance has `returnFreeSpace` turned on. The setting defaults to off and has no switch in the app.
 
 Each string in `args` is one form after the command, event or verb. An empty string means no arguments. Angle brackets name fields with examples in `samples`. A vertical bar separates alternatives. The suffixes `?`, `*` and `+` mean optional, zero or more and one or more. For example, `display` takes `<display> <width> <height> <hz>?` or `<display> off`. An exit can lack a stable word. Exit 78 adds a partition before the word.
 
@@ -775,7 +775,7 @@ The footprint of the engine, which Activity Monitor shows as its memory, can be 
 
 ### Free disk space
 
-`userdata.img` starts as a sparse file and grows as Android writes. Without `--return-free-space` it never shrinks, also after Android deletes something. Android can still tell the engine which parts are free. The engine counts them in `stats` and leaves the file alone. So you can measure what the flag would give back. The app doesn't pass the flag.
+`userdata.img` starts as a sparse file and grows as Android writes. Without `--return-free-space` it never shrinks, also after Android deletes something. Android can still tell the engine which parts are free. The engine counts them in `stats` and leaves the file alone. So you can measure what the flag would give back. The app leaves this off by default.
 
 With the flag, the engine punches holes in `userdata.img` where Android says that nothing is left. Android reads zeros from a hole until it writes there again. These are the rules.
 

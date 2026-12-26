@@ -19,7 +19,7 @@
     "private-folders": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"]},
     "return-free-memory": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"], "app": "main"},
     "return-free-space": {
-      "status": "extended", "variants": ["avo-vmm", "avo-vmm-dev"],
+      "status": "extended", "variants": ["avo-vmm", "avo-vmm-dev"], "app": "space", "smoke": "space",
       "diskCounters": ["disk.discards", "disk.discard_bytes", "disk.discard_rejected", "disk.discard_errors", "disk.punched_bytes", "disk.punch_errors"]
     },
     "stats": {"status": "main", "diskCounters": ["disk.flushes", "disk.flush_us", "disk.syncs"], "variants": ["avo-vmm", "avo-vmm-dev"], "app": "main", "sim": true, "smoke": "main"},
@@ -134,7 +134,7 @@
     "--no-microphone": {"status": "main", "app": "main"},
     "--refresh-rate": {"status": "main", "arg": "Hz", "app": "main"},
     "--return-free-memory": {"status": "main", "app": "main"},
-    "--return-free-space": {"status": "extended", "feature": "return-free-space"},
+    "--return-free-space": {"status": "extended", "app": "space", "feature": "return-free-space"},
     "--revert": {"status": "updates", "app": "held"},
     "--runtime": {"status": "main", "arg": "dir", "app": "main"}
   },
