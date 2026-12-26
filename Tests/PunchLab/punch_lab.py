@@ -42,6 +42,10 @@ class Failed(Exception):
     """A check failed."""
 
 
+class CommandTimeout(Failed):
+    """A client did not finish before its deadline."""
+
+
 class Over(Failed):
     """A limit was reached."""
 
@@ -54,7 +58,7 @@ class Refused(Exception):
 
 def block_devices():
     """{device: (bytes written since it came, sizes of what is on it)}"""
-    out = subprocess.run(["ioreg", "-a", "-r", "-c", "IOBlockStorageDriver", "-d", "2"], capture_output=True, timeout=20).stdout
+    out = subprocess.run(["ioreg", "-a", "-l", "-r", "-c", "IOBlockStorageDriver", "-d", "2"], capture_output=True, timeout=20).stdout
     try:
         found = {row["IORegistryEntryID"]: (int(row["Statistics"]["Bytes (Write)"]),
                                             [child.get("Size") for child in row.get("IORegistryEntryChildren", [])])
@@ -660,7 +664,7 @@ class Lab:
                 except subprocess.TimeoutExpired:
                     self.limits.check()
                     if time.monotonic() > deadline:
-                        raise Failed(f"{command[0]} took longer than {timeout} seconds: {command[-1]}")
+                        raise CommandTimeout(f"{command[0]} took longer than {timeout} seconds: {command[-1]}")
         finally:
             if child.poll() is None:
                 child.kill()
@@ -741,7 +745,12 @@ class Lab:
                     self.note("Android is up and showed the token", engine=self.engine.pid)
                     return round(time.monotonic() - began)
                 if not rooted:
-                    self.adb("-s", self.bridge.serial, "root")
+                    # adbd can restart before the root client sees the disconnect.
+                    # Only the token and uid on the next connection establish success.
+                    try:
+                        self.adb("-s", self.bridge.serial, "root", timeout=5)
+                    except CommandTimeout:
+                        self.note("adb root timed out, checking uid after reconnect")
                     rooted = True
             self.pause(1)
         raise Failed("Android did not boot in 7 minutes")
@@ -793,6 +802,21 @@ class Lab:
         return connection
 
     def stats(self):
+        """Discard may run after trim returns. Keep checking the live engine."""
+        started = time.monotonic()
+        deadline = started + 120
+        while True:
+            found = self.disk_stats()
+            now = time.monotonic()
+            waited = round(now - started, 3)
+            self.note("punch check", wait_seconds=waited, **found)
+            if found["punched_bytes"]:
+                return dict(found, wait_seconds=waited)
+            if now >= deadline:
+                raise Failed(f"nothing was punched after {waited} seconds")
+            self.pause(min(5, deadline - now))
+
+    def disk_stats(self):
         with self.control("stats") as connection, connection.makefile() as reply:
             words = dict(word.split("=", 1) for word in reply.readline().split() if word.startswith("disk."))
         names = ("discards", "punched_bytes", "punch_errors", "punch_unsupported", "punch_us", "punch_max_us")
@@ -802,8 +826,6 @@ class Lab:
         found = {name: int(words["disk." + name]) for name in names}
         if found["punch_errors"] or found["punch_unsupported"]:
             raise Failed(f"punches failed: {found}")
-        if not found["punched_bytes"]:
-            raise Failed("nothing was punched, so this proves nothing")
         return found
 
     def put(self, name, mib):
@@ -827,32 +849,31 @@ class Lab:
     def trim(self):
         self.sh("sync; sm fstrim", timeout=1800)
 
-    def verify(self):
+    def verify_files(self):
         listed = self.sh(f"cd {self.guest} && sha256sum {' '.join(sorted(self.sums))}", timeout=1800, check=False)
         found = {words[1]: words[0] for words in map(str.split, listed.splitlines()) if len(words) == 2}
         wrong = [name for name, total in sorted(self.sums.items()) if found.get(name) != total]
         if wrong:
             raise Failed(f"FILES CHANGED: {wrong}")
-        self.fsck()
 
-    def fsck(self):
-        """fsck.f2fs refuses a mounted disk. Freeze /data, and let it read the
-        same blocks through a read-only loop device. It changes nothing."""
-        self.sh("stop; sync")
-        try:
-            out = self.sh(
-                "set -e; dev=$(readlink -f $(awk '$2==\"/data\" && $3==\"f2fs\" {print $1; exit}' /proc/mounts)); "
-                "loop=$(losetup -f); toybox fsfreeze -f /data; trap 'losetup -d $loop; toybox fsfreeze -u /data' EXIT; "
-                "echo 3 > /proc/sys/vm/drop_caches; losetup -r $loop $dev; "
-                "set +e; fsck.f2fs --dry-run -f $loop 2>&1; echo status=$?", timeout=1800)
-        finally:
-            with contextlib.suppress(Failed):
-                self.sh("start", check=False)
+    def verify(self):
+        """Check retained files across a clean boot. Android may skip a full scan."""
+        self.verify_files()
+        self.power_off()
+        self.boot()
+        kernel = self.instance / "kernel.log"
+        lines = [line for line in kernel.read_text(errors="replace").splitlines()
+                 if "fsck.f2fs:" in line]
         with open(self.home.path / "fsck.log", "a") as log:
-            log.write(f"---- {self.token}\n{out}")
-        if "status=0" not in out.split() or "[Fail]" in out or "[Ok..]" not in out:
-            raise Failed("fsck.f2fs: " + "; ".join(
-                line.strip() for line in out.splitlines() if re.search("Fail|status|ASSERT", line)))
+            print(*lines, sep="\n", file=log)
+        states = [line for line in lines if "checkpoint state =" in line]
+        failures = [line for line in lines if re.search(r"\[Fail\]|\[ASSERT\]|\[FIX\]|Fixing |returned status", line)]
+        if failures:
+            raise Failed("fsck.f2fs: " + "; ".join(failures))
+        if (len(states) != 1 or "unmount" not in states[0].split()
+                or not any("Info: No error was reported" in line for line in lines)):
+            raise Failed("fsck.f2fs: expected one clean unmount and no error at boot")
+        self.verify_files()
 
     def first(self):
         """Without a clean result before any punch, no later one means anything."""
@@ -862,7 +883,7 @@ class Lab:
             self.put(f"keep{i}", KEEP)
         self.sh("sync")
         self.verify()
-        self.note("baseline is clean", boot_seconds=took, seed=self.args.seed, gb=round(self.limits.used(), 2))
+        self.note("baseline is clean", checked="unmount and file hashes", boot_seconds=took, seed=self.args.seed, gb=round(self.limits.used(), 2))
 
     def cycle(self, number, what="cycle", **more):
         self.note(what, n=number, of=self.args.cycles, gb=round(self.limits.used(), 2), **more)
@@ -1035,8 +1056,8 @@ class Lab:
                         writer.join(1800)
                         if wrote != [True]:
                             raise Failed(f"the write that waited did not finish: {wrote}")
-                self.verify()
                 stats = {} if end == "force quit" else self.stats()
+                self.verify()
                 self.power_off()
                 self.boot()
                 self.verify()

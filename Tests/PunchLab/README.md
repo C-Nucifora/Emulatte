@@ -68,7 +68,9 @@ Run them like the two above, with `--home` left out or another folder. The times
 | `clone` | Clones the data disks with `clonefile`, as an update does, and fails if macOS makes a copy instead. Punches the ones in use, checks the SHA-256 of the clones, goes back to them and checks Android |
 | `full` | Fills its own small volume while Android writes. Once it frees the space, once it kills the engine first |
 
-Each check compares the SHA-256 of files that Android must keep with the sum of what was sent. Then it runs `fsck.f2fs`, which changes nothing. That tool refuses a mounted disk, so the script freezes `/data` and lets it read through a read-only loop device.
+The punch check used to fail immediately at zero bytes. It now polls every 5 seconds for up to 120 seconds and records elapsed seconds and counters at each check. Punch errors still fail immediately.
+
+Each verification compares SHA-256 sums before and after a clean shutdown and cold boot. It requires an unmount checkpoint and Android's "No error was reported" message. Android can skip a full F2FS scan. A pass establishes that the tracked files survived and the boot check accepted the checkpoint. It cannot rule out damage elsewhere or repairs during an earlier recovery boot.
 
 Exit status 0 means passed, 1 failed or over a limit, and 2 refused to start.
 

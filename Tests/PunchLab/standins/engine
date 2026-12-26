@@ -23,6 +23,9 @@ assert instance.stat().st_mode & 0o077 == run.stat().st_mode & 0o077 == 0
 token = Path(value("--properties")).read_text().strip().split("=")[1]
 if os.environ.get("HURT") == "stranger":
     token = "another"
+check = "fsck.f2fs: Info: checkpoint state = 141 : trimmed crc unmount\n"
+check += "fsck.f2fs: [Fail]" if os.environ.get("HURT") == "fsck" else "fsck.f2fs: Info: No error was reported"
+(instance / "kernel.log").write_text(check)
 disks = instance / "disks-1"
 files = disks / "guest"
 files.mkdir(parents=True, exist_ok=True)
