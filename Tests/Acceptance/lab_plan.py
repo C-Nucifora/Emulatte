@@ -107,6 +107,8 @@ def preview(args):
     shell("setprop", "log.tag.EmulatteLab", "DEBUG")
     for name in selected:
         print("# Case", name)
+        if name in ("fields", "revealed", "browser", "nested"):
+            print("# Retry only on field or focus changes. Three attempts share one timeout.")
         if name in ("fields", "revealed"):
             trace()
         if name == "fields":
@@ -157,7 +159,6 @@ def preview(args):
             adb("reverse", "tcp:0", "tcp:<host-port>")
             shell("cmd", "package", "query-activities", "--brief", "--components",
                   "-a", "android.intent.action.VIEW", "-d", PAGE[1])
-            print("# Retry browser samples only on field or focus changes, up to three attempts.")
             inspect("browser")
             for animated in (False, True):
                 inspect("browser", True, animated)

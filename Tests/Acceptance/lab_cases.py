@@ -193,7 +193,6 @@ class Cases:
         options = Namespace(**vars(self.args))
         options.command, options.once = "field", False
         options.fixture = True
-        options.browser = self.context.get("fixture") == "browser"
         with ExitStack() as stack:
             watch = Watch(self.lab.guest, options, self.record)
             trace = self.context.get("fixture") == "compose" and self.context.get("revealed")

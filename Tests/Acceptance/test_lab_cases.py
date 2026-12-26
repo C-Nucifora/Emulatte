@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import shlex
 import socket
+import subprocess
 import tempfile
 import unittest
 import uuid
@@ -420,8 +421,8 @@ class CasesTest(unittest.TestCase):
         self.assertTrue(row["ordinary_masked"] and row["truncated"])
         self.assertEqual(row["since_first_snapshot_ms"], 502)
 
-    def test_browser_retries_only_unstable_samples_within_one_deadline(self):
-        args = Namespace(command="field", adb="test", timeout=10, browser=True)
+    def test_fixture_retries_only_unstable_samples_within_one_deadline(self):
+        args = Namespace(command="field", adb="test", timeout=10, fixture=True)
         emit = Mock()
         watch = lab.Watch(Mock(), args, emit)
         watch.first_snapshot_ns = 1
@@ -459,6 +460,41 @@ class CasesTest(unittest.TestCase):
         with patch("lab_watch.adb", side_effect=locked) as dump:
             with self.assertRaisesRegex(ValueError, "locked"):
                 watch.sample("revealed-focused", 3)
+            self.assertEqual(dump.call_count, 1)
+
+    def test_fixture_timeout_reports_dumps_started(self):
+        args = Namespace(command="field", adb="test", timeout=10, fixture=True)
+        watch = lab.Watch(Mock(), args, Mock())
+        watch.seq, watch.focus = 4, 5
+        watch.nodes = {3: dict(id=3, role="textField")}
+
+        def changed(*args):
+            watch.seq += 1
+            watch.nodes[3] = dict(watch.nodes[3], selected=True)
+            return "mInputStarted=false"
+
+        with patch("lab_watch.time.monotonic", side_effect=[0, 1, 10]), \
+                patch("lab_watch.adb", side_effect=changed) as dump:
+            with self.assertRaisesRegex(TimeoutError, "1 attempt.*seq=5 focus=5"):
+                watch.sample("hidden-again", 3)
+            self.assertEqual(dump.call_count, 1)
+
+        with patch("lab_watch.adb", side_effect=subprocess.TimeoutExpired("adb", 10)) as dump:
+            with self.assertRaisesRegex(TimeoutError, "1 attempt.*seq=5 focus=5"):
+                watch.sample("hidden-again", 3)
+            self.assertEqual(dump.call_count, 1)
+
+    def test_manual_field_does_not_retry_a_focus_change(self):
+        watch = lab.Watch(Mock(), Namespace(command="field", adb="test"), Mock())
+        watch.nodes = {3: dict(id=3, role="textField")}
+
+        def changed(*args):
+            watch.focus = 3
+            return "mInputStarted=false"
+
+        with patch("lab_watch.adb", side_effect=changed) as dump:
+            with self.assertRaisesRegex(ValueError, "1 attempt,"):
+                watch.sample("hidden-again", 3)
             self.assertEqual(dump.call_count, 1)
 
     def test_fixture_steps_exclude_other_runs_displays_and_text(self):
