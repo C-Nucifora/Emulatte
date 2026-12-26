@@ -596,25 +596,28 @@ case "library-visible":
   for window in appWindows(pid_t(args[2])!) {
     guard let bounds = frame(window) else { continue }
     var rows = 0
-    var tiles = 0
+    var tiles: [String] = []
     var guide = false
     func visit(_ element: AXUIElement) {
-      let id = attribute(element, kAXIdentifierAttribute) as? String
       let row = attribute(element, kAXRoleAttribute) as? String == kAXRowRole
-      let tile = id == "app" || id == "selected-app"
-        || buttonLabels(element)?.contains(where: apps.contains) == true
-      if row || tile || buttonLabels(element)?.contains("Get F-Droid") == true {
+      let labels = buttonLabels(element) ?? []
+      let matches = apps.intersection(labels)
+      guard matches.count <= 1 else {
+        print("Ambiguous app button \(labels)")
+        unavailable()
+      }
+      if row || !matches.isEmpty || labels.contains("Get F-Droid") {
         guard let rect = frame(element), bounds.contains(rect) else { return }
         if row { rows += 1 }
-        else if tile { tiles += 1 }
+        else if let name = matches.first { tiles.append(name) }
         else { guide = true }
         return
       }
       children(element).forEach(visit)
     }
     visit(window)
-    if guide && rows == 4 && tiles == apps.count {
-      print("Visible sidebar and \(tiles) system apps")
+    if guide && rows == 4 && tiles.count == apps.count && Set(tiles) == apps {
+      print("Visible sidebar and \(tiles.count) system apps")
     }
   }
 case "app-grid":
