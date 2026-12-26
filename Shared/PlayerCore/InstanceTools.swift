@@ -207,7 +207,9 @@ public struct InstanceTools: Sendable {
         before.state.attempts == 0, !before.confirmedBelowMinimum
       else { return (EngineRefusal(status: 80, subject: "update", word: "not-unused"), before) }
     }
-    let left = before.record.waiting
+    guard let previous = before.state.previous else {
+      throw PlayerError(UpdateDecision.Refusal.unusable.explanation)
+    }
     let refusal: EngineRefusal?
     var restoreSharing: (() -> Void)?
     do {
@@ -215,6 +217,13 @@ public struct InstanceTools: Sendable {
         // An unused disk cannot contain a later revocation. The engine proves that
         // under its own lock only for an automatic revert.
         try Task.checkCancellation()
+        guard try InstanceRecord.update(in: folder, { record in
+          record.returning = .init(
+            previous: previous, identity: before.state.current?.label, automatic: automatic,
+            date: .now, id: UUID())
+        }) != nil else {
+          throw PlayerError("Emulatte couldn't find this Android instance. Check its folder and try again.")
+        }
         if !automatic { restoreSharing = AccessibilityConsent.suspendForRevert(id) }
         return try engine.revert(
           instance: folder, key: key, minimumRollback: boot.minimumRollback,
@@ -223,12 +232,6 @@ public struct InstanceTools: Sendable {
     } catch {
       _ = try? snapshot(of: id, holding: lock)
       throw error
-    }
-    if refusal == nil, let left {
-      _ = try? InstanceRecord.update(in: folder) {
-        $0.wentBack = .init(
-          identity: left.identity, version: left.version, date: .now, automatic: automatic)
-      }
     }
     let after = try snapshot(of: id, holding: lock)
     if refusal?.confirmsRevertRefusal == true, after.state.kind == .pending,

@@ -122,10 +122,58 @@ struct InstanceEngineTests {
       let result = try tools.revert(record.id, automatic: true, current: 2)
       #expect(result.refusal?.word(of: "update") == "not-unused")
       #expect(result.after.state.kind == .pending && result.after.record.wentBack == nil)
+      #expect(result.after.record.returning == nil && result.after.record.returnNotice == nil)
       let reverts = try calls(folder).filter { $0.hasPrefix("update ") }
       #expect(reverts.count == commands)
       #expect(reverts.allSatisfy { $0.hasSuffix("--avb-min-rollback 1002 --if-unstarted 2") })
     }
+  }
+
+  @Test func aReturnSurvivesLosingTheAppBeforeItReadsTheResult() throws {
+    let (engine, folder) = try engine(
+      """
+      case "$1" in
+        --features) echo 'instance-state verified-boot updates-in-place guarded-revert' ;;
+        state)
+          if [ -f "$folder/done" ]; then
+            echo '\(InstanceStateTests.confirmed())'
+          elif [ -f "$folder/interrupted" ]; then
+            exit 1
+          else
+            echo '\(InstanceStateTests.pending(attempts: 0)) started=no'
+          fi ;;
+        update)
+          grep -q '"returning"' "$4/Instance.json" || exit 80
+          touch "$folder/interrupted"
+          kill -9 $$ ;;
+      esac
+      """)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = InstanceStore(support: folder.appending(path: "Support"))
+    let id = try store.create(release: nil).id
+    let tools = try InstanceTools(binary: engine.binary, boot: .release(Data([1])), store: store)
+    #expect(throws: PlayerError.self) { try tools.revert(id, automatic: true, current: 2) }
+    let instance = store.directory(id)
+    let interrupted = try #require(try InstanceRecord.read(in: instance))
+    #expect(interrupted.returning != nil && interrupted.wentBack == nil)
+    #expect(interrupted.returnNotice == nil)
+
+    var other = interrupted
+    other.follow(try InstanceState(line: InstanceStateTests.confirmed(2, label: InstanceStateTests.other)))
+    #expect(other.returning == nil && other.wentBack == nil && other.returnNotice == nil)
+
+    try Data().write(to: folder.appending(path: "done"))
+    let recovered = try tools.snapshot(of: id)
+    let notice = try #require(recovered.record.returnNotice)
+    #expect(recovered.record.returning == nil)
+    #expect(recovered.record.wentBack?.identity == InstanceStateTests.other)
+    #expect(recovered.record.wentBack?.automatic == true)
+    #expect(try tools.snapshot(of: id).record.returnNotice == notice)
+    try InstanceRecord.update(in: instance) { $0.dismissReturnNotice(UUID()) }
+    #expect(try tools.snapshot(of: id).record.returnNotice == notice)
+    try InstanceRecord.update(in: instance) { $0.dismissReturnNotice(notice) }
+    let read = try tools.snapshot(of: id)
+    #expect(read.record.returnNotice == nil && read.record.wentBack == recovered.record.wentBack)
   }
 
   @Test func anEngineThatHangsDoesNotHoldUpTheApp() throws {

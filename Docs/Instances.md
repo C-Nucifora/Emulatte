@@ -62,6 +62,8 @@ Choosing an installed instance saves its UUID and clears the old image path. The
 | `created` | When the app made the folder |
 | `release` | The release that the instance runs, from the signed image manifest. Missing for images from a folder someone chose, which have no sequence |
 | `waiting` | The release of an update that has not been confirmed. Same shape as `release` |
+| `returning` | Before going back, the app saves the previous disks, the update label and whether the return is automatic. It records a return only if the engine confirms those previous disks |
+| `returnNotice` | Identifies an automatic return until you dismiss the notice or start another update |
 | `wentBack` | The last update that this instance went back from, and whether the app did that by itself |
 | `settings` | Settings that belong to this instance, one key per part of the app |
 

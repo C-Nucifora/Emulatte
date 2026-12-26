@@ -34,7 +34,7 @@ public struct InstanceState: Equatable, Sendable {
   }
 
   /// One `disks-<n>` folder.
-  public struct Disks: Equatable, Sendable {
+  public struct Disks: Codable, Equatable, Sendable {
     public let number: Int
     /// What the app passed as `--label`. Nil for `-`.
     public let label: String?

@@ -45,10 +45,27 @@ public struct InstanceRecord: Codable, Equatable, Sendable {
   /// The last update that this instance went back from.
   public struct WentBack: Codable, Equatable, Sendable {
     public let identity: String
-    public let version: String
+    public let version: String?
     public let date: Date
     /// The app went back by itself because the release failed its check.
     public let automatic: Bool
+  }
+
+  /// Saved before launching the engine. Only confirmation of these exact
+  /// previous disks proves that the return finished.
+  struct ReturnIntent: Codable, Equatable, Sendable {
+    let previous: InstanceState.Disks
+    let identity: String?
+    let automatic: Bool
+    let date: Date
+    let id: UUID
+  }
+
+  var returning: ReturnIntent?
+  public private(set) var returnNotice: UUID?
+
+  public mutating func dismissReturnNotice(_ id: UUID) {
+    if returnNotice == id { returnNotice = nil }
   }
 
   public var format = InstanceRecord.currentFormat
@@ -90,12 +107,25 @@ public struct InstanceRecord: Codable, Equatable, Sendable {
     }
     switch state.kind {
     case .confirmed:
+      if let returning, state.current == returning.previous {
+        if let identity = returning.identity {
+          wentBack = WentBack(
+            identity: identity, version: waiting?.identity == identity ? waiting?.version : nil,
+            date: returning.date, automatic: returning.automatic)
+        }
+        returnNotice = returning.automatic ? returning.id : nil
+      }
+      returning = nil
       release = find(state.current)
       waiting = nil
     case .pending:
+      returning = nil
+      returnNotice = nil
       release = find(state.previous)
       waiting = find(state.current, pending: true)
     case .none:
+      returning = nil
+      returnNotice = nil
       // Nothing is installed yet. `release` says what the first start will install.
       waiting = nil
     case .oldLayout, .newLayout, .damaged, .other:

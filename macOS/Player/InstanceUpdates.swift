@@ -94,6 +94,11 @@ final class InstanceUpdates: ObservableObject {
       flow = UpdateFlow()
       notice = nil
     }
+    if let id = found.record.returnNotice, id != snapshot?.record.returnNotice,
+      found.state.kind == .confirmed
+    {
+      perform([.tell(.wentBack(automatic: true, word: nil))])
+    }
     problem = nil
     snapshot = found
     let before = flow.attempt
@@ -194,7 +199,17 @@ final class InstanceUpdates: ObservableObject {
   }
 
   /// The person has read how the last update ended.
-  func dismissNotice() { notice = nil }
+  func dismissNotice() {
+    if let snapshot, let id = snapshot.record.returnNotice {
+      do {
+        try InstanceRecord.update(in: snapshot.folder) { $0.dismissReturnNotice(id) }
+      } catch {
+        session.error = error.localizedDescription
+        return
+      }
+    }
+    notice = nil
+  }
 
   /// The command that is on offer for as long as an update waits.
   func goBack() {
