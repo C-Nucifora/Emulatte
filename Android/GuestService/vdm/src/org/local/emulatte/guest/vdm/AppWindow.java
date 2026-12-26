@@ -32,7 +32,6 @@ import java.util.function.Consumer;
 
 final class AppWindow implements AutoCloseable {
     private static final int FLAGS = DisplayManager.VIRTUAL_DISPLAY_FLAG_TRUSTED
-            | DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC
             | DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY;
 
     final long id;

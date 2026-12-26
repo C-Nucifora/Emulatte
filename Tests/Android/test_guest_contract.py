@@ -230,11 +230,12 @@ class ProtectedContentTests(unittest.TestCase):
     So neither the display flag nor the permission may appear.
     """
 
-    def test_virtual_displays_only_get_redacted_content(self):
+    def test_virtual_displays_are_private_and_only_get_redacted_content(self):
         window = (GUEST / "vdm/src/org/local/emulatte/guest/vdm/AppWindow.java").read_text()
         flags = re.search(r"int FLAGS = (.*?);", window, re.S).group(1)
         self.assertEqual(set(re.findall(r"VIRTUAL_DISPLAY_FLAG_(\w+)", flags)),
-                         {"TRUSTED", "PUBLIC", "OWN_CONTENT_ONLY"})
+                         {"TRUSTED", "OWN_CONTENT_ONLY"})
+        self.assertIn(".setFlags(FLAGS)", window)
         for source in GUEST.rglob("*.java"):
             text = source.read_text()
             for word in ("VIRTUAL_DISPLAY_FLAG_SECURE", "LOCK_STATE_ALWAYS_UNLOCKED"):

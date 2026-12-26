@@ -1,6 +1,6 @@
 # Android virtual windows
 
-The optional guest service creates one virtual device per host session. Each window gets a trusted display, touchscreen, keyboard and image reader. Physical displays still work. Android System stays on display 0 for unlock and consent. Nothing starts a virtual device at boot.
+The optional guest service creates one virtual device per host session. Each window gets a private trusted display, touchscreen, keyboard and image reader. Physical displays still work. Android System stays on display 0 for unlock and consent. Nothing starts a virtual device at boot.
 
 Build a [lab image](../../Image/remix/README.md#virtual-windows) with `--vdm` or set `EMULATTE_VDM=true` for the [source build](../../Image/README.md#virtual-windows). Both options default to off. Run [Gate 2](Gate2.md) with `--image`. The [host contract](Host.md) describes control, events, replay, input and frame ownership. This integration still needs a device run.
 
