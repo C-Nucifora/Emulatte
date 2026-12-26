@@ -153,6 +153,7 @@ final class AndroidElement: NSAccessibilityElement {
 
   override func accessibilityTitle() -> String? {
     switch cached?.role {
+    case .heading: cached?.value ?? cached?.label
     case .button, .checkbox, .switch, .radio, .link, .menuItem, .tab: cached?.label
     default: nil
     }
@@ -167,6 +168,8 @@ final class AndroidElement: NSAccessibilityElement {
 
   override func accessibilityValue() -> Any? {
     guard let node = cached else { return nil }
+    // AXHeading reserves its value for the level, which Android doesn't send.
+    if node.role == .heading { return nil }
     if let checked = node.checked { return checked }
     if let range = node.range { return range.current }
     if node.role == .tab { return node.selected == true ? 1 : 0 }

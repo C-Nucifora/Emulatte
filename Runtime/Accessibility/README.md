@@ -131,7 +131,7 @@ or keyboard cancels permission. A mouse click still works independently.
 | button, popup | AXButton, AXPopUpButton |
 | checkbox, switch | AXCheckBox, with AXSwitch for a switch |
 | radio, tab, tabs | AXRadioButton, AXRadioButton with AXTabButton, AXTabGroup |
-| text, heading | AXStaticText with text in AXValue, AXHeading |
+| text, heading | AXStaticText with text in AXValue, AXHeading with text in AXTitle and no level |
 | textField, textArea | AXTextField, AXTextArea with AXSecureTextField for passwords |
 | image, link, web | AXImage, AXLink, AXWebArea |
 | slider, progress | AXSlider, AXProgressIndicator with min, max and current value |

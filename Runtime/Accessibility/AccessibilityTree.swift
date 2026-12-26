@@ -149,8 +149,11 @@ final class AccessibilityTree: InputAccessibility {
         {
           layoutChanged = true
         }
-        if old.label != node.label { changes.append((element, .titleChanged)) }
-        if old.value != node.value || old.range != node.range || old.checked != node.checked
+        let titleChanged = node.role == .heading
+          ? (old.value ?? old.label) != (node.value ?? node.label) : old.label != node.label
+        if titleChanged { changes.append((element, .titleChanged)) }
+        if (node.role != .heading && old.value != node.value)
+          || old.range != node.range || old.checked != node.checked
           || old.state != node.state || old.expanded != node.expanded || old.isEnabled != node.isEnabled
           || (node.role == .text && old.label != node.label)
           || (node.role == .tab && old.selected != node.selected)

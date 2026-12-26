@@ -365,6 +365,26 @@ struct AccessibilityTests {
     #expect(items[3].accessibilityValue() as? Int == 1)
   }
 
+  @Test func announcesHeadingTextAsTheTitleWithoutALevel() throws {
+    let tree = makeTree()
+    tree.apply(try snapshot("""
+      {"id":1,"role":"heading","bounds":[0,0,80,20],"children":[],"value":"Inbox","label":"Mail"}
+      """))
+    let heading = try #require(tree.roots.first as? AndroidElement)
+    #expect(heading.accessibilityRole()?.rawValue == "AXHeading")
+    #expect(heading.accessibilityTitle() == "Inbox")
+    #expect(heading.accessibilityLabel() == nil)
+    #expect(heading.accessibilityValue() == nil)
+
+    var posts: [NSAccessibility.Notification] = []
+    tree.post = { _, name in posts.append(name) }
+    tree.apply(try snapshot("""
+      {"id":1,"role":"heading","bounds":[0,0,80,20],"children":[],"label":"Mail"}
+      """, seq: 2))
+    #expect(heading.accessibilityTitle() == "Mail")
+    #expect(posts == [.titleChanged])
+  }
+
   @Test func mapsTablesRangesAndState() throws {
     let tree = makeTree()
     tree.apply(
