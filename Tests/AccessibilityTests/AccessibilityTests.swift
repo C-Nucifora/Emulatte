@@ -88,6 +88,32 @@ struct AccessibilityTests {
     #expect(field.accessibilityRoleDescription()?.contains("Too short") != true)
   }
 
+  @Test func resolvesOnlyTheDirectLabelInTheCurrentTree() throws {
+    let tree = makeTree()
+    let field = """
+      {"id":1,"role":"textField","bounds":[0,20,80,40],"children":[],
+       "label":"Postal code","labeledBy":2,"value":"123"}
+      """
+    let label = """
+      {"id":2,"role":"text","bounds":[0,0,80,20],"children":[],"value":"Postal code","labeledBy":1}
+      """
+    tree.apply(try snapshot(field + "," + label, roots: [1, 2]))
+    let editor = try #require(tree.element(id: 1))
+    let title = try #require(tree.element(id: 2))
+    #expect(editor.accessibilityTitleUIElement() as? AndroidElement === title)
+    #expect(title.accessibilityTitleUIElement() as? AndroidElement === editor)
+    #expect(editor.accessibilityLabel() == "Postal code")
+    #expect(editor.accessibilityTitle() == nil && editor.accessibilityHelp() == nil)
+    tree.apply(try snapshot(field, seq: 2))
+    #expect(editor.accessibilityTitleUIElement() == nil)
+    #expect(editor.accessibilityLabel() == "Postal code")
+    #expect(title.accessibilityTitleUIElement() == nil)
+    tree.apply(try snapshot(field + "," + """
+      {"id":2,"role":"textField","bounds":[0,0,80,20],"children":[],"password":true}
+      """, roots: [1, 2], seq: 3))
+    #expect(editor.accessibilityTitleUIElement() == nil)
+  }
+
   @Test func windowActionsAreUnavailableAndRevealDoesNotSetInputFocus() throws {
     let tree = makeTree()
     tree.apply(

@@ -219,6 +219,17 @@ final class AndroidElement: NSAccessibilityElement, NSAccessibilityElementProtoc
     return node.displayLabel
   }
 
+  override func accessibilityTitleUIElement() -> Any? {
+    onMain(nil) { state in
+      // Resolve just one edge in the current tree. Views can label each other.
+      guard let node = state.node, node.password != true,
+        let id = node.labeledBy, id != node.id, let title = state.tree?.element(id: id),
+        title.state.node?.password != true
+      else { return nil }
+      return title
+    }
+  }
+
   override func accessibilityTitle() -> String? {
     switch cached?.role {
     case .heading: cached?.value ?? cached?.label

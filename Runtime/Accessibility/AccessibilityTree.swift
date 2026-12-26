@@ -151,7 +151,7 @@ final class AccessibilityTree: InputAccessibility {
           || old.column != node.column || old.rowSpan != node.rowSpan || old.columnSpan != node.columnSpan
           || old.actions != node.actions || old.password != node.password
           || old.truncated != node.truncated || old.spokenRole != node.spokenRole
-          || old.fieldError != node.fieldError
+          || old.fieldError != node.fieldError || old.labeledBy != node.labeledBy
           || element.state.parent !== parent
         {
           layoutChanged = true
