@@ -120,7 +120,7 @@ struct GrantTests {
     #expect(!stream.idle && !stream.active)
   }
 
-  @Test func pauseCancelsARetryAndRejectionEndsTheNextAttempt() async {
+  @Test func pauseCancelsARetryAndRejectionEndsTheNextAttempt() async throws {
     let (events, sink) = AsyncStream.makeStream(of: String.self)
     var attempts = 0
     let stream = AccessibilityStream(
@@ -132,15 +132,14 @@ struct GrantTests {
         throw GuestAccessibilityError.rejected
       })
     defer { stream.stop() }
-    var iterator = events.makeAsyncIterator()
     stream.update(voiceOver: false, switchControl: true)
-    let transient = await iterator.next()
+    let transient = try await nextEvent(events)
     #expect(transient == "retry")
     stream.setPaused(true)
-    let paused = await iterator.next()
+    let paused = try await nextEvent(events)
     #expect(paused == "reset")
     stream.setPaused(false)
-    let rejected = await iterator.next()
+    let rejected = try await nextEvent(events)
     #expect(rejected == "reset")
     #expect(attempts == 2)
   }
@@ -152,7 +151,7 @@ struct GrantTests {
     #expect(AccessibilitySession.failureState(GuestAccessibilityError.refused) == .failed)
   }
 
-  @Test func aRevokedStreamWaitsForAnotherExplicitStart() async {
+  @Test func aRevokedStreamWaitsForAnotherExplicitStart() async throws {
     let (events, sink) = AsyncStream.makeStream(of: String.self)
     var attempts = 0
     let stream = AccessibilityStream(
@@ -162,14 +161,13 @@ struct GrantTests {
         throw GuestAccessibilityError.revoked
       })
     defer { stream.stop() }
-    var iterator = events.makeAsyncIterator()
     stream.update(voiceOver: true, switchControl: false)
-    let first = await iterator.next()
+    let first = try await nextEvent(events)
     #expect(first == "reset")
     stream.update(voiceOver: true, switchControl: true)
     stream.restart()
-    let stopped = await iterator.next()
-    let second = await iterator.next()
+    let stopped = try await nextEvent(events)
+    let second = try await nextEvent(events)
     #expect(stopped == "reset" && second == "reset")
     #expect(attempts == 2)
   }

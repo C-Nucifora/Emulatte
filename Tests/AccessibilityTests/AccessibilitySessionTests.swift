@@ -1,8 +1,18 @@
 import Foundation
 import PlayerCore
 import Testing
+import TestSupport
 
 @testable import AccessibilityBridge
+
+/// These event streams have one reader. A timeout cancels its pending read,
+/// but the test must still stop the session that produces the events.
+func nextEvent(_ events: AsyncStream<String>) async throws -> String? {
+  try await bounded {
+    var iterator = events.makeAsyncIterator()
+    return await iterator.next()
+  }
+}
 
 @MainActor
 @Suite("Android accessibility sharing")
@@ -59,14 +69,14 @@ struct AccessibilitySessionTests {
     let guest = Guest()
     let session = guest.session(consent)
     defer { session.stop() }
-    var events = guest.events.stream.makeAsyncIterator()
-    await session.inspectPermission()
+    let events = guest.events.stream
+    try await bounded { await session.inspectPermission() }
     #expect(session.state == .inactive && !session.canTurnOff)
     #expect(guest.reads == 0 && guest.prompts == 0 && guest.revisions.isEmpty)
 
     guest.needed = true
     session.stream.refresh()
-    let ready = await events.next()
+    let ready = try await nextEvent(events)
     #expect(ready == "ready" && session.state == .sharing)
     let grant = try #require(guest.published)
     let launcher = AccessibilityGrant(session: guest.status.instance) {
@@ -78,9 +88,9 @@ struct AccessibilitySessionTests {
     guest.status = GuestAccessibilityStatus(
       instance: guest.status.instance, revision: UUID(), revoked: true, enabled: true)
     guest.disconnect.continuation.yield(liveEvent)
-    _ = await events.next()
+    _ = try await nextEvent(events)
     #expect(guest.published == nil && !launcher.allows(grant))
-    if !liveEvent { _ = await events.next() }  // Retry reads the revoked status.
+    if !liveEvent { _ = try await nextEvent(events) }  // Retry reads the revoked status.
     #expect(session.state == .revoked && !session.canTurnOff)
     #expect(consent.grant == nil && !consent.ready(attempt: grant))
     launcher.refresh()
@@ -88,18 +98,18 @@ struct AccessibilitySessionTests {
 
     guest.needed = false
     session.stream.refresh()
-    _ = await events.next()
+    _ = try await nextEvent(events)
     #expect(session.state == .revoked && !session.canRequest)
     session.requestPermission()
     guest.needed = true
     session.stream.refresh()
-    _ = await events.next()
+    _ = try await nextEvent(events)
     #expect(session.state == .revoked && session.canRequest)
     #expect(guest.prompts == 1 && guest.revisions == [first])
 
     session.requestPermission()
-    _ = await events.next()  // The explicit restart clears the previous attempt.
-    let resumed = await events.next()
+    _ = try await nextEvent(events)  // The explicit restart clears the previous attempt.
+    let resumed = try await nextEvent(events)
     #expect(resumed == "ready" && session.state == .sharing)
     #expect(guest.prompts == 2 && guest.revisions == [first, guest.status.revision])
     #expect(guest.published != nil && guest.published != grant && !launcher.allows(grant))
@@ -115,17 +125,17 @@ struct AccessibilitySessionTests {
     guest.status = GuestAccessibilityStatus(instance: UUID(), revision: UUID(), revoked: true)
     let session = guest.session(AccessibilityConsent(managedInstance: nil, defaults: defaults))
     defer { session.stop() }
-    var events = guest.events.stream.makeAsyncIterator()
+    let events = guest.events.stream
     session.setPaused(true)
     session.stream.refresh()
     #expect(session.state == .paused && !session.canRequest)
     session.requestPermission()
-    await session.inspectPermission()
+    try await bounded { await session.inspectPermission() }
     #expect(guest.reads == 0)
-    _ = await events.next()
-    _ = await events.next()
+    _ = try await nextEvent(events)
+    _ = try await nextEvent(events)
     session.setPaused(false)
-    _ = await events.next()
+    _ = try await nextEvent(events)
     #expect(session.state == (needed ? .revoked : .inactive))
     #expect(guest.prompts == 0 && guest.revisions.isEmpty)
   }
@@ -144,21 +154,21 @@ struct AccessibilitySessionTests {
     else { guest.failure = POSIXError(.ECONNRESET) }
     let session = guest.session(AccessibilityConsent(managedInstance: id, defaults: defaults))
     defer { session.stop() }
-    var events = guest.events.stream.makeAsyncIterator()
+    let events = guest.events.stream
     session.stream.refresh()
     for failure in 1...3 {
-      _ = await events.next()
+      _ = try await nextEvent(events)
       #expect(session.state == (failure == 3 ? .unavailable : .checking))
     }
     session.turnOff()
-    _ = await events.next()
+    _ = try await nextEvent(events)
     #expect(session.state == .off && !session.canTurnOff && session.canRequest)
     #expect(defaults.string(forKey: key) == "denied")
     #expect(guest.prompts == 0 && guest.revisions.isEmpty)
     guest.failure = nil
     session.requestPermission()
-    _ = await events.next()
-    let ready = await events.next()
+    _ = try await nextEvent(events)
+    let ready = try await nextEvent(events)
     #expect(ready == "ready" && guest.prompts == 1)
   }
 
@@ -171,12 +181,13 @@ struct AccessibilitySessionTests {
     defaults.set("revoked", forKey: "accessibilitySharing.attached.\(guest.status.instance)")
     let session = guest.session(AccessibilityConsent(managedInstance: nil, defaults: defaults))
     defer { session.stop() }
-    var events = guest.events.stream.makeAsyncIterator()
+    let events = guest.events.stream
     let inspection = Task { await session.inspectPermission() }
-    _ = await events.next()
+    defer { inspection.cancel() }
+    _ = try await nextEvent(events)
     #expect(session.state == .unavailable)
     guest.failure = nil
-    await inspection.value
+    try await bounded { await inspection.value }
     #expect(guest.reads == 2 && session.state == .revoked)
     #expect(guest.prompts == 0 && guest.revisions.isEmpty)
   }
@@ -196,21 +207,22 @@ struct AccessibilitySessionTests {
     defer { session.stop() }
     guest.needed = needed
     guest.failure = GuestAccessibilityError.unavailable
-    var events = guest.events.stream.makeAsyncIterator()
+    let events = guest.events.stream
     let inspection = Task { await session.inspectPermission() }
+    defer { inspection.cancel() }
     if needed { session.stream.refresh() }
-    _ = await events.next()
+    _ = try await nextEvent(events)
     #expect(session.state == .unavailable && !session.canRequest)
     #expect(guest.published == nil && guest.prompts == 0 && guest.revisions.isEmpty)
     guest.failure = nil
-    await inspection.value
+    try await bounded { await inspection.value }
     if !needed {
       #expect(session.state == .inactive && session.canTurnOff)
       #expect(guest.revisions.isEmpty)
       guest.needed = true
       session.stream.refresh()
     }
-    let ready = await events.next()
+    let ready = try await nextEvent(events)
     #expect(ready == "ready" && session.state == .sharing)
     #expect(guest.prompts == 0 && guest.revisions == [status.revision])
     guest.needed = false
