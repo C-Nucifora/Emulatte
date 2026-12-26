@@ -152,7 +152,8 @@ def parse_args(argv):
     cases = commands.add_parser("cases", help="run the installed Emulatte test fixtures")
     cases.add_argument("--dry-run", action="store_true",
                        help="print the steps and adb commands without contacting an engine or device")
-    cases.add_argument("case", choices=("all", *CASES, "swipe", "service-off"), nargs="?", default="all")
+    cases.add_argument("case", choices=("all", *CASES, "swipe", "service-off", "install-locked"), nargs="?", default="all")
+    cases.add_argument("--probe", type=Path, help="bundled EmulatteProbe.apk for install-locked")
     accessibility_option(cases)
     cases.add_argument("--allow-temporary-pin", action="store_true",
                        help="set and clear a temporary PIN on an empty disposable guest")
