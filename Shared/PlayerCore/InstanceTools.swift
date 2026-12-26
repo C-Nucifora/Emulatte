@@ -290,8 +290,8 @@ extension RuntimeConfiguration {
       guard let tools, tools.features.contains(EngineWord.instanceState) else {
         throw PlayerError(InstanceText.engineTooOld)
       }
-      let state = try tools.engine.state(of: folder)
-      guard state.kind != .none, InstanceText.cannotStart(state.kind) == nil else { return false }
+      guard let state = try tools.engine.launcherState(of: folder),
+        state.kind != .none, InstanceText.cannotStart(state.kind) == nil else { return false }
       guard let made = state.boot else { return true }
       return InstanceText.otherBoot(made: made, now: tools.boot.state, canChooseKey: false) == nil
     }
