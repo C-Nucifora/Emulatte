@@ -1,6 +1,6 @@
 # Review what Android can access
 
-Unlock Android before you share anything. If you switched users in Android, switch back to the main user. Until Android can confirm that user is active and unlocked, it blocks clipboard transfers, files, shared folders, notifications, accessibility access and Android logs.
+Unlock Android before you share anything. If you switched users in Android, switch back to the main user. Until Android can confirm that user is active and unlocked, it blocks clipboard transfers, files, shared folders, notifications, accessibility access and log requests. It still sends your Mac the list of apps and their details.
 
 Turning off sharing can't take back data an app has already received.
 
@@ -10,10 +10,20 @@ Turning off sharing can't take back data an app has already received.
 - Under **Sharing > Local network**, **Allow Android apps to reach your local network** starts off. Enabling it lets Android apps reach nearby devices and network services on your Mac. Restart Android after changing it. Blocking local access still lets Android use the Mac's DNS server.
 - Under **Android Runtime > Android accessibility**, check whether macOS can read Android text and use controls. This permission is separate from notification mirroring.
 
+## Know what stays on your Mac
+
+Stop Android to remove its pictures and sound from shared memory. While Android runs, other programs running as your Mac user can read them. Shared memory keeps about the last ten seconds of Android's sound, even while you mute Android.
+
+You can't turn off the startup, kernel and engine logs. Release images don't copy Android's app and system logs to your Mac unless you ask for them in a diagnostic report.
+
 ## Screenshots and recordings
 
 Emulatte doesn't offer screenshots or recordings of Android windows. Android can leave passwords visible in captured frames, even when it hides other protected content. The editor leaves its preview blank. You can still [place controls over the live game](Controls.md#move-controls-over-the-game). Other Mac tools may still share the visible window.
 
-Read the [full privacy guide](../Privacy.md) for the capture tests, saved settings, logs and removal details.
+## Development images
+
+This section does not apply to release images. Use a release image to avoid these logs. Development images write Android's app and system logs, including installed app names, to the instance folder without a request from you.
+
+Read the [full privacy guide](../Privacy.md) for saved data, logs and removal details.
 
 [User guide](README.md)
