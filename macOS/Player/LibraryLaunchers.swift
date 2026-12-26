@@ -116,12 +116,17 @@ extension LibraryModel {
       Set(apps.map(\.id)), instance: session.instance?.path, confirming: previous
     ) { !FileManager.default.fileExists(atPath: $0) }
     Self.launcherLedger = ledger
-    launcherSyncOnResume = nil
+    if case .remove(let removed, _) = step {
+      pendingLauncherRemoval = removed
+    } else {
+      pendingLauncherRemoval = nil
+    }
     launcherRecheck = nil
     syncTask = launcherWork.run { [self, ledger] in
       defer {
         if !Task.isCancelled {
           syncTask = nil
+          pendingLauncherRemoval = nil
           if case .recheck(let absent) = step, record.id == session.record?.id {
             launcherRecheck = LauncherRecheck(session: record.id, missing: absent)
             resumeLauncherRecheck()
@@ -129,18 +134,14 @@ extension LibraryModel {
           session.pauseIfIdle()
         }
       }
-      guard !Task.isCancelled, record.id == session.record?.id else { return }
-      guard session.ready else {
-        // The second list already arrived. Use it on resume without asking again.
-        launcherSyncOnResume = previous
-        return
-      }
+      guard !Task.isCancelled, record.id == session.record?.id, session.ready else { return }
       if case .remove(let removed, let instance) = step, installing == nil,
         refreshState != .refreshing
       {
         await removeUninstalled(removed, instance: instance, ledger: ledger, record: record)
         guard !Task.isCancelled, record.id == session.record?.id else { return }
       }
+      pendingLauncherRemoval = nil
       // A Mac app may have arrived since the last list.
       await findMacNames()
       guard !Task.isCancelled, record.id == session.record?.id else { return }

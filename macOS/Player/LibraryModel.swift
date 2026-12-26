@@ -55,7 +55,7 @@ final class LibraryModel: ObservableObject {
   // LibraryLaunchers.swift looks after these.
   var syncTask: Task<Void, Never>?
   var launcherRecheck: LauncherRecheck?
-  var launcherSyncOnResume: Set<String>?
+  var pendingLauncherRemoval: Set<String>?
   let launcherWork = LatestTask()
   let iconResults = NewestResults<String, LauncherIconCache.Rendered>()
   /// Launchers rebuilt after a failed check, until one there passes.
@@ -102,12 +102,19 @@ final class LibraryModel: ObservableObject {
           self.refreshTask = nil
           self.refreshState = .idle
         }
-        self.launcherRecheck?.pause()
+        if let task = self.syncTask, let removed = self.pendingLauncherRemoval,
+          let id = self.session.record?.id
+        {
+          self.launcherRecheck = LauncherRecheck.interruptRemoval(
+            task, session: id, missing: removed)
+          self.syncTask = nil
+          self.pendingLauncherRemoval = nil
+        } else {
+          self.launcherRecheck?.pause()
+        }
       } else if self.appManagement.refreshOnResume {
         self.appManagement.refreshOnResume = false
         self.refresh()
-      } else if let missing = self.launcherSyncOnResume {
-        self.syncLaunchers(confirming: missing)
       } else {
         self.resumeLauncherRecheck()
       }
@@ -132,7 +139,7 @@ final class LibraryModel: ObservableObject {
     }
     session.onStop = { [weak self] in
       self?.launcherRecheck = nil
-      self?.launcherSyncOnResume = nil
+      self?.pendingLauncherRemoval = nil
       self?.appManagement.disconnect()
       self?.notifications.disconnect()
       self?.accessibilitySession?.stop()
@@ -354,7 +361,6 @@ final class LibraryModel: ObservableObject {
   func refresh(reportsFailure: Bool, confirming missing: Set<String>? = nil) {
     refreshTask?.cancel()
     if missing == nil, launcherRecheck?.confirming == true { launcherRecheck = nil }
-    launcherSyncOnResume = nil
     refreshState = .refreshing
     refreshTask = Task {
       defer {
@@ -433,7 +439,7 @@ final class LibraryModel: ObservableObject {
   /// successful refresh to stop a publish that's still waiting on the lock.
   func cancelLauncherWork(for package: String) {
     launcherRecheck = nil
-    launcherSyncOnResume = nil
+    pendingLauncherRemoval = nil
     syncTask?.cancel()
     syncTask = nil
     cancelLaunches { $0.package == package }

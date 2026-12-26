@@ -156,4 +156,46 @@ struct LauncherRecheckTests {
       confirm: { requests.append($0) })?.value
     #expect(requests == [["maps"], ["maps"]])
   }
+
+  @Test func aPauseAfterTheSecondListRequiresANewListBeforeRemoval() async {
+    var ledger = LauncherLedger()
+    _ = ledger.update(["maps", "notes", "chess"], instance: "a")
+    let first = ledger.record([], instance: "a") { _ in false }
+    guard case .recheck(let missing) = first else {
+      Issue.record("Expected a second list")
+      return
+    }
+    let second = ledger.record(["chess"], instance: "a", confirming: missing) { _ in false }
+    guard case .remove(let pending, let instance) = second else {
+      Issue.record("Expected removal to be queued")
+      return
+    }
+    var removed: [String] = []
+    let work = LatestTask()
+    let queued = work.run {
+      guard !Task.isCancelled else { return }
+      ledger.forget(pending, instance: instance) { removed.append($0) }
+    }
+    // Pause before the queued removal runs. Maps returns before Android resumes.
+    let check = LauncherRecheck.interruptRemoval(queued, session: id, missing: pending)
+    #expect(check.resume(runningSession: { nil }, confirm: { _ in Issue.record("Paused") }) == nil)
+    var requests = 0
+    let refresh = check.resume(
+      runningSession: { id }, now: start, sleep: { deadline in #expect(deadline == start) },
+      confirm: { candidates in
+        requests += 1
+        #expect(removed.isEmpty)
+        let fresh = ledger.record(["maps"], instance: "a", confirming: candidates) { _ in false }
+        guard case .remove(let absent, let owner) = fresh else {
+          Issue.record("Notes should still be missing")
+          return
+        }
+        ledger.forget(absent, instance: owner) { removed.append($0) }
+      })
+    await queued.value
+    await refresh?.value
+    #expect(requests == 1)
+    #expect(removed == ["notes"])
+    #expect(ledger.update([], instance: "a") == ["maps", "chess"])
+  }
 }

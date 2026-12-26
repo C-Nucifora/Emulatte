@@ -15,6 +15,17 @@ public final class LauncherRecheck {
     self.missing = missing
   }
 
+  /// The second list arrived, but a pause made it stale before removal finished.
+  /// The safety delay has elapsed. Ask again only about apps missing from both lists.
+  public static func interruptRemoval(
+    _ task: Task<Void, Never>, session: UUID, missing: Set<String>
+  ) -> LauncherRecheck {
+    task.cancel()
+    let check = LauncherRecheck(session: session, missing: missing)
+    check.remaining = .zero
+    return check
+  }
+
   deinit { timer?.task.cancel() }
 
   /// The caller cancels a confirmation already in flight before pausing it.
