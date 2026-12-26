@@ -2847,10 +2847,10 @@ index 0cc7979fb37488ea8329b4d2b55a906cbba9a1ea..b67d8aae3c98ee9f8f7c4c12287fbc5d
      fn a_flooded_console_log_stays_within_its_cap() {
          let instance = std::env::temp_dir().join(format!("avo-kernel-log-{}", std::process::id()));
 diff --git a/engine/hvf/vmm/src/disk.rs b/engine/hvf/vmm/src/disk.rs
-index 97a0e9e2e951a937ab3737b726aaedc7a5eb0510..7c24d2ef4db880ea3a07f3cbda7e17b4c4398c89 100644
+index 5eec9ff0c99052a7b296bb17630fd65122e3e7bd..b560f58bb47407a5dd27026b130d7d18d3d0e933 100644
 --- a/engine/hvf/vmm/src/disk.rs
 +++ b/engine/hvf/vmm/src/disk.rs
-@@ -53,6 +53,9 @@ pub struct Partition {
+@@ -58,6 +58,9 @@ pub struct Partition {
      start: u64,
      size: u64,
      read_only: bool,
@@ -2860,7 +2860,7 @@ index 97a0e9e2e951a937ab3737b726aaedc7a5eb0510..7c24d2ef4db880ea3a07f3cbda7e17b4
      /// Has writes that no flush has synced. A new disk starts with it set:
      /// an engine that was killed may have left some behind.
      unsynced: AtomicBool,
-@@ -117,7 +120,7 @@ impl CompositeDisk {
+@@ -122,7 +125,7 @@ impl CompositeDisk {
              } else {
                  0
              };
@@ -2869,7 +2869,7 @@ index 97a0e9e2e951a937ab3737b726aaedc7a5eb0510..7c24d2ef4db880ea3a07f3cbda7e17b4
              offset = (offset + size).next_multiple_of(ALIGN);
          }
          let size = offset + ALIGN;
-@@ -175,6 +178,12 @@ impl CompositeDisk {
+@@ -180,6 +183,12 @@ impl CompositeDisk {
          Ok(CompositeDisk { head, tail, tail_start, partitions, size })
      }
  
@@ -2882,7 +2882,7 @@ index 97a0e9e2e951a937ab3737b726aaedc7a5eb0510..7c24d2ef4db880ea3a07f3cbda7e17b4
      pub fn layout(&self) -> Vec<(String, u64, u64)> {
          self.partitions.iter().map(|p| (p.name.clone(), p.start, p.size)).collect()
      }
-@@ -236,7 +245,14 @@ impl Disk for CompositeDisk {
+@@ -246,7 +255,14 @@ impl Disk for CompositeDisk {
                  Backing::Gap => out.fill(0),
                  Backing::Partition(i) => {
                      let p = &self.partitions[i];
@@ -2898,7 +2898,7 @@ index 97a0e9e2e951a937ab3737b726aaedc7a5eb0510..7c24d2ef4db880ea3a07f3cbda7e17b4
                  }
              }
              Ok(())
-@@ -300,6 +316,28 @@ mod tests {
+@@ -310,6 +326,28 @@ mod tests {
          assert_eq!(crc32(b"123456789"), 0xcbf4_3926);
      }
  
