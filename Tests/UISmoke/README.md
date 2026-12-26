@@ -222,7 +222,7 @@ from one trace, including input on the wrong display.
   to the first. Return opens Plum at the end of the second row.
 * In **Search apps**, the arrow keys leave Plum selected. Typing **lu**
   leaves only Plum visible. Return leaves the library in front, and clearing
-  the search restores all four tiles.
+  the search restores all four tiles. Choosing **File > Open** activates Plum.
 * The driver chooses **File > Uninstall…**. Space
   followed by Escape must leave the library open without opening Android System.
 
