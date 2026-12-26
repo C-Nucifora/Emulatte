@@ -25,7 +25,8 @@ struct AccessibilityConsentTests {
       #expect(saved.value == nil)
       #expect(saved.canReplace)
       let directory = root.appending(path: "Recovered Settings")
-      #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).count == 1)
+      let copies = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+      #expect(copies.count == 1)
     }
   }
 
