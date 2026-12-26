@@ -15,6 +15,8 @@ struct RuntimeLabelsTests {
     #expect(RuntimeLabels.footprint(4096 << 20) == "Android using 4096 MB")
     #expect(RuntimeLabels.memoryRange(maximum: 8192).contains("Memory to a number between 1 and 8192 MB"))
     #expect(RuntimeLabels.graphicsMemoryLimit.contains("Memory to 30,720 MB or less."))
+    #expect(RuntimeLabels.setUpAnother == "Set Up Another Android…")
+    #expect(RuntimeLabels.startFresh.contains("click Set Up Another Android… in Android Runtime"))
     #expect(RuntimeLabels.download == "Download Android")
     #expect(RuntimeLabels.chooseFolder == "Choose Android Folder…")
     #expect(RuntimeLabels.accessibility == "Android accessibility")

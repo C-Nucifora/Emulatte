@@ -183,8 +183,11 @@ public enum InstanceText {
   package static let cannotCheckRemoval =
     "Emulatte couldn’t check whether Android is using this folder, so it stayed in place. Once you’ve checked that Android has stopped and no update is running, you can move the folder to the Trash in the Finder."
 
-  static let noDisks =
-    "Emulatte found no Android disks in this folder. Restore the whole folder from a backup, or set up another copy of Android."
+  static func noDisks(hasSelection: Bool) -> String {
+    let fresh = hasSelection ? RuntimeLabels.startFresh
+      : "To start fresh, set up Android in \(RuntimeLabels.page). It starts without your apps and data."
+    return "Emulatte found no Android disks in this folder. Restore the whole folder from a backup. \(fresh)"
+  }
 
   public static let engineTooOld =
     "This copy of Emulatte can’t read Android instances. Update or reinstall Emulatte."
