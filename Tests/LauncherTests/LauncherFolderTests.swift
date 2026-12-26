@@ -7,12 +7,21 @@
   @testable import AppLaunchers
 
   extension LauncherFiles {
-    /// The tests need a call to be waiting for the folder's lock, and nothing
-    /// tells when it is. If a busy Mac starts the call too late, they pass
-    /// without having tried it.
     @Suite("Launcher folders")
     struct LauncherFolderTests {
-      /// Runs `call` on its own thread and `change` once it waits for the lock.
+      /// A second open of this test's private folder shows that the caller
+      /// reached the lock path. It cannot tell us whether flock has begun.
+      private func openedAgain(_ folder: Int32) throws -> Bool {
+        var original = stat()
+        try #require(fstat(folder, &original) == 0)
+        var other = stat()
+        for fd in 0..<getdtablesize() where fd != folder {
+          if fstat(fd, &other) == 0, other.st_dev == original.st_dev,
+            other.st_ino == original.st_ino { return true }
+        }
+        return false
+      }
+
       private func whileWaiting(
         for launcher: URL, _ call: @escaping @Sendable () throws -> Void, change: () throws -> Void
       ) throws -> (any Error)? {
@@ -27,10 +36,15 @@
           do { try call() } catch { failure.withLock { $0 = error } }
           done.signal()
         }
-        usleep(300_000)
+        let deadline = DispatchTime.now() + .seconds(45)
+        while try !openedAgain(folder) {
+          try #require(done.wait(timeout: .now() + .milliseconds(1)) == .timedOut,
+            "The call ended before the folder was unlocked.")
+          try #require(DispatchTime.now() < deadline, "The call never opened the folder.")
+        }
         let changed = Result { try change() }
         flock(folder, LOCK_UN)
-        done.wait()
+        try #require(done.wait(timeout: deadline) == .success, "The call did not finish.")
         try changed.get()
         // Stop here if it isn't free, or the next call would wait for it forever.
         try #require(flock(folder, LOCK_EX | LOCK_NB) == 0, "The call still has the lock.")
