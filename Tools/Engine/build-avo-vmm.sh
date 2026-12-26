@@ -39,8 +39,9 @@ cd "$work"
 mkdir -p licenses/avo
 cp LICENSE NOTICE "$avo/LICENSE-BSD-3-Clause" "$avo/README.md" licenses/avo/
 for patch in "$root"/Tools/Engine/patches/*.patch; do
-    # The hardening patches come last. The developer engine leaves them out.
-    if [[ $engine == avo-vmm-dev && ${patch##*/} == [0-9][0-9][0-9][0-9]-harden-* ]]; then break; fi
+    case "$engine:${patch##*/}" in
+        avo-vmm-dev:????-harden-*|avo-vmm:????-developer-*) continue ;;
+    esac
     patch -p1 < "$patch"
 done
 
