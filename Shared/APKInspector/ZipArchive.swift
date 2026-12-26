@@ -321,6 +321,11 @@ final class ZipArchive: Sendable {
 
   // MARK: ZIP records
 
+  /// Check the local header and payload bounds without reading the payload.
+  func checkLocalHeader(of entry: ZipEntry) throws {
+    _ = try dataOffset(of: entry)
+  }
+
   private func dataOffset(of entry: ZipEntry) throws -> UInt64 {
     let cursor = ByteCursor(try source.read(at: entry.localHeaderOffset, count: 30))
     guard try cursor.u32(at: 0) == 0x0403_4B50, try cursor.u16(at: 6) == entry.flags,

@@ -109,6 +109,22 @@
       }
     }
 
+    @Test func acceptsCompressedGameDataWithoutAManifest() throws {
+      let path = "Android/obb/\(playerPackage)/main.obb"
+      let data = Data("scene".utf8)
+      let bundle = try zip([
+        ZipFile("base.apk", try makeAPK()), ZipFile(path, data, deflated: true),
+      ])
+      try withFiles([("player.xapk", bundle)]) { urls in
+        let archive = try PackageArchive(url: urls[0])
+        #expect(archive.summary.isInstallable)
+        let file = try #require(archive.summary.obbFiles.first)
+        var contents = Data()
+        try archive.stream(file) { contents.append($0) }
+        #expect(contents == data)
+      }
+    }
+
     @Test func readsLargeExpansionSizesWithoutInflatingThePayload() throws {
       let name = String(repeating: "é", count: 125) + "a.obb"
       let size = 3 << 30
@@ -493,6 +509,36 @@
     }
 
     // MARK: Malformed input
+
+    enum HeaderDamage: CaseIterable {
+      case signature, size, truncated
+    }
+
+    @Test(arguments: HeaderDamage.allCases, [true, false])
+    func rejectsDamagedGameDataAtInspection(damage: HeaderDamage, declared: Bool) throws {
+      let path = "Android/obb/\(playerPackage)/main.obb"
+      var bundle: Data
+      if declared {
+        bundle = try xapk(expansionPath: path)
+      } else {
+        bundle = try zip([ZipFile("base.apk", try makeAPK()), ZipFile(path, Data("scene".utf8))])
+      }
+      let archive = try ZipArchive(data: bundle)
+      let entry = try #require(archive.entry(declared ? "main.obb" : path))
+      let offset = Int(entry.localHeaderOffset)
+      switch damage {
+      case .signature: bundle[offset] ^= 1
+      case .size: bundle[offset + 22] ^= 1  // Uncompressed size
+      case .truncated:
+        // The local extra field leaves the payload one byte short of its declared size.
+        bundle[offset + 28] = 1
+      }
+      try withFiles([("player.xapk", bundle)]) { urls in
+        #expect(throws: PackageError.malformed("The game data in this file is damaged.")) {
+          try PackageArchive(url: urls[0])
+        }
+      }
+    }
 
     enum Damage: CaseIterable {
       case plainText, truncated, noManifest, changedManifest, encrypted, unknownCompression

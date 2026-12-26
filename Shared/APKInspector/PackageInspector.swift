@@ -899,6 +899,11 @@ public final class PackageArchive: Sendable {
       guard entries.insert(entry.path).inserted, names.insert(key).inserted else {
         throw PackageError.malformed("The XAPK lists a game data file twice.")
       }
+      do {
+        try archive.checkLocalHeader(of: entry)
+      } catch PackageError.malformed {
+        throw PackageError.malformed("The game data in this file is damaged.")
+      }
       files.append(
         OBBFile(entryPath: entry.path, destination: directory + name, size: entry.uncompressedSize))
     }
