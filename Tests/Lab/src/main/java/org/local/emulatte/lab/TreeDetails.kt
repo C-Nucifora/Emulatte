@@ -72,7 +72,7 @@ fun treeDetails(context: Context) = LinearLayout(context).apply {
     addView(result)
     addView(TextView(context).apply {
         isSingleLine = true
-        text = "x".repeat(4097)
+        text = "x".repeat(16_385)
     })
     val french = Configuration(context.resources.configuration).apply { setLocale(Locale.FRENCH) }
     addView(ComposeView(context.createConfigurationContext(french)).apply {

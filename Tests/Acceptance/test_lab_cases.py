@@ -124,7 +124,7 @@ class CasesTest(unittest.TestCase):
                 actions=[dict(id=1, label="terms"), dict(id=2, label="help")],
                 links=[dict(start=16, end=21, action=1), dict(start=8, end=12, action=2)])
             add("text", "", value=self.status)
-            add("text", "", value="x" * 4096, truncated=True)
+            add("text", "", value="x" * 16_384, truncated=True)
             add("switch", "Alerts", roleDescription="Changer")
             add("tab", "Delivery", roleDescription="Onglet")
         elif self.kind.endswith("-list"):
