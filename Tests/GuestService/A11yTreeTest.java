@@ -1,6 +1,8 @@
 package org.local.emulatte.guest;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.function.Consumer;
 
@@ -560,7 +562,7 @@ final class A11yTreeTest {
             }
             check(build(many).truncated());
             equal(A11yTree.MAX_NODES, build(many).nodes().size());
-            many = java.util.Arrays.copyOf(many, many.length - 1);
+            many = Arrays.copyOf(many, many.length - 1);
             check(!build(many).truncated());
 
             A11yNode top = text(1, "x");
@@ -583,6 +585,54 @@ final class A11yTreeTest {
             check(build(wordy).truncated());
             equal(1 + A11yTree.MAX_TEXT_BYTES / A11yTree.MAX_STRING_BYTES,
                     build(wordy).nodes().size());
+        });
+        test("limit: the last node spends only the text left for the snapshot", () -> {
+            // Leave 100 bytes for a node that has far more in every field.
+            A11yNode[] nodes = new A11yNode[A11yTree.MAX_TEXT_BYTES / A11yTree.MAX_STRING_BYTES + 2];
+            int last = nodes.length - 2;
+            for (int i = 0; i < last; i++) {
+                nodes[i] = text(i + 1, "x".repeat(A11yTree.MAX_STRING_BYTES - (i == 0 ? 100 : 0)));
+            }
+            nodes[last + 1] = text(last + 2, "Little room");
+            String emoji = "😀".repeat(100);
+            for (String start : List.of("", "a", "é", "語")) {
+                A11yNode node = nodes[last] = text(last + 1, start + emoji);
+                node.hint = node.state = node.tooltip = node.containerTitle = "é".repeat(100);
+                node.customActions.add(new A11yNode.CustomAction(0x7f000001, "Archive"));
+                node.addLink(0, start.length() + 2, () -> true);
+                A11yTree.Snapshot tree = build(nodes);
+                A11yTree.Item item = tree.nodes().get(last + 1);
+                check(tree.truncated() && item.truncated && item.node == node);
+                int room = 100 - start.getBytes(StandardCharsets.UTF_8).length;
+                equal(start + emoji.substring(0, room / 4 * 2), item.value);
+                check(sent(tree) <= A11yTree.MAX_TEXT_BYTES);
+                check(sent(tree) > A11yTree.MAX_TEXT_BYTES - 4);
+                check(item.customActions.isEmpty() && node.offeredLinks == 0);
+            }
+        });
+        test("limit: an action needs room for itself and some of its label", () -> {
+            A11yNode[] nodes = new A11yNode[A11yTree.MAX_TEXT_BYTES / A11yTree.MAX_STRING_BYTES + 1];
+            int last = nodes.length - 1;
+            for (int i = 0; i < last; i++) {
+                nodes[i] = text(i + 1, "x".repeat(A11yTree.MAX_STRING_BYTES - (i == 0 ? 102 : 0)));
+            }
+            // Each action costs 40 bytes besides its label.
+            for (int left : new int[] {3, 4, 8, 49}) {
+                A11yNode node = nodes[last] = text(last + 1, "x".repeat(102 - 40 - left));
+                node.addLink(0, 1, () -> true);
+                node.customActions.add(new A11yNode.CustomAction(0x7f000001, "😀😀"));
+                A11yTree.Snapshot tree = build(nodes);
+                A11yTree.Item item = tree.nodes().get(last + 1);
+                equal(switch (left) {
+                    case 3 -> "";
+                    case 4 -> "😀";
+                    case 8 -> "😀😀";
+                    default -> "😀😀x";
+                }, String.join("", item.customActions.stream().map(A11yNode.CustomAction::label).toList()));
+                equal(left == 49 ? 1 : 0, node.offeredLinks);
+                equal(left < 49, item.truncated);
+                check(sent(tree) <= A11yTree.MAX_TEXT_BYTES);
+            }
         });
         test("limit: a long string ends on a whole character", () -> {
             // Four bytes each, after one byte that puts the limit inside a character.
@@ -1413,6 +1463,22 @@ final class A11yTreeTest {
 
     static A11yTree.Snapshot build(A11yNode... views) {
         return A11yTree.build(List.of(window(views)), new A11yIds(), false);
+    }
+
+    /** The text of a snapshot as its budget counts it. */
+    private static int sent(A11yTree.Snapshot tree) {
+        int bytes = 0;
+        for (A11yTree.Item item : tree.nodes()) {
+            for (String text : Arrays.asList(item.label, item.value, item.hint, item.state,
+                    item.help, item.error, item.roleDescription, item.paneTitle,
+                    item.containerTitle)) {
+                bytes += text == null ? 0 : text.getBytes(StandardCharsets.UTF_8).length;
+            }
+            for (A11yNode.CustomAction action : item.customActions) {
+                bytes += 40 + action.label().getBytes(StandardCharsets.UTF_8).length;
+            }
+        }
+        return bytes;
     }
 
     private static A11yNode table(long id) {

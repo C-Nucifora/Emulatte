@@ -1034,7 +1034,7 @@ The code logs no text, description or value from any app. It logs the class name
 | Nodes in a snapshot | 1,500 | Keeps snapshots small. The rest are left out. |
 | Depth in a snapshot | 32 | Same. A window is depth 1. Folded layouts do not count. |
 | One string | 4 KiB of UTF-8 | Cut at a whole character. |
-| All text in a snapshot | 1 MiB of UTF-8 | Keeps the escaped frame under the Mac's 16 MiB. Later nodes are left out. Each custom action counts 40 bytes besides its label. |
+| All text in a snapshot | 1 MiB of UTF-8 | Keeps the escaped frame under the Mac's 16 MiB. The last node gets what is left, cut at a whole character, and later nodes are left out. Each custom action counts 40 bytes besides its label. |
 | Views read for a snapshot | 6,000 | Ends the reading of an app that never runs out of virtual views. |
 | Depth read | 100 | The later steps recurse to this depth. |
 | Unanswered call | 5 seconds, once per window | Android's own limit for one call to an app. The guest then stops asking for that window's views, sends what it has and tries again. |

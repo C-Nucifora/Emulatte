@@ -46,7 +46,7 @@ final class A11yActions {
     static boolean canWrite(String text, boolean secret, CharSequence current) {
         // A queued edit may race an appending writer. Never replace a value we could not send.
         if (current != null && (current.length() > A11yTree.MAX_STRING_BYTES
-                || A11yTree.prefix(current.toString()).length() != current.length())) {
+                || A11yTree.prefix(current.toString(), A11yTree.MAX_STRING_BYTES).length() != current.length())) {
             return false;
         }
         return !secret || text.indexOf('\u2022') < 0;

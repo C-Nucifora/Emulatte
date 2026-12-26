@@ -42,7 +42,7 @@ final class A11yAnnouncements {
         if (item.node.live != 0) {
             StringBuilder text = new StringBuilder();
             read(item, text);
-            String now = A11yTree.prefix(text.toString());
+            String now = A11yTree.prefix(text.toString(), A11yTree.MAX_STRING_BYTES);
             texts.put(item.id, now);
             if (known && !now.isEmpty() && !now.equals(mTexts.get(item.id))) {
                 if (!sender.send(new Announcement(now, item.node.live == 2))) {
