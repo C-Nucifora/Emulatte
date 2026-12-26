@@ -743,7 +743,7 @@ The engine takes a line only if this is all of its text after the kernel's time 
 
 ### Sound timing
 
-Set `AVO_VMM_SOUND_TIMING=1` in the engine's environment to find out where the time goes when Android starts to play. It is off by default and changes nothing about the sound. The engine logs one line per start after the first data callback and the transfer of the opening audio to Core Audio. If playback ends sooner, the line shows how far it got.
+Set `AVO_VMM_SOUND_TIMING=1` in the engine's environment to find out where the time goes when Android starts to play. It is off by default and changes nothing about the sound. The engine logs a startup line after the first data callback and the transfer of the opening audio to Core Audio. If playback ends sooner, the line shows how far it got.
 
 ```text
 [vmm] sound: playback startup period-ms 21 ms-from-start prepare -12 tx -3 first-period 121 worker -11 ...
@@ -751,9 +751,15 @@ Set `AVO_VMM_SOUND_TIMING=1` in the engine's environment to find out where the t
 
 The numbers are whole milliseconds from Android's start command, and `-` means that it didn't happen. `prepare` and `tx` can come before it. `callback` is the first buffer that Core Audio gave back, and `data-callback` the first one with sound from Android. A buffer comes back when it is free again, which is not exactly when somebody hears it. `drops` counts the periods lost until then, by reason. The line holds no sound and no names.
 
-PREPARE starts opening the output on a worker. START starts the guest clock. If the output is still opening, the engine saves up to 600 ms of whole periods in memory and keeps returning messages to Android. At 48 kHz stereo with 1,024 frames per period, 28 periods fit (112 KiB). When full, it drops the newest arrival. STOP and RELEASE discard the saved audio and close the output, even without START.
+PREPARE starts a worker that owns the output queue. Only the worker calls Core Audio for playback. START starts the guest clock. If START never comes, the watchdog retires the unused output after one second, checking every 100 ms. A later START opens another output. An open already inside Core Audio may take longer to return. Its worker closes the stale queue when it returns.
 
-`backlog-periods` counts periods saved while opening. `drained` gives the time in milliseconds from START when the last of those periods entered Core Audio. A dash means there was nothing to drain or the transfer did not complete successfully. Later periods can still be waiting behind them. `waiting-bytes` gives the number of bytes still waiting outside Core Audio at the last pump. Continuous sound can stay late until a gap. The guest's `latency_bytes` includes those waiting bytes and guest audio in buffers Core Audio has yet to return. It excludes lead-in silence and hardware delay.
+If the output is still opening, the engine saves up to 600 ms of whole periods in memory and keeps returning messages to Android. At 48 kHz stereo with 1,024 frames per period, 28 periods fit (112 KiB). When full, it drops the newest arrival. STOP and RELEASE discard the saved audio and close the output, even without START.
+
+`backlog-periods` counts periods saved while opening. `drained` gives the time in milliseconds from START when the last of those periods entered Core Audio. A dash means there was nothing to drain or the transfer did not complete successfully. Later periods can still be waiting behind them. `waiting-bytes` gives the number of bytes still waiting outside Core Audio at the last pump. The engine samples `latency_bytes` when it completes the guest descriptor, including a held one. It counts waiting audio and guest PCM in buffers reserved for the output worker or still with Core Audio. It excludes lead-in silence and hardware delay.
+
+For a delayed start, look for a second line, `playback caught up`. It gives milliseconds from installation, periods skipped, bytes waiting and device queue depth before the next live period. A gap can let the backlog drain without losing sound. If new periods keep arriving after 1.2 seconds of playback ticks and the opening periods have been submitted, the engine drops the remaining backlog in one cut. It skips incoming periods until the next one fits at the usual lead-in depth. At 48 kHz with 1,024-frame periods that depth is two periods. The cut can sound like a jump in music or speech. This count is separate from startup drops.
+
+For the listening test, use a short clip with a distinct first click and a separate continuous clip with timed flashes and clicks. Check the first click on ten cold starts. For a start with a backlog, check the recording and the recovery line together. With regular callbacks the extra delay should be gone within two seconds of installation. A returned buffer alone cannot confirm this.
 
 For a local development build, quit the app and run `env -u AVO_VMM_MUTE AVO_VMM_SOUND_TIMING=1 build/Emulatte.app/Contents/MacOS/Emulatte`. Select the rebuilt local engine and check the instance's `engine.log`. The release app filters these variables out.
 

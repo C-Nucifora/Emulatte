@@ -4,13 +4,13 @@ Date: Sat, 26 Dec 2026 03:40:03 +0000
 Subject: [PATCH] prepare playback early and save opening audio
 
 ---
- engine/hvf/vmm/src/virtio/sound.rs          | 713 ++++++++++++++------
- engine/hvf/vmm/src/virtio/sound/playback.rs | 212 ++++++
- 2 files changed, 724 insertions(+), 201 deletions(-)
+ engine/hvf/vmm/src/virtio/sound.rs          | 741 ++++++++++++++------
+ engine/hvf/vmm/src/virtio/sound/playback.rs | 317 +++++++++
+ 2 files changed, 858 insertions(+), 200 deletions(-)
  create mode 100644 engine/hvf/vmm/src/virtio/sound/playback.rs
 
 diff --git a/engine/hvf/vmm/src/virtio/sound.rs b/engine/hvf/vmm/src/virtio/sound.rs
-index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..f1aa216c583cbe4ef417c3a964d639113edafaa8 100644
+index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..d71a6a7dc5c4faf31ed8a0fc5e5968a5e7673bbe 100644
 --- a/engine/hvf/vmm/src/virtio/sound.rs
 +++ b/engine/hvf/vmm/src/virtio/sound.rs
 @@ -23,8 +23,10 @@
@@ -33,7 +33,7 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..f1aa216c583cbe4ef417c3a964d63911
 +mod playback;
  pub mod tap;
  
-+use playback::{Backlog, Submission};
++use playback::{Action, Backlog, Recovery, Submission};
 +
  use super::queue::{Chain, Queue};
  use super::{Active, Interrupt, VirtioDevice};
@@ -46,15 +46,16 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..f1aa216c583cbe4ef417c3a964d63911
  use std::time::{Duration, Instant};
  
  pub const TYPE_SOUND: u16 = 25;
-@@ -99,6 +104,7 @@ const HOLD_LIMIT: Duration = Duration::from_secs(1);
+@@ -98,6 +103,8 @@ const HOLD_LIMIT: Duration = Duration::from_secs(1);
+ /// with periods in it may go without playing one before it is replaced.
  const WATCH_INTERVAL: Duration = Duration::from_millis(100);
  const STALL_LIMIT: Duration = Duration::from_millis(500);
- /// A Core Audio start that takes longer than this goes into the log.
++/// Some drivers close a prepared stream without STOP or RELEASE.
 +const PREPARE_LIFETIME: Duration = Duration::from_secs(1);
+ /// A Core Audio start that takes longer than this goes into the log.
  const SLOW_START: Duration = Duration::from_millis(250);
  
- #[derive(Clone, Copy)]
-@@ -123,6 +129,11 @@ impl Params {
+@@ -123,6 +130,11 @@ impl Params {
          ((MAX_QUEUED.as_secs_f64() / self.period().as_secs_f64()).ceil() as usize).clamp(2, 8)
      }
  
@@ -66,7 +67,7 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..f1aa216c583cbe4ef417c3a964d63911
      /// The lead-in in whole periods.
      fn lead_in_periods(&self) -> usize {
          ((LEAD_IN.as_secs_f64() / self.period().as_secs_f64()).ceil() as usize).clamp(1, 8)
-@@ -142,11 +153,10 @@ impl Params {
+@@ -142,11 +154,10 @@ impl Params {
      }
  }
  
@@ -81,7 +82,7 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..f1aa216c583cbe4ef417c3a964d63911
      since: Instant,
  }
  
-@@ -179,6 +189,9 @@ struct Startup {
+@@ -179,6 +190,9 @@ struct Startup {
      first_enqueue: Option<Instant>,
      first_callback: Option<Instant>,
      first_data: Option<Instant>,
@@ -91,7 +92,7 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..f1aa216c583cbe4ef417c3a964d63911
      no_queue: u64,
      full: u64,
      enqueue_errors: u64,
-@@ -202,12 +215,12 @@ impl Startup {
+@@ -202,12 +216,12 @@ impl Startup {
          format!(
              "[vmm] sound: playback startup period-ms {} ms-from-start prepare {} tx {} first-period {} \
               worker {} created {} allocated {} lead-in {} started {} installed {} enqueued {} callback {} \
@@ -106,7 +107,7 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..f1aa216c583cbe4ef417c3a964d63911
          )
      }
  
-@@ -223,7 +236,7 @@ impl Startup {
+@@ -223,7 +237,7 @@ impl Startup {
  struct Stats {
      received: u64,
      played: u64,
@@ -115,7 +116,15 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..f1aa216c583cbe4ef417c3a964d63911
      dropped: u64,
      held: u64,
      restarts: u64,
-@@ -252,12 +265,28 @@ struct Stream {
+@@ -245,19 +259,35 @@ struct Stream {
+     started: bool,
+     /// The guest's I/O messages, oldest first.
+     pending: VecDeque<Chain>,
+-    /// The last message the guest had in flight, done but not handed back.
++    /// The last message waits for the next one before we write its status.
+     held: Option<Held>,
+     /// Recorded bytes the guest has not taken yet.
+     captured: VecDeque<u8>,
      /// Capture hands over silence until the slack is recorded again.
      priming: bool,
      audio: Option<Audio>,
@@ -144,7 +153,7 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..f1aa216c583cbe4ef417c3a964d63911
      fn begin_playback(&mut self) {
          if timing() {
              let startup = self.startup.get_or_insert_with(Box::default);
-@@ -268,6 +297,9 @@ impl Stream {
+@@ -268,6 +298,9 @@ impl Stream {
  
      fn clear_recording(&mut self) {
          self.captured.clear();
@@ -154,21 +163,23 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..f1aa216c583cbe4ef417c3a964d63911
          self.priming = true;
      }
  
-@@ -281,7 +313,13 @@ impl Stream {
+@@ -281,7 +314,15 @@ impl Stream {
  /// Audio has no device.
  struct Audio {
      id: u64,
 +    // Only capture publishes a queue pointer. Playback stays on its owner thread.
      queue: Option<QueueRef>,
 +    output: Option<mpsc::Sender<OutputJob>>,
++    recovery: Option<Recovery>,
 +    created: Instant,
++    installed: Instant,
 +    failed: bool,
 +    // Guest PCM reserved for output and not yet returned for reuse.
 +    in_flight: u32,
      idle: Vec<BufferRef>,
      /// Every buffer of the queue; those not idle are queued.
      total: usize,
-@@ -292,13 +330,20 @@ struct Audio {
+@@ -292,13 +333,21 @@ struct Audio {
  }
  
  impl Audio {
@@ -184,13 +195,14 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..f1aa216c583cbe4ef417c3a964d63911
      fn new(id: u64, tag: Option<Arc<Tag>>) -> Audio {
 -        Audio { id, queue: None, idle: Vec::new(), total: 0, heard: Instant::now(), _tag: tag }
 +        Audio {
-+            id, queue: None, output: None, created: Instant::now(), failed: false, in_flight: 0,
++            id, queue: None, output: None, recovery: None, created: Instant::now(), installed: Instant::now(),
++            failed: false, in_flight: 0,
 +            idle: Vec::new(), total: 0, heard: Instant::now(), _tag: tag,
 +        }
      }
  }
  
-@@ -385,6 +430,7 @@ impl Microphone {
+@@ -385,6 +434,7 @@ impl Microphone {
  
  pub struct Sound {
      state: Arc<Mutex<State>>,
@@ -198,7 +210,7 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..f1aa216c583cbe4ef417c3a964d63911
      recording: Option<Box<dyn Fn() + Send>>,
      streams: Option<Box<dyn Fn(&'static str, bool) + Send>>,
      /// What `streams` last heard of each stream.
-@@ -406,6 +452,9 @@ impl Sound {
+@@ -406,6 +456,9 @@ impl Sound {
                  // The watchdog counts from now: a paused queue plays nothing.
                  audios.filter_map(|audio| {
                      audio.heard = Instant::now();
@@ -208,7 +220,7 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..f1aa216c583cbe4ef417c3a964d63911
                      audio.queue
                  })
                  .collect()
-@@ -423,7 +472,7 @@ impl Sound {
+@@ -423,7 +476,7 @@ impl Sound {
              true
          }));
          MICROPHONE.register(&state);
@@ -217,7 +229,7 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..f1aa216c583cbe4ef417c3a964d63911
      }
  
      /// Called whenever Android starts recording.
-@@ -521,6 +570,11 @@ impl Sound {
+@@ -521,6 +574,11 @@ impl Sound {
                  if state.streams[stream].started {
                      return status(S_BAD_MSG);
                  }
@@ -229,7 +241,7 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..f1aa216c583cbe4ef417c3a964d63911
                  state.streams[stream].params = Some(params);
                  state.streams[stream].startup = None;
                  status(S_OK)
-@@ -529,16 +583,11 @@ impl Sound {
+@@ -529,16 +587,11 @@ impl Sound {
                  let Some(stream) = word(4).map(|s| s as usize).filter(|s| *s < DIRECTIONS.len()) else { return status(S_BAD_MSG) };
                  let code = match code {
                      R_PCM_PREPARE => {
@@ -250,7 +262,7 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..f1aa216c583cbe4ef417c3a964d63911
                      }
                      R_PCM_START => self.start(stream),
                      R_PCM_STOP => {
-@@ -558,29 +607,61 @@ impl Sound {
+@@ -558,29 +611,62 @@ impl Sound {
          }
      }
  
@@ -261,7 +273,8 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..f1aa216c583cbe4ef417c3a964d63911
 +            return;
 +        }
 +        if timing() {
-+            entry.startup.get_or_insert_with(Box::default).prepared = Some(Instant::now());
++            let first_tx = entry.startup.as_ref().and_then(|s| s.first_tx);
++            entry.startup = Some(Box::new(Startup { first_tx, prepared: Some(Instant::now()), ..Default::default() }));
 +        }
 +        let tag = new_output(&self.state, entry);
 +        drop(state);
@@ -328,7 +341,7 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..f1aa216c583cbe4ef417c3a964d63911
          }
          S_OK
      }
-@@ -593,12 +674,9 @@ impl Sound {
+@@ -593,12 +679,9 @@ impl Sound {
              return;
          }
          entry.started = true;
@@ -343,7 +356,7 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..f1aa216c583cbe4ef417c3a964d63911
      }
  
      /// Stops the stream's audio; its messages stay pending for a restart
-@@ -607,19 +685,23 @@ impl Sound {
+@@ -607,19 +690,23 @@ impl Sound {
          let (audio, startup) = {
              let mut state = self.state.lock().unwrap();
              let entry = &mut state.streams[stream];
@@ -374,7 +387,7 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..f1aa216c583cbe4ef417c3a964d63911
              }
          }
      }
-@@ -631,13 +713,10 @@ impl Sound {
+@@ -631,13 +718,10 @@ impl Sound {
          let entry = &mut streams[stream];
          entry.captured.clear();
          entry.startup = None;
@@ -389,7 +402,7 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..f1aa216c583cbe4ef417c3a964d63911
              for chain in pending {
                  finish(active, queue, chain, &[]);
              }
-@@ -694,16 +773,16 @@ fn pcm_info(stream: usize) -> [u8; 32] {
+@@ -694,16 +778,16 @@ fn pcm_info(stream: usize) -> [u8; 32] {
  }
  
  /// Writes `data` and a status into the message; returns the bytes written.
@@ -409,7 +422,7 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..f1aa216c583cbe4ef417c3a964d63911
      active.complete(queue, chain.head, written);
  }
  
-@@ -725,32 +804,26 @@ fn finish(active: &mut Active, queue: usize, chain: Chain, data: &[u8]) {
+@@ -725,32 +809,26 @@ fn finish(active: &mut Active, queue: usize, chain: Chain, data: &[u8]) {
  /// into ALSA: -1") while its mixer runs on in silence until the stream is
  /// closed. With one period always out the position cannot go all the way.
  fn hand_back(active: &mut Active, queue: usize, stream: &mut Stream, chain: Chain, data: &[u8]) {
@@ -454,7 +467,7 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..f1aa216c583cbe4ef417c3a964d63911
      }
  }
  
-@@ -762,63 +835,87 @@ fn release_stale(active: &mut Active, queue: usize, stream: &mut Stream) {
+@@ -762,63 +840,108 @@ fn release_stale(active: &mut Active, queue: usize, stream: &mut Stream) {
      }
  }
  
@@ -495,26 +508,45 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..f1aa216c583cbe4ef417c3a964d63911
 -                        enqueue_failed = true;
 -                        audio.idle.push(buffer);
 -                    }
--                }
--            }
--        } else if audio.queue.is_none() {
--            tap::played(id, params.rate, params.channels, pcm);
 +    let pcm = &pcm[..pcm.len().min(params.period_bytes as usize)];
 +    if pcm.is_empty() || stream.audio.is_none() {
 +        stream.stats.dropped += 1;
 +        if let Some(times) = stream.startup.as_mut().filter(|s| s.first_data.is_none()) {
 +            times.other += 1;
-         }
++        }
 +    } else {
 +        pump(stream, params, Some(pcm));
-     }
--    if !queued {
--        stream.stats.dropped += 1;
++    }
 +    hand_back(active, TX, stream, chain, &[]);
 +}
 +
 +fn pump(stream: &mut Stream, params: Params, pcm: Option<&[u8]>) {
 +    let Some(audio) = stream.audio.as_mut() else { return };
++    let queued = audio.queued();
++    if let Some(recovery) = &mut audio.recovery {
++        match recovery.tick(&mut stream.backlog, params.period(), queued, params.lead_in_periods(), pcm.is_some()) {
++            Action::Skip(count) => {
++                stream.stats.dropped += count as u64;
++                if let Some(times) = stream.startup.as_mut() {
++                    times.waiting_bytes = 0;
++                }
++                return;
++            }
++            Action::CaughtUp { total, discarded } => {
++                stream.stats.dropped += discarded as u64;
++                audio.recovery = None;
++                if timing() {
++                    let elapsed = audio.installed.elapsed().as_millis();
++                    eprintln!("[vmm] sound: playback caught up ms-from-install {elapsed} skipped-periods {total} waiting-bytes 0 queued-periods {queued}");
+                 }
+             }
+-        } else if audio.queue.is_none() {
+-            tap::played(id, params.rate, params.channels, pcm);
++            Action::Continue => {}
+         }
+     }
+-    if !queued {
+-        stream.stats.dropped += 1;
 +    let progress = stream.backlog.pump(pcm, params.backlog_capacity(), |data| audio.submit(params, data));
 +    stream.stats.dropped += (progress.no_queue + progress.full + progress.errors) as u64;
 +    if let Some(times) = stream.startup.as_mut() {
@@ -571,13 +603,13 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..f1aa216c583cbe4ef417c3a964d63911
 +            }
 +            std::ptr::copy_nonoverlapping(pcm.as_ptr(), (*buffer.0).data as *mut u8, pcm.len());
 +            (*buffer.0).size = pcm.len() as u32;
-         }
++        }
 +        // Buffer ownership passes to the worker, then to Core Audio until
 +        // the callback. At most the allocated buffer pool can be outstanding.
 +        if output.send(OutputJob::Play(buffer, dry)).is_err() {
 +            self.idle.push(buffer);
 +            return Submission::Error;
-+        }
+         }
 +        if dry {
 +            self.heard = Instant::now();
 +        }
@@ -588,7 +620,7 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..f1aa216c583cbe4ef417c3a964d63911
  }
  
  /// Hands a period to the Mac's queue. One for a queue that ran dry starts
-@@ -919,12 +1016,12 @@ fn spawn_clock(state: &Arc<Mutex<State>>, stream: usize, id: u64, params: Params
+@@ -919,12 +1042,12 @@ fn spawn_clock(state: &Arc<Mutex<State>>, stream: usize, id: u64, params: Params
              let mut state = state.lock().unwrap();
              let State { active, streams, .. } = &mut *state;
              let entry = &mut streams[stream];
@@ -603,7 +635,7 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..f1aa216c583cbe4ef417c3a964d63911
              } else {
                  record_period(active, entry, params, MICROPHONE.allowed());
                  report_stats(entry, CAPTURE);
-@@ -933,17 +1030,17 @@ fn spawn_clock(state: &Arc<Mutex<State>>, stream: usize, id: u64, params: Params
+@@ -933,17 +1056,17 @@ fn spawn_clock(state: &Arc<Mutex<State>>, stream: usize, id: u64, params: Params
      });
  }
  
@@ -627,7 +659,7 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..f1aa216c583cbe4ef417c3a964d63911
      let _ = std::thread::Builder::new().name("avo-speaker".into()).spawn(move || {
          let began = Instant::now();
          let mut opening = timing().then(|| Opening { worker: Some(began), ..Default::default() });
-@@ -951,6 +1048,7 @@ fn open_speaker(state: Arc<Mutex<State>>, id: u64, params: Params, tag: Arc<Tag>
+@@ -951,6 +1074,7 @@ fn open_speaker(state: Arc<Mutex<State>>, id: u64, params: Params, tag: Arc<Tag>
              if muted() {
                  unsafe { AudioQueueSetParameter(queue.0, QUEUE_VOLUME, 0.0) };
              }
@@ -635,7 +667,7 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..f1aa216c583cbe4ef417c3a964d63911
              for _ in 0..params.lead_in_periods() {
                  let Some(buffer) = buffers.pop() else { break };
                  unsafe {
-@@ -968,12 +1066,16 @@ fn open_speaker(state: Arc<Mutex<State>>, id: u64, params: Params, tag: Arc<Tag>
+@@ -968,12 +1092,16 @@ fn open_speaker(state: Arc<Mutex<State>>, id: u64, params: Params, tag: Arc<Tag>
              if let Some(times) = &mut opening {
                  times.lead_in = Some(Instant::now());
              }
@@ -653,7 +685,7 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..f1aa216c583cbe4ef417c3a964d63911
                  status => {
                      unsafe { AudioQueueDispose(queue.0, 1) };
                      Err(status)
-@@ -985,55 +1087,116 @@ fn open_speaker(state: Arc<Mutex<State>>, id: u64, params: Params, tag: Arc<Tag>
+@@ -985,55 +1113,120 @@ fn open_speaker(state: Arc<Mutex<State>>, id: u64, params: Params, tag: Arc<Tag>
          } else if debug() {
              eprintln!("[vmm] sound: output queue up in {:.1} ms", began.elapsed().as_secs_f64() * 1000.0);
          }
@@ -675,6 +707,13 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..f1aa216c583cbe4ef417c3a964d63911
 -                audio.heard = Instant::now();
 -                if let Some(startup) = entry.startup.as_mut() {
 -                    startup.installed = Some(audio.heard);
+-                }
+-                let _ = active;
+-                drop(guard);
+-                // Paused while it opened: the gate's resume starts it again
+-                // (and should the two cross, the watchdog does).
+-                if crate::pause::is_paused() {
+-                    unsafe { AudioQueuePause(queue.0) };
 +            Ok((queue, buffers, total)) => {
 +                let receiver = install_output(&state, id, params, opening, buffers, total);
 +                drop(state);
@@ -686,13 +725,6 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..f1aa216c583cbe4ef417c3a964d63911
 +                        OutputJob::Drained => 0,
 +                    });
                  }
--                let _ = active;
--                drop(guard);
--                // Paused while it opened: the gate's resume starts it again
--                // (and should the two cross, the watchdog does).
--                if crate::pause::is_paused() {
--                    unsafe { AudioQueuePause(queue.0) };
--                }
 -                spawn_watchdog(&state, id);
 -            }
 -            Ok((queue, _)) => {
@@ -749,9 +781,13 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..f1aa216c583cbe4ef417c3a964d63911
 +        let _ = sender.send(OutputJob::Pause(true));
 +    }
 +    audio.output = Some(sender);
++    if entry.backlog.bytes != 0 {
++        audio.recovery = Some(Recovery::default());
++    }
 +    audio.total = total;
 +    audio.idle.extend(buffers);
 +    audio.heard = Instant::now();
++    audio.installed = audio.heard;
 +    if let Some(startup) = entry.startup.as_mut() {
 +        if let Some(times) = opening {
 +            startup.opening = times;
@@ -804,7 +840,7 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..f1aa216c583cbe4ef417c3a964d63911
  /// Watches one playback run on a queue: a queue that stops handing buffers
  /// back while it has some to play (Core Audio lost its device, or its
  /// callbacks stalled) is replaced by a new one. The guest never waits for it
-@@ -1046,19 +1209,20 @@ fn spawn_watchdog(state: &Arc<Mutex<State>>, id: u64) {
+@@ -1046,19 +1239,20 @@ fn spawn_watchdog(state: &Arc<Mutex<State>>, id: u64) {
          let mut guard = state.lock().unwrap();
          let State { active, streams, .. } = &mut *guard;
          let entry = &mut streams[PLAYBACK];
@@ -830,7 +866,7 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..f1aa216c583cbe4ef417c3a964d63911
                  let startup = entry.startup.take().unwrap();
                  drop(guard);
                  startup.report();
-@@ -1067,24 +1231,12 @@ fn spawn_watchdog(state: &Arc<Mutex<State>>, id: u64) {
+@@ -1067,24 +1261,12 @@ fn spawn_watchdog(state: &Arc<Mutex<State>>, id: u64) {
          }
          let Some(params) = entry.params else { return };
          eprintln!("[vmm] sound: the Mac's audio output played nothing for {} ms; opening it again", silent.as_millis());
@@ -859,7 +895,7 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..f1aa216c583cbe4ef417c3a964d63911
          return;
      });
  }
-@@ -1121,7 +1273,7 @@ fn report_stats(stream: &mut Stream, kind: usize) {
+@@ -1121,7 +1303,7 @@ fn report_stats(stream: &mut Stream, kind: usize) {
          );
          return;
      }
@@ -868,7 +904,7 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..f1aa216c583cbe4ef417c3a964d63911
      let stats = &mut stream.stats;
      eprintln!(
          "[vmm] sound: playback received {} played {} dropped {} held {} restarts {} longest-wait {:.1} ms; pending {} queued {} held-now {} idle {idle} queue {queued}",
-@@ -1452,6 +1604,7 @@ extern "C" fn played(user: *mut c_void, _queue: AudioQueueRef, buffer: *mut Audi
+@@ -1452,6 +1634,7 @@ extern "C" fn played(user: *mut c_void, _queue: AudioQueueRef, buffer: *mut Audi
      }
      // The clock handed its period back already; this is for recordings.
      if !lead_in {
@@ -876,7 +912,7 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..f1aa216c583cbe4ef417c3a964d63911
          if let Some(params) = stream.params {
              let pcm = unsafe { std::slice::from_raw_parts((*buffer).data as *const u8, (*buffer).size as usize) };
              tap::played(tag.id, params.rate, params.channels, pcm);
-@@ -1468,7 +1621,10 @@ extern "C" fn recorded(user: *mut c_void, queue: AudioQueueRef, buffer: *mut Aud
+@@ -1468,7 +1651,10 @@ extern "C" fn recorded(user: *mut c_void, queue: AudioQueueRef, buffer: *mut Aud
      let mut state = state.lock().unwrap();
      let stream = &mut state.streams[tag.stream];
      let bytes = unsafe { std::slice::from_raw_parts((*buffer).data as *const u8, (*buffer).size as usize) };
@@ -888,7 +924,7 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..f1aa216c583cbe4ef417c3a964d63911
          unsafe { AudioQueueEnqueueBuffer(queue, buffer, 0, std::ptr::null()) };
      }
  }
-@@ -1575,9 +1731,9 @@ mod tests {
+@@ -1575,9 +1761,9 @@ mod tests {
          }
          assert_eq!(returned(&active), [0, 1, 2], "the guest's position must not go all the way round");
          assert!(stream.held.is_some());
@@ -900,7 +936,7 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..f1aa216c583cbe4ef417c3a964d63911
  
          // The guest sends the next period: the held one goes back first.
          stream.pending.push_back(chains.next().unwrap());
-@@ -1604,7 +1760,7 @@ mod tests {
+@@ -1604,7 +1790,7 @@ mod tests {
      }
  
      /// The clock does one period per tick whatever the Mac's queue does:
@@ -909,7 +945,7 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..f1aa216c583cbe4ef417c3a964d63911
      /// guest's next.
      #[test]
      fn the_clock_does_one_period_per_tick() {
-@@ -1613,18 +1769,164 @@ mod tests {
+@@ -1613,18 +1799,164 @@ mod tests {
          let params = Params { buffer_bytes: 64, period_bytes: 16, channels: 2, rate: 48000 };
          stream.audio = Some(Audio::new(7, None));
          stream.pending.extend(chains.into_iter().take(3));
@@ -1079,7 +1115,7 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..f1aa216c583cbe4ef417c3a964d63911
      }
  
      #[test]
-@@ -1645,7 +1947,7 @@ mod tests {
+@@ -1645,7 +1977,7 @@ mod tests {
              startup.summary(start),
              "[vmm] sound: playback startup period-ms 21 ms-from-start prepare -12 tx -3 first-period - \
               worker - created - allocated - lead-in - started - installed 355 enqueued - callback 350 \
@@ -1088,7 +1124,7 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..f1aa216c583cbe4ef417c3a964d63911
          );
      }
  
-@@ -1653,15 +1955,17 @@ mod tests {
+@@ -1653,15 +1985,17 @@ mod tests {
      fn startup_counts_only_drops_before_the_first_data_callback() {
          let (mut active, chains) = transmit();
          let mut stream = Stream { startup: Some(Box::default()), audio: Some(Audio::new(7, None)), ..Default::default() };
@@ -1111,7 +1147,7 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..f1aa216c583cbe4ef417c3a964d63911
          let startup = stream.startup.as_ref().unwrap();
          assert!(startup.first_period.is_some());
          assert!(startup.first_enqueue.is_none());
-@@ -1670,6 +1974,13 @@ mod tests {
+@@ -1670,6 +2004,13 @@ mod tests {
          assert_eq!(returned(&active), [0, 1, 2]);
      }
  
@@ -1125,7 +1161,7 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..f1aa216c583cbe4ef417c3a964d63911
      #[test]
      fn the_macs_queue_holds_whole_periods_up_to_its_limit() {
          let stock = Params { buffer_bytes: 4 * 16384, period_bytes: 16384, channels: 2, rate: 48000 };
-@@ -1872,7 +2183,7 @@ mod tests {
+@@ -1872,7 +2213,7 @@ mod tests {
          microphone.register(&state);
          let tag = Arc::new(Tag { state: Arc::downgrade(&state), stream: CAPTURE, id: 7 });
          state.lock().unwrap().streams[CAPTURE].params = Some(RECORDING);
@@ -1136,14 +1172,19 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..f1aa216c583cbe4ef417c3a964d63911
      }
 diff --git a/engine/hvf/vmm/src/virtio/sound/playback.rs b/engine/hvf/vmm/src/virtio/sound/playback.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..450785a503f734aa2ef2cabb691ad48e654eabe4
+index 0000000000000000000000000000000000000000..1c76edf9c7e29cdde6e9e8634a632c4a5e52a9fc
 --- /dev/null
 +++ b/engine/hvf/vmm/src/virtio/sound/playback.rs
-@@ -0,0 +1,212 @@
+@@ -0,0 +1,317 @@
 +//! Periods already acknowledged to the guest. The guest clock and device
 +//! callbacks can run at different rates. Never borrow a guest buffer here.
 +
 +use std::collections::VecDeque;
++use std::time::Duration;
++
++// Give even a full opening FIFO time to play before making a single cut.
++// Count active playback ticks, so a VM pause does not consume the grace.
++const RECOVERY_GRACE: Duration = Duration::from_millis(1200);
 +
 +#[derive(Default)]
 +pub(crate) struct Backlog {
@@ -1168,7 +1209,6 @@ index 0000000000000000000000000000000000000000..450785a503f734aa2ef2cabb691ad48e
 +
 +#[derive(Default)]
 +pub(crate) struct Progress {
-+    pub queued: usize,
 +    pub no_queue: usize,
 +    pub full: usize,
 +    pub errors: usize,
@@ -1176,11 +1216,46 @@ index 0000000000000000000000000000000000000000..450785a503f734aa2ef2cabb691ad48e
 +    pub drained: bool,
 +}
 +
-+impl Backlog {
-+    pub(crate) fn opening_done(&self) -> bool {
-+        self.opening == 0
-+    }
++#[derive(Default)]
++pub(crate) struct Recovery {
++    elapsed: Duration,
++    skipped: usize,
++}
 +
++pub(crate) enum Action {
++    Continue,
++    Skip(usize),
++    CaughtUp { total: usize, discarded: usize },
++}
++
++impl Recovery {
++    /// Once the saved opening has played, a continuous equal-rate source
++    /// cannot catch up by itself. Discard one contiguous range, including
++    /// the live ticks needed to let submitted buffers fall to normal depth.
++    pub(crate) fn tick(
++        &mut self, backlog: &mut Backlog, period: Duration, queued: usize, lead: usize, incoming: bool,
++    ) -> Action {
++        if backlog.periods.is_empty() && queued < lead {
++            backlog.catching_up = false;
++            return Action::CaughtUp { total: self.skipped, discarded: 0 };
++        }
++        self.elapsed += period;
++        if self.elapsed < RECOVERY_GRACE || !incoming || backlog.opening != 0 {
++            return Action::Continue;
++        }
++        let discarded = backlog.periods.len();
++        *backlog = Backlog::default();
++        self.skipped += discarded;
++        if queued >= lead {
++            self.skipped += 1;
++            Action::Skip(discarded + 1)
++        } else {
++            Action::CaughtUp { total: self.skipped, discarded }
++        }
++    }
++}
++
++impl Backlog {
 +    /// Run at installation and on every tick, even after the last guest
 +    /// write. Keep later arrivals behind saved audio. Once caught up, a full
 +    /// device resumes its usual drop policy.
@@ -1201,7 +1276,7 @@ index 0000000000000000000000000000000000000000..450785a503f734aa2ef2cabb691ad48e
 +                }
 +                Unavailable => progress.no_queue += 1,
 +                Error => progress.errors += 1,
-+                Queued => progress.queued += 1,
++                Queued => {}
 +            }
 +            self.bytes -= front.len() as u32;
 +            self.periods.pop_front();
@@ -1214,10 +1289,7 @@ index 0000000000000000000000000000000000000000..450785a503f734aa2ef2cabb691ad48e
 +        let Some(pcm) = next else { return progress };
 +        let result = blocked.unwrap_or_else(|| submit(pcm));
 +        match result {
-+            Queued => {
-+                self.catching_up = false;
-+                progress.queued += 1;
-+            }
++            Queued => self.catching_up = false,
 +            Error => progress.errors += 1,
 +            Unavailable => progress.no_queue += 1,
 +            Full if !self.catching_up => progress.full += 1,
@@ -1269,6 +1341,75 @@ index 0000000000000000000000000000000000000000..450785a503f734aa2ef2cabb691ad48e
 +    }
 +
 +    #[test]
++    fn continuous_audio_returns_to_normal_depth_in_one_cut() {
++        let mut backlog = Backlog::default();
++        let mut recovery = Recovery::default();
++        let period = Duration::from_secs_f64(1024.0 / 48000.0);
++        let mut device = VecDeque::new();
++        let mut played = Vec::new();
++        for n in 0u32..28 {
++            backlog.pump(Some(&n.to_le_bytes()), 28, |_| Submission::Opening);
++        }
++        // Installation fills the device before the next live tick.
++        backlog.pump(None, 28, |data| {
++            if device.len() == 6 { return Submission::Full }
++            device.push_back(u32::from_le_bytes(data.try_into().unwrap()));
++            Submission::Queued
++        });
++        assert_eq!((backlog.periods.len(), device.len()), (22, 6));
++        let mut caught_up = None;
++        let mut lost = 0;
++        for tick in 0..10_000u32 {
++            if let Some(n) = device.pop_front() {
++                played.push(n);
++            }
++            if caught_up.is_none() {
++                match recovery.tick(&mut backlog, period, device.len(), 2, true) {
++                    Action::Skip(count) => {
++                        lost += count;
++                        continue;
++                    }
++                    Action::CaughtUp { total, discarded } => {
++                        assert_eq!(total, lost + discarded);
++                        assert_eq!(total, 26);
++                        caught_up = Some(tick);
++                    }
++                    Action::Continue => {}
++                }
++            }
++            backlog.pump(Some(&(tick + 28).to_le_bytes()), 28, |data| {
++                if device.len() == 6 { return Submission::Full }
++                device.push_back(u32::from_le_bytes(data.try_into().unwrap()));
++                Submission::Queued
++            });
++            if tick > 94 {
++                assert_eq!(backlog.bytes, 0);
++                assert!(device.len() <= 2);
++            }
++        }
++        assert!(period * caught_up.unwrap() < Duration::from_secs(2));
++        assert!(played.iter().take(28).copied().eq(0..28));
++        assert_eq!(played.windows(2).filter(|w| w[1] != w[0] + 1).count(), 1);
++    }
++
++    #[test]
++    fn short_clip_drains_without_a_cut() {
++        let mut backlog = Backlog::default();
++        let mut recovery = Recovery::default();
++        let mut output = FakeOutput::default();
++        for n in 0..3 {
++            output.tick(&mut backlog, Some(n));
++        }
++        for _ in 0..3 {
++            output.slots = Some(1);
++            assert!(matches!(recovery.tick(&mut backlog, Duration::from_millis(20), 0, 2, false), Action::Continue));
++            output.tick(&mut backlog, None);
++        }
++        assert_eq!(output.submitted, [0, 1, 2]);
++        assert!(matches!(recovery.tick(&mut backlog, Duration::from_millis(20), 0, 2, false), Action::CaughtUp { total: 0, discarded: 0 }));
++    }
++
++    #[test]
 +    fn delayed_open_preserves_the_first_periods_and_drains_without_more_writes() {
 +        let mut backlog = Backlog::default();
 +        let mut output = FakeOutput::default();
@@ -1283,7 +1424,7 @@ index 0000000000000000000000000000000000000000..450785a503f734aa2ef2cabb691ad48e
 +        output.tick(&mut backlog, Some(5));
 +        output.slots = Some(1);
 +        assert!(output.tick(&mut backlog, Some(6)).drained);
-+        assert!(backlog.opening_done());
++        assert_eq!(backlog.opening, 0);
 +        assert_eq!(backlog.bytes, 32);
 +        output.slots = Some(2);
 +        output.tick(&mut backlog, None);
