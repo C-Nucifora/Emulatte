@@ -295,6 +295,47 @@ class CasesTest(unittest.TestCase):
         self.assertTrue(row["ordinary_masked"] and row["truncated"])
         self.assertEqual(row["since_first_snapshot_ms"], 502)
 
+    def test_browser_retries_only_unstable_samples_within_one_deadline(self):
+        args = Namespace(command="field", adb="test", timeout=10, browser=True)
+        emit = Mock()
+        watch = lab.Watch(Mock(), args, emit)
+        watch.first_snapshot_ns = 1
+        watch.seq, watch.focus = 1, 3
+        watch.nodes = {3: dict(id=3, role="textField", password=True)}
+        attempts = []
+
+        def changing(options, *command):
+            attempts.append(options.timeout)
+            if len(attempts) == 1:
+                watch.seq += 1
+                watch.nodes[3] = dict(watch.nodes[3], selected=True)
+            return "mInputStarted=false"
+
+        with patch("lab_watch.adb", changing):
+            watch.sample("revealed-focused", 3)
+        self.assertEqual(len(attempts), 2)
+        self.assertLessEqual(attempts[1], attempts[0])
+        self.assertEqual(emit.call_args.kwargs["seq"], 2)
+
+        def unstable(options, *command):
+            watch.seq += 1
+            watch.focus = None if watch.focus else 3
+            return "mInputStarted=false"
+
+        with patch("lab_watch.adb", side_effect=unstable) as dump:
+            with self.assertRaisesRegex(ValueError, "3 attempts.*seq=5"):
+                watch.sample("revealed-focused", 3)
+            self.assertEqual(dump.call_count, 3)
+
+        def locked(options, *command):
+            watch.locks += 1
+            return "mInputStarted=false"
+
+        with patch("lab_watch.adb", side_effect=locked) as dump:
+            with self.assertRaisesRegex(ValueError, "locked"):
+                watch.sample("revealed-focused", 3)
+            self.assertEqual(dump.call_count, 1)
+
     def test_fixture_steps_exclude_other_runs_displays_and_text(self):
         trace = ("7 fixture compose\n7 fixture hidden\n7 fixture compose\n7 fixture revealed\n"
                  "7 fixture click\n8 fixture hidden\n7 fixture LabOnly729\n7 start 700")

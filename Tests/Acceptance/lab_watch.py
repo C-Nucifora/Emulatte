@@ -1,6 +1,7 @@
 """A single grant owns the reader, the displayed node IDs and every action."""
 
 from contextlib import contextmanager
+from copy import copy
 import json
 import re
 import socket
@@ -162,23 +163,46 @@ class Watch:
         require(self.args.command == "field", "Use field mode to record samples")
         require(phase in ("hidden-focused", "hidden-unfocused", "revealed-focused",
                           "revealed-unfocused", "hidden-again"), "Unknown field phase")
+        attempts = 3 if getattr(self.args, "browser", False) else 1
+        options = copy(self.args)
+        if attempts > 1:
+            deadline = time.monotonic() + options.timeout
         with self.changed:
-            original = self.nodes.get(node), self.focus, self.locks
-        kind = input_type(adb(self.args, "shell", "dumpsys", "input_method"))
-        with self.changed:
-            require(not self.error and node in self.nodes
-                    and original == (self.nodes[node], self.focus, self.locks),
-                    "The field or focus changed during dumpsys. Repeat the sample.")
-            field = self.nodes[node]
-            require(field["role"] in ("textField", "textArea"), "Select a field")
-            if phase != "hidden-again":
-                require((node == self.focus) == phase.endswith("-focused"), "Unexpected focus")
-            if self.first_field is None:
-                self.first_field = node
-            other = self.nodes.get(ordinary)
-            masked = bool(other.get("password")) if other and other["role"] in (
-                "textField", "textArea") else None
-            elapsed = (time.monotonic_ns() - self.first_snapshot_ns) / 1_000_000
-            self.emit(event="sample", phase=phase, seq=self.seq, node=field, focus=self.focus,
-                      same_id=node == self.first_field, inputType=kind, truncated=self.cut,
-                      ordinary_masked=masked, since_first_snapshot_ms=elapsed)
+            locks = self.locks
+        for attempt in range(1, attempts + 1):
+            with self.changed:
+                if self.error:
+                    raise self.error
+                require(self.locks == locks, "Android locked during sampling")
+                require(node in self.nodes, f"Missing field {node} at seq={self.seq}")
+                original = self.nodes[node], self.focus
+                if attempts > 1:
+                    options.timeout = deadline - time.monotonic()
+                    if options.timeout <= 0:
+                        raise TimeoutError(f"Sampling {phase}, last seq={self.seq} focus={self.focus}")
+            kind = input_type(adb(options, "shell", "dumpsys", "input_method"))
+            with self.changed:
+                if self.error:
+                    raise self.error
+                require(self.locks == locks, "Android locked during sampling")
+                if original == (self.nodes.get(node), self.focus):
+                    self.record_sample(phase, node, ordinary, kind)
+                    return
+                require(attempt < attempts, f"Field or focus changed during dumpsys after "
+                        f"{attempt} attempts, seq={self.seq} focus={self.focus}")
+                self.emit(event="sample-retry", phase=phase, attempt=attempt, seq=self.seq)
+
+    def record_sample(self, phase, node, ordinary, kind):
+        field = self.nodes[node]
+        require(field["role"] in ("textField", "textArea"), "Select a field")
+        if phase != "hidden-again":
+            require((node == self.focus) == phase.endswith("-focused"), "Unexpected focus")
+        if self.first_field is None:
+            self.first_field = node
+        other = self.nodes.get(ordinary)
+        masked = bool(other.get("password")) if other and other["role"] in (
+            "textField", "textArea") else None
+        elapsed = (time.monotonic_ns() - self.first_snapshot_ns) / 1_000_000
+        self.emit(event="sample", phase=phase, seq=self.seq, node=field, focus=self.focus,
+                  same_id=node == self.first_field, inputType=kind, truncated=self.cut,
+                  ordinary_masked=masked, since_first_snapshot_ms=elapsed)

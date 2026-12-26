@@ -134,6 +134,7 @@ def preview(args):
             adb("reverse", "tcp:0", "tcp:<host-port>")
             shell("cmd", "package", "query-activities", "--brief", "--components",
                   "-a", "android.intent.action.VIEW", "-d", PAGE[1])
+            print("# Retry browser samples only on field or focus changes, up to three attempts.")
             inspect("browser")
             for animated in (False, True):
                 inspect("browser", True, animated)
