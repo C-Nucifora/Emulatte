@@ -111,6 +111,11 @@ struct InstanceStorageTests {
     #expect(latest.usage?.kept.allocated == 0)
   }
 
+  @Test func capacityAlsoShowsTheSetupValueInGiB() {
+    let bytes: Int64 = 64 << 30
+    #expect(InstanceStorage.capacity(bytes) == "\(InstanceStorage.formatted(bytes)) (64 GiB)")
+  }
+
   @Test func capacityAndUsageUseTheSameDecimalUnits() {
     let bytes: Int64 = 64 << 30
     let size = InstanceStorage.Size(allocated: bytes, apparent: bytes)

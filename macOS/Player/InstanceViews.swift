@@ -252,7 +252,7 @@ struct DataDiskRow<NewDisk: View>: View {
 
   var body: some View {
     if let bytes = updates.snapshot?.state.dataSize {
-      LabeledContent("Data disk capacity", value: InstanceStorage.formatted(bytes))
+      LabeledContent("Data disk capacity", value: InstanceStorage.capacity(bytes))
     } else {
       newDisk()
     }
