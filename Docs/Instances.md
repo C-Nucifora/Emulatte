@@ -120,6 +120,8 @@ A managed start takes `Manager.lock` and then `Instance.lock` before it asks whi
 
 Before removal, the app asks the engine for the state again under both app locks. It refuses to move the folder if the engine reports `held=yes`. Before renaming, removing or setting aside an instance, it checks the lock on `vm.lock`. Rename also asks the engine when available, but still works if the engine can’t run. This catches an engine still shutting down after its manager quit. A missing lock file is fine. A held lock or an error checking it leaves the folder in place.
 
+While another engine holds the selected instance, Emulatte checks again every 5 seconds. The checks stop when the engine releases it or the selection changes.
+
 State queries name the instance UUID. A passive read can see an update in progress, but only a lock holder may reconcile the record. An install offer names its instance, and a request to go back also names the pending disk number. If the selection changes, an action either finishes on its original target or stops. A late confirmation from a previous boot cannot reach the new one.
 
 ## What a start does in each state

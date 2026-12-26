@@ -74,7 +74,7 @@ struct RuntimeView: View {
             if updates.canAdopt {
               Button("Use This Android…", action: model.useThisAndroid)
             }
-            Button("Check Again", action: session.checkInstanceAgain)
+            Button(InstanceText.checkAgain, action: session.checkInstanceAgain)
           }.disabled(!session.canChangeInstance)
         } else if session.damagedInstance != nil && !updates.inUse {
           VStack(alignment: .leading, spacing: 8) {
