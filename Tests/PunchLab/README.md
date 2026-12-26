@@ -39,7 +39,7 @@ The times are caps. Nobody has measured a cycle yet. The small plan gives up con
 | --- | --- |
 | `soak` | Writes, deletes and trims, turns Android off, starts it and checks. Again and again |
 | `kill` | Kills the engine after 5 to 20 seconds of writing, deleting and trimming. Files whose `sync` had come back must be there |
-| `clone` | Clones the data disks as an update does, punches the ones in use, checks the SHA-256 of the clones, goes back to them and checks Android |
+| `clone` | Clones the data disks with `clonefile`, as an update does, and fails if macOS makes a copy instead. Punches the ones in use, checks the SHA-256 of the clones, goes back to them and checks Android |
 | `full` | Fills its own small volume while Android writes. Once it frees the space, once it kills the engine first |
 
 Each check compares the SHA-256 of files that Android must keep with the sum of what was sent. Then it runs `fsck.f2fs`, which changes nothing. That tool refuses a mounted disk, so the script freezes `/data` and lets it read through a read-only loop device.
@@ -65,14 +65,16 @@ Outside there is only `/tmp/punchlab-<random>` for sockets, the mounted volume o
 | `--floor-gb`, free space on the Mac | 20 | The same |
 | `--image-gb`, the size of the volume for `full` | 24 | The volume is full. It can't grow |
 
-The cap counts what the whole Mac writes to all its disks, also other programs. Quit those that write a lot. macOS counts data only once it reaches the disk, so the script stops up to 1 GB before the cap. A fast disk can still pass the cap by what it writes in that second, and then the run fails too. A plan that has to write more than its cap doesn't start.
+The cap counts what the whole Mac writes to all its disks, also other programs. Quit those that write a lot. Each disk has its own counter. **Don't connect or eject a disk or a disk image during a run.** If one goes away or its counter falls, nobody can say how much was written, and the run fails. A disk that comes counts with all it has written since then. The volume of `full` doesn't count, because its data also goes to the disk below it. macOS counts data only once it reaches the disk, so the script stops up to 1 GB before the cap. A fast disk can still pass the cap by what it writes in that second, and then the run fails too. The last look comes after everything has ended and gone, right before the verdict. A plan that has to write more than its cap doesn't start.
 
 ## What it ends, and what it leaves alone
 
-- **Only processes it started.** It wrote down each process number and checks that the command line still has the random name of the run. It never uses `killall`.
+- **Only processes it started.** It looks for its program with the random name of the run in the command line. It never uses `killall`. If one doesn't end, its record and all folders stay until it has.
 - **Only its own Android gets commands.** The engine gives Android a random token before it starts. Until the guest shows it, the script only asks three questions. Each later command checks the token again in the same shell and does nothing without it.
-- **Your adb devices stay out of reach.** The script has its own adb server on its own port, which looks for no phones or emulators. It connects through a port that it binds itself, and stops if it can't.
-- **The filler can't land on the Mac's disk.** `full` checks a marker on its volume before each start and each fill. It makes the filler through the open folder of the volume, not through its path. The filler takes room without writing it.
+- **Your adb devices stay out of reach.** The script has its own adb server on a socket in its own folder. USB, emulators and network discovery are off, and it stops if that server lists any device. It reaches Android through a port that it binds itself, and stops if it can't.
+- **Only its own volume is detached.** It asks which device its image has before every try, and names that device and not the folder. Another volume in the same place stays.
+- **No folder is removed across a mount.** The script looks at every folder below first, without asking `hdiutil`. If any is on another file system, nothing goes.
+- **The filler can't land on the Mac's disk.** `full` checks a marker on its volume before each start and each fill. It makes the filler through the open folder of the volume, not through its path. The filler takes room without writing it, and the script checks that the room is gone.
 
 While a run lasts, other programs on this Mac can reach the test Android through that port. It has no data of yours and no shared folder.
 
@@ -84,7 +86,9 @@ If the script itself was killed or the Mac restarted, the next start refuses and
 python3 -B Tests/PunchLab/punch_lab.py cleanup
 ```
 
-It removes only what the record names, checks each thing first and says what it couldn't remove. It keeps disks of failed runs. Add `--disks` to delete those too. It never deletes a folder that still has a volume mounted in it.
+It removes only what the record names, checks each thing first and says what it couldn't remove. It keeps disks of failed runs. Add `--disks` to delete those too.
+
+macOS can't list shared memory. The script writes down the names that the engine tells it, and removes those. The engine makes more only for a display that somebody watches. The script never does, so don't connect a window to this engine.
 
 ## What it does not cover
 
