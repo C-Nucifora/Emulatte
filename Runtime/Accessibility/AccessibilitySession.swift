@@ -21,7 +21,7 @@ public final class AccessibilitySession: ObservableObject {
   ) async throws -> Void
   private let open: Connect
   private let publish: @MainActor (UUID?) throws -> Void
-  private let ask: @MainActor () async -> Bool
+  private let ask: @MainActor (UUID) async -> Bool
   private let dismiss: @MainActor () -> Void
   private var published = false
   private var failures = 0
@@ -35,7 +35,8 @@ public final class AccessibilitySession: ObservableObject {
     record: SessionRecord, managedInstance: UUID?,
     showSettings: @escaping @MainActor () -> NSWindow?
   ) {
-    let prompt = PermissionPrompt(showSettings: showSettings)
+    let prompt = PermissionPrompt(
+      folder: managedInstance.map { InstanceSelection(id: $0).folder }, showSettings: showSettings)
     self.init(
       consent: AccessibilityConsent(managedInstance: managedInstance),
       features: { AccessibilityStream.workspaceFeatures },
@@ -52,7 +53,7 @@ public final class AccessibilitySession: ObservableObject {
     consent: AccessibilityConsent, features: @escaping AccessibilityStream.Features,
     read: @escaping @MainActor () async throws -> GuestAccessibilityStatus,
     open: @escaping Connect, publish: @escaping @MainActor (UUID?) throws -> Void,
-    ask: @escaping @MainActor () async -> Bool, dismiss: @escaping @MainActor () -> Void
+    ask: @escaping @MainActor (UUID) async -> Bool, dismiss: @escaping @MainActor () -> Void
   ) {
     self.consent = consent
     self.features = features
@@ -152,7 +153,7 @@ public final class AccessibilitySession: ObservableObject {
       else { throw CancellationError() }
       if decision == .ask {
         state = .asking
-        let answer = await ask()
+        let answer = await ask(status.instance)
         guard !Task.isCancelled, needed else { throw CancellationError() }
         consent.answer(answer, attempt: attempt)
       }
@@ -196,10 +197,12 @@ public final class AccessibilitySession: ObservableObject {
 
 @MainActor
 private final class PermissionPrompt {
+  private let folder: URL?
   private let showSettings: @MainActor () -> NSWindow?
   private var prompt: NSAlert?
 
-  init(showSettings: @escaping @MainActor () -> NSWindow?) {
+  init(folder: URL?, showSettings: @escaping @MainActor () -> NSWindow?) {
+    self.folder = folder
     self.showSettings = showSettings
   }
 
@@ -209,10 +212,10 @@ private final class PermissionPrompt {
     alert.window.sheetParent?.endSheet(alert.window)
   }
 
-  func ask() async -> Bool {
+  func ask(guest: UUID) async -> Bool {
     guard let window = showSettings(), !Task.isCancelled else { return false }
     let alert = NSAlert()
-    alert.messageText = "Share this Android instance’s text and controls with macOS?"
+    alert.messageText = InstanceText.accessibilityQuestion(folder: folder, guest: guest)
     alert.informativeText =
       AccessibilitySession.explanation
       + " In Emulatte, open Android Runtime and look under Android accessibility to change this."
