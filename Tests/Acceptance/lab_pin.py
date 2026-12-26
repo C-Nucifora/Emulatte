@@ -1,6 +1,6 @@
 """Drive the synthetic picker, public posts and PIN lock on a disposable image."""
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as WorkerTimeout
 from contextlib import contextmanager, ExitStack
 from pathlib import Path
 import re
@@ -109,7 +109,7 @@ class Worker:
                 self.step("write")
                 try:
                     return pending.result(timeout=self.args.timeout)
-                except TimeoutError as error:
+                except (TimeoutError, WorkerTimeout, socket.timeout) as error:
                     raise TimeoutError(f"Waiting for lab.bin write, status={self.step('status')}") from error
             finally:
                 if not pending.done():
