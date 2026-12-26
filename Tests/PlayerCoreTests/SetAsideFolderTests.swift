@@ -91,6 +91,9 @@ struct SetAsideFolderTests {
       try store.checkRemoval(entry, state: pending)
       let question = InstanceText.removal(kind: pending.kind, usage: nil, entry: entry)
       #expect(question.contains("Both Android versions") && question.contains("waiting update"))
+      #expect(question.contains("The folder takes up space until you empty the Trash."))
+      let ordinary = InstanceText.removal(kind: .confirmed, usage: nil, entry: entry)
+      #expect(ordinary.contains("The folder takes up space until you empty the Trash."))
       let suite = UUID().uuidString
       let defaults = try #require(UserDefaults(suiteName: suite))
       defer { defaults.removePersistentDomain(forName: suite) }
