@@ -30,7 +30,7 @@ struct MotionProfileTests {
         "at":{"x":0.5,"y":0.5},"bindings":[{"key":49}]}]}
       """
     var old = try ControlProfile.load(from: Data(file.utf8))
-    #expect(old.version == 2)
+    #expect(old.version == ControlProfile.currentVersion)
     #expect(old.controls.first?.bindings(for: .main) == [.key(49)])
     old.controls += ControlPresets.tiltSteering.profile.controls
     #expect(try ControlProfile.load(from: old.fileData()) == old)
