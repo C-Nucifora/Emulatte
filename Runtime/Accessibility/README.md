@@ -182,7 +182,8 @@ Counts and direct cell lookup still work. A high index alone costs one entry.
   An absent range leaves the current value and endpoints unknown.
 - For Compose views with a role description, the guest recognises a switch
   by its checkable state and a tab by selection, a click or a collection item.
-  This works with localised descriptions. Older views can use English role names.
+  This works with localised descriptions. Other views, including older Compose
+  versions, are matched by the English role names.
   An unnamed field can take its visible label's description or text. Keep the
   separate label view in traversal order.
 - Only `announce` events trigger speech about live regions. The window must
