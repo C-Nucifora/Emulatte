@@ -1,5 +1,6 @@
 import AppKit
 import AppLaunchers
+import EngineClient
 import Lifecycle
 import PlayerCore
 
@@ -13,6 +14,8 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
   /// The only Android that this launcher opens, from its signed Info.plist.
   private let owner: LauncherOwner
   private var controller: DisplayWindow?
+  /// The only way to the engine, unless that has named sockets.
+  private var link: ManagerLink?
   private var pending: Task<Void, Never>?
   private var waiting: NSWindow?
   private var terminating = false
@@ -146,19 +149,31 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         center.addObserver(
           self, selector: #selector(pauseCancelled(_:)), name: RuntimeManager.pauseCancelled,
           object: record.id.uuidString)
-        let apps = try await record.guest.list().apps
-        guard apps.contains(where: { $0.id == app.id }) else {
-          throw PlayerError("\(app.label) is no longer installed in this Android image.")
+        let ports: Set<Int>
+        if let service = record.service {
+          let link = try await openLink(to: service, of: record)
+          ports = try await link.occupiedPanels()
+        } else {
+          let apps = try await record.guest.list().apps
+          guard apps.contains(where: { $0.id == app.id }) else {
+            throw PlayerError("\(app.label) is no longer installed in this Android image.")
+          }
+          ports = Set(try await record.guest.displays().map(\.port))
         }
-        let ports = Set(try await record.guest.displays().map(\.port))
         try Task.checkCancellation()
         guard SessionRecord.current()?.id == record.id else {
           throw PlayerError("The Android session ended.")
         }
         let lease = try DisplayLease(session: record.id, occupiedPorts: ports)
-        let display = try DisplayWindow(
-          runtime: record.runtime, managed: record.refreshRate != nil, title: app.label,
-          lease: lease, refreshRate: record.refreshRate)
+        // The manager finds the panel by the lock, so it has to come first.
+        try await link?.request(.panel)
+        let route = record.route
+        let control = EngineControl(try await route.connect(.control))
+        try Task.checkCancellation()
+        let display = DisplayWindow(
+          runtime: record.runtime, route: route, control: control,
+          managed: record.refreshRate != nil, title: app.label,
+          lease: lease, refreshRate: record.refreshRate, link: link)
         display.sessionPublished(record.id)
         display.onClose = { [weak self] in self?.finished() }
         display.onUnlockNeeded = { [weak self] in self?.openSystem(nil) }
@@ -188,6 +203,42 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         }
       }
     }
+  }
+
+  /// Asks the manager for this launcher's own way to Android.
+  private func openLink(to service: String, of record: SessionRecord) async throws -> ManagerLink {
+    let manager = record.manager
+    let isManager: @Sendable (audit_token_t) -> Bool = { token in
+      token.process == manager
+        && EngineTrust.isManager(token, launcher: Bundle.main.infoDictionary)
+    }
+    // Waits while the manager checks this launcher's files.
+    let descriptor = try await withCheckedThrowingContinuation {
+      (continuation: CheckedContinuation<OwnedDescriptor, any Error>) in
+      DispatchQueue.global(qos: .userInitiated).async {
+        continuation.resume(
+          with: Result { try ConnectionService.connect(to: service, isManager: isManager) })
+      }
+    }
+    try Task.checkCancellation()
+    let session = record.id
+    let link = ManagerLink(descriptor) { [weak self] _ in
+      Task { @MainActor in
+        // Closed by the manager. One that this launcher closed is no longer its own.
+        guard let self, self.link != nil, self.sessionID == session else { return }
+        self.quit()
+      }
+    }
+    self.link = link
+    SessionRecord.setRoute(.passed(link), for: session)
+    return link
+  }
+
+  private func closeLink() {
+    let old = link
+    link = nil
+    old?.close()
+    if let sessionID { SessionRecord.setRoute(nil, for: sessionID) }
   }
 
   private static func openManager() -> NSRunningApplication? {
@@ -605,6 +656,7 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
 
   private func finished() {
     controller = nil
+    closeLink()
     if terminating {
       terminating = false
       NSApp.reply(toApplicationShouldTerminate: true)
