@@ -25,7 +25,7 @@ extension GuestClient {
 
   private func requestLocation(_ enabled: Bool) async throws -> GuestLocationSwitch {
     let payload = try JSONEncoder().encode(LocationRequest(enabled: enabled))
-    let socket = try GuestSocket()
+    let socket = GuestSocket()
     return try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { continuation in
         DispatchQueue.global(qos: .userInitiated).async {
