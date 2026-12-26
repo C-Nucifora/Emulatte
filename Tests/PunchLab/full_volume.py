@@ -15,6 +15,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import select
 import signal
 import subprocess
 import sys
@@ -44,15 +45,15 @@ def put(file, size, offset):
 
 
 def waiter(path):
-    """Tries one new block every 100 ms, as the engine does, and says each
-    result. The file is there already: a full volume makes no new one."""
+    """Tries one new block every 10 ms and says each result. The engine does
+    the same less often. The file is there already: a full volume makes no new one."""
     file = os.open(path, os.O_RDWR)
     while True:
         where = put(file, BLOCK, BLOCK)
         print(where or "written", time.time(), flush=True)
         if not where:
             return
-        time.sleep(0.1)
+        time.sleep(0.01)
 
 
 def fill(path):
@@ -124,7 +125,7 @@ class Image:
 
 
 def start(late):
-    return subprocess.Popen([sys.executable, "-B", __file__, "waiter", late], stdout=subprocess.PIPE, text=True)
+    return subprocess.Popen([sys.executable, "-B", __file__, "waiter", late], stdout=subprocess.PIPE, bufsize=0)
 
 
 def rounds(image, size):
@@ -138,8 +139,8 @@ def rounds(image, size):
             seconds=round(time.time() - began, 2), image_grew=image.taken() - below)
         say("on the full volume", volume=size, new_file=new_file(image.point / "new"), old_block=old_block(late))
         child = start(late)
-        first = [child.stdout.readline().split()[0] for _ in range(20)]
-        say("a waiting block", volume=size, tries=first)
+        first = [child.stdout.readline().split()[0].decode() for _ in range(20)]
+        say("a waiting block", volume=size, tries={word: first.count(word) for word in set(first)})
         if killed:
             child.send_signal(signal.SIGKILL)
             child.wait()
@@ -153,15 +154,26 @@ def rounds(image, size):
         gone = time.time()
         if killed:
             child = start(late)
-        tries, at = 0, None
-        while time.time() - gone < 60 and at is None:
-            word, when = child.stdout.readline().split()
-            tries += 1
-            at = float(when) if word == "written" else None
+        # Both from the return of the delete: when a write gets new space, and
+        # when the volume says so. Before the return is negative.
+        tries, at, told, rest = 0, None, None, b""
+        output = child.stdout.fileno()
+        while time.time() - gone < 60 and (at is None or told is None):
+            if told is None and image.free() > free * 0.9:
+                told = time.time()
+            if at is None and select.select([output], [], [], 0.002)[0]:
+                more = os.read(output, 4096)
+                if not more:
+                    raise RuntimeError("the waiting process ended")
+                *lines, rest = (rest + more).split(b"\n")
+                for word, when in map(bytes.split, lines):
+                    tries += word != b"written" or at is None
+                    at = float(when) if word == b"written" else at
         child.kill()
         child.wait()
-        say("room again" if at else "NO ROOM WITHIN A MINUTE", volume=size, killed=killed, delete_seconds=round(gone - began, 3),
-            seconds=at and round(at - began, 3), tries=tries, says_free=image.free())
+        say("room again" if at and told else "NOT ALL ROOM WITHIN A MINUTE", volume=size, killed=killed, delete_seconds=round(gone - began, 3),
+            write_after=at and round(at - gone, 3), free_told_after=told and round(told - gone, 3), tries=tries,
+            free_before=free, says_free=image.free())
 
 
 def headroom(folder, size):
