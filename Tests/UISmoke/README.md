@@ -398,7 +398,10 @@ the results.
    state that came back. Run the loop again. Reopen, select the instance in
    **Android Runtime** and choose any custom engine, images or key again.
    Start it and check that its apps and camera and network choices remain.
-6. Stop Android and repeat with **Android instances** selected. Check the
+6. Stop Android and repeat with **Android instances** selected. If a dated
+   folder has a waiting update, expect a second question naming the folder
+   and both versions. Cancel once and check the folder still exists. Repeat
+   and confirm. Any Finder copies should stay and appear in the report. Check the
    Trash for each instance, including dated folders. Their readable settings
    should be empty. Downloaded images are permanently deleted. Quit and
    verify that both saved files and their marks survived this second removal.
