@@ -2,6 +2,7 @@
 """Serve the acceptance fixture in the runtime directory owned by the manager."""
 
 import argparse
+from decimal import Decimal
 import json
 import os
 from pathlib import Path
@@ -28,7 +29,7 @@ def speaker_gain(value):
     gain = float(value)
     if not 0 <= gain <= 1:
         raise ValueError("Expected a gain from 0 to 1")
-    return gain
+    return 0.0 if gain < 0.5 / 32768 else gain
 
 
 class Watching(Exception):
@@ -167,13 +168,37 @@ class WindowSimulator(Simulator):
             words = " surfaces surface-subscriptions" if offers else ""
             return FEATURES + words
         if line == "output-level":
-            return f"gain={self.gain} mute={'on' if self.muted else 'off'}"
+            # Like the engine, print the shortest decimal without an exponent.
+            gain = format(Decimal(str(self.gain)).normalize(), "f")
+            return f"gain={gain} mute={'on' if self.muted else 'off'}"
         if line.startswith("output-gain ") or line in ("output-mute on", "output-mute off"):
+            refuse = Path(self.trace.name + ".refuse-output")
+            if refuse.exists():
+                refuse.unlink()
+                self.log(refusedOutput=line)
+                raise ValueError("speaker command refused")
             if line.startswith("output-gain "):
                 self.gain = speaker_gain(line.split(" ", 1)[1])
             else:
                 self.muted = line == "output-mute on"
             self.log(outputGain=self.gain, outputMuted=self.muted)
+            drop = Path(self.trace.name + ".drop-output")
+            if drop.exists():
+                drop.unlink()
+                self.log(droppedOutput=line)
+                raise sim.DropReply
+            hold = Path(self.trace.name + ".hold-output")
+            if hold.exists():
+                hold.unlink()
+                self.log(heldOutput=line)
+                # Control holds this lock. Let the guest receive shutdown
+                # while the reply is still outstanding.
+                self.lock.release()
+                try:
+                    self.stop.wait()
+                finally:
+                    self.lock.acquire()
+                raise sim.DropReply
             return
         if line.startswith("surface-enable 1 "):
             return
