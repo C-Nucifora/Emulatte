@@ -153,6 +153,7 @@ class Composer(Scratch):
         def install(archive, args, manifest, directory):
             # The stamp of the composer comes after the build. Before it, nothing knows the APEX.
             self.assertNotIn(self.STAMP, manifest["properties"]["system_ext"])
+            self.features = manifest["properties"]["system_ext"]["ro.emulatte.features"]
             with patch("composer.build", return_value=built) as build, \
                     patch("release.apex_name", return_value="composer"):
                 release.obtain_composer(manifest, args.work / "cache/composer")
@@ -161,7 +162,7 @@ class Composer(Scratch):
 
         def stamp(manifest, build, path, apex):
             # Stands in for remix.stamp, which reads Git.
-            manifest["properties"].setdefault("system_ext", {})
+            manifest["properties"].setdefault("system_ext", {})["ro.emulatte.features"] = "milestones"
             seen.append(apex)
 
         base = [str(self.work / "out"), "--keys", str(self.work), "--version", "1"]
@@ -177,6 +178,13 @@ class Composer(Scratch):
             os.umask(mask)
         unpinned, (option, build, stamped) = seen
         return option, build, stamped, unpinned, out.getvalue()
+
+    def test_only_the_lab_image_advertises_the_log_stream(self):
+        self.run_until_install([])
+        self.assertEqual(self.features, "milestones")
+        *_, output = self.run_until_install(["--lab-only-keep-log-stream"])
+        self.assertEqual(self.features, "milestones lab-log-stream")
+        self.assertIn("without consent", output)
 
     def test_default_is_the_composer_of_the_development_image(self):
         patches = [IMAGE / "goldfish-hwc3.patch"]

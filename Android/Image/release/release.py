@@ -44,8 +44,8 @@ def arguments(argv):
                         help="release whose rollback index this one carries, by default its own. Leave the default")
     parser.add_argument("--earlier", type=Path, action="append", default=[], metavar="FILE",
                         help="facts file or package manifest of an earlier release, whose number is taken. Repeat it")
-    parser.add_argument("--drop-log-stream", dest="keep", action="store_const", const=(), default=services.WAITING,
-                        help="stop sending Android's log to the engine, which older engines need. See services.py")
+    parser.add_argument("--lab-only-keep-log-stream", dest="keep", action="store_const", const=("seriallogging",),
+                        default=(), help="send all Android logs to the Mac without consent. Never ship this image")
     parser.add_argument("--without-system-other", dest="other", action="store_false",
                         help="leave out the compiled app code that Android copies on its first boot")
     parser.add_argument("--composer", type=Path, help="replacement Ranchu composer APEX")
@@ -201,7 +201,11 @@ def main(argv):
     # A given composer that the checkout does not pin marks the revision. One built here is pinned.
     remix.stamp(manifest, args.build, PAYLOAD, args.composer)
     variant = args.target.rsplit("-", 1)[1]
-    manifest["properties"]["system_ext"]["ro.emulatte.stock_variant"] = variant
+    props = manifest["properties"]["system_ext"]
+    props["ro.emulatte.stock_variant"] = variant
+    if args.keep:
+        props["ro.emulatte.features"] += " " + services.LAB_LOG_STREAM
+        print("Lab only. Android will send all logs to the Mac without consent.")
     print(f"Release {args.version} of stock {args.target} build {args.build}. Compiled code stays {variant}.")
     os.umask(0o022)
     args.work.mkdir(parents=True, exist_ok=True)
@@ -235,7 +239,10 @@ def main(argv):
         (args.work / f"{name}.signers.json").write_text(json.dumps(signed, indent=1, sort_keys=True) + "\n")
         print(f"Images in {output}")
         print(f"Key for the engine's --avb-key in {output}.avbpubkey")
-        print("Nothing booted. Check the image on a Mac before release.")
+        if args.keep:
+            print("Lab only. Never ship this image.")
+        else:
+            print("Nothing booted. Check the image on a Mac before release.")
 
 
 if __name__ == "__main__":

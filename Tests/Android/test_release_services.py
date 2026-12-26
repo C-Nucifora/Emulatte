@@ -71,11 +71,13 @@ class Services(unittest.TestCase):
         self.assertEqual(set(services.REMOVED), {"seriallogging", "socket_vsock_proxy", "tombstone_transmit"})
         self.assertEqual(len(services.WATCHED), 9)
 
-    def test_the_log_stays_until_the_engine_has_another_sign(self):
+    def test_only_a_lab_build_keeps_the_log_stream(self):
         base = ["/tmp/release-work", "--keys", "/tmp/k", "--version", "1"]
         with contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(release.arguments(base).keep, ("seriallogging",))
-            self.assertEqual(release.arguments(base + ["--drop-log-stream"]).keep, ())
+            self.assertEqual(release.arguments(base).keep, ())
+            self.assertEqual(release.arguments(base + ["--lab-only-keep-log-stream"]).keep, ("seriallogging",))
+            with self.assertRaises(SystemExit):
+                release.arguments(base + ["--drop-log-stream"])
 
 
 if __name__ == "__main__":
