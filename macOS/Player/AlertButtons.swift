@@ -36,12 +36,27 @@ extension NSAlert {
   }
 
   func acknowledgeUpdate(with event: NSEvent) -> Bool {
-    guard buttons.count == 1, let ok = buttons.first, !ok.hasDestructiveAction,
+    buttons.count == 1 && pressSafeDefault(with: event)
+  }
+
+  /// Give Cancel both Return and Escape for the removal sheet. Changing its
+  /// key equivalent to Escape would take away AppKit's default button.
+  func beginRemovalSheet(for parent: NSWindow) async -> NSApplication.ModalResponse {
+    let monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+      self.pressSafeDefault(with: event) ? nil : event
+    }
+    defer { if let monitor { NSEvent.removeMonitor(monitor) } }
+    return await beginSheetModal(for: parent)
+  }
+
+  func pressSafeDefault(with event: NSEvent) -> Bool {
+    guard let button = buttons.last, !button.hasDestructiveAction,
+      window.defaultButtonCell === button.cell,
       event.windowNumber == window.windowNumber, event.type == .keyDown,
       event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
-      let key = event.charactersIgnoringModifiers, key == "\u{1b}" || key == ok.keyEquivalent
+      let key = event.charactersIgnoringModifiers, key == "\u{1b}" || key == button.keyEquivalent
     else { return false }
-    ok.performClick(nil)
+    button.performClick(nil)
     return true
   }
 
