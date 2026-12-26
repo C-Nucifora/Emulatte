@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 
 @testable import PlayerCore
@@ -39,19 +40,59 @@ struct JSONDepthTests {
     #expect(runtime.value == nil)
   }
 
-  /// The clean-up of launchers reads the ledger where it must not touch the disk.
-  @Test func aLedgerCanBeReadWithoutKeepingACopy() throws {
+  /// The clean-up of launchers also runs while the app quits, where a disk that
+  /// stalls must not hold it up.
+  @Test func theCleanUpNeverCopiesADamagedLedger() throws {
     typealias Ledger = SavedRecord<[String: [String]]>
+    let key = "launcherApps"
+    let name = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: name))
+    let root = FileManager.default.temporaryDirectory.appending(path: name)
+    defer {
+      defaults.removePersistentDomain(forName: name)
+      try? FileManager.default.removeItem(at: root)
+    }
+    let copies = Mutex(0)
+    try RecoveredSettings.$onPreserve.withValue({ _ in copies.withLock { $0 += 1 } }) {
+      let damaged = Data("[".utf8)
+      defaults.set(damaged, forKey: key)
+      #expect(Ledger.readableLedger(key, defaults: defaults) == nil)
+      try Ledger.updateReadableLedger(key, defaults: defaults) { _ in
+        Issue.record("Changed a damaged ledger")
+      }
+      // It is damaged between the look and the save.
+      defaults.set(try Ledger.ledgerData(["/one": ["a/A"]]), forKey: key)
+      try Ledger.updateReadableLedger(key, defaults: defaults) { ledger in
+        ledger = [:]
+        defaults.set(damaged, forKey: key)
+      }
+      #expect(defaults.data(forKey: key) == damaged && copies.withLock { $0 } == 0)
+      // The ordinary reader does make a copy, so the count works.
+      #expect(Ledger.launcherLedger(key, defaults: defaults, support: root).value == nil)
+      #expect(copies.withLock { $0 } == 1)
+    }
+  }
+
+  @Test func theCleanUpOnlyWritesWhatItChanged() throws {
+    typealias Ledger = SavedRecord<[String: [String]]>
+    let key = "launcherApps"
     let name = UUID().uuidString
     let defaults = try #require(UserDefaults(suiteName: name))
     defer { defaults.removePersistentDomain(forName: name) }
-    #expect(Ledger.readableLedger("launcherApps", defaults: defaults) == nil)
-    defaults.set(Data("[".utf8), forKey: "launcherApps")
-    #expect(Ledger.readableLedger("launcherApps", defaults: defaults) == nil)
-    #expect(defaults.data(forKey: "launcherApps") == Data("[".utf8))
-    let saved = ["/one": ["a/A"]]
-    defaults.set(try Ledger.ledgerData(saved), forKey: "launcherApps")
-    #expect(Ledger.readableLedger("launcherApps", defaults: defaults) == saved)
+    // Any write would lose the spaces.
+    let saved = Data(#"{ "/one" : [ "a/A" ] }"#.utf8)
+    defaults.set(saved, forKey: key)
+    try Ledger.updateReadableLedger(key, defaults: defaults) { _ in }
+    #expect(defaults.data(forKey: key) == saved)
+    // A newer ledger wins over a result from an older one.
+    let newer = try Ledger.ledgerData(["/two": ["b/B"]])
+    try Ledger.updateReadableLedger(key, defaults: defaults) { ledger in
+      ledger = [:]
+      defaults.set(newer, forKey: key)
+    }
+    #expect(defaults.data(forKey: key) == newer)
+    try Ledger.updateReadableLedger(key, defaults: defaults) { $0 = [:] }
+    #expect(Ledger.readableLedger(key, defaults: defaults) == [:])
   }
 
   #if os(macOS)

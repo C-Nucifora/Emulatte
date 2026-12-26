@@ -90,19 +90,25 @@ struct LauncherCleanupTests {
     #expect(saved.ledger.deleted(where: { _ in true }) == ["/kept"] && !cleanup.isRunning)
   }
 
-  /// The three places where the disk can stall: finding what is gone, moving a
-  /// launcher, and looking again before the result counts.
-  @Test(arguments: ["finding", "moving", "confirming"])
+  /// The places where the disk can stall: finding what is gone, looking again right
+  /// before a move, the move, and looking again before the result counts.
+  @Test(arguments: ["finding", "checking", "moving", "confirming"])
   func aStalledDiskNeverHoldsUpTheQuit(_ place: String) async throws {
     let cleanup = LauncherCleanup()
     let gate = Gate()
     let hasMoved = Mutex(false)
+    let looks = Mutex(0)
     let saved = Saved(ledger(["a/A"]))
     let limit = Limit()
     let quit = try await started {
       await cleanup.run(until: limit.deadline, latest: { saved.ledger }, .init(
         isDeleted: { path in
           let moved = hasMoved.withLock { $0 }
+          let look = looks.withLock { looks in
+            if path == "/gone" { looks += 1 }
+            return looks
+          }
+          if place == "checking" && path == "/gone" && look == 2 { gate.pass() }
           if place == "finding" && !moved || place == "confirming" && moved { gate.pass() }
           return path == "/gone"
         },
@@ -122,7 +128,7 @@ struct LauncherCleanupTests {
     // The result came too late. Another copy may have cleared the claims by now.
     #expect(saved.saves == 0)
     // A look that ends after the deadline is not followed by a move.
-    #expect(hasMoved.withLock { $0 } == (place != "finding"))
+    #expect(hasMoved.withLock { $0 } == ["moving", "confirming"].contains(place))
   }
 
   /// The last look before each move is the app's own, inside `remove`.
@@ -289,14 +295,15 @@ struct LauncherCleanupTests {
     #expect(!cleanup.isRunning)
   }
 
-  /// The saved ledger was damaged, and another instance has listed its apps since.
-  /// Nobody knows any more what the one that is gone had.
-  @Test func aLedgerThatIsRebuiltLeavesUnknownLaunchersAlone() async throws {
+  /// The saved ledger was damaged, and some instances have listed their apps since.
+  /// Clean-up waits until all of them have.
+  @Test func aLedgerThatIsRebuiltPausesTheCleanUp() async throws {
     var rebuilt = LauncherLedger(rebuilding: true)
+    _ = rebuilt.record(["a/A"], instance: "/gone")
     _ = rebuilt.record(["c/C"], instance: "/kept")
     let before = rebuilt
     let left = rebuilt.retryCleanup(where: { $0 == "/gone" }) { _, _ in
-      Issue.record("Moved a launcher that nobody claims")
+      Issue.record("Moved a launcher during a rebuild")
     }
     #expect(left.isEmpty && rebuilt == before)
   }
@@ -314,7 +321,9 @@ struct LauncherCleanupTests {
     }
     try await waitUntil { gate.isReached }
     var rebuilt = LauncherLedger(rebuilding: true)
-    _ = rebuilt.record(["c/C", "d/D"], instance: "/kept")
+    // The same claim as before, so only the rebuild speaks against the result.
+    _ = rebuilt.record(["a/A"], instance: "/gone")
+    _ = rebuilt.record(["c/C"], instance: "/kept")
     saved.ledger = rebuilt
     gate.open()
     await running.value

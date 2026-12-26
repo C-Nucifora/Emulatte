@@ -136,6 +136,9 @@ package enum RecoveredSettings {
     }
   }
 
+  /// Tests count copies with this. Some callers must never make one.
+  @TaskLocal static var onPreserve: (@Sendable (_ record: String) -> Void)?
+
   /// A nil result means the original must not be replaced.
   @discardableResult
   package static func preserve(
@@ -146,6 +149,7 @@ package enum RecoveredSettings {
       return bytes
     }
   ) -> URL? {
+    onPreserve?(record)
     do {
       let data: Data
       let suffix: String
@@ -461,5 +465,22 @@ extension SavedRecord where Value: Codable {
     defaults.data(forKey: key).flatMap {
       try? CheckedJSON($0, bytes: 32 << 20, values: 131_074, maxAssociations: 65_536).decode(Value.self)
     }
+  }
+}
+
+extension SavedRecord where Value: Codable & Equatable {
+  /// Changes a readable ledger without ever touching the disk. Nothing is written
+  /// if that changes nothing, or if somebody else saved or damaged it meanwhile.
+  /// Throws if the result is too large.
+  package static func updateReadableLedger(
+    _ key: String, defaults: UserDefaults = .standard, _ change: (inout Value) -> Void
+  ) throws {
+    guard let original = readableLedger(key, defaults: defaults) else { return }
+    var updated = original
+    change(&updated)
+    guard updated != original else { return }
+    let data = try ledgerData(updated)
+    guard readableLedger(key, defaults: defaults) == original else { return }
+    defaults.set(data, forKey: key)
   }
 }
