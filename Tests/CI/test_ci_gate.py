@@ -160,6 +160,13 @@ class DependencyTests(unittest.TestCase):
         self.assertTrue(ci_gate.depends_on("engine", "Tools/Engine/patches/a.patch"))
         self.assertTrue(ci_gate.depends_on("engine", "ThirdParty/AvoEngine/NOTICE"))
 
+    def test_engine_tool_docs_need_no_mac(self):
+        for path in ("Tools/Engine/README.md", "Tools/Engine/patches/NOTES.markdown"):
+            self.assertFalse(ci_gate.depends_on("engine", path), path)
+        # The engine's licence folder copies this one.
+        self.assertTrue(ci_gate.depends_on("engine", "ThirdParty/AvoEngine/README.md"))
+        self.assertTrue(ci_gate.depends_on("engine", "Tools/Engine/build-avo-vmm.sh"))
+
     def test_window_probe_inputs(self):
         for path in ("Tests/VirtualWindowProbe/Probe.swift", "Tests/Acceptance/window_probe_guest.py",
                      "Tests/SurfaceProbe/WindowCheck.swift"):

@@ -52,6 +52,11 @@ def depends_on(workflow, path):
             or path.lower().endswith((".md", ".markdown"))
         )
 
+    # The engine build reads no documentation from its own tools folder.
+    if workflow == "engine" and path.startswith("Tools/Engine/") and path.lower().endswith(
+            (".md", ".markdown")):
+        return False
+
     for rule in reversed(PATHS[workflow]):
         pattern = rule.removeprefix("!")
         if pattern.endswith("/**"):
