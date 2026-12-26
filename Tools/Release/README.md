@@ -29,7 +29,7 @@ Tools/Engine/build-renderer.sh
 
 Publish the [Android image package](image-package.md) before the app that needs it.
 
-Set `VERSION` and raise `BUILD` in [version](version). Keep `manifest.json.sig` beside `manifest.json`. Pass the HTTPS address of the manifest and the trusted P-256 public PEM to `package.sh`. Use ASCII letters, digits, dots and hyphens in the host or a bracketed IPv6 address. An explicit port is allowed. The script verifies the signature before writing `EmulatteImageManifestURL` and `EmulatteImagePublicKeys` to the staged app. Repeat `--public-key` to trust both keys during a change. If the app already has these settings, omit both options to check them as they stand.
+Set `VERSION` and raise `BUILD` in [version](version). Keep `manifest.json.sig` beside `manifest.json`. Pass the HTTPS address of the manifest and the trusted P-256 public PEM to `package.sh`. Use ASCII letters, digits, dots and hyphens in the host or a bracketed IPv6 address. For an internationalised host name, use its `xn--` form, such as `xn--bcher-kva.example` for `bücher.example`. An explicit port is allowed. The script verifies the signature before writing `EmulatteImageManifestURL` and `EmulatteImagePublicKeys` to the staged app. Repeat `--public-key` to trust both keys during a change. If the app already has these settings, omit both options to check them as they stand.
 
 Read the expected URL and each [download key digest](keys.md#android-and-its-download) from your independent release record. Both scripts require these for Developer ID. Repeat `--public-key-digest` for every trusted key. An extra or missing key fails the check.
 

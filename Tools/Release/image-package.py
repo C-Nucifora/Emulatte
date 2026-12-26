@@ -630,7 +630,8 @@ def release_version():
 def check_manifest_url(url):
     try:
         parts = urlsplit(url) if isinstance(url, str) else None
-        if not (parts and parts.scheme == "https" and parts.hostname and parts.path.endswith("/manifest.json")
+        if not (parts and url.startswith("https://") and parts.scheme == "https" and parts.hostname
+                and parts.path.endswith("/manifest.json")
                 and "?" not in url and "#" not in url and url.isprintable()
                 and not any(char.isspace() for char in url)):
             raise ValueError
