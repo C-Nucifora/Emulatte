@@ -58,7 +58,14 @@ struct LineSocketTests {
     defer { close(peer) }
 
     let query = Task.detached { try await control.features() }
-    #expect(try readLine(from: peer) == "features")
+    defer { query.cancel() }
+    // Don't block a worker that the query or the socket's write queue needs.
+    let command: String = try await withCheckedThrowingContinuation { continuation in
+      Thread.detachNewThread {
+        continuation.resume(with: Result { try readLine(from: peer) })
+      }
+    }
+    #expect(command == "features")
     try writeAll(Data("bad reply\n".utf8), to: peer)
     await #expect(throws: EngineError.protocolViolation(line: "bad reply")) {
       try await query.value

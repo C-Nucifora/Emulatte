@@ -159,7 +159,11 @@
     var byte: UInt8 = 0
     while true {
       let count = recv(fd, &byte, 1, 0)
-      if count < 0, errno == EINTR { continue }
+      if count < 0 {
+        let code = errno
+        if code == EINTR { continue }
+        throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
+      }
       guard count > 0 else { throw POSIXError(.ECONNRESET) }
       if byte == 10 { return String(decoding: bytes, as: UTF8.self) }
       bytes.append(byte)
