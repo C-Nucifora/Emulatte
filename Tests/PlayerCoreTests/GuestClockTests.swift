@@ -2,6 +2,7 @@
   import Foundation
   import Synchronization
   import Testing
+  import TestSupport
 
   @testable import PlayerCore
 
@@ -92,10 +93,13 @@
             defer { signal.finish() }
             _ = try await client.setClock(millis: millis, timeZone: nil)
           }
-          var iterator = received.makeAsyncIterator()
-          _ = await iterator.next()
-          call.cancel()
-          await expectError(CancellationError()) { try await call.value }
+          defer { call.cancel() }
+          let result = try await bounded {
+            try #require(await received.first { _ in true } != nil)
+            call.cancel()
+            return await call.result
+          }
+          #expect(throws: CancellationError.self) { try result.get() }
         })
     }
 

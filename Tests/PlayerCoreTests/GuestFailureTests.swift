@@ -3,6 +3,7 @@
   import EngineClient
   import Foundation
   import Testing
+  import TestSupport
 
   @testable import PlayerCore
 
@@ -179,10 +180,13 @@
             _ = try await client.exchange(
               Data(#"{"v":1,"op":"list"}"#.utf8), timeout: client.replyTimeout)
           }
-          var requests = received.makeAsyncIterator()
-          try #require(await requests.next() != nil)
-          call.cancel()
-          await expectError(CancellationError()) { try await call.value }
+          defer { call.cancel() }
+          let result = try await bounded {
+            try #require(await received.first { _ in true } != nil)
+            call.cancel()
+            return await call.result
+          }
+          #expect(throws: CancellationError.self) { try result.get() }
         })
     }
 
@@ -218,14 +222,15 @@
         })
     }
 
-    @Test func anAlreadyCancelledCallThrowsCancellationError() async {
+    @Test func anAlreadyCancelledCallThrowsCancellationError() async throws {
       // No socket exists here, so an uncancelled call would fail with a transport error.
       let client = GuestClient(runtime: URL(filePath: "/nonexistent-\(UUID().uuidString)"))
       let call = Task {
         cancelCurrentTask()
         _ = try await client.list()
       }
-      await expectError(CancellationError()) { try await call.value }
+      let result = try await bounded { await call.result }
+      #expect(throws: CancellationError.self) { try result.get() }
     }
   }
 
