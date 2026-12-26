@@ -4,6 +4,7 @@ from contextlib import ExitStack, contextmanager
 import os
 from pathlib import Path
 import runpy
+import shutil
 import socketserver
 import subprocess
 import sys
@@ -356,6 +357,85 @@ class InstanceLayoutTests(InstanceChanges, unittest.TestCase):
         self.start(self.images(1002))
         self.assertFalse(new.exists())
 
+    def test_confirmation_needs_the_data_milestone(self):
+        self.start(self.images(1001))
+        hangs = self.images(1002, "behaviour=hang")
+        self.assertEqual(self.update(hangs)[0], 0)
+        pending = self.state()
+        # This Android starts init and never reaches its data. An image that sends no
+        # milestones looks the same to the engine.
+        with self.running(hangs) as (send, _):
+            for _ in range(2):
+                with self.assertRaisesRegex(ValueError, "error no data milestone: "):
+                    send("update-confirm " + pending["current"])
+            self.assertEqual(self.state()["state"], "pending")
+            self.assertTrue(instances.disks(self.instance, int(pending["previous"])).is_dir())
+
+    def test_confirmation_gives_up_only_the_folders_on_record(self):
+        for change in ("trade", "move", "replace"):
+            with self.subTest(change=change):
+                self.root = Path(tempfile.mkdtemp(prefix="record-", dir=self.root))
+                self.instance = self.root / "instance"
+                self.instance.mkdir(mode=0o700)
+                self.start(self.images(1001))
+                self.assertEqual(self.update(self.images(1002))[0], 0)
+                pending = self.state()
+                old, new = (instances.disks(self.instance, int(pending[key])) for key in ("previous", "current"))
+                away = self.root / "away"
+                with self.running(self.images(1002)) as (send, _):
+                    if change == "trade":
+                        new.rename(away)
+                        old.rename(new)
+                        away.rename(old)
+                    elif change == "move":
+                        new.rename(away)
+                    else:
+                        old.rename(away)
+                        shutil.copytree(away, old)
+                    kept = lambda: [self.files(folder) for folder in (self.instance, away)]
+                    before = kept()
+                    with self.assertRaisesRegex(ValueError, "error replaced: "):
+                        send("update-confirm " + pending["current"])
+                    self.assertEqual(kept(), before, "nothing is removed or renamed")
+
+    def test_a_folder_that_took_a_retired_ones_name_stays(self):
+        self.start(self.images(1001))
+        self.assertEqual(self.update(self.images(1002))[0], 0)
+        pending = self.state()
+        old = instances.disks(self.instance, int(pending["previous"]))
+        unsynced = self.root / "trace.unsynced"
+        with self.running(self.images(1002)) as (send, _):
+            # Confirmed, and the cleanup waits for a disk that can sync again.
+            unsynced.touch()
+            send("update-confirm " + pending["current"])
+            unsynced.unlink()
+        # Meanwhile a restore puts another instance's disks under the old name.
+        old.rename(self.root / "away")
+        shutil.copytree(self.root / "away", old)
+        (old / "userdata.img").write_bytes(b"another instance")
+        before = self.files(old)
+        self.assertEqual(self.state(), dict(state="damaged", reason="leftover-disks"))
+        for arguments in (("cuttlefish", self.images(1002), "--instance", self.instance, "--runtime", self.root / "run",
+                           "--avb-key", self.key),
+                          ("update", self.images(1003), "--instance", self.instance, "--avb-key", self.key)):
+            code, _, error = self.engine(*arguments)
+            self.assertEqual((code, error), (81, "error: instance: leftover: simulated"))
+        self.assertEqual(self.files(old), before)
+        # Somebody moves it out, and the instance is what it was.
+        old.rename(self.root / "looked-at")
+        self.start(self.images(1002))
+        self.assertEqual(self.state()["state"], "confirmed")
+
+    def test_sockets_stay_out_of_the_instance(self):
+        self.start(self.images(1001))
+        inside = self.instance / "run"
+        inside.mkdir(mode=0o700)
+        for runtime in (self.instance, inside):
+            code, _, error = self.engine("cuttlefish", self.images(1001), "--instance", self.instance, "--runtime", runtime,
+                                         "--avb-key", self.key)
+            self.assertEqual((code, error), (1, "error: --runtime must not be the instance's folder, or a folder in it"))
+        self.assertEqual(sorted(path.name for path in inside.iterdir()), [])
+
     def test_first_start_makes_a_confirmed_instance(self):
         self.assertEqual(self.state(), dict(state="none", clone="yes"))
         release, pending = self.start(self.images(1001))
@@ -522,7 +602,7 @@ class InstanceLayoutTests(InstanceChanges, unittest.TestCase):
         self.assertEqual(self.update(self.images(1002))[0], 0)
         pending = self.state()
         old = instances.disks(self.instance, int(pending["previous"]))
-        lstat = Path.lstat
+        lstat = instances.Name.lstat
         confirmed = False
 
         def confirm_after_last_name(path):
@@ -534,7 +614,7 @@ class InstanceLayoutTests(InstanceChanges, unittest.TestCase):
                 instances.confirm(self.instance, int(pending["current"]))
             return found
 
-        with patch.object(Path, "lstat", confirm_after_last_name):
+        with patch.object(instances.Name, "lstat", confirm_after_last_name):
             line = instances.state_line(self.instance)
         self.assertFalse(old.exists())
         self.assertTrue(line.startswith("state=confirmed "), line)
@@ -542,7 +622,7 @@ class InstanceLayoutTests(InstanceChanges, unittest.TestCase):
 
     def test_state_tolerates_only_the_folder_being_retired(self):
         self.start(self.images(1001))
-        remove = Path.rmdir
+        remove = instances.Name.rmdir
 
         def inspect(folder):
             seen.append(instances.state_line(self.instance))
@@ -550,7 +630,7 @@ class InstanceLayoutTests(InstanceChanges, unittest.TestCase):
             extra.mkdir()
             self.assertEqual(instances.state_line(self.instance),
                              "state=damaged reason=unknown-disks" + held)
-            remove(extra)
+            extra.rmdir()
             remove(folder)
             seen.append(instances.state_line(self.instance))
 
@@ -561,7 +641,7 @@ class InstanceLayoutTests(InstanceChanges, unittest.TestCase):
                 # A revert holds the instance while it works. This confirm has no engine around it.
                 held = " held=yes" if revert else ""
                 seen = []
-                with patch.object(Path, "rmdir", inspect):
+                with patch.object(instances.Name, "rmdir", inspect):
                     if revert:
                         instances.revert(self.instance, self.key)
                     else:
@@ -580,7 +660,7 @@ class InstanceLayoutTests(InstanceChanges, unittest.TestCase):
                 pending = self.state()
                 number = int(pending["current" if revert else "previous"])
                 retired = instances.disks(self.instance, number)
-                with patch.object(Path, "unlink", autospec=True, side_effect=PermissionError) as remove:
+                with patch.object(instances.Name, "unlink", autospec=True, side_effect=PermissionError) as remove:
                     if revert:
                         instances.revert(self.instance, self.key)
                     else:
@@ -604,7 +684,7 @@ class InstanceLayoutTests(InstanceChanges, unittest.TestCase):
         current = pending["current"]
         active = instances.disks(self.instance, current)
         old = instances.disks(self.instance, pending["previous"])
-        with patch.object(Path, "unlink", side_effect=PermissionError):
+        with patch.object(instances.Name, "unlink", side_effect=PermissionError):
             instances.confirm(self.instance, current)
         manifest = self.instance / instances.MANIFEST
         before = manifest.read_bytes()
@@ -633,7 +713,7 @@ class InstanceLayoutTests(InstanceChanges, unittest.TestCase):
         current = pending["current"]
         old = instances.disks(self.instance, pending["previous"])
         active = instances.disks(self.instance, current)
-        with patch.object(Path, "unlink", side_effect=PermissionError):
+        with patch.object(instances.Name, "unlink", side_effect=PermissionError):
             instances.confirm(self.instance, current)
         manifest = self.instance / instances.MANIFEST
         before = manifest.read_bytes()
@@ -673,6 +753,8 @@ class InstanceLayoutTests(InstanceChanges, unittest.TestCase):
             engine = stack.enter_context(runpy.run_path(str(ENGINE))["WindowSimulator"](self.root))
             engine.trace = stack.enter_context((self.root / "trace").open("w"))
             engine.instance = self.instance
+            # Android has said that it reached its data. A confirm counts from then on.
+            engine.reach("start", "data")
             sock = connect(stack, self.root / "control.sock", 2)
             replies = stack.enter_context(sock.makefile("rb"))
             confirm = "update-confirm " + pending["current"]
@@ -692,7 +774,7 @@ class InstanceLayoutTests(InstanceChanges, unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "error not saved: disk full"):
                     command(sock, replies, confirm)
                 self.assertEqual(self.state()["state"], "pending")
-            with patch.object(Path, "unlink", side_effect=PermissionError):
+            with patch.object(instances.Name, "unlink", side_effect=PermissionError):
                 command(sock, replies, confirm)
                 self.assertTrue(old.is_dir())
                 command(sock, replies, confirm)
@@ -739,7 +821,7 @@ class InstanceLayoutTests(InstanceChanges, unittest.TestCase):
         _, pending, _ = instances.read(self.instance)
         current = pending["current"]
         retired = instances.disks(self.instance, current)
-        with patch.object(Path, "rmdir", side_effect=PermissionError):
+        with patch.object(instances.Name, "rmdir", side_effect=PermissionError):
             instances.revert(self.instance, self.key, if_unstarted=current)
         kind, manifest, _ = instances.read(self.instance)
         self.assertEqual((kind, manifest["current"]), ("confirmed", pending["previous"]))
@@ -768,14 +850,14 @@ class InstanceLayoutTests(InstanceChanges, unittest.TestCase):
         current = manifest["current"]
         old = instances.disks(self.instance, manifest["previous"])
         extra = old / "unexpected"
-        unlink = Path.unlink
+        unlink = instances.Name.unlink
 
         def add_file(path):
             if not extra.exists():
                 extra.write_bytes(b"keep")
             unlink(path)
 
-        with patch.object(Path, "unlink", add_file):
+        with patch.object(instances.Name, "unlink", add_file):
             instances.confirm(self.instance, current)
         self.assertEqual(self.state()["state"], "confirmed")
         instances.confirm(self.instance, current)
@@ -817,7 +899,7 @@ class InstanceLayoutTests(InstanceChanges, unittest.TestCase):
                 self.assertEqual(contents(), original)
 
         instances.save(self.instance, pending)
-        with patch.object(Path, "unlink", side_effect=PermissionError):
+        with patch.object(instances.Name, "unlink", side_effect=PermissionError):
             instances.confirm(self.instance, current)
         _, manifest, _ = instances.read(self.instance)
         for change in (dict(dropping=current), dict(dropping=manifest["next"]), dict(dropping=True),
@@ -911,14 +993,14 @@ class InstanceLayoutTests(InstanceChanges, unittest.TestCase):
         self.assertEqual(self.update(self.images(1002))[0], 0)
         current = int(self.state()["current"])
         folder = instances.disks(self.instance, current)
-        lstat = Path.lstat
+        lstat = instances.Name.lstat
 
         def deny_marker(path):
             if path.parts[-2:] == (folder.name, "started"):
                 raise PermissionError
             return lstat(path)
 
-        with patch.object(Path, "lstat", deny_marker):
+        with patch.object(instances.Name, "lstat", deny_marker):
             with self.assertRaisesRegex(instances.Refusal, "update: not-unused"):
                 instances.revert(self.instance, self.key, if_unstarted=current)
         (folder / "started").symlink_to("missing")

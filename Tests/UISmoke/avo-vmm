@@ -167,7 +167,10 @@ class WindowSimulator(Simulator):
             # instance by now, and that one is not this engine's to change.
             held = getattr(self, "instance_lock", None)
             try:
-                instances.confirm(self.instance, int(line.split()[1]), held, begun, unsaved=unsaved)
+                # Android says itself that it reached its data. Until then a confirm waits,
+                # and with an image that sends no milestones it waits for good.
+                instances.confirm(self.instance, int(line.split()[1]), held, begun, unsaved=unsaved,
+                                  reached_data="data" in self.milestones)
             except (instances.Refusal, OSError) as error:
                 raise ValueError(f"not saved: {error}") from error
             finally:
@@ -334,8 +337,11 @@ def main():
     args, _ = parser.parse_known_args()
     check_smoke_settings(parser, args)
     instances.check_folder(args.instance)
-    # The engine works inside the instance's folder at times, so no other path is relative.
-    args.runtime, args.images, args.avb_key = (path.absolute() for path in (args.runtime, args.images, args.avb_key))
+    # The sockets are made by their paths, so they never go into an instance's folder.
+    runtime, instance = args.runtime.resolve(), args.instance.resolve()
+    if runtime == instance or instance in runtime.parents:
+        print("error: --runtime must not be the instance's folder, or a folder in it", file=sys.stderr)
+        raise SystemExit(1)
     try:
         held, release, pending = instances.start(
             args.instance, args.images, args.avb_key, args.label, args.data_size_gib,
@@ -343,7 +349,7 @@ def main():
     except instances.Refusal as refusal:
         fail(refusal)
     # The same file takes every start of one test, so it grows.
-    with held, open(os.path.abspath(os.environ.get("SMOKE_TRACE", os.devnull)), "a") as trace:
+    with held, open(os.environ.get("SMOKE_TRACE", os.devnull), "a") as trace:
         engine = WindowSimulator(args.runtime)
         engine.trace = trace
         engine.instance = args.instance
