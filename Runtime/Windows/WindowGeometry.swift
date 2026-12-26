@@ -215,3 +215,17 @@ package struct WindowPlacement: Codable, Equatable {
     return WindowGeometry.position(moved, in: visible)
   }
 }
+
+/// The size of an app window that has none saved: a phone's 9:16.
+package enum FirstWindowSize {
+  /// At 9:16 this keeps the width at or under 599 pt, below Android's 600 dp tablet layout at the
+  /// default interface size.
+  package static let tallest: CGFloat = 1064
+  /// The share of the screen's visible height that a shorter screen gives it. A guess.
+  static let share: CGFloat = 0.8
+
+  package static func on(visibleHeight: CGFloat) -> CGSize {
+    let height = min(tallest, visibleHeight * share)
+    return CGSize(width: (height * 9 / 16).rounded(), height: height.rounded())
+  }
+}
