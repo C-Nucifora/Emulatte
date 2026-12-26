@@ -5,6 +5,7 @@ import IOSurface
 import Metal
 import Synchronization
 import Testing
+import TestSupport
 
 @testable import FrameDisplay
 
@@ -209,6 +210,7 @@ struct SurfaceViewTests {
   @Test func anOfferThatALayoutOvertookEndsWithoutAWord() async throws {
     let offer = surfaceOffer()
     let gate = DispatchSemaphore(value: 0)
+    defer { gate.signal() }
     connect(offer, using: { device, send in
       gate.wait()
       return try SurfaceFrames(
@@ -217,8 +219,7 @@ struct SurfaceViewTests {
     try mapRing()
     gate.signal()
     try await eventually { view.fetching.isEmpty }
-    // Anything the pool had to say as it went would follow within this.
-    try await Task.sleep(for: .milliseconds(50))
+    // Discard and removal from fetching happen in the same main actor turn.
     #expect(log.commands.isEmpty)
     #expect(ring != nil)
   }
@@ -228,14 +229,18 @@ struct SurfaceViewTests {
   @Test func aRepeatedOfferWaitsForTheFetchUnderWay() async throws {
     let offer = surfaceOffer()
     let gate = DispatchSemaphore(value: 0)
+    defer { gate.signal() }
     connect(offer, using: { device, send in
       gate.wait()
       return try SurfaceFrames(
         offer, handles: surfaceSlots() as CFArray, device: device, send: send)
     })
     try mapRing()
-    connect(offer, using: { _, _ in throw FrameDisplayError.invalidLayout })
-    try await Task.sleep(for: .milliseconds(50))
+    connect(offer, using: { _, _ in
+      Issue.record("Fetched a repeated offer twice")
+      throw FrameDisplayError.invalidLayout
+    })
+    #expect(view.fetching == [offer.id])
     #expect(log.commands.isEmpty)
     gate.signal()
     try await eventually { view.presenter?.source.pool?.id == offer.id }
@@ -265,10 +270,12 @@ struct SurfaceViewTests {
     view.signalNewFrame(waiting)
     view.visibility = { true }
     let log = log
-    let read = await withCheckedContinuation { continuation in
-      view.lendStill { frame in
-        frames.discardPending(retiring: false)
-        continuation.resume(returning: frame != nil && log.commands.isEmpty)
+    let read = try await bounded { @MainActor in
+      await withCheckedContinuation { continuation in
+        view.lendStill { frame in
+          frames.discardPending(retiring: false)
+          continuation.resume(returning: frame != nil && log.commands.isEmpty)
+        }
       }
     }
     #expect(read)
@@ -289,25 +296,29 @@ struct SurfaceViewTests {
     let queue = try #require(device.makeCommandQueue())
     let commands = try #require(queue.makeCommandBuffer())
     #expect(frames.encode(to: destination, commands: commands) == 1)
-    await withCheckedContinuation { continuation in
-      commands.addCompletedHandler { _ in continuation.resume() }
-      commands.commit()
-    }
-    func hasPicture() async -> Bool {
+    try await bounded { @MainActor in
       await withCheckedContinuation { continuation in
-        view.lendStill { continuation.resume(returning: $0 != nil) }
+        commands.addCompletedHandler { _ in continuation.resume() }
+        commands.commit()
+      }
+    }
+    func hasPicture() async throws -> Bool {
+      try await bounded { @MainActor in
+        await withCheckedContinuation { continuation in
+          view.lendStill { continuation.resume(returning: $0 != nil) }
+        }
       }
     }
     // The view is off screen, but its event stream still names the display.
-    #expect(await !hasPicture())
+    #expect(try await !hasPicture())
     view.didUnsubscribe()
-    #expect(await hasPicture())
+    #expect(try await hasPicture())
     #expect(log.commands == [.release(frame)])
     view.willSubscribe()
-    #expect(await !hasPicture())
+    #expect(try await !hasPicture())
     view.visibility = { true }
     view.stillPatience = .zero
-    let visiblePicture = await hasPicture()
+    let visiblePicture = try await hasPicture()
     #expect(!visiblePicture)
     #expect(log.commands == [.release(frame), .refresh(frames.id)])
   }
@@ -324,6 +335,16 @@ struct SurfaceViewTests {
     #expect(log.commands == [.refresh(frames.id)])
     try mapRing()
     try await eventually { answers.withLock { $0 } == [false] }
+  }
+
+  /// The read runs on the serial render queue after draws already submitted.
+  /// It says nothing about later draws or completion on the GPU.
+  private func drainRenders() async throws {
+    try await bounded { @MainActor in
+      await withCheckedContinuation { continuation in
+        view.lendNewestFrame { _ in continuation.resume() }
+      }
+    }
   }
 
   /// The slot of the last frame may be the one the producer writes next.
@@ -356,13 +377,13 @@ struct SurfaceViewTests {
       taken.withLock { $0.append(isLent ? pixel : 1) }
     }
     #expect(log.commands.contains(.refresh(offer.id)))
-    try await Task.sleep(for: .milliseconds(50))
+    try await drainRenders()
     #expect(taken.withLock { $0 }.isEmpty)
     view.signalNewFrame(next)
     try await eventually { !taken.withLock { $0 }.isEmpty }
     // Once, with the pixels of the third slot.
     view.signalNewFrame(EngineSurfaceFrame(id: offer.id, sequence: 3, slot: 1))
-    try await Task.sleep(for: .milliseconds(50))
+    try await drainRenders()
     #expect(taken.withLock { $0 } == [30])
   }
 
