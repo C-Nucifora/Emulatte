@@ -277,8 +277,13 @@ final class AndroidElement: NSAccessibilityElement {
       && range.length <= count - range.location
   }
 
-  override func accessibilityRowCount() -> Int { cached?.rows ?? 0 }
-  override func accessibilityColumnCount() -> Int { cached?.columns ?? 0 }
+  override func accessibilityRowCount() -> Int {
+    onMain(0) { $0.table?.rowCount ?? $0.node?.rows ?? 0 }
+  }
+
+  override func accessibilityColumnCount() -> Int {
+    onMain(0) { $0.table?.columnCount ?? $0.node?.columns ?? 0 }
+  }
 
   override func accessibilityRowIndexRange() -> NSRange {
     indexRange(cached?.row, span: cached?.rowSpan)
@@ -300,7 +305,7 @@ final class AndroidElement: NSAccessibilityElement {
   override func accessibilityColumns() -> [Any]? { onMain(nil) { $0.table?.columns } }
 
   override func accessibilityVisibleRows() -> [Any]? {
-    onMain(nil) { $0.table?.rows.filter { !$0.accessibilityFrame().isEmpty } }
+    onMain(nil) { $0.table?.rows?.filter { !$0.accessibilityFrame().isEmpty } }
   }
 
   override func accessibilityCell(forColumn column: Int, row: Int) -> Any? {

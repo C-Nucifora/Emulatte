@@ -12,8 +12,10 @@ final class TableLayout {
 
   weak var owner: AndroidElement?
   private(set) var cells: [Cell] = []
-  private(set) var rows: [TableAxis] = []
-  private(set) var columns: [TableAxis] = []
+  private(set) var rows: [TableAxis]? = []
+  private(set) var columns: [TableAxis]? = []
+  private(set) var rowCount = 0
+  private(set) var columnCount = 0
 
   func update(_ table: ElementState) {
     owner = table.proxy
@@ -22,11 +24,8 @@ final class TableLayout {
     var pending = Array(table.children.reversed())
     while let item = pending.popLast() {
       let row = item.accessibilityRowIndexRange()
-      var column = item.accessibilityColumnIndexRange()
-      if row.length > 0 {
-        if table.node?.role == .list && item.state.node?.column == nil {
-          column = NSRange(location: 0, length: 1)
-        }
+      let column = item.accessibilityColumnIndexRange()
+      if row.length > 0 || column.length > 0 {
         cells.append(Cell(element: item, rows: row, columns: column))
       }
       if item.state.node?.role != .grid && item.state.node?.role != .list {
@@ -34,10 +33,19 @@ final class TableLayout {
       }
     }
 
-    // Counts and spans can be much larger than the visible snapshot. Only
-    // allocate elements for indices at which an item actually starts.
+    // The guest can omit totals or send only a sparse part of the table.
+    // Keep larger totals and cover every position we can actually address.
+    rowCount = extent(table.node?.rows, dimension: \.rows)
+    columnCount = extent(table.node?.columns, dimension: \.columns)
     rows = axes(rows, role: .row, previousCells: previousCells, dimension: \.rows)
     columns = axes(columns, role: .column, previousCells: previousCells, dimension: \.columns)
+  }
+
+  private func extent(_ total: Int?, dimension: KeyPath<Cell, NSRange>) -> Int {
+    cells.reduce(max(0, total ?? 0)) { count, cell in
+      let range = cell[keyPath: dimension]
+      return range.length > 0 ? max(count, range.upperBound) : count
+    }
   }
 
   private struct Membership: Hashable {
@@ -46,14 +54,15 @@ final class TableLayout {
   }
 
   private func axes(
-    _ old: [TableAxis], role: NSAccessibility.Role, previousCells: [Cell],
+    _ old: [TableAxis]?, role: NSAccessibility.Role, previousCells: [Cell],
     dimension: KeyPath<Cell, NSRange>
-  ) -> [TableAxis] {
+  ) -> [TableAxis]? {
     func members(_ items: [Cell]) -> Set<Membership> {
       Set(items.compactMap { item in
         let range = item[keyPath: dimension]
         guard range.length > 0 else { return nil }
-        return Membership(cell: ObjectIdentifier(item.element), positions: range.location..<range.upperBound)
+        return Membership(
+          cell: ObjectIdentifier(item.element), positions: range.location..<range.upperBound)
       })
     }
 
@@ -62,10 +71,18 @@ final class TableLayout {
     let current = members(cells)
     let changes = current.symmetricDifference(members(previousCells))
     guard !changes.isEmpty else { return old }
+    // A single span can exceed the guest's entire 1,500-node snapshot.
+    // Keep large spans searchable without allocating an object per index.
+    let occupied = RangeSet(current.map(\.positions))
+    let count = occupied.ranges.reduce(0) { $0 + $1.count }
+    guard count <= 1_500 else {
+      for axis in old ?? [] { axis.table = nil }
+      return nil
+    }
+
     let changed = RangeSet(changes.map(\.positions))
-    var previous = Dictionary(uniqueKeysWithValues: old.map { ($0.position, $0) })
-    let indices = Set(current.map(\.positions.lowerBound))
-    let result = indices.sorted().map { index in
+    var previous = Dictionary(uniqueKeysWithValues: (old ?? []).map { ($0.position, $0) })
+    let result = occupied.ranges.joined().map { index in
       if !changed.contains(index), let axis = previous.removeValue(forKey: index) { return axis }
       return TableAxis(table: self, role: role, position: index)
     }

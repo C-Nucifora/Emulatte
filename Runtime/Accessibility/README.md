@@ -155,8 +155,15 @@ and page scrolling need the older action names because AppKit has no matching
 methods.
 
 Android sends visible items with their positions, but no table header flags.
-Expose rows and columns for the positions present in the snapshot. Keep the
-original child order for ordinary navigation and leave table headers unset.
+Include all positions covered by a span and skip gaps. An item with only a
+row has no column or two-dimensional lookup. Counts use the greater of the
+guest total and the end of the last supplied range. Keep the original child
+order for ordinary navigation and leave table headers unset.
+
+The guest can send one cell spanning billions of positions. If a table covers
+more than 1,500 distinct rows or columns, omit that array to avoid allocating
+an object per position. The threshold matches the guest snapshot node limit.
+Counts and direct cell lookup still work. A high index alone costs one entry.
 
 ## Guest behavior
 
