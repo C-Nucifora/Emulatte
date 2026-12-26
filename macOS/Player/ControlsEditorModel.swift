@@ -1,4 +1,5 @@
 import AppKit
+import PlayerCore
 import GameControls
 import Observation
 import PlayerInput
@@ -163,6 +164,7 @@ final class ControlsEditorModel {
     panel.allowedContentTypes = [.json]
     panel.nameFieldStringValue = "\(document.files.package).json"
     guard panel.runModal() == .OK, let url = panel.url else { return }
+    PlayerData.current.protect(url)
     document.exportProfile(to: url)
   }
 

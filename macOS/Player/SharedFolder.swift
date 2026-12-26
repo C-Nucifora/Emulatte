@@ -84,6 +84,7 @@ final class SharedFolder: ObservableObject {
       return "Nothing was shared. “\(name)” is not a readable, ordinary folder."
     }
 
+    PlayerData.current.protect(folder)
     state = .connecting(folder)
     do {
       try await record.guest.shareFolder(
