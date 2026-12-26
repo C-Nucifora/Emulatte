@@ -421,7 +421,7 @@ The `harden` patches make these changes. The developer engine doesn't have them.
 | `--properties` | Rejected | Added to the ramdisk as `adb_debug.prop` with `force_debuggable` |
 | EGL and shader cache settings with a GPU renderer | From the image | Added to the ramdisk the same way |
 
-Both engines write the kernel log to `kernel.log`.
+Both engines write the kernel log to `kernel.log`. They open `logcat.log` for console 2. Development images send Android logs there. Release images remove `seriallogging`, so the file can stay empty. The image builder's `--lab-only-keep-log-stream` keeps the stream for lab tests.
 
 The vsock shutdown request depends on the guest service running, which starts after the first user unlocks. During startup the Mac retries the first app list request, allowing ten seconds per attempt. There is no overall boot deadline.
 
@@ -755,7 +755,7 @@ The numbers are whole milliseconds from Android's start command, and `-` means t
 
 Without `--return-free-memory` the engine keeps every page Android has ever used, also after Android frees it. With it, Linux names its free blocks of 2 MiB and more a few seconds after they become free. The engine gives those to the Mac. Android can use them again at any time and finds zeros in them.
 
-The guest has to load `virtio_balloon.ko`. The module is on the Android 17 image, in `/system_dlkm`, but nothing there loads it, so the flag has no effect until the image does. `memory.reports` in `stats` shows whether it works.
+Cuttlefish's stock module list skips `virtio_balloon.ko`. Emulatte [loads it during early init](../../Android/Image/init/init.emulatte.rc). When the image reports `virtio-balloon` and the engine reports `return-free-memory`, the app offers **Return unused memory to this Mac**. Restart Android after changing it. Check `memory.reports` in `stats` to see whether Android has returned any blocks.
 
 The engine unmaps a block from the VM, puts new memory in its place and maps that, all before it answers Linux. The new memory matters. If the engine only unmaps and maps a block again, or replaces a part of a larger piece of memory, the process's footprint falls but the Mac gets nothing. With the flag, guest memory is therefore made of separate 2 MiB pieces.
 
@@ -790,7 +790,7 @@ This is not a way to erase data safely. No Android image has run with it yet.
 
 Before the first start, choose **New data disk** in GiB. The app suggests 64 GiB and passes the choice as `--data-size-gib N`. The new file is sparse. Android formats it on first boot. A direct engine invocation without this option uses the original `userdata.img` template instead.
 
-Emulatte keeps one folder for each instance, named by a UUID that stays the same through every update. Beside the engine's files it keeps `Instance.json`, its own record of the instance's name, its release and its settings. It keeps no copy of the images. It passes the image folder to the engine, which reads it at the first start only, so the folder can move or go afterwards. Choosing an image folder in Runtime makes a new instance. The app never reads the engine's files. It asks `avo-vmm state`. [Instances and updates in the app](../../Docs/Instances.md) has the details.
+Emulatte keeps one folder for each instance, named by a UUID that stays the same through every update. Beside the engine's files it keeps `Instance.json`, its own record of the instance's name, its release and its settings. It keeps no copy of the images. It passes the image folder to the engine, which reads it at the first start only, so the folder can move or go afterwards. Choosing a different image folder asks you to set up a new instance. Choosing the same folder keeps the current instance. To test a rebuilt image at the same path, choose **Set Up Another Android…** first. The app never reads the engine's files. It asks `avo-vmm state`. [Instances and updates in the app](../../Docs/Instances.md) has the details.
 
 At first start the engine copies the eight system images into the instance. It creates a blank data disk for a requested size or uses the ninth image, `userdata.img`, as a template. Later starts use the instance folder.
 
@@ -882,6 +882,8 @@ While an update is pending, the engine works like this.
 | The manifest can't be written | `error not saved: <reason>`. Still `pending`, and Android goes on. Try again |
 
 `--revert` works at any time while the state is `pending`, with a stopped engine. It checks the old system, makes the old folder current again and **deletes the new disks**. If Android has run from them, everything the person did since the update is lost. So it needs the person's yes. An app should offer it for as long as the update is pending.
+
+Going back by hand in the app turns off accessibility sharing for that instance. An automatic return from unused disks keeps the existing choice.
 
 `--revert --if-unstarted N` is the only command an app may use to go back without asking. Use it only with an engine that lists `guarded-revert`. Pass the `current` number from the pending `state`. Under the instance lock, the engine checks the disk number, every required file, the absence of the `started` marker and a zero attempt count. A clean shutdown resets the count for that start but leaves the marker. Keep the whole instance together when restoring a backup. Deleting the marker can make used disks look unused.
 
