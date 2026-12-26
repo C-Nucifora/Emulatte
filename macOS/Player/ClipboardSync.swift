@@ -6,6 +6,7 @@ final class ClipboardSync: NSObject, ObservableObject {
   private static let instancesKey = InstancePreferences.clipboard
   // The guest checks for a closed watch once a second. Give it a chance
   // to release the single slot before reconnecting after a pause or restart.
+  // Two of those checks, 2 s, is a guess at enough.
   private static let retryInterval: Duration = .seconds(2)
 
   @Published private(set) var enabled = false

@@ -54,6 +54,7 @@ struct KeyGate {
   /// overtakes the text. The app could not have acted on the key any sooner.
   static let patience = Duration.seconds(1)
   /// An operation names this many keys at most. `TextInputOrder.MAX_KEYS` is the guest's copy.
+  /// Both sides use 32. The number is a guess.
   static let maxKeys = 32
   /// Control, Shift, Option, Caps Lock and Meta, as the engine's key codes. They do not
   /// change what an operation types, so they wait for no text and are not named.

@@ -18,6 +18,7 @@ final class ClipboardSyncMonitor: NSObject {
 
   // NSPasteboard has no change notification. Twice a second keeps copy and
   // paste responsive without waking the key process on every display frame.
+  // The 500 ms is a guess.
   private static let pollInterval: Duration = .milliseconds(500)
   private var reports = GuestClipboardReports()
   private var poll: Task<Void, Never>?

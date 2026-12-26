@@ -44,10 +44,12 @@ public struct InstanceEngine: Sendable {
 
   /// `state` takes no lock and starts nothing, so an answer comes at once. An
   /// engine that hangs must not hold up the app.
+  /// The 10 s is a guess.
   public static let stateTimeout = Duration.seconds(10)
   /// How long a cancelled command has to end by itself.
   public static let endGrace = Duration.seconds(5)
   /// How much of a command's output the app keeps.
+  /// The answer is the last line, and the tail goes to the log. 64 KiB is a guess with room to spare.
   static let outputBytes = 64 << 10
 
   public let binary: URL

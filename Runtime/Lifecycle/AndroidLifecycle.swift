@@ -1,6 +1,7 @@
 /// The manager supplies current observations again when the grace period ends.
 /// No decision to pause or stop survives a change of session.
 public struct AndroidLifecycle {
+  /// Time to close one app and open another without a pause. The 10 s is a guess, not measured.
   public static let idleGrace: Duration = .seconds(10)
 
   public enum Phase: Equatable {

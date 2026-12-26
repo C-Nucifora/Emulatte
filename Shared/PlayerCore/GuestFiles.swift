@@ -5,6 +5,7 @@ import Foundation
 import UniformTypeIdentifiers
 
 public struct GuestFiles: Sendable {
+  /// The guest copies in 1 MiB chunks too.
   private static let chunkSize = 1 << 20
   private let socketPath: String
   private let calls: FileCalls

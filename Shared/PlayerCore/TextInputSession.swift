@@ -235,6 +235,7 @@ public final class TextInputSession {
 /// another, so sending never holds up the main thread.
 final class TextInputConnection: Sendable {
   /// Queued frames beyond this mean the guest has stopped reading.
+  /// 1,024 is far beyond typing. The number is a guess.
   private static let maxQueued = 1_024
 
   private let socket: GuestSocket

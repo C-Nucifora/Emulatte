@@ -125,6 +125,7 @@ private final class CameraStream: NSObject, AVCaptureVideoDataOutputSampleBuffer
   private lazy var context = CIContext()
   private var rate: CameraFrameRate
   // Keep fine edges legible for QR codes while leaving room in sizeimage.
+  // The 0.85 is a guess.
   private static let jpegQuality = 0.85
 
   init(
@@ -146,9 +147,11 @@ private final class CameraStream: NSObject, AVCaptureVideoDataOutputSampleBuffer
     else { return fail() }
     let session = AVCaptureSession()
     let output = AVCaptureVideoDataOutput()
+    // Live video: a late frame is worth less than the next one.
     output.alwaysDiscardsLateVideoFrames = true
     guard session.canAddInput(input) else { return fail() }
     session.addInput(input)
+    // The engine takes 640x480, 1280x720 and 1920x1080. VGA is scaled from 720p.
     let preset: AVCaptureSession.Preset = request.format.height == 1080 ? .hd1920x1080 : .hd1280x720
     if session.canSetSessionPreset(preset) { session.sessionPreset = preset }
     guard session.canAddOutput(output) else { return fail() }
