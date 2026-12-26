@@ -73,6 +73,22 @@ struct UpdateFlowTests {
     #expect(app.told == [.confirmed] && app.engine.deleted == [1])
   }
 
+  @Test func earlyRefusalsChangeTheAdviceAfterAMinuteAndKeepRetrying() throws {
+    var app = Harness()
+    let attempt = try beginConfirmation(in: &app)
+    let early = UpdateFlow.Event.confirm(.notStarted, attempt: attempt)
+    let start = ContinuousClock.now
+    for seconds in 0..<1000 {
+      let now = start + .seconds(seconds)
+      #expect(app.flow.handle(early, now: now) == [.confirmAgain(attempt)])
+      let stage = app.flow.stage(sinceStart: .seconds(300), now: now)
+      #expect(stage == (seconds < 60 ? .confirming : .stillConfirming))
+    }
+    #expect(UpdateText.stage(.stillConfirming).contains("restart Android"))
+    app.send(.confirm(app.engine.confirm(attempt.current), attempt: attempt))
+    #expect(app.told == [.confirmed] && app.flow.stage(sinceStart: nil) == nil)
+  }
+
   @Test func aMissingDataMilestoneDoesNotRetryForever() throws {
     var app = Harness()
     let attempt = try beginConfirmation(in: &app)
@@ -84,6 +100,7 @@ struct UpdateFlowTests {
     app.answer(second.android.fingerprint)
     #expect(app.engine.deleted.isEmpty && app.engine.running)
     #expect(UpdateText.stage(.cannotConfirm).contains("kept the previous version"))
+    #expect(UpdateText.stage(.cannotConfirm).contains("Restart Android to try again"))
   }
 
   @Test func aReplacementStopsThisBootWithoutARestartOrARevert() throws {

@@ -122,6 +122,12 @@ public enum InstanceText {
   private static let restore =
     "Emulatte changed nothing, so no data is lost. Restore the instance's whole folder from a backup."
 
+  static let stillConfirming =
+    "Emulatte can’t confirm the update yet. It will keep trying. You can restart Android to try again."
+
+  static let missingData =
+    "Emulatte can’t confirm this Android version because Android didn’t report reaching its data disk. Emulatte kept the previous version. Restart Android to try again, or go back to the previous version."
+
   static let invalidRuntime =
     "Emulatte couldn’t set up a temporary folder outside this Android instance. Restart the Mac and try again. If this happens again, choose Help > Collect Diagnostics to report it."
 
