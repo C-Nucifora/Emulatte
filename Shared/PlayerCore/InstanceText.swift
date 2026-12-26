@@ -122,6 +122,23 @@ public enum InstanceText {
     return [advice, contents, space, usage?.sharingNote, effects].compactMap { $0 }.joined(separator: " ")
   }
 
+  static let changedInstance = "This Android instance changed. Choose it again from the updated list."
+
+  static let unsafeRecord =
+    "Emulatte couldn’t check Instance.json. Show the folder in the Finder and check that the file belongs to this Mac account and isn’t a link."
+
+  static let recordSetAside =
+    "Emulatte set aside this instance’s settings when it went to the Trash. Putting the folder back doesn’t restore them. Check \(InstanceRecord.setAsideName) in the Finder before restoring any settings."
+
+  static let recordConflict =
+    "This folder already contains \(InstanceRecord.setAsideName). Emulatte can’t set aside Instance.json without replacing that file. Check both files in the Finder."
+
+  static let cannotSetAsideRecord =
+    "Emulatte couldn’t set aside Instance.json. The folder is still in place. Check its permissions in the Finder."
+
+  static let cannotRestoreRecord =
+    "Emulatte couldn’t move this folder to the Trash or rename \(InstanceRecord.setAsideName) back to Instance.json. The folder is still in place. Its original settings haven’t been restored. Check both names in the Finder before starting Android."
+
   package static let cannotCheckRemoval =
     "Emulatte couldn’t check whether Android is using this folder, so it stayed in place. Once you’ve checked that Android has stopped and no update is running, you can move the folder to the Trash in the Finder."
 
