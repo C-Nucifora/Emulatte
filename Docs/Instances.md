@@ -68,7 +68,7 @@ While Android runs and the Runtime page is visible, the app checks space once a 
 
 ### Android storage
 
-Choose 16, 32, 64, 128, 256 or 512 GB at setup. The suggested 64 GB includes Android itself. On the images tested in the lab, that leaves a data disk with a capacity of 61.20 GB. **Storage for apps and data** shows that file's capacity after the first start.
+At setup, **Android storage** lets you choose the total Android shows, including system files. Choose 16, 32, 64, 128, 256 or 512 GB. After the first start, **Storage for apps and data** shows how large the data file can grow on this Mac. On the images tested in the lab, the suggested 64 GB leaves 61.20 GB for that file.
 
 Existing disks keep their size, including across updates. An older 64 GiB data disk is 68,719,476,736 bytes. Finder shows about 68.72 GB. Android continues to show 128 GB total and can report about 60 GB used even on a fresh disk. Old setup choices in GiB don't carry over to the next new instance.
 

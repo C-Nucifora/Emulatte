@@ -70,7 +70,7 @@ struct RuntimeLabelsTests {
   func startErrorsNameTheControlsShownInThisBuild(development: Bool) {
     let page = RuntimeLabels(development: development)
     let fields: [RuntimeLabels.Field: String] = [
-      .newDisk: development ? "New data disk" : "Storage for apps and data",
+      .newDisk: "Android storage",
       .cpus: "Virtual CPUs", .memory: "Memory", .displayWidth: "System display width",
       .displayHeight: "System display height", .refreshRate: "Refresh rate",
     ]
