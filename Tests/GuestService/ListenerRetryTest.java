@@ -26,7 +26,13 @@ final class ListenerRetryTest {
                     throw new java.io.IOException();
                 }
                 throw new UnsatisfiedLinkError();
-            }, failures::add, millis -> {
+            }, failure -> {
+                failures.add(failure);
+                // Without a wait between them the attempts would never stop.
+                if (failures.size() > connections.length) {
+                    throw new AssertionError(name + ": no wait after a failure");
+                }
+            }, millis -> {
                 now[0] += millis;
                 if (started.size() == connections.length) {
                     throw new Stop();

@@ -101,6 +101,7 @@ final class MacFolderUsageTest {
         List<MacFolderOpens.Room> rooms = new ArrayList<>();
         for (MacFolderOpens.Room room; (room = opens.reserve(uid)) != null;) {
             rooms.add(room.keep());
+            check(rooms.size() <= 1_000, "one app can open files without end");
         }
         return rooms;
     }
