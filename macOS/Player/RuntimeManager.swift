@@ -122,7 +122,11 @@ final class RuntimeManager: NSObject, ObservableObject {
     access: RuntimeManager.microphoneAccess,
     requestAccess: { await AVCaptureDevice.requestAccess(for: .audio) },
     development: RuntimeLabels.current.development)
-  @Published var error: String?
+  @Published var error: String? {
+    didSet {
+      if let notice = panelNotice.lineChanged(from: oldValue, to: error) { error = notice }
+    }
+  }
   let location = LocationFeed()
   var onStop: (() -> Void)?
   var onReady: ((SessionRecord) -> Void)?
@@ -156,8 +160,7 @@ final class RuntimeManager: NSObject, ObservableObject {
   private var outputControl: EngineControl?
   /// Only for an engine of our own. Another one's displays can belong to anybody.
   private var unheldPanels: UnheldPanels?
-  /// What `error` says about them, to take back only that.
-  private var panelWarning: String?
+  private var panelNotice = WaitingNotice()
   private var reportedOutputFailure = false
   private var connection: Task<Void, Never>?
   private var subscription: Task<Void, Never>?
@@ -351,19 +354,18 @@ final class RuntimeManager: NSObject, ObservableObject {
     ) { [weak self] lost in
       Task { @MainActor in
         guard let self, self.record?.id == id else { return }
-        self.warn(UnheldPanels.warning(for: lost))
+        self.reportPanels(UnheldPanels.warning(for: lost))
       }
     }
   }
 
-  private func warn(_ text: String?) {
-    let isShown = panelWarning != nil && error == panelWarning
-    panelWarning = text
-    if let text { error = text } else if isShown { error = nil }
+  private func reportPanels(_ text: String?) {
+    let line = panelNotice.report(text, over: error)
+    if line != error { error = line }
   }
 
   private func forgetPanels() {
-    warn(nil)
+    reportPanels(nil)
     if let unheldPanels { Task { await unheldPanels.stop() } }
     unheldPanels = nil
   }
@@ -761,11 +763,12 @@ final class RuntimeManager: NSObject, ObservableObject {
 
   private func answerWaitingLaunchers() {
     guard ready, !pauseRequested, !waiting.isEmpty else { return }
-    checkPanels()
     if needsClockSyncBeforeLaunch, clockSession != nil {
       if clockSyncTask == nil { syncClock(forWaitingLaunchers: true) }
       return
     }
+    // Launchers ask five times a second until they are answered, which is now.
+    checkPanels()
     for held in waiting.values {
       answer(held.request, success: owners[held.request.pid] == currentOwner)
     }
