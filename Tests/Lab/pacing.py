@@ -41,13 +41,16 @@ def verdict(rows):
         higher = all(min(start[k], end[k]) * (1 - TOLERANCE) > target * (1 + TOLERANCE)
                      for k in keys)
         unchanged = [near(row[k], start[k]) for k in keys]
-        if not stable:
+        # Only panel steps request a new physical mode at 30 and 60.
+        if row["override"] is None and round(row["panel_hz"]) != target:
+            result = "panel didn't change"
+        elif not stable:
             result = "baseline did not recover"
         elif row["override"] == "refused":
             result = "no effect" if all(unchanged) else "mixed measurements"
         elif not higher:
             result = "insufficient headroom"
-        elif all(near(row[k], target) for k in keys[:2]):
+        elif all(near(row[k], target) for k in keys):
             result = "caps rendering"
         elif all(unchanged[:2]) and near(row["engine_fps"], target):
             result = "drops frames after rendering"
@@ -95,7 +98,8 @@ def sample(lab, args, screen, package, session, subscription):
         selector.register(reader.stdout, selectors.EVENT_READ, "logcat")
         selector.register(subscription, selectors.EVENT_READ, "subscription")
         stream = reports(selector, session, args.timeout)
-        next(stream)  # -T 1 can replay the last line, or a tick spanning the rate change.
+        next(stream)  # -T 1 can replay the last line.
+        next(stream)  # The next live tick can still span the mode change.
         for _ in range(INTERVALS + 1):
             seq, ns, calls, posts, display, game, panel, app, control = next(stream)
             require(int(display) == screen["id"] and game == str(package == GAME).lower(),
@@ -187,7 +191,7 @@ def route(lab, args, screen, package, session, subscription, method):
                 changed = False
             if args.dry_run:
                 print("adb -s", args.adb, *LOG)
-                print(f"# {method} {target}: discard transition, read stats at {INTERVALS + 1} ticks "
+                print(f"# {method} {target}: discard two reports, read stats at {INTERVALS + 1} ticks "
                       f"for {INTERVALS} full intervals, stop logcat")
                 continue
             row = dict(target=target, override=intervention,
