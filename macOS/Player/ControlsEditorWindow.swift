@@ -2,11 +2,48 @@ import AppKit
 import GameControls
 import SwiftUI
 
+/// The window gets undo: and redo: before its delegate. A text editor can
+/// handle either action first or use its own undo manager through the window.
+@MainActor
+final class ControlsProfileWindow: NSWindow {
+  weak var editor: ControlsEditorModel?
+
+  override func validateMenuItem(_ item: NSMenuItem) -> Bool {
+    switch item.action {
+    case #selector(undoProfile(_:)):
+      if let text = firstResponder as? NSTextView { return text.undoManager?.canUndo == true }
+      return isKeyWindow && editor?.document.pending == nil && editor?.document.history.canUndo == true
+    case #selector(redoProfile(_:)):
+      if let text = firstResponder as? NSTextView { return text.undoManager?.canRedo == true }
+      return isKeyWindow && editor?.document.pending == nil && editor?.document.history.canRedo == true
+    default: return super.validateMenuItem(item)
+    }
+  }
+
+  @objc(undo:) func undoProfile(_ sender: Any?) {
+    guard isKeyWindow else { return }
+    if let text = firstResponder as? NSTextView {
+      text.undoManager?.undo()
+    } else if editor?.document.pending == nil {
+      editor?.undo()
+    }
+  }
+
+  @objc(redo:) func redoProfile(_ sender: Any?) {
+    guard isKeyWindow else { return }
+    if let text = firstResponder as? NSTextView {
+      text.undoManager?.redo()
+    } else if editor?.document.pending == nil {
+      editor?.redo()
+    }
+  }
+}
+
 /// The editor in its own window. Keep it until `onClose` runs.
 @MainActor
 final class ControlsEditorWindow: NSObject, NSWindowDelegate, NSMenuItemValidation {
   private let model: ControlsEditorModel
-  private let window: NSWindow
+  private let window: ControlsProfileWindow
   private var awaitingClose = false
   var onClose: (() -> Void)?
 
@@ -20,7 +57,7 @@ final class ControlsEditorWindow: NSObject, NSWindowDelegate, NSMenuItemValidati
   ) {
     model = ControlsEditorModel(
       document: document, displaySize: displaySize, toggleKey: toggleKey, onSaved: onSaved)
-    window = NSWindow(
+    window = ControlsProfileWindow(
       contentViewController: NSHostingController(rootView: ControlsEditorView(model: model)))
     super.init()
     window.title = "Game Controls for \(document.files.title)"
@@ -29,6 +66,7 @@ final class ControlsEditorWindow: NSObject, NSWindowDelegate, NSMenuItemValidati
     window.tabbingMode = .disallowed
     window.isReleasedWhenClosed = false
     window.setContentSize(NSSize(width: 1040, height: 700))
+    window.editor = model
     window.delegate = self
     model.window = window
     window.center()
@@ -41,8 +79,6 @@ final class ControlsEditorWindow: NSObject, NSWindowDelegate, NSMenuItemValidati
 
   var document: ProfileDocument { model.document }
 
-  // AppKit consults the window delegate after the first responder. Never
-  // fall through to a profile edit from a field with no text left to undo.
   private var editingControls: Bool {
     window.isKeyWindow && document.pending == nil && !(window.firstResponder is NSText)
   }
@@ -51,8 +87,6 @@ final class ControlsEditorWindow: NSObject, NSWindowDelegate, NSMenuItemValidati
     switch item.action {
     case #selector(saveDocument(_:)):
       return window.isKeyWindow && document.pending == nil && document.canSave
-    case #selector(undo(_:)): return editingControls && document.history.canUndo
-    case #selector(redo(_:)): return editingControls && document.history.canRedo
     case #selector(delete(_:)): return editingControls && model.selected != nil
     default: return true
     }
@@ -61,14 +95,6 @@ final class ControlsEditorWindow: NSObject, NSWindowDelegate, NSMenuItemValidati
   @objc func saveDocument(_ sender: Any?) {
     guard window.isKeyWindow, document.pending == nil, document.canSave else { return }
     model.save()
-  }
-
-  @objc func undo(_ sender: Any?) {
-    if editingControls { model.undo() }
-  }
-
-  @objc func redo(_ sender: Any?) {
-    if editingControls { model.redo() }
   }
 
   @objc func delete(_ sender: Any?) {
