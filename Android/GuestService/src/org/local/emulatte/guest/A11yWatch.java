@@ -139,9 +139,12 @@ final class A11yWatch {
         mBridge.nodes.remove(display);
     }
 
-    private void send(A11yTree.Snapshot snapshot, A11yRead read, A11ySchedule.Work work)
+    private void send(A11yTree.Snapshot complete, A11yRead read, A11ySchedule.Work work)
             throws IOException {
-        String body = A11yJson.body(snapshot);
+        A11yJson.Encoded encoded = A11yJson.encode(complete, GuestLimits.REPLY_BYTES);
+        // The Mac can only act on what it receives.
+        A11yTree.Snapshot snapshot = encoded.snapshot();
+        String body = encoded.body();
         Map<Integer, A11yNode> nodes = new HashMap<>();
         List<A11yNode.Key> keys = new ArrayList<>();
         for (A11yTree.Item item : snapshot.nodes()) {

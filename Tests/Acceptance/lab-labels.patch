@@ -21,7 +21,7 @@
 +                mReadStart = SystemClock.elapsedRealtimeNanos();
                  A11yTree.Snapshot snapshot = reader.read(display, read);
 @@ -141,2 +145,3 @@
-         String body = A11yJson.body(snapshot);
+         String body = encoded.body();
 +        long readNanos = SystemClock.elapsedRealtimeNanos() - mReadStart;
          Map<Integer, A11yNode> nodes = new HashMap<>();
 @@ -158,2 +163,5 @@

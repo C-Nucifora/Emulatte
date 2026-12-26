@@ -3,8 +3,10 @@ package org.local.emulatte.guest;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Turns what Android reported for one display into the tree the Mac gets. Prunes, applies the
@@ -59,7 +61,26 @@ final class A11yTree {
     }
 
     /** {@code nodes} is in pre-order. {@code focus} is null if nothing here has input focus. */
-    record Snapshot(List<Item> roots, List<Item> nodes, Integer focus, boolean truncated) {}
+    record Snapshot(List<Item> roots, List<Item> nodes, Integer focus, boolean truncated) {
+        /**
+         * Only the first nodes, and no reference to another one. A parent comes before its
+         * children, so none of these loses its parent. This changes the items themselves.
+         */
+        Snapshot first(int count) {
+            List<Item> kept = new ArrayList<>(nodes.subList(0, count));
+            Set<Integer> ids = new HashSet<>();
+            kept.forEach(item -> ids.add(item.id));
+            for (Item item : kept) {
+                item.children.removeIf(child -> !ids.contains(child.id));
+                item.labeledBy = ids.contains(item.labeledBy) ? item.labeledBy : A11yNode.UNKNOWN;
+                item.rowHeader = ids.contains(item.rowHeader) ? item.rowHeader : A11yNode.UNKNOWN;
+                item.columnHeader = ids.contains(item.columnHeader)
+                        ? item.columnHeader : A11yNode.UNKNOWN;
+            }
+            return new Snapshot(roots.stream().filter(root -> ids.contains(root.id)).toList(),
+                    kept, ids.contains(focus) ? focus : null, true);
+        }
+    }
 
     private final A11yIds mIds;
     private final List<Item> mItems = new ArrayList<>();

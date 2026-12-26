@@ -11,17 +11,48 @@ final class A11yJson {
 
     private A11yJson() {}
 
-    /** The parts of a snapshot that say whether it differs from the one before. */
+    /**
+     * {@code body} has the parts of a snapshot that say whether it differs from the one before.
+     * {@code snapshot} has the nodes in it.
+     */
+    record Encoded(A11yTree.Snapshot snapshot, String body) {}
+
     static String body(A11yTree.Snapshot snapshot) {
+        return encode(snapshot, GuestLimits.REPLY_BYTES).body();
+    }
+
+    /**
+     * Leaves out the last nodes if the whole reply would exceed {@code limit} bytes of UTF-8. The
+     * text budget normally prevents that. The Mac drops a watch that sends a larger frame.
+     */
+    static Encoded encode(A11yTree.Snapshot snapshot, int limit) {
         A11yJson json = new A11yJson();
         json.ids("\"roots\":", snapshot.roots());
         json.mOut.append(",\"focus\":").append(snapshot.focus())
                 .append(",\"truncated\":").append(snapshot.truncated()).append(",\"nodes\":[");
-        for (A11yTree.Item item : snapshot.nodes()) {
+        // A second pass without the last nodes can lose its focus, and null is longer than an ID.
+        int bytes = snapshot(Long.MAX_VALUE, "null]").length() + json.bytes(0);
+        for (int i = 0; i < snapshot.nodes().size(); i++) {
+            int start = json.mOut.length();
             json.separate();
-            json.node(item);
+            json.node(snapshot.nodes().get(i));
+            bytes += json.bytes(start);
+            if (bytes > limit) {
+                return encode(snapshot.first(i), limit);
+            }
         }
-        return json.mOut.append(']').toString();
+        return new Encoded(snapshot, json.mOut.append(']').toString());
+    }
+
+    /** The UTF-8 size of what follows {@code start}, without encoding it. */
+    private int bytes(int start) {
+        int bytes = 0;
+        for (int i = start; i < mOut.length(); i++) {
+            char c = mOut.charAt(i);
+            // Two halves of a pair take four bytes. A lone half becomes a question mark.
+            bytes += c < 0x80 ? 1 : c < 0x800 || Character.isSurrogate(c) ? 2 : 3;
+        }
+        return bytes;
     }
 
     static String snapshot(long seq, String body) {

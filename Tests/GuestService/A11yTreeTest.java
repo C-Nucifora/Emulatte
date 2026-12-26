@@ -634,6 +634,70 @@ final class A11yTreeTest {
                 check(sent(tree) <= A11yTree.MAX_TEXT_BYTES);
             }
         });
+        test("limit: a reply that is too large loses whole nodes from the end", () -> {
+            A11yNode grid = table(1);
+            A11yNode row = cell(2, 0, 0, "rowHeader", "März 😀 語");
+            A11yNode field = cell(3, 0, 1, "cell", "\u0001\"\\");
+            A11yNode label = cell(4, 0, 2, "cell", "Größe");
+            A11yNode column = cell(5, 1, 1, "columnHeader", "合計");
+            column.columnSpan = 1;
+            label.focused = true;
+            field.labeledBy = label.key;
+            grid.children.addAll(List.of(row, field, label, column));
+            A11yNode back = new A11yNode(new A11yNode.Key(2, A11yNode.WINDOW), null);
+            A11yNode front = window(grid);
+            front.focused = true;
+            int previous = 0;
+            for (int limit = whole(front, back); limit > 0; limit--) {
+                A11yTree.Snapshot tree = A11yTree.build(List.of(front, back), new A11yIds(), false);
+                int all = tree.nodes().size();
+                A11yJson.Encoded encoded = A11yJson.encode(tree, limit);
+                A11yTree.Snapshot kept = encoded.snapshot();
+                List<Integer> ids = idsOf(kept);
+                if (!ids.isEmpty()) {
+                    check(Wire.frame(A11yJson.snapshot(Long.MAX_VALUE, encoded.body())).length
+                            <= Integer.BYTES + limit);
+                }
+                equal(ids.size() < all, kept.truncated());
+                equal(kept.truncated(), encoded.body().contains("\"truncated\":true"));
+                check(previous == 0 || ids.size() == previous || ids.size() == previous - 1);
+                previous = ids.size();
+                // Nothing names a node that was left out.
+                check(kept.focus() == null || ids.contains(kept.focus()));
+                equal(ids.contains(5), kept.focus() != null);
+                for (A11yTree.Item item : kept.roots()) {
+                    check(ids.contains(item.id));
+                }
+                for (A11yTree.Item item : kept.nodes()) {
+                    check(item.children.stream().allMatch(child -> ids.contains(child.id)));
+                    for (int id : new int[] {item.labeledBy, item.rowHeader, item.columnHeader}) {
+                        check(id == A11yNode.UNKNOWN || ids.contains(id));
+                    }
+                }
+            }
+            equal(0, previous);
+        });
+        test("limit: the largest text and actions fit the Mac's frame", () -> {
+            // JSON turns each control character into six bytes.
+            A11yNode[] nodes = new A11yNode[A11yTree.MAX_NODES - 1];
+            for (int i = 0; i < nodes.length; i++) {
+                A11yNode node = nodes[i] = text(i + 1, "\u0001".repeat(i % 2 == 0 ? 90 : 200));
+                node.editable = node.clickable = node.checkable = node.item = true;
+                node.left = node.top = node.right = node.bottom = Integer.MIN_VALUE;
+                node.row = node.column = node.rowSpan = node.columnSpan = Integer.MAX_VALUE;
+                node.range = new A11yNode.Range(-Float.MAX_VALUE, Float.MAX_VALUE, Float.MIN_VALUE);
+                node.actions.addAll(List.of("click", "longClick", "focus", "a11yFocus",
+                        "scrollForward", "scrollBackward", "scrollUp", "scrollDown", "scrollLeft",
+                        "scrollRight", "setText", "setSelection", "expand", "collapse", "dismiss"));
+                for (int j = 0; j < 2; j++) {
+                    node.customActions.add(new A11yNode.CustomAction(Integer.MIN_VALUE, "\u0001"));
+                }
+            }
+            A11yTree.Snapshot tree = build(nodes);
+            equal(A11yTree.MAX_NODES, tree.nodes().size());
+            A11yJson.Encoded encoded = A11yJson.encode(tree, GuestLimits.REPLY_BYTES);
+            check(encoded.snapshot() == tree);
+        });
         test("limit: a long string ends on a whole character", () -> {
             // Four bytes each, after one byte that puts the limit inside a character.
             String value = "a" + "😀".repeat(1024);
@@ -1463,6 +1527,12 @@ final class A11yTreeTest {
 
     static A11yTree.Snapshot build(A11yNode... views) {
         return A11yTree.build(List.of(window(views)), new A11yIds(), false);
+    }
+
+    /** The largest reply that these windows can need. */
+    private static int whole(A11yNode... windows) {
+        String body = A11yJson.body(A11yTree.build(List.of(windows), new A11yIds(), false));
+        return Wire.frame(A11yJson.snapshot(Long.MAX_VALUE, body)).length + 10;
     }
 
     /** The text of a snapshot as its budget counts it. */
