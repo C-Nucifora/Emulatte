@@ -274,8 +274,11 @@ focus, prompt, secure input state or trace entries. Each driver call and simulat
 socket operation has a 30-second timeout. The driver has 30 seconds to exit
 after the last event. No input check sleeps for an assumed delivery time.
 
-This checks delivery to the simulated engine and guest. A booted Android
-device must confirm focus, gestures and edits in an app. A real input method
+This checks delivery to the simulated engine and guest. In a separate
+[run on 26 December 2026](../../Docs/FirstRun.md#results-from-26-december-2026)
+with a development image, touches reached both app windows. The notes app
+also received typed text and scroll wheel input. The full set of focus,
+gesture and editing checks still needs a booted guest. A real input method
 and a person must check composition, candidate selection and how typing feels.
 The password test checks the result and secure input state. It cannot observe
 what another input method saw.
@@ -305,8 +308,12 @@ The player counts a picture as shown after 30 drawables without a time.
 The hosted test covers this path. It cannot measure Metal's first presentation time.
 
 The test sets the window size once. It cannot prove drag coalescing, pixel
-correctness, Android boot or guest app behaviour. The update walk proves the
-app's half against a simulated engine. It cannot prove that a real engine
+correctness, Android boot or guest app behaviour. In the separate run with
+Android, dragging a window corner changed the layout without black bars.
+Rotating the window twice restored its size. Both windows returned to their
+original positions and sizes after relaunch.
+
+The update walk proves the app's half against a simulated engine. It cannot prove that a real engine
 clones disks, verifies images or keeps a way back. It bypasses the library
 grid. The windows, display leases, runtime
 manager and shutdown path all come from the built app.
