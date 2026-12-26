@@ -167,8 +167,9 @@ final class A11yReader {
             }
             A11yNode parent = next.parent();
             long leash = parent.isWindow() ? A11yNode.WINDOW
-                    : parent.key.realWindow() == key.realWindow() ? parent.mark.leash() : parent.key.view();
-            A11yNode.Mark mark = new A11yNode.Mark(host, leash, key.view());
+                    : parent.key.realWindow() == key.realWindow() ? parent.mark.field().leash() : parent.key.view();
+            A11yNode.Mark mark = new A11yNode.Mark(host,
+                    new A11yNode.Field(leash, key.view()), key.window());
             A11yNode node = copy(info, new A11yNode(key, info, mark));
             parent.children.add(node);
             if (node.hidesChildren()) {
