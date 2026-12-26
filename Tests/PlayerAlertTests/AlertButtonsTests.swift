@@ -51,6 +51,15 @@ struct AlertButtonsTests {
     }
   }
 
+  /// The names have to match the menu, or nobody finds the command.
+  @Test func aRemovalThatDidNotStartSaysSo() throws {
+    _ = NSApplication.shared
+    let alert = LibraryDelegate.busyAlert()
+    #expect(alert.messageText == "Remove All Emulatte Data didn’t start")
+    #expect(alert.informativeText.contains("nothing was removed"))
+    #expect(alert.informativeText.contains("Remove All Emulatte Data… from the Emulatte menu"))
+  }
+
   @Test func dataRemovalDefaultsToCancelEvenWhenAndroidIsRunning() throws {
     _ = NSApplication.shared
     for running in [true, false] {

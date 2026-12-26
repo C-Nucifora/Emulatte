@@ -70,11 +70,23 @@ extension LibraryDelegate {
     return (alert, android)
   }
 
+  /// The library window has another sheet, so nobody could see or cancel this.
+  private struct LibraryBusy: Error {}
+
+  static func busyAlert() -> NSAlert {
+    let alert = NSAlert()
+    alert.messageText = "Remove All Emulatte Data didn’t start"
+    alert.informativeText =
+      "The library window was busy with something else, so nothing was removed. To try again, choose Remove All Emulatte Data… from the Emulatte menu."
+    return alert
+  }
+
   @objc func removeAllData() {
     guard !removingData else { return }
     showLibrary()
     guard let window = model.libraryWindow, window.attachedSheet == nil else { return }
     removingData = true
+    removalNotice.drop()
     Task {
       defer {
         removingData = false
@@ -104,7 +116,8 @@ extension LibraryDelegate {
               }.value
             })
           else { return }
-          guard window.isVisible, window.attachedSheet == nil else { return }
+          guard window.isVisible else { return }
+          guard window.attachedSheet == nil else { throw LibraryBusy() }
           let session = model.session
           let running = session.phase != .stopped
           let (alert, android) = Self.removalSheet(
@@ -145,6 +158,12 @@ extension LibraryDelegate {
             updates = [:]
           }
         }
+      } catch is LibraryBusy {
+        // The other sheet can close by itself and doesn't mention this.
+        removalNotice.post(
+          isBusy: { window.attachedSheet != nil },
+          isGone: { [weak self] in self?.libraryIsOpen != true },
+          show: { Self.busyAlert().beginSheetModal(for: window) { _ in } })
       } catch {
         _ = await NSAlert(error: error).beginSheetModal(for: window)
       }
@@ -161,7 +180,8 @@ extension LibraryDelegate {
   }
 
   /// Shows a sheet if the work takes noticeably long. Nil if the person cancelled.
-  /// The work may still go on then, but nobody waits for it.
+  /// Throws `LibraryBusy` if another sheet is there when this one is due. The work
+  /// may still go on in both cases, but nobody waits for it.
   private func progress<Value: Sendable>(
     _ title: String, _ detail: String, in window: NSWindow,
     _ work: @escaping @Sendable () async throws -> Value
@@ -186,6 +206,10 @@ extension LibraryDelegate {
         return nil
       },
       canShow: { window.attachedSheet == nil },
+      blocked: {
+        task.cancel()
+        value.finish(throwing: LibraryBusy())
+      },
       show: {
         Task {
           guard await alert.beginSheetModal(for: window) == .alertFirstButtonReturn else { return }
@@ -202,12 +226,16 @@ extension LibraryDelegate {
       isDismissed: { state.isCancelled },
       hide: {
         alert.endSheet()
-        // The next step shows a sheet of its own, or nothing if one is there.
-        while window.isVisible, window.attachedSheet === alert.window {
-          try? await Task.sleep(for: .milliseconds(10))
-        }
+        await Self.wait(for: alert, toLeave: window)
       })
     return result ?? nil
+  }
+
+  /// The next step must not take a sheet of this removal for another one.
+  private static func wait(for alert: NSAlert, toLeave window: NSWindow) async {
+    while window.isVisible, window.attachedSheet === alert.window {
+      try? await Task.sleep(for: .milliseconds(10))
+    }
   }
 
   private final class ProgressState {
@@ -243,6 +271,7 @@ extension LibraryDelegate {
       window.isRestorable = restorable
       window.endSheet(progress.window)
       session.endDataRemoval(quitting: false)
+      await Self.wait(for: progress, toLeave: window)
       throw error
     }
     do {
