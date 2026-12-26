@@ -110,8 +110,14 @@ public final class ControlsSession {
   /// Whether anything moves with time alone, so `tick` is due each refresh.
   public var needsTicks: Bool { engine.needsTicks }
 
-  /// The stop key still works if playback opens a text field.
-  var isPlaying: Bool { engine.states.contains { $0.playback != nil } }
+  /// Standalone swipes and wheel taps also use playback.
+  var isPlayingMacro: Bool {
+    engine.states.indices.contains { index in
+      guard engine.states[index].playback != nil else { return false }
+      if case .macro = profile.controls[index].kind { return true }
+      return false
+    }
+  }
 
   public struct MacroProgress: Equatable, Sendable {
     public let label: String

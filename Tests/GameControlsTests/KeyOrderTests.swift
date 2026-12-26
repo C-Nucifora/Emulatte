@@ -96,6 +96,27 @@ struct KeyOrderTests {
     }
   }
 
+  @Test(arguments: [KeyOrder.Typing.editing, .composing])
+  func keyAboveTabStillTypesDuringASwipe(_ typing: KeyOrder.Typing) throws {
+    let swipe = SwipeControl(
+      from: point(0.5, 0.5), angle: 90, distance: 0.2, duration: 5, bindings: [.key(Keys.r)])
+    let window = try makeWindow([Control(id: "a", label: "Swipe", kind: .swipe(swipe))])
+    #expect(window.press(Keys.r))
+    #expect(window.lift(Keys.r))
+    window.session.tick(at: 1)
+    #expect(fingers.down.count == 1)
+    window.typing = typing
+    let key = window.session.toggleKey
+    #expect(!window.press(key))
+    #expect(!window.press(key, isRepeat: true))
+    #expect(!window.lift(key))
+    #expect(window.session.isEnabled)
+    #expect(fingers.down.count == 1)
+    window.session.tick(at: 5)
+    #expect(fingers.down.isEmpty)
+    #expect(!window.session.needsTicks)
+  }
+
   @Test func anEditorTakesTheKeyboardFromTheControls() throws {
     let window = try makeWindow()
     window.typing = .editing
