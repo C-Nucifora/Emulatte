@@ -66,7 +66,7 @@ The folder can also contain `kernel.log`, `console.log`, `engine.log`, older cop
 
 **Help > Collect Diagnostics…** saves a ZIP where you choose. Emulatte doesn't upload it. It can contain Mac and display details, runtime settings, engine and session status, performance counters, Android release and rollback history, and up to 512 KiB from the end of each kernel, console and engine log, including older copies.
 
-The ZIP skips both logcat files. **Include Android logs with app names, account names and anything apps print** starts off. It requests up to five minutes of app, system and crash messages while Android is running and unlocked. Check Android System for a permission prompt. Android remembers your answer for one minute.
+The ZIP skips both logcat files. **Include Android logs with app names, account names and anything apps print** starts off. Select it and click **Collect** to request up to five minutes of app, system and crash messages while Android is running and unlocked. Check Android System for a permission prompt. Android remembers your answer for one minute.
 
 Android accepts one log request at a time. Emulatte waits up to 60 seconds. If the reader reported its final size, even for no messages, wait 60 seconds after the request ends. If the reader stops before reporting the size, wait 360 seconds. If the guest service dies during collection, the six minutes start when it restarts. Sleep doesn't count.
 
@@ -80,7 +80,7 @@ The command-line option `--diagnostics <output.zip>` accepts `--include-apps` an
 
 Save what you need first. To remove one instance, locate it with **Show in Finder**, stop Android, quit Emulatte and move only that folder to the Trash. This removes its apps, accounts and files from Emulatte. Mac preferences, launchers and exported files can remain.
 
-For a full removal, turn off **Open at Login**, stop Android and quit Emulatte. Trash the app and use Finder's **Go > Go to Folder** to check these locations.
+For a full removal, turn off **Android > Open at Login** in the library. The same switch appears as **Open at login** under **Background activity** in **Android Runtime**. Stop Android and quit Emulatte. Trash the app and use Finder's **Go > Go to Folder** to check these locations.
 
 | Location | What to remove |
 | --- | --- |
