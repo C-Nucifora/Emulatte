@@ -249,13 +249,20 @@ package final class AccessibilityConsent {
     return choices
   }
 
+  private func preferences(for status: GuestAccessibilityStatus, key: String) -> ([Choice], SavedRecord<String>) {
+    func read() -> ([Choice], SavedRecord<String>) {
+      (reconcile(status), Choice.preference(key, defaults: defaults))
+    }
+    if pending != nil { return RecoveredSettings.withUserAction(read) }
+    return read()
+  }
+
   package func check(_ status: GuestAccessibilityStatus, attempt: UUID) -> Decision? {
     guard attempt == self.attempt else { return nil }
     self.status = status
     needsRevision = false
     let key = key(status)
-    let choices = reconcile(status)
-    let preference = Choice.preference(key, defaults: defaults)
+    let (choices, preference) = preferences(for: status, key: key)
     guard preference.canReplace else {
       pending = nil
       decision = .denied
@@ -313,6 +320,10 @@ package final class AccessibilityConsent {
   }
 
   package func turnOff() {
+    RecoveredSettings.withUserAction { withdrawSharing() }
+  }
+
+  private func withdrawSharing() {
     for choice in Choice.related(to: managedInstance, guest: status?.instance, in: defaults) {
       choice.withdraw(in: defaults, as: "denied")
     }

@@ -43,12 +43,12 @@ final class LocationFeed: ObservableObject {
   func setMode(_ mode: LocationMode) {
     var next = machine.choice
     next.mode = mode
-    run(machine.choose(next, authorization: authorization()))
+    RecoveredSettings.withUserAction { run(machine.choose(next, authorization: authorization())) }
   }
 
   func use(_ place: LocationPlace) {
     let next = LocationChoice(mode: .fixed, place: place)
-    run(machine.choose(next, authorization: authorization()))
+    RecoveredSettings.withUserAction { run(machine.choose(next, authorization: authorization())) }
   }
 
   func suspend() {

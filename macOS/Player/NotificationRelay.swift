@@ -143,11 +143,13 @@ final class NotificationRelay: NSObject, ObservableObject, UNUserNotificationCen
           return
         }
         if let instance {
-          guard InstancePreferences.sharing(Self.instancesKey).canReplace else {
+          let saved = RecoveredSettings.withUserAction {
+            InstancePreferences.setSharing(true, for: instance, key: Self.instancesKey)
+          }
+          guard saved else {
             status = Self.off
             return
           }
-          remembered.insert(instance)
         }
         follow(guest)
       } catch {
@@ -167,22 +169,18 @@ final class NotificationRelay: NSObject, ObservableObject, UNUserNotificationCen
   }
 
   func disable() {
-    turnOff(session == nil ? Self.offline : Self.off)
+    RecoveredSettings.withUserAction { turnOff(session == nil ? Self.offline : Self.off) }
   }
 
   private var remembered: Set<String> {
-    get { InstancePreferences.sharing(Self.instancesKey).value ?? [] }
-    set {
-      guard InstancePreferences.sharing(Self.instancesKey).canReplace else { return }
-      UserDefaults.standard.set(newValue.sorted(), forKey: Self.instancesKey)
-    }
+    InstancePreferences.sharing(Self.instancesKey).value ?? []
   }
 
   /// A lost permission also forgets the choice. Restoring it later must not
   /// start showing alerts until the user turns this on again.
   private func turnOff(_ reason: String) {
     halt()
-    if let instance { remembered.remove(instance) }
+    if let instance { InstancePreferences.setSharing(false, for: instance, key: Self.instancesKey) }
     enabled = false
     status = reason
   }
