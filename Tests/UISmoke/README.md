@@ -37,6 +37,20 @@ image after reading it. Away from the hosted runner it requires a positive
 Metal presentation time instead and captures nothing. Both layers must
 detach by the end. Falling back to the frame ring fails the check.
 
+With `--input`, [accessibility.py](accessibility.py) first opens
+[AccessibilityWindowProbe](../AccessibilityWindowProbe/Probe.swift). It feeds
+two synthetic snapshots to the same input view and accessibility tree as the
+player. The external [driver](AndroidWindow.swift) reads cells by coordinate,
+checks header references and positions, and reads Unicode characters, a word,
+lines, an inline link and a field with an error. The second snapshot omits
+the table header keys. Only the header references and added description
+should disappear. Closing the input pipe closes the window and the walk
+checks for a normal exit.
+
+This check uses no guest session and leaves the player's sharing rules alone.
+It cannot tell us how VoiceOver moves by word, orders rotors, speaks repeated
+headers or tracks the cursor, or what appears on a braille display.
+
 The workflow builds the release app with [Tools/build-macos.sh](../../Tools/build-macos.sh).
 The Swift helper compiles the same launcher sources with the package's debug
 notice lookup so it can sign bundles from the checkout. Python starts the

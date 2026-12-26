@@ -180,7 +180,8 @@ Use a disposable Mac with a logged-in desktop. The [smoke test](Tests/UISmoke/RE
 Tools/build-macos.sh
 out=$(mktemp -d)
 swiftc -target arm64-apple-macos15.0 -D DEBUG -D SWIFT_PACKAGE \
-  "$PWD"/Runtime/{FileLocks,Launchers}/*.swift Tests/UISmoke/main.swift -o "$out/windows"
+  "$PWD"/Runtime/{FileLocks,Launchers}/*.swift \
+  Tests/UISmoke/AndroidWindow.swift Tests/UISmoke/main.swift -o "$out/windows"
 bin=$(swift build --configuration release --scratch-path "${SWIFT_BUILD_PATH:-$PWD/.build}" --show-bin-path)
 python3 -Bu Tests/UISmoke/virtual_windows.py "$out/windows" "$bin/VirtualWindowProbe"
 "$bin/SurfaceProbe" window-check

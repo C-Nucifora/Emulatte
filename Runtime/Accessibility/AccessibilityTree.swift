@@ -3,10 +3,18 @@ import PlayerCore
 import PlayerInput
 
 /// The video rectangle is in screen points, with the origin at bottom left.
-struct DisplayGeometry {
+/// The window probe supplies its own video rectangle.
+package struct DisplayGeometry {
   let video: CGRect
   let pixels: CGSize
   var panel: GuestDisplayState?
+
+  // The window probe has no display watch.
+  package init(video: CGRect, pixels: CGSize, panel: GuestDisplayState? = nil) {
+    self.video = video
+    self.pixels = pixels
+    self.panel = panel
+  }
 
   func frame(_ edges: GuestAccessibilityNode.Bounds) -> CGRect {
     guard !video.isEmpty, pixels.width > 0, pixels.height > 0,
@@ -75,8 +83,9 @@ final class ElementAction {
 
 /// AppKit may read the whole hierarchy synchronously in response to a post.
 /// Finish replacing the snapshot before sending the first notification.
+/// The window probe uses the same tree as the player.
 @MainActor
-final class AccessibilityTree: InputAccessibility {
+package final class AccessibilityTree: InputAccessibility {
   weak var host: NSView?
   let geometry: () -> DisplayGeometry
   var send: (ElementAction) -> Void = { _ in }
@@ -93,25 +102,32 @@ final class AccessibilityTree: InputAccessibility {
   private(set) var navigation: [Int: GuestAccessibilityNavigation] = [:]
 
   private var sequence: Int?
-  private(set) var truncated = false
-  var roots: [NSAccessibilityElement] { rootElements }
-  private(set) var focusedElement: NSAccessibilityElement?
+  // The window probe’s InputView reads the truncation flag.
+  package private(set) var truncated = false
+  // The window probe exposes these as AXChildren through InputView.
+  package var roots: [NSAccessibilityElement] { rootElements }
+  // The window probe’s InputView also asks for the focused element.
+  package private(set) var focusedElement: NSAccessibilityElement?
 
-  init(host: NSView, geometry: @escaping () -> DisplayGeometry) {
+  // The window probe hosts the tree in its own window.
+  package init(host: NSView, geometry: @escaping () -> DisplayGeometry) {
     self.host = host
     self.geometry = geometry
   }
 
   func element(id: Int) -> AndroidElement? { elements[id] }
 
-  func inputFocusLost() { onInputFocusLost() }
+  // The window probe’s InputView reports focus changes.
+  package func inputFocusLost() { onInputFocusLost() }
 
+  // InputAccessibility requires this for the window probe too.
   // Android can send the last snapshot of a turn before its first frame.
-  func pictureChanged() {
+  package func pictureChanged() {
     if let host, !rootElements.isEmpty { post(host, .layoutChanged) }
   }
 
-  func hitTest(_ point: NSPoint) -> NSAccessibilityElement? {
+  // The window probe uses InputView’s usual hit testing.
+  package func hitTest(_ point: NSPoint) -> NSAccessibilityElement? {
     let screen = geometry()
     guard screen.video.contains(point) else { return nil }
     // Windows arrive front to back. Descend the first matching branch.
@@ -127,7 +143,8 @@ final class AccessibilityTree: InputAccessibility {
     return hit
   }
 
-  func apply(_ snapshot: GuestAccessibilitySnapshot) {
+  // The window probe applies decoded fixtures without starting a guest watch.
+  package func apply(_ snapshot: GuestAccessibilitySnapshot) {
     if let sequence, snapshot.seq <= sequence { return }
     sequence = snapshot.seq
     let previousFocus = focusedElement
