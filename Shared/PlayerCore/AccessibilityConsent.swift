@@ -90,11 +90,17 @@ package final class AccessibilityConsent {
 
   /// A guest may also have been opened through Running Engine. Leave an
   /// attached choice alone if another managed disk shares that guest identity.
-  nonisolated static func forget(managedInstance id: UUID, defaults: UserDefaults) {
+  nonisolated static func forget(managedInstance id: UUID, defaults: UserDefaults) -> () -> Void {
     let others = Set(Choice.saved(in: defaults).filter { $0.managed != nil && $0.managed != id }.map(\.guest))
-    for choice in Choice.related(to: id, in: defaults)
-    where choice.managed == id || !others.contains(choice.guest) {
-      defaults.removeObject(forKey: choice.key)
+    let removed = Choice.related(to: id, in: defaults).filter {
+      $0.managed == id || !others.contains($0.guest)
+    }
+    for choice in removed { defaults.removeObject(forKey: choice.key) }
+    return {
+      // A newer decision always wins, including a withdrawal during removal.
+      for choice in removed where defaults.object(forKey: choice.key) == nil {
+        defaults.set(choice.value, forKey: choice.key)
+      }
     }
   }
 
