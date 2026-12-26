@@ -377,15 +377,15 @@ public struct GuestClient: Sendable {
     return try socket.read(count)
   }
 
-  static func checkReply(_ body: Data, operation: String) throws {
-    do { try GuestReplyScan.check(body, operation: operation) }
+  static func checkReply(_ body: Data, operation: String) throws -> CheckedJSON {
+    do { return try GuestReplyScan.check(body, operation: operation) }
     catch JSONScan.Failure.tooLarge { throw GuestError.replyTooLarge }
     catch { throw GuestError.invalidReply }
   }
 
   private static func decodeReply(_ body: Data, operation: String = "install", reportsLock: Bool = false) throws -> Reply {
-    try checkReply(body, operation: operation)
-    guard let reply = try? JSONDecoder().decode(Reply.self, from: body), reply.v == 1 else {
+    let document = try checkReply(body, operation: operation)
+    guard let reply = try? document.decode(Reply.self), reply.v == 1 else {
       throw GuestError.invalidReply
     }
     guard reply.ok else {

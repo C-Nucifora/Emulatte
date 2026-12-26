@@ -20,8 +20,9 @@ enum GuestReplyScan {
     }
   }
 
-  static func check(_ data: Data, operation: String = "list") throws {
-    try JSONScan.read(data, arrays: limits, wordBytes: ["features": 256],
-                      maxValues: budget(operation), maxArray: 16_384)
+  @discardableResult
+  static func check(_ data: Data, operation: String = "list") throws -> CheckedJSON {
+    try CheckedJSON(data, bytes: 16 << 20, values: budget(operation), arrays: limits,
+                    wordBytes: ["features": 256], maxArray: 16_384)
   }
 }

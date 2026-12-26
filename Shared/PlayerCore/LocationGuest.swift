@@ -49,7 +49,7 @@ extension GuestClient {
     let count = try socket.read(4).reduce(0) { ($0 << 8) | Int($1) }
     guard (1...16 << 20).contains(count) else { throw GuestError.invalidReply }
     let body = try socket.read(count)
-    guard let reply = try? JSONDecoder().decode(LocationReply.self, from: body), reply.v == 1 else {
+    guard let reply = try? CheckedJSON(body, bytes: 16 << 20).decode(LocationReply.self), reply.v == 1 else {
       throw GuestError.invalidReply
     }
     if reply.ok { return .applied }
