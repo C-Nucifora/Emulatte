@@ -121,28 +121,35 @@ struct DelayedProgressTests {
     work.finish()
     try await waitUntil { ended.withLock { $0 } }
     control.end(.cancelled)
-    #expect(try await running.value == nil)
+    #expect(try await outcome(of: running) == nil)
     // It closed itself.
     #expect(sheet.events == ["show"])
   }
 
-  /// Nobody could cancel the work behind another sheet, so it ends there. Without
-  /// that, this work would end after a while and give its result.
+  /// Nobody could cancel the work behind another sheet, so it ends there. This work
+  /// never ends by itself, so nothing else can end the wait.
   @Test func anotherSheetEndsTheWork() async throws {
     let sheet = Sheet()
+    let work = Work()
     let control = DelayedProgress.Control()
+    let ended = Mutex(false)
     var asked = 0
-    let value = try await DelayedProgress.run(
-      delay: .milliseconds(1), until: control,
-      {
-        try await Task.sleep(for: .seconds(5))
-        return 7
-      },
-      canShow: {
-        asked += 1
-        return false
-      }, show: { sheet.show() }, hide: { sheet.hide() })
-    #expect(value == nil && control.reason == .blocked && asked == 1 && sheet.events.isEmpty)
+    let running = Task {
+      try await DelayedProgress.run(
+        delay: .milliseconds(1), until: control,
+        {
+          defer { ended.withLock { $0 = true } }
+          try await work.wait()
+        },
+        canShow: {
+          asked += 1
+          return false
+        }, show: { sheet.show() }, hide: { sheet.hide() })
+    }
+    #expect(try await outcome(of: running) == nil)
+    #expect(control.reason == .blocked && asked == 1 && sheet.events.isEmpty)
+    // Nobody waits for the work, but it hears that it can stop.
+    try await waitUntil { ended.withLock { $0 } }
   }
 
   /// The reviewer's case: the result is there, but not picked up yet, when another
@@ -194,6 +201,7 @@ struct DelayedProgressTests {
     let hasBegun = Mutex(false)
     // Like a disk, it doesn't hear that it was cancelled.
     let stuck = Mutex<CheckedContinuation<Void, Never>?>(nil)
+    defer { stuck.withLock { $0 }?.resume() }
     let running = Task {
       try await DelayedProgress.run(
         delay: isShown ? .milliseconds(1) : .seconds(1000), minimum: .seconds(1000),
@@ -207,10 +215,9 @@ struct DelayedProgressTests {
     }
     try await waitUntil { hasBegun.withLock { $0 } && !sheet.events.isEmpty == isShown }
     control.end(.closed)
-    #expect(try await running.value == nil)
+    #expect(try await outcome(of: running) == nil)
     // The sheet must not be there when the window opens again.
     #expect(sheet.events == (isShown ? ["show", "hide"] : []))
-    stuck.withLock { $0 }?.resume()
   }
 
   @Test func theFirstReasonStays() {
