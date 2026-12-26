@@ -31,7 +31,7 @@ struct AccessibilityConsentTests {
         let saved = [id.uuidString: ["old": true], other.uuidString: ["future": true]]
         defaults.set(try JSONEncoder().encode(saved), forKey: key)
       }
-      InstancePreferences.forget(id, defaults: defaults)
+      try InstancePreferences.forget(id, defaults: defaults)
       for key in arrays { #expect(defaults.stringArray(forKey: key) == [other.uuidString]) }
       for key in removed { #expect(defaults.object(forKey: key) == nil) }
       for key in retained { #expect(defaults.string(forKey: key) == first.revision.uuidString) }

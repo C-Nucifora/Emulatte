@@ -102,7 +102,7 @@ try features.save(selection.id)
 
 `InstanceStore.setting(_:of:fallback:)` and `save(_:as:of:)` work by instance UUID. The `features` entry holds the image's feature words, **Return unused memory to this Mac** and the local network choice. The camera uses `camera`.
 
-After the folder moves to the Trash, Emulatte clears the instance's preferences for Match this Mac, clipboard sharing, location, notifications and accessibility. It also moves launchers and their saved window positions to the Trash when no other instance or attached engine claims them.
+Before moving the folder to the Trash, Emulatte clears the instance's preferences for Match this Mac, clipboard sharing, location, notifications and accessibility. If the move fails, those sharing choices stay off and Match this Mac returns to its defaults. Emulatte tries to restore the settings in `Instance.json` and says if it can't. After the folder moves, Emulatte moves launchers and their saved window positions to the Trash when no other instance or attached engine claims them.
 
 Window positions belong to launchers. Emulatte saves them in preferences and in `Window-<bundle-id>.json` under Application Support/Emulatte. Activities of the same package share a game controls file and draft across instances.
 

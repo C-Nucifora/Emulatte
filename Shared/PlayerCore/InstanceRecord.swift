@@ -216,7 +216,8 @@ extension InstanceRecord {
 
   /// A folder put back from the Trash must not re-enable sharing. Exclude
   /// settings writes through the move and undo our edit if the move fails.
-  static func moveWithoutSettings(in folder: URL, move: (URL) throws -> URL?) throws -> URL? {
+  static func moveWithoutSettings(in entry: InstanceEntry, move: (URL) throws -> URL?) throws -> URL? {
+    let folder = entry.folder
     lock.lock()
     defer { lock.unlock() }
     guard let original = try read(in: folder), !original.settings.isEmpty else {
@@ -228,11 +229,13 @@ extension InstanceRecord {
     do {
       return try move(folder)
     } catch {
+      // Never put the original permissions in a replacement folder.
+      guard entry.stillPresent() else { throw error }
       do {
         try original.write(in: folder)
       } catch {
         throw PlayerError(
-          "Emulatte couldn’t move this instance to the Trash or restore its settings. The settings were cleared. Camera sharing and local network access are off.")
+          "Emulatte couldn’t move this instance to the Trash or restore its settings. The settings were cleared. Camera sharing, local network access, clipboard sharing, notifications, location and accessibility sharing are off.")
       }
       throw error
     }

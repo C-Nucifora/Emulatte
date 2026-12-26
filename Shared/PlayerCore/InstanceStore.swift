@@ -244,10 +244,12 @@ public struct InstanceStore: Sendable {
       && folder.standardizedFileURL.path == root.appending(path: name).standardizedFileURL.path
   }
 
-  private func check(_ entry: InstanceEntry) throws {
+  @discardableResult
+  private func check(_ entry: InstanceEntry) throws -> UUID {
     guard let id = entry.instance, directory(id).path == entry.id, entry.stillPresent() else {
       throw PlayerError("This Android instance changed. Choose it again from the updated list.")
     }
+    return id
   }
 
   /// Only the display name changes. Reread the other settings under the record lock.
@@ -359,16 +361,27 @@ public struct InstanceStore: Sendable {
 
   @discardableResult
   func remove(
-    _ entry: InstanceEntry, state: () throws -> InstanceState,
+    _ entry: InstanceEntry, state: () throws -> InstanceState, defaults: UserDefaults = .standard,
     move: (URL) throws -> URL? = Self.trash
   ) throws -> URL? {
-    try check(entry)
+    let id = try check(entry)
     let manager = try SessionLock(support: support, shared: true)
     let lock = try InstanceLock(folder: entry.folder)
     defer { withExtendedLifetime((manager, lock)) {} }
     try checkRemoval(entry, state: state())
     try Self.requireIdleEngine(in: entry.folder)
-    return try InstanceRecord.moveWithoutSettings(in: entry.folder, move: move)
+    return try InstanceRecord.moveWithoutSettings(in: entry) { folder in
+      try InstancePreferences.forget(id, defaults: defaults)
+      do {
+        // Recheck after the preference write, immediately before the move.
+        try check(entry)
+        try Self.requireIdleEngine(in: folder)
+        return try move(folder)
+      } catch {
+        throw PlayerError(
+          "\(error.localizedDescription) Clipboard sharing, notifications, location and accessibility sharing are off. Match this Mac uses its defaults.")
+      }
+    }
   }
 
   private static func trash(_ folder: URL) throws -> URL? {

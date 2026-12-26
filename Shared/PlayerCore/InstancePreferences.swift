@@ -6,8 +6,7 @@ package enum InstancePreferences {
   package static let clipboard = "clipboardSyncInstances"
   package static let notifications = "notificationInstances"
 
-  @MainActor
-  package static func forget(_ id: UUID, defaults: UserDefaults = .standard) {
+  static func forget(_ id: UUID, defaults: UserDefaults) throws {
     for key in [clipboard, notifications] {
       guard let saved = defaults.stringArray(forKey: key), saved.contains(id.uuidString) else { continue }
       defaults.set(saved.filter { $0 != id.uuidString }, forKey: key)
@@ -22,5 +21,11 @@ package enum InstancePreferences {
       defaults.set(remaining, forKey: key)
     }
     AccessibilityConsent.forget(managedInstance: id, defaults: defaults)
+    // Finish writing the choices before the folder can be put back from the
+    // Trash, even if the manager exits immediately after the move.
+    guard defaults.synchronize() else {
+      throw PlayerError(
+        "Emulatte couldn’t save the changes to sharing. The instance is still in place. Check its sharing settings before starting Android.")
+    }
   }
 }
