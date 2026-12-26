@@ -34,6 +34,13 @@ public enum ConnectionKind: UInt8, Sendable {
 public final class EngineChannel: Sendable {
   public typealias Completion = @Sendable (Result<Void, EngineError>) -> Void
 
+  /// How many connections the engine may owe an answer for. It normally answers at
+  /// once. Each holds an open file here, and an app that was opened from the
+  /// Finder may have 256. Windows get fewer, so that they can't lock the manager
+  /// out. Ending a lease always works.
+  public static let outstandingLimit = 128
+  public static let outstandingWindowLimit = 96
+
   private struct Request {
     /// Our copy of the engine's end. Something must own it while it is in flight.
     let passed: OwnedDescriptor?
@@ -111,9 +118,14 @@ public final class EngineChannel: Sendable {
     _ kind: ConnectionKind, as role: ConnectionRole, within limit: Duration = LinkLimits.engineAccepts
   ) -> Pending<OwnedDescriptor> {
     let pending = Pending<OwnedDescriptor>()
+    // Our end closes as soon as nobody waits for it.
+    let holder = Holder()
     do throws(EngineError) {
       let (own, passed) = try OwnedDescriptor.socketPair()
+      holder.keep(own)
+      pending.whenFinished { _ in holder.drop() }
       try send(kind: kind.rawValue, role: role, passing: passed) { result in
+        guard let own = holder.take() else { return }
         pending.finish(result.map { own })
       }
     } catch {
@@ -122,20 +134,17 @@ public final class EngineChannel: Sendable {
     return pending.expire(after: limit, "connection")
   }
 
-  /// Ends every connection of this lease and of earlier ones of its display, and
-  /// returns once they have all ended.
-  ///
-  /// An engine that stalls ends the wait after `limit`. The panel may go to the
-  /// next window even then. The engine takes records in order, so it can't accept
-  /// that window's first connection before it has ended this lease.
-  public func end(_ lease: WindowLease, within limit: Duration = LinkLimits.leaseEnd) async throws {
+  /// Ends every connection of this lease and of earlier ones of its display.
+  /// Returns once the engine says that they have all ended, or has gone itself.
+  /// There is no time limit, because the panel can't change hands before that.
+  public func end(_ lease: WindowLease) async throws {
     let pending = Pending<Void>()
     do throws(EngineError) {
       try send(kind: Self.endKind, role: .window(lease), passing: nil) { pending.finish($0) }
     } catch {
       pending.finish(.failure(error))
     }
-    try await pending.expire(after: limit, "end of a window").value()
+    try await pending.value()
   }
 
   /// Closes the channel, which tells the engine to shut Android down. Safe to
@@ -160,6 +169,12 @@ public final class EngineChannel: Sendable {
   ) throws(EngineError) {
     // Sent under the lock, so the records go out in the order of their numbers.
     try requests.state.withLock { state throws(EngineError) in
+      if passed != nil {
+        let connections = state.waiting.values.count { $0.passed != nil }
+        let limit = role == .manager ? Self.outstandingLimit : Self.outstandingWindowLimit
+        // The engine's own word for no room, with the same advice.
+        guard connections < limit else { throw .connectionRefused(result: 4) }
+      }
       state.lastID += 1
       let id = state.lastID
       state.waiting[id] = Request(passed: passed, completion: completion)
@@ -169,6 +184,20 @@ public final class EngineChannel: Sendable {
         state.waiting[id] = nil
         throw error
       }
+    }
+  }
+}
+
+/// Holds a connection until it is handed over or nobody wants it.
+private final class Holder: Sendable {
+  private let held = Mutex<OwnedDescriptor?>(nil)
+
+  func keep(_ descriptor: OwnedDescriptor) { held.withLock { $0 = descriptor } }
+  func drop() { _ = take() }
+  func take() -> OwnedDescriptor? {
+    held.withLock { held in
+      defer { held = nil }
+      return held
     }
   }
 }
