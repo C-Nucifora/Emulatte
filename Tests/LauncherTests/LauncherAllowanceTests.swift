@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import TestSupport
 
 @testable import AppLaunchers
 
@@ -94,11 +95,12 @@ struct LauncherAllowanceTests {
 @MainActor
 @Suite("Latest task")
 struct LatestTaskTests {
-  @Test func newWorkWaitsUntilCancelledWorkHasEnded() async {
+  @Test func newWorkWaitsUntilCancelledWorkHasEnded() async throws {
     let tasks = LatestTask()
     var steps: [String] = []
     let (reached, reach) = AsyncStream.makeStream(of: Void.self)
     let (released, release) = AsyncStream.makeStream(of: Void.self)
+    defer { release.finish() }
     let first = tasks.run {
       // Deleting files goes on after a cancellation. A task of its own does too.
       await Task {
@@ -107,13 +109,15 @@ struct LatestTaskTests {
       }.value
       steps.append(Task.isCancelled ? "cancelled work ended" : "not cancelled")
     }
-    for await _ in reached {}
+    try await bounded { for await _ in reached {} }
     let second = tasks.run { steps.append("new work") }
     for _ in 0..<100 { await Task.yield() }
     #expect(steps == [])
     release.finish()
-    await first.value
-    await second.value
+    try await bounded {
+      await first.value
+      await second.value
+    }
     #expect(steps == ["cancelled work ended", "new work"])
   }
 }
