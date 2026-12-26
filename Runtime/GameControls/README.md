@@ -132,7 +132,7 @@ Each app's Game menu has these items.
 | Item | Action | State |
 | --- | --- | --- |
 | Edit Game Controls… | Opens the editor, or brings it forward | Enabled while the app shows a frame and Android runs |
-| Place Game Controls… | Puts the handles over the live game | Needs a picture and at least one position to edit. Unavailable while recording a macro or saving. |
+| Place Game Controls… | Puts the handles over the live game | Needs a running game with a picture and at least one position to edit. Unavailable during a file operation, macro recording or sheet. |
 | Enable Game Controls | Switches the mapping off and on | Check mark while the mapping is on. Disabled while placing controls or when the profile is empty |
 | Shake | Plays one default shake | Requires a frame, active mapping and engine motion support. Disabled while placing controls. |
 
@@ -154,9 +154,9 @@ Activities of one package share one draft. The editor checks the open file and i
 
 Choose **Game > Place Game Controls…** or click **Place in Game…** in the editor. The editor steps aside. The game keeps drawing under the controls. [ControlsPlacementView](../../macOS/Player/ControlsPlacementView.swift) uses only the picture rectangle. It never asks for a frame. [ControlPlacement](ControlPlacement.swift) maps the handles to the picture, leaving out any bars around it. A resize or a turn changes the display proportions without changing the profile.
 
-Drag a control or its resize handle. A swipe has a handle at each end. Each tap and swipe in a macro has its own step number. Tilt, shake and waits have no position. Tab and Shift-Tab move between handles, including ones that overlap. The arrow keys move the selected handle one point at a time. Hold Shift to move ten points. VoiceOver can select a handle by name and reads its position as percentages across and down.
+If the editing bar covers a control, click the arrow beside **Done** to move the bar to the other edge. Drag a control or its resize handle. A swipe has a handle at each end. Each tap and swipe in a macro has its own step number. Tilt, shake and waits have no position. Tab and Shift-Tab move between handles, including ones that overlap. The arrow keys move the selected handle one point at a time. Hold Shift to move ten points. VoiceOver announces the handle name and its position as percentages across and down when you select it with Tab or move it with an arrow key.
 
-The game releases its keys, controller, pointer and touches on entry. While placing controls, the usual Save, Delete, Undo and Redo commands work on the same draft as the separate editor. **Done** and Escape end placement. They keep changes in the draft and bring the editor back if it was open or changes still need saving. Click in the game again before typing or using the controls.
+The game releases its keys, controller, pointer and touches on entry. The two clipboard commands in **Edit** are unavailable. If you turned on **Sync plain text**, automatic clipboard sharing continues. While placing controls, the usual Save, Delete, Undo and Redo commands work on the same draft as the separate editor. **Done** and Escape end placement. They keep changes in the draft and bring the editor back if it was open or changes still need saving. Click in the game again before typing or using the controls.
 
 ### Recording a macro
 
