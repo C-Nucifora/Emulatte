@@ -34,6 +34,9 @@ VBMETA = ("vbmeta.img", "vbmeta_system.img", "vbmeta_system_dlkm.img", "vbmeta_v
 SYSTEM = ("boot.img", "init_boot.img", "vendor_boot.img", "super.img") + VBMETA
 DATA = ("userdata.img", "metadata.img", "misc.img", "frp.img")
 MANIFEST = "instance.manifest"
+# The file in a release's folder that lets the folder be removed, together with the
+# manifest that names the same value.
+TICKET = "ticket"
 # The layout that says which folder each number is. Layout 1 is read, and written as 2 by
 # the first operation that goes ahead.
 LAYOUT = 2
@@ -48,6 +51,10 @@ class Refusal(Exception):
         self.code, self.word = code, word
         self.line = "error: " + ": ".join(part for part in (subject, word, reason) if part)
         super().__init__(self.line)
+
+
+class Left(Exception):
+    """What a name leads to changed right before it would have gone. It stays."""
 
 
 OPEN = os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
@@ -177,13 +184,18 @@ class Name:
     def touch(self):
         self.open("ab").close()
 
-    def unlink(self):
+    def unlink(self, allowed=None):
+        """`allowed` is asked right before the name goes, and has the last word."""
+        if allowed is not None and not allowed():
+            raise Left
         os.unlink(self.name, dir_fd=self.folder.fd)
 
     def mkdir(self):
         os.mkdir(self.name, 0o700, dir_fd=self.folder.fd)
 
-    def rmdir(self):
+    def rmdir(self, allowed=None):
+        if allowed is not None and not allowed():
+            raise Left
         os.rmdir(self.name, dir_fd=self.folder.fd)
 
     def rename(self, target):
@@ -279,25 +291,48 @@ def disk_label(label):
     return label
 
 
+def given_up(manifest):
+    """The numbers of the folders that the manifest gives up: what was being made, in the
+    order of the numbers, and then the one that is going away."""
+    dropping = manifest.get("dropping")
+    return [*manifest.get("making", []), *([dropping] if dropping is not None else [])]
+
+
 def valid_manifest(manifest):
     """Check the whole live release before trusting a number marked for removal."""
     current, previous = manifest["current"], manifest["previous"]
-    dropping, making = manifest.get("dropping"), manifest.get("making")
+    dropping, making = manifest.get("dropping"), manifest.get("making", [])
     limit, size = manifest["next"], manifest["data_size"]
     if type(limit) is not int or limit < 1 or type(size) is not int:
         return False
-    if making is not None and (type(making) is not int or not 0 < making < limit or making in (current, previous, dropping)):
+    # A command makes one folder. Another one is listed only as what an earlier command
+    # left when it was cut off.
+    if not isinstance(making, list) or making != sorted(set(making)) or not all(type(n) is int and 0 < n < limit for n in making):
         return False
-    # Layout 1 knows a folder by its name alone.
-    if manifest["layout"] == 1 and ("folder" in manifest or "inodes" in manifest or making is not None):
+    if set(making) & {current, previous, dropping}:
+        return False
+    # Layout 1 knows a folder by its name alone, and no ticket.
+    if manifest["layout"] == 1 and any(name in manifest for name in ("folder", "inodes", "tickets", "unused")):
+        return False
+    # Which folder each number is, from when the engine made it or first took it as it was,
+    # and the ticket of each folder that is given up.
+    named = {str(number) for number in (current, previous, dropping, *making) if number}
+    inodes, tickets = manifest.get("inodes", {}), manifest.get("tickets", {})
+    if not isinstance(inodes, dict) or not set(inodes) <= named or not all(type(value) is int for value in inodes.values()):
+        return False
+    if not isinstance(tickets, dict) or not set(tickets) <= {str(number) for number in given_up(manifest)}:
+        return False
+    if not all(isinstance(value, str) and re.fullmatch(r"[0-9a-f]{32}", value) for value in tickets.values()):
+        return False
+    if "unused" in manifest and (dropping is None or manifest["unused"] != dropping):
         return False
     if current is None:
-        # A first start reserves its number before it has any disks.
+        # A first start names its folder before it has any disks.
         return previous is None and dropping is None and size == 0
     for number in (current, previous, dropping):
         if number is not None and (type(number) is not int or not 0 < number < limit):
             return False
-    if previous is not None and (previous >= current or dropping is not None):
+    if previous is not None and previous >= current:
         return False
     if dropping == current or size <= 0:
         return False
@@ -314,11 +349,6 @@ def valid_manifest(manifest):
     for field in ("attempts", "rollback"):
         if type(manifest[field]) is not int or manifest[field] < 0:
             return False
-    # Which folder each number is, from when the engine made it or first took it as it was.
-    inodes = manifest.get("inodes", {})
-    named = {str(number) for number in (current, previous, dropping, making) if number}
-    if not isinstance(inodes, dict) or not set(inodes) <= named or not all(type(value) is int for value in inodes.values()):
-        return False
     key = manifest["key"]
     if manifest["boot"] == "orange":
         return key is None
@@ -344,66 +374,226 @@ def whole(folder, data_size):
 def read(instance, *, confirming=None, taking=False):
     """The state word, the manifest if it is readable, and the reason for damage.
     `taking` is for `adopt` alone: it looks at everything but which folder each one is."""
+    return look(instance, confirming=confirming, taking=taking)[:3]
+
+
+def look(instance, *, confirming=None, taking=False):
+    """What `read` gives, and what `state` adds to the reason: the number of a folder that
+    is left over, or the numbers of the releases whose folders are not the ones on record."""
     instance = opened(instance)
     if (instance / "disks.manifest").exists() or (instance / "userdata.img").exists():
-        return "old-layout", None, None
+        return "old-layout", None, None, None
     folders = {path.name for path in instance.glob("disks-*")}
     text = manifest_bytes(instance)
     if text is None:
-        return ("damaged", None, "no-manifest") if folders else ("none", None, None)
+        return ("damaged", None, "no-manifest", None) if folders else ("none", None, None, None)
     try:
         manifest = json.loads(text)
         if type(manifest["layout"]) is not int:
-            return "damaged", None, "manifest"
+            return "damaged", None, "manifest", None
         if manifest["layout"] not in (1, LAYOUT):
-            return "new-layout", None, None
+            return "new-layout", None, None, None
         if not valid_manifest(manifest):
-            return "damaged", None, "manifest"
+            return "damaged", None, "manifest", None
     except (ValueError, KeyError, TypeError):
-        return "damaged", None, "manifest"
+        return "damaged", None, "manifest", None
     current, previous = manifest["current"], manifest["previous"]
     # A repeated confirmation only acknowledges the published manifest.
     if confirming is not None and confirming == current and previous is None:
-        return "confirmed", manifest, None
+        return "confirmed", manifest, None, None
     named = [number for number in (current, previous) if number]
+    own = instance.lstat()
+    replaced = "damaged", None, "replaced-disks", (current, previous)
+    # The instance's own folder is the one on record, in every state of the manifest:
+    # also when a first start has not got through yet.
+    if not taking and manifest["layout"] != 1 and "folder" in manifest and manifest["folder"] != own.st_ino:
+        return replaced
     for number in named:
         if not whole(disks(instance, number), manifest["data_size"]):
-            return "damaged", None, "disks"
-    # The instance's own folder and each release's have to be the ones on record. A copy
-    # or a restore has other folders, whole or in part, and only `adopt` takes those. The
-    # older layout has no record: its one release is taken by the first operation that
-    # goes ahead, and with two nobody can say which is whose.
+            return "damaged", None, "disks", None
+    # Each release's folder has to be the one on record too. A copy or a restore has
+    # other folders, whole or in part, and only `adopt` takes those. The older layout has
+    # no record: its one release is taken by the first operation that goes ahead, and
+    # with two nobody can say which is whose.
     if manifest["layout"] == 1:
         on_record = previous is None
     else:
-        on_record = (manifest.get("folder") == instance.lstat().st_ino
-                     and all(recorded(instance, manifest, number) for number in named))
+        on_record = manifest.get("folder") == own.st_ino and all(recorded(instance, manifest, number) for number in named)
     if named and not taking and not on_record:
-        return "damaged", None, "replaced-disks"
+        return replaced
     # During cleanup a folder that the manifest gives up can still exist. The manifest
     # names exactly which ones may go away while a reader is inspecting the others.
-    given_up = [number for number in (manifest.get("making"), manifest.get("dropping")) if number is not None]
-    for number in given_up:
+    for number in given_up(manifest):
         retired = disks(instance, number)
         try:
             if not stat.S_ISDIR(retired.lstat().st_mode):
-                return "damaged", None, "unknown-disks"
+                return "damaged", None, "unknown-disks", None
         except FileNotFoundError:
             pass
         folders.discard(retired.name)
     if folders != {"disks-%d" % number for number in named}:
-        return "damaged", None, "unknown-disks"
-    # Such a folder that is another one now stays, and nothing starts until somebody has
-    # looked at it. One that is on nobody's record counts only while it is empty.
-    for number in given_up:
-        folder = disks(instance, number)
-        if taking or not folder.exists() or recorded(instance, manifest, number):
-            continue
-        if str(number) in manifest.get("inodes", {}) or number == manifest.get("dropping") or folder.iterdir():
-            return "damaged", None, "leftover-disks"
+        return "damaged", None, "unknown-disks", None
+    # An older manifest calls disks unfinished that Android has run from.
+    if any(marked(instance, number) for number in manifest.get("making", [])):
+        return "damaged", None, "unknown-disks", None
+    # A folder that the manifest gives up and that nothing lets go stays, and nothing
+    # starts until somebody has looked at it.
+    if not taking:
+        left = leftover(instance, manifest)
+        if left is not None:
+            return "damaged", None, "leftover-disks", left
     if current is None:
-        return "none", manifest, None
-    return ("pending" if previous else "confirmed"), manifest, None
+        return "none", manifest, None, None
+    return ("pending" if previous else "confirmed"), manifest, None, None
+
+
+def marked(instance, number):
+    """Whether Android may have run from `disks-<number>`. Every doubt says yes."""
+    try:
+        folder = disks(instance, number).opened()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    try:
+        (folder / "started").lstat()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        pass
+    return True
+
+
+def unnamed(number):
+    """The name that a release's folder has while it is being made: one that nobody finds
+    by its number, and that the manifest still leads to."""
+    return ".disks-%d.new" % number
+
+
+def unfinished(instance, name):
+    """The name for an unfinished copy of `name` in the instance: that with ".partial", or
+    with the first number after it that is free. A command that was cut off can have left
+    such a file. It stays where it is, because the command that comes now may be refused,
+    and then it has removed nothing. `tidy` takes those files away once a command goes
+    through. Something else under the name, such as a link, is in the way."""
+    partial, at = instance / (name + ".partial"), 0
+    while True:
+        try:
+            if not stat.S_ISREG(partial.lstat().st_mode):
+                return partial
+        except FileNotFoundError:
+            return partial
+        at += 1
+        partial = instance / ("%s.partial.%d" % (name, at))
+
+
+def tidy(instance):
+    """Removes the unfinished copies that commands left when they were cut off. Only a
+    command that goes through does this."""
+    for path in instance.iterdir():
+        if re.fullmatch(r"(%s|%s)\.partial(\.\d+)?" % (re.escape(MANIFEST), re.escape(TICKET)), path.name):
+            if stat.S_ISREG(path.lstat().st_mode):
+                path.unlink()
+
+
+def new_ticket():
+    return os.urandom(16).hex()
+
+
+def issue(instance, folder, ticket):
+    """Puts a ticket into a release's folder, which is open: the value that the manifest
+    names when it gives the folder up. It is written and synced beside the folder, and
+    comes into it by one rename, so a folder has a whole ticket or none."""
+    partial = unfinished(instance, TICKET)
+    with partial.open("x") as file:
+        file.write(ticket + "\n")
+        file.flush()
+        os.fsync(file.fileno())
+    partial.rename(folder / TICKET)
+    try:
+        sync(folder)
+    except OSError:
+        pass
+
+
+def spend(folder):
+    """Makes a folder's ticket worth nothing, for good, before anything uses the folder.
+    Whatever a manifest says afterwards, from wherever it comes back, nothing that is
+    written there from now on can be removed by it."""
+    try:
+        found = (folder / TICKET).lstat()
+    except FileNotFoundError:
+        return
+    if stat.S_ISREG(found.st_mode) and found.st_size == 0:
+        return
+    with (folder / TICKET).open("r+b") as file:
+        file.truncate(0)
+        os.fsync(file.fileno())
+    sync(folder)
+
+
+def ticketed(folder, ticket):
+    try:
+        with (folder / TICKET).open("rb") as file:
+            return file.read(128) == (ticket + "\n").encode()
+    except OSError:
+        return False
+
+
+def permit(instance, manifest, number, name):
+    """Looks for the evidence that a folder may go, on both sides and fresh: `manifest` is
+    this instance's, by the folder that it names as its own, and lists the number with a
+    ticket and with the folder's inode. The folder under `name` is that one, on the instance's own volume, and holds the same ticket. A going back that nobody
+    asked for also needs that still nothing has run from the disks.
+
+    Gives "gone", "other" for what is no folder, or "granted" or "denied" with the folder."""
+    try:
+        folder = (instance / name).opened()
+    except FileNotFoundError:
+        return "gone", None
+    except OSError as error:
+        if error.errno in (errno.ELOOP, errno.ENOTDIR):
+            return "other", None
+        raise
+    making = number in manifest.get("making", [])
+    found, own = folder.lstat(), instance.lstat()
+    inode = manifest.get("inodes", {}).get(str(number))
+    # A folder goes on record while it is still empty, and gets its ticket after that.
+    # So one without a record has nothing in it that is ours.
+    on_record = inode is not None and found.st_ino == inode
+    ticket = manifest.get("tickets", {}).get(str(number))
+    try:
+        (folder / "started").lstat()
+        unmarked = False
+    except FileNotFoundError:
+        unmarked = True
+    except OSError:
+        unmarked = False
+    granted = ((making or manifest.get("dropping") == number) and manifest.get("folder") == own.st_ino
+               and found.st_dev == own.st_dev and on_record and ticket is not None and ticketed(folder, ticket)
+               and (manifest.get("unused") != number or unmarked))
+    return ("granted" if granted else "denied"), folder
+
+
+def names_of(manifest, number):
+    """The names under which a folder that the manifest gives up can be."""
+    names = ["disks-%d" % number]
+    if number in manifest.get("making", []):
+        names.append(unnamed(number))
+    return names
+
+
+def leftover(instance, manifest):
+    """The number of a folder that the manifest gives up and that is still there with
+    something in it, without the evidence that lets it go."""
+    for number in given_up(manifest):
+        for name in names_of(manifest, number):
+            kind, folder = permit(instance, manifest, number, name)
+            # An engine that makes the folder at this moment puts its ticket there
+            # between the two looks, so the first is not the last word.
+            if kind == "other" or kind == "denied" and folder.iterdir() and permit(instance, manifest, number, name)[0] in ("denied", "other"):
+                return number
+    return None
 
 
 def recorded(instance, manifest, number):
@@ -429,7 +619,7 @@ def migrate(instance, manifest):
 
 
 def in_place(instance, manifest):
-    """Right before anything goes: every release that stays is where the record says."""
+    """Every release that stays is where the record says."""
     for number in (manifest["current"], manifest["previous"]):
         if number and not recorded(instance, manifest, number):
             raise Refusal(81, "instance", "replaced")
@@ -499,12 +689,19 @@ def is_held(instance):
 
 
 def describe(instance):
-    kind, manifest, reason = read(instance)
+    kind, manifest, reason, detail = look(instance)
     clone = os.environ.get("SMOKE_CLONE", "yes")
     if kind == "none":
         return "state=none clone=" + clone
     if manifest is None:
-        return "state=" + kind + (" reason=" + reason if reason else "")
+        line = "state=" + kind + (" reason=" + reason if reason else "")
+        if reason == "leftover-disks":
+            # Which folder it is, so that an app can show the person.
+            line += " leftover=disks-%d" % detail
+        if reason == "replaced-disks":
+            # The releases as the manifest names them: whoever asks twice sees a change.
+            line += "".join(" %s=%d" % (name, number) for name, number in zip(("current", "previous"), detail) if number)
+        return line
     current, previous = manifest["current"], manifest["previous"]
     labels = manifest["labels"]
     fields = ["state=" + kind]
@@ -544,17 +741,15 @@ def save(instance, manifest):
     """One rename, so a crash leaves the old state or the new one. The rename may be done
     and only the sync after it fail. Then everybody reads the change, so it counts, and
     `clear_retired` removes nothing before a sync has worked."""
+    put_manifest(instance, json.dumps(manifest).encode())
+
+
+def put_manifest(instance, text):
     instance = opened(instance)
-    text = json.dumps(manifest)
-    partial = instance / (MANIFEST + ".partial")
-    try:
-        # A file that an earlier save left behind goes. Anything else under the name,
-        # such as a link, is not this engine's: it stays, and so does what it leads to.
-        if stat.S_ISREG(partial.lstat().st_mode):
-            partial.unlink()
-    except FileNotFoundError:
-        pass
-    with partial.open("x") as file:
+    # A file that an earlier save left behind stays. Anything else under the name, such
+    # as a link, is not this engine's: it stays too, and so does what it leads to.
+    partial = unfinished(instance, MANIFEST)
+    with partial.open("xb") as file:
         file.write(text)
         file.flush()
         os.fsync(file.fileno())
@@ -562,16 +757,9 @@ def save(instance, manifest):
     try:
         sync(instance)
     except OSError:
-        if manifest_bytes(instance) != text.encode():
+        if manifest_bytes(instance) != text:
             raise
 
-
-def reserve(instance, manifest):
-    """Even a rejected copy uses up its number. A revert never gives it back."""
-    number = manifest["next"]
-    manifest["next"] += 1
-    save(instance, manifest)
-    return number
 
 
 def check_folder(instance):
@@ -596,6 +784,9 @@ class Held:
         opened = Folder.open(instance)
         self.folder, opened.owned = opened.fd, False
         self.file = None
+        # Whether this command made vm.lock, and whether it went ahead: one that is
+        # refused leaves the instance as it found it.
+        self.made = self.ahead = False
 
     def close(self):
         """Lets go of both locks."""
@@ -624,11 +815,29 @@ class Held:
         of its question. That is no engine, so each lock is tried again for a while."""
         self.wait(self.folder)
         # Through no link, and without waiting for the other end of a FIFO.
-        self.file = os.open("vm.lock", os.O_WRONLY | os.O_CREAT | OPEN, 0o600, dir_fd=self.folder)
-        found = os.fstat(self.file)
-        if not stat.S_ISREG(found.st_mode) or found.st_nlink != 1:
-            raise OSError("vm.lock: must be a regular file without links")
-        self.wait(self.file)
+        try:
+            self.file = os.open("vm.lock", os.O_WRONLY | os.O_CREAT | os.O_EXCL | OPEN, 0o600, dir_fd=self.folder)
+            self.made = True
+        except FileExistsError:
+            self.file = os.open("vm.lock", os.O_WRONLY | OPEN, dir_fd=self.folder)
+        try:
+            found = os.fstat(self.file)
+            if not stat.S_ISREG(found.st_mode) or found.st_nlink != 1:
+                raise OSError("vm.lock: must be a regular file without links")
+            self.wait(self.file)
+        except BaseException:
+            self.refused()
+            raise
+
+    def refused(self):
+        """The command did not get through. A vm.lock that it made itself goes again,
+        while the folder's lock is still held."""
+        if self.made and not self.ahead and self.folder is not None:
+            self.made = False
+            try:
+                os.unlink("vm.lock", dir_fd=self.folder)
+            except OSError:
+                pass
 
     @staticmethod
     def wait(file):
@@ -658,12 +867,15 @@ def lock(instance):
     return held
 
 
-def refuse_unusable(instance, needs_instance=False):
-    """Before the lock, which makes vm.lock: an instance that is refused stays as it is."""
-    kind, _, reason = read(instance)
+def refuse_unusable(instance, needs_instance=False, key=False, shown=None):
+    """Before the lock, which makes vm.lock: an instance that is refused stays as it is.
+    With `key`, an instance made with another one is refused here too."""
+    kind, manifest, reason = read(instance)
     unusable(kind, reason)
     if needs_instance and kind == "none":
         raise Refusal(81, "instance", "none")
+    if key is not False and manifest is not None and manifest["current"]:
+        key_matches(instance, manifest, key, shown)
 
 
 # The engine's own word for a folder that is not the one on record.
@@ -675,28 +887,63 @@ def unusable(kind, reason=None):
         raise Refusal(81, "instance", WORDS.get(reason, kind))
 
 
-def make_folder(name):
-    """A new folder, open. A name that is taken is an error, and what has it stays. The
-    folder counts only while its name still leads to it."""
-    name.mkdir()
-    folder = name.opened()
-    if folder.iterdir() or not same(folder, name.lstat()):
-        raise FileExistsError(errno.EEXIST, "another folder took the name", name.name)
-    return folder
-
 
 def begin_folder(instance, manifest):
-    """Reserves a number, names its folder in the manifest as one that is being made,
-    makes the folder and puts on record which one it is. Whatever ends the run after
-    that, the next start finds a folder that it may remove."""
-    number = reserve(instance, manifest)
-    manifest["making"] = number
+    """Names a new folder in the manifest as one that is being made, with its ticket,
+    before it is there. Then makes it under a name of its own, puts on record which folder
+    it is while it is empty, puts the ticket in, and gives it its name. Whatever ends the
+    run, the gate finds both sides of what was made, and takes nothing for it that is not
+    the folder on record."""
+    number, ticket = free_number(instance, manifest), new_ticket()
+    manifest.update(next=number + 1, making=sorted([*manifest.get("making", []), number]),
+                    layout=LAYOUT, folder=instance.lstat().st_ino)
+    manifest.setdefault("tickets", {})[str(number)] = ticket
+    manifest.setdefault("inodes", {})
     save(instance, manifest)
-    # A name that something else has is an error. What has it is not this run's.
-    folder = make_folder(disks(instance, number))
-    manifest.setdefault("inodes", {})[str(number)] = folder.lstat().st_ino
+    # A name that something else has is an error. What has it is not this run's: it
+    # has no ticket.
+    private, name = instance / unnamed(number), disks(instance, number)
+    private.mkdir()
+    folder = private.opened()
+    if folder.iterdir():
+        raise FileExistsError(errno.EEXIST, "another folder than the one just made", private.name)
+    manifest["inodes"][str(number)] = folder.lstat().st_ino
     save(instance, manifest)
+    issue(instance, folder, ticket)
+    if name.exists():
+        raise FileExistsError(errno.EEXIST, "another folder has the name", name.name)
+    private.rename(name)
     return number, folder
+
+
+def free_number(instance, manifest):
+    """The number of the next folder: the first whose name for a folder that is being made
+    is free. A folder can be under such a name that no manifest names any more, when
+    somebody put an older manifest back. It is not this run's, so it stays, and its number
+    is not used."""
+    number = manifest["next"]
+    while (instance / unnamed(number)).exists():
+        number += 1
+    return number
+
+
+def undo(instance, number, before):
+    """Takes back what a command did that did not get through: the gate removes the
+    folder `number`, which it made, and the manifest is again, byte for byte, what it was
+    before. So a command that is refused leaves nothing behind, also not a number that is
+    used up or a newer layout, and takes nothing with it: what an earlier command left is
+    still there, and still listed. If the folder does not go, the manifest keeps listing it."""
+    try:
+        sync(instance)
+        if gate(instance, number) is not None:
+            return
+        if before is None:
+            (instance / MANIFEST).unlink()
+        else:
+            put_manifest(instance, before)
+        sync(instance)
+    except (OSError, Refusal):
+        pass
 
 
 def copy_system(images, folder):
@@ -761,9 +1008,13 @@ def start(instance, images, key, label, size_gib, minimum=0):
     try:
         with held.inside() as place:
             # Before the lock, which makes vm.lock: an instance that is refused stays as it is.
-            refuse_unusable(place)
+            refuse_unusable(place, key=key, shown=instance)
             held.take()
-            release, pending = prepare(place, images, key, label, size_gib, minimum, shown=instance)
+            try:
+                release, pending = prepare(place, images, key, label, size_gib, minimum, shown=instance, held=held)
+            except BaseException:
+                held.refused()
+                raise
             # Both folders of this start stay open to the engine, the one from before an
             # update too. A confirm gives up that one, and no other under its name.
             _, manifest, _ = read(place)
@@ -775,54 +1026,66 @@ def start(instance, images, key, label, size_gib, minimum=0):
         raise
 
 
-def prepare(instance, images, key, label, size_gib, minimum, shown=None):
+def prepare(instance, images, key, label, size_gib, minimum, shown=None, held=None):
+    """Everything that can refuse a start comes before the first change to an instance
+    that is there. A first start makes its disks before it can verify them, and takes
+    them back if it is refused."""
     instance = opened(instance)
     kind, manifest, reason = read(instance)
     unusable(kind, reason)
-    if manifest is not None:
-        if manifest["current"]:
-            key_matches(instance, manifest, key, shown)
-        migrated = migrate(instance, manifest)
-        if not manifest["current"]:
-            # What a first start left behind that did not get through.
-            clear_retired(instance, manifest)
+    if manifest is not None and manifest["current"]:
+        key_matches(instance, manifest, key, shown)
+    migrated = manifest is not None and migrate(instance, manifest)
     if kind == "none":
+        for name in SYSTEM:
+            if not (images / name).is_file() or (images / name).stat().st_size == 0:
+                raise Refusal(78, "verified boot: " + name.removesuffix(".img"), "missing")
+        before = manifest_bytes(instance)
         if manifest is None:
             manifest = dict(layout=LAYOUT, current=None, previous=None, next=1, data_size=0,
                             folder=instance.lstat().st_ino, inodes={})
         migrated = False
-        number, folder = begin_folder(instance, manifest)
+        number = free_number(instance, manifest)
         try:
+            number, folder = begin_folder(instance, manifest)
             copy_system(images, folder)
             release = verified_release(folder, minimum)
             size = size_gib << 30
             for name in DATA:
                 data_disk(folder / name, size if name == "userdata.img" else 1 << 20)
-        except BaseException:
-            try_clear_retired(instance, manifest)
-            raise
-        del manifest["making"]
-        manifest.update(current=number, attempts=0, labels={str(number): label},
+            made = unlisted(manifest, number)
+            made.update(current=number, attempts=0, labels={str(number): label},
                         vbmeta={str(number): vbmeta_digest(folder)},
                         boot="green" if key else "orange", key=digest(key) if key else None,
                         rollback=release["rollback"], data_size=size)
-        save(instance, manifest)
-        key_matches(instance, manifest, key, shown)
+            made["inodes"][str(number)] = manifest["inodes"][str(number)]
+            save(instance, made)
+        except Exception:
+            undo(instance, number, before)
+            raise
+        manifest = made
     # The disks of this start, open from here on. Each name has to lead to the folder
     # that is on record, the one from before an update too.
     in_place(instance, manifest)
     folder = disks(instance, manifest["current"]).opened()
     release = installed_release(instance, manifest, manifest["current"], minimum)
-    clear_retired(instance, manifest)
-    # The start goes ahead. Only now is an older manifest written anew.
+    # Every check is through, and the start goes ahead. Until here it has changed nothing
+    # in an instance that was there. Now what earlier commands gave up goes, an older
+    # manifest is written anew, and the ticket in the folder of these disks is worth
+    # nothing from here on: Android will write to them.
+    # The record first: the gate goes by the manifest that is on the disk.
     if migrated:
         save(instance, manifest)
+    clear_retired(instance, manifest)
+    spend(folder)
+    if held is not None:
+        held.ahead = True
     pending = bool(manifest["previous"])
     (folder / "started").touch()
     sync(folder)
     if pending:
-        # After every check, right before Android runs. The engine takes a confirm only
-        # once this is on the disk.
+        # Right before Android runs. The engine takes a confirm only once this is on
+        # the disk.
         manifest["attempts"] += 1
         save(instance, manifest)
     if release["behaviour"] == "crash":
@@ -835,6 +1098,24 @@ def prepare(instance, images, key, label, size_gib, minimum, shown=None):
     with (folder / "userdata.img").open("r+b") as disk:
         disk.write(("opened by %s\n" % manifest["labels"][str(manifest["current"])]).encode().ljust(64))
     return release, pending
+
+
+def unlisted(manifest, number):
+    """A copy of the manifest that gives `number` up no longer, as a folder that is made or
+    as one that is gone."""
+    left = json.loads(json.dumps(manifest))
+    if number in left.get("making", []):
+        left["making"].remove(number)
+        if not left["making"]:
+            del left["making"]
+    elif left.get("dropping") == number:
+        del left["dropping"]
+        left.pop("unused", None)
+    for name in ("inodes", "tickets"):
+        left.get(name, {}).pop(str(number), None)
+    if not left.get("tickets", True):
+        del left["tickets"]
+    return left
 
 
 @contextmanager
@@ -859,13 +1140,10 @@ def asked_to_stop(instance, held=None):
 
 
 def retirement_files(folder, *, guarded=False):
-    """Check every entry before removing any of them."""
+    """What is in a folder that is given up, looked at before any of it goes."""
     try:
         if stat.S_ISDIR(folder.lstat().st_mode):
-            entries = list(folder.iterdir())
-            if all(path.name in SYSTEM + DATA + ("started",) and stat.S_ISREG(path.lstat().st_mode)
-                   for path in entries):
-                return entries
+            return list(folder.iterdir())
     except OSError:
         pass
     if guarded:
@@ -873,72 +1151,124 @@ def retirement_files(folder, *, guarded=False):
     raise Refusal(81, "instance", "damaged")
 
 
-def clear_retired(instance, manifest, unmarked=None):
-    """Finish an interrupted removal before another change can replace its marker. Only
-    the folder on record goes: it is opened by its name, through no link, compared with
-    the record, and emptied as the folder that is open. Its name goes last, and only
-    while it still leads there. What else has the name stays as it is. A folder on
-    nobody's record goes only while it is empty, and is never emptied.
-
-    Right before each thing that goes, the releases that stay have to be where the record
-    says. `unmarked` is the folder of a going back that nobody asked for: no mark may
-    have come there that Android ran."""
-    given_up = [(key, manifest[key]) for key in ("making", "dropping") if manifest.get(key) is not None]
-    if not given_up:
-        return
-    # Nothing goes before the manifest that gives it up is on the disk for good: it may
-    # have come by a rename whose sync failed, and the one from before needs this folder.
-    sync(instance)
+def on_disk(instance):
+    """The manifest as it is on the disk now, if it is one of this layout's."""
     try:
-        for key, number in given_up:
-            folder = disks(instance, number)
-            if folder.exists():
-                inode = manifest.get("inodes", {}).get(str(number))
-                if inode is None and key == "making":
-                    in_place(instance, manifest)
-                    folder.rmdir()
-                else:
-                    if not recorded(instance, manifest, number):
-                        raise Refusal(81, "instance", "leftover")
-                    retired = folder.opened()
-                    if retired.lstat().st_ino != inode:
-                        raise Refusal(81, "instance", "leftover")
-                    entries = retirement_files(folder) if key == "dropping" else folder.iterdir()
-                    for path in entries:
-                        in_place(instance, manifest)
-                        if unmarked is not None and (unmarked / "started").exists():
-                            # Somebody's data after all. The folder goes off the record,
-                            # so that no later start takes it for given up.
-                            del manifest["inodes"][str(number)]
-                            save(instance, manifest)
-                            raise Refusal(80, "update", "not-unused", "Android may have run from these disks")
-                        (retired / path.name).unlink()
-                    # A file added after inspection must survive, along with the marker.
-                    # So must whatever took the folder's name meanwhile.
-                    in_place(instance, manifest)
-                    if not same(retired, folder.lstat()):
-                        raise OSError(errno.ENOTDIR, "another folder than it was", folder.name)
-                    folder.rmdir()
-            del manifest[key]
-            manifest.get("inodes", {}).pop(str(number), None)
-        save(instance, manifest)
+        manifest = json.loads(manifest_bytes(instance) or b"")
+        return manifest if manifest["layout"] in (1, LAYOUT) and valid_manifest(manifest) else None
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
+def gate(instance, number):
+    """The gate: the one function that unlinks or removes anything in a release's folder.
+    Whatever gives a folder up comes through here: a confirm, a going back, asked for or
+    not, the clearing up after a start or an update that did not get through, and all of
+    those again when a later start picks them up after it was cut off.
+
+    It takes nobody's word. It reads the manifest from the disk, and removes the folder
+    only on the evidence of `permit`, looked at again right before each file that goes:
+    the folder is the one that is open and still has its name, its ticket is there, and
+    the releases that stay are where the record says. The ticket goes last, so that what
+    is left half emptied can still be finished. Without the evidence only an empty folder
+    goes, by a call that takes nothing else.
+
+    Gives None when the folder is gone, and otherwise why it stays."""
+    manifest = on_disk(instance)
+    if manifest is None or number not in given_up(manifest):
+        return "the manifest on the disk does not give it up"
+
+    def stays():
+        return all(recorded(instance, manifest, release) for release in (manifest["current"], manifest["previous"]) if release)
+
+    for name in names_of(manifest, number):
+        kind, folder = permit(instance, manifest, number, name)
+        if kind == "gone":
+            continue
+        if kind == "other":
+            return "%s is no folder" % name
+        if kind == "denied":
+            try:
+                (instance / name).rmdir(stays)
+            except (OSError, Left):
+                return "%s is not the folder that this instance gave up, or has lost its ticket" % name
+            continue
+
+        def granted():
+            try:
+                found = (instance / name).lstat()
+            except OSError:
+                return False
+            if not same(folder, found) or not stays():
+                return False
+            now, other = permit(instance, manifest, number, name)
+            return now == "granted" and other.lstat().st_ino == folder.lstat().st_ino
+
+        # The ticket is on the disk for good before the first file goes.
+        sync(folder)
+        # In an order that no volume decides: the disks and images by their names, then
+        # the mark that Android ran, then the ticket. So a folder that still has all its
+        # disks still says whether they were used.
+        names = sorted(path.name for path in retirement_files(instance / name))
+        entries = [entry for entry in names if entry not in ("started", TICKET)] + [entry for entry in ("started",) if entry in names] + [TICKET]
+        try:
+            for entry in entries:
+                (folder / entry).unlink(granted)
+        except Left:
+            return "%s changed while it was removed" % name
+        try:
+            (instance / name).rmdir(lambda: stays() and same(folder, (instance / name).lstat()))
+        except Left:
+            return "%s or a release that stays is not where the record says, so it stays" % name
+    return None
+
+
+def clear_retired(instance, manifest):
+    """Has the gate remove the folders that `manifest` gives up, and then says so. Not
+    before that manifest is on the disk for good: it may have come by a rename whose sync
+    failed, and the one from before needs these folders. What the gate leaves stays in the
+    manifest, so that `state` can say so."""
+    # Whoever calls this goes through: what unfinished copies are left go too.
+    tidy(instance)
+    if not given_up(manifest):
+        return
+    sync(instance)
+    left = manifest
+    try:
+        for number in given_up(manifest):
+            why = gate(instance, number)
+            if why is not None:
+                raise Refusal(81, "instance", "leftover", why + ". It was not removed")
+            left = unlisted(left, number)
+        sync(instance)
+        save(instance, left)
     except OSError as error:
         raise Refusal(81, "instance", "damaged", str(error)) from error
+    manifest.clear()
+    manifest.update(left)
 
 
-def publish_retirement(instance, manifest, number, *, guarded=False):
-    """Check before publishing which folder may be removed."""
+def publish_retirement(instance, manifest, number, *, guarded=False, folder=None):
+    """Gives a folder up: it gets its ticket before the manifest says so. The gate needs
+    both, and nothing else makes them. `folder` is the one that an engine has had open
+    since its start. `guarded` is a going back that nobody asked for, and the manifest says
+    so: the gate looks again for a mark that Android ran, now and whenever it goes on."""
     retirement_files(disks(instance, number), guarded=guarded)
+    ticket = new_ticket()
+    issue(instance, folder or disks(instance, number).opened(), ticket)
     del manifest["labels"][str(number)]
     del manifest["vbmeta"][str(number)]
     manifest["dropping"] = number
+    manifest.setdefault("tickets", {})[str(number)] = ticket
+    if guarded:
+        manifest["unused"] = number
     save(instance, manifest)
 
 
-def try_clear_retired(instance, manifest, unmarked=None):
-    """Confirmation or revert is final. The next start or update can retry cleanup."""
+def try_clear_retired(instance, manifest):
+    """Confirmation or revert is final. The next start can retry cleanup."""
     try:
-        clear_retired(instance, manifest, unmarked)
+        clear_retired(instance, manifest)
     except (Refusal, OSError):
         pass
 
@@ -975,7 +1305,7 @@ def confirm(instance, number, held=None, begun=True, *, unsaved=False, reached_d
         release = installed_release(instance, manifest, number)
         old = manifest["previous"]
         manifest.update(previous=None, attempts=0, rollback=release["rollback"])
-        publish_retirement(instance, manifest, old)
+        publish_retirement(instance, manifest, old, folder=getattr(held, "disks", {}).get(old))
         try_clear_retired(instance, manifest)
 
 
@@ -998,35 +1328,50 @@ def update(instance, images, key, label, minimum=0):
     label = disk_label(label)
     with Held(instance) as held:
         with held.inside() as place:
-            refuse_unusable(place, needs_instance=True)
+            refuse_unusable(place, needs_instance=True, key=key, shown=instance)
             held.take()
-            make_update(place, images, key, label, minimum, shown=instance)
+            try:
+                make_update(place, images, key, label, minimum, shown=instance)
+            except BaseException:
+                held.refused()
+                raise
         return changed(held)
 
 
 def make_update(instance, images, key, label, minimum, shown=None):
+    """What can refuse an update without a look at the images comes before the first
+    change. The images are verified as the copy that the instance keeps, and an update
+    that is refused then takes back what it made, to the last byte."""
     kind, manifest, reason = read(instance)
     unusable(kind, reason)
     if kind == "none":
         raise Refusal(81, "instance", "none")
-    if kind == "pending":
-        raise Refusal(80, "update", "pending", "confirm the update that waits or go back")
     if manifest["boot"] != "green":
         raise Refusal(80, "update", "developer")
+    key_matches(instance, manifest, key, shown)
+    if kind == "pending":
+        raise Refusal(80, "update", "pending", "confirm the update that waits or go back")
     if os.environ.get("SMOKE_CLONE", "yes") == "no":
         raise Refusal(80, "update", "no-clone", "the volume can't clone files")
-    key_matches(instance, manifest, key, shown)
     migrate(instance, manifest)
     current = manifest["current"]
-    old = installed_release(instance, manifest, current)
+    for name in SYSTEM:
+        if not (images / name).is_file() or (images / name).stat().st_size == 0:
+            raise Refusal(78, "verified boot: " + name.removesuffix(".img"), "missing")
     if os.environ.get("SMOKE_SPACE") == "no":
         raise Refusal(80, "update", "no-space",
                       "needs %d bytes and 0 are free" % (2 << 30))
-    clear_retired(instance, manifest)
+    in_place(instance, manifest)
+    old = facts(disks(instance, current))
+    # What earlier commands gave up stays until this one is through: an update that is
+    # refused removes nothing either.
+    before, number = manifest_bytes(instance), free_number(instance, manifest)
     print("checking the new images")
-    number, folder = begin_folder(instance, manifest)
     try:
+        number, folder = begin_folder(instance, manifest)
         copy_system(images, folder)
+        print("cloning the data disks")
+        copy_data(disks(instance, current).opened(), folder)
         new = facts(folder)
         floor = max(minimum, manifest["rollback"])
         if new["rollback"] < floor:
@@ -1035,16 +1380,17 @@ def make_update(instance, images, key, label, minimum, shown=None):
         if int(new["android"]) < int(old["android"]) or any(
                 new["patch"][name] < old["patch"][name] for name in PATCH):
             raise Refusal(80, "update", "older", "a lower Android version or security patch")
-        print("cloning the data disks")
-        copy_data(disks(instance, current).opened(), folder)
-    except Refusal:
-        try_clear_retired(instance, manifest)
+        made = unlisted(manifest, number)
+        made["inodes"][str(number)] = manifest["inodes"][str(number)]
+        made.update(current=number, previous=current, attempts=0)
+        made["labels"][str(number)] = label
+        made["vbmeta"][str(number)] = vbmeta_digest(folder)
+        save(instance, made)
+    except Exception:
+        undo(instance, number, before)
         raise
-    del manifest["making"]
-    manifest.update(current=number, previous=current, attempts=0)
-    manifest["labels"][str(number)] = label
-    manifest["vbmeta"][str(number)] = vbmeta_digest(folder)
-    save(instance, manifest)
+    # It is done. The next start clears up otherwise.
+    try_clear_retired(instance, made)
 
 
 def revert(instance, key, minimum=0, if_unstarted=None):
@@ -1053,7 +1399,7 @@ def revert(instance, key, minimum=0, if_unstarted=None):
     with Held(instance) as held:
         with held.inside() as place:
             try:
-                refuse_unusable(place, needs_instance=True)
+                refuse_unusable(place, needs_instance=True, key=key, shown=instance)
             except (Refusal, OSError) as error:
                 # Disks that nobody can judge are not certainly unused.
                 damaged = isinstance(error, OSError) or error.word in ("damaged", "replaced", "leftover")
@@ -1061,7 +1407,11 @@ def revert(instance, key, minimum=0, if_unstarted=None):
                     raise
                 raise Refusal(80, "update", "not-unused", "cannot verify the pending disks") from error
             held.take()
-            go_back(place, key, minimum, if_unstarted, shown=instance)
+            try:
+                go_back(place, key, minimum, if_unstarted, shown=instance)
+            except BaseException:
+                held.refused()
+                raise
         return changed(held)
 
 
@@ -1094,35 +1444,58 @@ def go_back(instance, key, minimum, if_unstarted, shown=None):
                 raise Refusal(80, "update", "not-unused", "the disks are not the instance's any more")
             raise Refusal(81, "instance", "replaced")
     # And for a going back that nobody asked for, that nothing ran from the disks.
-    unmarked = disks(instance, new).opened() if if_unstarted is not None else None
-    if unmarked is not None and started(unmarked, manifest["attempts"]):
+    going = disks(instance, new).opened()
+    if if_unstarted is not None and started(going, manifest["attempts"]):
         raise Refusal(80, "update", "not-unused", "the current disks changed or may have been used")
+    # From here on it goes ahead. The folder that goes gets its ticket, and the manifest
+    # says with it whether the going back was asked for.
+    migrate(instance, manifest)
+    clear_retired(instance, manifest)
     manifest.update(current=old, previous=None, attempts=0)
-    publish_retirement(instance, manifest, new, guarded=if_unstarted is not None)
-    try_clear_retired(instance, manifest, unmarked)
+    publish_retirement(instance, manifest, new, guarded=if_unstarted is not None, folder=going)
+    try_clear_retired(instance, manifest)
 
 
 def adopt(instance, key, minimum=0):
     """`adopt`. Takes an instance as it is: puts its own folder and the folder of each
     release on record, whichever folders those are. Nothing else does that, and this only
     because somebody asked. It checks first what it can: the manifest against the folders
-    that are there, every disk, the key, and the images of each release. A folder that the
-    manifest had given up is on no record afterwards, and stays. Returns the state line."""
+    that are there, every disk, the key, and the images of each release. Then each folder
+    that goes on record loses its ticket, before the record says so: it is used from here
+    on. A folder that the manifest had given up is on no record afterwards, and stays.
+    Returns the state line."""
     with Held(instance) as held:
         with held.inside() as place:
-            kind, _, reason = read(place, taking=True)
-            unusable(kind, reason)
-            if kind == "none":
-                raise Refusal(81, "instance", "none")
-            held.take()
             kind, manifest, reason = read(place, taking=True)
             unusable(kind, reason)
-            key_matches(place, manifest, key, instance)
-            for number in (manifest["current"], manifest["previous"]):
-                if number:
-                    installed_release(place, manifest, number, minimum)
-            manifest.update(layout=LAYOUT, folder=place.lstat().st_ino,
-                            inodes={str(number): disks(place, number).lstat().st_ino
-                                    for number in (manifest["current"], manifest["previous"]) if number})
-            save(place, manifest)
+            if kind != "none":
+                key_matches(place, manifest, key, instance)
+            elif not is_held(place):
+                # Whoever holds the instance comes first: a first start that is still at
+                # work has no release yet, and is not "no instance".
+                raise Refusal(81, "instance", "none")
+            held.take()
+            try:
+                kind, manifest, reason = read(place, taking=True)
+                unusable(kind, reason)
+                if kind == "none":
+                    raise Refusal(81, "instance", "none")
+                key_matches(place, manifest, key, instance)
+                folders = {}
+                for number in (manifest["current"], manifest["previous"]):
+                    if number:
+                        installed_release(place, manifest, number, minimum)
+                        folders[str(number)] = disks(place, number).opened()
+                # Nothing refuses it any more.
+                for folder in folders.values():
+                    spend(folder)
+                manifest.update(layout=LAYOUT, folder=place.lstat().st_ino,
+                                inodes={number: folder.lstat().st_ino for number, folder in folders.items()})
+                manifest.pop("tickets", None)
+                manifest.pop("unused", None)
+                save(place, manifest)
+                tidy(place)
+            except BaseException:
+                held.refused()
+                raise
         return changed(held)

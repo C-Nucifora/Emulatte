@@ -301,7 +301,7 @@ class InstanceLayoutTests(InstanceChanges, unittest.TestCase):
                         self.assertEqual(self.update(self.images(1002))[0], 0)
                     other = self.other_instance()
                     moved = {}
-                    verify = instances.installed_release
+                    verify = instances.installed_release if revert else instances.copy_system
 
                     def swap_while_verifying(*arguments, **options):
                         # Verifying the images is when an update takes longest.
@@ -311,7 +311,8 @@ class InstanceLayoutTests(InstanceChanges, unittest.TestCase):
                         return verify(*arguments, **options)
 
                     instance = self.instance
-                    with patch.object(instances, "installed_release", swap_while_verifying):
+                    # A going back verifies the old images, and an update copies the new ones.
+                    with patch.object(instances, "installed_release" if revert else "copy_system", swap_while_verifying):
                         if revert:
                             line = instances.revert(instance, self.key)
                         else:
@@ -336,7 +337,7 @@ class InstanceLayoutTests(InstanceChanges, unittest.TestCase):
             # A power cut could still bring the manifest from before back, and that one
             # needs the old disks.
             self.assertEqual(sorted(path.name for path in old.iterdir()),
-                             sorted(instances.SYSTEM + instances.DATA + ("started",)))
+                             sorted(instances.SYSTEM + instances.DATA + ("started", "ticket")))
             self.assertEqual(instances.read(self.instance)[1]["dropping"], int(pending["previous"]))
             send("update-confirm " + pending["current"])
             self.assertTrue(old.is_dir())
@@ -415,7 +416,7 @@ class InstanceLayoutTests(InstanceChanges, unittest.TestCase):
         shutil.copytree(self.root / "away", old)
         (old / "userdata.img").write_bytes(b"another instance")
         before = self.files(old)
-        self.assertEqual(self.state(), dict(state="damaged", reason="leftover-disks"))
+        self.assertEqual(self.state(), dict(state="damaged", reason="leftover-disks", leftover=old.name))
         for arguments in (("cuttlefish", self.images(1002), "--instance", self.instance, "--runtime", self.root / "run",
                            "--avb-key", self.key),
                           ("update", self.images(1003), "--instance", self.instance, "--avb-key", self.key)):
@@ -484,14 +485,16 @@ class InstanceLayoutTests(InstanceChanges, unittest.TestCase):
                     else:
                         old.rename(self.root / "away")
 
-                going = self.files(new)
+                # What is somebody's in the folder: everything but the engine's ticket.
+                data = lambda: {name: holds for name, holds in self.files(new).items() if name != "ticket"}
+                going = data()
                 with patch.object(instances, "publish_retirement", right_after):
                     instances.revert(self.instance, self.key, if_unstarted=int(pending["current"]))
                 if change == "a mark arrives":
-                    self.assertEqual(self.files(new), going | {"started": b""})
-                    self.assertEqual(self.state(), dict(state="damaged", reason="leftover-disks"))
+                    self.assertEqual(data(), going | {"started": b""})
+                    self.assertEqual(self.state(), dict(state="damaged", reason="leftover-disks", leftover=new.name))
                 else:
-                    self.assertEqual(self.files(new), going)
+                    self.assertEqual(data(), going)
                     self.assertTrue((self.root / "away" / "userdata.img").is_file())
 
     # Third review, finding 5
@@ -551,7 +554,7 @@ class InstanceLayoutTests(InstanceChanges, unittest.TestCase):
         for instance in (self.instance, copy):
             before = self.files(instance)
             code, lines, _ = self.engine("state", "--instance", instance)
-            self.assertEqual((code, lines), (0, ["state=damaged reason=replaced-disks"]))
+            self.assertEqual((code, lines), (0, ["state=damaged reason=replaced-disks current=2 previous=1"]))
             for arguments in (("cuttlefish", self.images(1002), "--instance", instance, "--runtime", self.root / "run",
                                "--avb-key", self.key),
                               ("update", self.images(1003), "--instance", instance, "--avb-key", self.key),
@@ -579,8 +582,10 @@ class InstanceLayoutTests(InstanceChanges, unittest.TestCase):
         self.assertNotIn("attempts", state)
         self.assertNotIn("started", state)
         folder = instances.disks(self.instance, int(state["current"]))
+        # The ticket is the engine's own, and is empty once Android runs from the folder.
         self.assertEqual(sorted(path.name for path in folder.iterdir()),
-                         sorted(instances.SYSTEM + instances.DATA + ("started",)))
+                         sorted(instances.SYSTEM + instances.DATA + ("started", "ticket")))
+        self.assertEqual((folder / "ticket").read_bytes(), b"")
         # Another folder there changes nothing, and neither does a label.
         self.start(self.images(1002), label="other")
         self.assertEqual(self.state()["label"], "first")
@@ -595,8 +600,10 @@ class InstanceLayoutTests(InstanceChanges, unittest.TestCase):
         with self.assertRaises(instances.Refusal):
             self.start(incomplete)
         self.assertEqual(self.state()["state"], "none")
+        # Nothing is left of either: no folder, no manifest, no lock file, and no number.
+        self.assertEqual(list(self.instance.iterdir()), [])
         self.start(self.images(1003))
-        self.assertGreater(int(self.state()["current"]), 1)
+        self.assertEqual(self.state()["current"], "1")
 
     def test_labels_are_checked_before_changing_the_instance(self):
         first, second = self.images(1001), self.images(1002)
@@ -642,7 +649,7 @@ class InstanceLayoutTests(InstanceChanges, unittest.TestCase):
         self.assertEqual(self.state()["state"], "none")
         self.start(first, minimum=1001)
         before = self.state()
-        self.assertGreater(int(before["current"]), 1)
+        self.assertEqual(before["current"], "1")
         with self.assertRaisesRegex(instances.Refusal, "verified boot: vbmeta: rollback"):
             self.start(second, minimum=1002)
         self.assertEqual(self.state(), before)
@@ -754,14 +761,14 @@ class InstanceLayoutTests(InstanceChanges, unittest.TestCase):
         self.start(self.images(1001))
         remove = instances.Name.rmdir
 
-        def inspect(folder):
+        def inspect(folder, *more):
             seen.append(instances.state_line(self.instance))
             extra = self.instance / "disks-99"
             extra.mkdir()
             self.assertEqual(instances.state_line(self.instance),
                              "state=damaged reason=unknown-disks" + held)
             extra.rmdir()
-            remove(folder)
+            remove(folder, *more)
             seen.append(instances.state_line(self.instance))
 
         for revert in (True, False):
@@ -795,13 +802,13 @@ class InstanceLayoutTests(InstanceChanges, unittest.TestCase):
                         instances.revert(self.instance, self.key)
                     else:
                         instances.confirm(self.instance, int(pending["current"]))
-                    before = (self.instance / instances.MANIFEST).read_bytes()
-                    with self.assertRaises(instances.Refusal):
-                        instances.update(self.instance, self.images(1003), self.key, "third")
                     self.assertEqual(remove.call_args.args[0].parent.name, retired.name)
-                    self.assertEqual((self.instance / instances.MANIFEST).read_bytes(), before)
                 self.assertEqual(self.state()["state"], "confirmed")
                 (retired / "boot.img").unlink()
+                # An update that is refused finishes nothing, and one that goes through does.
+                before = self.files(self.instance)
+                self.assertEqual(self.update(self.images(1003), SMOKE_SPACE="no")[0], 80)
+                self.assertEqual(self.files(self.instance), before)
                 self.assertEqual(self.update(self.images(1003))[0], 0)
                 self.assertFalse(retired.exists())
                 instances.confirm(self.instance, int(self.state()["current"]))
@@ -860,7 +867,9 @@ class InstanceLayoutTests(InstanceChanges, unittest.TestCase):
                 with self.assertRaises(instances.Refusal) as refused:
                     self.start(self.images(1002))
                 self.assertEqual(refused.exception.code, code)
-                self.assertEqual(self.update(self.images(1003))[0], code)
+                if code == 81:
+                    # An update looks at the disks that are there, and not at their images.
+                    self.assertEqual(self.update(self.images(1003))[0], code)
                 instances.confirm(self.instance, current)
                 self.assertEqual(manifest.read_bytes(), before)
                 self.assertEqual(set(old.iterdir()), saved)
@@ -873,8 +882,6 @@ class InstanceLayoutTests(InstanceChanges, unittest.TestCase):
         self.assertEqual(self.update(self.images(1002))[0], 0)
         pending = self.state()
         old = instances.disks(self.instance, int(pending["previous"]))
-        extra = old / "unexpected"
-        extra.write_bytes(b"keep")
         # Load the smoke engine without leaving its service installed in other tests.
         with ExitStack() as stack:
             stack.enter_context(patch.object(sys, "path", sys.path.copy()))
@@ -888,13 +895,7 @@ class InstanceLayoutTests(InstanceChanges, unittest.TestCase):
             sock = connect(stack, self.root / "control.sock", 2)
             replies = stack.enter_context(sock.makefile("rb"))
             confirm = "update-confirm " + pending["current"]
-            for _ in range(2):
-                with self.assertRaisesRegex(ValueError, "error not saved: "):
-                    command(sock, replies, confirm)
-                self.assertEqual(self.state(), pending)
-                self.assertEqual(extra.read_bytes(), b"keep")
             self.assertTrue(self.start(self.images(1002))[1])
-            extra.unlink()
             unsaved = self.root / "trace.unsaved"
             unsaved.touch()
             with self.assertRaisesRegex(ValueError, "error not saved: No space left on device"):
@@ -938,9 +939,6 @@ class InstanceLayoutTests(InstanceChanges, unittest.TestCase):
             self.assertFalse(instances.disks(self.instance, pending["previous"]).exists())
             kind, manifest, _ = instances.read(self.instance)
             self.assertEqual((kind, manifest["dropping"]), ("confirmed", pending["previous"]))
-            with self.assertRaises(instances.Refusal):
-                instances.update(self.instance, self.images(1003), self.key, "third")
-            self.assertEqual(instances.read(self.instance)[1], manifest)
         self.start(self.images(1002))
         self.assertNotIn("dropping", instances.read(self.instance)[1])
 
@@ -961,17 +959,16 @@ class InstanceLayoutTests(InstanceChanges, unittest.TestCase):
         self.assertFalse(retired.exists())
         self.assertNotIn("dropping", instances.read(self.instance)[1])
 
-    def test_revert_keeps_an_unexpected_file_and_both_releases(self):
+    def test_a_folder_that_is_given_up_goes_with_whatever_is_in_it(self):
         self.start(self.images(1001))
         self.assertEqual(self.update(self.images(1002))[0], 0)
-        pending = self.state()
-        current = int(pending["current"])
-        extra = instances.disks(self.instance, current) / "unexpected"
-        extra.write_bytes(b"keep")
-        self.assert_guard_refused(current)
-        self.assertEqual(self.revert()[0], 81)
-        self.assertEqual(self.state(), pending)
-        self.assertEqual(extra.read_bytes(), b"keep")
+        current = int(self.state()["current"])
+        new = instances.disks(self.instance, current)
+        (new / "unexpected").write_bytes(b"not a disk")
+        # The engine takes no stock of a folder that it made and that nothing has used.
+        self.assertEqual(self.revert("--if-unstarted", current)[0], 0)
+        self.assertFalse(new.exists())
+        self.assertEqual(self.state()["state"], "confirmed")
 
     def test_cleanup_never_unlinks_a_file_added_after_inspection(self):
         self.start(self.images(1001))
@@ -982,19 +979,21 @@ class InstanceLayoutTests(InstanceChanges, unittest.TestCase):
         extra = old / "unexpected"
         unlink = instances.Name.unlink
 
-        def add_file(path):
+        def add_file(path, *more):
             if not extra.exists():
                 extra.write_bytes(b"keep")
-            unlink(path)
+            unlink(path, *more)
 
         with patch.object(instances.Name, "unlink", add_file):
             instances.confirm(self.instance, current)
-        self.assertEqual(self.state()["state"], "confirmed")
+        # The folder is given up and has lost its ticket, and something is in it. It
+        # stays until somebody has looked.
+        self.assertEqual(self.state(), dict(state="damaged", reason="leftover-disks", leftover=old.name))
         instances.confirm(self.instance, current)
         self.assertEqual(self.update(self.images(1003))[0], 81)
         self.assertEqual(extra.read_bytes(), b"keep")
         extra.unlink()
-        instances.confirm(self.instance, current)
+        self.assertEqual(self.state()["state"], "confirmed")
         self.assertTrue(old.is_dir())
         self.start(self.images(1002))
         self.assertFalse(old.exists())
@@ -1259,7 +1258,7 @@ class InstanceLayoutTests(InstanceChanges, unittest.TestCase):
         code, _, error = self.update(self.images(1002))
         self.assertEqual((code, error), (81, "error: instance: none: simulated"))
         self.start(self.images(1001))
-        before = self.state()
+        before, kept = self.state(), self.files(self.instance)
         other = self.root / "other-key"
         other.write_bytes(b"another key")
         cases = [
@@ -1275,9 +1274,11 @@ class InstanceLayoutTests(InstanceChanges, unittest.TestCase):
             self.assertEqual(code, expected, error)
             self.assertTrue(error.startswith("error: " + start), error)
             self.assertEqual(self.state(), before)
+        # Not a byte is another, and no number is used up.
+        self.assertEqual(self.files(self.instance), kept)
         self.assertEqual(self.state(SMOKE_CLONE="no")["clone"], "no")
         self.assertEqual(self.update(self.images(1007))[0], 0)
-        self.assertGreater(int(self.state()["current"]), int(before["current"]) + 1)
+        self.assertEqual(int(self.state()["current"]), int(before["current"]) + 1)
         code, _, error = self.update(self.images(1008))
         self.assertEqual(code, 80)
         self.assertTrue(error.startswith("error: update: pending"), error)
@@ -1292,7 +1293,7 @@ class InstanceLayoutTests(InstanceChanges, unittest.TestCase):
         used = self.files(new)
         # The manifest from the middle of that update comes back: to it, disks-2 is a
         # folder that is being made, and the engine may remove those.
-        unfinished = dict(waiting, current=1, previous=None, making=2,
+        unfinished = dict(waiting, current=1, previous=None, making=[2],
                           labels={"1": waiting["labels"]["1"]}, vbmeta={"1": waiting["vbmeta"]["1"]})
         instances.save(self.instance, unfinished)
         self.assertEqual(self.state(), dict(state="damaged", reason="unknown-disks"))
@@ -1301,6 +1302,71 @@ class InstanceLayoutTests(InstanceChanges, unittest.TestCase):
                           ("update", self.images(1003), "--instance", self.instance, "--avb-key", self.key)):
             self.assertEqual(self.engine(*arguments)[0], 81)
         self.assertEqual(self.files(new), used)
+
+    # The fourth review, findings 4 and 5, and what the search found beside them
+    def test_a_command_that_is_refused_changes_nothing(self):
+        self.start(self.images(1001))
+        other = self.root / "other-key"
+        other.write_bytes(b"another key")
+        here = ("--instance", self.instance, "--avb-key")
+        refused = [
+            (("update", self.images(1000), *here, self.key), {}, 78),
+            (("update", self.images(1002, "behaviour=unsigned"), *here, self.key), {}, 78),
+            (("update", self.images(1003, "boot=2026-10-05"), *here, self.key), {}, 80),
+            (("update", self.images(1004), *here, self.key), dict(SMOKE_CLONE="no"), 80),
+            (("update", self.images(1005), *here, self.key), dict(SMOKE_SPACE="no"), 80),
+            (("update", self.images(1006), *here, other), {}, 79),
+            (("update", "--revert", *here, self.key), {}, 80),
+            (("update", "--revert", "--if-unstarted", 1, *here, self.key), {}, 80),
+            (("update", "--revert", *here, other), {}, 79),
+            (("adopt", *here, other), {}, 79),
+            (("cuttlefish", self.images(1001), "--runtime", self.root / "run", *here, other), {}, 79),
+        ]
+        manifest = self.instance / instances.MANIFEST
+        older = {key: value for key, value in json.loads(manifest.read_text()).items()
+                 if key not in ("folder", "inodes")} | {"layout": 1}
+
+        def everything():
+            """Every name in the instance, and what each file holds."""
+            return sorted(str(path.relative_to(self.instance)) for path in self.instance.rglob("*")), self.files(self.instance)
+
+        for layout, lock in ((2, True), (2, False), (1, False), (1, True)):
+            if layout == 1:
+                manifest.write_text(json.dumps(older))
+            if lock:
+                (self.instance / "vm.lock").touch()
+            else:
+                (self.instance / "vm.lock").unlink(missing_ok=True)
+            before = everything()
+            for arguments, environment, code in refused:
+                with self.subTest(layout=layout, lock=lock, command=arguments[:2]):
+                    self.assertEqual(self.engine(*arguments, **environment)[0], code)
+                    self.assertEqual(everything(), before)
+        # While an update waits, and from disks that Android has used.
+        self.assertEqual(self.update(self.images(1002))[0], 0)
+        self.start(self.images(1002), "second")
+        before = everything()
+        for arguments in (("update", self.images(1003), *here, self.key),
+                          ("update", "--revert", "--if-unstarted", 2, *here, self.key)):
+            self.assertEqual(self.engine(*arguments)[0], 80)
+            self.assertEqual(everything(), before)
+        # What an update left that was cut off is not for a refused one to remove, nor is
+        # the unfinished copy of a manifest.
+        self.assertEqual(self.revert()[0], 0)
+        with patch.object(instances, "copy_data", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            instances.update(self.instance, self.images(1002), self.key, "second")
+        (self.instance / (instances.MANIFEST + ".partial")).write_bytes(b"cut off")
+        (self.instance / "vm.lock").unlink(missing_ok=True)
+        before = everything()
+        self.assertIn("disks-3", before[0])
+        for arguments, environment, code in refused[:6]:
+            with self.subTest(left=arguments[:2]):
+                self.assertEqual(self.engine(*arguments, **environment)[0], code)
+                self.assertEqual(everything(), before)
+        # The one that goes through clears up.
+        self.assertEqual(self.update(self.images(1002))[0], 0)
+        self.assertEqual(sorted(path.name for path in self.instance.iterdir()),
+                         ["disks-1", "disks-4", instances.MANIFEST, "vm.lock"])
 
     def test_states_that_never_start(self):
         (self.instance / "disks.manifest").write_text("old")
