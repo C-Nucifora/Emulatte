@@ -1,0 +1,271 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Sat, 26 Dec 2026 13:04:46 +0000
+Subject: [PATCH] ignore discards on partitions other than userdata
+
+---
+ engine/hvf/vmm/src/disk.rs         | 10 ++++
+ engine/hvf/vmm/src/disk/discard.rs | 20 ++++---
+ engine/hvf/vmm/src/stats.rs        |  8 ++-
+ engine/hvf/vmm/src/virtio/block.rs | 85 ++++++++++++++++++++++++++++--
+ 4 files changed, 111 insertions(+), 12 deletions(-)
+
+diff --git a/engine/hvf/vmm/src/disk.rs b/engine/hvf/vmm/src/disk.rs
+index 97a0e9e2e951a937ab3737b726aaedc7a5eb0510..5eec9ff0c99052a7b296bb17630fd65122e3e7bd 100644
+--- a/engine/hvf/vmm/src/disk.rs
++++ b/engine/hvf/vmm/src/disk.rs
+@@ -16,6 +16,11 @@ pub trait Disk: Send + Sync {
+     fn userdata(&self) -> Option<&Partition> {
+         None
+     }
++    /// Whether these bytes of the disk are all on one partition that is not
++    /// userdata.
++    fn on_another_partition(&self, _bytes: &std::ops::Range<u64>) -> bool {
++        false
++    }
+     fn size(&self) -> u64;
+     fn read_only(&self) -> bool;
+     fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<()>;
+@@ -215,6 +220,11 @@ impl Disk for CompositeDisk {
+         self.partitions.iter().find(|p| p.discard_block != 0)
+     }
+ 
++    fn on_another_partition(&self, bytes: &std::ops::Range<u64>) -> bool {
++        let mut others = self.partitions.iter().filter(|p| p.discard_block == 0);
++        !bytes.is_empty() && others.any(|p| p.start <= bytes.start && bytes.end <= p.start + p.size)
++    }
++
+     fn size(&self) -> u64 {
+         self.size
+     }
+diff --git a/engine/hvf/vmm/src/disk/discard.rs b/engine/hvf/vmm/src/disk/discard.rs
+index 89fd0444db392e4066fc328b64ed26d18966df3f..f7b893cef947471ce9b7aeb8db7c754fd3814d7f 100644
+--- a/engine/hvf/vmm/src/disk/discard.rs
++++ b/engine/hvf/vmm/src/disk/discard.rs
+@@ -1,7 +1,7 @@
+ //! A virtio discard names sectors of the whole GPT disk. Translate them
+ //! once, against the open userdata file, before touching any of them.
+ 
+-use super::{Partition, SECTOR};
++use super::{Disk, Partition, SECTOR};
+ use crate::stats::STATS;
+ use std::fs::File;
+ use std::io;
+@@ -30,15 +30,19 @@ pub struct Request<'a> {
+     userdata: &'a Partition,
+     pub bytes: u64,
+     pub rejected: u64,
++    /// Ranges on another partition of the disk. They are fine, and nothing
++    /// happens to them.
++    pub outside: u64,
+     pub unsupported: bool,
+     ranges: Vec<Range<u64>>,
+ }
+ 
+ impl Partition {
+     /// The GPT rounds the file's size up. Its padding is never userdata.
+-    pub fn check_discard(&self, data: &[[u8; RANGE_SIZE]]) -> io::Result<Request<'_>> {
++    /// `disk` is the one with this partition.
++    pub fn check_discard(&self, disk: &dyn Disk, data: &[[u8; RANGE_SIZE]]) -> io::Result<Request<'_>> {
+         let size = self.size.min(self.file.metadata()?.len());
+-        let mut request = Request { userdata: self, bytes: 0, rejected: 0, unsupported: false, ranges: Vec::new() };
++        let mut request = Request { userdata: self, bytes: 0, rejected: 0, outside: 0, unsupported: false, ranges: Vec::new() };
+         for entry in data {
+             let sector = u64::from_le_bytes(entry[..8].try_into().unwrap());
+             let count = u32::from_le_bytes(entry[8..12].try_into().unwrap());
+@@ -47,11 +51,13 @@ impl Partition {
+             request.bytes += len;
+             // Even UNMAP is reserved for WRITE_ZEROES.
+             request.unsupported |= flags != 0;
+-            let offset = sector.checked_mul(SECTOR).and_then(|at| at.checked_sub(self.start));
+-            match offset {
+-                Some(at) if flags == 0 && len != 0 && at.checked_add(len).is_some_and(|end| end <= size) => {
+-                    request.ranges.push(at..at + len);
++            let start = sector.checked_mul(SECTOR);
++            let whole = start.and_then(|at| Some(at..at.checked_add(len)?)).filter(|bytes| flags == 0 && !bytes.is_empty());
++            match whole {
++                Some(bytes) if bytes.start >= self.start && bytes.end - self.start <= size => {
++                    request.ranges.push(bytes.start - self.start..bytes.end - self.start);
+                 }
++                Some(bytes) if disk.on_another_partition(&bytes) => request.outside += 1,
+                 _ => request.rejected += 1,
+             }
+         }
+diff --git a/engine/hvf/vmm/src/stats.rs b/engine/hvf/vmm/src/stats.rs
+index 3251b8eb97716943b1d60d2c10c4649844bd0665..7988c501435757e4694f49eb0e70c941d1c96abe 100644
+--- a/engine/hvf/vmm/src/stats.rs
++++ b/engine/hvf/vmm/src/stats.rs
+@@ -29,7 +29,8 @@
+ //! disk.syncs            partitions they synced
+ //! disk.discards         negotiated discard requests
+ //! disk.discard_bytes    bytes requested in well-formed lists, even rejected ranges
+-//! disk.discard_rejected ranges outside userdata, empty or with unsupported flags
++//! disk.discard_rejected ranges that are empty, have unsupported flags or are not all on one partition
++//! disk.discard_outside  ranges on a partition other than userdata, ignored by design
+ //! disk.discard_errors   discard requests returned with an error
+ //! disk.punched_bytes    bytes in successful hole punches, including shared blocks
+ //! disk.punch_errors     failed hole punches
+@@ -118,6 +119,7 @@ pub struct Stats {
+     pub discards: AtomicU64,
+     pub discard_bytes: AtomicU64,
+     pub discard_rejected: AtomicU64,
++    pub discard_outside: AtomicU64,
+     pub discard_errors: AtomicU64,
+     pub punched_bytes: AtomicU64,
+     pub punch_errors: AtomicU64,
+@@ -150,6 +152,7 @@ impl Stats {
+             discards: ZERO,
+             discard_bytes: ZERO,
+             discard_rejected: ZERO,
++            discard_outside: ZERO,
+             discard_errors: ZERO,
+             punched_bytes: ZERO,
+             punch_errors: ZERO,
+@@ -219,6 +222,7 @@ impl Stats {
+             ("disk.discards", &self.discards),
+             ("disk.discard_bytes", &self.discard_bytes),
+             ("disk.discard_rejected", &self.discard_rejected),
++            ("disk.discard_outside", &self.discard_outside),
+             ("disk.discard_errors", &self.discard_errors),
+             ("disk.punched_bytes", &self.punched_bytes),
+             ("disk.punch_errors", &self.punch_errors),
+@@ -262,7 +266,7 @@ mod tests {
+              mmio.gpu0.isr=2 display3.published=0 display3.read=0 display3.skipped=1 display3.unchanged=0 \
+              display3.surfaces=0 display3.held=0 \
+              disk.flushes=0 disk.flush_us=250 disk.syncs=0 \
+-             disk.discards=0 disk.discard_bytes=0 disk.discard_rejected=0 disk.discard_errors=0 \
++             disk.discards=0 disk.discard_bytes=0 disk.discard_rejected=0 disk.discard_outside=0 disk.discard_errors=0 \
+              disk.punched_bytes=0 disk.punch_errors=0 disk.punch_unsupported=0 disk.punch_us=0 disk.punch_max_us=0 \
+              net.tcp=0 net.udp=1 net.udp_unsent=0 \
+              memory.reports=0 memory.returned_mib=6"
+diff --git a/engine/hvf/vmm/src/virtio/block.rs b/engine/hvf/vmm/src/virtio/block.rs
+index de39e666ae3f50aaac320f494d03d9e8ec26a00b..2b02debc760e4ba7a448cdb516284574e3db3e7c 100644
+--- a/engine/hvf/vmm/src/virtio/block.rs
++++ b/engine/hvf/vmm/src/virtio/block.rs
+@@ -64,6 +64,8 @@ struct Shared {
+     punch: Option<discard::Punch>,
+     /// The volume cannot punch holes: discards are only counted from then on.
+     cannot_punch: AtomicBool,
++    /// The log has the line about discards on other partitions.
++    said_outside: AtomicBool,
+     id: String,
+     state: Mutex<State>,
+     /// Ends the retrier's pause early: the driver reset the device.
+@@ -126,7 +128,7 @@ fn no_room(error: &io::Error) -> bool {
+ 
+ impl Block {
+     pub fn new(disk: Box<dyn Disk>, id: &str) -> Block {
+-        Block { shared: Arc::new(Shared { disk, punch: None, cannot_punch: AtomicBool::new(false), id: id.to_string(), state: Mutex::default(), wake: Condvar::new(), full: None,
++        Block { shared: Arc::new(Shared { disk, punch: None, cannot_punch: AtomicBool::new(false), said_outside: AtomicBool::new(false), id: id.to_string(), state: Mutex::default(), wake: Condvar::new(), full: None,
+                                           failures: Mutex::default(), punch_failures: Mutex::default(), gate: &crate::pause::GATE }) }
+     }
+ 
+@@ -475,7 +477,7 @@ impl Shared {
+         if !read_bytes(memory, readable, 16, data.as_flattened_mut()) {
+             return S_IOERR;
+         }
+-        let request = match userdata.check_discard(&data) {
++        let request = match userdata.check_discard(self.disk.as_ref(), &data) {
+             Ok(request) => request,
+             Err(error) => {
+                 self.failed("checking userdata for discard", 0, &error);
+@@ -484,6 +486,10 @@ impl Shared {
+         };
+         STATS.discard_bytes.fetch_add(request.bytes, Ordering::Relaxed);
+         STATS.discard_rejected.fetch_add(request.rejected, Ordering::Relaxed);
++        STATS.discard_outside.fetch_add(request.outside, Ordering::Relaxed);
++        if request.outside != 0 && !self.said_outside.swap(true, Ordering::Relaxed) {
++            eprintln!("[vmm] disk: Android discards sectors of a partition other than userdata; ignored by design, disk.discard_outside counts them");
++        }
+         if request.unsupported {
+             return S_UNSUPP;
+         }
+@@ -813,7 +819,7 @@ mod tests {
+ 
+         let rejected = STATS.discard_rejected.load(Ordering::Relaxed);
+         for bad in [
+-            range(0, 1, 0), range(start / 2, 1, 0), range(start - 1, 2, 0),
++            range(0, 1, 0), range(start - 1, 1, 0), range(start - 1, 2, 0),
+             range(start, 0, 0), range(start + 127, 2, 0), range(start + 128, 1, 0),
+             range(u64::MAX / SECTOR + 1, 1, 0), range(u64::MAX / SECTOR, u32::MAX, 0),
+         ] {
+@@ -852,6 +858,79 @@ mod tests {
+         fs::remove_dir_all(dir).unwrap();
+     }
+ 
++    #[test]
++    fn a_discard_on_another_partition_is_ignored_and_the_rest_done() {
++        use std::fs;
++        use std::os::unix::fs::FileExt;
++        let dir = std::env::temp_dir().join(format!("avo-outside-{}", std::process::id()));
++        fs::create_dir(&dir).unwrap();
++        let path = dir.join("data");
++        let mut bytes = vec![0xab; 1 << 20];
++        fs::write(&path, &bytes).unwrap();
++        // Two blocks, and a gap up to userdata.
++        fs::write(dir.join("metadata"), [9; 8192]).unwrap();
++        let (disk, start) = userdata_disk(&path, false);
++        let metadata = disk.layout()[0].1 / SECTOR;
++        let unit = disk.userdata().unwrap().discard_block;
++        let sectors = unit / SECTOR as u32;
++        let mut block = Block::new(Box::new(disk), "test")
++            .on_discard(|file, offset, length| file.write_all_at(&vec![0; length as usize], offset as u64));
++        let memory = Arc::new(GuestMemory::new(GuestRegion::new(RAM, 1 << 20).unwrap()));
++        block.activate(memory.clone(), vec![Ring::queue()], Interrupt::new(|_| {}), F_DISCARD);
++        let send = |ranges: &[[u8; 16]]| {
++            memory.write(LIST, ranges.as_flattened());
++            run(&block, &memory, T_DISCARD, 0, vec![readable(LIST, ranges.len() as u32 * 16)]).0
++        };
++        let counted = || (STATS.discard_outside.load(Ordering::Relaxed), STATS.punched_bytes.load(Ordering::Relaxed));
++        let untouched = || assert_eq!(fs::read(dir.join("metadata")).unwrap(), [9; 8192], "never outside userdata");
++
++        // Metadata alone: fine, and nothing happens.
++        assert!(!block.shared.said_outside.load(Ordering::Relaxed));
++        let (outside, _) = counted();
++        assert_eq!(send(&[range(metadata, 16, 0)]), S_OK);
++        assert!(counted().0 > outside && block.shared.said_outside.load(Ordering::Relaxed));
++        assert_eq!(fs::read(&path).unwrap(), bytes);
++        untouched();
++
++        // With a range of userdata, whichever comes first.
++        for (n, list) in [
++            [range(metadata, 8, 0), range(start, sectors, 0)],
++            [range(start + 2 * u64::from(sectors), sectors, 0), range(metadata + 8, 8, 0)],
++        ].iter().enumerate() {
++            let (outside, punched) = counted();
++            assert_eq!(send(list), S_OK);
++            assert!(counted().0 > outside && counted().1 >= punched + u64::from(unit));
++            bytes[2 * n * unit as usize..][..unit as usize].fill(0);
++            assert_eq!(fs::read(&path).unwrap(), bytes);
++            untouched();
++        }
++
++        // What is wrong stays wrong, and then nothing of the list is done.
++        let end = start + (1 << 20) / SECTOR;
++        for (bad, why) in [
++            (range(metadata + 8, 9, 0), "from metadata into the gap"),
++            (range(metadata - 1, 2, 0), "from the gap into metadata"),
++            (range(metadata, (start - metadata) as u32 + 1, 0), "from metadata into userdata"),
++            (range(start - 1, 2, 0), "from the gap into userdata"),
++            (range(metadata + 16, 1, 0), "only the gap"),
++            (range(1, 1, 0), "the partition table"),
++            (range(metadata, 0, 0), "nothing"),
++            (range(end - 1, 2, 0), "past userdata"),
++            (range(end + (2 << 20) / SECTOR, 1, 0), "past the disk"),
++        ] {
++            let rejected = STATS.discard_rejected.load(Ordering::Relaxed);
++            let good = range(start + 4 * u64::from(sectors), sectors, 0);
++            for list in [[good, bad], [bad, good]] {
++                assert_eq!(send(&list), S_IOERR, "{why}");
++                assert_eq!(fs::read(&path).unwrap(), bytes, "{why}");
++            }
++            assert!(STATS.discard_rejected.load(Ordering::Relaxed) >= rejected + 2, "{why}");
++            untouched();
++        }
++        assert_eq!(send(&[range(metadata, 8, 1)]), S_UNSUPP, "a flag is one that the device does not have, anywhere");
++        fs::remove_dir_all(dir).unwrap();
++    }
++
+     #[test]
+     fn discard_checks_the_whole_list_and_never_retries_a_failed_punch() {
+         use std::fs;

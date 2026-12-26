@@ -592,7 +592,8 @@ When the engine checks who is watching a display, it drops disconnected streams 
 | `disk.flushes`, `disk.flush_us` | Flushes the guest asked for and their total time in microseconds |
 | `disk.syncs` | Partitions those flushes synced |
 | `disk.discards`, `disk.discard_bytes` | Requests that name free parts of the data disk, and the bytes they named, also in parts that the engine refused |
-| `disk.discard_rejected`, `disk.discard_errors` | Parts outside the data disk, empty or with unknown flags, and requests that got an error |
+| `disk.discard_outside` | Parts on a partition other than the data disk. The engine ignores them by design |
+| `disk.discard_rejected`, `disk.discard_errors` | Parts that are empty, have unknown flags or don't lie on one partition, and requests that got an error. For space that didn't come back, look at `disk.punch_errors` |
 | `disk.punched_bytes`, `disk.punch_errors` | Bytes the engine took out of the file, and tries that failed. These and the next three stay 0 without `--return-free-space` |
 | `disk.punch_unsupported` | 1 once the volume has said that it can't punch holes. Nothing comes back on this volume. An engine without this key doesn't tell you |
 | `disk.punch_us`, `disk.punch_max_us` | The total time those requests took in microseconds, and the longest single request. Android's other disk requests wait meanwhile |
@@ -649,10 +650,11 @@ Version 2 lists the patch series in `engineStages`. Each series includes the ear
 | `guarded` | Automatic rollback under the instance lock at `6d3e0ba` |
 | `measured` | Punch times and volumes that can't punch holes at `e31ae01` |
 | `audio` | Per-instance speaker gain and mute |
+| `outside` | Discards on other partitions ignored and counted |
 
-`measuredDiskCounters` lists the counters that came with `measured`. No feature word came with them, and earlier engines advertise `stats` and `return-free-space` without them. A client has to look for each key and accept that it is missing.
+`measuredDiskCounters` lists the counters that came with `measured`, and `outsideDiskCounters` the one that came with `outside`. No feature word came with them, and earlier engines advertise `stats` and `return-free-space` without them. A client has to look for each key and accept that it is missing.
 
-The default check uses `activeEngine`, now `audio`. Change it in the same commit that promotes a patch series. An unexpected feature or missing module fails the check. To check an older series, use its own checkout script and patches and name the stage explicitly, for example `python3 -B Tests/Acceptance/check_engine.py "$engine_dir" --engine updates`.
+The default check uses `activeEngine`, now `outside`. Change it in the same commit that promotes a patch series. An unexpected feature or missing module fails the check. To check an older series, use its own checkout script and patches and name the stage explicitly, for example `python3 -B Tests/Acceptance/check_engine.py "$engine_dir" --engine updates`.
 
 `app` groups the words Swift uses by client code. The base client uses `main`, instance updates use `held`, the local network switch uses `network`, disk space return uses `space` and automatic rollback uses `guarded`. `sim` marks the acceptance simulator's subset. `smoke` records what the UI fixture advertises, including the optional surface test.
 
@@ -828,7 +830,8 @@ The footprint of the engine, which Activity Monitor shows as its memory, can be 
 
 With the flag, the engine punches holes in `userdata.img` where Android says that nothing is left. Android reads zeros from a hole until it writes there again. These are the rules.
 
-- Only the data disk takes part. The engine checks every range of a request first, and changes nothing if one is wrong. Android then gets an error, also without the flag.
+- Only the data disk takes part. Android also frees sectors on other partitions, such as `metadata`. The engine ignores such a range, answers that all is well and does the other ranges of the request. A discard is only a hint, so nothing is lost. `disk.discard_outside` counts these ranges, and the log says so once for each start of Android.
+- The engine checks every range of a request first, and changes nothing if one is wrong. That is a range that is empty, crosses the edge of a partition, or lies in a gap, in the partition table or past the end. Android then gets an error, also without the flag.
 - It gives back whole blocks of the Mac's file system, which are 4 KiB on APFS, and leaves smaller ends alone.
 - If a punch fails, Android gets an error for that request. The engine doesn't try again.
 - If the volume can't punch holes at all, the engine finds out at the first try. It logs that once, sets `disk.punch_unsupported` to 1 and stops trying until Android starts again. Android gets no error, because nothing is lost. The errors that mean this are `ENOTSUP`, `EOPNOTSUPP`, `ENOTTY` and `ENODEV`.

@@ -33,7 +33,7 @@ class SchemaTests(unittest.TestCase):
     def test_schema(self):
         fields = {
             "features": {"variants", "sim", "smoke", "releaseRequired", "diskCounters",
-                         "measuredDiskCounters"},
+                         "measuredDiskCounters", "outsideDiskCounters"},
             "commands": {"args", "sim", "reply", "errors", "errorPrefix", "errorExamples"},
             "events": {"args", "sim"},
             "verbs": {"args", "options", "engineOnly", "feature"},
@@ -43,7 +43,7 @@ class SchemaTests(unittest.TestCase):
         }
         metadata = {"version", "variants", "samples", "engineStages", "activeEngine"}
         self.assertEqual(set(CONTRACT), fields.keys() | metadata)
-        self.assertEqual(ENGINES, ["main", "instances", "updates", "extended", "guarded", "measured", "audio"])
+        self.assertEqual(ENGINES, ["main", "instances", "updates", "extended", "guarded", "measured", "audio", "outside"])
         self.assertEqual(CONTRACT["version"], 2)
         self.assertIn(CONTRACT["activeEngine"], ENGINES)
         self.assertEqual(set(CONTRACT["variants"]), {"avo-vmm", "avo-vmm-dev"})
@@ -130,8 +130,10 @@ class SchemaTests(unittest.TestCase):
         # Engines of earlier stages have the same words without these, so `diskCounters` must not list them.
         later = CONTRACT["features"]["stats"]["measuredDiskCounters"]
         self.assertEqual(later, ["disk.punch_unsupported", "disk.punch_us", "disk.punch_max_us"])
+        outside = CONTRACT["features"]["stats"]["outsideDiskCounters"]
+        self.assertEqual(outside, ["disk.discard_outside"])
         for feature in CONTRACT["features"].values():
-            self.assertFalse(set(later) & set(feature.get("diskCounters", [])))
+            self.assertFalse(set(later + outside) & set(feature.get("diskCounters", [])))
 
 
 class SwiftSourceTests(unittest.TestCase):

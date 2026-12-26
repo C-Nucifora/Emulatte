@@ -78,6 +78,8 @@ class EngineTests(unittest.TestCase):
         expected = [name for _, feature in self.entries("features") for name in feature.get("diskCounters", [])]
         if "measured" in self.stages:
             expected += CONTRACT["features"]["stats"]["measuredDiskCounters"]
+        if "outside" in self.stages:
+            expected += CONTRACT["features"]["stats"]["outsideDiskCounters"]
         for binary, files in self.builds.items():
             with self.subTest(binary=binary):
                 counters = re.findall(r'\("(disk\.\w+)", &self\.', files["stats.rs"])
