@@ -177,11 +177,17 @@ Use the action methods and selector checks for standard actions. Only reveal
 and page scrolling need the older action names because AppKit has no matching
 methods.
 
-Android sends visible items with their positions, but no table header flags.
+Android sends visible items with their positions and optional header IDs.
 Include all positions covered by a span and skip gaps. An item with only a
 row has no column or two-dimensional lookup. Counts use the greater of the
 guest total and the end of the last supplied range. Keep the original child
-order for ordinary navigation and leave table headers unset.
+order for ordinary navigation.
+
+Expose explicit row and column headers on the table and resolve each cell's
+IDs within its own table. The role description names the row header, column
+header and one-based position without replacing the cell's name or value.
+Use only totals reported by Android. Ignore missing, private or mismatched
+headers. Older images omit these fields and keep their original speech.
 
 Build rows and columns separately when AppKit first asks for each array.
 Update any axes VoiceOver may still hold when a new snapshot arrives.

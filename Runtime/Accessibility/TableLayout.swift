@@ -1,4 +1,5 @@
 import AppKit
+import PlayerCore
 
 /// Keep the guest hierarchy for hit testing and ordinary traversal. AXRows
 /// and AXColumns give two views of the same items, including spanning cells.
@@ -12,6 +13,21 @@ final class TableLayout {
 
   weak var owner: AndroidElement?
   private(set) var cells: [Cell] = []
+  private var headers: [AndroidElement] = []
+  private var headersByID: [Int: AndroidElement] = [:]
+
+  func headers(on axis: GuestAccessibilityNode.Header) -> [AndroidElement]? {
+    let matches = headers.filter { $0.state.node?.header == axis }
+    return matches.isEmpty ? nil : matches
+  }
+
+  func header(for cell: GuestAccessibilityNode, on axis: GuestAccessibilityNode.Header) -> AndroidElement? {
+    let id = axis == .row ? cell.rowHeader : cell.columnHeader
+    guard cell.header == nil, let id, id != cell.id, let title = headersByID[id],
+      title.state.node?.header == axis else { return nil }
+    return title
+  }
+
   // Most tables are never queried. Don't expand a spanning cell into up to
   // 3,000 AppKit objects until a client asks for the corresponding axis.
   private(set) var cachedRows: [TableAxis]?
@@ -38,8 +54,14 @@ final class TableLayout {
     owner = table.proxy
     let previousCells = cells
     cells = []
+    headers = []
+    headersByID = [:]
     var pending = Array(table.children.reversed())
     while let item = pending.popLast() {
+      if item.state.node?.header != nil {
+        headers.append(item)
+        headersByID[item.state.id] = item
+      }
       let row = item.accessibilityRowIndexRange()
       let column = item.accessibilityColumnIndexRange()
       if row.length > 0 || column.length > 0 {

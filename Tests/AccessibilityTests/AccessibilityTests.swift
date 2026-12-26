@@ -657,6 +657,67 @@ struct AccessibilityTests {
     #expect(posts == [.titleChanged])
   }
 
+  @Test func reportsTableHeadersAndRefreshesCellSpeechWithoutChangingItsValue() throws {
+    let tree = makeTree()
+    let grid = """
+      {"id":1,"role":"grid","bounds":[0,0,200,400],"children":[2,3,4],"rows":12,"columns":4},
+      {"id":2,"role":"group","bounds":[0,30,160,60],"children":[5]},
+      {"id":3,"role":"heading","bounds":[0,30,60,60],"children":[],"header":"row","value":"March",
+       "row":2,"column":0},
+      {"id":4,"role":"cell","bounds":[60,0,160,30],"children":[],"header":"column","label":"Revenue",
+       "row":0,"column":1},
+      {"id":5,"role":"cell","bounds":[60,30,160,60],"children":[],"row":2,"column":1,
+       "label":"42","labeledBy":3,"rowHeader":3,"columnHeader":4}
+      """
+    tree.apply(try snapshot(grid))
+    let table = try #require(tree.element(id: 1))
+    let row = try #require(tree.element(id: 3))
+    let column = try #require(tree.element(id: 4))
+    let cell = try #require(table.accessibilityCell(forColumn: 1, row: 2) as? AndroidElement)
+    for element in [table, cell] {
+      #expect(element.accessibilityRowHeaderUIElements() as? [AndroidElement] == [row])
+      #expect(element.accessibilityColumnHeaderUIElements() as? [AndroidElement] == [column])
+    }
+    #expect(cell.accessibilityRoleDescription()?.hasSuffix("March, Revenue, row 3 of 12, column 2 of 4") == true)
+    #expect(cell.accessibilityLabel() == "42" && cell.accessibilityValue() == nil)
+    #expect(cell.accessibilityTitleUIElement() == nil)
+    #expect(row.accessibilityTitle() == "March")
+    var layoutChanged = false
+    tree.post = { _, name in if name == .layoutChanged { layoutChanged = true } }
+    tree.apply(try snapshot(grid.replacingOccurrences(of: "March", with: "April"), seq: 2))
+    #expect(layoutChanged)
+    #expect(cell.accessibilityRoleDescription()?.contains("April, Revenue") == true)
+    tree.apply(try snapshot(grid.replacingOccurrences(of: "[2,3,4]", with: "[2,4]"), seq: 3))
+    #expect(table.accessibilityRowHeaderUIElements() == nil)
+    #expect(cell.accessibilityRowHeaderUIElements() == nil)
+    #expect(cell.accessibilityRoleDescription()?.contains("April") == false)
+    tree.clear()
+    #expect(cell.accessibilityColumnHeaderUIElements() == nil)
+  }
+
+  @Test func refusesHeadersFromOtherTablesAndKeepsLegacyCellsUnchanged() throws {
+    let tree = makeTree()
+    let grid = """
+      {"id":1,"role":"grid","bounds":[0,0,200,400],"children":[2,3,4]},
+      {"id":2,"role":"cell","bounds":[0,0,80,30],"children":[],"row":0,"column":0,"label":"First"},
+      {"id":3,"role":"grid","bounds":[0,30,80,60],"children":[5]},
+      {"id":4,"role":"cell","bounds":[0,60,80,90],"children":[],"row":1,"column":1,
+       "rowHeader":5,"columnHeader":2,"label":"42"},
+      {"id":5,"role":"cell","bounds":[0,30,80,60],"children":[],"header":"row","label":"Nested"}
+      """
+    tree.apply(try snapshot(grid))
+    let table = try #require(tree.element(id: 1))
+    let cell = try #require(tree.element(id: 4))
+    let legacy = try #require(tree.element(id: 2))
+    #expect(table.accessibilityRowHeaderUIElements() == nil)
+    #expect(table.accessibilityColumnHeaderUIElements() == nil)
+    #expect(cell.accessibilityRowHeaderUIElements() == nil)
+    #expect(cell.accessibilityColumnHeaderUIElements() == nil)
+    #expect(cell.accessibilityRoleDescription() == legacy.accessibilityRoleDescription())
+    #expect(legacy.accessibilityLabel() == "First")
+    #expect(tree.element(id: 3)?.accessibilityRowHeaderUIElements()?.count == 1)
+  }
+
   @Test func exposesSparseRowsAndColumnsWithoutBorrowingNestedItems() throws {
     let tree = makeTree()
     let nodes = """

@@ -52,6 +52,8 @@ public struct GuestAccessibilityNode: Decodable, Sendable {
     }
   }
 
+  package enum Header: String, Sendable { case row, column }
+
   public struct Bounds: Decodable, Equatable, Sendable {
     public let left, top, right, bottom: Int
 
@@ -89,6 +91,8 @@ public struct GuestAccessibilityNode: Decodable, Sendable {
   public let checked: Int?
   public let range: Range?
   public let rows, columns, row, column, rowSpan, columnSpan: Int?
+  package let header: Header?
+  package let rowHeader, columnHeader: Int?
   public let selection: [Int]?
   public let live: String?
   public let actions: [GuestAccessibilityAction]?
@@ -117,6 +121,39 @@ public struct GuestAccessibilityNode: Decodable, Sendable {
       return NSRange(location: index - 1, length: 2)
     }
     return text.rangeOfComposedCharacterSequence(at: index)
+  }
+
+  /// The caller resolves IDs only within this collection. Use Android's totals,
+  /// since the last visible cell in a sparse table need not be the last row.
+  package func tableContext(
+    in table: Self, rowTitle: Self?, columnTitle: Self?
+  ) -> String? {
+    guard header == nil, password != true, !role.isField else { return nil }
+    var parts: [String] = []
+    var hasTitle = false
+    func add(_ source: Self?, axis: Header, id: Int?) {
+      guard let source, source.id == id, source.id != self.id, source.header == axis,
+        let name = source.role == .heading ? source.value ?? source.label : source.label ?? source.value,
+        !name.allSatisfy(\.isWhitespace)
+      else { return }
+      hasTitle = true
+      if name != label, name != value, !parts.contains(name) { parts.append(name) }
+    }
+    add(rowTitle, axis: .row, id: rowHeader)
+    add(columnTitle, axis: .column, id: columnHeader)
+    guard hasTitle else { return nil }
+
+    func position(_ name: String, index: Int?, span: Int?, total: Int?) {
+      let count = span ?? 1
+      guard let index, index >= 0, count > 0, index <= Int.max - count else { return }
+      var text = "\(name) \(index + 1)"
+      if count > 1 { text += " through \(index + count)" }
+      if let total, total >= index + count { text += " of \(total)" }
+      parts.append(text)
+    }
+    position("row", index: row, span: rowSpan, total: table.rows)
+    position("column", index: column, span: columnSpan, total: table.columns)
+    return parts.isEmpty ? nil : parts.joined(separator: ", ")
   }
 
   package var displayLabel: String? {
@@ -183,7 +220,7 @@ extension GuestAccessibilityNode {
     case id, role, bounds, children, label, value, hint, state, help, error, roleDescription
     case labeledBy, links, heading, truncated, paneTitle, containerTitle, focused, selected
     case password, expanded, checked, range, rows, columns, row, column, rowSpan, columnSpan
-    case selection, live, actions, enabled
+    case header, rowHeader, columnHeader, selection, live, actions, enabled
   }
 
   public init(from decoder: any Decoder) throws {
@@ -227,6 +264,17 @@ extension GuestAccessibilityNode {
     focused = try fields.decodeIfPresent(Bool.self, forKey: .focused)
     selected = try fields.decodeIfPresent(Bool.self, forKey: .selected)
     password = try fields.decodeIfPresent(Bool.self, forKey: .password)
+    // Optional metadata never changes the role or the original label.
+    if password == true || role.isField {
+      header = nil
+      rowHeader = nil
+      columnHeader = nil
+    } else {
+      let kind = try fields.decodeIfPresent(String.self, forKey: .header)
+      header = kind.flatMap(Header.init(rawValue:))
+      rowHeader = try fields.decodeIfPresent(Int.self, forKey: .rowHeader)
+      columnHeader = try fields.decodeIfPresent(Int.self, forKey: .columnHeader)
+    }
     expanded = try fields.decodeIfPresent(Bool.self, forKey: .expanded)
     enabled = try fields.decodeIfPresent(Bool.self, forKey: .enabled)
     range = try fields.decodeIfPresent(Range.self, forKey: .range)
