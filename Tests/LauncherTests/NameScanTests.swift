@@ -11,20 +11,12 @@ struct NameScanTests {
   /// Blocks the search, like a volume that doesn't answer.
   private final class Volume: Sendable {
     private let semaphore = DispatchSemaphore(value: 0)
-    private let timedOut = Mutex(false)
     let looks = Mutex(0)
     func look() {
       looks.withLock { $0 += 1 }
-      // The worker belongs to the global queue. Free it even if the
-      // waiting test cannot get a thread to run its cleanup.
-      if semaphore.wait(timeout: .now() + 45) == .timedOut {
-        timedOut.withLock { $0 = true }
-      }
+      semaphore.wait()
     }
-    func answer() {
-      semaphore.signal()
-      #expect(!timedOut.withLock { $0 }, "The test never released the disk.")
-    }
+    func answer() { semaphore.signal() }
 
     /// A clock that stands still until the search waits for this volume.
     var clock: @Sendable () -> SuspendingClock.Instant {

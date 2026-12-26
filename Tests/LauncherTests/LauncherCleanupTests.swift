@@ -15,23 +15,29 @@ struct LauncherCleanupTests {
   /// Blocks a background thread until the test opens it.
   private final class Gate: Sendable {
     private let semaphore = DispatchSemaphore(value: 0)
-    private let timedOut = Mutex(false)
     private let reached = Mutex(false)
     var isReached: Bool { reached.withLock { $0 } }
 
+    /// Marks the main queue. `Thread.isMainThread` can't tell here, because
+    /// another thread may be the one that runs that queue.
+    private static let mainQueue: DispatchSpecificKey<Bool> = {
+      let key = DispatchSpecificKey<Bool>()
+      DispatchQueue.main.setSpecific(key: key, value: true)
+      return key
+    }()
+
     func pass() {
       reached.withLock { $0 = true }
-      // The worker belongs to the global queue. Free it even if the
-      // waiting test cannot get a thread to run its cleanup.
-      if semaphore.wait(timeout: .now() + 45) == .timedOut {
-        timedOut.withLock { $0 = true }
+      // The disk belongs off the main queue. Blocking that one would also stop
+      // the test from ever opening the gate.
+      if DispatchQueue.getSpecific(key: Self.mainQueue) != nil {
+        Issue.record("The disk was read on the main queue.")
+        return
       }
+      semaphore.wait()
       semaphore.signal()
     }
-    func open() {
-      semaphore.signal()
-      #expect(!timedOut.withLock { $0 }, "The test never released the disk.")
-    }
+    func open() { semaphore.signal() }
   }
 
   /// Time that is up when the test says so.
