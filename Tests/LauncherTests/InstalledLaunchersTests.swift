@@ -34,6 +34,12 @@ struct InstalledLaunchersTests {
     #expect(both.naming(app(home), instance: "Home").instanceName == nil)
   }
 
+  @Test(arguments: ["Main", ".Main", "notes.Main"])
+  func everySpellingOfAnActivityIsTheSameApp(activity: String) {
+    let first = InstalledLaunchers([item(home)])
+    #expect(first.naming(app(work, activity), instance: "Work").instanceName == "Work")
+  }
+
   @Test func aNamedLauncherStaysNamedAndFollowsARename() {
     let alone = InstalledLaunchers([item(work, isNamed: true)])
     #expect(alone.naming(app(work), instance: "Office").instanceName == "Office")

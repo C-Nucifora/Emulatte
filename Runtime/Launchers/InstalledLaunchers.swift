@@ -29,8 +29,9 @@ public struct InstalledLaunchers: Sendable {
   /// launcher that exists keeps its choice, so only a new name for the instance
   /// can change what people see.
   public func naming(_ app: LauncherApp, instance: String) -> LauncherApp {
-    // Android lists the full class name, and launchers record that form too.
-    let same = items.filter { $0.package == app.package && $0.activity == app.activity }
+    // Launchers record the full class name, and Android may list a short one.
+    let activity = LauncherApp.fullActivity(app.activity, package: app.package)
+    let same = items.filter { $0.package == app.package && $0.activity == activity }
     let own = same.first { $0.owner == app.owner }
     var app = app
     app.instanceName = (own?.isNamed ?? !same.isEmpty) ? instance : nil
