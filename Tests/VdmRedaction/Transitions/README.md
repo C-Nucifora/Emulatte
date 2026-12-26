@@ -128,6 +128,15 @@ starts a fresh trace in the summary. Read the full file for earlier starts.
 Older guests stop logging after the first frame. A missing end record alone
 cannot explain EOF.
 
+In projection and overlap, `expected unavailable` means the guest refused a
+second capture while the first share was active. Each reverse trial brackets
+its own log records and saves `refusal.after` and `refusal.reason` in
+`trials.json`. `already_black` means the private panel went black before the
+guest made its mirror. A startup deadline or another reason can also produce
+`unavailable`. Inspect the cause before attributing the refusal to protection.
+`unknown` means the corresponding failure record was missing. The generic
+exception location alone cannot identify the cause.
+
 When a frame wait times out, the runner prints the condition, attempt directory,
 elapsed milliseconds and last frame sequence and region. For example,
 `sequence=none region=none` means no complete frame arrived. Keep stderr with

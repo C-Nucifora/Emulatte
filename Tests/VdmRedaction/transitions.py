@@ -273,8 +273,11 @@ class Lab(mirror.Lab):
             print(f"{name} {number} share first", flush=True)
             reverse = trial / "share-first"
             reverse.mkdir()
-            share(None, reverse)
-            reports.append(capture.report() | change | dict(share_first="unavailable"))
+            with self.trace.share_first(self) as refusal:
+                share(None, reverse)
+            print(f"{name} {number} expected unavailable after={refusal['after']} "
+                  f"reason={refusal['reason']}", flush=True)
+            reports.append(capture.report() | change | dict(share_first="unavailable", refusal=refusal))
             save(folder / "trials.json", reports)
         untested = sum(r["untested"] for r in reports)
         return dict(trials=len(reports), untested=untested,

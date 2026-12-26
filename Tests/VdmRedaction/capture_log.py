@@ -23,6 +23,7 @@ class CaptureLog:
         self.file = None
         self.closed = False
         self.lock = threading.Lock()
+        self.reverse = None
 
     def host(self, step):
         if self.file:
@@ -44,17 +45,52 @@ class CaptureLog:
 
     def read(self, stream, marker, finished):
         started = False
+        active = None
         for raw in stream:
             line = raw.strip()
+            reverse = self.reverse
             if line == marker:
                 started = True
             elif started and line == marker + "-end":
                 finished.set()
                 return
+            elif started and reverse and line == reverse[0]:
+                active = line
+                self.failure = None
+                self.host("share_first_begin")
+            elif started and reverse and line == reverse[0] + "-end":
+                token, result, done = reverse
+                match = re.match(r"after=(\w+) reason=(\w+)", self.failure or "")
+                if active == token and match:
+                    result.update(after=match[1], reason=match[2])
+                active = None
+                self.host("share_first_end")
+                self.failure = None
+                done.set()
             elif started and (match := RECORD.fullmatch(line)):
                 source, event = match.groups()
                 step = event[5:] if event.startswith("step=") else None
                 self.record(source, step, line)
+
+    @contextmanager
+    def share_first(self, lab):
+        """Bracket the refusal on Android's log stream, independent of host delivery lag."""
+        result = dict(after=None, reason="unknown")
+        if not self.file:
+            yield result
+            return
+        token = "reverse-" + uuid.uuid4().hex
+        done = threading.Event()
+        mark = ("log", "-p", "i", "-t", TAG)
+        self.reverse = token, result, done
+        try:
+            lab.shell(*mark, token)
+            yield result
+            lab.shell(*mark, token + "-end")
+            if not done.wait(lab.timeout):
+                raise TimeoutError("Missing share-first log marker")
+        finally:
+            self.reverse = None
 
     def complete(self):
         return (self.closed and self.sample is not None and self.last.get("guest") == "first_frame_sent"

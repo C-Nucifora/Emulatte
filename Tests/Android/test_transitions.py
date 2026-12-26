@@ -555,6 +555,20 @@ class Transitions(unittest.TestCase):
         with self.assertRaises(ValueError):
             memory("No process found")
 
+    def test_reverse_refusal_uses_only_its_own_failure_record(self):
+        log = capture_log.CaptureLog()
+        log.file = io.StringIO()
+        for line, reason in (("ns=2 source=guest failed after=fresh_yellow reason=already_black "
+                              "at=CaptureSession.unavailable:65", "already_black"), ("", "unknown")):
+            lab = Mock(timeout=1)
+            with log.share_first(lab) as result:
+                token = lab.shell.call_args.args[-1]
+                lines = ["begin", "ns=1 source=guest failed after=accepted reason=old",
+                         token, line, token + "-end", "begin-end"]
+                log.read(lines, "begin", threading.Event())
+            self.assertEqual(result["reason"], reason)
+            self.assertNotIn("failed", log.summary())
+
     def test_probe_log_keeps_only_this_attempt_and_the_last_sample(self):
         log = capture_log.CaptureLog()
         log.file = io.StringIO()
