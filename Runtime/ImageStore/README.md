@@ -151,10 +151,12 @@ and partial files. Neither estimate includes filesystem metadata.
 
 ## Transfer and decoding
 
-Requests run in order. For a chunk, a dropped connection, a timeout, a failed
-name lookup, a 408, a 429 or a 5xx answer gets up to five retries after 1, 2, 4,
-8 and 16 seconds. Every other download failure, and every failure fetching the
-manifest or its signature, gets two retries after 1 and 2 seconds. A signature mismatch fetches both files once more.
+Requests run in order. For a chunk, a timeout, a lost or refused connection,
+being offline, a failed name lookup, a failed TLS handshake, a 408, a 429 or a
+5xx answer gets up to five retries after 1, 2, 4, 8 and 16 seconds. Other
+download failures get two retries after 1 and 2 seconds, and so does every
+download failure for the manifest or its signature. A file over its limit is not
+tried again. A signature mismatch fetches both files once more.
 If a cached or downloaded chunk fails its size, hash, range or xz check,
 the installer discards both copies and downloads the chunk from the start.
 It stops if the replacement fails any of those checks. Each distinct chunk

@@ -49,7 +49,8 @@ public struct InstanceEngine: Sendable {
   /// How long a cancelled command has to end by itself.
   public static let endGrace = Duration.seconds(5)
   /// How much of a command's output the app keeps.
-  /// The answer is the last line, and the tail goes to the log. 64 KiB is a guess with room to spare.
+  /// `state` answers in one line, and removal refuses anything beside it. Other commands' tails go
+  /// to the log. 64 KiB is a guess with room to spare.
   static let outputBytes = 64 << 10
 
   public let binary: URL

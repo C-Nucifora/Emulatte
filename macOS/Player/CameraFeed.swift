@@ -151,7 +151,7 @@ private final class CameraStream: NSObject, AVCaptureVideoDataOutputSampleBuffer
     output.alwaysDiscardsLateVideoFrames = true
     guard session.canAddInput(input) else { return fail() }
     session.addInput(input)
-    // The engine takes 640x480, 1280x720 and 1920x1080. VGA is scaled from 720p.
+    // The engine takes 640x480, 1280x720 and 1920x1080. VGA is scaled and cropped from 720p.
     let preset: AVCaptureSession.Preset = request.format.height == 1080 ? .hd1920x1080 : .hd1280x720
     if session.canSetSessionPreset(preset) { session.sessionPreset = preset }
     guard session.canAddOutput(output) else { return fail() }

@@ -1,5 +1,6 @@
 import Foundation
 import Security
+import Synchronization
 import Testing
 
 @testable import ImageStore
@@ -22,9 +23,33 @@ private final class TrustTestServer: NSObject, URLSessionTaskDelegate {
   }
 }
 
+/// Keeps the connection errors that the session reports. The downloader folds them all into one
+/// error, as does a server that closes a stalled connection, so without them the test could not
+/// tell a client that gave up from a server that did.
+private final class Recording: ImageTransport {
+  private let session: ImageSession
+  private let seen = Mutex<[URLError.Code]>([])
+  var codes: [URLError.Code] { seen.withLock { $0 } }
+
+  init(_ session: URLSession) { self.session = ImageSession(session) }
+
+  func get(
+    _ request: URLRequest, response: (HTTPURLResponse) throws -> Int,
+    body: (Data) throws -> Void
+  ) async throws {
+    do {
+      try await session.get(request, response: response, body: body)
+    } catch let error as URLError {
+      seen.withLock { $0.append(error.code) }
+      throw error
+    }
+  }
+}
+
 @Suite("Hostile HTTPS server")
 struct HostileServerTests {
-  @Test func repliesStayBounded() async throws {
+  // About 8 s, and 35 s with one thread for Swift tasks. The stall's server holds on for 30 s.
+  @Test(.timeLimit(.minutes(2))) func repliesStayBounded() async throws {
     let fixture = try Fixture()
     try fixture.run([
       "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "tls.pem", "-out",
@@ -67,9 +92,10 @@ struct HostileServerTests {
       // Each try of a stall costs a real timeout, and one shows that it ends. `InstallTests`
       // counts the tries of a timeout without waiting. The other routes get three.
       let longestWait: Duration = route == "stall" ? .zero : .seconds(2)
+      let transport = Recording(session)
       let downloader = Downloader(
         base: try #require(URL(string: "https://127.0.0.1:\(port)/\(route)")),
-        transport: ImageSession(session),
+        transport: transport,
         backoff: { if $0 > longestWait { throw ImageStoreError.download } })
       let url = fixture.root.appending(path: route + ".xz")
       await #expect(throws: expected, "\(route)") {
@@ -78,6 +104,8 @@ struct HostileServerTests {
       let part = try Data(contentsOf: url.appendingPathExtension("part"))
       #expect(part.count <= size, "\(route)")
       #expect(!FileManager.default.fileExists(atPath: url.path))
+      // The client's own timeout, not the close that the server sends later.
+      if route == "stall" { #expect(transport.codes == [.timedOut]) }
     }
   }
 
