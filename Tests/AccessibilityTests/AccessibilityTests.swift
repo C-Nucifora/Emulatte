@@ -724,6 +724,30 @@ struct AccessibilityTests {
     #expect(item.accessibilityLabel() == "Sent")
   }
 
+  @Test(arguments: ["textField", "text", "button"])
+  func flagsIncompleteRolesWithoutChangingNamesOrValues(role: String) throws {
+    let tree = makeTree()
+    func node(_ cut: Bool) -> String {
+      let content = role == "button" ? #""label":"Open""# : #""value":"Prefix""#
+      return """
+        {"id":1,"role":"\(role)","bounds":[0,0,80,20],"children":[],\(content),"truncated":\(cut)}
+        """
+    }
+    tree.apply(try snapshot(node(false)))
+    let item = try #require(tree.roots.first as? AndroidElement)
+    let original = item.accessibilityRoleDescription()
+    let standard = try #require(item.accessibilityRole()?.description(with: nil))
+    tree.apply(try snapshot(node(true), seq: 2))
+    #expect(item.accessibilityRoleDescription() == "incomplete " + standard)
+    if role == "button" {
+      #expect(item.accessibilityTitle() == "Open")
+    } else {
+      #expect(item.accessibilityValue() as? String == "Prefix")
+    }
+    tree.apply(try snapshot(node(false), seq: 3))
+    #expect(item.accessibilityRoleDescription() == original)
+  }
+
   @Test func mapsTablesRangesAndState() throws {
     let tree = makeTree()
     tree.apply(
