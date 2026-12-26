@@ -303,6 +303,24 @@ struct InstallTests {
     }
   }
 
+  /// The space check passes, and then a write fails.
+  @Test func aFullDiskDuringTheInstallHasItsOwnError() async throws {
+    let fixture = try Fixture()
+    let server = try fixture.make()
+    let causes: [(any Error, ImageStoreError)] = [
+      (CocoaError(.fileWriteOutOfSpace), .diskFull), (POSIXError(.ENOSPC), .diskFull),
+      (POSIXError(.EDQUOT), .diskFull), (POSIXError(.EACCES), .storage),
+    ]
+    for (cause, expected) in causes {
+      var store = fixture.store(server)
+      store.checkpoint = { if $0 == .downloaded { throw cause } }
+      await #expect(throws: expected) { try await store.install(from: base) }
+      #expect(try store.installed() == nil)
+    }
+    _ = try await fixture.store(server).install(from: base)
+    try fixture.check(fixture.store(server), sequence: 1)
+  }
+
   @Test func spaceAndAppVersion() async throws {
     let fixture = try Fixture()
     let server = try fixture.make()

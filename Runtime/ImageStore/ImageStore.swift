@@ -1,6 +1,7 @@
 import CryptoKit
 import Darwin
 import Foundation
+import RecordIO
 
 public struct ImageProgress: Sendable {
   public enum Step: Sendable {
@@ -237,6 +238,7 @@ public struct ImageStore: Sendable {
   private static func failure(_ error: any Error) -> ImageStoreError {
     if case ImageStoreError.publicationUnconfirmed = error { return .publicationUnconfirmed }
     if error is CancellationError || Task.isCancelled { return .cancelled }
-    return error as? ImageStoreError ?? .storage
+    if let failure = error as? ImageStoreError { return failure }
+    return FullDisk.isCause(of: error) ? .diskFull : .storage
   }
 }
