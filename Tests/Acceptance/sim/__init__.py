@@ -14,9 +14,11 @@ import struct
 import threading
 import time
 
+from .connections import Connections, may_ask, may_run
 from .guest import Android
 from .vdm import PACKAGES, Session, VirtualWindows
 from frames import Unavailable, open_shm, shm_library
+import passed
 
 
 class Screen:
@@ -99,6 +101,11 @@ class DropReply(Exception):
 class Control(socketserver.StreamRequestHandler):
     def handle(self):
         sim = self.server.sim
+        # The display of the window this was passed for. None for everybody else.
+        window = getattr(self.server, "window", None)
+        if window is not None:
+            with sim.lock:
+                sim.windows[self.wfile] = window
         subscribed = False
         try:
             for line in self.rfile:
@@ -107,7 +114,9 @@ class Control(socketserver.StreamRequestHandler):
                 with sim.lock:
                     try:
                         command = line.decode().strip()
-                        if command.partition(" ")[0] in sim.unsupported:
+                        if window is not None and not may_run(window, command):
+                            self.wfile.write(b"error not allowed\n")
+                        elif command.partition(" ")[0] in sim.unsupported:
                             self.wfile.write(b"error unknown command\n")
                         elif command.split()[:1] == ["subscribe"]:
                             subscribed = sim.subscribe(self.wfile, command)
@@ -128,6 +137,7 @@ class Control(socketserver.StreamRequestHandler):
         finally:
             with sim.lock:
                 sim.unsubscribe(self.wfile)
+                sim.windows.pop(self.wfile, None)
 
 
 class Service(socketserver.StreamRequestHandler):
@@ -177,14 +187,24 @@ class Service(socketserver.StreamRequestHandler):
             pass
 
     def serve(self):
+        sim = self.server.sim
+        window = getattr(self.server, "window", None)
         if self.rfile.readline() != b"CONNECT 5701\n":
             return
+        if sim.guest_closed:
+            self.wfile.write(b"ERROR connect: connection refused\n")
+            return
         self.wfile.write(b"OK 1024\n")
-        sim = self.server.sim
         try:
             req = self.read()
             op = req["op"]
             sim.operations.append(op)
+            if window is not None:
+                with sim.lock:
+                    allowed = may_ask(sim, window, req)
+                if not allowed:
+                    self.reply(dict(ok=False, error="not allowed"))
+                    return
             if op in ("vdm.session", "vdm.frames"):
                 if sim.vdm is None:
                     self.reply(dict(ok=False, error="unknown operation"))
@@ -285,6 +305,9 @@ class Simulator(Android):
         self.stop = threading.Event()
         self.changed = threading.Event()
         self.subscribers = {}
+        # The display of each control connection that belongs to a window.
+        self.windows = {}
+        self.guest_closed = False
         self.screens = {}
         self.generation = 0
         self.paused = None
@@ -324,6 +347,17 @@ class Simulator(Android):
         for screen in self.screens.values():
             screen.close()
 
+    def serve_channel(self, channel):
+        """Take connections from the app until it closes its end."""
+        Connections(self, channel, Control, Service).run()
+
+    def passed(self, kind, role, display, lease):
+        """The app passed a connection. For tests that want to know."""
+
+    def hears(self, stream, word):
+        """A window only gets events about its display, and the pause."""
+        return stream not in self.windows or word in passed.PASSED["windowEvents"]
+
     def subscribe(self, stream, command):
         args = command.split()[1:]
         displays = None if not args else set() if args == ["none"] else set(map(int, args))
@@ -344,6 +378,8 @@ class Simulator(Android):
         port = int(words[1]) if words[0] in ("frame", "frames", "frames-off") else None
         for subscriber, displays in list(self.subscribers.items()):
             if port is not None and displays is not None and port not in displays:
+                continue
+            if not self.hears(subscriber, words[0]):
                 continue
             try:
                 subscriber.write((line + "\n").encode())

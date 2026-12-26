@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "engineStages": ["main", "instances", "updates", "extended", "guarded", "measured", "audio"],
+  "engineStages": ["main", "instances", "updates", "extended", "guarded", "measured", "audio", "admission"],
   "activeEngine": "audio",
   "variants": {"avo-vmm": "release", "avo-vmm-dev": "developer"},
   "features": {
@@ -17,6 +17,7 @@
     "min-rollback": {"status": "updates", "variants": ["avo-vmm"], "app": "main", "smoke": "main", "releaseRequired": true},
     "motion": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"], "app": "main", "sim": true},
     "output-gain": {"status": "audio", "app": "main", "smoke": "main", "variants": ["avo-vmm", "avo-vmm-dev"]},
+    "passed-connections": {"status": "admission", "variants": ["avo-vmm", "avo-vmm-dev"], "app": "main", "smoke": "main"},
     "private-folders": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"]},
     "return-free-memory": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"], "app": "main"},
     "return-free-space": {
@@ -82,6 +83,34 @@
     "touch": {"status": "main", "args": ["<display> <id:x:y>*"], "app": "main", "sim": true},
     "update-confirm": {"status": "updates", "args": ["<current>"], "app": "held", "errors": ["not saved", "the current disks are "]}
   },
+  "connections": {
+    "status": "admission", "feature": "passed-connections", "flag": "--connections-stdin",
+    "version": 1, "bytes": 16, "descriptors": 1, "byteOrder": "little",
+    "record": {"version": [0, 1], "kind": [1, 1], "role": [2, 1], "display": [3, 1], "lease": [4, 4], "id": [8, 8]},
+    "answer": {"version": [0, 1], "result": [1, 1], "reserved": [2, 6], "id": [8, 8]},
+    "kinds": {"control": 1, "guest": 2},
+    "leaseEnd": {"kind": 3, "role": "window", "first": 1, "last": 15, "descriptors": 0},
+    "roles": {"manager": 1, "window": 2},
+    "noDisplay": 255,
+    "displays": {
+      "control manager": {"none": true},
+      "control window": {"first": 1, "last": 15, "none": false},
+      "guest manager": {"none": true},
+      "guest window": {"first": 1, "last": 15, "none": false}
+    },
+    "results": {"accepted": 0, "bad-version": 1, "bad-fields": 2, "bad-descriptor": 3, "no-resources": 4, "lease-over": 5},
+    "guestPorts": {"manager": 5701, "window": 5702},
+    "firstGuestByte": {"window": "display"},
+    "windowCommands": {
+      "display": "own", "features": "any", "gamepad": "any", "key": "any", "motion": "any", "stats": "any",
+      "subscribe": "own or none", "touch": "own",
+      "surface-accept": "own", "surface-enable": "own", "surface-fallback": "own", "surface-refresh": "own", "surface-release": "own"
+    },
+    "windowEvents": ["frames", "frame", "frames-off", "surfaces", "surface", "paused", "resumed"],
+    "errorPrefix": "error ",
+    "errorExamples": ["error not allowed", "error the line is too long"],
+    "limits": {"windowGuestConnections": 32, "windowLineBytes": 65536, "connectLineBytes": 256, "connectSeconds": 10, "filesPerConnection": 8, "threadsPerConnection": 4}
+  },
   "events": {
     "audio": {"status": "main", "args": ["playback <epoch> shm:<name>"], "app": "main"},
     "bluetooth": {"status": "main", "args": ["hci <port>"]},
@@ -105,7 +134,7 @@
     "cuttlefish": {
       "status": "main", "app": "main",
       "args": ["<images> --runtime <dir> --instance <dir> --data-size-gib <GiB> --cpus <count> --mem <MiB> --display <widthxheight> --refresh-rate <Hz> --no-microphone --exit-on-reboot"],
-      "options": ["--label <label>", "--gpu gfxstream --gfxstream-dir <dir>", "--avb-key <file>", "--avb-min-rollback <index>", "--cameras back|front", "--return-free-memory", "--allow-local-network", "--return-free-space", "--output-gain <gain>", "--output-muted"],
+      "options": ["--label <label>", "--gpu gfxstream --gfxstream-dir <dir>", "--avb-key <file>", "--avb-min-rollback <index>", "--cameras back|front", "--return-free-memory", "--allow-local-network", "--return-free-space", "--output-gain <gain>", "--output-muted", "--connections-stdin"],
       "engineOnly": ["--userdata", "--disks", "--density", "--timeout", "--properties", "--hwc", "--shared-dir", "--bluetooth", "--init-boot", "--cellular", "--cpu-clusters", "--hardware", "--support-dir", "--verbose", "--allow-host-loopback"]
     },
     "state": {"status": "instances", "args": ["--instance <dir>"], "app": "held"},
@@ -128,6 +157,7 @@
     "--avb-key": {"status": "updates", "arg": "file", "app": "main", "feature": "verified-boot"},
     "--avb-min-rollback": {"status": "updates", "arg": "index", "app": "main", "feature": "min-rollback"},
     "--cameras": {"status": "main", "arg": "back|front", "app": "main"},
+    "--connections-stdin": {"status": "admission", "app": "main", "feature": "passed-connections"},
     "--cpus": {"status": "main", "arg": "count", "app": "main"},
     "--data-size-gib": {"status": "main", "arg": "GiB", "app": "main"},
     "--display": {"status": "main", "arg": "widthxheight", "app": "main"},
