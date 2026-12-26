@@ -1,8 +1,16 @@
 """Verify the synthetic tree without recording the guest's text."""
 
+from contextlib import ExitStack
 import json
+import re
+import time
 
+from accessibility import snapshot, watch as open_watch
+from lab_timing import events, since
+from launch import adb
 from protocol import require
+
+LABEL_MODE = "log.tag.EmulatteLabLabels"
 
 
 def check_tree(nodes):
@@ -45,5 +53,36 @@ def tree(cases):
             node, action = check_tree(watch.nodes)
         watch.command(dict(node=node, action=dict(id=action)))
         watch.wait_for(lambda: any(n.get("value") == "Opened terms" for n in watch.nodes.values()))
-        cases.emit(event="tree", truncated=True, heading=True, paneTitle=True, containerTitle=True,
-                   error=True, labeledBy=True, roleDescription=True, links=2, activated=True, masked=True)
+        timings = measure(cases, watch.grant)
+    cases.emit(event="tree", truncated=True, heading=True, paneTitle=True, containerTitle=True,
+               error=True, labeledBy=True, roleDescription=True, links=2, activated=True,
+               masked=True, **timings)
+
+
+def measure(cases, grant):
+    # Reuse the live connection so both watches see the same panel and service.
+    args = cases.args
+    previous = adb(args, "shell", "getprop", LABEL_MODE)
+    require(re.fullmatch(r"[A-Za-z0-9]*", previous), "Unexpected label trace property")
+    timings = {}
+    try:
+        for mode in ("without", "with"):
+            adb(args, "shell", "setprop", LABEL_MODE, mode)
+            before = events(args)
+            with ExitStack() as stack:
+                pair = open_watch(stack, cases.lab.guest, args.display, grant)
+                _, nodes, _, _ = snapshot(pair, time.monotonic() + args.timeout)
+                require(any(n.get("value") == "Opened terms" for n in nodes.values()),
+                        "The timed watch did not open on the same panel")
+                if mode == "with":
+                    check_tree(nodes)
+                else:
+                    require(any(n.get("value") == "123" and "labeledBy" not in n
+                                and not n.get("label") for n in nodes.values()),
+                            "Label lookup remained enabled")
+                samples = [ns for kind, ns in since(args, before) if kind == mode + "Labels"]
+                require(len(samples) == 1, "Expected one fresh guest snapshot timing")
+                timings["snapshot_" + mode + "_labels_ns"] = samples[0]
+    finally:
+        adb(args, "shell", "setprop", LABEL_MODE, previous or "''")
+    return timings

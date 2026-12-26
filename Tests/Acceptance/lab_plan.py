@@ -140,9 +140,18 @@ def preview(args):
         elif name == "lock":
             lock()
         elif name == "tree":
+            from lab_tree import LABEL_MODE
             launch("tree")
             print("# Check the heading, pane and container, cut text, field error and label ID,")
             print("# French Compose roles, masked password and both link ranges. Activate terms.")
+            print("# Time first snapshots of the same panel on two fresh watches.")
+            shell("getprop", LABEL_MODE)
+            for mode in ("without", "with"):
+                shell("setprop", LABEL_MODE, mode)
+                trace()
+                print("# Check the label relation and the fresh timing for this mode.")
+                trace()
+            shell("setprop", LABEL_MODE, "<previous>")
         elif name == "install-locked":
             from lab_install import INSTALLER, PROBE
             print("# Check the probe and installer are absent before setting the temporary PIN.")

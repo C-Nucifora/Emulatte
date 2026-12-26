@@ -179,6 +179,23 @@ Expect a `tree` event with `links` equal to 2, `activated` and `masked` true,
 then a `complete` event. The report records checks and counts without saving
 the field values. Add `--dry-run` to preview the steps offline.
 
+After the link check, the runner opens two fresh watches on the same panel
+under one accessibility grant.
+Only the instrumented guest reads `log.tag.EmulatteLabLabels`. The runner
+sets it to `without` to skip `getLabeledBy()`, then `with` to use the normal
+reader. It checks the label ID disappears and returns, and restores the
+previous property even if a check fails. Each watch measures its first
+accepted snapshot on Android's elapsed clock, from reading windows through
+encoding the tree, before socket writes. The `tree` event reports
+`snapshot_without_labels_ns` and `snapshot_with_labels_ns` in nanoseconds.
+One pair includes scheduling and cache effects. Repeat the case before
+drawing conclusions about the cost of a lookup.
+
+An unlabelled view needs no call into the app. Android starts with an
+[undefined label ID](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/core/java/android/view/accessibility/AccessibilityNodeInfo.java#1142)
+and [returns null locally](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/core/java/android/view/accessibility/AccessibilityNodeInfo.java#5899)
+when the [view ID is undefined](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/core/java/android/view/accessibility/AccessibilityNodeInfo.java#5764).
+
 ## Sharing checks
 
 These three headless checks run separately from the seven cases. Use the same

@@ -16,6 +16,7 @@ import lab
 import lab_cases
 import lab_install
 import lab_sharing
+import lab_tree
 from sim import Simulator, Service
 
 
@@ -29,6 +30,7 @@ class CasesTest(unittest.TestCase):
         self.trace = []
         self.props = {"ro.debuggable": "1", "ro.build.type": "userdebug",
                       "ro.build.fingerprint": "lab", "log.tag.EmulatteLab": "INFO"}
+        self.props[lab_tree.LABEL_MODE] = "INFO"
         self.start = 1
         self.original = self.sim.operation
         self.status = "ready"
@@ -38,7 +40,7 @@ class CasesTest(unittest.TestCase):
         self.other_service = False
         self.commands = []
         self.invocations = []
-        for module in ("lab", "lab_cases", "lab_pin", "lab_sharing", "lab_timing", "lab_watch"):
+        for module in ("lab", "lab_cases", "lab_pin", "lab_sharing", "lab_timing", "lab_tree", "lab_watch"):
             stack.enter_context(patch(module + ".adb", self.adb))
         for module in ("lab_cases", "lab_timing"):
             stack.enter_context(patch(module + ".time"))
@@ -73,6 +75,13 @@ class CasesTest(unittest.TestCase):
             add("text", "", value="Postal code")
             add("textField", "Postal code", value="123", labeledBy=3, error="Too short",
                 help="Too short. Enter four digits")
+            mode = self.props[lab_tree.LABEL_MODE]
+            if mode == "without":
+                nodes[-1].pop("labeledBy")
+                nodes[-1].pop("label")
+            if mode in ("with", "without") and peer.sequence == 0:
+                ns = 13000 if mode == "with" else 12000
+                self.trace.append(f"{peer.display} {mode}Labels {ns}")
             add("textField", "", password=True, value="••••")
             add("text", "", value="📖 Read help or terms",
                 actions=[dict(id=1, label="terms"), dict(id=2, label="help")],
@@ -149,6 +158,9 @@ class CasesTest(unittest.TestCase):
             return "0"
         if parts[:2] == ("locksettings", "verify"):
             return "Lock credential verified successfully"
+        if parts[:2] == ("setprop", lab_tree.LABEL_MODE):
+            self.props[lab_tree.LABEL_MODE] = parts[2]
+            return ""
         if parts[0] == "getprop":
             return self.props[parts[1]]
         if parts[:2] == ("pm", "path"):
@@ -282,11 +294,21 @@ class CasesTest(unittest.TestCase):
         rows = self.run_cases("tree")
         report, = [r for r in rows if r.get("event") == "tree"]
         self.assertEqual(report["links"], 2)
+        self.assertEqual(self.sim.operations.count("a11y.connect"), 1)
+        self.assertEqual(self.sim.operations.count("a11y.watch"), 3)
+        self.assertEqual(report["snapshot_with_labels_ns"], 13000)
+        self.assertEqual(report["snapshot_without_labels_ns"], 12000)
+        self.assertEqual(self.props[lab_tree.LABEL_MODE], "INFO")
         self.assertTrue(report["activated"] and report["masked"])
         self.assertNotIn("Postal code", json.dumps(rows))
 
+    def test_tree_rejects_missing_timing_and_restores_the_mode(self):
+        with patch.object(lab_tree, "since", return_value=[]):
+            with self.assertRaisesRegex(ValueError, "fresh guest snapshot timing"):
+                self.run_cases("tree")
+        self.assertEqual(self.props[lab_tree.LABEL_MODE], "INFO")
+
     def test_tree_rejects_wrong_ranges_and_password_details(self):
-        import lab_tree
         original = lab_tree.check_tree
         for node, changes, message in (
                 (10, {"roleDescription": "Tab"}, "roleDescription"),

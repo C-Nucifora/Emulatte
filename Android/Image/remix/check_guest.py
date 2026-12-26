@@ -83,7 +83,7 @@ def build_lab_guest(output):
     tests = remix.ROOT / "Tests/Acceptance"
     shutil.copyfile(remix.ROOT / "Tests/Lab/SwipeLock.java",
                     lab / "src/org/local/emulatte/guest/SwipeLock.java")
-    for patch in (tests / "lab-trace.patch", tests / "lab-marks.patch"):
+    for patch in (tests / "lab-trace.patch", tests / "lab-marks.patch", tests / "lab-labels.patch"):
         subprocess.run(["git", "apply", "--no-index", "-p3", patch], cwd=lab, check=True)
     Path(packages.GUEST).rename("previous-guest")
     Path("packages").mkdir(exist_ok=True)
