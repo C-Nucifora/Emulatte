@@ -71,6 +71,7 @@ public struct RuntimeGates: Sendable {
     if gates.memoryReturn && saved.returnFreeMemory { arguments.append("--return-free-memory") }
     if gates.spaceReturn && saved.returnFreeSpace { arguments.append("--return-free-space") }
     if gates.localNetworkGuard && saved.allowLocalNetwork { arguments.append("--allow-local-network") }
+    if engine.contains(OutputLevel.feature) { arguments += AndroidOutput.load(instance).arguments }
     return (camera, arguments)
   }
 }

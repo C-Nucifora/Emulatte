@@ -20,6 +20,7 @@ package enum InstancePreferences {
       else { continue }
       defaults.set(remaining, forKey: key)
     }
+    defaults.removeObject(forKey: AndroidOutput.key(id))
     AccessibilityConsent.forget(managedInstance: id, defaults: defaults)
     // Finish writing the choices before the folder can be put back from the
     // Trash, even if the manager exits immediately after the move.
