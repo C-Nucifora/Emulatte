@@ -184,7 +184,7 @@ struct AndroidSettingsMenu: View {
 extension LibraryDelegate {
   private var selectedApp: GuestApp? {
     guard let window = model.libraryWindow, window.isKeyWindow, window.attachedSheet == nil,
-      model.page == .apps, model.session.ready, model.appManagement.supported,
+      model.page == .apps, model.session.ready,
       let id = model.appManagement.selectedID, !model.opening.contains(id)
     else { return nil }
     return model.session.library.first { $0.id == id }
@@ -192,6 +192,7 @@ extension LibraryDelegate {
 
   func addAppCommands(to menu: NSMenu) {
     for (title, action, key) in [
+      ("Open", #selector(openSelectedApp), ""),
       ("Get Info", #selector(getInfo), "i"),
       ("Show in Android Settings", #selector(showAppSettings), ""),
       ("Force Stop…", #selector(forceStopApp), ""),
@@ -201,8 +202,13 @@ extension LibraryDelegate {
     }
   }
 
-  var canManageApp: Bool { selectedApp != nil }
-  var canUninstallApp: Bool { selectedApp.map { $0.system != true } ?? false }
+  var canOpenApp: Bool { selectedApp != nil }
+  var canManageApp: Bool { model.appManagement.supported && canOpenApp }
+  var canUninstallApp: Bool { canManageApp && selectedApp?.system != true }
+
+  @objc func openSelectedApp() {
+    if let app = selectedApp { model.launch(app) }
+  }
 
   @objc func getInfo() {
     if let app = selectedApp { model.present(.info, for: app) }

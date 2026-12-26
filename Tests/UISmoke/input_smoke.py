@@ -281,3 +281,19 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     wait("Restored the saved profile", lambda: "Tap" in buttons())
     tap(13, "command")  # Command-W closes just the editor.
     wait("Closed the editor", lambda: json.loads(tool("state", pid))["titles"] == ["Plum"])
+
+    # Both launchers are already open. Return should bring the selected one
+    # forward without starting another activity on its display.
+    manager = running["manager"].pid
+    tool("menu", manager, "Open Library")
+    wait("Applications page", lambda: tool("select-row", manager, "Applications"))
+    location = wait("Lime tile", lambda: hid("button-point", manager, "Lime"))
+    lime = tuple(map(int, location.split()))
+    move(lime)
+    pointer("down", lime)
+    pointer("up", lime)
+    tap(124)  # Right arrow selects Plum.
+    tap(36)  # Return
+    wait("Return opened Plum from the grid", lambda: hid("focused", pid) == "yes")
+    library, = json.loads(tool("state", manager))["titles"]
+    tool("close", manager, library)
