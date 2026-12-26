@@ -678,6 +678,24 @@ final class RuntimeManager: NSObject, ObservableObject {
     }
   }
 
+  private(set) var removingAllData = false
+
+  func beginDataRemoval() -> Bool {
+    guard canChangeInstance, !updates.busy, !updates.flow.isGoingBack else { return false }
+    selectingInstance = true
+    removingAllData = true
+    hostState.select(nil)
+    return true
+  }
+
+  func endDataRemoval(quitting: Bool) {
+    removingAllData = false
+    if !quitting {
+      selectingInstance = false
+      selectHostState()
+    }
+  }
+
   private(set) var removingInstance = false
 
   func removeInstance(_ entry: InstanceEntry, tools: InstanceTools, library: LibraryModel) async throws {

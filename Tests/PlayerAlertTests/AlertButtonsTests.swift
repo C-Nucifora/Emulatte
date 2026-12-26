@@ -31,6 +31,21 @@ struct AlertButtonsTests {
     }
   }
 
+  @Test func dataRemovalDefaultsToCancelEvenWhenAndroidIsRunning() {
+    _ = NSApplication.shared
+    for running in [true, false] {
+      let (alert, instances) = LibraryDelegate.removalSheet(running: running) { _ in 1024 }
+      #expect(instances.state == .on)
+      #expect(instances.isEnabled == !running)
+      #expect(alert.buttons.map(\.title) == [running ? "Stop Android" : "Remove Data", "Cancel"])
+      #expect(alert.buttons.first?.hasDestructiveAction == !running)
+      #expect(alert.buttons.first?.keyEquivalent == "")
+      #expect(alert.window.defaultButtonCell?.title == "Cancel")
+      #expect(alert.window.initialFirstResponder === alert.buttons.last)
+      #expect(alert.buttons.last?.keyEquivalent == "\u{1b}")
+    }
+  }
+
   @Test func diagnosticsNamesTheActionAndLeavesExtrasOff() {
     _ = NSApplication.shared
     let (sheet, apps, crashes, android) = LibraryDelegate.diagnosticsSheet()

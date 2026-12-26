@@ -82,6 +82,7 @@ final class LibraryModel: ObservableObject {
   var rebuilt: Set<String> = []
   var launcherLock: LauncherLock?
   var repairedLaunchers = false
+  var repairingLaunchers = false
   /// Looked up again with every list of apps.
   var macNames: MacAppNames?
   var settled = SettledLaunchers()
@@ -217,7 +218,7 @@ final class LibraryModel: ObservableObject {
   }
 
   func setLogin(_ enabled: Bool) {
-    guard !changingLogin else { return }
+    guard !changingLogin, !session.removingAllData else { return }
     changingLogin = true
     Task {
       await BackgroundLogin.setEnabled(enabled)
