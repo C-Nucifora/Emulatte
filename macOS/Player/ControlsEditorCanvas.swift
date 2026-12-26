@@ -17,7 +17,7 @@ struct ControlsEditorCanvas: View {
         if live { Color.clear } else { picture(size) }
         // Mouse-look covers a large area, so it goes under everything else.
         ForEach(model.draft.stackedControls) { control in
-          let fit = ControlFit(control, aspect: model.aspect)
+          let fit = model.fit(control)
           let hasWarning = warned.contains(control.id)
           let tint: Color = hasWarning ? .red : (model.selection == control.id ? .accentColor : .white)
           outline(of: fit, in: size, tint: tint)
@@ -27,7 +27,7 @@ struct ControlsEditorCanvas: View {
       .frame(width: size.width, height: size.height)
       .overlay {
         if live, let selected = model.selected {
-          let fit = ControlFit(selected, aspect: model.aspect)
+          let fit = model.fit(selected)
           if let note = ControlsEditorNames.adjustment(fit), let position = fit.handles.first?.1 {
             Text(note)
               .font(.callout)
@@ -151,7 +151,8 @@ struct ControlsEditorCanvas: View {
         .gesture(dragging(control, handle, in: size))
         .accessibilityElement()
         .accessibilityLabel(ControlsEditorNames.handle(handle, of: control))
-        .accessibilityValue(value(at: point, warned: warned, note: note))
+        .accessibilityValue(value(at: point, warned: warned, note: live ? nil : note))
+        .accessibilityHint(live ? (note ?? "") : "")
         .accessibilityAddTraits(active ? .isSelected : [])
         .accessibilityAddTraits(.isButton)
         .accessibilityAction {

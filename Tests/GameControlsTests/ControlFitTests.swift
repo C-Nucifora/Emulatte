@@ -20,7 +20,7 @@ struct ControlFitTests {
   @Test func stickTouchesAndPickingFollowTheVisibleCenter() throws {
     let stick = joystick(travelTime: 0)
     let profile = ControlProfile(name: "Game", controls: [stick])
-    let fit = ControlFit(stick, aspect: portrait.aspect)
+    let fit = ControlFit(stick, aspect: portrait.aspect, displayed: portrait.size)
     #expect(fit.adjustment == .moved)
     let positions = fit.handles.map { portrait.position($0.1) }
     #expect(positions == [CGPoint(x: 160, y: 400), CGPoint(x: 320, y: 400)])
@@ -59,15 +59,45 @@ struct ControlFitTests {
 
   @Test func onlyTheJoystickMovesOrShrinks() {
     for control in [pinchControl(), swipe(point(0.9, 0.5), angle: 0, distance: 1)] {
-      let fit = ControlFit(control, aspect: 0.25)
+      let fit = ControlFit(control, aspect: 0.25, displayed: CGSize(width: 100, height: 400))
       #expect(fit.control == control)
       #expect(fit.adjustment == nil)
     }
   }
 
+  @Test func onlyTheNoticeDependsOnOnePointInTheGameWindow() {
+    var control = joystick()
+    guard case .joystick(var body) = control.kind else {
+      Issue.record("Lost joystick")
+      return
+    }
+    body.radius = 0.125
+    body.center = point(0.25, 0.5)
+    control.kind = .joystick(body)
+    func fit(_ width: Double, scale: Double = 1) -> ControlFit {
+      ControlFit(
+        control, aspect: width / 800, displayed: CGSize(width: width * scale, height: 800 * scale))
+    }
+    // At 400 points across, the left edge just touches the side.
+    #expect(fit(400).adjustment == nil)
+    #expect(fit(399).adjustment == nil)
+    #expect(fit(399).control != control)
+    #expect(fit(396).adjustment == .moved)
+    #expect(fit(396, scale: 0.5).adjustment == nil)
+    #expect(fit(396, scale: 0.5).control == fit(396).control)
+
+    body.center = point(0.5, 0.5)
+    control.kind = .joystick(body)
+    #expect(fit(200).control == control)
+    #expect(fit(199).control != control)
+    #expect(fit(199).adjustment == nil)
+    #expect(fit(198).adjustment == .smaller)
+    #expect(fit(198, scale: 0.5).adjustment == nil)
+  }
+
   @Test func movingAnOversizedStickPreservesItsStoredSize() {
     let control = joystick()
-    let fit = ControlFit(control, aspect: 0.25)
+    let fit = ControlFit(control, aspect: 0.25, displayed: CGSize(width: 100, height: 400))
     #expect(fit.adjustment == .smaller)
     #expect(fit.handles.map(\.1) == [point(0.5, 0.5), point(1, 0.5)])
     let narrow = ControlPlacement(size: CGSize(width: 100, height: 400))

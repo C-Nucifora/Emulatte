@@ -17,6 +17,7 @@ struct ControlsEditorSlot: Hashable {
 @Observable
 final class ControlsEditorModel {
   var canvas: ControlCanvas
+  private var pictureInPoints = CGSize.zero
   let availability: PlacementAvailability
   var hasEditorSheet = false
   var canPlace: Bool {
@@ -59,8 +60,13 @@ final class ControlsEditorModel {
   /// The display's width divided by its height.
   var aspect: Double { canvas.aspect }
 
-  func followPicture(_ size: CGSize) {
+  func fit(_ control: GameControls.Control) -> ControlFit {
+    ControlFit(control, aspect: aspect, displayed: pictureInPoints)
+  }
+
+  func followPicture(_ size: CGSize, displayed: CGSize) {
     guard size.width > 0, size.height > 0 else { return }
+    if displayed != pictureInPoints { pictureInPoints = displayed }
     let picture = ControlCanvas(displaySize: size)
     guard picture.aspect != aspect else { return }
     if dragOrigin != nil { endDrag() }
@@ -162,7 +168,7 @@ final class ControlsEditorModel {
     stopCapture()
     endDrag()
     // A covered game can retain its last picture while sourceSize is zero.
-    if let input { followPicture(input.pictureSize) }
+    if let input { followPicture(input.pictureSize, displayed: input.pictureRect.size) }
     document.history.change(to: layout.profile(aspect: aspect))
     select(nil)
   }

@@ -98,7 +98,7 @@ struct ControlsEditorView: View {
   @ViewBuilder
   private var notices: some View {
     let warnings = model.warnings
-    let adjusted = model.draft.controls.map { ControlFit($0, aspect: model.aspect) }
+    let adjusted = model.draft.controls.map { model.fit($0) }
       .filter { $0.adjustment != nil }
     if model.document.message != nil || !warnings.isEmpty || !adjusted.isEmpty {
       Divider()
