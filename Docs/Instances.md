@@ -133,7 +133,7 @@ A managed start takes `Manager.lock` and then `Instance.lock` before it asks whi
 
 Before removal, the app asks the engine for the state again under both app locks. It refuses to move the folder if the engine reports `held=yes`. Before renaming, removing or setting aside an instance, it checks the lock on `vm.lock`. Rename also asks the engine when available, but still works if the engine can’t run. This catches an engine still shutting down after its manager quit. A missing lock file is fine. A held lock or an error checking it leaves the folder in place.
 
-For removal only, an instance refusal (exit 81) naming an old layout, a new layout or damage also goes through these lock checks. A busy reply, a waiting update, an unknown answer or a failed engine launch stops removal. If Emulatte can’t check a folder, verify that Android has stopped and no update is running before moving it in the Finder.
+For removal only, an instance refusal (exit 81) naming an old layout, a new layout or damage also goes through these lock checks. Emulatte recognises `replaced-disks` and `leftover-disks` only when the engine lists `instance-state`, `instance-adopt` and `instance-held`. A busy reply, a waiting update, an unknown answer or a failed engine launch stops removal. If Emulatte can’t check a folder, verify that Android has stopped and no update is running before moving it in the Finder.
 
 While another engine holds the selected instance, Emulatte checks again every 5 seconds. The checks stop when the engine releases it or the selection changes.
 

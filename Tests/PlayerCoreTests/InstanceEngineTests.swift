@@ -200,6 +200,40 @@ struct InstanceEngineTests {
     #expect(try InstanceRecord.read(in: entry.folder)?.name == "Work")
   }
 
+  @Test(arguments: ["replaced-disks", "leftover-disks"])
+  func removalRecognisesDamageOnlyWithTheMatchingEngine(reason: String) throws {
+    let (engine, folder) = try engine(
+      """
+      case "$1" in
+        --features) echo "instance-state $(cat "$folder/words")" ;;
+        state) cat "$folder/state" ;;
+      esac
+      """)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = InstanceStore(support: folder.appending(path: "Support"))
+    _ = try store.create(release: nil)
+    let entry = try #require(store.entries().first)
+    let state = folder.appending(path: "state")
+    let line = "state=damaged reason=\(reason)"
+    try Data(line.utf8).write(to: state)
+    func tools(_ words: String) throws -> InstanceTools {
+      try Data(words.utf8).write(to: folder.appending(path: "words"))
+      return try InstanceTools(binary: engine.binary, boot: .developer, store: store)
+    }
+    for words in ["", "instance-held", "instance-adopt"] {
+      let failure = #expect(throws: PlayerError.self) { try tools(words).checkRemoval(entry) }
+      #expect(failure?.message == InstanceText.cannotCheckRemoval)
+    }
+    let current = try tools("instance-held instance-adopt")
+    #expect(try current.checkRemoval(entry).kind == .damaged(reason: reason))
+    try Data((line + " held=yes").utf8).write(to: state)
+    let busy = #expect(throws: PlayerError.self) { try current.remove(entry) }
+    #expect(busy?.message == InstanceStore.engineBusy.message)
+    try Data("state=damaged reason=future".utf8).write(to: state)
+    #expect(throws: PlayerError.self) { try current.checkRemoval(entry) }
+    #expect(entry.stillPresent())
+  }
+
   @Test func aHeldFolderCannotBeChangedEvenAfterTheDialogOpens() throws {
     let (engine, folder) = try engine(
       """
