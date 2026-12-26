@@ -67,15 +67,15 @@ public struct InstanceTools: Sendable {
   }
 
   public func checkRemoval(_ entry: InstanceEntry) throws -> InstanceState {
-    guard features.contains(EngineWord.instanceState) else { throw PlayerError(InstanceText.engineTooOld) }
-    let state = try engine.state(of: entry.folder)
+    guard features.contains(EngineWord.instanceState) else { throw PlayerError(InstanceText.cannotCheckRemoval) }
+    let state = try engine.removalState(of: entry.folder)
     try store.checkRemoval(entry, state: state)
     return state
   }
 
   public func remove(_ entry: InstanceEntry) throws {
-    guard features.contains(EngineWord.instanceState) else { throw PlayerError(InstanceText.engineTooOld) }
-    try store.remove(entry, state: { try engine.state(of: entry.folder) })
+    guard features.contains(EngineWord.instanceState) else { throw PlayerError(InstanceText.cannotCheckRemoval) }
+    try store.remove(entry, state: { try engine.removalState(of: entry.folder) })
   }
 
   /// Asks the engine and brings the app's record in line with its answer.
