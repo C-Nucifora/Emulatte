@@ -7,29 +7,40 @@ import Synchronization
   import Glibc
 #endif
 
-/// Preserve a damaged preference before replacing it. Only the manager writes
-/// these preferences. A refusal to save a backup leaves the old value in place.
+/// Preserve a damaged setting before replacing it. Managers and launchers
+/// serialize changes to the shared folder with a directory lock.
 package enum RecoveredSettings {
-  package typealias Notice = @Sendable (String, URL?) -> Void
+  package typealias Notice = @Sendable (String, URL) -> Void
   private static let notify = Mutex<Notice?>(nil)
-  private static let failures = Mutex<Set<String>>([])
-  private static let lock = NSLock()
-  @TaskLocal static var removingData = false
+  // All threads share this lock. Removal waits for any writer already inside.
+  private static let removals = Mutex<[String: Int]>([:])
   static let valueBytes = 64 << 20
   static let folderBytes = 256 << 20
   static let fileCount = 128
+  static let reserve = 1 << 30
+
+  package static func beginRemoval(in support: URL) {
+    removals.withLock { $0[support.path, default: 0] += 1 }
+  }
+
+  package static func endRemoval(in support: URL) {
+    removals.withLock {
+      if $0[support.path] == 1 { $0[support.path] = nil }
+      else { $0[support.path]? -= 1 }
+    }
+  }
 
   private enum RecoveryError: LocalizedError {
-    case valueTooLarge, folderFull, verification
+    case space(Int), verification, removing
 
     var errorDescription: String? {
       switch self {
-      case .valueTooLarge:
-        "The setting is too large to copy. Keep a backup of your preferences before resetting them."
-      case .folderFull:
-        "Recovered Settings is full. Move some copies to another folder and try again."
+      case .space(let missing):
+        "Free at least \(missing.formatted()) more bytes to save this setting and leave 1 GiB available."
       case .verification:
         "Emulatte couldn’t verify the copy. Check Recovered Settings and try again."
+      case .removing:
+        "Emulatte is removing its saved data."
       }
     }
   }
@@ -42,13 +53,35 @@ package enum RecoveredSettings {
     notify.withLock { $0 = handler }
   }
 
+  private static func withFolder<T>(in support: URL, _ work: (URL) throws -> T) throws -> T {
+    try removals.withLock { active in
+      guard active[support.path] == nil else { throw RecoveryError.removing }
+      let directory = PlayerData.Support.recovered.inFolder(support)
+      try PlayerPaths.privateDirectory(support)
+      try FileManager.default.createDirectory(
+        at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+      let dir = open(directory.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
+      guard dir >= 0 else { throw fileError() }
+      defer { close(dir) }
+      var info = stat()
+      guard fstat(dir, &info) == 0 else { throw fileError() }
+      guard info.st_uid == getuid() else { throw POSIXError(.EPERM) }
+      if info.st_mode & 0o777 != 0o700, fchmod(dir, 0o700) != 0 { throw fileError() }
+      guard flock(dir, LOCK_EX) == 0 else { throw fileError() }
+      return try work(directory)
+    }
+  }
+
   /// A nil result means the original must not be replaced.
   @discardableResult
   package static func preserve(
-    _ value: Any, record: String, message: String, support: URL = PlayerPaths.support
+    _ value: Any, record: String, message: String, support: URL = PlayerPaths.support,
+    available: (URL) throws -> Int = { folder in
+      let values = try folder.resourceValues(forKeys: [.volumeAvailableCapacityKey])
+      guard let bytes = values.volumeAvailableCapacity else { throw CocoaError(.fileReadUnknown) }
+      return bytes
+    }
   ) -> URL? {
-    guard !removingData else { return nil }
-    let directory = PlayerData.Support.recovered.inFolder(support)
     let handler = notify.withLock { $0 }
     do {
       let data: Data
@@ -60,17 +93,17 @@ package enum RecoveredSettings {
         data = try PropertyListSerialization.data(fromPropertyList: value, format: .binary, options: 0)
         suffix = "plist"
       }
-      guard data.count <= valueBytes else { throw RecoveryError.valueTooLarge }
-      let (file, created) = try lock.withLock {
-        try save(data, in: directory, record: record, suffix: suffix)
+      let (file, created) = try withFolder(in: support) { directory in
+        try save(data, in: directory, record: record, suffix: suffix, available: available)
       }
       if created { handler?(message + " Your previous settings are in Recovered Settings.", file) }
       return file
+    } catch RecoveryError.removing {
+      return nil
     } catch {
-      if failures.withLock({ $0.insert(record).inserted }) {
-        handler?(message + " Emulatte couldn’t save a copy. Your original settings are still there. "
-                 + error.localizedDescription, nil)
-      }
+      let folder = PlayerData.Support.recovered.inFolder(support)
+      handler?(message + " Emulatte couldn’t save a copy. Your original settings are still there. "
+               + error.localizedDescription, FileManager.default.fileExists(atPath: folder.path) ? folder : support)
       return nil
     }
   }
@@ -93,75 +126,104 @@ package enum RecoveredSettings {
       && UUID(uuidString: String(parts[2])) != nil
   }
 
-  private static func save(_ data: Data, in directory: URL, record: String, suffix: String) throws
-    -> (URL, Bool)
-  {
-    guard !record.isEmpty, !record.contains("/"), !record.utf8.contains(0) else {
-      throw CocoaError(.fileWriteInvalidFileName)
+  private struct Copy {
+    let url: URL
+    let info: stat
+    let modified: Date
+    let sameSetting: Bool
+
+    // Large preferences and renamed records count as files only.
+    var bytes: Int { info.st_size > valueBytes ? 0 : Int(info.st_size) }
+
+    func remove() -> Bool {
+      var current = stat()
+      guard lstat(url.path, &current) == 0, current.st_dev == info.st_dev,
+        current.st_ino == info.st_ino, current.st_nlink == 1 else { return false }
+      return unlink(url.path) == 0
     }
-    try PlayerPaths.privateDirectory(directory.deletingLastPathComponent())
-    try PlayerPaths.privateDirectory(directory)
-    // Two managers can read preferences before either claims the launcher lock.
-    let dir = open(directory.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
-    guard dir >= 0 else { throw fileError() }
-    defer { close(dir) }
-    guard flock(dir, LOCK_EX) == 0 else { throw fileError() }
+  }
+
+  private static func copies(in directory: URL, record: String) throws -> [Copy] {
     let files = FileManager.default
-    let prefix = record + "-"
-    var existing: URL?
-    var previous: [(URL, Date)] = []
-    var remaining = folderBytes
-    var count = 0
     let entries = try files.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
     // A crash between link and unlink can leave two names for one completed copy.
-    for url in entries {
-      let name = url.lastPathComponent
-      guard name.first == ".", UUID(uuidString: String(name.dropFirst())) != nil else { continue }
+    for url in entries where url.lastPathComponent.hasPrefix(".") && owns(url.lastPathComponent) {
       var info = stat()
       if lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
         info.st_uid == getuid(), info.st_mode & 0o777 == 0o600 {
         _ = unlink(url.path)
       }
     }
-    for url in entries {
+    return entries.compactMap { url -> Copy? in
+      let name = url.lastPathComponent
+      guard !name.hasPrefix("."), owns(name) else { return nil }
       var info = stat()
-      guard lstat(url.path, &info) == 0 else {
-        if errno == ENOENT { continue }
-        throw fileError()
-      }
-      count += 1
-      remaining -= min(remaining, Int(info.st_size))
-      let stem = url.deletingPathExtension().lastPathComponent
-      guard stem.hasPrefix(prefix), ["json", "plist"].contains(url.pathExtension) else { continue }
-      let token = stem.dropFirst(prefix.count)
-      guard token.count == 64, token.allSatisfy(\.isHexDigit),
-        info.st_mode & S_IFMT == S_IFREG, info.st_uid == getuid(),
-        info.st_nlink == 1, info.st_mode & 0o777 == 0o600
-      else { continue }
-      if url.pathExtension == suffix, info.st_size == data.count {
-        guard let bytes = try? RecordFile.read(url, limit: data.count) else { continue }
-        if bytes == data {
-          existing = url
-          continue
-        }
-      }
-      guard let attributes = try? files.attributesOfItem(atPath: url.path) else { continue }
-      previous.append((url, attributes[.modificationDate] as? Date ?? .distantPast))
+      guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+        info.st_uid == getuid(), info.st_nlink == 1, info.st_mode & 0o777 == 0o600,
+        let attributes = try? files.attributesOfItem(atPath: url.path) else { return nil }
+      return Copy(url: url, info: info, modified: attributes[.modificationDate] as? Date ?? .distantPast,
+                  sameSetting: name.hasPrefix(record + "-"))
+    }.sorted {
+      if $0.sameSetting != $1.sameSetting { return $0.sameSetting }
+      return $0.modified < $1.modified
     }
-    func prune() throws {
-      for (old, _) in previous.sorted(by: { $0.1 > $1.1 }).dropFirst(3) {
-        try files.removeItem(at: old)
+  }
+
+  /// Publish first. A locked old copy must never invalidate a successful save.
+  private static func prune(_ previous: [Copy], adding bytes: Int) {
+    var same = previous.filter(\.sameSetting).count + 1
+    var count = previous.count + 1
+    var total = previous.reduce(bytes) { $0 + $1.bytes }
+    for copy in previous {
+      guard (copy.sameSetting && same > 4) || count > fileCount || total > folderBytes else { break }
+      if count <= fileCount, same <= 4, copy.bytes == 0 { continue }
+      if copy.remove() {
+        if copy.sameSetting { same -= 1 }
+        count -= 1
+        total -= copy.bytes
       }
     }
-    if let existing {
-      try prune()
-      return (existing, false)
-    }
-    guard count < fileCount, data.count <= remaining else { throw RecoveryError.folderFull }
-    // A damaged or linked copy must not reserve this content's name forever.
-    // Deduplication uses the actual bytes above, independent of the filename.
+  }
+
+  private static func destination(_ directory: URL, record: String, suffix: String) -> URL {
     let token = (UUID().uuidString + UUID().uuidString).replacingOccurrences(of: "-", with: "")
-    let url = directory.appending(component: prefix + token + "." + suffix)
+    return directory.appending(component: record + "-" + token + "." + suffix)
+  }
+
+  private static func matches(_ url: URL, data: Data) throws -> Bool {
+    let fd = open(url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+    guard fd >= 0 else { throw fileError() }
+    let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+    defer { try? file.close() }
+    var info = stat()
+    guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+      info.st_size == data.count else { return false }
+    var left = data[...]
+    while !left.isEmpty {
+      guard let part = try file.read(upToCount: min(RecordFile.small, left.count)),
+        !part.isEmpty, left.prefix(part.count) == part else { return false }
+      left = left.dropFirst(part.count)
+    }
+    return try file.read(upToCount: 1)?.isEmpty ?? true
+  }
+
+  private static func save(
+    _ data: Data, in directory: URL, record: String, suffix: String, available: (URL) throws -> Int
+  ) throws -> (URL, Bool) {
+    let url = destination(directory, record: record, suffix: suffix)
+    guard !record.contains("/"), !record.utf8.contains(0), owns(url.lastPathComponent) else {
+      throw CocoaError(.fileWriteInvalidFileName)
+    }
+    let previous = try copies(in: directory, record: record)
+    for old in previous where old.sameSetting && old.url.pathExtension == suffix
+      && old.info.st_size == data.count {
+      if (try? matches(old.url, data: data)) == true { return (old.url, false) }
+    }
+    if data.count > valueBytes {
+      let free = try available(directory)
+      let missing = data.count - max(0, free) + reserve
+      if missing > 0 { throw RecoveryError.space(missing) }
+    }
     let temporary = directory.appending(component: "." + UUID().uuidString)
     let fd = open(temporary.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
     guard fd >= 0 else { throw fileError() }
@@ -170,11 +232,9 @@ package enum RecoveredSettings {
     try handle.write(contentsOf: data)
     try handle.synchronize()
     try handle.close()
-    guard try RecordFile.read(temporary, limit: data.count) == data else {
-      throw RecoveryError.verification
-    }
+    guard try matches(temporary, data: data) else { throw RecoveryError.verification }
     guard link(temporary.path, url.path) == 0 else { throw fileError() }
-    try prune()
+    prune(previous, adding: data.count > valueBytes ? 0 : data.count)
     return (url, true)
   }
 }

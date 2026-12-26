@@ -101,7 +101,7 @@ extension RecoveredSettingsTests {
     let files = FileManager.default
     defer { try? files.removeItem(at: root) }
     func save() throws -> URL {
-      try #require(RecoveredSettings.preserve(Data([1]), record: "sound", message: "", support: root))
+      try #require(RecoveredSettings.preserve(Data([1]), record: "runtimeConfiguration", message: "", support: root))
     }
     let first = try save()
     let folder = first.deletingLastPathComponent()
@@ -122,26 +122,65 @@ extension RecoveredSettingsTests {
     #expect(try files.destinationOfSymbolicLink(atPath: second.path) == first.path)
   }
 
-  @Test func recoveryBudgetsLeaveOriginalsAlone() throws {
+  @Test func oversizedPreferencesNeedRoomOnlyForTheirFirstCopy() throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let data = Data(count: RecoveredSettings.valueBytes + 1)
+    func save(_ free: Int) -> URL? {
+      RecoveredSettings.preserve(data, record: "runtimeConfiguration", message: "", support: root) { _ in free }
+    }
+    let needed = data.count + RecoveredSettings.reserve
+    #expect(save(needed - 1) == nil)
+    let saved = try #require(save(needed))
+    #expect(save(0) == saved)
+    #expect(try Data(contentsOf: saved) == data)
+  }
+
+  @Test(arguments: [true, false])
+  func aFullFolderMakesRoomForTheNewChoice(own: Bool) throws {
     let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     let files = FileManager.default
     defer { try? files.removeItem(at: root) }
-    func preserve(_ data: Data, _ name: String) -> URL? {
-      RecoveredSettings.preserve(data, record: name, message: "", support: root)
+    let folder = PlayerData.Support.recovered.inFolder(root)
+    try PlayerPaths.privateDirectory(root)
+    try PlayerPaths.privateDirectory(folder)
+    try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path)
+    var old: [URL] = []
+    for i in 0..<RecoveredSettings.fileCount {
+      let key = own && i >= 124 ? "runtimeConfiguration" : "accessibilitySharing.attached." + UUID().uuidString
+      let token = String(repeating: "0", count: 60) + String(format: "%04d", i)
+      let url = folder.appending(component: key + "-" + token + ".json")
+      try Data([0]).write(to: url)
+      try files.setAttributes([.posixPermissions: 0o600, .modificationDate: Date(timeIntervalSince1970: Double(i))],
+                              ofItemAtPath: url.path)
+      old.append(url)
+      try Data([4]).write(to: folder.appending(component: "personal-\(i).json"))
     }
-    #expect(preserve(Data(count: RecoveredSettings.valueBytes + 1), "large") == nil)
-    let first = try #require(preserve(Data(count: RecoveredSettings.valueBytes), "first"))
-    let handle = try FileHandle(forWritingTo: first)
-    try handle.truncate(atOffset: UInt64(RecoveredSettings.folderBytes - 1))
-    try handle.close()
-    #expect(preserve(Data([1]), "last") != nil)
-    #expect(preserve(Data([1]), "over") == nil)
-    try files.removeItem(at: first)
-    for index in 1..<RecoveredSettings.fileCount {
-      let url = first.deletingLastPathComponent().appending(path: "other-\(index)")
-      try Data().write(to: url)
+    let saved = try #require(RecoveredSettings.preserve(
+      Data([1]), record: "runtimeConfiguration", message: "", support: root))
+    #expect(try Data(contentsOf: saved) == Data([1]))
+    #expect(try files.attributesOfItem(atPath: folder.path)[.posixPermissions] as? Int == 0o700)
+    #expect(old.filter { !files.fileExists(atPath: $0.path) } == [old[own ? 124 : 0]])
+    #expect(try files.contentsOfDirectory(atPath: folder.path).count == 256)
+  }
+
+  @Test func fullByteBudgetEvictsTheOldestCopy() throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    var old: [URL] = []
+    for i in 0..<4 {
+      let key = "accessibilitySharing.attached." + UUID().uuidString
+      let url = try #require(RecoveredSettings.preserve(Data([0]), record: key, message: "", support: root))
+      let handle = try FileHandle(forWritingTo: url)
+      try handle.truncate(atOffset: UInt64(RecoveredSettings.valueBytes))
+      try handle.close()
+      try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: Double(i))],
+                                            ofItemAtPath: url.path)
+      old.append(url)
     }
-    #expect(preserve(Data([2]), "extra") == nil)
-    #expect(preserve(Data([1]), "last") != nil)
+    let fresh = try #require(RecoveredSettings.preserve(
+      Data([1]), record: "runtimeConfiguration", message: "", support: root))
+    #expect(try Data(contentsOf: fresh) == Data([1]))
+    #expect(old.filter { !FileManager.default.fileExists(atPath: $0.path) } == [old[0]])
   }
 }

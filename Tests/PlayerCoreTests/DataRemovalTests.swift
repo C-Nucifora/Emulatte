@@ -93,6 +93,30 @@ struct DataRemovalTests {
     }
   }
 
+  @Test func removalBlocksConcurrentRecoveryAndReportsLateFiles() throws {
+    try home { paths, _, _ in
+      let plan = try paths.preview()
+      let folder = PlayerData.Support.recovered.inFolder(paths.support)
+      let late = folder.appending(component: "launcherApps-" + String(repeating: "a", count: 64) + ".json")
+      let left = try plan.remove(android: false) { _, _, _ in Issue.record("Removed an instance") }
+        trash: { _ in } clear: { _ in
+          let done = DispatchSemaphore(value: 0)
+          DispatchQueue.global().async {
+            let saved = RecoveredSettings.preserve(
+              Data([1]), record: "runtimeConfiguration", message: "", support: paths.support)
+            #expect(saved == nil)
+            done.signal()
+          }
+          done.wait()
+          try write(late)
+          return false
+        }
+      #expect(left.contains(late.path))
+      #expect(RecoveredSettings.preserve(
+        Data([1]), record: "runtimeConfiguration", message: "", support: paths.support) != nil)
+    }
+  }
+
   @Test func onlyRecoveryCopiesEnterTheInventory() throws {
     try home { paths, _, _ in
       let record = "accessibilitySharing.attached." + UUID().uuidString
