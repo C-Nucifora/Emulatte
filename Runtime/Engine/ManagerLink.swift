@@ -246,9 +246,10 @@ public final class LauncherConnection: Sendable {
     deinit { self(.refused(.failed)) }
   }
 
-  /// How many requests of one launcher can wait for an answer, or for the
-  /// launcher to read it and to say that it has the connection. A launcher has 13 at most when everything happens at
-  /// once. More would let one that misbehaves use up the manager's memory.
+  /// How many requests of one launcher can wait for an answer, or for the launcher
+  /// to read it and to say that it has the connection. A launcher has 13 at most when
+  /// everything happens at once. More would let one that misbehaves use up the
+  /// manager's memory and open files. `LauncherLinks` allows it only one link.
   public static let waitingLimit = 64
 
   enum Admission: Equatable {
@@ -271,8 +272,8 @@ public final class LauncherConnection: Sendable {
   ///
   /// A request whose launcher is about to give up is refused `margin` before that,
   /// so the person gets a reason. One that has no time left when it arrives never
-  /// reaches `onRequest`, except the end of a drop. The time counts from the arrival, and so covers
-  /// everything that `onRequest` does with it.
+  /// reaches `onRequest`, except the end of a drop. The time counts from the arrival,
+  /// and so covers everything that `onRequest` does with it.
   public convenience init(
     _ descriptor: OwnedDescriptor, margin: Duration = LinkLimits.margin,
     onRequest: @escaping @Sendable (LinkRequest, Reply) -> Void,
