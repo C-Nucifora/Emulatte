@@ -39,19 +39,27 @@ def pin_input(stream, *, close=False):
     except OSError as error:
         number = error.errno
     # Never propagate a stream's copy of the input in the exception chain.
-    raise OSError(number, "PIN shell input failed. Discard this instance.")
+    advice = ". Discard this instance." if close else ""
+    raise OSError(number, "PIN shell input failed" + advice)
 
 
 def finish_pin(proc, timeout):
+    """Close the input. Return the exit status, or None if the shell did not finish."""
+    status = None
     try:
         pin_input(proc.stdin, close=True)
     finally:
         try:
             status = proc.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
+        except (subprocess.TimeoutExpired, KeyboardInterrupt):
             proc.kill()  # adbd sends the remote shell SIGHUP on disconnect.
-            raise TimeoutError("PIN shell still running after EOF. Discard this instance.") from None
     return status
+
+
+def unconfirmed(status):
+    ending = "did not finish" if status is None else f"exited with status {status}"
+    return (f"PIN shell {ending}. Could not confirm PIN cleanup. "
+            "Android may still have the lab PIN. Discard this instance.")
 
 
 @contextmanager
@@ -69,13 +77,18 @@ def temporary_pin(args):
                 installed = proc.stdout.readline() == b"ready\n"
                 if installed:
                     yield
-        finally:
+        except BaseException as error:
+            # The shell may have set the PIN before it could report ready.
             status = finish_pin(proc, args.timeout)
-            if installed:
-                require(status == 0, f"PIN shell exited with status {status}. "
-                        "Could not confirm PIN cleanup. Discard this instance.")
+            if status != 0:
+                problem = str(error).rstrip(".") or type(error).__name__
+                raise ValueError(f"{problem}. {unconfirmed(status)}") from error
+            raise
+        status = finish_pin(proc, args.timeout)
+        require(status is not None and (status == 0 or not installed), unconfirmed(status))
         require(installed, f"PIN shell exited with status {status} before ready. "
-                "Check for an existing credential. If setup failed, discard this instance.")
+                "Check for an existing credential. If you did not set one, Android may "
+                "still have the lab PIN. Discard this instance.")
 
 
 def broadcast(run, op, number=0):
