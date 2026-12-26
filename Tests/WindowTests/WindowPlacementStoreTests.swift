@@ -1,0 +1,53 @@
+import Foundation
+import Testing
+
+@testable import PlayerWindows
+
+@Suite("Launcher window persistence")
+struct WindowPlacementStoreTests {
+  private let app = "local.emulatte.plum/local.emulatte.plum.DisplayActivity"
+  private let screen = WindowScreen(
+    id: "main", visible: CGRect(x: 0, y: 0, width: 1080, height: 674))
+
+  @Test func nextLauncherSeesFinalFrameEvenWithStaleOrMissingDefaults() async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    func launcher(_ bundle: String = "org.launcher.plum") -> WindowPlacementStore {
+      WindowPlacementStore(appID: app, bundleID: bundle, support: folder, defaults: defaults)
+    }
+
+    let first = WindowPlacement(
+      frame: CGRect(x: 388, y: 21, width: 303, height: 567), screen: screen, lockedAspect: nil)
+    let resized = WindowPlacement(
+      frame: CGRect(x: 490, y: 117, width: 399, height: 487), screen: screen,
+      lockedAspect: CGSize(width: 399, height: 459), interfaceSize: .larger)
+    let key = WindowStateKeys.placement(for: app)
+    let old = try JSONEncoder().encode(first)
+    defaults.set(old, forKey: key)
+    let original = launcher()
+    #expect(original.load() == first)
+    original.save(first)
+    original.save(resized)
+    await original.finish().value
+
+    defaults.set(old, forKey: key)
+    #expect(launcher().load() == resized)
+    defaults.removeObject(forKey: key)
+    #expect(launcher("org.launcher.lime").load() == nil)
+    let saved = try #require(launcher().load())
+    #expect(saved == resized)
+    let frame = try #require(saved.restoredFrame(screens: [screen], main: screen, titleHeight: 28))
+    let mode = DisplayMode(
+      points: CGSize(width: frame.width, height: frame.height - 28), scale: 1, rate: 60)
+    #expect(mode.width == 399 && mode.height == 459)
+
+    let file = WindowStateKeys.placementFile(for: "org.launcher.plum", in: folder)
+    try Data("incomplete".utf8).write(to: file)
+    defaults.set(old, forKey: key)
+    #expect(launcher().load() == first)
+  }
+}

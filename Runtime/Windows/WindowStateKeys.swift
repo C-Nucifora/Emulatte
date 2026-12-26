@@ -11,6 +11,11 @@ package enum WindowStateKeys {
   package static func placement(for appID: String) -> String { "Display." + appID }
   package static func legacyFrame(for bundleID: String) -> String { "Display-" + bundleID }
 
+  /// The launcher bundle ID already identifies the package and activity.
+  package static func placementFile(for bundleID: String, in support: URL) -> URL {
+    support.appending(component: "Window-\(bundleID).json")
+  }
+
   package static func controls(in support: URL) -> URL {
     support.appending(path: "Controls", directoryHint: .isDirectory)
   }

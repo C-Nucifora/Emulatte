@@ -741,7 +741,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
 
   func windowWillClose(_ notification: Notification) {
     guard !closing else { return }
-    window.rememberFrame()
+    let savePlacement = window.finishPlacement()
     closing = true
     accessibilityWatch?.stop()
     accessibilityWatch = nil
@@ -777,6 +777,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
       control.close()
       lease = nil
       deadline.cancel()
+      await savePlacement?.value
       await saveDraft?.value
       onClose?()
     }

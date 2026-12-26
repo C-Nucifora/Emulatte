@@ -14,9 +14,13 @@ extension NSScreen {
 
 @MainActor
 final class WindowHost: NSWindow, NSWindowRestoration {
-  private var preferenceKey: String?
+  private var placementStore: WindowPlacementStore?
   private var lockedAspect: CGSize?
-  private var placement: WindowPlacement?
+  private var placement: WindowPlacement? {
+    didSet {
+      if let placement, placement != oldValue { placementStore?.save(placement) }
+    }
+  }
   private(set) var interfaceSize = InterfaceSize.standard
   var onInterfaceSizeChange: (() -> Void)? {
     didSet { Self.interfaceMenu.isHidden = onInterfaceSizeChange == nil }
@@ -43,14 +47,14 @@ final class WindowHost: NSWindow, NSWindowRestoration {
   private var titleHeight: CGFloat { frame.height - contentRect(forFrameRect: frame).height }
 
   func prepare(for appID: String) {
+    guard let bundleID = Bundle.main.bundleIdentifier else { return }
+    let store = WindowPlacementStore(appID: appID, bundleID: bundleID, support: PlayerPaths.support)
     let key = WindowStateKeys.placement(for: appID)
     identifier = NSUserInterfaceItemIdentifier(key)
     isRestorable = true
     disableSnapshotRestoration()
     restorationClass = WindowHost.self
-    if let data = UserDefaults.standard.data(forKey: key),
-      let saved = try? JSONDecoder().decode(WindowPlacement.self, from: data),
-      let main = NSScreen.main,
+    if let saved = store.load(), let main = NSScreen.main,
       let restored = saved.restoredFrame(
         screens: NSScreen.screens.map(\.placementScreen), main: main.placementScreen,
         titleHeight: titleHeight)
@@ -59,7 +63,7 @@ final class WindowHost: NSWindow, NSWindowRestoration {
       lockedAspect = saved.lockedAspect
       interfaceSize = saved.interfaceSize ?? .standard
       applyAspect()
-    } else if let bundleID = Bundle.main.bundleIdentifier {
+    } else {
       // Pick up the previous launcher's AppKit autosave on the first run.
       setFrameUsingName(WindowStateKeys.legacyFrame(for: bundleID))
     }
@@ -67,7 +71,7 @@ final class WindowHost: NSWindow, NSWindowRestoration {
       setFrame(
         WindowGeometry.cascaded(frame, among: Self.otherAppFrames(), in: visible), display: false)
     }
-    preferenceKey = key
+    placementStore = store
     rememberFrame()
   }
 
@@ -97,20 +101,19 @@ final class WindowHost: NSWindow, NSWindowRestoration {
   func updateLiveResize() { resizeState.live = inLiveResize }
 
   func rememberFrame() {
-    guard preferenceKey != nil, let screen, resizeState.canSaveFrame,
+    guard placementStore != nil, let screen, resizeState.canSaveFrame,
       !styleMask.contains(.fullScreen), !inLiveResize, !isMiniaturized
     else { return }
     placement = WindowPlacement(
       frame: frame, screen: screen.placementScreen, lockedAspect: lockedAspect,
       interfaceSize: interfaceSize)
-    savePlacement()
   }
 
-  private func savePlacement() {
-    guard let preferenceKey, let placement else { return }
-    if let data = try? JSONEncoder().encode(placement) {
-      UserDefaults.standard.set(data, forKey: preferenceKey)
-    }
+  func finishPlacement() -> Task<Void, Never>? {
+    updateLiveResize()
+    rememberFrame()
+    defer { placementStore = nil }
+    return placementStore?.finish()
   }
 
   // AppKit asks before the launcher has a display lease. Give it the same
@@ -163,7 +166,6 @@ final class WindowHost: NSWindow, NSWindowRestoration {
     interfaceSize = size
     // In full screen the saved frame still belongs to the windowed Space.
     placement?.interfaceSize = size
-    savePlacement()
     onInterfaceSizeChange()
   }
 
@@ -205,7 +207,7 @@ final class WindowHost: NSWindow, NSWindowRestoration {
 
   /// Android matches an app's display to its window, so an app is always at its
   /// actual size. Only Android System keeps a size of its own.
-  private var hasFixedDisplay: Bool { preferenceKey == nil }
+  private var hasFixedDisplay: Bool { placementStore == nil }
 
   @objc func actualSize(_ sender: Any?) {
     guard hasFixedDisplay, resizeState.canSaveFrame, let screen, guestPixels != .zero

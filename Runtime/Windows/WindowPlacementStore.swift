@@ -1,0 +1,62 @@
+import Foundation
+
+#if canImport(Darwin)
+  import Darwin
+#else
+  import Glibc
+#endif
+
+/// The next launcher can start before the preferences service reflects this one's writes.
+/// Keep the defaults for older versions and give each launcher its own atomic snapshot.
+package final class WindowPlacementStore {
+  private let key: String
+  private let defaults: UserDefaults
+  private let file: URL
+  private let changes: AsyncStream<Data>.Continuation
+  private let writer: Task<Void, Never>
+
+  package init(appID: String, bundleID: String, support: URL, defaults: UserDefaults = .standard) {
+    key = WindowStateKeys.placement(for: appID)
+    self.defaults = defaults
+    let file = WindowStateKeys.placementFile(for: bundleID, in: support)
+    self.file = file
+    let (stream, changes) = AsyncStream.makeStream(
+      of: Data.self, bufferingPolicy: .bufferingNewest(1))
+    self.changes = changes
+    writer = Task.detached {
+      for await data in stream {
+        do {
+          try data.write(to: file, options: .atomic)
+        } catch {
+          // Let the next launch use defaults if we could not replace an old snapshot.
+          _ = unlink(file.path)
+        }
+      }
+    }
+  }
+
+  deinit { changes.finish() }
+
+  package func load() -> WindowPlacement? {
+    let decoder = JSONDecoder()
+    if let data = try? Data(contentsOf: file),
+      let saved = try? decoder.decode(WindowPlacement.self, from: data)
+    {
+      return saved
+    }
+    guard let data = defaults.data(forKey: key) else { return nil }
+    return try? decoder.decode(WindowPlacement.self, from: data)
+  }
+
+  package func save(_ placement: WindowPlacement) {
+    guard let data = try? JSONEncoder().encode(placement) else { return }
+    defaults.set(data, forKey: key)
+    changes.yield(data)
+  }
+
+  /// Closing the stream still delivers the last frame, even during a previous write.
+  package func finish() -> Task<Void, Never> {
+    changes.finish()
+    return writer
+  }
+}
