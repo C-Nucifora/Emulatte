@@ -1,7 +1,12 @@
 import Foundation
 
-/// The same order for drawing, picking the frontmost handle and tabbing.
 extension ControlProfile {
+  /// Motion controls and waits have no location on the picture.
+  package var hasPositions: Bool {
+    controls.contains { !$0.handles(aspect: 1).isEmpty }
+  }
+
+  /// The same order for drawing, picking the frontmost handle and tabbing.
   package var stackedControls: [Control] {
     controls.filter { $0.type == .mouseLook } + controls.filter { $0.type != .mouseLook }
   }
