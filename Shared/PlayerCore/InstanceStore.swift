@@ -79,8 +79,8 @@ final class InstanceLock: Sendable {
 /// records local wall time. Validate it without applying today's time zone.
 private struct InstanceFolderName {
   let id: UUID
-  let stamp: String?
-  let copySuffix: String
+  let setAside: String?
+  let canRemove: Bool
 
   static func formatter() -> DateFormatter {
     let date = DateFormatter()
@@ -90,24 +90,22 @@ private struct InstanceFolderName {
   }
 
   init?(_ name: String) {
-    let parts = name.components(separatedBy: InstanceStore.setAsideMark)
-    guard let id = UUID(uuidString: parts[0]) else { return nil }
+    let marker = name.range(of: InstanceStore.setAsideMark)
+    let prefix = String(name[..<(marker?.lowerBound ?? name.endIndex)])
+    guard let id = UUID(uuidString: prefix) else { return nil }
     self.id = id
-    if parts.count == 1 {
-      stamp = nil
-      copySuffix = ""
+    guard let marker else {
+      setAside = nil
+      canRemove = true
       return
     }
-    guard parts.count == 2, parts[0] == id.uuidString else { return nil }
+    // Finder localises copy names. List every suffix, but only move the
+    // exact name Emulatte writes, including the original uppercase ID.
+    let suffix = String(name[marker.upperBound...])
+    setAside = suffix
     let date = Self.formatter()
     date.timeZone = TimeZone(secondsFromGMT: 0)
-    let stamp = String(parts[1].prefix("yyyy-MM-dd HH.mm.ss".count))
-    guard let parsed = date.date(from: stamp), date.string(from: parsed) == stamp else { return nil }
-    self.stamp = stamp
-    let suffix = String(parts[1].dropFirst(stamp.count))
-    // Finder may number a duplicate. Only the exact name we wrote can move.
-    guard suffix.isEmpty || suffix.wholeMatch(of: /[ ](?:copy(?:[ ][0-9]+)?|[0-9]+)/) != nil else { return nil }
-    copySuffix = suffix
+    canRemove = prefix == id.uuidString && date.date(from: suffix).map { date.string(from: $0) } == suffix
   }
 }
 
@@ -159,18 +157,18 @@ public struct InstanceEntry: Equatable, Sendable, Identifiable {
     }
   }
 
-  /// When the folder was set aside, as its name says.
+  /// Everything after the marker, including any text Finder added.
   public let setAside: String?
-  fileprivate let copySuffix: String
+  package let canRemove: Bool
   fileprivate let device: dev_t
   fileprivate let inode: ino_t
-  package var canRemove: Bool { copySuffix.isEmpty }
 
   package func managementName(in entries: [InstanceEntry]) -> String {
     let label = "\(isolatedName) · \(identifier(in: entries))"
     guard let setAside else { return label }
+    if !canRemove { return "\(isolatedName) · \(InstanceText.isolatedFileName(folder.lastPathComponent))" }
     let timestamp = setAside.replacingOccurrences(of: ".", with: ":")
-    return "\(label) · Set aside \(timestamp)\(copySuffix)"
+    return "\(label) · Set aside \(timestamp)"
   }
 
   public var id: String { folder.path }
@@ -311,9 +309,9 @@ public struct InstanceStore: Sendable {
       return InstanceEntry(
         folder: folder, originalID: parsed.id,
         contents: try? InstanceRecord.contents(
-          in: folder, state: state, expectedID: parsed.stamp == nil ? nil : parsed.id),
+          in: folder, state: state, expectedID: parsed.setAside == nil ? nil : parsed.id),
         recordFile: state, folderCreated: Self.creationDate(of: folder),
-        setAside: parsed.stamp, copySuffix: parsed.copySuffix, device: info.st_dev, inode: info.st_ino)
+        setAside: parsed.setAside, canRemove: parsed.canRemove, device: info.st_dev, inode: info.st_ino)
     }.sorted {
       ($0.instance == nil ? 1 : 0, $0.folder.path) < ($1.instance == nil ? 1 : 0, $1.folder.path)
     }
