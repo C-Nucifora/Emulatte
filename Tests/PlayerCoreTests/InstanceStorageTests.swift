@@ -73,6 +73,57 @@ struct InstanceStorageTests {
     #expect(attempts == 1)
   }
 
+  @Test(.timeLimit(.minutes(1))) @MainActor
+  func theRowAndRemovalReadersCanMeasureTheSameFolderTogether() async throws {
+    let support = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: support) }
+    let store = InstanceStore(support: support)
+    _ = try store.create(release: nil)
+    let entry = try #require(store.entries().first)
+    let record = try Data(contentsOf: entry.folder.appending(path: InstanceRecord.fileName))
+    while true {
+      // Queue the row on the main actor before the removal scan can post its
+      // completion there. A shared reader would turn the second request away.
+      let row = Task { await InstanceStorageReader.usageForRow(entry) }
+      let removal = await InstanceStorageReader.usageForRemoval(entry, state: nil)
+      if let row = await row.value, let removal {
+        #expect(row.total.apparent == Int64(record.count))
+        #expect(removal.total.apparent == Int64(record.count))
+        return
+      }
+      // A late scan keeps its slot until the file system call finishes.
+      try await Task.sleep(for: .milliseconds(100))
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1))) @MainActor
+  func aBusyReaderDeclinesAnotherRequestWithoutReplacingTheFirst() async throws {
+    let support = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: support) }
+    let store = InstanceStore(support: support)
+    let first = try store.create(release: nil)
+    _ = try store.create(release: nil)
+    let entries = store.entries()
+    let entry = try #require(entries.first { $0.instance == first.id })
+    let other = try #require(entries.first { $0.instance != first.id })
+    let (scans, signal) = AsyncStream.makeStream(of: (@Sendable (InstanceStorage?) -> Void).self)
+    let reader = InstanceStorageReader(store: store) { item, state, done in
+      if item == entry {
+        signal.yield(done)
+      } else {
+        done(InstanceStorage.measure(item, state: state))
+      }
+    }
+    let request = Task { await reader.usage(entry, state: nil) }
+    var iterator = scans.makeAsyncIterator()
+    let finish = try #require(await iterator.next())
+    let declined = await reader.usage(other, state: nil)
+    let usage = try #require(InstanceStorage.measure(entry, state: nil))
+    finish(usage)
+    try #require(declined == nil)
+    #expect(await request.value == usage)
+  }
+
   // Keep the real measurements and the reader's deadline. A queued fixture
   // scan can otherwise time out before it gets a worker.
   @MainActor private func readerForFixtures(_ store: InstanceStore) -> InstanceStorageReader {
