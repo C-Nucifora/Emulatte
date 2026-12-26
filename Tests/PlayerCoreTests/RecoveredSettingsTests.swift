@@ -4,7 +4,8 @@ import Synchronization
 
 @testable import PlayerCore
 
-struct RecoveredSettingsTests {
+@Suite(.serialized)
+struct RecoveryNoticeTests {
   @Test func automaticReadsAndSeparateActionsReportOnlyOnce() throws {
     let files = FileManager.default
     let root = files.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
@@ -63,6 +64,41 @@ struct RecoveredSettingsTests {
     #expect(notices.withLock { $0.count } == 8)
   }
 
+  @Test func eachSettingReportsOnceAndSuppressedCausesCanSurfaceLater() throws {
+    let files = FileManager.default
+    let root = files.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
+    defer { try? files.removeItem(at: root) }
+    let notices = Mutex<[String]>([])
+    func save(_ key: String) {
+      RecoveredSettings.preserve(Data([1]), record: key, message: key, support: root)
+    }
+    try Data().write(to: root)
+    save("launcherApps") // No listener yet.
+    RecoveredSettings.onNotice { message, file in
+      if file.pathComponents.contains(root.lastPathComponent) { notices.withLock { $0.append(message) } }
+    }
+    defer { RecoveredSettings.onNotice(nil) }
+    save("launcherApps")
+    #expect(notices.withLock { $0.count } == 1)
+    try RecoveredSettings.withUserAction {
+      save("launcherApps")
+      save("runtimeConfiguration")
+      RecoveredSettings.withUserAction { save("runtimeConfiguration") }
+      #expect(notices.withLock { $0.count } == 3)
+      try files.removeItem(at: root)
+      try PlayerPaths.privateDirectory(root)
+      try Data().write(to: RecoveredSettings.folder(in: root))
+      save("runtimeConfiguration")
+    }
+    #expect(notices.withLock { $0.count } == 3)
+    save("runtimeConfiguration")
+    save("runtimeConfiguration")
+    #expect(notices.withLock { $0.count } == 4)
+  }
+
+}
+
+struct RecoveredSettingsTests {
   @Test func recoveryMessagesExplainWhatToDo() {
     for (bytes, rounded) in [(1, "1 MB"), (1_000_001, "2 MB"), (1_000_000_001, "2 GB")] {
       #expect(RecoveredSettings.RecoveryError.space(bytes).localizedDescription.contains(rounded))
