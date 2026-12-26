@@ -69,8 +69,9 @@ enum Emulatte {
 final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
   let model: LibraryModel
   private var library: NSWindow?
-  private var libraryIsOpen = false
+  private(set) var libraryIsOpen = false
   var removingData = false
+  let removalNotice = DeferredNotice()
   var removalLock: SessionLock?
   private static let systemQuitLimit = Duration.seconds(60)
   /// Leftover launchers take moments to move. A disk that hangs must not keep the app open.

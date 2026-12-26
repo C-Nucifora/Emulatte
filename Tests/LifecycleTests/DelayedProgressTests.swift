@@ -109,32 +109,31 @@ struct DelayedProgressTests {
     #expect(value == 7 && sheet.events == ["show", "hide"] && sheet.time >= .milliseconds(190))
   }
 
-  @Test func nothingWaitsBehindAnotherSheet() async throws {
+  /// Nobody could cancel the work behind another sheet, so it ends there.
+  @Test func anotherSheetEndsTheWork() async throws {
+    struct Busy: Error {}
     let sheet = Sheet()
+    let (never, end) = AsyncThrowingStream.makeStream(of: Int.self)
     var asked = 0
-    var isFree = false
-    func canShow() -> Bool {
-      asked += 1
-      return isFree
-    }
-    // The work ends while something else is in the way.
-    try await DelayedProgress.run(
-      delay: .milliseconds(1),
-      { while asked < 3 { try await Task.sleep(for: .milliseconds(1)) } },
-      canShow: { canShow() }, show: { sheet.show() }, hide: { sheet.hide() })
-    isFree = true
-    try await Task.sleep(for: .milliseconds(50))
-    #expect(sheet.events.isEmpty)
-    // It goes away while the work still runs.
-    isFree = false
-    asked = 0
-    try await DelayedProgress.run(
-      delay: .milliseconds(1), minimum: .milliseconds(1),
-      {
-        while asked < 3 { try await Task.sleep(for: .milliseconds(1)) }
-        isFree = true
-        while sheet.events.isEmpty { try await Task.sleep(for: .milliseconds(1)) }
-      }, canShow: { canShow() }, show: { sheet.show() }, hide: { sheet.hide() })
-    #expect(sheet.events == ["show", "hide"])
+    var wasBusy = false
+    do {
+      try await DelayedProgress.run(
+        delay: .milliseconds(1), minimum: .seconds(30),
+        { for try await _ in never {} },
+        canShow: {
+          asked += 1
+          return false
+        }, blocked: { end.finish(throwing: Busy()) }, show: { sheet.show() },
+        hide: { sheet.hide() })
+    } catch { wasBusy = error is Busy }
+    #expect(wasBusy && asked == 1 && sheet.events.isEmpty)
+  }
+
+  @Test func quickWorkDoesNotCareAboutOtherSheets() async throws {
+    let value = try await DelayedProgress.run(
+      delay: .milliseconds(50), { 7 },
+      canShow: { false }, blocked: { Issue.record("The work had ended") }, show: {}, hide: {})
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(value == 7)
   }
 }
