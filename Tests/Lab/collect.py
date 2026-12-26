@@ -99,6 +99,7 @@ def main():
     work.mkdir(parents=True, exist_ok=True)
     if (work / ("lab-" + revision)).exists():
         parser.error("This commit already has a bundle here. Use a fresh work directory.")
+    subprocess.run([sys.executable, "-B", "-m", "unittest", "discover", "-s", HERE], check=True)
     subprocess.run([sys.executable, "-B", ROOT / "Android/Image/remix/check_guest.py", work,
                     "--vdm", "--probe", "--redaction", "--lab"], check=True)
     fixture(work)
