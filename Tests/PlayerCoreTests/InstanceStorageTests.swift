@@ -5,6 +5,7 @@
 #endif
 import Foundation
 import Testing
+import TestSupport
 
 @testable import PlayerCore
 
@@ -57,18 +58,20 @@ struct InstanceStorageTests {
       // queue can delay even a healthy scan past it.
       done(InstanceStorage.measure(entry, state: state))
     }
-    func read(_ id: UUID) async -> InstanceStorageReader.Snapshot {
-      await withCheckedContinuation { continuation in
-        reader.refresh(selected: id, state: nil, list: { listed = Set($0.compactMap(\.instance)) }) {
-          continuation.resume(returning: $0)
+    func read(_ id: UUID) async throws -> InstanceStorageReader.Snapshot {
+      try await bounded { @MainActor in
+        await withCheckedContinuation { continuation in
+          reader.refresh(selected: id, state: nil, list: { listed = Set($0.compactMap(\.instance)) }) {
+            continuation.resume(returning: $0)
+          }
         }
       }
     }
-    let failed = await read(stuck)
+    let failed = try await read(stuck)
     #expect(failed.selected == stuck && failed.usage == nil)
-    let measured = await read(other)
+    let measured = try await read(other)
     #expect(measured.selected == other && measured.usage != nil)
-    let again = await read(stuck)
+    let again = try await read(stuck)
     #expect(again.usage == nil)
     #expect(attempts == 1)
   }
@@ -84,9 +87,12 @@ struct InstanceStorageTests {
     while true {
       // Queue the row on the main actor before the removal scan can post its
       // completion there. A shared reader would turn the second request away.
-      let row = Task { await InstanceStorageReader.usageForRow(entry) }
-      let removal = await InstanceStorageReader.usageForRemoval(entry, state: nil)
-      if let row = await row.value, let removal {
+      let (row, removal) = try await bounded { @MainActor in
+        let row = Task { await InstanceStorageReader.usageForRow(entry) }
+        let removal = await InstanceStorageReader.usageForRemoval(entry, state: nil)
+        return await (row.value, removal)
+      }
+      if let row, let removal {
         #expect(row.total.apparent == Int64(record.count))
         #expect(removal.total.apparent == Int64(record.count))
         return
@@ -122,13 +128,15 @@ struct InstanceStorageTests {
     }
     let usage = try #require(InstanceStorage.measure(entry, state: nil))
     let request = Task { await reader.usage(entry, state: nil) }
-    var iterator = scans.makeAsyncIterator()
-    let finish = try #require(await iterator.next())
-    let declined = await reader.usage(other, state: nil)
-    finish(usage)
-    release.finish()
-    try #require(declined == nil)
-    #expect(await request.value == usage)
+    let result = try await bounded {
+      let finish = try #require(await scans.first { _ in true })
+      let declined = await reader.usage(other, state: nil)
+      finish(usage)
+      release.finish()
+      try #require(declined == nil)
+      return await request.value
+    }
+    #expect(result == usage)
   }
 
   // Keep the real measurements and the reader's deadline. A queued fixture
@@ -154,25 +162,31 @@ struct InstanceStorageTests {
     try Data(repeating: 4, count: 4096).write(to: disk)
     let reader = readerForFixtures(store)
     let state = try pending
-    let result = await withCheckedContinuation { continuation in
-      let started = reader.refresh(selected: first, state: nil) { _ in Issue.record("Stale selection") }
-      let repeated = reader.refresh(selected: first, state: nil) { _ in Issue.record("Duplicate scan") }
-      let switched = reader.refresh(selected: second, state: state) { continuation.resume(returning: $0) }
-      #expect(started && !repeated && !switched)
+    let result = try await bounded { @MainActor in
+      await withCheckedContinuation { continuation in
+        let started = reader.refresh(selected: first, state: nil) { _ in Issue.record("Stale selection") }
+        let repeated = reader.refresh(selected: first, state: nil) { _ in Issue.record("Duplicate scan") }
+        let switched = reader.refresh(selected: second, state: state) { continuation.resume(returning: $0) }
+        #expect(started && !repeated && !switched)
+      }
     }
     #expect(result.selected == second)
     #expect(result.canShowBreakdown)
     #expect(result.usage?.data.apparent == 4096)
     try FileManager.default.removeItem(at: previous)
     try Data(repeating: 5, count: 8192).write(to: disk)
-    let unknown = await withCheckedContinuation { continuation in
-      reader.refresh(selected: second, state: nil) { continuation.resume(returning: $0) }
+    let unknown = try await bounded { @MainActor in
+      await withCheckedContinuation { continuation in
+        reader.refresh(selected: second, state: nil) { continuation.resume(returning: $0) }
+      }
     }
     #expect(unknown.usage != nil)
     #expect(!unknown.canShowBreakdown)
     let confirmed = try InstanceState(line: "state=confirmed current=7 boot=orange")
-    let latest = await withCheckedContinuation { continuation in
-      reader.refresh(selected: second, state: confirmed) { continuation.resume(returning: $0) }
+    let latest = try await bounded { @MainActor in
+      await withCheckedContinuation { continuation in
+        reader.refresh(selected: second, state: confirmed) { continuation.resume(returning: $0) }
+      }
     }
     #expect(latest.canShowBreakdown)
     #expect(latest.usage?.data.apparent == 8192)
@@ -190,13 +204,13 @@ struct InstanceStorageTests {
     // between scans even when the file's contents stay the same.
     let record = try Data(contentsOf: entry.folder.appending(path: InstanceRecord.fileName))
     let reader = readerForFixtures(store)
-    let measured = try #require(await reader.usage(entry, state: state))
+    let measured = try #require(try await bounded { await reader.usage(entry, state: state) })
     #expect(measured.total.apparent == Int64(record.count))
     #expect(measured.other == measured.total)
     #expect(measured.outsideDisks == measured.total)
     #expect(measured.disks.isEmpty)
     _ = try store.setAside(entry.folder)
-    let missing = await reader.usage(entry, state: state)
+    let missing = try await bounded { await reader.usage(entry, state: state) }
     #expect(missing == nil)
     let question = InstanceText.removal(kind: state.kind, usage: missing)
     #expect(question.contains("Emulatte couldn't measure the space"))
@@ -216,16 +230,20 @@ struct InstanceStorageTests {
     try record.write(in: live)
     var entries: [InstanceEntry] = []
     let reader = readerForFixtures(store)
-    let selected = await withCheckedContinuation { continuation in
-      reader.refresh(selected: record.id, state: nil, list: { entries = $0 }) {
-        continuation.resume(returning: $0)
+    let selected = try await bounded { @MainActor in
+      await withCheckedContinuation { continuation in
+        reader.refresh(selected: record.id, state: nil, list: { entries = $0 }) {
+          continuation.resume(returning: $0)
+        }
       }
     }
     #expect(entries.count == 2 && selected.selected == record.id)
     let entry = try #require(entries.first { $0.folder == dated })
     #expect(entry.instance == nil)
-    let row = try #require(await reader.usage(entry, state: nil))
-    let question = try #require(await reader.usage(entry, state: .init(kind: .oldLayout)))
+    let row = try #require(try await bounded { await reader.usage(entry, state: nil) })
+    let question = try #require(try await bounded {
+      await reader.usage(entry, state: .init(kind: .oldLayout))
+    })
     let recordBytes = Int64(try Data(contentsOf: dated.appending(path: InstanceRecord.fileName)).count)
     // Both scans must describe the dated copy.
     for usage in [row, question] {
@@ -258,7 +276,7 @@ struct InstanceStorageTests {
     try Data(repeating: 4, count: 65536).write(to: folder.appending(path: "userdata.img"))
     let entry = try #require(store.entries().first { $0.instance == other.id })
     let reader = readerForFixtures(store)
-    let measured = await reader.usage(entry, state: nil)
+    let measured = try await bounded { await reader.usage(entry, state: nil) }
     let usage = try #require(measured)
     #expect(usage.total.apparent >= 65536)
     let old = PlayerError(InstanceText.oldFolder, offersRemoval: true)
