@@ -46,16 +46,9 @@
     }
 
     package func removalPreview() throws -> Removal {
-      let defaults = UserDefaults.standard
-      return try preview { item in
-        if defaults.bool(forKey: "containsSaved." + Self.exclusion(item)) { return true }
-        var parent = item.deletingLastPathComponent()
-        while managed(parent) {
-          if defaults.bool(forKey: "saved." + Self.exclusion(parent)) { return true }
-          parent.deleteLastPathComponent()
-        }
-        return false
-      }
+      let domain = UserDefaults.standard.persistentDomain(forName: PlayerPaths.identifier) ?? [:]
+      let marks = domain.keys.filter { $0.hasPrefix("saved.") || $0.hasPrefix("containsSaved.") }
+      return try preview(saved: Set(marks), fingerprint: Self.exclusion)
     }
   }
 #endif
