@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CoreGraphics)
+  import CoreGraphics
+#endif
 
 /// The last two fields are absent on guests that predate display watches.
 package struct GuestDisplayState: Decodable, Sendable, Equatable {

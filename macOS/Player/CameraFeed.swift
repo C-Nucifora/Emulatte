@@ -45,6 +45,7 @@
  selects it at boot only when --cameras is present.
  */
 import AVFoundation
+import CoreGraphics
 import CoreImage
 import EngineClient
 import Foundation

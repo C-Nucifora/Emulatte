@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CoreGraphics)
+  import CoreGraphics
+#endif
 
 package struct DisplayPreset: Hashable, Sendable {
   package let name: String

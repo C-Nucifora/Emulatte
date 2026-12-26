@@ -214,3 +214,14 @@ class DependencyTests(unittest.TestCase):
                     continue
                 source = re.sub(r"(?m)^\s*//.*$", "", path.read_text())
                 self.assertIsNone(forbidden.search(source), f"Use CheckedJSON in {name}")
+
+    def test_swift_geometry_imports_core_graphics(self):
+        # Linux Foundation provides geometry methods that need CoreGraphics on macOS.
+        geometry = re.compile(r"\b(?:CGPoint|CGSize|CGRect|CGFloat|CGVector|CGAffineTransform)\b")
+        frameworks = re.compile(r"(?m)^[ \t]*import[ \t]+(?:CoreGraphics|AppKit|SwiftUI)\b")
+        for folder in ("Shared", "Runtime", "macOS", "Tests"):
+            for path in (ROOT / folder).rglob("*.swift"):
+                source = re.sub(r"//[^\n]*|/\*.*?\*/", " ", path.read_text(), flags=re.DOTALL)
+                if geometry.search(source):
+                    with self.subTest(path=path.relative_to(ROOT)):
+                        self.assertIsNotNone(frameworks.search(source), "Import CoreGraphics on macOS")

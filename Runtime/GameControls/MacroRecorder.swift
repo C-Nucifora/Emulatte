@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CoreGraphics)
+  import CoreGraphics
+#endif
 
 /// Records completed pointer gestures. Only the endpoints matter because a
 /// macro can play one straight line per swipe.
