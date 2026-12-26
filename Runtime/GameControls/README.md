@@ -132,22 +132,31 @@ Each app's Game menu has these items.
 | Item | Action | State |
 | --- | --- | --- |
 | Edit Game Controls… | Opens the editor, or brings it forward | Enabled while the app shows a frame and Android runs |
-| Enable Game Controls | Switches the mapping off and on | Check mark while the mapping is on. Disabled while the profile is empty |
-| Shake | Plays one default shake | Enabled while the app shows a frame, the mapping is on and the engine takes motion |
+| Place Game Controls… | Puts the handles over the live game | Needs a picture and at least one position to edit. Unavailable while recording a macro or saving. |
+| Enable Game Controls | Switches the mapping off and on | Check mark while the mapping is on. Disabled while placing controls or when the profile is empty |
+| Shake | Plays one default shake | Requires a frame, active mapping and engine motion support. Disabled while placing controls. |
 
-The second item has a tooltip that names the key above Tab. It has no key equivalent, because the session takes that key before the menu sees it.
+Enable Game Controls has a tooltip that names the key above Tab. It has no key equivalent, because the session takes that key before the menu sees it.
 
-The mapping's on or off state is saved under `usesGameControls` in the launcher's own defaults, as before. Saving controls in the editor switches the mapping on.
+The mapping's on or off state is saved under `usesGameControls` in the launcher's own defaults, as before. Saving in the separate editor switches the mapping on. Saving over the game keeps the current setting.
 
 ## The editor
 
-The editor opens in its own window with a blank canvas the same shape as the display. The panel can include protected content, so the editor receives only its dimensions. Use the game window beside it to line up the controls. Quitting the app or pressing the window's close button asks about unsaved changes.
+The editor opens in its own window with a blank canvas the same shape as the display. The panel can include protected content, so the editor receives only its dimensions. Quitting the app or pressing the window's close button asks about unsaved changes.
 
 Use Edit > Undo (Cmd-Z) and Edit > Redo (Shift-Cmd-Z) to step through changes. Edit > Delete (Cmd-Delete) removes the selected control. In a text field, these shortcuts edit the text. With no text selected, Cmd-Delete deletes back to the start of the line. File > Save (Cmd-S) writes the profile.
 
 When Android stops, the window keeps unsaved changes in `Controls/Drafts/<package>.json` without asking. Reopening the editor restores the changes and leaves the draft on disk. Save removes it after writing the profile. Revert and Discard remove it without changing the saved profile.
 
 Activities of one package share one draft. The editor checks the open file and its contents under the folder lock before removing or replacing it. If another launcher has written a newer draft, that file stays. An unreadable draft stays too, and the editor reports the problem. File operations run off the main thread. A close or quit during a save waits for the result.
+
+### Place controls over a game
+
+Choose **Game > Place Game Controls…** or click **Place in Game…** in the editor. The editor steps aside. The game keeps drawing under the controls. [ControlsPlacementView](../../macOS/Player/ControlsPlacementView.swift) uses only the picture rectangle. It never asks for a frame. [ControlPlacement](ControlPlacement.swift) maps the handles to the picture, leaving out any bars around it. A resize or a turn changes the display proportions without changing the profile.
+
+Drag a control or its resize handle. A swipe has a handle at each end. Each tap and swipe in a macro has its own step number. Tilt, shake and waits have no position. Tab and Shift-Tab move between handles, including ones that overlap. The arrow keys move the selected handle one point at a time. Hold Shift to move ten points. VoiceOver can select a handle by name and reads its position as percentages across and down.
+
+The game releases its keys, controller, pointer and touches on entry. While placing controls, the usual Save, Delete, Undo and Redo commands work on the same draft as the separate editor. **Done** and Escape end placement. They keep changes in the draft and bring the editor back if it was open or changes still need saving. Click in the game again before typing or using the controls.
 
 ### Recording a macro
 
