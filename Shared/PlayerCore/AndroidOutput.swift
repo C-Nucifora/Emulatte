@@ -21,7 +21,9 @@ package struct AndroidOutput: Sendable {
 
   package mutating func refresh(_ level: OutputLevel) { acknowledged = level }
 
-  package mutating func select(_ change: OutputLevel.Change, for id: UUID? = nil) {
+  package mutating func select(
+    _ change: OutputLevel.Change, for id: UUID? = nil, defaults: UserDefaults = .standard
+  ) {
     // The first command may already be on the wire. Keep just the latest
     // slider position behind it, in order with any intervening mute.
     if case .volume = change, let index = pending.indices.dropFirst().first(where: {
@@ -32,18 +34,20 @@ package struct AndroidOutput: Sendable {
     }
     pending.append(change)
     // Stop can cancel the wait for a reply at any time.
-    if let id { Self.save(wanted, for: id) }
+    if let id { Self.save(wanted, for: id, defaults: defaults) }
   }
 
   package enum Result { case accepted, refused, unknown }
 
-  package mutating func finish(_ result: Result, for id: UUID? = nil) {
+  package mutating func finish(
+    _ result: Result, for id: UUID? = nil, defaults: UserDefaults = .standard
+  ) {
     let change = pending.removeFirst()
     switch result {
     case .accepted: acknowledged.apply(change)
     case .refused:
       // A newer choice takes precedence over this refusal.
-      if let id { Self.save(wanted, for: id) }
+      if let id { Self.save(wanted, for: id, defaults: defaults) }
     case .unknown: break
     }
   }
