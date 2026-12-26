@@ -404,6 +404,40 @@ struct DataRemovalTests {
     }
   }
 
+  @Test func failedDatedMoveKeepsTheChoiceAfterRemovingTheCurrentCopy() throws {
+    try home { paths, store, trash in
+      let record = try store.create(release: nil)
+      let current = store.directory(record.id)
+      let dated = paths.instances.appending(path: "\(record.id) set aside 2026-12-24 10.30.00")
+      try files.copyItem(at: current, to: dated)
+      let suite = UUID().uuidString
+      let defaults = try #require(UserDefaults(suiteName: suite))
+      defer { defaults.removePersistentDomain(forName: suite) }
+      let choice = "accessibilitySharing.\(record.id).\(UUID())"
+      defaults.set("denied", forKey: choice)
+      let plan = try paths.preview()
+      let left = try plan.remove(android: true) { entry, confirmed, manager in
+        try store.remove(entry, state: { InstanceState(kind: .none) }, confirmed: confirmed,
+          holding: manager, defaults: defaults) { folder in
+          if entry.setAside != nil {
+            #expect(files.fileExists(atPath: trash.path))
+            throw PlayerError("Trash unavailable")
+          }
+          #expect(defaults.string(forKey: choice) == "denied")
+          try files.moveItem(at: folder, to: trash)
+          return trash
+        }
+      } trash: { _ in Issue.record("Unexpected move") } clear: { _ in
+        try plan.clearPreferences(suite, defaults: defaults, main: suite)
+      }
+      #expect(left.count == 1 && left[0].contains("Trash unavailable"))
+      #expect(!files.fileExists(atPath: current.path))
+      #expect(files.fileExists(atPath: dated.path))
+      #expect(plan.hasRemainingInstances)
+      #expect(defaults.string(forKey: choice) == "denied")
+    }
+  }
+
   @Test func reportKeepsTheLockAndCannotUnlinkAnotherHoldersFile() throws {
     try home { paths, _, _ in
       let plan = try paths.preview()
