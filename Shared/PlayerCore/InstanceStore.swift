@@ -297,6 +297,12 @@ public struct InstanceStore: Sendable {
     (try? FileManager.default.attributesOfItem(atPath: folder.path))?[.creationDate] as? Date
   }
 
+  /// Failure to enumerate is not proof that no other launcher owners exist.
+  package func launcherOwners() throws -> Set<String> {
+    let names = try FileManager.default.contentsOfDirectory(atPath: root.path)
+    return Set(names.filter { UUID(uuidString: $0) != nil }.map { root.appending(path: $0).path })
+  }
+
   /// Every folder that is an instance or was set aside, the ones in use first.
   public func entries() -> [InstanceEntry] {
     let names = (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? []
@@ -498,7 +504,7 @@ public struct InstanceStore: Sendable {
     let shared = try sharesPreferences(entry)
     return try InstanceRecord.moveWithoutSettings(in: entry) { folder in
       let restoreAccessibility = shared ? nil : try InstancePreferences.forget(
-        entry.originalID, defaults: defaults, stillPresent: entry.stillPresent)
+        entry.originalID, defaults: defaults, support: support, stillPresent: entry.stillPresent)
       do {
         // Recheck after the preference write, immediately before the move.
         try checkRemovalTarget(entry)
@@ -593,6 +599,6 @@ extension InstanceStore {
 extension InstanceRecord {
   /// For a folder that was set aside, whose name no longer is the instance's.
   static func decode(_ data: Data) -> InstanceRecord? {
-    return try? CheckedJSON(data, bytes: data.count).decode(InstanceRecord.self, dates: .iso8601)
+    try? checkSize(data).decode(InstanceRecord.self, dates: .iso8601)
   }
 }

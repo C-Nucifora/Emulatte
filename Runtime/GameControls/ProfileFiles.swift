@@ -15,6 +15,8 @@ package struct ProfileFiles: Sendable {
     self.drafts = drafts
   }
 
+  package struct LegacyImportFailure: Error {}
+
   /// An existing profile wins, including one saved between the check and
   /// the import of an earlier launcher's key layout.
   package func load(legacyData: Data?) async throws -> ControlProfile {
@@ -22,13 +24,15 @@ package struct ProfileFiles: Sendable {
       let current = try profiles.profile(for: package)
       let fallback = current?.profile ?? ControlProfile(name: title)
       guard current?.origin != .user, let legacyData else { return fallback }
-      let earlier = try ControlProfile(name: title, legacyData: legacyData)
-      guard !earlier.controls.isEmpty else { return fallback }
       do {
+        let earlier = try ControlProfile(name: title, legacyData: legacyData)
+        guard !earlier.controls.isEmpty else { return fallback }
         try profiles.save(earlier, for: package, replacing: false)
         return earlier
       } catch ProfileStoreError.alreadyExists {
         return try profiles.profile(for: package)?.profile ?? fallback
+      } catch {
+        throw LegacyImportFailure()
       }
     }
   }

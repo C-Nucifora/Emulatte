@@ -53,22 +53,31 @@ public struct LocationChoiceStore {
   static let key = "locationChoices"
   private let defaults: UserDefaults
 
-  public init(defaults: UserDefaults = .standard) {
+  private let support: URL
+
+  public init(defaults: UserDefaults = .standard, support: URL = PlayerPaths.support) {
     self.defaults = defaults
+    self.support = support
   }
 
   public subscript(instance: String) -> LocationChoice {
-    get { all[instance] ?? LocationChoice() }
+    get { saved.value?[instance] ?? LocationChoice() }
     nonmutating set {
-      var choices = all
+      let current = saved
+      guard current.canReplace else { return }
+      var choices = current.value ?? [:]
       choices[instance] = newValue
-      if let data = try? JSONEncoder().encode(choices) { defaults.set(data, forKey: Self.key) }
+      guard choices.count <= 4_096, let data = try? JSONEncoder().encode(choices),
+        data.count <= 4 << 20 else { return }
+      defaults.set(data, forKey: Self.key)
     }
   }
 
-  private var all: [String: LocationChoice] {
-    defaults.data(forKey: Self.key).flatMap {
-      try? CheckedJSON($0, bytes: $0.count).decode([String: LocationChoice].self)
-    } ?? [:]
+  var readable: Bool { saved.value != nil }
+
+  private var saved: SavedRecord<[String: LocationChoice]> {
+    .json(Self.key, defaults: defaults,
+          message: "Emulatte couldn’t read your location choices. Location sharing is off until you choose it again.",
+          bytes: 4 << 20, keys: 4_096, values: 32_768, support: support)
   }
 }

@@ -20,6 +20,20 @@ struct AndroidOutputTests {
   private let defaults = Defaults()
   private let id = UUID()
 
+  @Test func oversizedSoundUsesDefaultsUntilTheNextSave() {
+    let preferences = OutputPreferences(defaults: defaults)
+    var data = Data(#"{"muted":true}"#.utf8)
+    data.append(Data(repeating: 32, count: (64 << 10) - data.count))
+    defaults.set(data, forKey: OutputPreferences.key(id))
+    #expect(preferences.load(id).muted)
+    data.append(32)
+    defaults.set(data, forKey: OutputPreferences.key(id))
+    #expect(preferences.load(id) == OutputLevel())
+    #expect(defaults.data(forKey: OutputPreferences.key(id)) == data)
+    preferences.save(OutputLevel(muted: true), for: id)
+    #expect(preferences.load(id).muted)
+  }
+
   @Test func choicesFollowTheInstanceUntilRemoval() throws {
     let other = UUID()
     let preferences = OutputPreferences(defaults: defaults)

@@ -48,7 +48,7 @@ package final class AccessibilityConsent {
     "accessibilitySharing.\(managedInstance?.uuidString ?? "attached").\(status.instance)"
   }
 
-  private struct Choice {
+  struct Choice {
     let key: String
     let managed: UUID?
     let guest: UUID
@@ -57,15 +57,27 @@ package final class AccessibilityConsent {
     var allowed: Bool { UUID(uuidString: value) != nil }
     var suspended: Bool { value.hasPrefix("reverting-") }
 
+    static func preference(_ key: String, defaults: UserDefaults, support: URL = PlayerPaths.support)
+      -> SavedRecord<String>
+    {
+      .read(key, defaults: defaults,
+            message: "Emulatte couldn’t read your accessibility choice. Allow access again if you want to use it.",
+            support: support) { raw in
+        guard let text = raw as? String else { return nil }
+        if text == "denied" || text == "revoked" || UUID(uuidString: text) != nil { return text }
+        if text.hasPrefix("reverting-"), UUID(uuidString: String(text.dropFirst(10))) != nil { return text }
+        return nil
+      }
+    }
+
     static func saved(in defaults: UserDefaults) -> [Choice] {
-      defaults.dictionaryRepresentation().compactMap { key, value in
-        guard key.hasPrefix("accessibilitySharing."), let value = value as? String else {
-          return nil
-        }
+      defaults.dictionaryRepresentation().keys.compactMap { key in
+        guard key.hasPrefix("accessibilitySharing.") else { return nil }
         let parts = key.split(separator: ".", omittingEmptySubsequences: false)
         guard parts.count == 3, let guest = UUID(uuidString: String(parts[2])) else { return nil }
         let managed = UUID(uuidString: String(parts[1]))
         guard managed != nil || parts[1] == "attached" else { return nil }
+        guard let value = preference(key, defaults: defaults).value else { return nil }
         return Choice(key: key, managed: managed, guest: guest, value: value)
       }
     }
@@ -166,7 +178,9 @@ package final class AccessibilityConsent {
       guard inspection == token, !Task.isCancelled else { return false }
       status = current
       let choices = reconcile(current)
-      let saved = defaults.string(forKey: key(current))
+      let preference = Choice.preference(key(current), defaults: defaults)
+      guard preference.canReplace else { decision = .denied; return false }
+      let saved = preference.value
       if current.isRevoked || saved == "revoked" {
         defaults.set("revoked", forKey: key(current))
         decision = .revoked
@@ -241,7 +255,13 @@ package final class AccessibilityConsent {
     needsRevision = false
     let key = key(status)
     let choices = reconcile(status)
-    let saved = defaults.string(forKey: key)
+    let preference = Choice.preference(key, defaults: defaults)
+    guard preference.canReplace else {
+      pending = nil
+      decision = .denied
+      return decision
+    }
+    let saved = preference.value
     switch pending {
     case .requestManaged:
       pending = nil
@@ -296,7 +316,9 @@ package final class AccessibilityConsent {
     for choice in Choice.related(to: managedInstance, guest: status?.instance, in: defaults) {
       choice.withdraw(in: defaults, as: "denied")
     }
-    if let status { defaults.set("denied", forKey: key(status)) }
+    if let status, Choice.preference(key(status), defaults: defaults).canReplace {
+      defaults.set("denied", forKey: key(status))
+    }
     decision = .denied
     invalidate()
   }
@@ -307,17 +329,21 @@ package final class AccessibilityConsent {
     for choice in Choice.related(to: managedInstance, guest: status.instance, in: defaults) {
       choice.withdraw(in: defaults, as: "revoked")
     }
-    defaults.set("revoked", forKey: key(status))
+    if Choice.preference(key(status), defaults: defaults).canReplace {
+      defaults.set("revoked", forKey: key(status))
+    }
     needsRevision = true
     decision = .revoked
   }
 
   package func ready(attempt: UUID) -> Bool {
     guard attempt == self.attempt, decision == .allowed, let status else { return false }
+    let current = Choice.preference(key(status), defaults: defaults)
+    guard current.canReplace else { return false }
     if case .approved = pending {
       defaults.set(status.revision.uuidString, forKey: key(status))
       pending = nil
-    }
+    } else if current.value != status.revision.uuidString { return false }
     grant = attempt
     return true
   }

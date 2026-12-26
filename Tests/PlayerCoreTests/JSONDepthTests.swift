@@ -8,6 +8,9 @@ struct JSONDepthTests {
   func outsideBytes(_ opening: String) throws {
     let body = Data(String(repeating: opening, count: 513).utf8)
     #expect(throws: JSONScan.Failure.tooLarge) { try CheckedJSON(body, bytes: 16 << 20) }
+    for operation in ["list", "app.info", "displays", "obb.list", "image.info", "install"] {
+      #expect(throws: JSONScan.Failure.tooLarge) { try GuestReplyScan.check(body, operation: operation) }
+    }
     #expect(throws: VirtualDeviceError.invalidReply) { try VirtualDeviceReply.decode(body) }
     #expect(InstanceRecord.decode(body) == nil)
     let id = UUID()
@@ -20,8 +23,20 @@ struct JSONDepthTests {
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     try body.write(to: root.appending(path: InstanceRecord.fileName))
     #expect(throws: PlayerError.self) { try InstanceRecord.read(in: root) }
-    defaults.set(body, forKey: OutputPreferences.key(id))
+    for key in [HostStateStore.key, LocationChoiceStore.key, "launcherApps", "runtimeConfiguration",
+                OutputPreferences.key(id)] {
+      defaults.set(body, forKey: key)
+    }
+    let location = LocationChoiceStore(defaults: defaults, support: root)
+    let host = HostStateStore(defaults: defaults, support: root)
+    #expect(location[id.uuidString].mode == .off)
+    #expect(host[id].off == Set(GuestHostState.Item.allCases))
     #expect(OutputPreferences(defaults: defaults).load(id).muted == false)
+    let ledger = SavedRecord<[String: [String]]>.launcherLedger("launcherApps", defaults: defaults, support: root)
+    let runtime = SavedRecord<Int>.json(
+      "runtimeConfiguration", defaults: defaults, message: "", bytes: 64 << 10, support: root)
+    #expect(ledger.value == nil)
+    #expect(runtime.value == nil)
   }
 
   #if os(macOS)
