@@ -6,7 +6,10 @@ package struct AndroidOutput: Sendable {
   private var pending: [OutputLevel.Change] = []
   package var next: OutputLevel.Change? { pending.first }
   package var selected: OutputLevel {
-    pending.reduce(into: acknowledged) { $0.apply($1) }
+    // Follow the pointer during a drag. Show mute only once the engine agrees.
+    pending.reduce(into: acknowledged) { level, change in
+      if case .volume = change { level.apply(change) }
+    }
   }
 
   package init(_ level: OutputLevel) {
@@ -16,6 +19,14 @@ package struct AndroidOutput: Sendable {
   package mutating func refresh(_ level: OutputLevel) { acknowledged = level }
 
   package mutating func select(_ change: OutputLevel.Change) {
+    // The first command may already be on the wire. Keep just the latest
+    // slider position behind it, in order with any intervening mute.
+    if case .volume = change, let index = pending.indices.dropFirst().first(where: {
+      if case .volume = pending[$0] { return true }
+      return false
+    }) {
+      pending.remove(at: index)
+    }
     pending.append(change)
   }
 

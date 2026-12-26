@@ -37,11 +37,28 @@ struct AndroidOutputTests {
   @Test func readsEngineAnswers() {
     #expect(OutputLevel(reply: "gain=0.5 mute=on") == OutputLevel(gain: 0.5, muted: true))
     #expect(OutputLevel(reply: "gain=1 mute=off") == OutputLevel())
+    #expect(OutputLevel(reply: "gain=-0 mute=off")?.gain.sign == .plus)
+    let tiny = "0." + String(repeating: "0", count: 319) + "1"
+    #expect(OutputLevel(reply: "gain=\(tiny) mute=on")?.gain == Double(tiny))
     for reply in ["", "gain=0", "gain=1 mute=yes", "gain=1 mute=on extra", "gain=nan mute=on",
                   "gain=-0.1 mute=off", "gain=1.1 mute=on", "gain=inf mute=off", "gain= mute=off",
                   "gain=0 gain=1", "volume=1 mute=off"] {
       #expect(OutputLevel(reply: reply) == nil)
     }
+  }
+
+  @Test func onlyTheLatestDragPositionFollowsThePendingCommand() {
+    var output = AndroidOutput(OutputLevel())
+    output.select(.volume(0.8))
+    output.select(.volume(0.6))
+    output.select(.volume(0.4))
+    output.select(.volume(0.1))
+    #expect(output.selected.gain == 0.1)
+    output.finish(succeeded: true)
+    #expect(output.acknowledged.gain == 0.8)
+    output.finish(succeeded: true)
+    #expect(output.acknowledged.gain == 0.1)
+    #expect(output.next == nil)
   }
 
   @Test func failedChangesRestoreTheLastAnswer() {
@@ -53,6 +70,7 @@ struct AndroidOutputTests {
     output.finish(succeeded: false)
     #expect(output.selected.gain == 0.5)
     output.select(.mute(true))
+    #expect(!output.selected.muted)
     output.finish(succeeded: false)
     #expect(output.selected == OutputLevel(gain: 0.5))
   }
