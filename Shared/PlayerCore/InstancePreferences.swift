@@ -6,13 +6,26 @@ package enum InstancePreferences {
   package static let clipboard = "clipboardSyncInstances"
   package static let notifications = "notificationInstances"
 
+  package static func sharing(
+    _ key: String, defaults: UserDefaults = .standard, support: URL = PlayerPaths.support
+  ) -> SavedRecord<Set<String>> {
+    .read(key, defaults: defaults,
+          message: "Emulatte couldn’t read your sharing choices. Turn sharing on again if you want to use it.",
+          support: support) { raw in
+      guard let ids = raw as? [String], ids.allSatisfy({ UUID(uuidString: $0) != nil }) else {
+        return nil
+      }
+      return Set(ids)
+    }
+  }
+
   @discardableResult
   static func forget(
     _ id: UUID, defaults: UserDefaults, stillPresent: () -> Bool = { true }
   ) throws -> () -> Void {
     for key in [clipboard, notifications] {
-      guard let saved = defaults.stringArray(forKey: key), saved.contains(id.uuidString) else { continue }
-      defaults.set(saved.filter { $0 != id.uuidString }, forKey: key)
+      guard let saved = sharing(key, defaults: defaults).value, saved.contains(id.uuidString) else { continue }
+      defaults.set(saved.subtracting([id.uuidString]).sorted(), forKey: key)
     }
     // Leave other instances' choices intact, including keys from newer builds.
     for key in [LocationChoiceStore.key, HostStateStore.key] {

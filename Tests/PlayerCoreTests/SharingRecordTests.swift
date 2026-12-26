@@ -35,6 +35,25 @@ struct SharingRecordTests {
     for file in files { #expect(try Data(contentsOf: file) == damaged) }
   }
 
+  @Test func malformedSharingChoicesNeverGrantAccess() throws {
+    let name = UUID().uuidString
+    let root = FileManager.default.temporaryDirectory.appending(path: name)
+    let defaults = try #require(UserDefaults(suiteName: name))
+    defer {
+      defaults.removePersistentDomain(forName: name)
+      try? FileManager.default.removeItem(at: root)
+    }
+    for key in [InstancePreferences.clipboard, InstancePreferences.notifications] {
+      defaults.set([name, "broken"], forKey: key)
+      let record = InstancePreferences.sharing(key, defaults: defaults, support: root)
+      #expect(record.value == nil)
+      #expect(record.canReplace)
+      #expect(defaults.stringArray(forKey: key) == [name, "broken"])
+    }
+    let directory = root.appending(path: "Recovered Settings")
+    #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).count == 2)
+  }
+
   @Test func preferenceByteBoundary() throws {
     let name = UUID().uuidString
     let root = FileManager.default.temporaryDirectory.appending(path: name)

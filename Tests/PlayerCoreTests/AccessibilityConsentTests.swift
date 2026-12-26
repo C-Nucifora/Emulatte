@@ -15,6 +15,20 @@ struct AccessibilityConsentTests {
 
   private let first = GuestAccessibilityStatus(instance: UUID(), revision: UUID(), revoked: false)
 
+  @Test func damagedConsentIsPreservedWithoutGrantingAccess() throws {
+    try withDefaults { defaults in
+      let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+      defer { try? FileManager.default.removeItem(at: root) }
+      let key = "accessibilitySharing.attached.\(first.instance)"
+      defaults.set("invalid", forKey: key)
+      let saved = AccessibilityConsent.Choice.preference(key, defaults: defaults, support: root)
+      #expect(saved.value == nil)
+      #expect(saved.canReplace)
+      let directory = root.appending(path: "Recovered Settings")
+      #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).count == 1)
+    }
+  }
+
   @Test func olderStatusRepliesCanOmitEitherSwitchField() throws {
     let identity = #""instance":"\#(first.instance)","revision":"\#(first.revision)""#
     func decode(_ flags: String) throws -> GuestAccessibilityStatus {

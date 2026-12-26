@@ -142,7 +142,13 @@ final class NotificationRelay: NSObject, ObservableObject, UNUserNotificationCen
           turnOff(Self.androidAccess)
           return
         }
-        if let instance { remembered.insert(instance) }
+        if let instance {
+          guard InstancePreferences.sharing(Self.instancesKey).canReplace else {
+            status = Self.off
+            return
+          }
+          remembered.insert(instance)
+        }
         follow(guest)
       } catch {
         guard run == self.run else { return }
@@ -159,8 +165,11 @@ final class NotificationRelay: NSObject, ObservableObject, UNUserNotificationCen
   }
 
   private var remembered: Set<String> {
-    get { Set(UserDefaults.standard.stringArray(forKey: Self.instancesKey) ?? []) }
-    set { UserDefaults.standard.set(newValue.sorted(), forKey: Self.instancesKey) }
+    get { InstancePreferences.sharing(Self.instancesKey).value ?? [] }
+    set {
+      guard InstancePreferences.sharing(Self.instancesKey).canReplace else { return }
+      UserDefaults.standard.set(newValue.sorted(), forKey: Self.instancesKey)
+    }
   }
 
   /// A lost permission also forgets the choice. Restoring it later must not
