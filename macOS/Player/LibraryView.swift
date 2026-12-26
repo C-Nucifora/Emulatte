@@ -112,18 +112,26 @@ struct LibraryView: View {
     .onChange(of: errors, initial: true) { updateAlert() }
     .onChange(of: showingError) { if !showingError { alertClosed() } }
     .alert(shownError?.title ?? "", isPresented: $showingError, presenting: shownError) { failure in
-      switch failure.recovery {
-      case .page(let page) where model.page != page:
-        Button("Show \(page.rawValue)") { model.page = page }
-      case .system where session.hasControl:
-        Button("Show Android System", action: model.openSystem)
-      case .refresh where session.ready:
-        Button("Refresh Applications", action: model.refresh)
-      default: EmptyView()
+      if let recovery = recoveryButton(for: failure) {
+        recovery
+        Button("Not Now", role: .cancel) {}
+      } else {
+        Button("OK", role: .cancel) {}
       }
-      Button("OK", role: .cancel) {}
     } message: { failure in
       Text(failure.message)
+    }
+  }
+
+  private func recoveryButton(for failure: LibraryFailure) -> Button<Text>? {
+    switch failure.recovery {
+    case .page(let page) where model.page != page:
+      Button("Show \(page.rawValue)") { model.page = page }
+    case .system where session.hasControl:
+      Button("Show Android System", action: model.openSystem)
+    case .refresh where session.ready:
+      Button("Refresh Applications", action: model.refresh)
+    default: nil
     }
   }
 

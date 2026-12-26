@@ -330,6 +330,14 @@ def exercise(driver, output, home, stack, send_input):
               and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted")
     if send_input:
         check_grid(manager, ["Lime", "Plum", *extra.split()], tool, wait)
+        refuse_list = Path(str(trace) + ".refuse-list")
+        refuse_list.touch()
+        tool("click", manager, "Refresh")
+        wait("Refresh error offers recovery and Not Now",
+             lambda: "Couldn’t refresh Applications" in texts("manager")
+             and {"Show Android System", "Not Now"} <= set(json.loads(tool("buttons", manager))))
+        refuse_list.unlink()
+        tool("dismiss-alert", manager, "Couldn’t refresh Applications", "Not Now")
     if hosted:
         check(json.loads(session.read_text())["manager"] == manager, "Wrong session owner")
         installer.review(manager, tool, wait, texts)

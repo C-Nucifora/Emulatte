@@ -345,7 +345,7 @@ def walk(driver, program, output, home, stack):
         wait("The other manager blocked startup",
              lambda: {message, "Android Runtime needs attention"} <= set(texts()) and "OK" in buttons())
         try:
-            tool("dismiss-alert", manager, message)
+            tool("dismiss-alert", manager, message, "OK")
         except subprocess.CalledProcessError:
             print("Buttons after the failed dismissal", buttons())
             print("Texts after the failed dismissal", texts())
