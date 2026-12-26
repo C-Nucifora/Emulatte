@@ -60,7 +60,7 @@ While Android runs and the Runtime page is visible, the app checks space once a 
 
 ## The app's record
 
-`Instance.json` is the app's own. The engine leaves it alone.
+The settings file, `Instance.json`, belongs to Emulatte. The engine leaves it alone. Emulatte checks the file before opening an instance, including at startup. It must be a regular file owned by this Mac account. Emulatte refuses a symbolic link or a file with another hard link, even if an earlier version opened it. It also refuses to move that folder to the Trash.
 
 ```json
 {

@@ -667,6 +667,34 @@ struct InstanceStoreTests {
     }
   }
 
+  @Test(arguments: [true, false])
+  func linkedSettingsCannotBeOpenedOrRemoved(symbolic: Bool) throws {
+    try withStore { store in
+      let record = try store.create(release: nil)
+      let folder = store.directory(record.id)
+      let file = folder.appending(path: InstanceRecord.fileName)
+      let outside = store.support.appending(path: "original")
+      let manager = FileManager.default
+      try manager.moveItem(at: file, to: outside)
+      if symbolic {
+        try manager.createSymbolicLink(at: file, withDestinationURL: outside)
+      } else {
+        try manager.linkItem(at: outside, to: file)
+      }
+      let entry = try #require(store.entries().first)
+      #expect(entry.record == nil)
+      let failure = #expect(throws: PlayerError.self) { try store.record(of: record.id) }
+      #expect(failure?.message == InstanceText.unsafeRecord)
+      #expect(throws: PlayerError.self) {
+        try store.remove(entry, state: { InstanceState(kind: .confirmed) }) { _ in
+          Issue.record("Moved a linked settings file")
+          return nil
+        }
+      }
+      #expect(try Data(contentsOf: outside) == Data(contentsOf: file))
+    }
+  }
+
   @Test func unreadableRecordChangesAndConflictsStopRemoval() throws {
     try withStore { store in
       let id = try store.create(release: nil).id
