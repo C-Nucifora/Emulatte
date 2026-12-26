@@ -378,18 +378,48 @@ steps on that display. A click followed by `hidden` means Compose applied
 the change. Both `outer` and `inner` mean the fixture set both surface
 packages. An empty trace is inconclusive. These observations omit app text.
 
-- **swipe** requires user 0 with no credential or SIM lock. The stock image
-  normally disables swipe. The test guest alone includes `SwipeLock`, run
-  by adb shell with its existing [power permission](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/packages/Shell/AndroidManifest.xml#215).
-  The helper asks Android to [force a nonsecure keyguard](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/packages/SystemUI/src/com/android/systemui/keyguard/KeyguardViewMediator.java#2713).
-  A successful show request does not guarantee a visible keyguard. On
-  timeout the runner reports the last state, whether the show call returned
-  and Android's lock screen disabled setting. A hidden keyguard leaves
-  sharing untested.
-  It checks the keyguard before and after a new watch and a harmless action
-  on a nonexistent node. Expect `sharing: paused` on swipe-enabled images
-  and `sharing: allowed` on the stock image because of the documented
-  first-boot exception. The runner dismisses the screen even on failure.
+- **swipe** requires user 0 without a credential or SIM lock. The runner
+  reads the framework default and effective policy without changing either.
+  The lab-only `SwipeLock` helper uses the shell's existing [power permission](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/packages/Shell/AndroidManifest.xml#215)
+  to [request a nonsecure keyguard](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/packages/SystemUI/src/com/android/systemui/keyguard/KeyguardViewMediator.java#2713).
+  If both values are true and the keyguard stays hidden, expect
+  `swipe lock screen unreachable on this image: lock screen disabled by default`.
+  That verdict says nothing about sharing. If a keyguard appears, the runner
+  checks a new watch and a harmless action on a missing node, then dismisses
+  the keyguard even on failure. Expect `sharing: paused` on swipe-enabled
+  images. The stock image's first-boot exception can produce `sharing: allowed`
+  on a forced nonsecure keyguard.
+
+  Cross-check on a disposable guest before running the headless case.
+  Start with the display awake. Confirm user 0 and an empty credential,
+  then open Android's security settings.
+
+  ```sh
+  adb -s "$SERIAL" shell am get-current-user
+  adb -s "$SERIAL" shell locksettings verify --user 0
+  adb -s "$SERIAL" shell am start -a android.settings.SECURITY_SETTINGS
+  ```
+
+  Open **Screen lock** and choose **Swipe** if offered. Record whether it
+  was available. Read both values, sleep, wait for the display to turn off,
+  then wake it and check the helper before touching the display.
+
+  ```sh
+  adb -s "$SERIAL" shell cmd overlay lookup --user 0 android android:bool/config_disableLockscreenByDefault
+  adb -s "$SERIAL" shell locksettings get-disabled --user 0
+  APK=$(adb -s "$SERIAL" shell pm path org.local.emulatte.guest | sed 's/^package://')
+  adb -s "$SERIAL" shell input keyevent KEYCODE_SLEEP
+  # Wait for the display to turn off.
+  adb -s "$SERIAL" shell input keyevent KEYCODE_WAKEUP
+  adb -s "$SERIAL" shell "CLASSPATH=$APK app_process / org.local.emulatte.guest.SwipeLock state"
+  adb -s "$SERIAL" shell wm dismiss-keyguard
+  adb -s "$SERIAL" shell locksettings verify --user 0
+  ```
+
+  Keep both booleans, the visible result, `hidden` or `swipe`, both
+  credential checks and the headless case's JSON rows. A visible lock
+  screen contradicts the stock assumption. Report it even if the helper
+  disagrees or the automated case could not reproduce it.
 - **install-locked** requires a clean stock guest with no probe, pending probe
   session or installer on display 0. It uses the same temporary PIN as the
   lock case, wakes Android without unlocking and sends the bundled probe

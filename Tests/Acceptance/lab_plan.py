@@ -4,7 +4,7 @@ import shlex
 
 from lab_cases import CASES, PACKAGE, form_cases, launch_command
 from lab_pin import LISTENER, broadcast, pin_command, start_worker
-from lab_sharing import SERVICE, SERVICES, swipe_command
+from lab_sharing import SERVICE, SERVICES, SWIPE_DEFAULT, SWIPE_POLICY, swipe_command
 
 DISPLAY = "<panel>"
 PAGE = ("<browser>", "http://127.0.0.1:<guest-port>/<random-path>")
@@ -191,6 +191,8 @@ def preview(args):
             print("# Require revocation, a new revision, a disabled watch and a refused stale grant.")
             shell("settings", "get", "secure", SERVICES)
         elif name == "swipe":
+            shell(*SWIPE_DEFAULT)
+            shell(*SWIPE_POLICY)
             shell("pm", "path", SERVICE)
             launch("blank")
             print("# Connect and poll the helper for a hidden, nonsecure keyguard.")
@@ -200,7 +202,7 @@ def preview(args):
             adb(*swipe_command("<guest-apk>", "state"))
             adb(*swipe_command("<guest-apk>", "state"))
             shell("wm", "dismiss-keyguard")
-            print("# On timeout also check locksettings get-disabled --user 0.")
+            print("# If still hidden and both policies disable swipe, report it as unreachable.")
             print("# Poll until hidden. Check the watch resumes if it paused.")
             adb(*swipe_command("<guest-apk>", "state"))
     print("# Stop the fixture, restore the trace tag and remove the panel.")
