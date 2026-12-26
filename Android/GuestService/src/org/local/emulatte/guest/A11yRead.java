@@ -7,7 +7,9 @@ final class A11yRead {
     private final int mDisplay;
     private final A11yEditor mEditor = A11yEditor.current();
     private final boolean mMaskAll;
-    private A11yNode.Key mCandidate;
+    private A11yNode.Key mMatch;
+    private boolean mCompose;
+    private boolean mCut;
 
     A11yRead(int display) {
         this(display, false);
@@ -30,9 +32,10 @@ final class A11yRead {
             windows.forEach(A11yRead::maskFields);
             return A11yTree.build(windows, ids, cut);
         }
-        A11yNode.Key key = mEditor.mark(mDisplay, windows);
-        // Missing views can make a match look unique.
-        mCandidate = cut ? null : key;
+        A11yNode field = mEditor.mark(mDisplay, windows);
+        mMatch = field == null ? null : field.key;
+        mCompose = field != null && field.compose;
+        mCut = cut;
         return A11yTree.build(windows, ids, cut);
     }
 
@@ -49,7 +52,16 @@ final class A11yRead {
             schedule.rejected(now);
             return false;
         }
-        if (!schedule.confirm(mCandidate, mEditor.on(mDisplay), work, ids, now)) {
+        // A revealed Compose field can lose its only signal as soon as focus moves.
+        // Protect the first exact match even if another part of the tree was cut. A
+        // second field seen under the same editor must still pass the settled check.
+        if (mMatch != null && mEditor.firstMatch() && mCompose
+                && mEditor.on(mDisplay) == A11yEditor.State.PASSWORD && ids.markSecret(mMatch)) {
+            // Overflow changed the policy for fields already encoded.
+            schedule.request(now);
+            return false;
+        }
+        if (!schedule.confirm(mCut ? null : mMatch, mEditor.on(mDisplay), work, ids, now)) {
             return false;
         }
         schedule.accepted(now, mMaskAll);
