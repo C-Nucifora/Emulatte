@@ -241,7 +241,7 @@ public struct GuestFiles: Sendable {
     // also protects a file created while the transfer is in progress.
     var stage = destination.deletingLastPathComponent().appending(
       path: ".\(UUID().uuidString)", directoryHint: .notDirectory)
-    let fd = open(stage.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+    let fd = Darwin.open(stage.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
     guard fd >= 0 else { throw fileError() }
     let output = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
     do {
