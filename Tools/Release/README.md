@@ -283,7 +283,7 @@ The Android tests also run these scripts on Linux and in CI, with stand-ins for 
 
 An ad hoc test bundle passed verification with a signed Android public key, image sequence floor 1 and rollback floor 1796428801. A command-line probe in place of the app executable installed a signed test package from local files, found the bundled engine and renderer, prepared a software boot and released both locks. It stopped before starting a VM.
 
-On 26 December 2026 an agent [started Android through the packaged app's windows](../../Docs/FirstRun.md#results-from-26-december-2026). It selected the developer engine, renderer and development image folder in file panels and created a 64 GiB instance. We still need to check the first run with the release engine and the download from a server.
+On 26 December 2026 a test run [started Android through the packaged app's windows](../../Docs/FirstRun.md#results-from-26-december-2026). It selected the developer engine, renderer and development image folder in file panels and created a 64 GiB instance. We still need to check the first run with the release engine and the download from a server.
 
 Waiting for the certificate.
 

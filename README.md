@@ -32,7 +32,7 @@ On 26 December 2026 we ran a development image headless from the command line wi
 
 ### 26 December 2026 on a Mac
 
-For the first time, an agent started Android through the packaged app's windows. The [run on an M3 Pro](Docs/FirstRun.md#results-from-26-december-2026) used the developer engine and a development image. The agent installed a calculator and a notes app from APKs. Both opened in their own windows with their own Dock icons and took touch input. Typing and scrolling worked in the notes app. Resizing and rotating a window changed the app's layout.
+For the first time, Android started through the packaged app's windows. The [run on an M3 Pro](Docs/FirstRun.md#results-from-26-december-2026) used the developer engine and a development image. It installed a calculator and a notes app from APKs. Both opened in their own windows with their own Dock icons and took touch input. Typing and scrolling worked in the notes app. Resizing and rotating a window changed the app's layout.
 
 We found five faults in this session.
 
