@@ -44,17 +44,24 @@ extension GuestClient {
   ) async throws {
     let request = AccessibilityRequest(op: "a11y.watch", grant: grant, display: display)
     try await accessibilityRequest(request) { socket in
-      guard case .ready? = try await AccessibilityReply.read(socket).event else {
-        throw GuestError.invalidReply
-      }
-      await receive(.ready)
-      while let event = try await AccessibilityReply.read(socket).event {
-        if case .ready = event { throw GuestError.invalidReply }
-        await receive(event)
-        if case .disconnected = event { return }
-      }
-      throw GuestError.invalidReply
+      try await Self.readAccessibilityEvents(
+        read: { try await AccessibilityReply.read(socket).event }, receive: receive)
     }
+  }
+
+  // Await delivery on the main actor before starting another read on this watch.
+  static func readAccessibilityEvents(
+    read: @Sendable () async throws -> GuestAccessibilityEvent?,
+    receive: @MainActor @Sendable (GuestAccessibilityEvent) -> Void
+  ) async throws {
+    guard case .ready? = try await read() else { throw GuestError.invalidReply }
+    await receive(.ready)
+    while let event = try await read() {
+      if case .ready = event { throw GuestError.invalidReply }
+      await receive(event)
+      if case .disconnected = event { return }
+    }
+    throw GuestError.invalidReply
   }
 
   public func accessibilityAction(
