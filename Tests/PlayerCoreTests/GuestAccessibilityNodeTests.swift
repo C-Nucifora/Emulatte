@@ -107,6 +107,18 @@ struct GuestAccessibilityNodeTests {
     #expect(offered.menu.isEmpty && text.value == value)
   }
 
+  @Test func skipsOversizedSpansBeforeCopyingText() throws {
+    let emoji = String(repeating: "😀", count: 2048)
+    let text = try node("""
+      "role":"text","value":"\(emoji)x",
+      "links":[{"start":0,"end":4097,"action":1},{"start":0,"end":4096,"action":2}],
+      "actions":[{"id":1,"label":"Long"},{"id":2,"label":"Exact"}]
+      """)
+    let offered = GuestAccessibilityActions(text)
+    #expect(offered.incomplete && offered.links.map(\.text) == [emoji])
+    #expect(offered.menu.allSatisfy { $0.name != "Long" })
+  }
+
   @Test func reservesStandardCommandsBeforeCappingTheMenu() throws {
     let apps = (1...200).map { #"{"id":\#($0),"label":"Action \#($0)"}"# }.joined(separator: ",")
     let control = try node("""

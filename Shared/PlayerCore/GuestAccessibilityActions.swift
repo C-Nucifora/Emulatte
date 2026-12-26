@@ -14,6 +14,7 @@ package struct GuestAccessibilityActions: Sendable {
   }
 
   private static let linkLimit = 64
+  private static let linkLengthLimit = 4096
   private static let menuLimit = 64
   package private(set) var links: [Link] = []
   package private(set) var menu: [MenuItem] = []
@@ -56,6 +57,11 @@ package struct GuestAccessibilityActions: Sendable {
       guard let action = targets[span.action], span.start >= 0, span.start < span.end,
         span.end <= length else { continue }
       let range = NSRange(location: span.start, length: span.end - span.start)
+      // Repeated spans can otherwise copy the entire reply for every link.
+      guard range.length <= Self.linkLengthLimit else {
+        incomplete = true
+        continue
+      }
       guard let indices = Range(range, in: value) else { continue }
       guard links.count < Self.linkLimit else {
         incomplete = true
