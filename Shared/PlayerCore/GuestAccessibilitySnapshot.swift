@@ -109,6 +109,22 @@ public struct GuestAccessibilitySnapshot: Decodable, Sendable {
       kept.append(try GuestAccessibilityNode(from: items.superDecoder(), budget: &budget))
     }
     if !items.isAtEnd { omitted = true }
+    // Older guests could copy another editor's description or entered text into
+    // a field's name. Check the original strings before changing any references.
+    if kept.contains(where: { $0.labeledBy != nil }) {
+      let editors = Dictionary(
+        kept.lazy.filter { $0.role.isField }.map { ($0.id, ($0.label, $0.value, $0.hint)) },
+        uniquingKeysWith: { first, _ in first })
+      for index in kept.indices {
+        guard let id = kept[index].labeledBy, let (name, value, hint) = editors[id] else { continue }
+        kept[index].labeledBy = nil
+        if kept[index].role.isField, kept[index].id != id, let label = kept[index].label,
+          label == value || label == name || label == hint
+        {
+          kept[index].label = nil
+        }
+      }
+    }
     if kept.count >= AccessibilityBudget.levels || omitted {
       // Match AccessibilityTree's first visit in reading order, even for repeated IDs.
       var indices = Dictionary(kept.indices.map { (kept[$0].id, $0) }, uniquingKeysWith: { first, _ in first })

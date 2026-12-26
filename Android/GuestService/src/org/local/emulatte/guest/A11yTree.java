@@ -96,7 +96,7 @@ final class A11yTree {
     private void resolveLabels() {
         Map<A11yNode.Key, Item> visible = new HashMap<>();
         for (Item item : mItems) {
-            if (!item.node.isSecret() && !item.node.isWindow()) {
+            if (!item.node.isSecret() && !item.node.isWindow() && !A11yRole.isField(item.role)) {
                 visible.put(item.node.key, item);
             }
         }
