@@ -216,6 +216,7 @@ final class A11yReader {
         node.error = string(info.getError());
         node.description = string(info.getContentDescription());
         node.title = string(info.getPaneTitle());
+        node.containerTitle = string(info.getContainerTitle());
         node.hint = string(info.getHintText());
         node.state = string(info.getStateDescription());
         node.tooltip = string(info.getTooltipText());

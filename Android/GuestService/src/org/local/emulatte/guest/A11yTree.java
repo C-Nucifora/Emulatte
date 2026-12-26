@@ -31,6 +31,8 @@ final class A11yTree {
         String role;
         boolean truncated;
         String label;
+        String paneTitle;
+        String containerTitle;
         String value;
         String hint;
         String state;
@@ -143,7 +145,8 @@ final class A11yTree {
             case "group", "unknown", "image", "text" -> true;
             default -> false;
         };
-        return plain && !node.focusable && !node.checkable && !node.item && node.range == null
+        return plain && !node.heading && isBlank(node.containerTitle)
+                && !node.focusable && !node.checkable && !node.item && node.range == null
                 && node.live == 0 && node.expanded == A11yNode.UNKNOWN
                 && node.customActions.isEmpty()
                 // Android offers this one on every view.
@@ -191,6 +194,10 @@ final class A11yTree {
         if (item.label == null) {
             item.label = nonBlank(item, node.title);
         }
+        if (!node.isWindow()) {
+            item.paneTitle = nonBlank(item, node.title);
+        }
+        item.containerTitle = nonBlank(item, node.containerTitle);
         item.hint = nonBlank(item, isBlank(node.hint) && node.showingHint ? node.text : node.hint);
         item.state = nonBlank(item, node.state);
         if (isBlank(node.error)) {

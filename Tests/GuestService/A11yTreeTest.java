@@ -567,6 +567,37 @@ final class A11yTreeTest {
                     + "{\"id\":2,\"role\":\"button\",\"bounds\":[0,0,100,200],\"children\":[]}]",
                     A11yJson.body(build(node)));
         });
+        test("landmarks: keep the control role and separate both titles from its label", () -> {
+            A11yNode button = text(1, "Details");
+            button.className = "android.widget.Button";
+            button.heading = true;
+            button.title = "Account";
+            button.containerTitle = "Preferences";
+            String body = A11yJson.body(build(button));
+            check(body.contains("\"role\":\"button\"") && body.contains("\"heading\":true"));
+            check(body.contains("\"label\":\"Details\""));
+            check(body.contains("\"paneTitle\":\"Account\""));
+            check(body.contains("\"containerTitle\":\"Preferences\""));
+            button.password = true;
+            body = A11yJson.body(build(button));
+            check(!body.contains("Details") && !body.contains("Account"));
+            check(!body.contains("Preferences") && !body.contains("heading"));
+        });
+        test("landmarks: an empty container keeps its title and a window has no pane", () -> {
+            A11yNode container = view(1);
+            container.containerTitle = "x".repeat(A11yTree.MAX_STRING_BYTES + 1);
+            A11yNode root = window(container);
+            root.title = "Android System";
+            A11yTree.Snapshot snapshot = A11yTree.build(List.of(root), new A11yIds(), false);
+            String body = A11yJson.body(snapshot);
+            equal(2, snapshot.nodes().size());
+            check(body.contains("Android System") && !body.contains("paneTitle"));
+            check(snapshot.nodes().get(1).truncated && snapshot.truncated());
+            equal(A11yTree.MAX_STRING_BYTES, snapshot.nodes().get(1).containerTitle.length());
+            A11yNode heading = view(2);
+            heading.heading = true;
+            check(A11yJson.body(build(heading)).contains("\"heading\":true"));
+        });
         test("json: every optional field", () -> {
             A11yNode node = text(1, "ab");
             node.editable = node.focused = node.selected = node.checkable = node.item = true;
