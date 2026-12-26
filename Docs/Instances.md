@@ -60,11 +60,25 @@ Neither option repairs damaged disks, converts an old layout or changes the key 
 
 ## Space on this Mac
 
-Android Runtime shows how much space the selected instance uses. Expand the total to see Android data, system images, the previous version kept for going back and other files. Data disk capacity is the size Android sees. A new 64 GiB disk can take very little space on the Mac.
+Android Runtime shows how much space the selected instance uses. Expand the total to see Android data, system images, the previous version kept for going back and other files. The data disk can grow as you install apps and save files. A new instance can use much less space on the Mac than the capacity shown for that disk.
 
 [InstanceStorage.swift](../Shared/PlayerCore/InstanceStorage.swift) reads file metadata without taking the instance lock. It records both the file length and the space allocated on disk (`st_blocks` in 512-byte units). It counts hard links once. On the same volume, files with the same nonzero clone ID share a data stream. The total counts that stream once, against the current version first. After a write the versions can still share some blocks. When disks of the same name in different versions may still share blocks, Emulatte shows an upper bound. Sharing with the download store alone doesn't affect the total. These numbers measure the instance's files. They don't predict how much space removing a folder would free.
 
-While Android runs and the Runtime page is visible, the app checks space once a minute. Opening the breakdown and changes to the disk-full warning also refresh it. The picker lists the instances before the scan starts. After 10 seconds without a result, the app reports that it couldn't measure the space. You can check another instance. Until the timed-out scan finishes, another request for the same instance returns immediately without a result. The app doesn't queue a new scan. Without a current state from the engine it shows only the total. Capacity and space in use both use decimal units like the Finder. The capacity row also shows the value from setup in GiB, for example 68.72 GB (64 GiB).
+While Android runs and the Runtime page is visible, the app checks space once a minute. Opening the breakdown and changes to the disk-full warning also refresh it. The picker lists the instances before the scan starts. After 10 seconds without a result, the app reports that it couldn't measure the space. You can check another instance. Until the timed-out scan finishes, another request for the same instance returns immediately without a result. The app doesn't queue a new scan. Without a current state from the engine it shows only the total. Capacity and space in use both use decimal units like the Finder. The same units appear in **Manage Instances** and in the question before a folder moves to the Trash.
+
+### Android storage
+
+Choose 16, 32, 64, 128, 256 or 512 GB at setup. The suggested 64 GB includes Android itself. On the images tested in the lab, that leaves a data disk with a capacity of 61.20 GB. **Storage for apps and data** shows that file's capacity after the first start.
+
+Existing disks keep their size, including across updates. An older 64 GiB data disk is 68,719,476,736 bytes. Finder shows about 68.72 GB. Android continues to show 128 GB total and can report about 60 GB used even on a fresh disk. Old setup choices in GiB don't carry over to the next new instance.
+
+Android 17 adds the filesystem sizes of [`/data` and `/system`](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/os/storage/StorageManager.java#1427) and [rounds up](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/os/FileUtils.java#1406) to a standard size. [StorageStatsService](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/usage/java/com/android/server/usage/StorageStatsService.java#269) uses that total through 512 GB. [Settings](https://android.googlesource.com/platform/packages/apps/Settings/+/refs/tags/android-17.0.0_r2/src/com/android/settings/deviceinfo/StorageDashboardFragment.java#389) subtracts free space, including cache Android can reclaim, to show how much is in use.
+
+At first start Emulatte subtracts the `system` partition's `image_size` from the chosen total in bytes and leaves another 1,000,000,000 bytes for growth. An update can bring a larger system image while keeping the same data disk. The engine takes whole GiB, so Emulatte rounds the remainder down. With a 64 GB choice and a 1,180,057,600-byte system image the engine gets `--data-size-gib 57` and creates a 61,203,283,968-byte file. If the system grows by more than the space left for it, Android can still round up to a larger total.
+
+Emulatte reads up to 64 KiB of `vbmeta_system.img`, the engine's metadata limit. It uses only the `system` entry. If the size is missing or unusable, Emulatte allows 2,000,000,000 bytes for the system plus the same 1,000,000,000 bytes for updates. It records both numbers in `engine.log`. The largest system image across twelve lab sets was 1,180,057,600 bytes. The extra room allows for larger development builds. If an image exceeds the allowance, Android can round up again. The engine still makes all its usual boot checks.
+
+When the app has an engine reply for the selected instance, **Collect Diagnostics** includes the data disk capacity in bytes as `data-size` in `engine.json`. With no matching reply it leaves the field out. See the [lab checks for 64 GB and 128 GB](../Tests/Lab/README.md#check-android-storage).
 
 ## The app's record
 
@@ -193,7 +207,7 @@ The app decides before it downloads anything. `UpdateDecision.decide` takes the 
 
 Cancel ends the engine's command with SIGTERM, and kills it after 5 seconds. An error or cancellation can come after the engine has switched disks. The app discards the old update offer and asks for `state` again after setup ends, even if the Runtime page has closed. A failed start, including a busy manager lock, also refreshes the selected instance.
 
-Each word of exit 80, and exit 78, 79 and 81, has a message in `UpdateText.explain(update:)`. The messages go by the word alone. The engine's reason is never shown, because it can name a folder under the person's account. When `no-space` includes the bytes needed and the bytes free, the app shows both in GiB. If the volume filled during the copy, the engine may have no counts to report.
+Each word of exit 80, and exit 78, 79 and 81, has a message in `UpdateText.explain(update:)`. The messages go by the word alone. The engine's reason is never shown, because it can name a folder under the person's account. When `no-space` includes the bytes needed and the bytes free, the app shows both in Finder units. If the volume filled during the copy, the engine may have no counts to report.
 
 **The old package.** It goes when the new one is published in the store, which is before `update` runs. Going back never needs it, because the engine keeps the old images in its own folder until the confirm. After a way back the store therefore holds the package of the release that was sent back. A new instance made then would start from that release.
 
