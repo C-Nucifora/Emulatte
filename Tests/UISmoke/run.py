@@ -277,6 +277,9 @@ def exercise(driver, output, home, stack, send_input):
     first_boot = events()[0]
     check(not first_boot["allowLocalNetwork"], "Unexpected --allow-local-network on first start")
     tool("menu", manager, "Open Library")
+    android = {"Start Android", "Stop Android", "Pause Android", "Android Settings",
+               "Keep Android Ready", "Open at Login"}
+    wait("Library Android menu", lambda: android <= set(json.loads(tool("bar", manager, "Android"))))
     hosted = (os.environ.get("GITHUB_ACTIONS") == "true"
               and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted")
     if hosted:

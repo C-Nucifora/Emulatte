@@ -9,7 +9,6 @@ final class MenuBar: NSObject, NSMenuDelegate {
   private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
   private let memory = BackgroundMemory()
   private var phaseWatch: AnyCancellable?
-  private var changingLogin = false
   private var session: RuntimeManager { library.model.session }
 
   init(library: LibraryDelegate) {
@@ -101,7 +100,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
     }
 
     menu.addItem(.separator())
-    let keep = add("Keep Android ready", #selector(toggleReady), target: self)
+    let keep = add("Keep Android ready", #selector(LibraryDelegate.toggleReady))
     keep.isEnabled = state.local || state.keepReady
     keep.state = state.keepReady ? .on : .off
     if !state.local {
@@ -111,9 +110,9 @@ final class MenuBar: NSObject, NSMenuDelegate {
     } else {
       note("Pauses 10 seconds after the last window closes.")
     }
-    let login = add("Open at login", #selector(toggleLogin(_:)), target: self)
+    let login = add("Open at login", #selector(LibraryDelegate.toggleLogin))
     login.state = BackgroundLogin.enabled ? .on : .off
-    login.isEnabled = !changingLogin
+    login.isEnabled = !library.model.changingLogin
     menu.addItem(.separator())
     add("Quit Emulatte", #selector(NSApplication.terminate(_:)), target: NSApp).keyEquivalent = "q"
   }
@@ -139,22 +138,5 @@ final class MenuBar: NSObject, NSMenuDelegate {
 
   @objc private func freeMemory() {
     session.background.handle(.freeMemory(underPressure: memory.underPressure), session: session)
-  }
-
-  @objc private func toggleReady() {
-    let background = session.background
-    background.keepReady.toggle()
-    if background.keepReady && !session.settings.isConfigured { library.settings() }
-    background.handle(background.keepReady ? .prepare : .activityChanged, session: session)
-  }
-
-  @objc private func toggleLogin(_ sender: NSMenuItem) {
-    guard !changingLogin else { return }
-    changingLogin = true
-    let turningOn = sender.state != .on
-    Task {
-      await BackgroundLogin.setEnabled(turningOn)
-      changingLogin = false
-    }
   }
 }
