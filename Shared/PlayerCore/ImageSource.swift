@@ -22,9 +22,6 @@ public struct ImageSource: Sendable {
   /// Only the instance that asked for it may use the answer.
   var recovered: (id: UUID, release: InstanceRecord.Release)?
 
-  private static let folder = "ImageStore"
-  private static let testFolder = "TestImageStore"
-
   /// Any program can set the environment of an app it opens, or of every app this
   /// Mac user opens later. A Developer ID build therefore ignores the override.
   init?(
@@ -49,7 +46,7 @@ public struct ImageSource: Sendable {
       fromEnvironment = false
     }
     testing = fromEnvironment
-    root = support.appending(path: fromEnvironment ? Self.testFolder : Self.folder)
+    root = (fromEnvironment ? PlayerData.Support.testImages : .images).inFolder(support)
     guard let manifest = URL(string: url), manifest.lastPathComponent == "manifest.json",
       manifest.query == nil, manifest.fragment == nil, !pins.isEmpty,
       let keys = try? pins.map({ try P256.Signing.PublicKey(pemRepresentation: $0) }),
@@ -121,8 +118,8 @@ public struct ImageSource: Sendable {
     of images: URL, source: ImageSource?, support: URL = PlayerPaths.support
   ) throws -> ImageRelease? {
     let path = images.standardizedFileURL.path
-    guard [folder, testFolder].contains(where: {
-      support.appending(path: "\($0)/Images").standardizedFileURL.path == path
+    guard [PlayerData.Support.images, .testImages].contains(where: {
+      $0.inFolder(support).appending(path: "Images").standardizedFileURL.path == path
     }) else { return nil }
     guard let source, source.images.standardizedFileURL.path == path,
       let release = try source.installed(verifyingSystemImages: true), try source.accepts(release)

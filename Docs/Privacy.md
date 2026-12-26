@@ -91,3 +91,47 @@ For a full removal, turn off **Android > Open at Login** in the library. The sam
 | `~/Library/Logs/DiagnosticReports` | This installation's Emulatte, PlayerLauncher, avo-vmm and avo-vmm-dev crash reports |
 
 Check saved diagnostics, exported files and original image folders separately. Stop any external engine before removing its data folder.
+
+## Uninstall
+
+Open the library and choose **Emulatte > Remove All Emulatte Data…** before
+moving Emulatte to the Trash. Review the sizes and stop Android if asked.
+Cancel keeps the data. Removal affects every local instance for this Mac
+account. After Emulatte quits, drag the app to the Trash. Dragging the app
+alone cannot run the cleanup command.
+
+In this table, support means `~/Library/Application Support/Emulatte`. A
+launcher key is 32 lowercase hexadecimal characters. The preference domains
+are `org.local.emulatte` and `org.local.emulatte.launcher.h<key>`.
+
+| Location | What happens |
+| --- | --- |
+| Support, `Instances/<UUID>` and folders with a set-aside date | Move to Trash with the instance record, disks, update files, locks and logs. These include the engine, console, kernel and Android logs and the last exit and version records. Emptying the Trash permanently removes them. |
+| `~/Applications/Emulatte/<key>` | Move generated app bundles, icons and staging files to Trash. Keep unrelated files. macOS manages Launch Services registrations and Spotlight results. They may take time to disappear. |
+| Support, `ImageStore` and `TestImageStore` | Delete downloaded Android images, manifests, chunks and unfinished downloads. Keep images, keys, renderers and engines you selected elsewhere. |
+| Support, `Controls` and `Window-<domain>.json` | Delete game profiles, drafts and window positions. Export profiles first if you want to keep them. |
+| Support, `Session.json`, its partial writes, `Displays`, `Manager.lock` and `Launchers.lock` | Delete session records, the accessibility grant and display and app lock files after shutdown. |
+| `~/Library/Preferences/<domain>.plist` and `~/Library/Saved Application State/<domain>.savedState` | Clear app and launcher defaults, including window settings, sharing choices, saved locations and the launcher list. Delete saved window state. |
+| `~/Library/Caches/<domain>` | Delete app and launcher caches, including GPU files and GetApps installers. |
+| The account's temporary folder | Delete Emulatte's marked `ap.XXXXXX` runtime folders, including control, vsock and optional console sockets, the boot public key and frame names. Delete leftover `emulatte-engine-`, `emulatte-key-` and `emulatte-diagnostics-` folders ending in a UUID. Keep unmarked and externally supplied runtime folders. |
+| Shared memory | Normal engine shutdown releases frame buffers named `/avo.<pid>.<display>.<generation>`. Emulatte also cleans up known names on engine exit. Removal never guesses names from old process IDs. |
+| Login and notifications | Turn off Open at Login and clear Emulatte notifications. macOS keeps its own background item history and permission records. |
+| Shared folder and exports | Leave the originals, received files, screenshots, movies, exported profiles and diagnostics archives where you saved them. The folder choice lasts for one session. Emulatte saves no bookmark or Keychain item. |
+| `~/Library/Logs/DiagnosticReports` and the system log | Leave macOS crash reports and system logs alone. Emulatte reads reports for diagnostics and does not maintain a separate Library/Logs folder. |
+
+To do this by hand, stop Android, quit Emulatte and its launchers, then use
+**Finder > Go > Go to Folder** to visit the locations above. Move the listed
+folders and files to the Trash. Check for other files before removing their
+parents. Use `defaults delete org.local.emulatte` in Terminal and repeat
+`defaults delete` with each full launcher domain shown in Preferences.
+Use `open "$TMPDIR"` to inspect temporary files. Only remove a socket folder
+with the `.emulatte-runtime` marker. Remove any Dock shortcuts yourself.
+Check the Trash before emptying it. Restoring a folder does not restore
+preferences that were cleared.
+
+In **System Settings > General > Login Items & Extensions**, remove Emulatte
+from Open at Login. Clear its alerts in Notification Centre. An app cannot
+erase system permission records. In **System Settings > Privacy & Security**,
+turn off access for Emulatte and its launchers under the relevant permissions,
+including Camera, Microphone, Location Services and Local Network. Review
+**System Settings > Notifications** separately.
