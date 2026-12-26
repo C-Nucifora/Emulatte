@@ -2,6 +2,7 @@ import Darwin
 import EngineClient
 import Foundation
 import Hypervisor
+import RecordIO
 
 private let instanceStore = InstanceStore(support: PlayerPaths.support)
 
@@ -62,19 +63,28 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
     testing ? "testRuntimeConfiguration" : "runtimeConfiguration"
   }
 
+  private static func read(_ key: String, in defaults: UserDefaults) -> SavedRecord<Self> {
+    .json(key, defaults: defaults,
+          message: "Emulatte reset processors, memory, storage and display to their defaults. Check them in Runtime before starting Android.",
+          bytes: RecordFile.small)
+  }
+
   public static func saved(testing: Bool = false, in defaults: UserDefaults = .standard) -> Self? {
-    func read(_ key: String) -> Self? {
-      defaults.data(forKey: key).flatMap { try? CheckedJSON($0, bytes: $0.count).decode(Self.self) }
+    switch read(key(testing: testing), in: defaults) {
+    case .valid(let saved): return saved
+    case .damaged: return Self()
+    case .missing: break
     }
-    if let saved = read(key(testing: testing)) { return saved }
-    guard testing, var settings = read(key(testing: false)) else { return nil }
+    guard testing, case .valid(var settings) = read(key(testing: false), in: defaults) else { return nil }
     settings.images = nil
     settings.selection = nil
     return settings
   }
 
   public func save(testing: Bool = false, in defaults: UserDefaults = .standard) {
-    if let data = try? JSONEncoder().encode(self) {
+    if Self.read(Self.key(testing: testing), in: defaults).canReplace,
+      let data = try? JSONEncoder().encode(self), data.count <= RecordFile.small
+    {
       defaults.set(data, forKey: Self.key(testing: testing))
     }
   }

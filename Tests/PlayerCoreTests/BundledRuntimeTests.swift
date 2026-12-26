@@ -18,6 +18,24 @@
       }
     }
 
+    @Test func oversizedMetadataIsOptionalButTheKeyIsRequired() throws {
+      try withFakeApp { fake in
+        var data = Data(repeating: 32, count: 1 << 20)
+        try data.write(to: fake.key)
+        let bundled = try #require(BundledRuntime(app: fake.app))
+        let key = try RuntimeChecks.publicKey(fake.key, bundled: bundled)
+        #expect(key == data)
+        data.append(32)
+        try data.write(to: fake.key)
+        try data.write(to: fake.renderer.appending(path: "source.properties"))
+        try data.write(to: fake.app.appending(path: "Contents/Info.plist"))
+        let changed = try #require(BundledRuntime(app: fake.app))
+        #expect(changed.version == nil)
+        #expect(changed.rendererVersion == nil)
+        #expect(throws: PlayerError.self) { try RuntimeChecks.publicKey(fake.key, bundled: changed) }
+      }
+    }
+
     @Test func aBundleWithoutBothPartsHasNoDefaults() throws {
       try withFakeApp { fake in
         try files.removeItem(at: fake.renderer)

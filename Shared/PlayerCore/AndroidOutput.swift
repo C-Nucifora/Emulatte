@@ -1,5 +1,6 @@
 import EngineClient
 import Foundation
+import RecordIO
 import Synchronization
 
 package struct AndroidOutput: Sendable {
@@ -92,9 +93,11 @@ package struct OutputPreferences {
   }
 
   private func persisted(_ id: UUID) -> OutputLevel {
-    guard let data = defaults.data(forKey: Self.key(id)),
-      let saved = try? CheckedJSON(data, bytes: data.count).decode(Saved.self)
-    else { return OutputLevel() }
+    guard let data = defaults.data(forKey: Self.key(id)) else { return OutputLevel() }
+    guard let saved = try? RecordFile.smallValue(Saved.self, data: data) else {
+      RecordFile.logOnce("Could not read the saved Android sound settings.")
+      return OutputLevel()
+    }
     var level = OutputLevel(muted: saved.muted ?? false)
     if let gain = saved.gain, (0...1).contains(gain) { level.gain = gain }
     return level

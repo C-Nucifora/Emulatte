@@ -47,8 +47,19 @@ struct WindowPlacementStoreTests {
     await first.finish().value
     let snapshot = try Data(contentsOf: file)
     #expect(try JSONDecoder().decode(WindowPlacement.self, from: snapshot) == changed)
+    var padded = Data(old.utf8)
+    padded.append(Data(repeating: 32, count: (64 << 10) - padded.count))
+    try padded.write(to: file)
+    #expect(launcher().load() == original)
+    padded.append(32)
+    try padded.write(to: file)
+    #expect(launcher().load() == changed)
+    #expect(try Data(contentsOf: file) == padded)
     try FileManager.default.removeItem(at: file)
     #expect(launcher().load() == changed)
+    defaults.set(padded, forKey: WindowStateKeys.placement(for: app))
+    #expect(launcher().load() == nil)
+    #expect(defaults.data(forKey: WindowStateKeys.placement(for: app)) == padded)
   }
 
   @Test func customDensityBelongsToTheAppAndPreservesItsLockedFrame() async throws {

@@ -2,6 +2,7 @@ import Darwin
 import FileLocks
 import Foundation
 import Synchronization
+import RecordIO
 
 /// The manager advertises a session only after Android answers its first request.
 /// The record contains no executable paths, APKs or credentials.
@@ -79,7 +80,7 @@ public struct SessionRecord: Codable, Sendable {
     let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
     var info = stat()
     guard fstat(fd, &info) == 0, isPrivate(info, type: S_IFREG),
-      let data = try? file.readToEnd(), let record = decode(data),
+      let data = try? RecordFile.read(file, limit: RecordFile.small), let record = decode(data),
       isPrivate(record.runtime, type: S_IFDIR)
     else { return nil }
     // Same rule as RuntimeConfiguration.validate. The folder's mode protects the sockets.
@@ -102,11 +103,11 @@ public struct SessionRecord: Codable, Sendable {
 
   /// Enough for the manager to recognise its own record. Use `trusted` before connecting.
   static func current(at url: URL) -> SessionRecord? {
-    (try? Data(contentsOf: url)).flatMap(decode)
+    (try? RecordFile.read(url, limit: RecordFile.small)).flatMap(decode)
   }
 
   private static func decode(_ data: Data) -> SessionRecord? {
-    guard let record = try? CheckedJSON(data, bytes: data.count).decode(Self.self),
+    guard let record = try? RecordFile.smallValue(Self.self, data: data),
       record.manager > 1, kill(record.manager, 0) == 0, record.runtime.isFileURL
     else { return nil }
     return record
