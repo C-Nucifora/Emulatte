@@ -88,6 +88,7 @@ final class RuntimeManager: NSObject, ObservableObject {
   @Published private(set) var record: SessionRecord?
   @Published private(set) var hasControl = false
   @Published private(set) var diskWarning: String?
+  @Published private(set) var spaceReturnNotice: String?
   /// The instance that stopped the last start. Cleared by the next one.
   @Published private(set) var damagedInstance: URL?
   /// Removing that instance is a sensible way out, as for one in the old layout.
@@ -171,7 +172,18 @@ final class RuntimeManager: NSObject, ObservableObject {
   }
   var ownsEngine: Bool { plan?.process != nil }
   var engineIdentity: EngineIdentity? { plan?.identity }
-  func engineStats() async throws -> EngineStats? { try await control?.stats() }
+  func engineStats() async throws -> EngineStats? {
+    guard let control else { return nil }
+    let stats = try await control.stats()
+    // The engine stops trying on this volume for the rest of this run.
+    if control === self.control, spaceReturnNotice == nil,
+      let message = gates.spaceReturnMessage(
+        enabled: instanceFeatures.returnFreeSpace, unsupported: stats.punchUnsupported)
+    {
+      spaceReturnNotice = message
+    }
+    return stats
+  }
   var enginePID: pid_t? {
     guard let process = plan?.process, process.isRunning else { return nil }
     return process.processIdentifier
@@ -1113,6 +1125,7 @@ final class RuntimeManager: NSObject, ObservableObject {
   private func disconnect() {
     gates = RuntimeGates(engine: [], image: [])
     instanceFeatures = InstanceFeatures()
+    spaceReturnNotice = nil
     camera.disconnect()
     connection?.cancel()
     cancelClockSync()
