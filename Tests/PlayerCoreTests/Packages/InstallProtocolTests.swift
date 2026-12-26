@@ -3,6 +3,7 @@
   import Foundation
   import Synchronization
   import Testing
+  import TestSupport
 
   @testable import PlayerCore
 
@@ -104,12 +105,12 @@
               try await client.install(archive, prompt: prompt)
             }
             defer { install.cancel() }
-            var requests = received.makeAsyncIterator()
-            _ = await requests.next()
+            try await bounded { try #require(await received.first { _ in true } != nil) }
             let other = try PackageArchive(url: second)
             #expect(other.summary.packageName != archive.summary.packageName)
             install.cancel()
-            await expectError(CancellationError()) { try await install.value }
+            let result = try await bounded { await install.result }
+            #expect(throws: CancellationError.self) { try result.get() }
           })
       }
     }
@@ -361,8 +362,6 @@
 
     @Test func cancellingGameDataClosesTheUploadBeforeTheLastByte() async throws {
       let chunk = 1 << 20
-      let (sent, signal) = AsyncStream.makeStream(of: Void.self)
-      let resume = DispatchSemaphore(value: 0)
       try await withGame(
         files: [ZipFile("Android/obb/\(playerPackage)/main.obb", Data(count: chunk + 1))],
         listing: #"{"v":1,"ok":true,"files":[]}"#,
@@ -377,23 +376,23 @@
           }
         ]
       ) { client, archive in
-        let install = Task {
-          defer { signal.finish() }
-          try await client.install(archive) { bytes in
-            if bytes == chunk {
-              signal.yield()
-              resume.wait()
+        // Cancel on the progress callback itself, before it can send the final byte.
+        let upload = Mutex<Task<Void, any Error>?>(nil)
+        let install = upload.withLock { pending in
+          let task = Task {
+            try await client.install(archive) { bytes in
+              if bytes == chunk { upload.withLock { $0.take() }?.cancel() }
             }
           }
+          pending = task
+          return task
         }
-        var iterator = sent.makeAsyncIterator()
-        _ = await iterator.next()
-        install.cancel()
-        resume.signal()
+        defer { upload.withLock { $0.take() }?.cancel() }
         do {
-          try await install.value
+          try await bounded { try await install.value }
           Issue.record("Expected a cancelled game data transfer.")
         } catch let failure as GameDataFailure {
+          #expect(upload.withLock { $0 == nil })
           #expect(failure.reason == .cancelled)
           #expect(failure.confirmed == 0)
           #expect(failure.file == "main.obb")

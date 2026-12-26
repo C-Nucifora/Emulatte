@@ -1,5 +1,6 @@
 #if os(macOS)
   import Testing
+  import TestSupport
 
   @testable import PlayerCore
 
@@ -254,14 +255,18 @@
             defer { received.finish() }
             try await client.watchNotifications { received.yield($0) }
           }
-          var iterator = events.makeAsyncIterator()
-          let first = await iterator.next()
-          watch.cancel()
-          await expectError(CancellationError()) { try await watch.value }
-          guard case .ready? = first, case nil = await iterator.next() else {
-            Issue.record("Expected only the ready event before cancellation.")
-            return
+          defer { watch.cancel() }
+          let result = try await bounded {
+            var iterator = events.makeAsyncIterator()
+            let first = await iterator.next()
+            watch.cancel()
+            let result = await watch.result
+            guard case .ready? = first, case nil = await iterator.next() else {
+              throw GuestPeerError("Expected only the ready event before cancellation.")
+            }
+            return result
           }
+          #expect(throws: CancellationError.self) { try result.get() }
         })
     }
   }

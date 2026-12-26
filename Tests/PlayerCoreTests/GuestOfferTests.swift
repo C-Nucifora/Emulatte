@@ -2,6 +2,7 @@
   import Foundation
   import Synchronization
   import Testing
+  import TestSupport
 
   @testable import PlayerCore
 
@@ -109,17 +110,16 @@
         let file = folder.appending(path: "video.bin")
         let size = 8 << 20
         try Data(count: size).write(to: file)
-        let (events, started) = AsyncStream.makeStream(of: Void.self)
-        let cancelled = DispatchSemaphore(value: 0)
+        let sending = Mutex<Task<Void, any Error>?>(nil)
         try await withGuest(
           script: { guest in
-            defer { started.finish() }
             try guest.expectRequest([
               "v": 1, "op": "file.import", "name": "video.bin", "size": size,
             ])
             _ = try guest.read(1)
-            started.yield()
-            cancelled.wait()
+            // Cancel before the guest reads another byte, without blocking its thread.
+            guard let task = sending.withLock({ $0 }) else { throw GuestPeerError("No import.") }
+            task.cancel()
             do {
               _ = try guest.read(size - 1)
               throw GuestPeerError("The import finished despite cancellation.")
@@ -128,16 +128,17 @@
             }
           },
           test: { client in
-            let task = Task {
-              defer { started.finish() }
-              try await GuestOfferSession(guest: client).send(
-                .files([file]), package: "com.example.video", display: 12)
+            let task = sending.withLock { pending in
+              let task = Task {
+                try await GuestOfferSession(guest: client).send(
+                  .files([file]), package: "com.example.video", display: 12)
+              }
+              pending = task
+              return task
             }
-            var iterator = events.makeAsyncIterator()
-            _ = await iterator.next()
-            task.cancel()
-            cancelled.signal()
-            await expectError(CancellationError()) { try await task.value }
+            defer { task.cancel() }
+            let result = try await bounded { await task.result }
+            #expect(throws: CancellationError.self) { try result.get() }
           })
       }
     }
