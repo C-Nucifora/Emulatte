@@ -68,7 +68,7 @@ The folder can also contain `kernel.log`, `console.log`, `engine.log`, older cop
 
 The ZIP skips both logcat files. **Include Android logs with app names, account names and anything apps print** starts off. It requests up to five minutes of app, system and crash messages while Android is running and unlocked. Check Android System for a permission prompt. Android remembers your answer for one minute.
 
-Android accepts one log request at a time. Emulatte waits up to 60 seconds. Wait another 60 seconds after the reader reports its final size, even if it found no messages. If the reader stops before reporting the size, wait 360 seconds. If the guest service dies during collection, the six minutes start when it restarts. Sleep doesn't count.
+Android accepts one log request at a time. Emulatte waits up to 60 seconds. If the reader reported its final size, even for no messages, wait 60 seconds after the request ends. If the reader stops before reporting the size, wait 360 seconds. If the guest service dies during collection, the six minutes start when it restarts. Sleep doesn't count.
 
 Review up to 512 KiB of filtered text for `android.log` before choosing **Save…**. If the log is unavailable, you can still choose **Save Without Log…**. You can cancel before saving.
 
