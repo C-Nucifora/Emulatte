@@ -24,7 +24,11 @@ enum Diagnostics {
       var bundle = await snapshot(
         includeApps: flags.contains("--include-apps"), includeCrashes: flags.contains("--include-crashes"))
       if let record = SessionRecord.current(), let service = record.service {
-        bundle.report = try? await report(from: service, manager: record.manager)
+        do {
+          bundle.report = try await report(from: service, manager: record.manager)
+        } catch {
+          bundle.reportProblem = error as? DiagnosticsBundle.EngineReport.Problem ?? .noAnswer
+        }
       }
       try await bundle.save(to: output, replacing: flags.contains("--replace"))
     case "--inspect":
