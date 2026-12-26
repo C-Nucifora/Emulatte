@@ -72,9 +72,12 @@ private struct AndroidAccessibilitySettings: View {
       access.canTurnOff
         ? "Sharing is allowed and will resume when you turn on VoiceOver or Switch Control."
         : "Turn on VoiceOver or Switch Control to choose whether to share Android text and controls."
+    case .paused: "Android is paused. Open an app or Android System to continue."
     case .checking: "Checking Android accessibility permission…"
     case .unsupported: "Update Android to share text and controls with this Mac."
-    case .unavailable: "Android couldn’t confirm sharing permission, so check that Android is running."
+    case .unavailable:
+      "Android couldn't confirm sharing permission. Emulatte keeps trying. If this continues, restart Android."
+    case .failed: "Android couldn’t confirm sharing permission. Restart Android and try again."
     case .asking: "Waiting for your permission."
     case .off:
       access.canRequest
