@@ -99,14 +99,20 @@ whose instance folder is gone has to offer to remove itself. The Dock is not
 part of this check. A copy of a launcher outside its folder has to say so and
 leave the original alone.
 
+When an Accessibility read fails, the driver keeps looking for the requested
+control. A partial list can confirm a match. Checks for missing controls or
+an exact set of apps require a complete list. On timeout the walk counts
+failed reads by command and attribute and includes the role and title when
+macOS supplies them.
+
 ## What a pass means
 
 * The first start omits `--allow-local-network`. The driver turns on local
   network access in Sharing and restarts the same instance. The simulator
   receives the flag on the second start. It does not route network traffic.
-* With input enabled, the first boot lists eight apps. The driver requests
+* With input enabled, the first boot lists eleven apps. The driver requests
   widths of 1,100 and 720 points. It checks that the library widens, narrows
-  and fits the eight buttons into fewer columns. It reads their positions
+  and fits the eleven buttons into fewer columns. It reads their positions
   through Accessibility.
   It also declines **Show Android System** with **Not Now** after a failed refresh.
 * On the hosted Mac, the driver sends two local APKS files to the running
@@ -325,7 +331,10 @@ from one trace, including input on the wrong display.
   Command-Delete leaves **p** with the caret after **Ta** and **Tp** with
   **a** selected. Command-Z restores **Tap** each time.
 * On the second boot, Apple and Berry are in Games. Lime and Plum are in
-  Other. Up and Down cross the heading. The driver checks each focus change
+  Other. The driver checks every app name after excluding known controls.
+  It logs the static text, groups and headings on the Applications page once
+  and saves them in `library-elements.json`. The heading data is diagnostic.
+  Up and Down cross the heading. The driver checks each focus change
   before sending another Tab. Return opens Plum at the end of the second row.
 * In **Search apps**, the arrow keys leave Plum selected. Typing **lu**
   leaves only Plum visible. Return leaves the library in front, and clearing

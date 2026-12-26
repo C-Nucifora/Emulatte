@@ -10,11 +10,11 @@ PACKAGE = "org.example.emulatte.fixture"
 
 
 def review(manager, tool, wait, texts, simulator):
-    def buttons():
-        return set(json.loads(tool("buttons", manager)))
+    def buttons(*, presence=False):
+        return set(json.loads(tool("buttons", manager, presence=presence)))
 
     def ready(blocked):
-        details = texts("manager")
+        details = texts("manager", presence=not blocked)
         # The simulated API 37 guest selects the API 32 variant of both archives.
         expected = {PACKAGE, "Unknown (1)", "32", "35", "base.apk"}
         if not expected.issubset(details) or not any(t.startswith("APKS ") for t in details):
@@ -41,7 +41,8 @@ def review(manager, tool, wait, texts, simulator):
                 lambda title: title == "Android System")
         question = "Android is asking you to confirm the installation in the Android System window."
         wait("Installer points to the question",
-             lambda: question in texts("manager") and "Show Android System" in buttons())
+             lambda: question in texts("manager", presence=True)
+             and "Show Android System" in buttons(presence=True))
 
     def install():
         wait("Android System closed before install", closed)
@@ -49,7 +50,7 @@ def review(manager, tool, wait, texts, simulator):
         tool("click", manager, "Install…")
         wait("Locked install refused before a question",
              lambda: closed() and ready(False)
-             and any("The transfer will start over." in t for t in texts("manager")))
+             and any("The transfer will start over." in t for t in texts("manager", presence=True)))
         simulator.call("test.installLock", locked=False)
 
         tool("click", manager, "Install…")
@@ -57,18 +58,18 @@ def review(manager, tool, wait, texts, simulator):
         simulator.call("test.confirmInstall", confirm=False)
         wait("Android declined and the installer released the window",
              lambda: closed() and ready(False)
-             and "Installation was cancelled in Android." in texts("manager"))
+             and "Installation was cancelled in Android." in texts("manager", presence=True))
 
         tool("click", manager, "Install…")
         pending()
         tool("close", manager, "Android System")
         wait("Installer offers to reopen the pending question",
-             lambda: closed() and "Show Android System" in buttons()
-             and any(t.startswith("Reopen Android System") for t in texts("manager")))
+             lambda: closed() and "Show Android System" in buttons(presence=True)
+             and any(t.startswith("Reopen Android System") for t in texts("manager", presence=True)))
         tool("click", manager, "Show Android System")
         pending()
         simulator.call("test.confirmInstall", confirm=True)
-        wait("Installed", lambda: "Installed" in texts("manager") and not closed())
+        wait("Installed", lambda: "Installed" in texts("manager", presence=True) and not closed())
         # A window reopened by hand belongs to the person after installation.
         tool("close", manager, "Android System")
         wait("Android System closed after installation", closed)

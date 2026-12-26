@@ -152,10 +152,10 @@ def walk(driver, program, output, home, stack):
     session = support / "Session.json"
     log = stack.enter_context((output / "updates-player.log").open("w"))
 
-    sample_reads = {}
+    reads = observations.ReadLog()
 
-    def tool(*args):
-        return observations.invoke(driver, env, *args, reads=sample_reads)
+    def tool(*args, presence=False):
+        return observations.invoke(driver, env, *args, reads=reads, presence=presence)
 
     # A test image source keeps settings of its own. These name the engine and the key.
     settings = dict(mode="managed", executable=ENGINE.as_uri(), avbKey=releases.android.as_uri(),
@@ -191,17 +191,18 @@ def walk(driver, program, output, home, stack):
         return [json.loads(line) for line in trace.read_text().splitlines(keepends=True)
                 if line.endswith("\n")]
 
-    def buttons():
-        return json.loads(tool("buttons", manager))
+    def buttons(*, presence=False):
+        return json.loads(tool("buttons", manager, presence=presence))
 
-    def texts():
-        return json.loads(tool("texts", manager))
+    def texts(*, presence=False):
+        return json.loads(tool("texts", manager, presence=presence))
 
     def wait(description, test, seconds=60):
         deadline = time.monotonic() + seconds
+        reads.errors.clear()
         while time.monotonic() < deadline:
             check(process.poll() is None, f"The manager exited early with {process.returncode}")
-            sample_reads.clear()
+            reads.last.clear()
             try:
                 result = test()
             except observations.Unavailable:
@@ -210,10 +211,10 @@ def walk(driver, program, output, home, stack):
                 print(description, result if isinstance(result, (str, int, bool)) else "")
                 return result
             time.sleep(0.2)
-        print("Last driver observations", sample_reads)
+        reads.report(description)
         try:
-            print("Buttons at timeout", buttons())
-            print("Texts at timeout", texts())
+            print("Buttons at timeout", buttons(presence=True))
+            print("Texts at timeout", texts(presence=True))
             print("Instance at timeout", observations.instance(tool, manager))
         except observations.Unavailable as error:
             print("Unavailable at timeout", error)
@@ -278,7 +279,7 @@ def walk(driver, program, output, home, stack):
 
     def offered(sequence):
         title = f"Android update available · smoke-{sequence} ({sequence})"
-        return title in texts() and enabled("Install Update")
+        return title in texts(presence=True) and enabled("Install Update")
 
     def install_update(sequence, words=""):
         releases.publish(sequence, words)
@@ -334,7 +335,7 @@ def walk(driver, program, output, home, stack):
     check(record()["wentBack"]["identity"] == releases.identities[3], record())
     wait("Old release runs again", lambda: session.exists() and runs(2))
     wait("The app says that it went back",
-         lambda: any("went back to the previous version" in text for text in texts()))
+         lambda: any("went back to the previous version" in text for text in texts(presence=True)))
     check(len(list(instance.glob("disks-*"))) == 1, "The refused release stayed")
     stop()
 
@@ -344,7 +345,7 @@ def walk(driver, program, output, home, stack):
                          lambda snapshot: snapshot["state"] == "pending" and snapshot.get("attempts") == "1"
                          and snapshot["started"] == "yes" and snapshot["previous-label"] == releases.identities[2])
     wait("Unlock offers Go Back in the library and menu",
-         lambda: any("Unlock Android" in text for text in texts()) and rollback_available(4))
+         lambda: any("Unlock Android" in text for text in texts(presence=True)) and rollback_available(4))
     tool("menu", manager, GO_BACK)
     tool("press", manager, "Go Back")
     wait("Went back by hand",
@@ -366,7 +367,7 @@ def walk(driver, program, output, home, stack):
     tool("open-dialog", manager, "Set Up Another Android…")
     tool("press", manager, "Set Up Android")
     wait("The new download keeps existing instances",
-         lambda: any("open your existing apps" in text for text in texts()))
+         lambda: any("open your existing apps" in text for text in texts(presence=True)))
     click("Download Android")
     second = wait("Second Android instance", lambda: next(
         (p.parent for p in support.glob("Instances/*/Instance.json") if p.parent != instance), None))
@@ -406,7 +407,8 @@ def walk(driver, program, output, home, stack):
         tool("menu", manager, "Start Android")
         message = "Another copy of Emulatte is managing this session."
         wait("The other manager blocked startup",
-             lambda: {message, "Android Runtime needs attention"} <= set(texts()) and "OK" in buttons())
+             lambda: {message, "Android Runtime needs attention"} <= set(texts(presence=True))
+             and "OK" in buttons(presence=True))
         tool("dismiss-alert", manager, message, "OK")
         wait("The failed start refreshed the waiting release",
              lambda: record(instance).get("waiting", {}).get("identity") == releases.identities[5])
@@ -421,7 +423,7 @@ def walk(driver, program, output, home, stack):
     Path(f"{trace}.drop-confirm").touch()
     tool("menu", manager, "Start Android")
     wait("The manager explains why it will retry",
-         lambda: any("Emulatte keeps trying" in text for text in texts()))
+         lambda: any("Emulatte keeps trying" in text for text in texts(presence=True)))
     check(disk.parent.exists() and state(instance)["state"] == "pending", "Lost the rollback copy")
     unsaved.unlink()
     wait("The restored note allows guest confirmation",
@@ -495,7 +497,7 @@ def walk(driver, program, output, home, stack):
             return False
         if expected == revision:
             return enabled(STOP_SHARING) and SHARING_OFF not in texts()
-        return STOP_SHARING not in buttons() and SHARING_OFF in texts()
+        return STOP_SHARING not in buttons() and SHARING_OFF in texts(presence=True)
 
     def select(identifier, expected):
         tool("instance", manager, identifier[:8])
@@ -539,14 +541,14 @@ def walk(driver, program, output, home, stack):
 
     connect_peer()
     observations.observe(
-        wait, "Settings explains the unavailable check", texts,
+        wait, "Settings explains the unavailable check", lambda: texts(presence=True),
         lambda shown: ("Android couldn’t confirm sharing permission. Emulatte keeps trying. "
                        "If this continues, restart Android.") in shown)
     check(saved().get(attached) == attached_revision, "A failed check withdrew permission")
     with peer.lock:
         peer.faults.remove("status_unavailable")
     observations.observe(
-        wait, "Settings recovers the idle approval", lambda: (texts(), buttons()),
+        wait, "Settings recovers the idle approval", lambda: (texts(presence=True), buttons(presence=True)),
         lambda view: "Sharing is allowed and will resume when you turn on VoiceOver or Switch Control."
         in view[0] and STOP_SHARING in view[1])
     quit_manager()
@@ -606,7 +608,7 @@ def walk(driver, program, output, home, stack):
     name = f"\u2068Android\u2069 · {legacy.name[:8]}"
     reveal = f"Show {name} in Finder"
     remove = f"Move {name} to Trash…"
-    observations.observe(wait, "Both commands belong to the older folder", buttons,
+    observations.observe(wait, "Both commands belong to the older folder", lambda: buttons(presence=True),
                          lambda labels: {reveal, remove} <= set(labels))
     click(reveal)
     observations.observe(wait, "The row opened the Finder", lambda: tool("frontmost"),
@@ -617,7 +619,8 @@ def walk(driver, program, output, home, stack):
     question = f"Move {name} to the Trash?"
     for choice in ("Cancel", "Move to Trash"):
         tool("open-dialog", manager, remove)
-        observations.observe(wait, "The question names the older folder and its size", texts,
+        observations.observe(wait, "The question names the older folder and its size",
+                             lambda: texts(presence=True),
                              lambda labels: question in labels and any(
                                  "older layout" in text and "on this Mac." in text for text in labels))
         tool("dismiss-alert", manager, question, choice)
@@ -632,13 +635,15 @@ def walk(driver, program, output, home, stack):
     sibling_name = dated_name.replace("12-24", "12-25")
     move_dated = f"Move {dated_name} to Trash…"
     move_sibling = f"Move {sibling_name} to Trash…"
-    observations.observe(wait, "Dates distinguish both copies from the selected instance", buttons,
+    observations.observe(wait, "Dates distinguish both copies from the selected instance",
+                         lambda: buttons(presence=True),
                          lambda labels: {f"Show {dated_name} in Finder", move_dated, move_sibling} <= set(labels))
     question = f"Move {dated_name} to the Trash?"
     for choice in ("Cancel", "Move to Trash"):
         wait("The dated folder is available", lambda: enabled(move_dated))
         tool("open-dialog", manager, move_dated)
-        observations.observe(wait, "The date, size and both versions appear in the question", texts,
+        observations.observe(wait, "The date, size and both versions appear in the question",
+                             lambda: texts(presence=True),
                              lambda labels: question in labels and any(
                                  "Both Android versions" in text and "on this Mac." in text for text in labels))
         tool("dismiss-alert", manager, question, choice)
@@ -648,7 +653,7 @@ def walk(driver, program, output, home, stack):
                  and state(dated)["state"] == "pending")
     wait("Only the named dated folder moved to the Trash",
          lambda: not dated.exists() and still_selected() and move_dated not in buttons()
-         and move_sibling in buttons() and record(sibling) == sibling_record
+         and move_sibling in buttons(presence=True) and record(sibling) == sibling_record
          and record(folder) == before and saved().get(permission) == "denied")
     click("Hide Instance List")
 
@@ -657,23 +662,23 @@ def walk(driver, program, output, home, stack):
                 and enabled("Remove Instance…") and selection(saved()) == {"id": note["id"]})
 
     wait("Saved instance ready to rename",
-         lambda: "Manage Instances" in buttons() and decisions("revoked") and manageable(before))
+         lambda: "Manage Instances" in buttons(presence=True) and decisions("revoked") and manageable(before))
     tool("open-dialog", manager, "Rename Instance…")
     rename = f"Rename \u2068{before['name']}\u2069 · {first[:8]}?"
     wait("Rename names the selected instance",
-         lambda: rename in texts() and tool("name-value", manager) == before["name"])
+         lambda: rename in texts(presence=True) and tool("name-value", manager) == before["name"])
     reading = "کتاب\u200cها"
     too_long = "👨‍👩‍👧" * 90
     tool("instance-name", manager, too_long)
     wait("Entire overlong name in the field", lambda: tool("name-value", manager) == too_long)
     tool("dismiss-alert", manager, rename, "Rename")
     message = "Choose a shorter name. This name takes more than 1,024 bytes."
-    wait("Rename explains the byte limit", lambda: message in texts())
+    wait("Rename explains the byte limit", lambda: message in texts(presence=True))
     tool("dismiss-alert", manager, message, "OK")
     check(record(folder) == before, "Rename saved only part of the name")
     tool("open-dialog", manager, "Rename Instance…")
     wait("Rename kept the original name",
-         lambda: rename in texts() and tool("name-value", manager) == before["name"])
+         lambda: rename in texts(presence=True) and tool("name-value", manager) == before["name"])
     tool("instance-name", manager, reading)
     wait("New name in the field", lambda: tool("name-value", manager) == reading)
     tool("dismiss-alert", manager, rename, "Rename")
@@ -686,7 +691,7 @@ def walk(driver, program, output, home, stack):
         wait("Remove is available", lambda: tool("enabled-button", manager, "Remove Instance…"))
         tool("open-dialog", manager, "Remove Instance…")
         wait("Removal names the instance and shows space",
-             lambda: title in (shown := texts()) and any("on this Mac." in text for text in shown))
+             lambda: title in (shown := texts(presence=True)) and any("on this Mac." in text for text in shown))
         return title
 
     question = remove_question(reading, first)
@@ -704,7 +709,7 @@ def walk(driver, program, output, home, stack):
     wait("Last dated copy is available", lambda: enabled(move_sibling))
     tool("open-dialog", manager, move_sibling)
     question = f"Move {sibling_name} to the Trash?"
-    wait("Removal names the last dated copy", lambda: question in texts())
+    wait("Removal names the last dated copy", lambda: question in texts(presence=True))
     tool("dismiss-alert", manager, question, "Move to Trash")
     wait("Removing the last dated copy cleared only its own decision",
          lambda: not sibling.exists() and permission not in (choices := saved())
@@ -713,6 +718,6 @@ def walk(driver, program, output, home, stack):
     tool("dismiss-alert", manager, remove_question(last["name"], other), "Move to Trash")
     wait("Removing the last instance returns to setup",
          lambda: not remaining.exists() and revoked not in (choices := saved()) and not selection(choices)
-         and "Set up Android" in texts() and enabled("Choose Android Folder…")
+         and "Set up Android" in texts(presence=True) and enabled("Choose Android Folder…")
          and "Download Android" in (names := buttons()) and "Remove Instance…" not in names)
     quit_manager()
