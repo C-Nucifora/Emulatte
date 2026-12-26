@@ -222,14 +222,15 @@ leave the same persistent mode. Neither permits a future automatic grant.
 
 Use a development engine with its direct named sockets and a fresh guest
 service that advertises `window-port`. With no app windows open, run these
-independent checks. They need no adb, fixture, PIN or accessibility
-permission. Add `--dry-run` to preview a case.
+independent checks. The first three need no adb or fixture. For
+`window-replug`, install the matching lab APK on a disposable guest with
+an empty clipboard and allow accessibility. Add `--dry-run` to preview a case.
 
 ```sh
 python3 -B "$SOURCE/Tests/Acceptance/lab.py" --runtime "$RUNTIME" cases window-port
 python3 -B "$SOURCE/Tests/Acceptance/lab.py" --runtime "$RUNTIME" cases window-display
 python3 -B "$SOURCE/Tests/Acceptance/lab.py" --runtime "$RUNTIME" cases window-density
-python3 -B "$SOURCE/Tests/Acceptance/lab.py" --runtime "$RUNTIME" cases window-replug
+python3 -B "$SOURCE/Tests/Acceptance/lab.py" --runtime "$RUNTIME" --adb "$SERIAL" cases window-replug --allow-accessibility
 ```
 
 The checks use the manager connection to verify the build. The lab connects
@@ -245,11 +246,16 @@ On a passed connection the engine must write that byte itself.
    and the first watch event.
 3. `window-density` changes the temporary panel's density through the window
    connection, checks the new value, then restores and checks the old one.
-4. `window-replug` opens a display watch and an idle typing session. Resizing
-   from 720 to 800 pixels wide must keep the Android ID and acknowledge an
-   empty commit. The runner removes the panel and creates another on the
-   same port. Both old streams must end without more data. A fresh request
-   must see the new ID. The row reports whether Android reused `uniqueID`.
+4. `window-replug` starts `WindowActivity` on a temporary panel via adb.
+   The manager grants accessibility. Through 5702 the runner clicks the
+   fixture's copy button, reads the sample clip and clears it. The fixture
+   refuses to replace an existing clip. After six idle seconds the runner
+   resizes the panel from 720 to 800 pixels wide. The display watch must
+   keep the Android ID and the text sent through the original typing
+   connection must appear in the focused editor. The runner replaces the
+   panel on the same port. Both old streams must end without more data.
+   A fresh request must see the new ID and reject the old ID. The row
+   reports whether Android reused `uniqueID`. Cleanup stops the lab app.
 
 The runner removes each temporary panel on exit. A killed process cannot
 run cleanup. Use `displays` and remove only the test panel by port and
