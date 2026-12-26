@@ -24,6 +24,63 @@ def excluded_paths(source, workflow="ci"):
             yield path
 
 
+def swift_assertion_issues(source):
+    # Keep line numbers and hide braces in comments, strings and raw JSON.
+    ignored = r'//[^\n]*|/\*.*?\*/|(?P<hash>#+)".*?"(?P=hash)|""".*?"""|"(?:\\.|[^"\\])*"'
+    source = re.sub(ignored, lambda m: re.sub(r"[^\n]", " ", m[0]), source, flags=re.DOTALL)
+
+    # Swift infers whether a closure throws before expanding #expect. A try
+    # outside the macro anywhere in that closure is enough, even after it.
+    issues = {}
+    scopes = []
+    throwing, synchronous = False, False
+    pending, calls = set(), []
+    tokens = r"[{}()]|#(?:expect|require)\s*\(|\btry\b[?!]?|\b(?:throw|await)\b"
+    for match in re.finditer(tokens, source):
+        token, start = match[0], match.start()
+        if token == "{":
+            header = source[source.rfind("\n", 0, start) + 1:start].rsplit("{", 1)[-1]
+            # Control flow belongs to the enclosing function or closure.
+            if re.search(r"\b(?:if|guard|for|while|switch|else|catch|repeat)\b", header):
+                scopes.append(None)
+                continue
+            scopes.append((throwing, synchronous, pending, calls))
+            # Swift can infer async for closures. Only check a named function
+            # whose full signature is visible on this line.
+            synchronous = bool(re.search(r"\bfunc\s+\w+\s*\(", header) and not re.search(r"\basync\b", header))
+            throwing = bool(re.search(r"\b(?:rethrows|throws|do)\b(?!:)", header)
+                            or re.match(r"[^{};\n]*\bthrows\b[^{};\n]*\bin\b", source[start + 1:]))
+            pending, calls = set(), []
+        elif token == "}" and scopes:
+            outer = scopes.pop()
+            if outer is not None:
+                if not throwing:
+                    for offset in pending:
+                        issues[offset] = "Move the throwing call before #expect"
+                throwing, synchronous, pending, calls = outer
+        elif token.endswith("("):
+            calls.append((token, start) if token.startswith("#") else None)
+        elif token == ")" and calls:
+            calls.pop()
+        elif token in ("try", "try?", "try!", "throw", "await"):
+            macro = next((call for call in reversed(calls) if call), None)
+            if macro is None:
+                throwing |= token in ("try", "throw")
+                continue
+            name, offset = macro
+            if token == "await" and synchronous:
+                issues[offset] = "Mark the test function async"
+            elif name.startswith("#require"):
+                # The requirement itself can throw, even for an await-only argument.
+                if not re.search(r"\btry[?!]?(?:\s+await)?\s+(?:[\w.]+\(\s*)*$", source[:offset]):
+                    issues[offset] = "Use try before #require"
+            elif token == "try":
+                pending.add(offset)
+
+    for offset in sorted(issues):
+        yield source.count("\n", 0, offset) + 1, issues[offset]
+
+
 class BranchTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -203,6 +260,39 @@ class DependencyTests(unittest.TestCase):
                 # Only UI smoke runs the probe and its Python guest.
                 workflow = "ui-smoke" if name.startswith("Tests/VirtualWindowProbe/") else "ci"
                 self.assertEqual(list(excluded_paths((ROOT / name).read_text(), workflow)), [], name)
+
+    def test_swift_assertion_effects(self):
+        for path in (ROOT / "Tests").rglob("*.swift"):
+            for line, message in swift_assertion_issues(path.read_text()):
+                with self.subTest(location=f"{path.relative_to(ROOT)}:{line}"):
+                    self.fail(message)
+
+    def test_swift_assertion_scan(self):
+        source = """
+            func check() async throws {
+                #expect(try read() == 1)
+                try await withGuest(test: { client in #expect(try await client.features() == nil) })
+                try await withFolder { root in
+                    func read() throws -> Int { try load(root) }
+                    #expect(
+                        try read() == 1)
+                    #expect(throws: Error.self) { try read() }
+                }
+                try await withFolder { root in
+                    #expect(try read(root) == 1)
+                    try save(root)
+                }
+                try await withGuest { client in #expect(await client.ready()) }
+                try #require(try await result())
+                #require(try await result())
+                #require(await result())
+                try take(#require(try result()))
+                try withFolder { root in #expect((try? read(root)) == 1) }
+                try withFolder { root in #expect(try read(root) == 1) /* try ignored */ }
+            }
+            func syncTest() { #expect(await ready()) }
+        """
+        self.assertEqual([line for line, _ in swift_assertion_issues(source)], [4, 7, 17, 18, 21, 23])
 
     def test_json_readers_use_the_depth_guard(self):
         # No exceptions for locally generated bytes. Encoding is unrestricted.
