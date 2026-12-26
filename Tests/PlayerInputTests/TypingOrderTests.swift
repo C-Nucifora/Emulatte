@@ -3,6 +3,7 @@
 #endif
 import Foundation
 import Testing
+import TestSupport
 
 @testable import PlayerInput
 
@@ -228,9 +229,11 @@ struct TypingWaitTests {
   }
 
   /// The app uses this one. How long it takes is up to the Mac.
-  @Test func realTimePasses() async {
-    await withCheckedContinuation { done in
-      _ = Delay.realTime.start(.milliseconds(1)) { done.resume() }
+  @Test func realTimePasses() async throws {
+    try await bounded { @MainActor in
+      await withCheckedContinuation { done in
+        _ = Delay.realTime.start(.milliseconds(1)) { done.resume() }
+      }
     }
   }
 }

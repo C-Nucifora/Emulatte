@@ -2070,13 +2070,37 @@
     /// The first `count` lines from the view. The engine answers none of them.
     func lines(_ count: Int) async throws -> [String] {
       try await withCheckedThrowingContinuation { continuation in
-        Thread.detachNewThread { [listener] in
+        Thread.detachNewThread { [self] in
+          // One deadline for both a missing connection and a partial command.
+          // Poll alone cannot guarantee that accept will still find a client.
+          let deadline = DispatchTime.now() + .seconds(45)
+          func readable(_ fd: Int32) -> Bool {
+            var item = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+            while true {
+              let now = DispatchTime.now()
+              guard now < deadline else { return false }
+              let left = deadline.uptimeNanoseconds - now.uptimeNanoseconds
+              let ready = poll(&item, 1, Int32((left + 999_999) / 1_000_000))
+              if ready < 0 && errno == EINTR { continue }
+              return ready > 0
+            }
+          }
+          guard fcntl(listener, F_SETFL, O_NONBLOCK) == 0, readable(listener) else {
+            return continuation.resume(throwing: POSIXError(.ETIMEDOUT))
+          }
           let connection = accept(listener, nil, nil)
+          guard connection >= 0 else {
+            return continuation.resume(throwing: POSIXError(.ECONNABORTED))
+          }
           defer { close(connection) }
           var received: [UInt8] = []
           var buffer = [UInt8](repeating: 0, count: 256)
           while received.filter({ $0 == 10 }).count < count {
-            let read = recv(connection, &buffer, buffer.count, 0)
+            guard readable(connection) else {
+              return continuation.resume(throwing: POSIXError(.ETIMEDOUT))
+            }
+            let read = recv(connection, &buffer, buffer.count, MSG_DONTWAIT)
+            if read < 0 && (errno == EINTR || errno == EAGAIN) { continue }
             guard read > 0 else {
               return continuation.resume(throwing: POSIXError(.ECONNRESET))
             }
