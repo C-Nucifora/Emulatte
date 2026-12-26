@@ -118,10 +118,6 @@ final class A11yTree {
             }
             item.labeledBy = source.id;
             if (item.label == null && A11yRole.isField(item.role)) {
-                if (mTextBytes >= MAX_TEXT_BYTES) {
-                    mTruncated = item.truncated = true;
-                    continue;
-                }
                 item.label = nonBlank(item, isBlank(source.node.description)
                         ? source.node.text : source.node.description);
             }
@@ -209,7 +205,7 @@ final class A11yTree {
         if (isBlank(value)) {
             return null;
         }
-        String kept = prefix(value);
+        String kept = prefix(value, MAX_STRING_BYTES);
         int bytes = kept.getBytes(StandardCharsets.UTF_8).length;
         if (kept.length() < value.length() || mTextBytes + bytes > MAX_TEXT_BYTES) {
             mTruncated = item.truncated = true;
@@ -328,49 +324,57 @@ final class A11yTree {
         }
 
         for (A11yNode.CustomAction action : node.customActions) {
-            if (mTextBytes >= MAX_TEXT_BYTES) {
-                mTruncated = item.truncated = true;
+            if (!addAction(item, action.id(), action.label())) {
                 break;
             }
-            mTextBytes += CUSTOM_ACTION_BYTES;
-            item.customActions.add(new A11yNode.CustomAction(
-                    action.id(), cut(item, action.label())));
         }
         // App custom IDs start at 0x02000000. The snapshot budget keeps link IDs below that.
         for (A11yNode.InlineLink link : node.links) {
-            if (mTextBytes >= MAX_TEXT_BYTES) {
-                mTruncated = item.truncated = true;
+            String label = node.text.substring(link.start(), link.end());
+            if (!addAction(item, node.offeredLinks + 1, label)) {
                 break;
             }
-            String label = node.text.substring(link.start(), link.end());
-            mTextBytes += CUSTOM_ACTION_BYTES;
-            item.customActions.add(new A11yNode.CustomAction(
-                    ++node.offeredLinks, cut(item, label)));
+            node.offeredLinks++;
         }
+    }
+
+    /** False once an action and some of its label no longer fit. */
+    private boolean addAction(Item item, int id, String label) {
+        if (MAX_TEXT_BYTES - mTextBytes > CUSTOM_ACTION_BYTES) {
+            mTextBytes += CUSTOM_ACTION_BYTES;
+            String kept = cut(item, label);
+            if (kept != null) {
+                item.customActions.add(new A11yNode.CustomAction(id, kept));
+                return true;
+            }
+        }
+        mTruncated = item.truncated = true;
+        return false;
     }
 
     private String nonBlank(Item item, String value) {
         return isBlank(value) ? null : cut(item, value);
     }
 
+    /** Spends no more than what is left for the whole snapshot. Null if not one character fits. */
     private String cut(Item item, String value) {
-        String kept = prefix(value);
+        String kept = prefix(value, Math.min(MAX_STRING_BYTES, MAX_TEXT_BYTES - mTextBytes));
         if (kept.length() < value.length()) {
             item.truncated = true;
             mTruncated = true;
         }
         mTextBytes += kept.getBytes(StandardCharsets.UTF_8).length;
-        return kept;
+        return kept.isEmpty() ? null : kept;
     }
 
-    /** Shortens a string to the UTF-8 limit without splitting a character. */
-    static String prefix(String value) {
+    /** Shortens a string to this much UTF-8 without splitting a character. */
+    static String prefix(String value, int limit) {
         int bytes = 0;
         int end = 0;
         while (end < value.length()) {
             int c = value.codePointAt(end);
             bytes += c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
-            if (bytes > MAX_STRING_BYTES) {
+            if (bytes > limit) {
                 break;
             }
             end += Character.charCount(c);
