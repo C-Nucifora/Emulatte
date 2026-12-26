@@ -142,6 +142,10 @@ final class A11yReader {
         AccessibilityNodeInfo root = ask(() -> windowInfo.getRoot(PREFETCH));
         Deque<Pending> pending = new ArrayDeque<>();
         if (root != null) {
+            if (!window.key.accepts(key(root), false, false, 0)) {
+                mCut = true;
+                return;
+            }
             pending.push(new Pending(window, root, 1));
         }
         while (!pending.isEmpty()) {
@@ -166,6 +170,12 @@ final class A11yReader {
                 int index = i;
                 AccessibilityNodeInfo child = ask(() -> info.getChild(index, PREFETCH));
                 if (child != null) {
+                    boolean leashed = info.getChildId(index) == AccessibilityNodeInfo.LEASHED_NODE_ID;
+                    if (!node.key.accepts(key(child), leashed, child.getLeashedParent() != null,
+                            child.getLeashedParentNodeId())) {
+                        mCut = true;
+                        continue;
+                    }
                     pending.push(new Pending(node, child, next.depth() + 1));
                 }
             }
@@ -178,12 +188,12 @@ final class A11yReader {
         if (node.handle instanceof AccessibilityNodeInfo info) {
             AccessibilityNodeInfo before = ask(info::getTraversalBefore);
             AccessibilityNodeInfo after = ask(info::getTraversalAfter);
-            node.before = before == null ? null : key(before);
-            node.after = after == null ? null : key(after);
+            node.before = related(node, before);
+            node.after = related(node, after);
             if (!node.isSecret() && A11yRole.isField(A11yRole.of(node))
                     && A11yTree.isBlank(node.description) && A11yTree.isBlank(node.title)) {
                 AccessibilityNodeInfo label = ask(info::getLabeledBy);
-                node.labeledBy = label == null ? null : key(label);
+                node.labeledBy = related(node, label);
             }
         }
         for (A11yNode child : node.children) {
@@ -191,9 +201,14 @@ final class A11yReader {
         }
     }
 
-    private static A11yNode.Key key(AccessibilityNodeInfo info) {
-        // The plain window ID of an embedded view names its host, so two views could share it.
-        return new A11yNode.Key(info.getRealWindowId(), info.getSourceNodeId());
+    private static A11yNode.Key related(A11yNode node, AccessibilityNodeInfo other) {
+        return other != null && other.getWindowId() == node.key.window()
+                && other.getRealWindowId() == node.key.realWindow() ? key(other) : null;
+    }
+
+    static A11yNode.Key key(AccessibilityNodeInfo info) {
+        // Keep the verified host in the key even when a leashed view has its own window ID.
+        return new A11yNode.Key(info.getWindowId(), info.getRealWindowId(), info.getSourceNodeId());
     }
 
     static A11yNode copy(AccessibilityNodeInfo info) {

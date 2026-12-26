@@ -219,6 +219,61 @@ final class A11yTreeTest {
             equal(5, ids.of(keys[2]));
         });
 
+        test("ids: only reciprocal embedded children may change window", () -> {
+            A11yNode.Key root = new A11yNode.Key(1, A11yNode.WINDOW);
+            A11yNode.Key parent = new A11yNode.Key(1, 12);
+            A11yNode.Key embedded = new A11yNode.Key(1, 2, 13);
+            A11yNode.Key foreign = new A11yNode.Key(2, 13);
+            check(root.accepts(parent, false, false, 0));
+            check(!root.accepts(foreign, false, false, 0));
+            check(!root.accepts(embedded, true, true, A11yNode.WINDOW));
+            check(!parent.accepts(foreign, true, true, 12));
+            check(!parent.accepts(embedded, false, true, 12));
+            check(!parent.accepts(embedded, true, false, 12));
+            check(!parent.accepts(embedded, true, true, 99));
+            check(parent.accepts(embedded, true, true, 12));
+            check(embedded.accepts(new A11yNode.Key(1, 2, 14), false, false, 0));
+            check(!embedded.accepts(parent, false, false, 0));
+            check(!parent.accepts(root, false, false, 0));
+            A11yIds ids = new A11yIds();
+            ids.markSecret(embedded);
+            check(!ids.isSecret(new A11yNode(foreign, null)));
+            check(ids.of(embedded) != ids.of(foreign));
+        });
+        test("ids: overflow covers even earlier fields but only in one window", () -> {
+            A11yIds ids = new A11yIds();
+            for (int i = 1; i <= A11yIds.MAX_SECRETS; i++) {
+                ids.markSecret(new A11yNode.Key(1, i));
+            }
+            ids.markSecret(new A11yNode.Key(1, 1));
+            A11yNode field = text(9000, "secret");
+            field.editable = true;
+            check(!ids.isSecret(field));
+            A11yNode last = view(9001);
+            last.password = true;
+            A11yNode button = text(9002, "Sign in");
+            button.className = "android.widget.Button";
+            String body = A11yJson.body(A11yTree.build(List.of(window(field, last, button)), ids, false));
+            check(!body.contains("secret") && body.contains("Sign in"));
+            A11yNode later = view(9003);
+            later.editable = true;
+            check(ids.isSecret(later));
+            A11yNode other = new A11yNode(new A11yNode.Key(2, 9003), null);
+            other.editable = true;
+            check(!ids.isSecret(other));
+        });
+        test("ids: keyboard overflow discards the already encoded snapshot", () -> {
+            A11yIds ids = new A11yIds();
+            for (int i = 1; i <= A11yIds.MAX_SECRETS; i++) {
+                ids.markSecret(new A11yNode.Key(1, i));
+            }
+            A11yNode.Key key = new A11yNode.Key(1, 9000);
+            A11ySchedule schedule = new A11ySchedule(0);
+            A11yEditor.State state = A11yEditor.State.PASSWORD;
+            check(schedule.confirm(key, state, schedule.take(0), ids, 0));
+            check(!schedule.confirm(key, state, schedule.take(500), ids, 500));
+            check(schedule.confirm(key, state, A11ySchedule.Work.REREAD, ids, 1000));
+        });
         test("ids: pruning a number never drops a password mark", () -> {
             A11yIds ids = A11yIds.forSession();
             A11yNode field = text(7001, BULLETS);

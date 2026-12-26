@@ -32,7 +32,7 @@ final class A11ySchedule {
         mCandidate = null;
     }
 
-    synchronized void confirm(A11yNode.Key key, A11yEditor.State state, Work work,
+    synchronized boolean confirm(A11yNode.Key key, A11yEditor.State state, Work work,
             A11yIds ids, long now) {
         if (key == null) {
             mCandidate = null;
@@ -42,8 +42,10 @@ final class A11ySchedule {
             mSettled = now + SETTLE_MS;
         } else if (work == Work.REREAD && mSettled == NEVER) {
             // No intervening event while the uncached read was in progress.
-            ids.markSecret(key);
+            // Overflow changes the masking of fields we already encoded. Read them again.
+            return !ids.markSecret(key);
         }
+        return true;
     }
 
     A11ySchedule(long now) {
