@@ -83,8 +83,21 @@ enum CodeSignature {
     isRunning(process, requirement: "cdhash H\"\(hash.hex)\"")
   }
 
-  static func isRunning(_ process: pid_t, requirement text: String) -> Bool {
-    let attributes = [kSecGuestAttributePid: process] as CFDictionary
+  /// The token names one process for good, while a process ID can be reused.
+  static func isRunning(_ process: audit_token_t, hash: Data) -> Bool {
+    isRunning(process, requirement: "cdhash H\"\(hash.hex)\"")
+  }
+
+  static func isRunning(_ process: audit_token_t, requirement: String) -> Bool {
+    let token = withUnsafeBytes(of: process) { Data($0) }
+    return isRunning([kSecGuestAttributeAudit: token] as CFDictionary, requirement)
+  }
+
+  static func isRunning(_ process: pid_t, requirement: String) -> Bool {
+    isRunning([kSecGuestAttributePid: process] as CFDictionary, requirement)
+  }
+
+  private static func isRunning(_ attributes: CFDictionary, _ text: String) -> Bool {
     var running: SecCode?
     var requirement: SecRequirement?
     guard SecCodeCopyGuestWithAttributes(nil, attributes, [], &running) == errSecSuccess,

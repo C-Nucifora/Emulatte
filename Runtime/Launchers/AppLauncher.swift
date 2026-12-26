@@ -334,12 +334,29 @@ public enum AppLauncher {
   public static func owner(
     ofProcess process: pid_t, launcher url: URL, in directory: URL, executable: URL
   ) -> LauncherOwner? {
+    app(at: url, in: directory, executable: executable) {
+      CodeSignature.isRunning(process, hash: $0)
+    }?.owner
+  }
+
+  /// The same for a process that the kernel named. This is the app it may open.
+  public static func app(
+    ofProcess process: audit_token_t, launcher url: URL, in directory: URL, executable: URL
+  ) -> LauncherApp? {
+    app(at: url, in: directory, executable: executable) {
+      CodeSignature.isRunning(process, hash: $0)
+    }
+  }
+
+  private static func app(
+    at url: URL, in directory: URL, executable: URL, isRunning: (Data) -> Bool
+  ) -> LauncherApp? {
     guard let program = try? LauncherProgram(contentsOf: executable),
       let bundle = try? LauncherBundle(reading: url, program: program),
       isPlaced(url, in: directory, as: bundle.identity),
-      let hash = try? bundle.verify(url), CodeSignature.isRunning(process, hash: hash)
+      let hash = try? bundle.verify(url), isRunning(hash)
     else { return nil }
-    return bundle.app.owner
+    return bundle.app
   }
 
   /// The key in a launcher's `Info.plist` for the Android it belongs to.
@@ -356,6 +373,10 @@ public enum AppLauncher {
   }
 
   public static func isRunning(_ process: pid_t, requirement: String) -> Bool {
+    CodeSignature.isRunning(process, requirement: requirement)
+  }
+
+  public static func isRunning(_ process: audit_token_t, requirement: String) -> Bool {
     CodeSignature.isRunning(process, requirement: requirement)
   }
 

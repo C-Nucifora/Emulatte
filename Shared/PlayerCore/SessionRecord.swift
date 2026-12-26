@@ -19,11 +19,28 @@ public struct SessionRecord: Codable, Sendable {
   /// Local engines use one rate for all displays. External engines do not
   /// report their primary refresh rate in the control protocol.
   public let refreshRate: Int?
-  public var route: EngineRoute { .runtime(runtime.path) }
+  /// Where launchers ask for a private link. Nil for an engine with named sockets.
+  public let service: String?
+
+  /// How this process reaches the engine of each session that it has a way to.
+  /// Nothing in the record itself opens a connection that was passed.
+  private static let routes = Mutex<[UUID: EngineRoute]>([:])
+
+  public static func setRoute(_ route: EngineRoute?, for session: UUID) {
+    routes.withLock { $0[session] = route }
+  }
+
+  public var route: EngineRoute {
+    Self.routes.withLock { $0[id] } ?? .runtime(runtime.path)
+  }
   public var guest: GuestClient { GuestClient(route: route) }
 
-  public init(runtime: URL, instance: UUID? = nil, refreshRate: Int? = nil) {
-    id = UUID()
+  public init(
+    id: UUID = UUID(), runtime: URL, instance: UUID? = nil, refreshRate: Int? = nil,
+    service: String? = nil
+  ) {
+    self.id = id
+    self.service = service
     manager = getpid()
     self.runtime = runtime
     self.instance = instance
@@ -90,7 +107,8 @@ public struct SessionRecord: Codable, Sendable {
       isPrivate(record.runtime, type: S_IFDIR)
     else { return nil }
     // Same rule as RuntimeConfiguration.validate. The folder's mode protects the sockets.
-    for name in ["control.sock", "vsock.sock"] {
+    // With a service there are none, and the launcher checks who runs that.
+    for name in record.service == nil ? ["control.sock", "vsock.sock"] : [] {
       guard lstat(record.runtime.appending(path: name).path, &info) == 0,
         info.st_mode & S_IFMT == S_IFSOCK, info.st_uid == getuid()
       else { return nil }

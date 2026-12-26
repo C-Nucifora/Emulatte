@@ -371,11 +371,27 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
     let options = RuntimeGates.bootOptions(
       for: selected.id, engine: features, cameraAuthorized: cameraAuthorized,
       imageIdentity: snapshot.imageIdentity, pending: snapshot.state.kind == .pending)
+    var channel: EngineChannel?
+    var engineEnd: OwnedDescriptor?
+    if features.contains(EngineWord.passedConnections) {
+      do {
+        let made = try EngineChannel.make()
+        channel = made.channel
+        engineEnd = made.engineEnd
+      } catch {
+        try? FileManager.default.removeItem(at: runtime)
+        throw error
+      }
+      arguments.append("--connections-stdin")
+    }
     process.arguments = arguments + options.arguments
-    process.standardInput = FileHandle.nullDevice
+    process.standardInput = engineEnd.map {
+      FileHandle(fileDescriptor: $0.descriptor, closeOnDealloc: false)
+    } ?? FileHandle.nullDevice
     return RuntimePlan(
       runtime: runtime, selection: selected, process: process, camera: options.camera,
-      identity: tools.identity, log: log, snapshot: snapshot, lock: lock)
+      identity: tools.identity, log: log, snapshot: snapshot, lock: lock,
+      channel: channel, engineEnd: engineEnd)
   }
 }
 
@@ -391,10 +407,23 @@ public struct RuntimePlan: Sendable {
   public let snapshot: InstanceSnapshot?
   /// Released by cleanUp once the engine exits.
   let lock: InstanceLock?
-  public var route: EngineRoute { .runtime(runtime.path) }
+  /// The only way to an engine that has no named sockets.
+  public var channel: EngineChannel?
+  /// The engine's end of the channel, until it has started.
+  var engineEnd: OwnedDescriptor?
+  public var route: EngineRoute { channel.map { .passed($0) } ?? .runtime(runtime.path) }
+
+  /// Starts the engine and lets go of its end of the channel. While a copy of
+  /// that is open here, nobody would notice that the engine has gone.
+  public func run() throws {
+    guard let process else { return }
+    defer { if let end = engineEnd?.take() { close(end) } }
+    try process.run()
+  }
 
   public func cleanUp() {
     guard let process, !process.isRunning else { return }
+    channel?.close()
     lock?.unlock()
     try? FileManager.default.removeItem(at: runtime)
   }
