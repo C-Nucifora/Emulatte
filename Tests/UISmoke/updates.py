@@ -207,17 +207,29 @@ def walk(driver, program, output, home, stack):
                 print(description, result if isinstance(result, (str, int, bool)) else "")
                 return result
             time.sleep(0.2)
-        print("Buttons at timeout", buttons())
-        print("Texts at timeout", texts())
+        try:
+            print("Buttons at timeout", buttons())
+            print("Texts at timeout", texts())
+            print("Instance at timeout", observations.instance(tool, manager))
+        except observations.Unavailable as error:
+            print("Unavailable at timeout", error)
         raise TimeoutError(description)
 
+    def enabled(title):
+        return tool("button-state", manager, title) == "enabled"
+
+    def selected(identifier, *, ready=True, name=None):
+        picker = observations.instance(tool, manager)
+        label = picker["value"]
+        return (picker["enabled"] is ready and label.endswith(identifier[:8])
+                and not label.startswith("Unavailable") and (name is None or name in label))
+
+    def menu():
+        return observations.status(tool, manager)
+
     def click(title):
-        wait(f"Button {title}", lambda: title in buttons())
-        try:
-            tool("click", manager, title)
-        except subprocess.CalledProcessError:
-            print("Text beside the button", texts())
-            raise
+        wait(f"Button {title}", lambda: enabled(title))
+        tool("click", manager, title)
 
     def record(folder=None):
         if folder is not None:
@@ -251,12 +263,32 @@ def walk(driver, program, output, home, stack):
         sessions.add(boot)
         tool("menu", manager, "Stop Android")
         wait("Android stopped", lambda: not session.exists() and events()[-1].get("stopped"))
-        wait("Start offered again", lambda: "Start Android" in json.loads(tool("items", manager)))
+        wait("Start offered again", lambda: menu().get("Start Android") and enabled("Start Android"))
+
+    def installed(folder, sequence):
+        note = record(folder)
+        release = note.get("release", {})
+        return (UUID(folder.name) == UUID(note["id"]) and release.get("sequence") == sequence
+                and release.get("identity") == releases.identities[sequence]
+                and selected(folder.name) and enabled("Start Android") and menu().get("Start Android"))
+
+    def offered(sequence):
+        title = f"Android update available · smoke-{sequence} ({sequence})"
+        return title in texts() and enabled("Install Update")
 
     def install_update(sequence, words=""):
         releases.publish(sequence, words)
         click("Check for Updates")
-        click("Install Update")
+        wait(f"Install offered for release {sequence}", lambda: offered(sequence))
+        tool("click", manager, "Install Update")
+
+    def rollback_available(sequence):
+        return (record(instance).get("waiting", {}).get("identity") == releases.identities[sequence]
+                and enabled(GO_BACK) and menu().get(GO_BACK))
+
+    def rollback_cleared():
+        return ("Stop" in (names := buttons()) and GO_BACK not in names
+                and (commands := menu()).get("Stop Android") and GO_BACK not in commands)
 
     wait("Status item", lambda: tool("status", manager))
     tool("menu", manager, "Set Up Android…")
@@ -264,12 +296,9 @@ def walk(driver, program, output, home, stack):
     # A first install: the download makes the app's record, and the first start the disks.
     click("Download Android")
     wait("Instance record", record)
-    check(record()["release"]["sequence"] == 1, record())
-    check(record()["release"]["identity"] == releases.identities[1], record())
     instance, = support.glob("Instances/*")
-    check(UUID(instance.name) == UUID(record()["id"]), record())
+    wait("First download installed and selected", lambda: installed(instance, 1))
     check(not list(instance.glob("disks-*")), "The app made disks, which is the engine's work")
-    wait("Start offered", lambda: "Start Android" in json.loads(tool("items", manager)))
     tool("menu", manager, "Start Android")
     wait("First session", session.exists)
     check(runs(1), (state(), record()))
@@ -301,19 +330,18 @@ def walk(driver, program, output, home, stack):
 
     # An update whose Android waits at its lock, so its service never answers.
     install_update(4, "behaviour=locked")
-    wait("Update waits", lambda: state()["state"] == "pending" and state().get("attempts") == "1")
-    check(state()["started"] == "yes", state())
-    check(state()["previous-label"] == releases.identities[2], state())
-    wait("The app asks for the unlock", lambda: any("Unlock Android" in text for text in texts()))
-    check(GO_BACK in json.loads(tool("items", manager)), "No way back in the menu")
-    check(GO_BACK in buttons(), "No way back in the library")
+    observations.observe(wait, "Update waits", state,
+                         lambda snapshot: snapshot["state"] == "pending" and snapshot.get("attempts") == "1"
+                         and snapshot["started"] == "yes" and snapshot["previous-label"] == releases.identities[2])
+    wait("Unlock offers Go Back in the library and menu",
+         lambda: any("Unlock Android" in text for text in texts()) and rollback_available(4))
     tool("menu", manager, GO_BACK)
     tool("press", manager, "Go Back")
     wait("Went back by hand",
          lambda: record().get("wentBack", {}).get("identity") == releases.identities[4])
     check(record()["wentBack"]["automatic"] is False, record())
     wait("Old release runs once more", lambda: session.exists() and runs(2))
-    check(GO_BACK not in json.loads(tool("items", manager)), "A way back with nothing waiting")
+    wait("No way back after reverting", rollback_cleared)
     stop()
 
     # Mark the simulated data disk beyond the bytes that Android writes at boot.
@@ -324,6 +352,7 @@ def walk(driver, program, output, home, stack):
         stream.write(marker)
 
     releases.publish(5)
+    wait("Ready to set up another Android", lambda: enabled("Set Up Another Android…"))
     tool("open-dialog", manager, "Set Up Another Android…")
     tool("press", manager, "Set Up Android")
     wait("The new download keeps existing instances",
@@ -331,19 +360,20 @@ def walk(driver, program, output, home, stack):
     click("Download Android")
     second = wait("Second Android instance", lambda: next(
         (p.parent for p in support.glob("Instances/*/Instance.json") if p.parent != instance), None))
-    wait("Second instance selected", lambda: "Start Android" in json.loads(tool("items", manager)))
+    wait("Second download installed and selected", lambda: installed(second, 5))
     tool("menu", manager, "Start Android")
     wait("Second Android running", session.exists)
     check(state(second)["label"] == releases.identities[5], state(second))
     check(state(instance)["label"] == releases.identities[2], state(instance))
-    wait("Picker disabled while running", lambda: tool("instance", manager) == "disabled")
-    check("Remove Instance…" in buttons() and not tool("enabled-button", manager, "Remove Instance…"),
-          "The running Android can be removed")
+    wait("Running instance cannot be changed or removed",
+         lambda: selected(second.name, ready=False)
+         and tool("button-state", manager, "Remove Instance…") == "disabled")
     stop(second)
 
-    wait("Picker enabled after stopping", lambda: tool("instance", manager) == "enabled")
+    wait("Picker enabled after stopping", lambda: selected(second.name))
     tool("instance", manager, instance.name[:8])
-    wait("The first Android offers the update again", lambda: "Install Update" in buttons())
+    wait("The first Android offers the update again",
+         lambda: selected(instance.name) and offered(5) and menu().get("Start Android"))
     tool("menu", manager, "Start Android")
     wait("First Android running again", session.exists)
     started = [event for event in events() if "pid" in event][-1]
@@ -367,18 +397,12 @@ def walk(driver, program, output, home, stack):
         message = "Another copy of Emulatte is managing this session."
         wait("The other manager blocked startup",
              lambda: {message, "Android Runtime needs attention"} <= set(texts()) and "OK" in buttons())
-        try:
-            tool("dismiss-alert", manager, message, "OK")
-        except subprocess.CalledProcessError:
-            print("Buttons after the failed dismissal", buttons())
-            print("Texts after the failed dismissal", texts())
-            raise
+        tool("dismiss-alert", manager, message, "OK")
         wait("The failed start refreshed the waiting release",
              lambda: record(instance).get("waiting", {}).get("identity") == releases.identities[5])
         check(not session.exists(), "Android started despite the other manager")
         check(len(list(instance.glob("disks-*"))) == 2, "Recovery confirmed without a guest")
-    wait("The recovered update offers Go Back", lambda: GO_BACK in buttons())
-    check(GO_BACK in json.loads(tool("items", manager)), "No way back in the menu")
+    wait("The recovered update offers Go Back", lambda: rollback_available(5))
 
     # Refuse saves until the warning appears, then lose the retry's reply.
     # Check before Stop, since the manager also reads state on engine exit.
@@ -395,13 +419,9 @@ def walk(driver, program, output, home, stack):
     check(not disk.parent.exists(), "The previous disks survived confirmation")
     wait("The manager recognised the update despite the lost reply",
          lambda: session.exists() and runs(5, instance))
-    wait("The library no longer offers Go Back",
-         lambda: "Stop" in (names := buttons()) and GO_BACK not in names)
-    wait("The success message replaced the retry notice",
+    wait("Update confirmed in the library and menu",
          lambda: "Android is up to date." in (shown := " ".join(texts()))
-         and "Emulatte keeps trying" not in shown)
-    items = json.loads(tool("items", manager))
-    check("Stop Android" in items and GO_BACK not in items, items)
+         and "Emulatte keeps trying" not in shown and rollback_cleared())
     check(record(second)["id"] == second.name and "waiting" not in record(second), record(second))
     before_stop = len(events())
     stop()
@@ -448,39 +468,43 @@ def walk(driver, program, output, home, stack):
     manager = process.pid
     print(f"Started the manager for stopped Android instances, pid {manager}")
     wait("Status item", lambda: tool("status", manager))
-    check("Start Android" in json.loads(tool("items", manager)),
-          "The manager did not load its saved test runtime configuration")
-    tool("menu", manager, "Open Library")
-    wait("Android Runtime page", lambda: tool("select-row", manager, "Android Runtime"))
+    wait("Saved test configuration loaded", lambda: menu().get("Start Android"))
 
-    def select(identifier):
+    def open_runtime():
+        tool("menu", manager, "Open Library")
+        observations.select_page(wait, tool, manager, "Android Runtime")
+
+    def selection(choices):
+        return json.loads(choices["testRuntimeConfiguration"]).get("selection")
+
+    def sharing(identifier, expected):
+        choices = saved()
+        key = permission if identifier == first else revoked
+        if (selection(choices) != {"id": identifier} or choices.get(key) != expected
+                or not selected(identifier) or not enabled("Start Android")):
+            return False
+        if expected == revision:
+            return enabled(STOP_SHARING) and SHARING_OFF not in texts()
+        return STOP_SHARING not in buttons() and SHARING_OFF in texts()
+
+    def select(identifier, expected):
         tool("instance", manager, identifier[:8])
+        wait(f"Sharing for {identifier}", lambda: sharing(identifier, expected))
 
-        # The picker closes before the manager finishes checking the disks.
-        def selected():
-            data = saved().get("testRuntimeConfiguration")
-            return (data and json.loads(data).get("selection") == {"id": identifier}
-                    and tool("instance", manager) == "enabled")
+    def decisions(attached_choice):
+        choices = saved()
+        return (choices.get(permission) == "denied" and choices.get(revoked) == "revoked"
+                and choices.get(attached) == attached_choice)
 
-        wait(f"Selected {identifier}", selected)
-
-    def sharing_off():
-        names = buttons()
-        return "Start Android" in names and STOP_SHARING not in names and SHARING_OFF in texts()
-
-    wait("The first instance offers withdrawal",
-         lambda: tool("instance", manager) == "enabled" and STOP_SHARING in buttons())
-    select(other)
-    wait("No withdrawal for the other instance", sharing_off)
-    select(first)
-    check(saved().get(permission) == revision, "Changing instances withdrew permission")
+    open_runtime()
+    wait("The first instance offers withdrawal", lambda: sharing(first, revision))
+    select(other, "revoked")
+    select(first, revision)
     click(STOP_SHARING)
-    wait("Withdrew permission while stopped",
-         lambda: saved().get(permission) == "denied" and sharing_off())
-    select(other)
-    wait("The other instance still has sharing off", sharing_off)
-    select(first)
-    wait("Sharing stayed off after reselection", sharing_off)
+    wait("Withdrew permission while stopped", lambda: sharing(first, "denied"))
+    select(other, "revoked")
+    select(first, "denied")
+    wait("Saved separate offline permissions", lambda: decisions(attached_revision))
     quit_manager()
     choices = saved()
     check(choices.get(permission) == "denied" and choices.get(revoked) == "revoked",
@@ -499,8 +523,8 @@ def walk(driver, program, output, home, stack):
         process = launch(executable, dict(settings, mode="attach", activeRuntime=peer.runtime.as_uri()))
         manager = process.pid
         wait("Status item", lambda: tool("status", manager))
-        tool("menu", manager, "Open Library")
-        wait("Android Runtime page", lambda: tool("select-row", manager, "Android Runtime"))
+        open_runtime()
+        wait("Offline choices survived restart", lambda: decisions(attached_revision))
         click("Connect")
 
     connect_peer()
@@ -520,22 +544,29 @@ def walk(driver, program, output, home, stack):
     # Even a matching revision cannot override Android's revocation.
     with peer.lock:
         peer.faults.add("revoked")
+        reconnect = len(peer.operations)
     connect_peer()
     withdrawn = ("Sharing was turned off in Android, so turn on VoiceOver or Switch Control "
                  "and allow sharing here to resume.")
     sharing_buttons = {STOP_SHARING, "Share Android Text and Controls…", "Withdraw Saved Permission",
                        "Don’t Allow", "Allow"}
+
+    def revoked_guest():
+        if not sharing_session.exists():
+            return False
+        check("accessibilityGrant" not in json.loads(sharing_session.read_text()),
+              "The manager published a grant for a revoked guest")
+        return "a11y.status" in peer.operations[reconnect:] and decisions("revoked")
+
     observations.observe(
-        wait, "Android Runtime recognised Android's revocation", lambda: (texts(), buttons(), saved()),
+        wait, "Android Runtime recognised Android's revocation", lambda: (texts(), buttons()),
         lambda view: withdrawn in view[0] and "Disconnect" in view[1]
-        and sharing_buttons.isdisjoint(view[1]) and view[2].get(attached) == "revoked")
-    wait("Sharing page", lambda: tool("select-row", manager, "Sharing"))
+        and sharing_buttons.isdisjoint(view[1]) and revoked_guest())
+    observations.select_page(wait, tool, manager, "Sharing")
     observations.observe(
         wait, "Sharing also shows the withdrawal", lambda: (texts(), buttons()),
         lambda view: withdrawn in view[0] and "Disconnect" not in view[1]
-        and sharing_buttons.isdisjoint(view[1]))
-    check("accessibilityGrant" not in json.loads(sharing_session.read_text()),
-          "The manager published a grant for a revoked guest")
+        and sharing_buttons.isdisjoint(view[1]) and revoked_guest())
     quit_manager()
     requests = [op for op in peer.operations if op.startswith("a11y.")]
     check(set(requests) == {"a11y.status"}, f"Unexpected accessibility requests: {requests}")
@@ -554,15 +585,12 @@ def walk(driver, program, output, home, stack):
     process = launch(executable)
     manager = process.pid
     wait("Status item", lambda: tool("status", manager))
-    tool("menu", manager, "Open Library")
-    wait("Android Runtime page", lambda: tool("select-row", manager, "Android Runtime"))
-    wait("Rename is available", lambda: tool("enabled-button", manager, "Rename Instance…"))
+    open_runtime()
     folder = sharing_session.parent / "Instances" / first
     before = record(folder)
 
     def still_selected():
-        return (tool("instance", manager) == "enabled"
-                and json.loads(saved()["testRuntimeConfiguration"]).get("selection") == {"id": first})
+        return selected(first) and selection(saved()) == {"id": first}
 
     click("Manage Instances")
     name = f"\u2068Android\u2069 · {legacy.name[:8]}"
@@ -575,7 +603,7 @@ def walk(driver, program, output, home, stack):
                          lambda app: app == "com.apple.finder")
     tool("menu", manager, "Open Library")
     wait("The original instance is still selected after Show in Finder",
-         lambda: still_selected() and tool("enabled-button", manager, remove))
+         lambda: still_selected() and enabled(remove))
     question = f"Move {name} to the Trash?"
     for choice in ("Cancel", "Move to Trash"):
         tool("open-dialog", manager, remove)
@@ -586,7 +614,7 @@ def walk(driver, program, output, home, stack):
         if choice == "Cancel":
             wait("Cancel kept both the old disk and the selection",
                  lambda: question not in texts() and still_selected()
-                 and tool("enabled-button", manager, remove) and marker.read_bytes() == b"old disk")
+                 and enabled(remove) and marker.read_bytes() == b"old disk")
     wait("Only the unselected older folder left the list",
          lambda: not legacy.exists() and still_selected() and remove not in buttons()
          and record(folder) == before and saved().get(permission) == "denied")
@@ -598,7 +626,7 @@ def walk(driver, program, output, home, stack):
                          lambda labels: {f"Show {dated_name} in Finder", move_dated, move_sibling} <= set(labels))
     question = f"Move {dated_name} to the Trash?"
     for choice in ("Cancel", "Move to Trash"):
-        wait("The dated folder is available", lambda: tool("enabled-button", manager, move_dated))
+        wait("The dated folder is available", lambda: enabled(move_dated))
         tool("open-dialog", manager, move_dated)
         observations.observe(wait, "The date, size and both versions appear in the question", texts,
                              lambda labels: question in labels and any(
@@ -613,46 +641,58 @@ def walk(driver, program, output, home, stack):
          and move_sibling in buttons() and record(sibling) == sibling_record
          and record(folder) == before and saved().get(permission) == "denied")
     click("Hide Instance List")
-    wait("Back to selected instance actions",
-         lambda: "Manage Instances" in buttons() and tool("enabled-button", manager, "Rename Instance…"))
+
+    def manageable(note):
+        return (selected(note["id"], name=note["name"]) and enabled("Rename Instance…")
+                and enabled("Remove Instance…") and selection(saved()) == {"id": note["id"]})
+
+    wait("Saved instance ready to rename",
+         lambda: "Manage Instances" in buttons() and decisions("revoked") and manageable(before))
     tool("open-dialog", manager, "Rename Instance…")
     rename = f"Rename \u2068{before['name']}\u2069 · {first[:8]}?"
-    wait("Rename names the selected instance", lambda: rename in texts())
+    wait("Rename names the selected instance",
+         lambda: rename in texts() and tool("name-value", manager) == before["name"])
     reading = "کتاب\u200cها"
-    tool("instance-name", manager, "👨‍👩‍👧" * 90)
+    too_long = "👨‍👩‍👧" * 90
+    tool("instance-name", manager, too_long)
+    wait("Entire overlong name in the field", lambda: tool("name-value", manager) == too_long)
     tool("dismiss-alert", manager, rename, "Rename")
     message = "Choose a shorter name. This name takes more than 1,024 bytes."
     wait("Rename explains the byte limit", lambda: message in texts())
     tool("dismiss-alert", manager, message, "OK")
     check(record(folder) == before, "Rename saved only part of the name")
     tool("open-dialog", manager, "Rename Instance…")
-    wait("Rename kept the original name", lambda: rename in texts())
+    wait("Rename kept the original name",
+         lambda: rename in texts() and tool("name-value", manager) == before["name"])
     tool("instance-name", manager, reading)
+    wait("New name in the field", lambda: tool("name-value", manager) == reading)
     tool("dismiss-alert", manager, rename, "Rename")
     renamed = dict(before, name=reading)
-    wait("Only the name changed", lambda: record(folder) == renamed)
+    wait("Only the name changed",
+         lambda: record(folder) == renamed and rename not in texts() and manageable(renamed))
 
     def remove_question(name, identifier):
         title = f"Move \u2068{name}\u2069 · {identifier[:8]} to the Trash?"
         wait("Remove is available", lambda: tool("enabled-button", manager, "Remove Instance…"))
         tool("open-dialog", manager, "Remove Instance…")
         wait("Removal names the instance and shows space",
-             lambda: title in texts() and any("on this Mac." in text for text in texts()))
+             lambda: title in (shown := texts()) and any("on this Mac." in text for text in shown))
         return title
 
     question = remove_question(reading, first)
     tool("dismiss-alert", manager, question, "Cancel")
-    wait("Cancelled removal", lambda: tool("instance", manager) == "enabled")
+    wait("Cancelled removal", lambda: question not in texts() and manageable(renamed))
     check(record(folder) == renamed and saved().get(permission) == "denied",
           "Cancel changed the instance or its consent")
     tool("dismiss-alert", manager, remove_question(reading, first), "Move to Trash")
-    wait("Removed only the first instance and selected the other",
-         lambda: not folder.exists() and permission not in saved() and saved().get(revoked) == "revoked"
-         and json.loads(saved()["testRuntimeConfiguration"]).get("selection") == {"id": other})
     remaining = folder.parent / other
-    tool("dismiss-alert", manager, remove_question(record(remaining)["name"], other), "Move to Trash")
+    last = record(remaining)
+    wait("Removed only the first instance and selected the other",
+         lambda: not folder.exists() and permission not in (choices := saved())
+         and choices.get(revoked) == "revoked" and manageable(last))
+    tool("dismiss-alert", manager, remove_question(last["name"], other), "Move to Trash")
     wait("Removing the last instance returns to setup",
-         lambda: not remaining.exists() and revoked not in saved()
-         and not json.loads(saved()["testRuntimeConfiguration"]).get("selection")
-         and "Remove Instance…" not in buttons())
+         lambda: not remaining.exists() and revoked not in (choices := saved()) and not selection(choices)
+         and "Set up Android" in texts() and enabled("Choose Android Folder…")
+         and "Download Android" in (names := buttons()) and "Remove Instance…" not in names)
     quit_manager()
