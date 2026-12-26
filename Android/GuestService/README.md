@@ -791,7 +791,7 @@ Only `id`, `role`, `bounds` and `children` are always there. Flags are left out 
 
 | Field | Meaning |
 | --- | --- |
-| `id` | Integer from 1. One Android view keeps its number for the whole session, on every watch. Numbers are not reused. |
+| `id` | Integer from 1. A view keeps its number across watches until its ID is pruned. Numbers are never reused in a session. |
 | `role` | `window`, `group`, `button`, `checkbox`, `switch`, `radio`, `text`, `heading`, `textField`, `textArea`, `image`, `link`, `slider`, `progress`, `popup`, `tab`, `tabs`, `list`, `grid`, `cell`, `scroll`, `dialog`, `menu`, `menuItem`, `toolbar`, `web` or `unknown` |
 | `bounds` | `[left, top, right, bottom]` in the display's current orientation. `width` and `height` in `displays` do not rotate. |
 | `children` | IDs in traversal order |
@@ -866,7 +866,8 @@ The code logs no text, description or value from any app. It logs the class name
 | Idle check | 1 second | The longest time before a watch sees a closed connection, a lock or a removed display. Sharing is also checked just before each snapshot is sent. |
 | Service connection | 10 seconds | Then `unavailable`. |
 | Service disconnection | 5 seconds | The longest wait before another session may start. |
-| Numbered views | 100,000 | About 10 MB. Past this, only views in the last snapshot of some display keep their numbers. |
+| Numbered views | 100,000 | About 10 MB. Past this, only views in the last snapshot of some display keep their numbers. This does not prune password marks. |
+| Password marks | Guest process lifetime | One window and view ID pair per recognised field, without a count limit. The guest keeps no text in this set. |
 
 `truncated` is true if any of the first seven cut something. Do not write a cut `value` back with `setText`. That would lose the rest. The guest refuses `setText` on a password field if the text has a bullet in it, because that text started from the masked value.
 

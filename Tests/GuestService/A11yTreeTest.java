@@ -219,6 +219,24 @@ final class A11yTreeTest {
             equal(5, ids.of(keys[2]));
         });
 
+        test("ids: pruning a number never drops a password mark", () -> {
+            A11yIds ids = A11yIds.forSession();
+            A11yNode field = text(7001, BULLETS);
+            field.password = true;
+            check(ids.isSecret(field));
+            int old = ids.of(field.key);
+            for (int i = 0; i < A11yIds.MAX_KEPT; i++) {
+                ids.of(new A11yNode.Key(2, i));
+            }
+            ids.shown(0, List.of());
+            check(ids.of(field.key) != old);
+            for (A11yIds session : List.of(ids, A11yIds.forSession())) {
+                A11yNode revealed = text(7001, "hidden");
+                String body = A11yJson.body(A11yTree.build(List.of(window(revealed)), session, false));
+                check(!body.contains("hidden") && body.contains("••••••"));
+            }
+        });
+
         test("limit: nodes, depth, strings and total text are cut and reported", () -> {
             A11yNode[] many = new A11yNode[A11yTree.MAX_NODES];
             for (int i = 0; i < many.length; i++) {
