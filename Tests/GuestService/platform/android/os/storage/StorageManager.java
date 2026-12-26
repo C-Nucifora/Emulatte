@@ -16,11 +16,26 @@ public class StorageManager {
     public final List<ProxyFileDescriptorCallback> files = new ArrayList<>();
     public Runnable onOpen = () -> {};
     public boolean fails;
+    /** An Android without the hidden call, or one that denies it to this app. */
+    public boolean hiddenCallMissing;
+    public int hiddenCalls;
     private Thread loop;
     private CountDownLatch end;
 
     public ParcelFileDescriptor openProxyFileDescriptor(int mode, ProxyFileDescriptorCallback callback,
             Handler handler, ThreadFactory factory) throws IOException {
+        hiddenCalls++;
+        if (hiddenCallMissing) throw new NoSuchMethodError("openProxyFileDescriptor");
+        return open(callback, factory);
+    }
+
+    public ParcelFileDescriptor openProxyFileDescriptor(int mode, ProxyFileDescriptorCallback callback,
+            Handler handler) throws IOException {
+        return open(callback, Thread::new);
+    }
+
+    private ParcelFileDescriptor open(ProxyFileDescriptorCallback callback, ThreadFactory factory)
+            throws IOException {
         if (loop == null) {
             CountDownLatch gate = end = new CountDownLatch(1);
             loop = factory.newThread(() -> {

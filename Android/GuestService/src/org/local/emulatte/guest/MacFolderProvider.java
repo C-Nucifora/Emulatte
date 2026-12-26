@@ -22,6 +22,7 @@ import android.provider.DocumentsContract.Root;
 import android.provider.DocumentsProvider;
 import android.system.ErrnoException;
 import android.system.OsConstants;
+import android.util.Log;
 import android.webkit.MimeTypeMap;
 
 import java.io.FileNotFoundException;
@@ -33,6 +34,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Exposes only the folder shared by the current Mac session. */
 public final class MacFolderProvider extends DocumentsProvider {
+    private static final String TAG = "EmulatteGuestService";
     private static final String AUTHORITY = "org.local.emulatte.guest.macfolder";
     private static final Uri ROOTS = DocumentsContract.buildRootsUri(AUTHORITY);
     private static final Uri DOCUMENTS = Uri.parse("content://" + AUTHORITY + "/document");
@@ -47,6 +49,8 @@ public final class MacFolderProvider extends DocumentsProvider {
     };
 
     private final MacFolderLoops mLoops = new MacFolderLoops();
+    /** Android has refused the call that lets the guest follow its loops. */
+    private volatile boolean mLoopsRefused;
     private Handler mHandler;
 
     @Override
@@ -262,6 +266,26 @@ public final class MacFolderProvider extends DocumentsProvider {
         }
     }
 
+    /**
+     * The first call is hidden. Android allows it to an app signed with the platform key, which
+     * Android.bp asks for. If a later Android refuses or drops it, sharing must go on with the
+     * public call. Then a loop that breaks keeps its files counted until the service restarts.
+     */
+    private ParcelFileDescriptor openProxy(StorageManager storage, MacFile file)
+            throws IOException {
+        if (!mLoopsRefused) {
+            try {
+                return mLoops.open(file, loops -> storage.openProxyFileDescriptor(
+                        file.mAccess, file, fileHandler(), loops));
+            } catch (LinkageError e) {
+                mLoopsRefused = true;
+                Log.w(TAG, "Android refused the Mac folder's loop thread, using the public call: "
+                        + e.getClass().getSimpleName());
+            }
+        }
+        return storage.openProxyFileDescriptor(file.mAccess, file, fileHandler());
+    }
+
     private final class MacFile extends ProxyFileDescriptorCallback
             implements MacFolderLoops.OpenFile {
         private final MacFolderSession mSession;
@@ -286,8 +310,7 @@ public final class MacFolderProvider extends DocumentsProvider {
             try {
                 checkAccess("open");
                 // Proxy setup can call onGetSize, which needs the session monitor.
-                descriptor = mLoops.open(this, loops -> storage.openProxyFileDescriptor(
-                        mAccess, this, fileHandler(), loops));
+                descriptor = openProxy(storage, this);
                 if (descriptor == null) {
                     throw new IOException(UNAVAILABLE);
                 }

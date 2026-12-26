@@ -4,6 +4,7 @@ import android.os.Binder;
 import android.os.CancellationSignal;
 import android.os.ProxyFileDescriptorCallback;
 import android.os.storage.StorageManager;
+import android.util.Log;
 
 import java.io.FileNotFoundException;
 import java.util.ArrayList;
@@ -55,6 +56,7 @@ final class MacFolderProviderTest {
         check(room(APP) == GuestLimits.FOLDER_HANDLES / 2 - 1, "a file outlives its share");
         STORAGE.files.remove(0).onRelease();
         free(next, "its release still counts");
+        refusedCall();
         System.out.println("ok   Mac folder files: every end of an open file gives its room back");
     }
 
@@ -99,6 +101,34 @@ final class MacFolderProviderTest {
         STORAGE.onOpen = () -> {};
         STORAGE.files.clear();
         free(session, "that file keeps no room");
+    }
+
+    /** Without the hidden call, files open and count as they did before it. */
+    private static void refusedCall() throws Exception {
+        MacFolderSession session = MacFolderSession.current = new MacFolderSession();
+        // A normal end, so that the next file needs another loop.
+        STORAGE.endLoop();
+        STORAGE.hiddenCallMissing = true;
+        Log.expected = true;
+        int calls = STORAGE.hiddenCalls;
+        for (String mode : List.of("r", "w", "rw")) {
+            opened(mode);
+        }
+        check(STORAGE.files.size() == 3 && session.handles.size() == 3, "files still open");
+        check(room(APP) == GuestLimits.FOLDER_HANDLES / 2 - 3, "they still count");
+        check(STORAGE.hiddenCalls == calls + 1, "Android is asked once");
+        check(Log.warnings.size() == 1 && Log.warnings.get(0).contains("NoSuchMethodError"),
+                "one line in the log: " + Log.warnings);
+        for (ProxyFileDescriptorCallback file : List.copyOf(STORAGE.files)) {
+            file.onRelease();
+        }
+        STORAGE.files.clear();
+        free(session, "closing them gives the room back");
+        STORAGE.fails = true;
+        refused("r", null, "the public call fails");
+        STORAGE.fails = false;
+        free(session, "a failed public call keeps no room");
+        limit(session);
     }
 
     private static void opened(String mode) throws Exception {
