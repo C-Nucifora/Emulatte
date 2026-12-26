@@ -218,6 +218,34 @@ package entry. The probe cannot infer a person's answer from `deny`. Android
 authorises the current session. Both that choice and **Don't allow** can
 leave the same persistent mode. Neither permits a future automatic grant.
 
+## Window connections
+
+Use a development engine with its direct named sockets and a fresh guest
+service that advertises `window-port`. With no app windows open, run these
+independent checks. Neither requires adb, a fixture, a PIN or accessibility
+permission. Add `--dry-run` to preview either case.
+
+```sh
+python3 -B "$SOURCE/Tests/Acceptance/lab.py" --runtime "$RUNTIME" cases window-port
+python3 -B "$SOURCE/Tests/Acceptance/lab.py" --runtime "$RUNTIME" cases window-display
+```
+
+Both checks use the manager connection to verify the build. The lab connects
+directly to 5702 and supplies the [engine's byte](../../Android/GuestService/README.md#window-connections)
+after the developer engine answers `CONNECT 5702`. This tests the guest only.
+On a passed connection the engine must write that byte itself.
+
+1. `window-port` uses byte 255. It expects `unknown operation` without a code
+   for image details, opening a grant and watching displays. Fresh requests
+   must still list apps and all occupied panels.
+2. `window-display` creates a temporary panel, uses its port as the byte,
+   checks the two manager requests again and tries each display operation
+   against Android System. The requests omit the activity, content, density
+   and grant. They cannot launch anything or apply a change. An argument
+   error instead of the port refusal fails the check. The panel list and
+   first watch event must contain only this panel. The runner removes it
+   before reporting completion.
+
 ## Run one headless session
 
 Allow **6–12 minutes** after installation and reboot on a responsive guest.
