@@ -46,7 +46,11 @@ struct DataRemovalTests {
       for file in removed { try write(file) }
       for kind in PlayerData.Support.allCases where kind != .manager && kind != .launchers {
         let url = kind.inFolder(paths.support)
-        try write(kind == .session ? url : url.appending(component: "data"))
+        switch kind {
+        case .session: try write(url)
+        case .displays: try write(PlayerData.displayLock(2, in: paths.support))
+        default: try write(url.appending(path: "Images/installed.json"))
+        }
       }
       try files.createSymbolicLink(at: paths.cache.appending(component: "link"),
         withDestinationURL: shared.deletingLastPathComponent())
@@ -76,6 +80,34 @@ struct DataRemovalTests {
     }
   }
 
+  @Test func mixedFoldersAndReplacedLaunchersKeepPersonalFiles() throws {
+    try home { paths, _, _ in
+      let images = PlayerData.Support.images.inFolder(paths.support)
+      let personal = [images.appending(path: "Images/screenshot.png"),
+        images.appending(path: "Chunks/notes.xz"),
+        PlayerData.Support.displays.inFolder(paths.support).appending(component: "my.lock")]
+      let removed = [images.appending(path: "Staging/boot.img"),
+        images.appending(path: "Chunks/" + String(repeating: "b", count: 64) + ".xz.part"),
+        PlayerData.displayLock(1, in: paths.support)]
+      for url in personal + removed { try write(url) }
+      let key = String(repeating: "a", count: 32)
+      let app = paths.launchers.appending(path: key + "/Plum.app")
+      let file = app.appending(path: "Contents/Info.plist")
+      func identify(_ id: String) throws {
+        try write(file, data: PropertyListSerialization.data(
+          fromPropertyList: ["CFBundleIdentifier": id], format: .binary, options: 0))
+      }
+      try identify(#require(PlayerData.launcherID(key)))
+      let plan = try paths.preview()
+      try identify("org.example.other")
+      let left = try plan.remove(android: true, removeInstance: { _ in },
+        trash: { _ in Issue.record("Moved a different app") }, clear: { _ in })
+      #expect(left.contains { $0.contains(app.path) })
+      for url in personal { #expect(files.fileExists(atPath: url.path)) }
+      for url in removed { #expect(!files.fileExists(atPath: url.path)) }
+    }
+  }
+
   @Test func exportsInsideAppStorageAreExcluded() throws {
     try home { paths, _, _ in
       let export = paths.controls.appending(component: "com.example.json")
@@ -94,7 +126,7 @@ struct DataRemovalTests {
   @Test func keepInstancesAndTheDownloadedRelease() throws {
     try home { paths, store, _ in
       let record = try store.create(release: TestRelease.make(1))
-      let image = PlayerData.Support.images.inFolder(paths.support).appending(component: "installed.json")
+      let image = PlayerData.Support.images.inFolder(paths.support).appending(path: "Images/installed.json")
       try write(image)
       try write(paths.placement(PlayerPaths.identifier))
       let left = try paths.preview().remove(android: false, removeInstance: { _ in Issue.record("removed") },

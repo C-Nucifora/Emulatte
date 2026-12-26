@@ -1,6 +1,7 @@
 import AppLaunchers
 import Foundation
 import GameControls
+import ImageStore
 
 extension PlayerData {
   package enum Group: String, CaseIterable, Sendable {
@@ -16,6 +17,7 @@ extension PlayerData {
     var items: [Item] = []
     var problems: [String] = []
     var emptyFolders: [URL] = []
+    var imageFolders: [URL] = []
     var domains: Set<String> = [PlayerPaths.identifier]
 
     struct Item: Sendable {
@@ -85,6 +87,11 @@ extension PlayerData {
             throw PlayerError("This item changed after Emulatte checked it.")
           }
           if item.group == .launchers {
+            if url.pathExtension == "app" {
+              guard let id = PlayerData.launcherID(url.deletingLastPathComponent().lastPathComponent),
+                try paths.ownsLauncher(url, id: id)
+              else { throw PlayerError("This app changed after Emulatte checked it.") }
+            }
             try trash(url)
           } else {
             try FileManager.default.removeItem(at: url)
@@ -99,10 +106,11 @@ extension PlayerData {
             throw PlayerError("Check the preferences file.")
           }
           try clear(id)
-          if try status(file) != nil { try FileManager.default.removeItem(at: file) }
+          if unlink(file.path) != 0 && errno != ENOENT { throw fileError() }
         }
       }
-      for url in emptyFolders + [paths.launchers, paths.instances] {
+      let folders = emptyFolders + (keepImages ? [] : imageFolders)
+      for url in folders + [paths.launchers, paths.instances] {
         attempt(url) {
           try paths.checkDirectories(url.deletingLastPathComponent())
           if rmdir(url.path) != 0 && errno != ENOENT && errno != ENOTEMPTY { throw fileError() }
@@ -132,8 +140,8 @@ extension PlayerData {
     mutating func add(_ url: URL, _ group: Group) {
       do {
         guard let info = try status(url) else { return }
-        if group == .records, info.st_mode & S_IFMT == S_IFDIR,
-          url.path != Support.displays.inFolder(paths.support).path,
+        if group == .records || group == .android, info.st_mode & S_IFMT == S_IFDIR,
+          url.deletingLastPathComponent().path != paths.instances.path,
           url.deletingLastPathComponent().path != Domain.state.folder(paths.library).path
         {
           throw PlayerError("A folder is in place of a file. Check its contents.")
@@ -169,6 +177,17 @@ extension PlayerData {
     }
   }
 
+  private func ownsLauncher(_ item: URL, id: String) throws -> Bool {
+    try checkDirectories(item.appending(component: "Contents"))
+    let file = item.appending(path: "Contents/Info.plist")
+    guard let info = try status(file), info.st_mode & S_IFMT == S_IFREG else {
+      throw PlayerError("Could not check this app’s identity.")
+    }
+    let plist = try PropertyListSerialization.propertyList(
+      from: Data(contentsOf: file), format: nil) as? [String: Any]
+    return plist?["CFBundleIdentifier"] as? String == id
+  }
+
   func preview(protected: (URL) -> Bool = { _ in false }) throws -> Removal {
     var plan = Removal(paths: self)
     try checkDirectories(support)
@@ -181,8 +200,25 @@ extension PlayerData {
     for kind in Support.allCases {
       switch kind {
       case .manager, .launchers: continue
-      case .images, .testImages: plan.add(kind.inFolder(support), .android)
-      case .displays, .session: plan.add(kind.inFolder(support), .records)
+      case .images, .testImages:
+        let root = kind.inFolder(support)
+        for part in ImageFiles.Folder.allCases {
+          let folder = part.url(in: root)
+          for name in plan.names(folder) where part.owns(name) {
+            plan.add(folder.appending(component: name), .android)
+          }
+          plan.imageFolders.append(folder)
+        }
+        plan.imageFolders.append(root)
+      case .displays:
+        let folder = kind.inFolder(support)
+        for name in plan.names(folder) where name.hasSuffix(".lock") {
+          if let port = Int(name.dropLast(5)), port >= 0 {
+            plan.add(Self.displayLock(port, in: support), .records)
+          }
+        }
+        plan.emptyFolders.append(folder)
+      case .session: plan.add(kind.inFolder(support), .records)
       }
     }
     let partial = "." + Support.session.rawValue + "."
@@ -213,14 +249,7 @@ extension PlayerData {
           plan.add(item, .launchers)
         } else if name.hasSuffix(".app") {
           do {
-            try checkDirectories(item.appending(component: "Contents"))
-            let file = item.appending(path: "Contents/Info.plist")
-            guard let info = try status(file), info.st_mode & S_IFMT == S_IFREG else {
-              throw PlayerError("Could not check this app’s identity.")
-            }
-            let plist = try PropertyListSerialization.propertyList(
-              from: Data(contentsOf: file), format: nil) as? [String: Any]
-            if plist?["CFBundleIdentifier"] as? String == id { plan.add(item, .launchers) }
+            if try ownsLauncher(item, id: id) { plan.add(item, .launchers) }
           } catch { plan.problems.append(item.path + "\n" + error.localizedDescription) }
         }
       }
@@ -253,6 +282,7 @@ extension PlayerData {
     }
     plan.problems += excluded
     plan.emptyFolders.removeAll(where: protected)
+    plan.imageFolders.removeAll(where: protected)
     plan.domains = plan.domains.filter { !protected(Domain.preferences.url($0, in: library)) }
     return plan
   }
