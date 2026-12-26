@@ -18,8 +18,7 @@ final class A11ySchedule {
     private static final long NEVER = Long.MAX_VALUE;
 
     private static final long MAX_RETRY_MS = 1_000;
-    private long mLastAccepted;
-    private boolean mRejected;
+    private long mFirstRejected = NEVER;
     private long mDue;
     private long mSettled = NEVER;
     private long mEarliest;
@@ -28,17 +27,18 @@ final class A11ySchedule {
     private A11yEditor.State mState;
 
     synchronized A11yRead begin(int display, long now) {
-        return new A11yRead(display, mRejected && now - mLastAccepted >= MAX_RETRY_MS);
+        return new A11yRead(display, mFirstRejected != NEVER && now - mFirstRejected >= MAX_RETRY_MS);
     }
 
     synchronized void rejected(long now) {
-        mRejected = true;
+        if (mFirstRejected == NEVER) {
+            mFirstRejected = now;
+        }
         editorChanged(now);
     }
 
     synchronized void accepted(long now, boolean masked) {
-        mRejected = false;
-        mLastAccepted = now;
+        mFirstRejected = NEVER;
         if (masked) {
             request(now); // Restore ordinary fields as soon as the keyboard settles.
         }
@@ -73,7 +73,6 @@ final class A11ySchedule {
 
     A11ySchedule(long now) {
         mDue = now;
-        mLastAccepted = now;
         mEarliest = now;
     }
 
