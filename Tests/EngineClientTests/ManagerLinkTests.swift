@@ -47,10 +47,10 @@ struct ManagerLinkTests {
   @Test func requestsHaveTheAgreedBytes() {
     #expect(
       LinkRecord.bytes(of: .deliver(text: "hé"), id: 0x0102)
-        == [1, 7, 0, 0, 3, 0, 0, 0, 2, 1, 0, 0, 0, 0, 0, 0] + Array("hé".utf8))
+        == [2, 7, 0, 0, 3, 0, 0, 0, 2, 1, 0, 0, 0, 0, 0, 0] + Array("hé".utf8))
     #expect(
       LinkRecord.bytes(of: .panels([1, 9]), id: 1)
-        == [1, 0, 2, 2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0])
+        == [2, 0, 2, 2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0])
   }
 
   @Test func eachRequestArrivesAsItWasMade() async throws {
@@ -170,14 +170,15 @@ struct ManagerLinkTests {
   }
 
   @Test(arguments: [
-    [2, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0],  // Version
-    [1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0],  // Kinds
-    [1, 9, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0],
-    [1, 1, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0],  // Text without a drop
-    [1, 7, 0, 0, 1, 0, 16, 0, 1, 0, 0, 0, 0, 0, 0, 0],  // More than 1 MiB
-    [1, 7, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0xff],  // Not UTF-8
-    [1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],  // No number
-    [1, 6, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0],  // No file
+    [1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],  // Another version without a number
+    [1, 7, 0, 0, 1, 0, 16, 0, 1, 0, 0, 0, 0, 0, 0, 0],  // or with more than 1 MiB
+    [2, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0],  // Kinds
+    [2, 9, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0],
+    [2, 1, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0],  // Text without a drop
+    [2, 7, 0, 0, 1, 0, 16, 0, 1, 0, 0, 0, 0, 0, 0, 0],  // More than 1 MiB
+    [2, 7, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0xff],  // Not UTF-8
+    [2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],  // No number
+    [2, 6, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0],  // No file
   ] as [[UInt8]])
   func aWrongRequestEndsTheLink(bytes: [UInt8]) async throws { try await ends(after: bytes) }
 
@@ -286,11 +287,123 @@ struct ManagerLinkTests {
       let found = left(limit) ?? .zero
       #expect(found <= limit && found > limit - .seconds(5))
     }
-    // Whatever a launcher writes, the manager never waits longer than this.
-    for value in 1...UInt16.max {
-      let bytes = [UInt8(1), 4] + [UInt8].littleEndian(value) + [UInt8](repeating: 0, count: 12)
-      #expect((LinkRecord.timeLeft(bytes) ?? .zero) <= .seconds(328))
+    // Whatever a launcher writes, even nothing, no request gets more than usual.
+    for value in 0...UInt16.max {
+      let bytes = [LinkRecord.version, 4] + [UInt8].littleEndian(value) + [UInt8](repeating: 0, count: 12)
+      #expect((LinkRecord.budget(for: .guest, bytes) ?? .seconds(999)) <= LinkLimits.connection)
     }
+    // Only a file has no limit, unless its launcher sets one.
+    let requests: [LinkRequest] = [
+      .freePanels, .panel, .control, .guest, .launch, .deliver(text: nil), .cancelDrop,
+    ]
+    for request in requests {
+      #expect(LinkRecord.budget(for: request, LinkRecord.bytes(of: request, id: 1)) == request.limit)
+      #expect(request.limit != nil)
+    }
+    let file = LinkRequest.importFile(OwnedDescriptor(open("/dev/null", O_RDONLY)))
+    #expect(LinkRecord.budget(for: file, LinkRecord.bytes(of: file, id: 1)) == nil)
+  }
+
+  /// The reviewer's case: the time runs out before the work says how to stop it.
+  @Test func aLateRegistrationStillStopsTheWork() async throws {
+    let (one, other) = try OwnedDescriptor.socketPair()
+    let held = Mutex<LauncherConnection.Reply?>(nil)
+    let manager = LauncherConnection(
+      one, margin: .seconds(1), onRequest: { _, reply in held.withLock { $0 = reply } },
+      onEnd: {})
+    let link = ManagerLink(other) { _ in }
+    guard case .refused(LinkRefusal.notReady.rawValue) =
+      try await link.begin(LinkRequest.guest, within: .seconds(2)).value()
+    else {
+      Issue.record("The launcher should get the manager's reason.")
+      return
+    }
+    let stopped = Mutex(0)
+    let reply = try #require(held.withLock { $0 })
+    reply.whenLate { stopped.withLock { $0 += 1 } }
+    #expect(stopped.withLock { $0 } == 1)
+    withExtendedLifetime(manager) {}
+  }
+
+  @Test func workThatWasAnsweredInTimeIsNeverStopped() async throws {
+    let (one, other) = try OwnedDescriptor.socketPair()
+    let stopped = Mutex(0)
+    let held = Mutex<LauncherConnection.Reply?>(nil)
+    let manager = LauncherConnection(
+      one, margin: .milliseconds(2500),
+      onRequest: { _, reply in
+        reply.whenLate { stopped.withLock { $0 += 1 } }
+        reply(.done)
+        reply.whenLate { stopped.withLock { $0 += 1 } }
+        held.withLock { $0 = reply }
+      }, onEnd: {})
+    let link = ManagerLink(other) { _ in }
+    guard case .done = try await link.begin(LinkRequest.launch, within: .seconds(3)).value() else {
+      Issue.record("The answer came in time.")
+      return
+    }
+    // Past the end of the time.
+    try await Task.sleep(for: .milliseconds(700))
+    #expect(stopped.withLock { $0 } == 0)
+    withExtendedLifetime(manager) {}
+  }
+
+  @Test func aRequestThatArrivesLateStartsNothing() async throws {
+    let seen = Mutex<[String]>([])
+    let pair = try Pair { request, reply in
+      if case .cancelDrop = request { seen.withLock { $0.append("cancel") } }
+      if case .launch = request { seen.withLock { $0.append("launch") } }
+      reply(.done)
+    }
+    // Both leave less than the manager's margin. The end of a drop still counts,
+    // or its files would go with the next one.
+    for request in [LinkRequest.launch, .cancelDrop] {
+      guard case .refused(LinkRefusal.notReady.rawValue) =
+        try await pair.link.begin(request, within: .seconds(1)).value()
+      else {
+        Issue.record("The launcher should get a reason at once.")
+        return
+      }
+    }
+    _ = try await pair.link.ask(.launch)
+    #expect(seen.withLock { $0 } == ["cancel", "launch"])
+  }
+
+  /// A launcher and a manager from two versions of the app.
+  @Test func anotherVersionGetsASentenceOfItsOwn() async throws {
+    let (one, other) = try OwnedDescriptor.socketPair()
+    let manager = LauncherConnection(
+      one, onRequest: { _, _ in Issue.record("Another version was served") }, onEnd: {})
+    let answers = AsyncStream.makeStream(of: [UInt8].self)
+    let old = RecordSocket(
+      other, onRecord: { _, record in answers.continuation.yield(record.bytes) }, onEnd: { _ in })
+    // One of these has text, which must not be taken for the next request.
+    for (id, request) in [(UInt64(1), LinkRequest.deliver(text: "a")), (2, .launch)] {
+      var bytes = LinkRecord.bytes(of: request, id: id)
+      bytes[0] = 1
+      try old.send(bytes)
+    }
+    var iterator = answers.stream.makeAsyncIterator()
+    for id in UInt64(1)...2 {
+      let answer = try #require(await iterator.next())
+      #expect(answer[1] == LinkRefusal.otherVersion.rawValue && answer.recordID == id)
+    }
+    // The other way round.
+    let (first, second) = try OwnedDescriptor.socketPair()
+    let link = ManagerLink(first) { _ in }
+    let newer = RecordSocket(
+      second, bodyLength: { _ in 0 },
+      onRecord: { socket, record throws(EngineError) in
+        var bytes = LinkRecord.bytes(of: LinkAnswer.done, id: record.bytes.recordID)
+        bytes[0] = 3
+        try socket.send(bytes)
+      }, onEnd: { _ in })
+    guard case .refused(LinkRefusal.otherVersion.rawValue) = try await link.ask(.launch) else {
+      Issue.record("The launcher should say that the versions differ.")
+      return
+    }
+    #expect(LinkRefusal.text(for: 25).contains("different versions"))
+    withExtendedLifetime((manager, newer)) {}
   }
 
   /// The reviewer's case: the manager's own steps fit one by one, but not
