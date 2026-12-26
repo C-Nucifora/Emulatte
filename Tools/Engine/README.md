@@ -540,6 +540,8 @@ The virtual link has no IPv6. The rules cover IPv6 addresses all the same, inclu
 | `--avb-min-rollback INDEX` | 0 | The lowest rollback index that may run, for all images |
 | `--allow-local-network` | Off | Lets Android reach local devices and the Mac's network addresses. See [Access to the Mac's own servers](#access-to-the-macs-own-servers) |
 | `--allow-host-loopback` | Off | Lets Android reach the Mac's `127.0.0.1` at `10.0.2.2` |
+| `--output-gain N` | 1 | Sets linear [speaker gain](#speaker-gain-and-mute) from 0 to 1 before the first sample |
+| `--output-muted` | Off | Starts with the speakers muted. Screen recordings still include Android audio |
 | `--return-free-memory` | Off | Gives memory that Android has free back to the Mac. See [Free memory](#free-memory) |
 | `--return-free-space` | Off | Gives disk space that Android has freed back to the Mac. See [Free disk space](#free-disk-space) |
 | `--support-dir DIR` | `~/Library/Application Support/Emulatte` | The folder whose `Displays` holds the windows' lease files. See [Frames in IOSurfaces](#frames-in-iosurfaces) |
@@ -755,9 +757,22 @@ The engine takes a line only if this is all of its text after the kernel's time 
 
 Check for `output-gain` in `--features` before passing `--output-gain 0.5` or `--output-muted` to `cuttlefish`. The default is full volume, unmuted. Both flags take effect on the first sample. Gain multiplies the amplitude of each channel. A gain of 1 leaves samples unchanged, 0.5 is about −6 dB and 0 is silent. The engine refuses nonfinite values and numbers outside 0 through 1.
 
+The engine stores negative zero and gains below 1/65,536 as zero. Even the largest 16-bit sample rounds to silence below that threshold. At exactly 1/65,536, −32,768 rounds to −1. The gain in an `output-level` reply takes at most 23 characters, including the decimal point.
+
 Use `output-gain 0.5` and `output-mute on` on the control socket. Changing gain while muted stays silent. `output-mute off` restores the latest gain. Query `output-level` to read both settings, including during a fade. They survive a disconnect, device reset or guest reboot in the same engine process. A new process needs the flags again.
 
-Live changes fade over 5 ms, starting with the next period sent to the output worker. Audio already queued can still play first. Android's mixer and clock keep running. Screen recordings keep Android's original audio even while the speakers are muted. The engine retains the original samples of attenuated buffers until their playback callbacks, reusing storage per buffer. This takes up to one extra copy of the output pool. The microphone is independent.
+For these commands, clients check only the `error ` prefix, including the space. The text after it can change. The contract lists the current replies in `errorExamples`.
+
+| Request | Current reply |
+| --- | --- |
+| `output-gain 2` or `output-gain loud` | `error output gain must be between 0 and 1` |
+| `output-gain` with a missing or extra argument | `error output-gain 0..1` |
+| `output-mute yes` | `error output-mute on\|off` |
+| `output-level extra` | `error unknown command: output-level extra` |
+
+Live changes fade over 5 ms, starting with the next period sent to the output worker. At 48 kHz stereo with 1,024 frames per period, up to six queued periods (128 ms) can still play before mute begins. Larger periods can take longer. The output device can add further delay.
+
+Android's mixer and clock keep running. Screen recordings keep Android's original audio even while the speakers are muted. The engine retains the original samples of attenuated buffers until their playback callbacks, reusing storage per buffer. This takes up to one extra copy of the output pool. The microphone is independent.
 
 ### Sound timing
 
