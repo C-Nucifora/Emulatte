@@ -13,7 +13,11 @@ struct ControlsEditorMacro: View {
         .accessibilityLabel("Record macro")
       Text("Recordings store where you tap. Do not record passwords or PINs.")
         .font(.callout)
-      Text("Stop or press Escape in this editor to replace the steps. You can undo this change.")
+      Text(
+        "Press Stop in the Android window or Escape here to finish. "
+          + "The recording replaces this macro's steps. You can undo that. "
+          + "Mapped keys and mouse controls are off while you record."
+      )
         .font(.caption)
         .foregroundStyle(.secondary)
       ForEach(macro.steps.indices, id: \.self) { index in
