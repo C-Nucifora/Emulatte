@@ -588,7 +588,9 @@ When the engine checks who is watching a display, it drops disconnected streams 
 | `disk.syncs` | Partitions those flushes synced |
 | `disk.discards`, `disk.discard_bytes` | Requests that name free parts of the data disk, and the bytes they named, also in parts that the engine refused |
 | `disk.discard_rejected`, `disk.discard_errors` | Parts outside the data disk, empty or with unknown flags, and requests that got an error |
-| `disk.punched_bytes`, `disk.punch_errors` | Bytes the engine took out of the file, and tries that failed. Both stay 0 without `--return-free-space` |
+| `disk.punched_bytes`, `disk.punch_errors` | Bytes the engine took out of the file, and tries that failed. These and the next three stay 0 without `--return-free-space` |
+| `disk.punch_unsupported` | 1 once the volume has said that it can't punch holes. Nothing comes back on this volume. An engine without this key doesn't tell you |
+| `disk.punch_us`, `disk.punch_max_us` | The total time those requests took in microseconds, and the longest single request. Android's other disk requests wait meanwhile |
 | `net.tcp`, `net.udp` | Network flows open now |
 | `net.udp_unsent` | UDP datagrams from Android that the Mac did not take, such as one that is too large or for an address without a route. The log gives each reason at most once a minute, and never the address |
 | `memory.reports` | Times the guest named free memory, up to 32 blocks each. Stays 0 without `--return-free-memory`, or if the guest has not loaded its balloon driver |
@@ -648,7 +650,7 @@ The default check uses `activeEngine`, now `guarded`. Change it in the same comm
 
 The boot `args` give the app's fixed arguments. `options` lists optional groups and `engineOnly` lists other flags the parser accepts. With a rollback floor the app passes `--avb-min-rollback` on boot, update and revert. The minimum image sequence applies to downloads and new instances. It never goes to the engine. `updateWords` and `updateValues` extend exit 81 and the state reply from the updates series onward.
 
-Both variants keep local network access and disk space reclamation off by default. The network switch passes `--allow-local-network` only with user consent and `local-network-guard`. Host loopback has a separate flag. The engine reports the discard counters in `diskCounters` even without `--return-free-space`. That flag enables hole punching. The app does not pass it.
+Both variants keep local network access and disk space reclamation off by default. The network switch passes `--allow-local-network` only with user consent and `local-network-guard`. Host loopback has a separate flag. The engine reports the discard counters in `diskCounters` even without `--return-free-space`. That flag enables hole punching. The app does not pass it. `disk.punch_unsupported`, `disk.punch_us` and `disk.punch_max_us` came later than the word `return-free-space`, so look for the key itself.
 
 Each string in `args` is one form after the command, event or verb. An empty string means no arguments. Angle brackets name fields with examples in `samples`. A vertical bar separates alternatives. The suffixes `?`, `*` and `+` mean optional, zero or more and one or more. For example, `display` takes `<display> <width> <height> <hz>?` or `<display> off`. An exit can lack a stable word. Exit 78 adds a partition before the word.
 
@@ -781,10 +783,17 @@ With the flag, the engine punches holes in `userdata.img` where Android says tha
 
 - Only the data disk takes part. The engine checks every range of a request first, and changes nothing if one is wrong. Android then gets an error, also without the flag.
 - It gives back whole blocks of the Mac's file system, which are 4 KiB on APFS, and leaves smaller ends alone.
-- If the Mac can't punch a hole, Android gets an error for that request. The engine doesn't try again.
+- If a punch fails, Android gets an error for that request. The engine doesn't try again.
+- If the volume can't punch holes at all, the engine finds out at the first try. It logs that once, sets `disk.punch_unsupported` to 1 and stops trying until Android starts again. Android gets no error, because nothing is lost. The errors that mean this are `ENOTSUP`, `EOPNOTSUPP`, `ENOTTY` and `ENODEV`.
+- Failed punches have a log limit of their own, one line a minute. Other disk errors have the same limit apart from it, so neither hides the other. The line gives the offset in `userdata.img` and the length.
+- Android's disk requests stay in order. While a write waits for room on a full Mac disk, a discard after it waits too, even if it would make room.
 - Space comes back only when nothing else shares it. While an [update](#update-an-instance) is pending, the disks from before it still use theirs and stay as they are. APFS snapshots and other clones of the file do the same.
 
-This is not a way to erase data safely. No Android image has run with it yet.
+This is not a way to erase data safely.
+
+Android has run with the flag once, on one Mac. The engine punched about 522 MiB, `userdata.img` went from 701 to 184 MiB, and the files that were checked were intact. Nobody has cut the power, run it for long or checked the file system afterwards. The flag stays off by default until that is done.
+
+The engine's tests punch real holes on APFS. They compare random requests with a model, also on a clone, and kill the process at random moments. They need `TMPDIR` on APFS and fail elsewhere. A kill leaves what macOS had in memory, so they say nothing about a power cut.
 
 ### Instance storage
 
