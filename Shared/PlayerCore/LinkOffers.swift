@@ -23,6 +23,7 @@ struct LinkOffers: Sendable {
 
   /// Called after the owner has checked the lease, focus, lock and sharing choice.
   mutating func begin(display: Int32) -> Source? {
+    // Even a failed replacement ends the old watch. Its window may already be gone.
     pending = nil
     source = nil
     guard display > 0, generation < .max else { return nil }
@@ -47,6 +48,8 @@ struct LinkOffers: Sendable {
     if reason != .dismissed { source = nil }
   }
 
+  /// Mac UI: when a new watch begins or this returns nil, close the old approval
+  /// question and say “This link is no longer available. Open it again in Android.”
   mutating func take(seq: Int64, from sender: Source) -> GuestLink? {
     guard source == sender, pending?.seq == seq else { return nil }
     defer { pending = nil }
