@@ -10,6 +10,9 @@
     @Test func setupFailuresAreInTheReportEvenBeforeAnInstanceExists() async throws {
       try await withFolder { root in
         SetupDiagnostics.record(.oversizedReply(version: false, limit: 65536))
+        let message = await ImageSourceModel.explain(NSError(domain: NSCocoaErrorDomain, code: 640))
+        #expect(message.contains(RuntimeLabels.restartMac))
+        #expect(!message.contains(NSCocoaErrorDomain))
         var bundle = DiagnosticsBundle(settings: RuntimeConfiguration())
         bundle.support = root
         bundle.reports = root
@@ -17,6 +20,7 @@
         try await bundle.collect(in: output)
         let report = try text(output.appending(path: "engine.json"))
         #expect(report.contains("--features reply exceeded 65536 bytes"))
+        #expect(report.contains(NSCocoaErrorDomain) && report.contains("640"))
       }
     }
 
