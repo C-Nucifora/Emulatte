@@ -815,7 +815,13 @@ struct InstanceEngineTests {
         let error = #expect(throws: PlayerError.self) {
           try tools.update(first.id, images: images, release: release)
         }
-        #expect(error?.message.contains("super.img") == true)
+        #expect(error?.message.contains("missing or damaged (super.img)") == true)
+        #expect(error?.message.contains("download Android again") == true)
+        let manual = #expect(throws: PlayerError.self) {
+          try InstanceEngine.requireImages(in: images)
+        }
+        #expect(manual?.message.contains("choose a folder with all eight system files") == true)
+        #expect(manual?.message.contains("download") == false)
         #expect(try tools.store.record(of: first.id).record == first)
         if kind != "missing" { try files.removeItem(at: image) }
       }

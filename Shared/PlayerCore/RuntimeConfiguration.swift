@@ -286,11 +286,11 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
     var disk: AndroidStorage?
     if snapshot.state.kind == .none {
       // Only a first start reads the images, the label and the size.
-      guard let images, FileManager.default.fileExists(atPath: images.path) else {
+      guard let images else {
         throw PlayerError(
           "Emulatte can’t find the Android system files. \(RuntimeLabels(development: !files.isRelease).chooseFiles)")
       }
-      try InstanceEngine.requireImages(in: images)
+      try InstanceEngine.requireImages(in: images, canDownload: source?.images.path == images.path)
       let release = try ImageSource.release(of: images, source: source)
       if let expected = snapshot.record.release, release?.identity != expected.identity {
         throw PlayerError(
