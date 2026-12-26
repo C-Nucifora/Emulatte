@@ -112,6 +112,25 @@ struct InstanceStoreTests {
     }
   }
 
+  @Test func combiningMarksAreBoundedPerCharacterInNewAndExistingNames() throws {
+    try withStore { store in
+      let record = try store.create(release: nil)
+      let folder = store.directory(record.id)
+      let accent = "\u{301}"
+      let oversized = "a" + String(repeating: accent, count: 100_000) + "b" + accent
+      let expected = "a" + String(repeating: accent, count: 16) + "b" + accent
+      let entry = try #require(store.entries().first)
+      try store.rename(entry, to: oversized)
+      let saved = try #require(try InstanceRecord.read(in: folder))
+      #expect(saved.name == expected)
+      try InstanceRecord.update(in: folder) { $0.name = oversized }
+      let legacy = try #require(store.entries().first)
+      #expect(legacy.name == expected)
+      #expect(legacy.editableName == expected)
+      #expect(legacy.record?.displayName == saved.displayName)
+    }
+  }
+
   @Test func theNameLimitCountsCharactersAndLabelsLeaveRoomForTheID() throws {
     try withStore { store in
       let record = try store.create(release: nil)
