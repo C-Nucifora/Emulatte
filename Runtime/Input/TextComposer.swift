@@ -19,6 +19,7 @@ struct TextComposer {
   }
 
   /// Typing kept beyond this is dropped from the front. Nothing reaches back this far.
+  /// Only the Mac's memory of it is cut. Android gets every edit whole.
   static let limit = 4_096
 
   /// What the Mac typed before the caret, oldest first.
@@ -216,6 +217,21 @@ struct TextComposer {
     while typed.count > Self.limit, runs.count > 1 {
       typed.removeFirst(runs.removeFirst().count)
     }
+    trimLastRun()
+  }
+
+  /// One operation can be longer than the limit. Cut it between two characters.
+  private mutating func trimLastRun() {
+    let excess = typed.count - Self.limit
+    guard excess > 0 else { return }
+    var cut = 0
+    for character in String(decoding: typed, as: UTF16.self) {
+      cut += character.utf16.count
+      if cut >= excess { break }
+    }
+    typed.removeFirst(cut)
+    runs[0].count -= cut
+    if runs[0].count == 0 { runs.removeFirst() }
   }
 
   private mutating func removeLast(_ count: Int) {
