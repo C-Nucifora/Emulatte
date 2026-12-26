@@ -219,7 +219,12 @@ def check_vdm_permissions(fs, apk):
     denied = {item.attrib["{http://schemas.android.com/apk/res/android}name"]
               for item in ET.parse(supplement).findall("uses-permission")}
     # Keep capture forbidden even if it moves out of the development supplement.
-    denied.add("android.permission.CAPTURE_VIDEO_OUTPUT")
+    denied.update({
+        "android.permission.CAPTURE_VIDEO_OUTPUT",
+        "android.permission.CAPTURE_SECURE_VIDEO_OUTPUT",
+        "android.permission.RECORD_SENSITIVE_CONTENT",
+        "android.permission.ADD_MIRROR_DISPLAY",
+    })
     report = check_output(["aapt2", "dump", "badging", apk], text=True)
     requested = set(re.findall(r"uses-permission(?:-sdk-\d+)?: name='([^']+)'", report))
     if not requested:
