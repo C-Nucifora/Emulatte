@@ -183,6 +183,14 @@
       #expect(throws: failure(.otherSigner)) { try check(goodAPK(), against: .fdroid) }
     }
 
+    @Test func checksEveryOneOfThousandsOfSigners() throws {
+      let many = Array(repeating: publisher, count: 2000)
+      try check(signedAPK([scheme(v2, many)]))
+      #expect(throws: failure(.otherSigner)) {
+        try check(signedAPK([scheme(v2, many + [stranger])]))
+      }
+    }
+
     @Test func refusesASchemeItCannotCheck() throws {
       let apk = try signedAPK([scheme(v3, [publisher]), scheme(v32, [publisher, stranger])])
       #expect(throws: failure(.unsupportedScheme)) { try check(apk) }
