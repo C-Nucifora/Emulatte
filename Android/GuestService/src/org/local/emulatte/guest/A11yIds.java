@@ -29,28 +29,31 @@ final class A11yIds {
     private final Secrets mSecret;
 
     private static final class Secrets {
-        // An empty set means the window has overflowed. Never evict individual marks.
-        private final Map<Integer, Set<A11yNode.Key>> mWindows = new HashMap<>();
+        private static final class Window {
+            final Set<A11yNode.Key> keys = new HashSet<>();
+            boolean overflow;
+        }
+
+        private final Map<Integer, Window> mWindows = new HashMap<>();
 
         synchronized boolean add(A11yNode.Key key) {
-            Set<A11yNode.Key> keys = mWindows.get(key.window());
-            if (keys == null) {
-                keys = new HashSet<>();
-                mWindows.put(key.window(), keys);
-            } else if (keys.isEmpty()) {
+            Window window = mWindows.computeIfAbsent(key.window(), unused -> new Window());
+            if (window.overflow || window.keys.contains(key)) {
                 return false;
             }
-            if (keys.add(key) && keys.size() > MAX_SECRETS) {
-                mWindows.put(key.window(), Set.of());
+            if (window.keys.size() == MAX_SECRETS) {
+                window.overflow = true;
                 return true;
             }
+            window.keys.add(key);
             return false;
         }
 
         synchronized boolean contains(A11yNode node) {
-            Set<A11yNode.Key> keys = mWindows.get(node.key.window());
-            return keys != null && (keys.isEmpty()
-                    ? A11yRole.isField(A11yRole.of(node)) : keys.contains(node.key));
+            Window window = mWindows.get(node.key.window());
+            // A reveal can turn a formerly editable field into an ordinary label.
+            return window != null && (window.keys.contains(node.key)
+                    || (window.overflow && A11yRole.isField(A11yRole.of(node))));
         }
     }
 
