@@ -120,6 +120,25 @@ actor Requests {
   var chunks: [URLRequest] { all.filter { $0.url?.pathExtension == "xz" } }
 }
 
+/// Answers every request with one status, or fails it with one connection error.
+struct Refusing: ImageTransport {
+  var status: Int?
+  var code: URLError.Code?
+  var requests = Requests()
+
+  func get(
+    _ request: URLRequest, response: (HTTPURLResponse) throws -> Int,
+    body: (Data) throws -> Void
+  ) async throws {
+    await requests.record(request)
+    if let code { throw URLError(code) }
+    let url = try #require(request.url)
+    let reply = try #require(HTTPURLResponse(
+      url: url, statusCode: try #require(status), httpVersion: nil, headerFields: nil))
+    _ = try response(reply)
+  }
+}
+
 struct Server: ImageTransport {
   var files: [String: Data]
   var requests = Requests()

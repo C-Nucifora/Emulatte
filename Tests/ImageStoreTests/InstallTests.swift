@@ -1,6 +1,7 @@
 import CryptoKit
 import Darwin
 import Foundation
+import Synchronization
 import Testing
 
 @testable import ImageStore
@@ -170,13 +171,45 @@ struct InstallTests {
     }
   }
 
-  @Test func connectionFailuresStillGetTwoRetries() async throws {
+  @Test func otherDownloadFailuresStillGetTwoRetries() async throws {
     let fixture = try Fixture()
     var server = try fixture.make()
     server.disconnect = true
     let store = fixture.store(server)
     await #expect(throws: ImageStoreError.download) { try await store.install(from: base) }
     #expect(await server.requests.chunks.count == 3)
+  }
+
+  @Test(arguments: [
+    (408, 6), (429, 6), (500, 6), (503, 6), (599, 6),
+    (302, 3), (403, 3), (404, 3), (410, 3),
+  ])
+  func onlyAnswersThatCanChangeGetSixTries(status: Int, tries: Int) async throws {
+    try await check(Refusing(status: status), tries: tries)
+  }
+
+  @Test(arguments: [
+    (URLError.Code.timedOut, 6), (.networkConnectionLost, 6), (.notConnectedToInternet, 6),
+    (.cannotFindHost, 6), (.serverCertificateUntrusted, 3), (.unsupportedURL, 3),
+  ])
+  func onlyConnectionFailuresThatCanPassGetSixTries(code: URLError.Code, tries: Int) async throws {
+    try await check(Refusing(code: code), tries: tries)
+  }
+
+  /// The waits are recorded and not slept.
+  private func check(_ server: Refusing, tries: Int) async throws {
+    let waits = Mutex<[Duration]>([])
+    let downloader = Downloader(base: base, transport: server) { wait in
+      waits.withLock { $0.append(wait) }
+    }
+    let chunk = Manifest.Chunk(size: 1, compressedSize: 1, digest: String(repeating: "0", count: 64))
+    try await withTemporaryFolder { folder in
+      await #expect(throws: ImageStoreError.download) {
+        try await downloader.download(chunk, to: folder.appending(path: "chunk.xz")) { _ in }
+      }
+    }
+    #expect(await server.requests.all.count == tries)
+    #expect(waits.withLock { $0 } == [1, 2, 4, 8, 16].prefix(tries - 1).map { .seconds($0) })
   }
 
   @Test func replacementAfterFailedResumeStartsFromZero() async throws {

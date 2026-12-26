@@ -94,7 +94,7 @@ struct Downloader: Sendable {
     try await retry {
       var data = Data()
       try await get(name, offset: 0) { reply in
-        guard reply.statusCode == 200 else { throw ImageStoreError.download }
+        guard reply.statusCode == 200 else { throw Self.refusal(reply.statusCode) }
         guard reply.expectedContentLength <= limit else { throw ImageStoreError.tooLarge }
         return limit
       } body: { bytes in
@@ -127,7 +127,7 @@ struct Downloader: Sendable {
           case 416:
             throw ImageStoreError.damagedChunk
           default:
-            throw ImageStoreError.download
+            throw Self.refusal(reply.statusCode)
           }
           progress(count)
           return chunk.compressedSize - count
@@ -160,22 +160,24 @@ struct Downloader: Sendable {
     if offset > 0 { request.setValue("bytes=\(offset)-", forHTTPHeaderField: "Range") }
     do {
       try await transport.get(request, response: response, body: body)
-    } catch is URLError {
+    } catch let error as URLError {
       try Task.checkCancellation()
+      if DownloadRetry.passingCodes.contains(error.code) { throw PassingFailure() }
       throw ImageStoreError.download
     }
   }
 
+  private static func refusal(_ status: Int) -> any Error {
+    DownloadRetry.passes(status: status) ? PassingFailure() : ImageStoreError.download
+  }
+
+  /// Callers only ever see `ImageStoreError.download`.
   private func retry<T>(_ operation: () async throws -> T) async throws -> T {
-    for delay in [1, 2] {
-      try Task.checkCancellation()
-      do {
-        return try await operation()
-      } catch ImageStoreError.download {
-        try await backoff(.seconds(delay))
-      }
+    do {
+      return try await DownloadRetry.run(
+        backoff: backoff, isOther: { $0 as? ImageStoreError == .download }, operation)
+    } catch is PassingFailure {
+      throw ImageStoreError.download
     }
-    try Task.checkCancellation()
-    return try await operation()
   }
 }
