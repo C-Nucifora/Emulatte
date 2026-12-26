@@ -122,23 +122,36 @@ public struct GameDataFailure: LocalizedError, Sendable {
 package struct InstallWait: Sendable {
   package let id = UUID()
   private var prompt: String?
-  private var closed = false
+  private var deferred = false
+  package enum Window: Sendable { case visible, closed, minimized, covered }
+  package var window: Window = .visible
 
   package var message: String? {
-    closed ? "Reopen Android System to finish the installation, or choose Cancel." : prompt
+    guard let prompt else { return nil }
+    switch window {
+    case .visible: return prompt
+    case .closed: return "Reopen Android System to finish the installation, or choose Cancel."
+    case .minimized: return "Restore Android System to finish the installation, or choose Cancel."
+    case .covered: return "Bring Android System to the front to finish the installation, or choose Cancel."
+    }
   }
 
   package init() {}
 
-  package mutating func begin(confirmedPrompt: Bool) -> Bool {
-    guard prompt == nil else { return false }
+  package enum Action { case raise, notify, none }
+
+  package mutating func begin(confirmedPrompt: Bool, active: Bool) -> Action {
+    guard prompt == nil else { return .none }
     prompt = confirmedPrompt
       ? "Android is asking you to confirm the installation in the Android System window."
       : "Check the Android System window for an installation prompt."
-    return true
+    deferred = !active
+    return active ? .raise : .notify
   }
 
-  package mutating func windowVisible(_ visible: Bool) {
-    closed = prompt != nil && !visible
+  package mutating func becameActive() -> Action {
+    guard deferred else { return .none }
+    deferred = false
+    return .raise
   }
 }

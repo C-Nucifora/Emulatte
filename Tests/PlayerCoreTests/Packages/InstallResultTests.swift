@@ -8,26 +8,40 @@ import Testing
 struct InstallResultTests {
   @Test func oneRaisePerAttemptEvenIfTheWindowCloses() {
     var wait = InstallWait()
-    wait.windowVisible(false)
     #expect(wait.message == nil)
-    let first = wait.begin(confirmedPrompt: true)
-    #expect(first)
+    let first = wait.begin(confirmedPrompt: true, active: true)
+    #expect(first == .raise)
     let question = wait.message
     #expect(question?.contains("confirm the installation") == true)
-    wait.windowVisible(false)
+    wait.window = .closed
     #expect(wait.message?.contains("Reopen Android System") == true)
-    let closed = wait.begin(confirmedPrompt: true)
-    #expect(!closed)
-    wait.windowVisible(true)
+    wait.window = .minimized
+    #expect(wait.message?.contains("Restore Android System") == true)
+    wait.window = .covered
+    #expect(wait.message?.contains("to the front") == true)
+    wait.window = .visible
     #expect(wait.message == question)
-    let reopened = wait.begin(confirmedPrompt: true)
-    #expect(!reopened)
+    let reopened = wait.begin(confirmedPrompt: true, active: true)
+    #expect(reopened == .none)
+    let returned = wait.becameActive()
+    #expect(returned == .none)
+  }
 
+  @Test func inactiveInstallCallsForAttentionOnceAndWaitsForActivation() {
+    var wait = InstallWait()
+    let first = wait.begin(confirmedPrompt: false, active: false)
+    #expect(first == .notify)
+    #expect(wait.message?.hasPrefix("Check the Android System window") == true)
+    let duplicate = wait.begin(confirmedPrompt: false, active: false)
+    #expect(duplicate == .none)
+    let returned = wait.becameActive()
+    #expect(returned == .raise)
+    let again = wait.becameActive()
+    #expect(again == .none)
     var retry = InstallWait()
     #expect(retry.id != wait.id)
-    let legacy = retry.begin(confirmedPrompt: false)
-    #expect(legacy)
-    #expect(retry.message?.hasPrefix("Check the Android System window") == true)
+    let stale = retry.becameActive()
+    #expect(stale == .none)
   }
 
   @Test func distinguishesRefusalFromAnUncertainOutcome() {

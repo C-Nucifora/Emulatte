@@ -71,6 +71,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
   private var showingError = false
   private let message = NSTextField(labelWithString: "Waiting for the first frame…")
   var onClose: (() -> Void)?
+  var onVisibilityChange: ((InstallWait.Window) -> Void)?
   var onUnlockNeeded: (() -> Void)?
   var canReopen: Bool {
     lease != nil && launched && !closing && !paused && !showingError
@@ -231,6 +232,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     guard watching, !closing else { return }
     let wasVisible = visible
     visible = visibleDisplay != nil
+    onVisibilityChange?(window.isMiniaturized ? .minimized : (visible ? .visible : .covered))
     if visible != wasVisible {
       status.isVisible = visible
       surfaces.visibilityChanged(visible)
