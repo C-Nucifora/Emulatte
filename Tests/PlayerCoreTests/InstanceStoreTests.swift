@@ -1085,12 +1085,56 @@ struct InstanceStoreTests {
       #expect(chosen.cpus == 8 && chosen.memoryMiB == 6144)
       #expect(!chosen.cpusFollowMac && !chosen.memoryFollowsMac)
 
-      // Setting the old numbers is a choice, and it stays one.
-      old.cpus = 4
-      old.memoryMiB = 4096
+      // A number other than this Mac's is a choice, and it stays one.
+      let cpus = RuntimeConfiguration.macCPUs + 1
+      let memory = RuntimeConfiguration.macMemoryMiB + 1024
+      old.cpus = cpus
+      old.memoryMiB = memory
       #expect(!old.cpusFollowMac && !old.memoryFollowsMac)
       let kept = try reopened(old)
-      #expect(kept.cpus == 4 && kept.memoryMiB == 4096)
+      #expect(kept.cpus == cpus && kept.memoryMiB == memory)
+    }
+
+    /// Through `saved()`, which is where an unmarked record meets this Mac.
+    @Test(arguments: [
+      ("runtimeConfiguration", false), ("testRuntimeConfiguration", true),
+      ("runtimeConfiguration", true),
+    ])
+    func openingAnOldRecordFollowsThisMac(key: String, testing: Bool) throws {
+      let suite = "EmulatteTests.\(UUID().uuidString)"
+      let defaults = try #require(UserDefaults(suiteName: suite))
+      defer { defaults.removePersistentDomain(forName: suite) }
+      let record = """
+        {"mode":"managed","cpus":4,"memoryMiB":4096,"displayWidth":720,"displayHeight":1280,
+         "refreshRate":60}
+        """
+      defaults.set(Data(record.utf8), forKey: key)
+      let saved = try #require(RuntimeConfiguration.saved(testing: testing, in: defaults))
+      #expect(saved.cpusFollowMac && saved.memoryFollowsMac)
+      #expect(saved.cpus == RuntimeConfiguration.macCPUs)
+      #expect(saved.memoryMiB == RuntimeConfiguration.macMemoryMiB)
+    }
+
+    /// The field's own function on the record's own numbers.
+    @Test func typingTheMacsNumberFollowsItAndAnyOtherIsSet() {
+      var settings = RuntimeConfiguration()
+      let mac = RuntimeConfiguration.macCPUs
+      let other = mac == 1 ? 2 : mac - 1
+      func type(_ text: String) -> Bool {
+        _ = NumberEntry.apply(text, mac: mac, to: &settings.cpus)
+        return settings.cpusFollowMac
+      }
+      // The same number over a selection, a different one, the same after clearing.
+      #expect(type("\(mac)"))
+      #expect(!type("\(other)"))
+      #expect(type(""))
+      #expect(type("\(mac)"))
+      // An emptied field on its own, then a stray digit corrected back.
+      #expect(!type("\(other)"))
+      #expect(type("") && settings.cpus == mac)
+      #expect(!type("\(mac)7"))
+      #expect(type("\(mac)"))
+      #expect(settings.memoryFollowsMac)
     }
 
     @Test func newSettingsFollowTheMacAndSavingKeepsTheMarks() throws {
@@ -1099,10 +1143,11 @@ struct InstanceStoreTests {
       defer { defaults.removePersistentDomain(forName: suite) }
       var settings = RuntimeConfiguration()
       #expect(settings.cpusFollowMac && settings.memoryFollowsMac)
-      settings.cpus = 4
+      let other = RuntimeConfiguration.macCPUs + 1
+      settings.cpus = other
       settings.save(in: defaults)
       let saved = try #require(RuntimeConfiguration.saved(in: defaults))
-      #expect(saved.cpus == 4 && !saved.cpusFollowMac && saved.memoryFollowsMac)
+      #expect(saved.cpus == other && !saved.cpusFollowMac && saved.memoryFollowsMac)
     }
   #endif
 }

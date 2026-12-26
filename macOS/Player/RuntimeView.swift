@@ -251,10 +251,11 @@ struct RuntimeView: View {
       if session.settings.mode == .managed {
         Section {
           numeric(
-            .cpus, value: $session.settings.cpus, unit: "CPUs",
+            .cpus, value: $session.settings.cpus, unit: "CPUs", mac: RuntimeConfiguration.macCPUs,
             note: RuntimeLabels.origin(followsMac: session.settings.cpusFollowMac))
           numeric(
             .memory, value: $session.settings.memoryMiB, unit: RuntimeLabels.memoryUnit,
+            mac: RuntimeConfiguration.macMemoryMiB,
             note: RuntimeLabels.origin(followsMac: session.settings.memoryFollowsMac))
           systemDisplaySize
           numeric(.refreshRate, value: $session.settings.refreshRate, unit: "Hz")
@@ -266,6 +267,8 @@ struct RuntimeView: View {
               "This Mac has \(ProcessInfo.processInfo.processorCount) CPU cores and \(ProcessInfo.processInfo.physicalMemory >> 30) GB of memory (1,024 MB per GB)."
             )
             .accessibilityIdentifier("runtime-footer-mac")
+            Text("Unless unused memory is returned to this Mac, Android keeps what it has used until it stops.")
+              .accessibilityIdentifier("runtime-footer-held")
             Text("All Android displays use the same refresh rate. Each app window sets its own size.")
               .accessibilityIdentifier("runtime-footer-display")
             if let maximum = RuntimeConfiguration.maximumCPUs,
@@ -529,25 +532,29 @@ struct RuntimeView: View {
   }
 
   private func numeric(
-    _ field: RuntimeLabels.Field, value: Binding<Int>, unit: String, note: String? = nil
+    _ field: RuntimeLabels.Field, value: Binding<Int>, unit: String, mac: Int? = nil,
+    note: String? = nil
   ) -> some View {
     let label = RuntimeLabels.current.label(field)
     let text = Binding(
-      get: { session.invalidNumbers[field] ?? RuntimeLabels.number(value.wrappedValue) },
+      get: {
+        session.emptiedNumbers.contains(field)
+          ? "" : session.invalidNumbers[field] ?? RuntimeLabels.number(value.wrappedValue)
+      },
       set: { input in
         guard session.phase == .stopped else { return }
-        // A field can write its own text back, which is not a person setting the number.
-        guard input != session.invalidNumbers[field] ?? RuntimeLabels.number(value.wrappedValue)
-        else { return }
-        guard let number = Int(input), number > 0 else {
-          session.invalidNumbers[field] = input
-          return
+        var number = value.wrappedValue
+        let entry = NumberEntry.apply(input, mac: mac, to: &number)
+        session.invalidNumbers[field] = entry == .invalid ? input : nil
+        if entry == .emptied {
+          session.emptiedNumbers.insert(field)
+        } else {
+          session.emptiedNumbers.remove(field)
         }
-        session.invalidNumbers[field] = nil
-        value.wrappedValue = number
+        if entry != .invalid { value.wrappedValue = number }
       })
     return LabeledContent {
-      TextField(label, text: text)
+      TextField(label, text: text, prompt: mac.map { Text(RuntimeLabels.number($0)) })
         .labelsHidden().multilineTextAlignment(.trailing).textFieldStyle(.roundedBorder)
         .frame(width: 88)
         .accessibilityHint(note ?? "")
