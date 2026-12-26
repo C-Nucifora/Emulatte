@@ -29,7 +29,18 @@ struct ControlsPlacementViewTests {
         saved: ResolvedProfile(profile: profile, origin: .user), draft: nil, problem: nil))
     let model = ControlsEditorModel(
       document: document, displaySize: content.bounds.size, toggleKey: 50,
+      availability: PlacementAvailability(),
       onSaved: { _, _ in Issue.record("Placement saved without a request") })
+    #expect(!model.canPlace)
+    model.availability.hasLivePicture = true
+    #expect(model.canPlace)
+    model.availability.hasGameSheet = true
+    #expect(!model.canPlace)
+    model.availability.hasGameSheet = false
+    model.hasEditorSheet = true
+    #expect(!model.canPlace)
+    model.hasEditorSheet = false
+    #expect(model.canPlace)
     var finished = false
     let overlay = ControlsPlacementView(model: model) { finished = true }
     overlay.frame = content.bounds

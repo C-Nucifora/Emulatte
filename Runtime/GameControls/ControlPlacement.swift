@@ -1,4 +1,20 @@
 import Foundation
+import Observation
+
+/// The launcher and the editor watch the same display, even when the
+/// editor covers the game and its last picture is all the window has.
+@MainActor
+@Observable
+package final class PlacementAvailability {
+  package var hasLivePicture = false
+  package var hasGameSheet = false
+
+  package init() {}
+
+  package func allows(_ profile: ControlProfile?, busy: Bool) -> Bool {
+    hasLivePicture && !hasGameSheet && !busy && profile?.hasPositions == true
+  }
+}
 
 extension ControlProfile {
   /// Motion controls and waits have no location on the picture.

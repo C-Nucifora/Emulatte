@@ -16,6 +16,11 @@ struct ControlsEditorSlot: Hashable {
 @Observable
 final class ControlsEditorModel {
   var canvas: ControlCanvas
+  let availability: PlacementAvailability
+  var hasEditorSheet = false
+  var canPlace: Bool {
+    availability.allows(draft, busy: hasEditorSheet || recording != nil || document.pending != nil)
+  }
   var placementTarget: PlacementTarget?
   @ObservationIgnored var markerSizes: [PlacementTarget: CGSize] = [:]
   @ObservationIgnored var placeInGame: (() -> Void)?
@@ -36,8 +41,10 @@ final class ControlsEditorModel {
 
   init(
     document: ProfileDocument, displaySize: CGSize, toggleKey: UInt16,
+    availability: PlacementAvailability,
     onSaved: @escaping @MainActor (ControlProfile, Bool) -> Void
   ) {
+    self.availability = availability
     self.document = document
     canvas = ControlCanvas(displaySize: displaySize)
     self.toggleKey = toggleKey

@@ -29,8 +29,9 @@ final class WindowControls {
   var editorIsFrontmost: Bool { editor != nil && NSApp.keyWindow is ControlsProfileWindow }
   var placement: ControlsPlacementView? { editor?.placement }
   var mode: GameInputMode { placement == nil ? .play : .place }
+  let availability = PlacementAvailability()
   var canPlace: Bool {
-    editor?.canPlace ?? (opening == nil && session?.profile.hasPositions == true)
+    editor?.canPlace ?? availability.allows(session?.profile, busy: opening != nil)
   }
   var placementChanged: (() -> Void)?
   func alignPlacement() { editor?.alignPlacement() }
@@ -173,12 +174,13 @@ final class WindowControls {
       let document = ProfileDocument(files: files, contents: contents)
       let editor = ControlsEditorWindow(
         document: document, input: self.input,
-        displaySize: self.input.sourceSize == .zero ? size : self.input.sourceSize
+        displaySize: self.input.sourceSize == .zero ? size : self.input.sourceSize,
+        availability: self.availability
       ) { [weak self] profile, placing in self?.saved(profile, placing: placing) }
       editor.placementChanged = { [weak self] in self?.placementChanged?() }
       editor.onClose = { [weak self] in self?.editor = nil }
       self.editor = editor
-      if overGame { editor.place() } else { editor.show() }
+      if overGame && editor.canPlace { editor.place() } else { editor.show() }
     }
   }
 
