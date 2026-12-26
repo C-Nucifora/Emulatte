@@ -71,13 +71,14 @@ public struct UpdateFlow: Equatable, Sendable {
     /// Exit 79, 81, or 78 with `no-key`. The app passed something wrong.
     case ownMistake(EngineRefusal)
     case startedAgain
+    case connectionFailed(String)
     case confirmNotSaved(reason: String)
   }
 
   public enum Action: Equatable, Sendable {
     /// Start the engine on the instance.
     case start
-    /// End the engine. `exited` with `asked` follows.
+    /// End the engine to go back.
     case stop
     /// Run `update --revert`, read `state`, then send `reverted`. `automatic`
     /// says that the app decided it, because the new release failed its check.
@@ -91,6 +92,11 @@ public struct UpdateFlow: Equatable, Sendable {
     case tell(Notice)
   }
 
+  public enum Stop: Equatable, Sendable {
+    case requested, quit, goBack
+    case failure(String)
+  }
+
   public enum Event: Equatable, Sendable {
     case read(InstanceSnapshot)
     /// The engine process runs.
@@ -99,9 +105,9 @@ public struct UpdateFlow: Equatable, Sendable {
     /// The guest service answered `image.info`.
     case answered(fingerprint: String, attempt: Attempt)
     case confirm(ConfirmAnswer, attempt: Attempt)
-    /// The engine ended. `asked` says that the person or the app stopped it.
+    /// A nil stop means the engine ended on its own.
     /// `state` is what the engine says afterwards.
-    case exited(EngineRefusal, asked: Bool, androidRan: Bool, state: InstanceState?)
+    case exited(EngineRefusal, stop: Stop?, androidRan: Bool, state: InstanceState?)
     /// The person chose "Go Back to the Previous Version" and agreed to the loss.
     case goBack
     case chose(Choice)
@@ -200,7 +206,7 @@ public struct UpdateFlow: Equatable, Sendable {
         return []
       }
 
-    case .exited(let refusal, let asked, let androidRan, let state):
+    case .exited(let refusal, let stop, let androidRan, let state):
       boot = nil
       if case .byHand(restart: true) = goingBack, let state, state.kind == .confirmed,
         let update = waiting, state.current == update.disks
@@ -219,7 +225,11 @@ public struct UpdateFlow: Equatable, Sendable {
         goingBack = nil
         return []
       }
-      if asked {
+      if case .failure(let message) = stop {
+        // The engine can exit cleanly in response to our shutdown request.
+        return failedStart(update, message: message)
+      }
+      if stop != nil {
         // A stop that somebody asked for is not a failure. The update goes on waiting.
         if case .byHand = goingBack { return [.revert(automatic: false)] }
         return []
@@ -247,14 +257,7 @@ public struct UpdateFlow: Equatable, Sendable {
       case 82:
         question = .erase
         return [.ask(.erase)]
-      default:
-        if update.attempts <= 1, !restarted {
-          restarted = true
-          return [.tell(.startedAgain), .start]
-        }
-        let question = Question.failed(attempts: max(update.attempts, 2))
-        self.question = question
-        return [.ask(question)]
+      default: return failedStart(update)
       }
 
     case .goBack:
@@ -315,6 +318,17 @@ public struct UpdateFlow: Equatable, Sendable {
       }
       return [.tell(.cannotGoBack(refusal))]
     }
+  }
+
+  private mutating func failedStart(_ update: Waiting, message: String? = nil) -> [Action] {
+    let failure = message.map { Action.tell(.connectionFailed($0)) }
+    if update.attempts <= 1, !restarted {
+      restarted = true
+      return [failure ?? .tell(.startedAgain), .start]
+    }
+    let question = Question.failed(attempts: max(update.attempts, 2))
+    self.question = question
+    return [failure, .ask(question)].compactMap { $0 }
   }
 
   private mutating func follow(_ state: InstanceState, expected: String?) {
@@ -473,6 +487,7 @@ public enum UpdateText {
       return "The update had already finished, so the previous version is gone. Android stays on the new version."
     case .ownMistake:
       return "Emulatte didn't go back, because the new version is not at fault. The update is still waiting."
+    case .connectionFailed(let message): return message
     case .startedAgain:
       return "The new Android version stopped by itself. Emulatte is starting it once more."
     case .confirmNotSaved(let reason):

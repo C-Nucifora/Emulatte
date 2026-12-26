@@ -125,6 +125,7 @@ final class RuntimeManager: NSObject, ObservableObject {
   private var control: EngineControl?
   private var connection: Task<Void, Never>?
   private var subscription: Task<Void, Never>?
+  private var stopReason: UpdateFlow.Stop?
   private var stopping: Task<Void, Never>?
   @Published private var pauseTarget: AndroidLifecycle.PauseTransition?
   private var pauseRequested: Bool { pauseTarget != nil }
@@ -489,6 +490,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     identifier = token
     started = .now
     phase = .starting
+    stopReason = nil
     error = nil
     damagedInstance = nil
     damagedInstanceIsRemovable = false
@@ -555,8 +557,7 @@ final class RuntimeManager: NSObject, ObservableObject {
           guard let self, self.identifier == token, !Task.isCancelled else { return }
           // Let the termination handler report the engine's exit status.
           if let process = plan.process, !process.isRunning { return }
-          self.error = error.localizedDescription
-          self.stop()
+          self.stop(.failure(error.localizedDescription))
         }
       }
     } catch {
@@ -692,8 +693,7 @@ final class RuntimeManager: NSObject, ObservableObject {
       } catch {
         guard let self, self.identifier == token, !Task.isCancelled else { return }
         if let process = plan.process, !process.isRunning || self.phase == .stopping { return }
-        self.error = error.localizedDescription
-        self.stop()
+        self.stop(.failure(error.localizedDescription))
       }
     }
     phase = .waitingForAndroid
@@ -834,8 +834,7 @@ final class RuntimeManager: NSObject, ObservableObject {
       // The first primary layout then starts the generation counter over.
       if !ownsEngine, layout.display == 0 {
         if let previous = attachedPrimaryGeneration, layout.generation <= previous, record != nil {
-          error = "The external Android guest restarted. Connect again to open its new session."
-          stop()
+          stop(.failure("The external Android guest restarted. Connect again to open its new session."))
           return
         }
         attachedPrimaryGeneration = layout.generation
@@ -1003,18 +1002,18 @@ final class RuntimeManager: NSObject, ObservableObject {
   }
 
   /// For a quit that `confirm` has allowed.
-  func stopToQuit() { stop() }
+  func stopToQuit() { stop(.quit) }
 
   /// For every Stop, Disconnect and Cancel in the app and its menus.
   func requestStop() {
     let boot = phase == .starting || phase == .waitingForAndroid ? plan?.process : nil
     guard confirm(.stop) else { return }
-    stop(confirmedBoot: boot)
+    stop(.requested, confirmedBoot: boot)
   }
 
   /// Ends Android so that the app can go back from an update. The person has
   /// already agreed to lose what the new version wrote.
-  func endForUpdate() { stop() }
+  func endForUpdate() { stop(.goBack) }
 
   /// Shows a message about the last exit once the update flow has let it pass.
   func report(_ message: String) {
@@ -1023,8 +1022,10 @@ final class RuntimeManager: NSObject, ObservableObject {
     onShowLibrary?()
   }
 
-  private func stop(confirmedBoot: Process? = nil) {
+  private func stop(_ reason: UpdateFlow.Stop, confirmedBoot: Process? = nil) {
     guard phase != .stopped, phase != .stopping else { return }
+    stopReason = reason
+    if case .failure(let message) = reason { error = message }
     phase = .stopping
     failWaitingLaunchers()
     if diskWarning != nil, ownsEngine {
@@ -1087,6 +1088,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     let result = alert.runModal()
     guard phase == .stopping, plan?.process === process, process.isRunning else { return }
     if result == .alertSecondButtonReturn {
+      stopReason = .requested
       stopping?.cancel()
       EngineExit.request(process)
     } else {
@@ -1133,7 +1135,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     // An update that waits decides what follows a failed start. See UpdateFlow.
     let ownedEngine = ownsEngine
     let updating = updates.isWaiting && ownedEngine
-    let asked = phase == .stopping || onTermination != nil
+    let stop = onTermination == nil ? stopReason : .quit
     let androidRan = record != nil || updates.milestones.contains(.start)
     let restart =
       status == 77 && record != nil && phase != .stopping && onTermination == nil && !updating
@@ -1177,10 +1179,15 @@ final class RuntimeManager: NSObject, ObservableObject {
       return
     }
     // Hold the message back. The flow may go back or start again without it.
-    let usual = asked ? nil : error
+    let usual: String?
+    switch stop {
+    case .failure(let message): usual = message
+    case nil: usual = error
+    default: usual = nil
+    }
     error = nil
     finish()
-    updates.engineExited(refusal, asked: asked, androidRan: androidRan, usual: usual)
+    updates.engineExited(refusal, stop: stop, androidRan: androidRan, usual: usual)
   }
 
   private func failWaitingLaunchers() {

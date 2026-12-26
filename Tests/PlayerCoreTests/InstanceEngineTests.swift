@@ -377,7 +377,7 @@ struct InstanceEngineTests {
       #expect(flow.waiting?.previousTooOld == true)
       #expect(flow.handle(.goBack).isEmpty && flow.running)
       let failure = EngineRefusal(status: 78, subject: "verified boot", word: "rollback")
-      let exit = UpdateFlow.Event.exited(failure, asked: false, androidRan: false, state: installed.after.state)
+      let exit = UpdateFlow.Event.exited(failure, stop: nil, androidRan: false, state: installed.after.state)
       #expect(flow.handle(exit) == [.ask(.verification)])
       #expect(flow.handle(.chose(.goBack)).isEmpty)
       let current = try #require(installed.after.state.current?.number)

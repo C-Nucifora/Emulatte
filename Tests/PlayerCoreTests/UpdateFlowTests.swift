@@ -8,6 +8,19 @@ struct UpdateFlowTests {
   typealias Harness = UpdateHarness
   let second = TestRelease.make(2, patch: "2027-01-05")
 
+  @Test func aBadGuestAnswerCountsEvenWhenShutdownSucceeds() {
+    var app = Harness()
+    _ = app.update(to: second, .hangs)
+    app.start()
+    for message in ["Bad first reply", "Bad second reply"] {
+      let exit = app.engine.stop()
+      app.send(.exited(exit, stop: .failure(message), androidRan: true, state: app.engine.state))
+      #expect(app.told.last == .connectionFailed(message))
+    }
+    #expect(app.starts == 2 && app.asked == [.failed(attempts: 2)])
+    #expect(app.engine.deleted.isEmpty && !app.engine.running)
+  }
+
   @Test func theServiceAnswerConfirmsTheUpdate() {
     var app = Harness()
     #expect(app.update(to: second) == nil)
@@ -44,14 +57,14 @@ struct UpdateFlowTests {
       app.start()
       let exit = app.engine.stop()
       if stoppedBeforeFailure {
-        app.send(.exited(exit, asked: true, androidRan: true, state: app.engine.state))
+        app.send(.exited(exit, stop: .requested, androidRan: true, state: app.engine.state))
         app.relaunch()
         #expect(app.engine.state.attempts == 0)
         app.engine.folders[2]?.behaviour = .failsCheck("hash")
         app.start()
       } else {
         let failure = EngineRefusal(status: 78, subject: "verified boot", word: "hash")
-        app.send(.exited(failure, asked: false, androidRan: true, state: app.engine.state))
+        app.send(.exited(failure, stop: nil, androidRan: true, state: app.engine.state))
       }
       #expect(app.reverts == 0 && app.engine.deleted.isEmpty && app.asked == [.verification])
       app.send(.chose(.later))
@@ -65,7 +78,7 @@ struct UpdateFlowTests {
     _ = app.update(to: second)
     let failure = EngineRefusal(status: 78, subject: "verified boot", word: "hash")
     app.send(.started(UUID()))
-    app.send(.exited(failure, asked: false, androidRan: false, state: nil))
+    app.send(.exited(failure, stop: nil, androidRan: false, state: nil))
     #expect(app.reverts == 0 && app.engine.deleted.isEmpty && app.asked == [.verification])
   }
 
@@ -78,7 +91,7 @@ struct UpdateFlowTests {
       if missing == "attempts" { app.engine.attempts = 1 }
       let failure = EngineRefusal(status: 78, subject: "verified boot", word: "hash")
       app.send(.started(UUID()))
-      app.send(.exited(failure, asked: false, androidRan: missing == "did not run", state: app.engine.state))
+      app.send(.exited(failure, stop: nil, androidRan: missing == "did not run", state: app.engine.state))
       #expect(app.asked == [.verification] && app.reverts == 0, "\(missing)")
       #expect(app.engine.deleted.isEmpty && app.starts == 0)
       app.send(.chose(.goBack))
@@ -94,7 +107,7 @@ struct UpdateFlowTests {
     _ = app.update(to: second)
     var flow = app.flow
     let failure = EngineRefusal(status: 78, subject: "verified boot", word: "hash")
-    let exit = UpdateFlow.Event.exited(failure, asked: false, androidRan: false, state: app.engine.state)
+    let exit = UpdateFlow.Event.exited(failure, stop: nil, androidRan: false, state: app.engine.state)
     #expect(flow.handle(exit) == [.revert(automatic: true)])
     // Another copy used these disks before the engine acquired its lock.
     _ = app.engine.start()
@@ -111,7 +124,7 @@ struct UpdateFlowTests {
     _ = app.update(to: second)
     var flow = app.flow
     let failure = EngineRefusal(status: 78, subject: "verified boot", word: "hash")
-    let exit = UpdateFlow.Event.exited(failure, asked: false, androidRan: false, state: app.engine.state)
+    let exit = UpdateFlow.Event.exited(failure, stop: nil, androidRan: false, state: app.engine.state)
     #expect(flow.handle(exit) == [.revert(automatic: true)])
     _ = app.engine.revert()
     _ = app.update(to: TestRelease.make(3))
@@ -217,7 +230,7 @@ struct UpdateFlowTests {
       _ = app.update(to: second)
       let state = app.engine.state
       app.send(.started(UUID()))
-      app.send(.exited(refusal, asked: false, androidRan: false, state: state))
+      app.send(.exited(refusal, stop: nil, androidRan: false, state: state))
       #expect(app.told == [.ownMistake(refusal)])
       #expect(app.engine.state.kind == .pending && app.asked.isEmpty && app.starts == 0)
     }
@@ -234,7 +247,7 @@ struct UpdateFlowTests {
       let state = app.engine.state
       app.send(.started(UUID()))
       let refusal = EngineRefusal(status: 78, lastError: line)
-      app.send(.exited(refusal, asked: false, androidRan: false, state: state))
+      app.send(.exited(refusal, stop: nil, androidRan: false, state: state))
       #expect(app.reverts == 0 && app.engine.deleted.isEmpty)
       #expect(app.engine.state.kind == .pending && app.flow.waiting != nil)
       #expect(app.told.map(UpdateText.notice).first?.contains("both versions") == true)
@@ -246,7 +259,7 @@ struct UpdateFlowTests {
     _ = app.update(to: second)
     let state = app.engine.state
     app.send(.started(UUID()))
-    app.send(.exited(EngineRefusal(status: 75, lastError: nil), asked: false, androidRan: false, state: state))
+    app.send(.exited(EngineRefusal(status: 75, lastError: nil), stop: nil, androidRan: false, state: state))
     #expect(app.told.isEmpty && app.asked.isEmpty && app.starts == 0)
     #expect(app.flow.waiting != nil)
   }
@@ -257,7 +270,7 @@ struct UpdateFlowTests {
     app.start()
     #expect(app.engine.state.attempts == 1)
     let exit = app.engine.stop()
-    app.send(.exited(exit, asked: true, androidRan: true, state: app.engine.state))
+    app.send(.exited(exit, stop: .requested, androidRan: true, state: app.engine.state))
     #expect(app.engine.state.kind == .pending && app.engine.state.attempts == 0)
     #expect(app.told.isEmpty && app.asked.isEmpty && app.starts == 1)
     #expect(app.flow.stage(sinceStart: nil) == .stopped)
@@ -352,7 +365,7 @@ struct UpdateFlowTests {
     #expect(app.confirms == 0 && app.told.isEmpty && app.engine.deleted.isEmpty)
 
     let exit = app.engine.stop()
-    app.send(.exited(exit, asked: true, androidRan: true, state: app.engine.state))
+    app.send(.exited(exit, stop: .requested, androidRan: true, state: app.engine.state))
     #expect(app.flow.handle(lost).isEmpty)
     app.engine.folders[2]?.behaviour = .failsCheck("hash")
     app.start()
@@ -369,7 +382,7 @@ struct UpdateFlowTests {
     app.answer(second.android.fingerprint)
     #expect(app.confirms == 0 && app.engine.deleted.isEmpty)
     let exit = app.engine.stop()
-    app.send(.exited(exit, asked: true, androidRan: true, state: app.engine.state))
+    app.send(.exited(exit, stop: .requested, androidRan: true, state: app.engine.state))
     app.start()
     app.answer(second.android.fingerprint)
     #expect(app.confirms == 1 && app.told == [.confirmed])
@@ -409,7 +422,7 @@ struct UpdateFlowTests {
     #expect(app.flow.handle(.goBack) == [.stop])
     app.read()
     let exit = app.engine.stop()
-    app.send(.exited(exit, asked: true, androidRan: true, state: app.engine.state))
+    app.send(.exited(exit, stop: .requested, androidRan: true, state: app.engine.state))
     #expect(app.told == [.tooLate] && app.engine.running && app.reverts == 0)
   }
 
@@ -500,7 +513,7 @@ struct UpdateFlowTests {
     let failed = UpdateFlow.Event.confirm(.notSaved(reason: "full"), attempt: old)
     #expect(app.flow.handle(failed).contains(.confirmAgain(old)))
     let exit = app.engine.stop()
-    app.send(.exited(exit, asked: true, androidRan: true, state: app.engine.state))
+    app.send(.exited(exit, stop: .requested, androidRan: true, state: app.engine.state))
     app.send(.confirm(.confirmed, attempt: old))
     #expect(app.flow.waiting != nil && app.told.isEmpty)
     app.start()
@@ -598,7 +611,7 @@ struct UpdateFlowTests {
     #expect(app.engine.confirm(2) == .confirmed)
     #expect(flow.handle(.confirm(.confirmed, attempt: attempt)).isEmpty)
     let exit = app.engine.stop()
-    let actions = flow.handle(.exited(exit, asked: true, androidRan: true, state: app.engine.state))
+    let actions = flow.handle(.exited(exit, stop: .requested, androidRan: true, state: app.engine.state))
     #expect(actions == [.tell(.tooLate), .start])
     #expect(!flow.isGoingBack && flow.waiting == nil)
     #expect(app.engine.deleted == [1])
@@ -613,7 +626,7 @@ struct UpdateFlowTests {
     #expect(flow.handle(.goBack) == [.stop])
     #expect(app.engine.confirm(2) == .confirmed)
     let exit = app.engine.stop()
-    #expect(flow.handle(.exited(exit, asked: true, androidRan: true, state: nil)) == [
+    #expect(flow.handle(.exited(exit, stop: .requested, androidRan: true, state: nil)) == [
       .revert(automatic: false)
     ])
     let refusal = EngineRefusal(status: 80, subject: "update", word: "not-pending")
@@ -661,7 +674,7 @@ struct UpdateFlowTests {
       kind: .pending, current: .init(number: 9, label: "later", vbmeta: nil),
       previous: .init(number: 7, label: "previous", vbmeta: nil))
     let failure = EngineRefusal(status: 78, subject: "verified boot", word: "hash")
-    #expect(flow.handle(.exited(failure, asked: false, androidRan: false, state: newer)) == [.readState])
+    #expect(flow.handle(.exited(failure, stop: nil, androidRan: false, state: newer)) == [.readState])
     #expect(!flow.isGoingBack && flow.waiting == nil)
   }
 

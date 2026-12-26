@@ -158,11 +158,11 @@ final class InstanceUpdates: ObservableObject {
 
   /// The engine ended. `usual` is what the app would say about that exit code
   /// without an update. It stays unsaid if the flow goes back, starts again or asks.
-  func engineExited(_ refusal: EngineRefusal, asked: Bool, androidRan: Bool, usual: String?) {
+  func engineExited(_ refusal: EngineRefusal, stop: UpdateFlow.Stop?, androidRan: Bool, usual: String?) {
     let ended = boot
     engineStopped()
     guard let ended, let id = ended.plan.selection?.id else {
-      if let usual, !asked { session.report(usual) }
+      if let usual { session.report(usual) }
       return
     }
     busy = true
@@ -181,7 +181,7 @@ final class InstanceUpdates: ObservableObject {
         state = found.state
       }
       let actions = self.flow.handle(
-        .exited(refusal, asked: asked, androidRan: androidRan, state: state))
+        .exited(refusal, stop: stop, androidRan: androidRan, state: state))
       let takesOver = actions.contains { action in
         switch action {
         case .start, .revert, .ask: true
