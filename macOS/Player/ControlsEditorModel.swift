@@ -59,6 +59,14 @@ final class ControlsEditorModel {
   /// The display's width divided by its height.
   var aspect: Double { canvas.aspect }
 
+  func followPicture(_ size: CGSize) {
+    guard size.width > 0, size.height > 0 else { return }
+    let picture = ControlCanvas(displaySize: size)
+    guard picture.aspect != aspect else { return }
+    if dragOrigin != nil { endDrag() }
+    canvas = picture
+  }
+
   // MARK: - Editing
 
   func update(_ control: GameControls.Control, merging key: String? = nil) {
@@ -115,7 +123,7 @@ final class ControlsEditorModel {
         $0.id == id
       }) != origin
     else { return }
-    let moved = ControlPlacement(size: picture).moving(origin, handle, by: translation)
+    let moved = ControlPlacement(size: picture, aspect: aspect).moving(origin, handle, by: translation)
     update(moved, merging: "drag")
   }
 
@@ -154,9 +162,7 @@ final class ControlsEditorModel {
     stopCapture()
     endDrag()
     // A covered game can retain its last picture while sourceSize is zero.
-    if let size = input?.pictureSize, size.width > 0, size.height > 0 {
-      canvas = ControlCanvas(displaySize: size)
-    }
+    if let input { followPicture(input.pictureSize) }
     document.history.change(to: layout.profile(aspect: aspect))
     select(nil)
   }

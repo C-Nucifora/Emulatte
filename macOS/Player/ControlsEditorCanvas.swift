@@ -17,13 +17,29 @@ struct ControlsEditorCanvas: View {
         if live { Color.clear } else { picture(size) }
         // Mouse-look covers a large area, so it goes under everything else.
         ForEach(model.draft.stackedControls) { control in
+          let fit = ControlFit(control, aspect: model.aspect)
           let hasWarning = warned.contains(control.id)
           let tint: Color = hasWarning ? .red : (model.selection == control.id ? .accentColor : .white)
-          outline(of: control, in: size, tint: tint)
-          handles(of: control, in: size, tint: tint, warned: hasWarning)
+          outline(of: fit, in: size, tint: tint)
+          handles(of: fit, in: size, tint: tint, warned: hasWarning)
         }
       }
       .frame(width: size.width, height: size.height)
+      .overlay {
+        if live, let selected = model.selected {
+          let fit = ControlFit(selected, aspect: model.aspect)
+          if let note = ControlsEditorNames.adjustment(fit), let position = fit.handles.first?.1 {
+            Text(note)
+              .font(.callout)
+              .padding(6)
+              .background(.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 6))
+              .padding(.vertical, 48)
+              .frame(maxHeight: .infinity, alignment: position.y < 0.5 ? .bottom : .top)
+              .allowsHitTesting(false)
+              .accessibilityHidden(true)
+          }
+        }
+      }
       .coordinateSpace(.named(Self.space))
       .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
     }
@@ -47,7 +63,8 @@ struct ControlsEditorCanvas: View {
 
   /// The parts of a control that show its reach.
   @ViewBuilder
-  private func outline(of control: Control, in size: CGSize, tint: Color) -> some View {
+  private func outline(of fit: ControlFit, in size: CGSize, tint: Color) -> some View {
+    let control = fit.control
     switch control.kind {
     case .joystick(let body):
       circle(at: body.center, radius: body.radius, in: size, tint: tint)
@@ -65,7 +82,7 @@ struct ControlsEditorCanvas: View {
           x: (region.x + region.width / 2) * size.width,
           y: (region.y + region.height / 2) * size.height)
     case .swipe:
-      let points = control.handles(aspect: model.aspect).map { place($0.1, in: size) }
+      let points = fit.handles.map { place($0.1, in: size) }
       if points.count == 2 { arrow(from: points[0], to: points[1], tint: tint) }
     case .macro(let body):
       ForEach(body.steps.indices, id: \.self) { index in
@@ -104,9 +121,11 @@ struct ControlsEditorCanvas: View {
   }
 
   private func handles(
-    of control: Control, in size: CGSize, tint: Color, warned: Bool
+    of fit: ControlFit, in size: CGSize, tint: Color, warned: Bool
   ) -> some View {
-    let handles = control.handles(aspect: model.aspect)
+    let control = fit.control
+    let handles = fit.handles
+    let note = ControlsEditorNames.adjustment(fit)
     return ForEach(handles.indices, id: \.self) { index in
       let (handle, point) = handles[index]
       let target = PlacementTarget(control.id, handle)
@@ -120,9 +139,9 @@ struct ControlsEditorCanvas: View {
         }
         .overlay(alignment: .topTrailing) {
           // Macros have numbered steps instead of a body. Mark the first handle of either.
-          if warned && index == 0 {
-            Image(systemName: "exclamationmark.triangle.fill")
-              .foregroundStyle(.yellow)
+          if index == 0 && (warned || note != nil) {
+            Image(systemName: warned ? "exclamationmark.triangle.fill" : "info.circle.fill")
+              .foregroundStyle(warned ? Color.yellow : Color.white)
               .padding(3).background(.black, in: Circle())
               .offset(x: 9, y: -9)
               .allowsHitTesting(false)
@@ -132,13 +151,13 @@ struct ControlsEditorCanvas: View {
         .gesture(dragging(control, handle, in: size))
         .accessibilityElement()
         .accessibilityLabel(ControlsEditorNames.handle(handle, of: control))
-        .accessibilityValue(value(at: point, warned: warned))
+        .accessibilityValue(value(at: point, warned: warned, note: note))
         .accessibilityAddTraits(active ? .isSelected : [])
         .accessibilityAddTraits(.isButton)
         .accessibilityAction {
           if live { model.select(target) } else { model.selection = control.id }
         }
-        .position(live ? ControlPlacement(size: size).grip(point) : place(point, in: size))
+        .position(place(point, in: size))
     }
   }
 
@@ -151,9 +170,12 @@ struct ControlsEditorCanvas: View {
       .onEnded { _ in model.endDrag() }
   }
 
-  private func value(at point: ControlPoint, warned: Bool) -> String {
-    guard live else { return warned ? "Warning" : "" }
-    return (warned ? "Warning. " : "") + ControlsEditorNames.position(point)
+  private func value(at point: ControlPoint, warned: Bool, note: String?) -> String {
+    var parts: [String] = []
+    if warned { parts.append("Warning") }
+    if live || note != nil { parts.append(ControlsEditorNames.position(point)) }
+    if let note { parts.append(note) }
+    return parts.joined(separator: ". ")
   }
 
   @ViewBuilder

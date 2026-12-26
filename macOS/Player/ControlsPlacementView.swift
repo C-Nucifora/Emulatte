@@ -89,14 +89,17 @@ final class ControlsPlacementView: NSView, NSMenuItemValidation {
     moveBar.toolTip = label
   }
 
-  func align(to picture: CGRect) {
-    guard canvas.frame != picture else { return }
+  func align(to picture: CGRect, displaySize: CGSize? = nil) {
+    let aspect = model.aspect
+    model.followPicture(displaySize ?? picture.size)
+    guard canvas.frame != picture || model.aspect != aspect else { return }
     endDrag()
-    if !picture.isEmpty { model.canvas = ControlCanvas(displaySize: picture.size) }
     canvas.frame = picture
   }
 
-  private var layoutGeometry: ControlPlacement { ControlPlacement(size: canvas.frame.size) }
+  private var layoutGeometry: ControlPlacement {
+    ControlPlacement(size: canvas.frame.size, aspect: model.aspect)
+  }
 
   override var acceptsFirstResponder: Bool { true }
 
@@ -179,11 +182,13 @@ final class ControlsPlacementView: NSView, NSMenuItemValidation {
   }
 
   private func announceSelection() {
-    guard let target = model.placementTarget, let control = model.selected,
-      let point = control.handles(aspect: model.aspect).first(where: { $0.0 == target.handle })?.1
-    else { return }
+    guard let target = model.placementTarget, let control = model.selected else { return }
+    let fit = ControlFit(control, aspect: model.aspect)
+    guard let point = fit.handles.first(where: { $0.0 == target.handle })?.1 else { return }
     let label = ControlsEditorNames.handle(target.handle, of: control)
-    announce(self, "\(label), \(ControlsEditorNames.position(point))")
+    var message = "\(label), \(ControlsEditorNames.position(point))"
+    if let note = ControlsEditorNames.adjustment(fit) { message += ". " + note }
+    announce(self, message)
   }
 
   private var canEdit: Bool {

@@ -36,6 +36,32 @@ struct ProfileStoreTests {
 
   private func remove() { try? FileManager.default.removeItem(at: root) }
 
+  @Test func savingANewLabelAndKeyKeepsTheOriginalPlacement() throws {
+    defer { remove() }
+    let store = makeStore()
+    let original = ControlProfile(name: "Game", controls: [joystick(), pinchControl()])
+    try store.save(original, for: package)
+    let url = folder.appending(path: "\(package).json")
+    let bytes = try Data(contentsOf: url)
+    let loaded = try #require(try store.userProfile(for: package))
+    var engine = ControlEngine()
+    _ = try engine.load(loaded)
+    for width in [1600.0, 400, 100, 1600] {
+      _ = engine.setDisplaySize(width: width, height: 800)
+    }
+    #expect(try engine.profile.fileData() == bytes)
+    #expect(try Data(contentsOf: url) == bytes)
+    _ = engine.setDisplaySize(width: 100, height: 800)
+    var edited = engine.profile
+    edited.controls[0].label = "Steer"
+    edited.controls[1].setBindings([.key(Keys.e)], for: .zoomIn)
+    try store.save(edited, for: package)
+    var restored = try #require(try store.userProfile(for: package))
+    restored.controls[0].label = original.controls[0].label
+    restored.controls[1].setBindings(original.controls[1].bindings(for: .zoomIn), for: .zoomIn)
+    #expect(try restored.fileData() == bytes)
+  }
+
   /// Unsaved changes are kept in a folder inside the profiles' own.
   @Test func draftsInsideTheFolderAreNotProfiles() throws {
     defer { remove() }
@@ -324,22 +350,19 @@ struct PresetTests {
     }
   }
 
-  // Known limit until ready/controls-stay-inside fits the control at use time.
-  // Then expect all four directions to travel 120 points after the turn.
   @Test(arguments: [20.0 / 9, 16.0 / 9])
-  func turningAWidePictureClipsLeftStickTravel(aspect: Double) throws {
-    // The wide layout insets the stick by 22% of the short side. After the
-    // turn its fractional position gives 44.55 or 69.61 points of left travel.
-    let leftTravel = 220 / (aspect * aspect)
+  func turningAWidePicturePreservesStickTravel(aspect: Double) throws {
     let directions = [
-      (Keys.a, -leftTravel, 0.0), (Keys.d, 120.0, 0.0),
+      (Keys.a, -120.0, 0.0), (Keys.d, 120.0, 0.0),
       (Keys.w, 0.0, -120.0), (Keys.s, 0.0, 120.0),
     ]
     for layout in [ControlPresets.movementAndLook, ControlPresets.movementAndSkills] {
       var engine = ControlEngine()
       let short = 1000 / aspect
       _ = engine.setDisplaySize(width: 1000, height: short)
-      _ = try engine.load(layout.profile(aspect: aspect))
+      let original = layout.profile(aspect: aspect)
+      let bytes = try original.fileData()
+      _ = try engine.load(original)
       _ = engine.setDisplaySize(width: short, height: 1000)
       for (index, direction) in directions.enumerated() {
         let (key, dx, dy) = direction
@@ -350,6 +373,11 @@ struct PresetTests {
         #expect(abs(end.y - start.y - dy) < 1e-9)
         _ = engine.handle(.keyUp(key), at: time + 0.3)
       }
+      #expect(try engine.profile.fileData() == bytes)
+      _ = engine.setDisplaySize(width: 1000, height: short)
+      #expect(try engine.profile.fileData() == bytes)
+      let start = try #require(engine.handle(.keyDown(Keys.a), at: 4).updates.first)
+      #expect(abs(start.x - 0.22 * short) < 1e-9)
     }
   }
 

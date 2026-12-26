@@ -18,6 +18,17 @@ enum ControlsEditorNames {
     }
   }
 
+  static func adjustment(_ fit: ControlFit) -> String? {
+    let name = handle(.body, of: fit.control)
+    return switch fit.adjustment {
+    case .moved:
+      "\(name) is farther inside the picture at this window size. Your saved position hasn’t changed."
+    case .smaller:
+      "\(name) is smaller at this window size. Your saved size hasn’t changed."
+    case nil: nil
+    }
+  }
+
   /// Keep a one-point keyboard move audible even on a large display.
   static func position(_ point: ControlPoint) -> String {
     let style = FloatingPointFormatStyle<Double>.Percent().precision(.fractionLength(0...2))

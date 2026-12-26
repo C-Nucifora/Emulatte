@@ -24,8 +24,14 @@ struct ControlsEditorInspector: View {
                 var next = control
                 next.label = $0
                 model.update(next, merging: "label \(control.id)")
-              }))
+              })
+          )
           .accessibilityIdentifier("control-label")
+          let fit = ControlFit(control, aspect: model.aspect)
+          if fit.adjustment != nil, let position = fit.handles.first?.1 {
+            LabeledContent("Position in this window", value: ControlsEditorNames.position(position))
+            Text("Stored settings").font(.headline)
+          }
           settings(of: control)
           ForEach(control.bindingRoles, id: \.self) { role in
             ControlsEditorBindings(model: model, control: control, role: role)

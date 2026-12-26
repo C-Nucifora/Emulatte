@@ -113,6 +113,23 @@ struct ControlsPlacementViewTests {
     #expect(document.history.current == profile)
     overlay.align(to: CGRect(x: 0, y: 75, width: 500, height: 250))
     #expect(model.aspect == 2)
+
+    model.applyStartingLayout(ControlPresets.movementAndSkills)
+    let wide = try model.draft.fileData()
+    overlay.align(to: CGRect(x: 150, y: 0, width: 200, height: 400))
+    try press(48)  // Tab to Move.
+    let position = ControlsEditorNames.position(ControlPoint(x: 0.24, y: 0.75))
+    let note = "Move is farther inside the picture at this window size. Your saved position hasn’t changed."
+    #expect(announcements.last == "Move, " + position + ". " + note)
+    try press(123)  // Left is blocked.
+    #expect(try model.draft.fileData() == wide)
+    try press(124)
+    let nudged = ControlsEditorNames.position(ControlPoint(x: 0.245, y: 0.75))
+    #expect(announcements.last == "Move, " + nudged)
+    model.undo()
+    #expect(try model.draft.fileData() == wide)
+    model.undo()
+    #expect(model.draft == profile)
     try press(53)
     #expect(finished)
     finished = false

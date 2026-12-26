@@ -154,13 +154,15 @@ Activities of one package share one draft. The editor checks the open file and i
 
 [Starting Layout…](../../Docs/Guide/Controls.md#choose-a-starting-layout) shows the controls and keys for each layout. Applying one replaces the draft in one undo step. The editor asks before replacing any controls. Only Save writes the new profile.
 
-[ControlPresets](ControlPresets.swift) builds a profile from the current picture's width divided by its height. It ignores the bars around the picture. Offsets from the bottom corners use the shorter side, so the four directions stay equally spaced. Joystick radii use 12% of that side and swipes travel 20%. The existing profile minimum for either distance is 1% of picture height. On a picture narrower than 1/50 of its height, even the smallest joystick extends past the sides.
+[ControlPresets](ControlPresets.swift) builds a profile from the current picture's width divided by its height. It ignores the bars around the picture. Offsets from the bottom corners use the shorter side, so the four directions stay equally spaced. Joystick radii use 12% of that side and swipes travel 20%. The existing profile minimum for either distance is 1% of picture height.
 
 Afterward, positions scale with the picture like any other controls. Rotating or resizing never reapplies a layout. To add another choice, define its controls and key summary in `ControlPresets.swift` and add it to `all`. Saved profiles contain the actual controls and have no dependency on the catalog.
 
 ### Place controls over a game
 
 Choose **Game > Place Game Controls…** or click **Place in Game…** in the editor. The editor steps aside. The game keeps drawing under the controls. [ControlsPlacementView](../../macOS/Player/ControlsPlacementView.swift) uses only the picture rectangle. It never asks for a frame. [ControlPlacement](ControlPlacement.swift) maps the handles to the picture, leaving out any bars around it. A resize or a turn changes the display proportions without changing the profile.
+
+[ControlFit](ControlFit.swift) uses the picture’s aspect ratio to place each joystick, pinch circle and swipe. It moves the center or swipe start just far enough to keep the full gesture inside. If the circle or stroke cannot fit anywhere, it uses the largest circle or same-angle stroke that fits, even on pictures too narrow for the smallest radius the file allows. The engine, both canvases and VoiceOver use this placement. The editor marks adjustments and keeps the original values in the inspector. Dragging or nudging starts at the visible handle. Moving a control preserves its stored size.
 
 If the editing bar covers a control, click the arrow beside **Done** to move the bar to the other edge. Drag a control or its resize handle. A swipe has a handle at each end. Each tap and swipe in a macro has its own step number. Tilt, shake and waits have no position. Tab and Shift-Tab move between handles, including ones that overlap. The arrow keys move the selected handle one point at a time. Hold Shift to move ten points. VoiceOver announces the handle name and its position as percentages across and down when you select it with Tab or move it with an arrow key.
 
