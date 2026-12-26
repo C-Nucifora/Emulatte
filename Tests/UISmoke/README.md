@@ -299,9 +299,14 @@ from one trace, including input on the wrong display.
 * S, Shift D and F reach the keyboard in order. Switching to Lime releases
   two held keys before the driver sends either key up. Plum needs a new click.
 * **Game > Place Game Controls…** puts Plum's controls over its picture.
-  Clicks, scrolling, a mapped key and an unbound key stay on the Mac.
-  Tab and Right Arrow edit the draft. Cmd-Z undoes the move. Escape ends
-  placement and Plum needs another click before its mapping works again.
+  Back and both clipboard commands are dimmed. Clicks, scrolling, a mapped
+  key and an unbound key stay on the Mac. Tab and Right Arrow move a handle.
+  Cmd-Delete removes a control. Cmd-Z undoes each edit. Escape ends placement
+  and Plum needs another click before it accepts typing.
+  With mapping off, the driver checks the handle's position on the resized
+  picture, drags it and saves with Cmd-S. It undoes the move, saves again
+  and clicks Done. Mapping stays off. Recording a macro disables both
+  Place in Game… in the editor and Place Game Controls… in the Game menu.
 * A now taps the profile target. With an editor open, the same key types.
   The simulator identifies the live text connection and display for each editor change.
   The driver puts a `q` in the event for A. The password editor enables secure
