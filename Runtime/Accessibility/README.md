@@ -357,6 +357,7 @@ fields also refuse selection edits. Ordinary typing still works.
 | Inline spans examined | 1,024 per node at presentation | 1,024 per node at decode, 105,000 total | Charge invalid spans too. Exceeding either limit marks the snapshot incomplete and disables whole-field replacement throughout it. |
 | Linked value and link length | 8,192 and 4,096 UTF-16 units | Unchanged | Skip links in longer values and spans too long before or after widening. |
 | Link children and Actions menu | 64 each per node | Unchanged | Give named commands priority. Extra links may be available only in Actions. |
+| Header repeated in a cell description | Full received text | 100 characters per header | Keep repeated speech brief. Move to the header to hear its full text. |
 | Spoken field error | 200 characters | Unchanged | Keep the rest of the retained error in Help. |
 | Table rows and columns | 1,500 occupied positions per dimension per table | Unchanged | Omit larger arrays. Numeric counts and direct cell lookup remain available. |
 

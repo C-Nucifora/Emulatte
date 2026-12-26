@@ -157,7 +157,7 @@ final class A11yTree {
     private static void collectCells(Item parent, List<Item> cells) {
         for (Item child : parent.children) {
             A11yNode node = child.node;
-            if (isTable(child) || node.key.window() != parent.node.key.window()
+            if (isTable(child) || node.collection || node.key.window() != parent.node.key.window()
                     || node.key.realWindow() != parent.node.key.realWindow()) {
                 continue;
             }
