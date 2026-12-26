@@ -126,12 +126,15 @@ final class ReplyQueue: Sendable {
   // Only the command at the head of the queue owns the current line.
   func keepLine(bytes: Int) -> Bool {
     guard bytes > OutputLevel.replyBytes else { return true }
-    let failed = state.withLock { state -> Completion? in
-      guard state.waiting.first?.command == OutputLevel.query else { return nil }
-      return state.waiting.removeFirst().completion
+    let failed = state.withLock { state -> (Completion, EngineError)? in
+      guard let first = state.waiting.first else { return nil }
+      let output = first.command == OutputLevel.query
+      guard output || bytes > LineSocket.lineBytes else { return nil }
+      state.waiting.removeFirst()
+      return (first.completion, output ? .protocolViolation(line: "Reply too long") : .replyTooLarge)
     }
-    guard let failed else { return true }
-    failed(.failure(.protocolViolation(line: "Reply too long")))
+    guard let (complete, error) = failed else { return bytes <= LineSocket.lineBytes }
+    complete(.failure(error))
     return false
   }
 

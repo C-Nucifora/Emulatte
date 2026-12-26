@@ -48,10 +48,14 @@ public struct EngineStats: Encodable, Sendable {
   init(body: String) throws(EngineError) {
     let invalid = EngineError.protocolViolation(line: "ok \(body)")
     var counters: [Substring: UInt64] = [:]
-    for word in body.split(whereSeparator: \.isWhitespace) {
-      let pair = word.split(separator: "=", omittingEmptySubsequences: false)
-      guard pair.count == 2, !pair[0].isEmpty, let count = UInt64(pair[1]),
-        counters.updateValue(count, forKey: pair[0]) == nil
+    for range in body.lazy.split(whereSeparator: \.isWhitespace) {
+      guard counters.count < 16_384 else { throw .replyTooLarge }
+      let word = body[range.startIndex..<range.endIndex]
+      guard let separator = word.firstIndex(of: "=") else { throw invalid }
+      let key = word[..<separator]
+      guard key.utf8.count <= 256 else { throw .replyTooLarge }
+      guard !key.isEmpty, let count = UInt64(word[word.index(after: separator)...]),
+        counters.updateValue(count, forKey: key) == nil
       else { throw invalid }
     }
     guard let flushes = counters["disk.flushes"], let time = counters["disk.flush_us"],
@@ -67,14 +71,17 @@ public struct EngineStats: Encodable, Sendable {
     punchUnsupported = counters["disk.punch_unsupported"]
     punchMicroseconds = counters["disk.punch_us"]
     maxPunchMicroseconds = counters["disk.punch_max_us"]
+    let cpuKey = /cpu([0-9]+)\.([a-z0-9_]+)/
+    let displayKey = /display([0-9]+)\.([a-z0-9_]+)/
+    let mmioKey = /mmio\.([a-z0-9_]+(?:\.[a-z0-9_]+)?)/
     for (key, count) in counters {
-      if let field = key.wholeMatch(of: /cpu([0-9]+)\.([a-z0-9_]+)/) {
+      if let field = key.wholeMatch(of: cpuKey) {
         guard let index = Int(field.1) else { throw invalid }
         exits[index, default: [:]][String(field.2)] = count
-      } else if let field = key.wholeMatch(of: /display([0-9]+)\.([a-z0-9_]+)/) {
+      } else if let field = key.wholeMatch(of: displayKey) {
         guard let index = Int(field.1), EngineCommand.displays.contains(index) else { throw invalid }
         displays[index, default: Display()].set(field.2, to: count)
-      } else if let field = key.wholeMatch(of: /mmio\.([a-z0-9_]+(?:\.[a-z0-9_]+)?)/) {
+      } else if let field = key.wholeMatch(of: mmioKey) {
         mmio[String(field.1)] = count
       }
     }

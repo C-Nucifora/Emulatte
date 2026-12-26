@@ -125,7 +125,7 @@ struct EngineContractTests {
           $0.value.status == stage && $0.value.variants.contains(binary)
         }.keys)
         let reply = words.sorted().joined(separator: " ")
-        #expect(EngineQuery.capabilities(reply) == words)
+        #expect(try EngineQuery.capabilities(reply) == words)
       }
     }
   }

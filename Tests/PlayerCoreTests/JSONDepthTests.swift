@@ -49,9 +49,9 @@ struct JSONDepthTests {
       try await reject { _ = try await $0.notificationAccess(request: false) }
       try await reject { _ = try await $0.setHostState(GuestHostState()) }
       try await reject { _ = try await $0.setLocationEnabled(false) }
-      try await reject { _ = try await $0.displayStates() }
-      try await reject { _ = try await $0.appInfo(package: "com.example") }
-      try await reject { _ = try await $0.list() }
+      try await reject(.replyTooLarge) { _ = try await $0.displayStates() }
+      try await reject(.replyTooLarge) { _ = try await $0.appInfo(package: "com.example") }
+      try await reject(.replyTooLarge) { _ = try await $0.list() }
     }
   #endif
 }

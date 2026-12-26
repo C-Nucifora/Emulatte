@@ -59,7 +59,7 @@ public enum GuestAppError: LocalizedError, Sendable {
 extension GuestClient {
   public func appInfo(package: String) async throws -> GuestAppInfo {
     let body = try await appRequest(AppRequest(op: "app.info", package: package))
-    guard let info = try? CheckedJSON(body, bytes: 16 << 20).decode(GuestAppInfo.self, dates: .millisecondsSince1970) else {
+    guard let info = try? body.decode(GuestAppInfo.self, dates: .millisecondsSince1970) else {
       throw GuestError.invalidReply
     }
     return info
@@ -97,13 +97,14 @@ extension GuestClient {
     _ = try await appRequest(AppRequest(op: "settings.open", display: display, page: page.rawValue))
   }
 
-  private func appRequest(_ request: AppRequest, asksUser: Bool = false) async throws -> Data {
+  private func appRequest(_ request: AppRequest, asksUser: Bool = false) async throws -> CheckedJSON {
     let body = try await exchange(
       JSONEncoder().encode(request), timeout: asksUser ? nil : replyTimeout)
-    guard let reply = try? CheckedJSON(body, bytes: 16 << 20).decode(AppReply.self), reply.v == 1 else {
+    let document = try Self.checkReply(body, operation: request.op)
+    guard let reply = try? document.decode(AppReply.self), reply.v == 1 else {
       throw GuestError.invalidReply
     }
-    if reply.ok { return body }
+    if reply.ok { return document }
     let reason = reply.error ?? "Android declined the request."
     switch reply.code {
     case "locked": throw GuestError.locked

@@ -7,6 +7,21 @@ import Testing
 
 @MainActor
 struct LibraryLayoutTests {
+  @Test func failedListingKeepsAppsAndSkipsLauncherCleanup() async {
+    _ = NSApplication.shared
+    let model = LibraryModel(lock: nil)
+    let app = GuestApp(package: "test.app", activity: "Main", label: "Notes")
+    model.session.setLibraryForLayoutTest(phase: .running, apps: [app])
+    for failure in [GuestError.replyTooLarge, .invalidReply] {
+      model.refresh(reportsFailure: true, confirming: [app.id]) { _ in throw failure }
+      await model.refreshTask?.value
+      #expect(model.refreshState == .failed)
+      #expect(model.session.library == [app])
+      #expect(model.syncTask == nil)
+      #expect(model.error != nil)
+    }
+  }
+
   @Test func libraryMinimumSize() throws {
     _ = NSApplication.shared
     let model = LibraryModel(lock: nil)
