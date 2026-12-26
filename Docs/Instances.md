@@ -127,6 +127,8 @@ This can't show that Android will boot. If the engine then fails, the app says t
 
 Agreeing to stop an Android counts for that boot only. If it has restarted since, the launcher asks again.
 
+Several launchers can ask at the same time. When their own instance runs, the others close their questions and open their apps. If the Android named in a question has stopped or restarted, the launcher closes it. It then asks about the one that runs now, or starts its own if nothing runs.
+
 A launcher that hears nothing from Emulatte for 10 seconds says so in its waiting window. It goes on asking until Emulatte answers or you click **Cancel**. Emulatte confirms each request at once, so a slow start of Android doesn't count.
 
 ### Names

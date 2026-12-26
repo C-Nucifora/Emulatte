@@ -17,6 +17,7 @@ import updates
 from updates import check
 
 PLUM = "local.emulatte.plum", "local.emulatte.plum.DisplayActivity"
+LIME = "local.emulatte.lime", "local.emulatte.lime.DisplayActivity"
 
 
 def key(instance, package, activity):
@@ -118,8 +119,8 @@ def walk(driver, program, output, home, stack):
         except FileNotFoundError:
             return ""
 
-    def bundle(instance):
-        return next((folder / key(instance, *PLUM)).glob("*.app"), None)
+    def bundle(instance, app=PLUM):
+        return next((folder / key(instance, *app)).glob("*.app"), None)
 
     def launchers(instance):
         """Label to plist. The app writes a launcher in one step, so each is complete."""
@@ -127,16 +128,16 @@ def walk(driver, program, output, home, stack):
                  for path in folder.glob("*/*.app/Contents/Info.plist"))
         return {info["PlayerLabel"]: info for info in found if info.get("PlayerInstance") == instance}
 
-    def launch(name, instance):
-        return start(name, bundle(instance) / "Contents/MacOS/PlayerLauncher")
+    def launch(name, instance, app=PLUM):
+        return start(name, bundle(instance, app) / "Contents/MacOS/PlayerLauncher")
 
     def ended(name):
         observe(f"{name} quit", lambda: running[name].poll(), lambda status: status is not None)
 
-    def ask_to_replace(name, other):
+    def ask_to_replace(name, other, label="Plum"):
         """The launcher asks before it stops the other instance, and nothing stops yet."""
         before = len(starts())
-        question = f"Stop “\u2068{other}\u2069” and open \u2068Plum\u2069?"
+        question = f"Stop “\u2068{other}\u2069” and open \u2068{label}\u2069?"
         observe(f"{name} asks first", lambda: texts(name), lambda shown: question in shown)
         observe("Nothing stopped before the answer", lambda: len(starts()), lambda n: n == before)
 
@@ -178,6 +179,8 @@ def walk(driver, program, output, home, stack):
     # agreed, the switch no longer needs that launcher.
     launch("first", first)
     ask_to_replace("first", "Android 2")
+    launch("other", first, LIME)
+    ask_to_replace("other", "Android 2", "Lime")
     tool("press", running["first"].pid, "Stop and Open")
     observe("The second instance stops", active, lambda name: name != second)
     running["first"].kill()
@@ -185,6 +188,10 @@ def walk(driver, program, output, home, stack):
     observe("The switch finishes without its launcher", active, lambda name: name == first)
     observe("One more start", starts, lambda names: names == [first, second, first])
     ended("second")
+    # The second question answers itself, and its app opens.
+    observe("The other launcher opened its app", opened, lambda labels: labels == ["Lime"])
+    observe("Its window replaced the question", lambda: obs.windows(tool, running["other"].pid),
+            lambda rows: rows[0]["count"] == 1 and rows[0]["title"] == "Lime")
 
     # It opens at once now. An app is then open, so the manager asks as it always does.
     launch("again", first)
@@ -195,6 +202,7 @@ def walk(driver, program, output, home, stack):
     tool("press", manager, "Stop Android")
     observe("Android stopped again", active, lambda name: name == "")
     ended("again")
+    ended("other")
     shutil.rmtree(support / "Instances" / second)
     leftover = bundle(second)
     launch("removed", second)

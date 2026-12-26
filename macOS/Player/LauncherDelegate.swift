@@ -168,8 +168,9 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
 
   private func findSession(_ first: RuntimeManager.WakeRequest) async throws -> SessionRecord {
     var request = first
+    var reply = try await wake(request)
     while true {
-      switch try await wake(request) {
+      switch reply {
       case .ready:
         guard let record = SessionRecord.current(), isOwn(record),
           record.manager == self.manager?.processIdentifier,
@@ -191,45 +192,106 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         case .attached: throw PlayerError(LauncherText.needsRunningEngine(app: app.label))
         }
       case .otherAndroid(let running, let boot):
-        guard case .instance(let id) = owner, await confirmReplacing(running, with: id) else {
+        guard case .instance(let id) = owner else { throw CancellationError() }
+        switch await confirmReplacing(running, boot: boot, with: id) {
+        case .declined:
           NSApp.terminate(nil)
           throw CancellationError()
+        case .agreed:
+          try Task.checkCancellation()
+          // From here on the manager sees to it, even if this launcher closes.
+          request = RuntimeManager.WakeRequest(session: nil, replacing: boot)
+          showWaiting()
+          reply = try await wake(request)
+        case .overtaken(let news):
+          try Task.checkCancellation()
+          // Its own Android runs, or the question has to name another one.
+          request = RuntimeManager.WakeRequest(session: nil)
+          reply = news
         }
-        try Task.checkCancellation()
-        // From here on the manager sees to it, even if this launcher closes.
-        request = RuntimeManager.WakeRequest(session: nil, replacing: boot)
-        showWaiting()
       }
     }
   }
 
-  private func confirmReplacing(_ running: UUID, with own: UUID) async -> Bool {
+  private enum Decision {
+    case agreed, declined
+    /// What the manager says now, which the question no longer fits.
+    case overtaken(Reply)
+  }
+
+  /// Another launcher can bring this instance up, or the Android in the question
+  /// can stop or restart. So keep asking the manager meanwhile, without consent
+  /// to stop anything, and close the question once it is out of date.
+  private func confirmReplacing(_ running: UUID, boot: UUID, with own: UUID) async -> Decision {
     let store = InstanceStore()
-    let question = LauncherText.replace(
-      app: app.label, own: store.shownName(of: own), running: store.shownName(of: running))
+    let alert = Self.alert(
+      LauncherText.replace(
+        app: app.label, own: store.shownName(of: own), running: store.shownName(of: running)))
     isAsking = true
     defer { isAsking = false }
     dismissWaiting()
-    return await withCheckedContinuation { continuation in
-      RunLoop.main.perform { [self] in
-        MainActor.assumeIsolated { continuation.resume(returning: ask(question)) }
+    var news: Reply?
+    let watch = Task {
+      let reply = try? await wake(
+        RuntimeManager.WakeRequest(session: nil),
+        ignoring: { reply in
+          switch reply {
+          case .otherAndroid(_, let current): current == boot
+          // That switch has not finished. Its end says what to do.
+          case .switching: true
+          default: false
+          }
+        })
+      guard let reply, !Task.isCancelled else { return }
+      news = reply
+      Self.close(alert)
+    }
+    let agreed = await withCheckedContinuation { continuation in
+      RunLoop.main.perform {
+        MainActor.assumeIsolated {
+          // The news can come before the question.
+          continuation.resume(returning: news == nil && Self.run(alert))
+        }
       }
+    }
+    watch.cancel()
+    // It uses the same notifications as the next request.
+    await watch.value
+    if let news { return .overtaken(news) }
+    return agreed ? .agreed : .declined
+  }
+
+  /// Ends the modal loop from outside its own buttons. AppKit notices that only
+  /// after another event.
+  private static func close(_ alert: NSAlert) {
+    guard NSApp.modalWindow === alert.window else { return }
+    NSApp.stopModal(withCode: .abort)
+    alert.window.orderOut(nil)
+    if let event = NSEvent.otherEvent(
+      with: .applicationDefined, location: .zero, modifierFlags: [], timestamp: 0,
+      windowNumber: 0, context: nil, subtype: 0, data1: 0, data2: 0)
+    {
+      NSApp.postEvent(event, atStart: true)
     }
   }
 
-  private func ask(_ question: LauncherText.Question) -> Bool {
+  private static func alert(_ question: LauncherText.Question) -> NSAlert {
     let alert = NSAlert()
     alert.alertStyle = .warning
     alert.messageText = question.title
     alert.informativeText = question.detail
     alert.addActions(destructive: question.proceed)
+    return alert
+  }
+
+  private static func run(_ alert: NSAlert) -> Bool {
     NSApp.activate()
     return alert.runModal() == .alertFirstButtonReturn
   }
 
   /// Its instance is gone, so no answer from the manager could open it.
   private func offerRemoval() {
-    if ask(LauncherText.gone(app: app.label)) {
+    if Self.run(Self.alert(LauncherText.gone(app: app.label))) {
       do {
         // The manager still has it on its list, and tries again if this fails halfway.
         let launcher = try AppLauncher.trash(
@@ -247,7 +309,9 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     NSApp.terminate(nil)
   }
 
-  private func wake(_ request: RuntimeManager.WakeRequest) async throws -> Reply {
+  private func wake(
+    _ request: RuntimeManager.WakeRequest, ignoring isOld: (Reply) -> Bool = { _ in false }
+  ) async throws -> Reply {
     let workspace = NSWorkspace.shared
     let id = PlayerPaths.identifier
     if let current = SessionRecord.current(),
@@ -305,7 +369,8 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
       center.removeObserver(self)
     }
     var iterator = replies.makeAsyncIterator()
-    let answer = await iterator.next()
+    var answer = await iterator.next()
+    while let reply = answer, isOld(reply) { answer = await iterator.next() }
     try Task.checkCancellation()
     guard let answer else { throw PlayerError("Emulatte closed before Android was ready.") }
     return answer
