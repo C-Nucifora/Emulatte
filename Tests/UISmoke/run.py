@@ -366,13 +366,13 @@ def exercise(driver, output, home, stack, send_input):
                 "Capture off to protect private content"}
     for label in bundles:
         wait(f"{label} Edit menu",
-             lambda: edit <= set(json.loads(tool("bar", running[label].pid, "Edit"))))
+             lambda: edit | {"Delete"} <= set(json.loads(tool("bar", running[label].pid, "Edit"))))
         wait(f"{label} Settings",
              lambda: "Settings…" in json.loads(tool("bar", running[label].pid, "application")))
         wait(f"{label} game menu",
              lambda: controls <= set(json.loads(tool("bar", running[label].pid, "Game"))))
         file = set(json.loads(tool("bar", running[label].pid, "File")))
-        check("Reopen App" in file and captures.isdisjoint(file), file)
+        check({"Reopen App", "Save"} <= file and captures.isdisjoint(file), file)
 
     port = launches["Plum"]["port"]
     check([row["corner"] for row in rows] == list(places.values()), rows)
