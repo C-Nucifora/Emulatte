@@ -127,13 +127,21 @@ def check_grid(manager, labels, tool, wait):
         return round(window["frame"][0] / window["scale"])
 
     def columns():
-        points = [tool("hid", "button-point", manager, label) for label in labels]
-        if not all(points):
+        points = json.loads(tool("app-grid", manager, *labels))
+        if len({tuple(point) for point in points}) != len(labels):
             return None
-        return sorted({int(point.split()[0]) for point in points})
+        return sorted({x for x, _ in points})
 
+    tool("hid", "focus", manager)
+    wait("Applications page before resize", lambda: tool("select-row", manager, "Applications"))
     original = width()
-    wait("Library columns before resize", columns)
+    try:
+        wait("Library columns before resize", columns)
+    except TimeoutError:
+        print("Library windows", tool("state", manager))
+        print("Library buttons", tool("buttons", manager))
+        print("App centres", tool("app-grid", manager, *labels))
+        raise
     tool("resize", manager, 1100 - original, 0)
     # AppKit can constrain the window to the runner's screen.
     wait("Library widened", lambda: width() > original)
@@ -148,7 +156,7 @@ def check_grid(manager, labels, tool, wait):
     try:
         wait(f"Fewer columns at {width()} points", reflowed)
     except TimeoutError:
-        print("Final library width and column centres", width(), columns())
+        print("Final library width and app centres", width(), tool("app-grid", manager, *labels))
         raise
     tool("resize", manager, original - width(), 0)
     wait("Restored library width", lambda: width() == original)

@@ -349,6 +349,29 @@ case "hid":
   }
 case "image-key":
   print(P256.Signing.PrivateKey().publicKey.pemRepresentation)
+case "app-grid":
+  // Read one layout through Accessibility. Measuring a window needs no HID focus.
+  let apps = Set(args.dropFirst(3))
+  var points: [[Int]] = []
+  func visit(_ element: AXUIElement) {
+    let id = attribute(element, kAXIdentifierAttribute) as? String
+    if id == "app" || id == "selected-app" || buttonLabels(element)?.contains(where: apps.contains) == true,
+      let origin = attribute(element, kAXPositionAttribute),
+      let size = attribute(element, kAXSizeAttribute)
+    {
+      var point = CGPoint.zero
+      var bounds = CGSize.zero
+      if AXValueGetValue(origin as! AXValue, .cgPoint, &point),
+        AXValueGetValue(size as! AXValue, .cgSize, &bounds)
+      {
+        points.append([Int(point.x + bounds.width / 2), Int(point.y + bounds.height / 2)])
+      }
+      return
+    }
+    children(element).forEach(visit)
+  }
+  appWindows(pid_t(args[2])!).forEach(visit)
+  print(String(decoding: try JSONEncoder().encode(points), as: UTF8.self))
 case "buttons":
   let names = appWindows(pid_t(args[2])!).flatMap(buttonNames)
   print(String(decoding: try JSONEncoder().encode(names), as: UTF8.self))
