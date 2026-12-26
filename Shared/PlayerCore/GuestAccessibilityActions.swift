@@ -18,6 +18,7 @@ package struct GuestAccessibilityActions: Sendable {
   private static let menuLimit = 64
   package private(set) var links: [Link] = []
   package private(set) var menu: [MenuItem] = []
+  package private(set) var menuLinks: [Link] = []
   package private(set) var incomplete = false
 
   package init(_ node: GuestAccessibilityNode? = nil) {
@@ -51,8 +52,9 @@ package struct GuestAccessibilityActions: Sendable {
 
     guard !targets.isEmpty, let value = node.value else { return }
     let length = value.utf16.count
-    // Read the first 64 valid links by UTF-16 start offset, retaining guest order for ties.
-    // Stop before constructing the 65th link. The remaining text stays in the value.
+    // Give spare menu slots to links without a child first. Stop before
+    // copying any text that won't be used by either navigation path.
+    let slots = Self.menuLimit - menu.count
     for span in spans.sorted(by: { $0.start < $1.start }) {
       guard let action = targets[span.action], span.start >= 0, span.start < span.end,
         span.end <= length else { continue }
@@ -63,12 +65,25 @@ package struct GuestAccessibilityActions: Sendable {
         continue
       }
       guard let indices = Range(range, in: value) else { continue }
-      guard links.count < Self.linkLimit else {
-        incomplete = true
-        break
+      // Android normally sends a single whole-text link as a link control.
+      // If it also sends a span, don't make a second stop for the same text.
+      let whole = range.length == length
+        && (node.role == .link || (node.role == .text && spans.count == 1))
+      if !whole && links.count < Self.linkLimit {
+        links.append(Link(range: range, text: String(value[indices]), action: action))
+      } else {
+        if !whole { incomplete = true }
+        guard menuLinks.count < slots else {
+          incomplete = true
+          break
+        }
+        menuLinks.append(Link(range: range, text: String(value[indices]), action: action))
       }
-      links.append(Link(range: range, text: String(value[indices]), action: action))
     }
+    // Keep an Actions menu fallback until VoiceOver navigation is verified on a Mac.
+    let remaining = slots - menuLinks.count
+    menuLinks.append(contentsOf: links.prefix(remaining))
+    if links.count > remaining { incomplete = true }
   }
 
   private static let titles = [

@@ -145,7 +145,10 @@ struct AccessibilityTests {
     let terms = links[1]
     #expect(terms.accessibilityParent() as? AndroidElement === text)
     #expect(terms.accessibilityRole() == .link && terms.accessibilityTitle() == "terms")
-    #expect(text.accessibilityCustomActions()?.map(\.name) == ["Save"])
+    #expect(!terms.accessibilityFrame().isEmpty && terms.accessibilityFrame() == text.accessibilityFrame())
+    let menu = try #require(text.accessibilityCustomActions())
+    #expect(menu.map(\.name) == ["Save", "help", "terms"])
+    let fallback = try #require(menu.last?.handler)
     let part = try #require(text.accessibilityAttributedString(for: NSRange(location: 10, length: 9)))
     #expect(part.string == "lp or ter")
     let key = NSAttributedString.Key("AXLink")
@@ -155,22 +158,41 @@ struct AccessibilityTests {
     var pending: ElementAction?
     tree.send = { pending = $0 }
     tree.canAct = { _ in false }
-    #expect(!terms.accessibilityPerformPress())
+    #expect(!terms.accessibilityPerformPress() && !fallback())
     tree.canAct = { $0 }
+    #expect(fallback())
+    let fromMenu = try #require(pending)
+    #expect(fromMenu.action == .custom(id: 2, label: "terms"))
     #expect(terms.accessibilityPerformPress())
     let queued = try #require(pending)
     #expect(queued.element === text.state && queued.action == .custom(id: 2, label: "terms"))
     #expect(queued.canSend)
     tree.apply(try snapshot(paragraph, seq: 2))
-    #expect(queued.canSend && text.state.links.last === terms)
+    #expect(queued.canSend && fromMenu.canSend && text.state.links.last === terms)
     // Android can reuse the action id at a different range with the same label.
     tree.apply(try snapshot(paragraph.replacingOccurrences(of: #""start":16"#, with: #""start":15"#), seq: 3))
     #expect(!terms.isAccessibilityElement() && !terms.accessibilityPerformPress())
-    #expect(!queued.canSend)
+    #expect(!queued.canSend && !fromMenu.canSend && !fallback())
+    #expect(terms.accessibilityFrame() == .zero)
     let replacement = try #require(text.state.links.last)
     #expect(replacement !== terms)
     tree.clear()
     #expect(replacement.accessibilityTitle() == nil && !replacement.accessibilityPerformPress())
+  }
+
+  @Test func aWholeTextLinkHasOneNavigationStop() throws {
+    let tree = makeTree()
+    tree.apply(try snapshot("""
+      {"id":1,"role":"link","bounds":[0,0,80,20],"children":[],"label":"Terms","actions":["click"]},
+      {"id":2,"role":"link","bounds":[0,20,80,40],"children":[],"value":"Help",
+       "links":[{"start":0,"end":4,"action":2}],"actions":["click",{"id":2,"label":"Help"}]}
+      """, roots: [1, 2]))
+    for id in [1, 2] {
+      let link = try #require(tree.element(id: id))
+      #expect(link.accessibilityRole() == .link)
+      #expect(link.accessibilityChildren()?.isEmpty == true)
+      #expect(link.accessibilityPerformPress())
+    }
   }
 
   @Test(arguments: [64, 65, 25_171])
@@ -184,7 +206,12 @@ struct AccessibilityTests {
       """))
     let text = try #require(tree.element(id: 1))
     #expect(text.accessibilityChildren()?.count == 64)
-    #expect(text.accessibilityCustomActions()?.isEmpty == true)
+    let menu = try #require(text.accessibilityCustomActions())
+    #expect(menu.count == 64)
+    var action: GuestAccessibilityAction?
+    tree.send = { action = $0.action }
+    #expect(menu.first?.handler?() == true)
+    #expect(action == .custom(id: count == 64 ? 1 : 65, label: "x"))
     let announced = text.accessibilityRoleDescription()?.hasPrefix("incomplete ") == true
     #expect(announced == (count > 64))
     #expect(text.accessibilityValue() as? String == "x")
