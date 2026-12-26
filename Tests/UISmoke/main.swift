@@ -33,7 +33,7 @@ func isObservation() -> Bool {
 
 func unavailable() -> Never { exit(75) }
 
-func attribute(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
+func attribute(_ element: AXUIElement, _ key: String, required: Bool = false) -> CFTypeRef? {
   var result: CFTypeRef?
   let status = AXUIElementCopyAttributeValue(element, key as CFString, &result)
   if isObservation() {
@@ -41,7 +41,7 @@ func attribute(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
     case .success: break
     case .attributeUnsupported, .noValue:
       // Optional labels and the children of leaves can be absent.
-      if key != kAXRoleAttribute && key != kAXWindowsAttribute { return nil }
+      if !required && key != kAXRoleAttribute && key != kAXWindowsAttribute { return nil }
       fallthrough
     default:
       print("Unavailable \(key), AX error \(status.rawValue)")
@@ -576,25 +576,36 @@ case "library-visible":
     }
   }
 case "app-grid":
-  // Read one layout through Accessibility. Measuring a window needs no HID focus.
+  // Follow the same buttons as buttonNames. An unrelated element can fail
+  // AXIdentifier even when the buttons and their frames are readable.
   let apps = Set(args.dropFirst(3))
-  var points: [[Int]] = []
+  var points: [String: [Int]] = [:]
   func visit(_ element: AXUIElement) {
-    let id = attribute(element, kAXIdentifierAttribute) as? String
-    if id == "app" || id == "selected-app" || buttonLabels(element)?.contains(where: apps.contains) == true,
-      let origin = attribute(element, kAXPositionAttribute),
-      let size = attribute(element, kAXSizeAttribute)
-    {
-      var point = CGPoint.zero
-      var bounds = CGSize.zero
-      if AXValueGetValue(origin as! AXValue, .cgPoint, &point),
-        AXValueGetValue(size as! AXValue, .cgSize, &bounds)
-      {
-        points.append([Int(point.x + bounds.width / 2), Int(point.y + bounds.height / 2)])
-      }
+    guard let labels = buttonLabels(element) else {
+      children(element).forEach(visit)
       return
     }
-    children(element).forEach(visit)
+    let matches = apps.intersection(labels)
+    guard let name = matches.first else { return }
+    guard matches.count == 1, points[name] == nil else {
+      print("Ambiguous app button \(labels)")
+      unavailable()
+    }
+    var point = CGPoint.zero
+    var size = CGSize.zero
+    guard let origin = attribute(element, kAXPositionAttribute, required: true),
+      AXValueGetValue(origin as! AXValue, .cgPoint, &point)
+    else {
+      print("Unavailable AXPosition for \(name)")
+      unavailable()
+    }
+    guard let bounds = attribute(element, kAXSizeAttribute, required: true),
+      AXValueGetValue(bounds as! AXValue, .cgSize, &size), size.width > 0, size.height > 0
+    else {
+      print("Unavailable AXSize for \(name)")
+      unavailable()
+    }
+    points[name] = [Int(point.x + size.width / 2), Int(point.y + size.height / 2)]
   }
   appWindows(pid_t(args[2])!).forEach(visit)
   print(String(decoding: try JSONEncoder().encode(points), as: UTF8.self))

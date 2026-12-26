@@ -525,8 +525,12 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
 
     def grouped_rows():
         points = json.loads(tool("app-grid", manager, *sorted(apps)))
-        if (len(points) == len({tuple(point) for point in points}) == 4
-                and len({x for x, _ in points}) == len({y for _, y in points}) == 2):
+        if points.keys() != apps:
+            return
+        left, top = points["Apple"]
+        right, bottom = points["Plum"]
+        if (left < right and top < bottom and points["Berry"] == [right, top]
+                and points["Lime"] == [left, bottom]):
             return points
 
     points = wait("Games and Other each have two tiles", grouped_rows, requires=(
@@ -534,7 +538,7 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
         ("Applications is the only library window", applications_page),
         ("Apple, Berry, Lime and Plum buttons are visible", lambda: visible_apps() == apps),
     ))
-    lime = min(x for x, _ in points), max(y for _, y in points)
+    lime = tuple(points["Lime"])
     wait("Lime at the start of Other",
          lambda: hid("button-point", manager, "Lime") == f"{lime[0]} {lime[1]}")
     move(lime)
