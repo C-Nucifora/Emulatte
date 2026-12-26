@@ -332,6 +332,18 @@ from one trace, including input on the wrong display.
   picture, drags it and saves with Cmd-S. It undoes the move, saves again
   and clicks Done. Mapping stays off. Recording a macro disables both
   Place in Game… in the editor and Place Game Controls… in the Game menu.
+* In Plum the driver records a tap with slight drift and a drag. Stop returns
+  to the editor. Before saving, it sets Trio to three runs, Loop to nine and
+  Pace to 4×. It checks the saved steps, coordinates and settings, plays
+  the recording with R, then reopens the editor and reads the settings back.
+* The 1 key sends exactly three Trio taps. The 2 key starts Loop. Once the
+  second contact arrives, the key above Tab stops playback. The badge goes
+  away and the touch count stays fixed while the engine answers S. The
+  driver restores mapping and presses 3. Pace has two taps with a six-second
+  wait. The simulated engine timestamps incoming touches. At 4× the taps
+  should be about 1.5 seconds apart. A gap over one second and under four
+  rules out a skipped wait and normal speed while allowing late display ticks.
+  The game controls unit tests check exact speed factors with a controlled clock.
 * A now taps the profile target. With an editor open, the same key types.
   The simulator identifies the live text connection and display for each editor change.
   The driver puts a `q` in the event for A. The password editor enables secure
