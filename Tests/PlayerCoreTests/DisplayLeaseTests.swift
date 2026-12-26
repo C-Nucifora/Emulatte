@@ -90,17 +90,22 @@
         let engine = LockFile.open(
           support.appending(path: "Displays/\(index).lock").path, O_RDONLY)
         try #require(engine >= 0)
-        #expect(flock(engine, LOCK_SH | LOCK_NB) == 0)
-        func recover(patience: Duration) async -> [Int] {
-          await DisplayLease.abandoned(
-            session: locks.session, pid: getpid(), support: support, patience: patience
-          ).map(\.index)
+        defer { close(engine) }
+        try #require(flock(engine, LOCK_SH | LOCK_NB) == 0)
+        let busy = await DisplayLease.abandoned(
+          session: locks.session, pid: getpid(), support: support, patience: .zero)
+        #expect(busy.isEmpty)
+
+        var retried = false
+        let recovered = await DisplayLease.abandoned(
+          session: locks.session, pid: getpid(), support: support, patience: .seconds(30)
+        ) {
+          guard !retried else { return }
+          retried = true
+          #expect(flock(engine, LOCK_UN) == 0)
         }
-        #expect(await recover(patience: .zero) == [])
-        async let recovered = recover(patience: .seconds(30))
-        try await Task.sleep(for: .milliseconds(100))
-        close(engine)
-        #expect(await recovered == [index])
+        #expect(retried)
+        #expect(recovered.map(\.index) == [index])
       }
     }
 

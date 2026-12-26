@@ -165,9 +165,15 @@
           #expect(throws: (any Error).self) {
             try AppLauncher.repair(app, in: root, executable: program)
           }
-          DispatchQueue.global().asyncAfter(deadline: .now() + 0.6) { chmod(folder, 0o755) }
+          var retried = false
           let repaired = try AppLauncher.repair(
-            app, in: root, executable: program, patience: .seconds(30))
+            app, in: root, executable: program, patience: .seconds(30)
+          ) {
+            guard !retried else { return }
+            retried = true
+            #expect(chmod(folder, 0o755) == 0)
+          }
+          #expect(retried)
           #expect(repaired?.changed == true)
           try #expect(code(of: app) == genuine)
         }

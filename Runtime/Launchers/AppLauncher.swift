@@ -108,12 +108,20 @@ public enum AppLauncher {
   public static func repair(
     _ launcher: URL, in directory: URL, executable: URL, patience: Duration
   ) throws -> Launcher? {
+    try repair(launcher, in: directory, executable: executable, patience: patience, onRetry: {})
+  }
+
+  // Tests can restore write permission after the first failed attempt.
+  static func repair(
+    _ launcher: URL, in directory: URL, executable: URL, patience: Duration, onRetry: () -> Void
+  ) throws -> Launcher? {
     let deadline = ContinuousClock.now + patience
     while true {
       do {
         return try repair(launcher, in: directory, executable: executable)
       } catch {
         guard ContinuousClock.now < deadline else { throw error }
+        onRetry()
         Thread.sleep(forTimeInterval: 0.25)
       }
     }
