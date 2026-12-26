@@ -463,18 +463,21 @@ final class RuntimeManager: NSObject, ObservableObject {
       let result = await Task.detached(priority: .userInitiated) {
         Result { try requested.selecting(entry, source: source) }
       }.value
-      selectingInstance = false
-      guard canChangeInstance, settings == requested else { return }
-      do {
-        let chosen = try result.get()
+      switch result {
+      case .failure(let failure):
+        let usage = await InstanceStorageReader.usageForRemoval(entry, state: nil)
+        selectingInstance = false
+        guard settings == requested else { return }
+        error = InstanceText.selectionFailure(failure.localizedDescription, usage: usage)
+      case .success(let chosen):
+        selectingInstance = false
+        guard canChangeInstance, settings == requested else { return }
         if chosen.images != nil {
           // There is a downloaded package but the engine found no disks.
           guard confirmNewInstance(), canChangeInstance, settings == requested else { return }
         }
         invalidNumbers["New data disk"] = nil
         settings = chosen
-      } catch {
-        self.error = error.localizedDescription
       }
     }
   }
@@ -632,18 +635,23 @@ final class RuntimeManager: NSObject, ObservableObject {
     canChangeInstance && settings.mode == .managed && settings.selection != nil
   }
 
-  /// Menu commands can arrive while the Runtime page is closed. Get the
-  /// selected folder afresh and keep starts out until the change finishes.
-  func manageInstance(_ change: @escaping @MainActor (InstanceEntry, String) async throws -> Void) {
-    guard canManageInstance, let id = settings.selection?.id else { return }
+  /// A row names its own folder. Menu commands use the current selection.
+  /// Recheck either target and keep starts out until the change finishes.
+  func manageInstance(
+    row: InstanceEntry? = nil, _ change: @escaping @MainActor (InstanceEntry, String) async throws -> Void
+  ) {
+    let requested = settings
+    guard canChangeInstance, settings.mode == .managed,
+      let id = row == nil ? settings.selection?.id : row?.instance else { return }
     selectingInstance = true
     Task {
       defer { selectingInstance = false }
       let entries = await Task.detached(priority: .userInitiated) {
         InstanceStore().entries().filter { $0.instance != nil }
       }.value
-      guard let entry = entries.first(where: { $0.instance == id }), settings.selection?.id == id else {
-        error = "This Android instance changed. Choose it again from the updated list."
+      guard settings == requested, let entry = entries.first(where: { $0.instance == id }),
+        row == nil || row == entry else {
+        error = InstanceText.changedInstance
         return
       }
       do {
@@ -658,26 +666,32 @@ final class RuntimeManager: NSObject, ObservableObject {
 
   func removeInstance(_ entry: InstanceEntry, tools: InstanceTools, library: LibraryModel) async throws {
     guard let id = entry.instance, phase == .stopped, selectingInstance,
-      settings.selection?.id == id, settings.mode == .managed, imageSetup?.installing != true,
+      settings.mode == .managed, imageSetup?.installing != true,
       !updates.busy, !updates.flow.isGoingBack
     else { return }
     removingInstance = true
     // Keep the Match this Mac switches from writing the old choices back.
-    hostState.select(nil)
+    let selected = settings.selection?.id == id
+    if selected { hostState.select(nil) }
     defer {
-      selectHostState()
+      if selected { selectHostState() }
       removingInstance = false
       replyToQuit(true)
     }
     try await Task.detached(priority: .userInitiated) { try tools.remove(entry) }.value
     // From here on the instance is in the Trash, even if a launcher can't move.
     error = nil
+    camera.forget(id)
+    location.forget(id)
+    if settings.selection?.id == id { await selectAfterRemoval(of: id) }
+    try await library.trashLaunchers(of: entry.folder)
+  }
+
+  private func selectAfterRemoval(of id: UUID) async {
     var setup = settings
     setup.images = nil
     setup.selection = nil
     settings = setup
-    camera.forget(id)
-    location.forget(id)
     let source = imageSetup?.source
     let next = await Task.detached(priority: .userInitiated) { [setup] in
       for candidate in InstanceStore().entries() where candidate.instance != nil && candidate.instance != id {
@@ -689,7 +703,6 @@ final class RuntimeManager: NSObject, ObservableObject {
       return setup
     }.value
     if settings == setup { settings = next }
-    try await library.trashLaunchers(of: entry.folder)
   }
 
   private func connect(_ plan: RuntimePlan, token: UUID) async throws {

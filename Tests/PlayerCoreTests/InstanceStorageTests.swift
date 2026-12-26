@@ -129,6 +129,28 @@ struct InstanceStorageTests {
     #expect(!question.contains("Uses "))
   }
 
+  @Test @MainActor func anotherRowsSizeAndActionsBelongToItsOwnFolder() async throws {
+    let support = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: support) }
+    let store = InstanceStore(support: support)
+    let selected = try store.create(release: nil)
+    let other = try store.create(release: nil)
+    let folder = store.directory(other.id)
+    try Data("damaged".utf8).write(to: folder.appending(path: InstanceRecord.fileName))
+    try Data(repeating: 4, count: 65536).write(to: folder.appending(path: "userdata.img"))
+    let entry = try #require(store.entries().first { $0.instance == other.id })
+    let measured = await InstanceStorageReader.usageForRow(entry)
+    let usage = try #require(measured)
+    #expect(usage.total.apparent >= 65536)
+    let explanation = InstanceText.selectionFailure(InstanceText.oldFolder, usage: usage)
+    #expect(explanation.contains(usage.summary) && explanation.contains("Manage Instances"))
+    #expect(explanation.contains("Finder") && explanation.contains("Trash"))
+    let question = InstanceText.removal(kind: .oldLayout, usage: usage, entry: entry)
+    #expect(question.contains(usage.summary) && question.contains("older layout"))
+    #expect(question.contains(InstanceRecord.setAsideName))
+    #expect(try store.record(of: selected.id).record == selected)
+  }
+
   @Test func theRemovalQuestionExplainsHowToRecoverAnInstance() throws {
     try withInstance { entry, _, _ in
       let usage = try #require(InstanceStorage.measure(entry, state: nil))

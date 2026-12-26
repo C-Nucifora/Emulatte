@@ -12,6 +12,8 @@ struct InstancePicker: View {
   @State private var reload = UUID()
   @State private var counterRefresh = UUID()
   @State private var entries: [InstanceEntry] = []
+  @State private var managing = false
+  @State private var sizes: [String: String] = [:]
 
   private struct ListKey: Equatable {
     let selected: UUID?
@@ -81,6 +83,22 @@ struct InstancePicker: View {
         }
         .disabled(!session.canManageInstance)
       }
+      if !entries.isEmpty {
+        Button(managing ? "Hide Instance List" : "Manage Instances") { managing.toggle() }
+          .task(id: managing ? entries : []) {
+            sizes = [:]
+            guard managing else { return }
+            for entry in entries {
+              guard !Task.isCancelled else { return }
+              let usage = await InstanceStorageReader.usageForRow(entry)
+              guard !Task.isCancelled else { return }
+              sizes[entry.id] = usage?.summary ?? "Emulatte couldn’t measure the space this Android instance uses."
+            }
+          }
+        if managing {
+          ForEach(entries) { entry in managementRow(entry) }
+        }
+      }
       if session.selectingInstance {
         ProgressView("Checking Android instance…").controlSize(.small)
       } else if selected != nil {
@@ -109,6 +127,21 @@ struct InstancePicker: View {
       reload = UUID()
     }
     .onChange(of: updates.snapshot?.record) { reload = UUID() }
+  }
+
+  private func managementRow(_ entry: InstanceEntry) -> some View {
+    let name = "\(entry.isolatedName) · \(entry.identifier(in: entries))"
+    return VStack(alignment: .leading, spacing: 6) {
+      Text(title(entry)).font(.headline)
+      Text(sizes[entry.id] ?? "Checking disk space…").foregroundStyle(.secondary)
+      HStack {
+        Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([entry.folder]) }
+          .accessibilityLabel("Show \(name) in Finder")
+        Button("Move to Trash…") { model.removeInstanceFromList(entry) }
+          .accessibilityLabel("Move \(name) to Trash…")
+          .disabled(!session.canChangeInstance)
+      }
+    }
   }
 
   private func title(_ entry: InstanceEntry) -> String {
