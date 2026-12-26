@@ -4,75 +4,11 @@ Date: Sat, 26 Dec 2026 13:34:39 +0000
 Subject: [PATCH] hunt for foreign bytes after a kill
 
 ---
- engine/hvf/vmm/src/virtio/block.rs            |  38 +-
  .../hvf/vmm/src/virtio/block/tests/punch.rs   |   2 +
- .../vmm/src/virtio/block/tests/punch/hunt.rs  | 555 ++++++++++++++++++
- 3 files changed, 593 insertions(+), 2 deletions(-)
+ .../vmm/src/virtio/block/tests/punch/hunt.rs  | 396 ++++++++++++++++++
+ 2 files changed, 398 insertions(+)
  create mode 100644 engine/hvf/vmm/src/virtio/block/tests/punch/hunt.rs
 
-diff --git a/engine/hvf/vmm/src/virtio/block.rs b/engine/hvf/vmm/src/virtio/block.rs
-index de39e666ae3f50aaac320f494d03d9e8ec26a00b..0124f3d023a9ace2793b70c706ee96017705425e 100644
---- a/engine/hvf/vmm/src/virtio/block.rs
-+++ b/engine/hvf/vmm/src/virtio/block.rs
-@@ -58,6 +58,40 @@ pub struct Block {
-     shared: Arc<Shared>,
- }
- 
-+/// What a buffer holds when no request uses it.
-+const POISON: u8 = 0xdb;
-+
-+/// A buffer of one request. Only the loop branch poisons it.
-+struct Poisoned(Vec<u8>);
-+
-+impl Poisoned {
-+    fn new(len: usize) -> Poisoned {
-+        let buffer = std::hint::black_box(vec![POISON; len]);
-+        assert!(buffer.iter().all(|&byte| byte == POISON));
-+        Poisoned(buffer)
-+    }
-+}
-+
-+impl Drop for Poisoned {
-+    fn drop(&mut self) {
-+        self.0.fill(POISON);
-+        std::hint::black_box(&mut self.0);
-+    }
-+}
-+
-+impl std::ops::Deref for Poisoned {
-+    type Target = [u8];
-+    fn deref(&self) -> &[u8] {
-+        &self.0
-+    }
-+}
-+
-+impl std::ops::DerefMut for Poisoned {
-+    fn deref_mut(&mut self) -> &mut [u8] {
-+        &mut self.0
-+    }
-+}
-+
- /// The device, as the vCPU that notifies it and the retrier both use it.
- struct Shared {
-     disk: Box<dyn Disk>,
-@@ -362,7 +396,7 @@ impl Shared {
-                 match self.extent(sector, total) {
-                     None => (S_IOERR, 0),
-                     Some(offset) => {
--                        let mut buffer = vec![0u8; total.min(CHUNK)];
-+                        let mut buffer = Poisoned::new(total.min(CHUNK));
-                         let mut done = 0;
-                         loop {
-                             let n = (total - done).min(CHUNK);
-@@ -386,7 +420,7 @@ impl Shared {
-                 let in_ram = readable.iter().all(|d| memory.host_ptr(d.address, d.len as usize).is_some());
-                 match self.extent(sector, total) {
-                     Some(offset) if in_ram && !self.disk.read_only() => {
--                        let mut buffer = vec![0u8; total.min(CHUNK)];
-+                        let mut buffer = Poisoned::new(total.min(CHUNK));
-                         let mut done = 0;
-                         loop {
-                             let n = (total - done).min(CHUNK);
 diff --git a/engine/hvf/vmm/src/virtio/block/tests/punch.rs b/engine/hvf/vmm/src/virtio/block/tests/punch.rs
 index 133c13303743401d6730c6bb965355f3f6cb05ce..ec4d3e69b6cf104012192155342c1a9d917f55fc 100644
 --- a/engine/hvf/vmm/src/virtio/block/tests/punch.rs
@@ -88,83 +24,22 @@ index 133c13303743401d6730c6bb965355f3f6cb05ce..ec4d3e69b6cf104012192155342c1a9d
  const SECTORS_PER_BLOCK: u64 = BLOCK / SECTOR;
 diff --git a/engine/hvf/vmm/src/virtio/block/tests/punch/hunt.rs b/engine/hvf/vmm/src/virtio/block/tests/punch/hunt.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..ce0b74497bfa16db2cc98c7aae513998dede3181
+index 0000000000000000000000000000000000000000..f568434236b16428c55d9296cb7c8946efe660e2
 --- /dev/null
 +++ b/engine/hvf/vmm/src/virtio/block/tests/punch/hunt.rs
-@@ -0,0 +1,555 @@
-+//! Looks for what a killed write leaves in a hole, and where those bytes come
-+//! from. Not part of the engine's series: only the loop branch has it.
+@@ -0,0 +1,396 @@
++//! Repeats the strict kill test until it finds foreign data, with the same
++//! seeds, steps, data and kills. Not part of the engine's series: only the
++//! loop branch has it.
 +//!
-+//! Every sector says which file, kill, step and sector it was written for, so
-+//! foreign data names its source. The device offset behind each block is
-+//! recorded when it is flushed, freed or deleted (F_LOG2PHYS_EXT). Every
-+//! buffer that data goes through is poisoned before and after each request.
++//! The process that is killed runs `child`, the strict test's own, and nothing
++//! is added to it. With AVO_HUNT=places it runs `child_with_places`, which also
++//! asks where each block is on the device before it is freed and at a flush.
++//! After each kill this side writes down where the file's blocks are.
 +
 +use super::*;
 +use std::collections::{BTreeMap, HashMap};
 +use std::os::unix::fs::FileExt;
-+use std::sync::atomic::{AtomicBool, AtomicUsize};
-+
-+const LABEL: usize = 32;
-+/// What a file holds: the disk itself, or the other file that is deleted.
-+const DISK: u32 = 0x4b53_4944;
-+const OTHER: u32 = 0x5245_4854;
-+
-+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
-+struct Label {
-+    kind: u32,
-+    worker: u32,
-+    /// Of the file: each one has a number of its own within its worker.
-+    file: u32,
-+    kill: u32,
-+    step: u32,
-+    sector: u32,
-+}
-+
-+impl Label {
-+    fn bytes(&self) -> [u8; SECTOR as usize] {
-+        let words = [self.kind, self.worker, self.file, self.kill, self.step, self.sector];
-+        let mut out = [0; SECTOR as usize];
-+        for (n, record) in out.chunks_exact_mut(LABEL).enumerate() {
-+            for (word, at) in words.iter().zip((0..24).step_by(4)) {
-+                record[at..at + 4].copy_from_slice(&word.to_le_bytes());
-+            }
-+            let n = n as u32 | 0xabcd_0000;
-+            record[24..28].copy_from_slice(&n.to_le_bytes());
-+            let sum = words.iter().fold(n, |sum, word| sum.rotate_left(7) ^ word);
-+            record[28..32].copy_from_slice(&sum.to_le_bytes());
-+        }
-+        out
-+    }
-+
-+    fn of(bytes: &[u8]) -> Option<Label> {
-+        let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
-+        let label = Label { kind: word(0), worker: word(4), file: word(8), kill: word(12), step: word(16), sector: word(20) };
-+        ([DISK, OTHER].contains(&label.kind) && label.bytes()[..] == *bytes).then_some(label)
-+    }
-+
-+    fn text(&self) -> String {
-+        let Label { kind, worker, file, kill, step, sector } = self;
-+        let kind = if *kind == OTHER { "THE OTHER FILE" } else { "disk" };
-+        format!("{kind} {worker}.{file}, kill {kill}, step {step}, sector {sector}")
-+    }
-+}
-+
-+fn describe(bytes: &[u8]) -> String {
-+    if let Some(label) = Label::of(bytes) {
-+        return format!("data of {}", label.text());
-+    }
-+    match bytes[0] {
-+        first if bytes.iter().any(|&byte| byte != first) => {
-+            // Parts of labels, or something that this test never wrote.
-+            let labels = bytes.chunks_exact(LABEL).filter(|r| [DISK, OTHER].contains(&u32::from_le_bytes(r[..4].try_into().unwrap()))).count();
-+            format!("MIXED: {labels} of 16 records look like labels: {:02x?}", bytes)
-+        }
-+        0 => "zeros".into(),
-+        POISON => "POISON of a user space buffer".into(),
-+        byte => format!("only {byte:02x}, which nobody wrote"),
-+    }
-+}
 +
 +/// The device offset of each 4 KiB block of `from..to` that has one.
 +fn device(file: &File, from: u64, to: u64) -> Vec<(u64, u64)> {
@@ -199,451 +74,353 @@ index 0000000000000000000000000000000000000000..ce0b74497bfa16db2cc98c7aae513998
 +    (len, None)
 +}
 +
-+#[derive(Clone, Copy, PartialEq, Debug)]
-+enum Kind {
-+    /// The steps of the strict test, on a disk with holes punched in it.
-+    Strict,
-+    /// The same disk with fewer flushes and longer writes, for more hits.
-+    Punched,
-+    /// A new sparse file for each kill, in which nothing is ever punched.
-+    Fresh,
-+}
-+
-+impl Kind {
-+    fn sectors(self) -> u64 {
-+        if self == Kind::Fresh { (32 << 20) / SECTOR } else { (4 << 20) / SECTOR }
-+    }
-+
-+    /// The steps of one kill, with a label in every sector.
-+    fn steps(self, seed: u64, label: Label) -> impl Iterator<Item = Step> {
-+        let mut random = Random::new(seed);
-+        let sectors = self.sectors();
-+        let run = move |random: &mut Random, longest: u64| {
-+            let len = 1 + random.below(longest);
-+            (random.below(sectors - len), len)
-+        };
-+        let blank = |len: u64| vec![0; (len * SECTOR) as usize];
-+        std::iter::from_fn(move || {
-+            Some(match self {
-+                Kind::Strict => next(&mut random, sectors),
-+                Kind::Punched => match random.below(40) {
-+                    0 => vec![Step::Flush],
-+                    1..=5 => vec![Step::Discard((0..1 + random.below(6)).map(|_| run(&mut random, 256)).collect())],
-+                    6..=20 => {
-+                        let (at, len) = run(&mut random, 768);
-+                        vec![Step::Discard(vec![(at, len)]), Step::Write(at, blank(len))]
-+                    }
-+                    _ => {
-+                        let (at, len) = run(&mut random, 256);
-+                        vec![Step::Write(at, blank(len))]
-+                    }
-+                },
-+                Kind::Fresh => match random.below(60) {
-+                    0 => vec![Step::Flush],
-+                    _ => {
-+                        let (at, len) = run(&mut random, 768);
-+                        vec![Step::Write(at, blank(len))]
-+                    }
-+                },
-+            })
-+        })
-+        .flatten()
-+        .enumerate()
-+        .map(move |(n, step)| match step {
-+            Step::Write(at, bytes) => {
-+                let sectors = at..at + bytes.len() as u64 / SECTOR;
-+                Step::Write(at, sectors.flat_map(|sector| Label { step: n as u32 + 1, sector: sector as u32, ..label }.bytes()).collect())
-+            }
-+            other => other,
-+        })
-+    }
-+}
-+
-+const VICTIM: &str = "AVO_HUNT_VICTIM";
-+
-+/// Not a test. `hunt` runs it in a process of its own, and kills it.
++/// Not a test. `child` of the strict test, and where each block was.
 +#[test]
-+fn victim() {
-+    let Ok(job) = std::env::var(VICTIM) else { return };
-+    let mut words = job.splitn(6, ' ');
-+    let mut number = || words.next().unwrap().parse::<u64>().unwrap();
-+    let (kind, seed, worker, file, kill) = (number(), number(), number(), number(), number());
-+    let path = PathBuf::from(words.next().unwrap());
-+    let kind = [Kind::Strict, Kind::Punched, Kind::Fresh][kind as usize];
-+    let label = Label { kind: DISK, worker: worker as u32, file: file as u32, kill: kill as u32, step: 0, sector: 0 };
-+    let guest = Guest::new(&path, discard::punch);
-+    let raw = File::open(&path).unwrap();
-+    // The engine's buffers are poisoned in block.rs. This is the guest's RAM.
-+    let ram = |len: u64| (0..len).step_by(4096).map(|at| (DATA + at, (len - at).min(4096) as usize)).collect::<Vec<_>>();
-+    let check = |len: u64| {
-+        for (at, len) in ram(len) {
-+            let mut held = vec![0; len];
-+            guest.memory.read(at, &mut held);
-+            assert!(held.iter().all(|&byte| byte == POISON), "a buffer without the pattern");
-+        }
-+    };
-+    let wipe = |len: u64| ram(len).into_iter().for_each(|(at, len)| assert!(guest.memory.write(at, &vec![POISON; len])));
-+    let most = (1 << 20) - (DATA - RAM);
-+    wipe(most);
-+    let say = |step: usize, places: Vec<(u64, u64)>| {
-+        // One write for all. The parent reads all the time.
++fn child_with_places() {
++    let Ok(job) = std::env::var(JOB) else { return };
++    let (seed, path) = job.split_once(' ').unwrap();
++    let guest = Guest::new(Path::new(path), discard::punch);
++    let raw = File::open(path).unwrap();
++    let sectors = fs::metadata(path).unwrap().len() / SECTOR;
++    let mut random = Random::new(seed.parse().unwrap());
++    let mut done = 0;
++    let say = |step: u32, places: Vec<(u64, u64)>| {
 +        let text: String = places.iter().map(|(block, offset)| format!("at {step} {block} {offset}\n")).collect();
 +        io::stderr().write_all(text.as_bytes()).unwrap();
 +    };
-+    for (n, mut step) in kind.steps(seed, label).enumerate().map(|(n, step)| (n + 1, step)) {
-+        if let Step::Discard(ranges) = &step {
-+            for (at, len) in ranges {
-+                say(n, device(&raw, at * SECTOR, (at + len) * SECTOR));
++    loop {
++        for step in next(&mut random, sectors) {
++            if let Step::Discard(ranges) = &step {
++                for (at, len) in ranges {
++                    say(done + 1, device(&raw, at * SECTOR, (at + len) * SECTOR));
++                }
 +            }
++            guest.does(&step, None);
++            done += 1;
++            if matches!(step, Step::Flush) {
++                say(done, device(&raw, 0, sectors * SECTOR));
++            }
++            io::stderr().write_all(format!("done {done}\n").as_bytes()).unwrap();
 +        }
-+        let len = match &step {
-+            Step::Write(_, bytes) => bytes.len() as u64,
-+            Step::Read(_, len) => len * SECTOR,
-+            _ => 0,
-+        };
-+        check(len);
-+        guest.does(&step, None);
-+        wipe(len);
-+        if let Step::Write(_, bytes) = &mut step {
-+            bytes.fill(POISON);
-+            std::hint::black_box(bytes);
-+        }
-+        if matches!(step, Step::Flush) {
-+            say(n, device(&raw, 0, raw.metadata().unwrap().len()));
-+        }
-+        io::stderr().write_all(format!("done {n}\n").as_bytes()).unwrap();
 +    }
 +}
 +
-+/// Where each block of each file was: (kind, worker, file, block) to every
-+/// (kill, step, device offset) that it was seen at.
-+type Places = Mutex<HashMap<(u32, u32, u32, u64), Vec<(u32, u32, u64)>>>;
++/// When a block of a file was seen: the run, the seed and the step, or the
++/// kill after all steps.
++type Seen = (u32, u64, u32);
++const AFTER: u32 = u32::MAX;
++
++#[derive(Default)]
++struct Places {
++    /// By (run, block of the file) and by device offset. Only changes.
++    of_block: HashMap<(u32, u64), Vec<(Seen, u64)>>,
++    of_device: HashMap<u64, Vec<(Seen, u64)>>,
++}
++
++impl Places {
++    fn see(&mut self, seen: Seen, found: &[(u64, u64)]) {
++        for &(block, offset) in found {
++            let list = self.of_block.entry((seen.0, block)).or_default();
++            if list.last().is_none_or(|last| last.1 != offset) {
++                list.push((seen, offset));
++                self.of_device.entry(offset).or_default().push((seen, block));
++            }
++        }
++    }
++}
 +
 +#[derive(Default)]
 +struct Tally {
-+    kills: AtomicUsize,
-+    /// The unanswered step was a write into a hole.
-+    into_a_hole: AtomicUsize,
-+    /// Some of it was there and some was not.
-+    in_parts: AtomicUsize,
-+    hits: AtomicUsize,
-+    /// Wrong sectors that the unanswered write did not even go to.
-+    elsewhere: AtomicUsize,
-+    reused: AtomicUsize,
-+    other_file: AtomicUsize,
++    kills: u32,
++    writes: u32,
++    into_a_hole: u32,
++    /// The unanswered write ends inside a sector: part new and part old.
++    torn: u32,
++    foreign: u32,
 +}
 +
-+struct Hunt {
-+    dir: PathBuf,
-+    places: Places,
-+    tally: Tally,
-+    until: Instant,
-+    most: usize,
-+    stop: AtomicBool,
-+}
-+
-+impl Hunt {
-+    fn over(&self) -> bool {
-+        Instant::now() >= self.until || self.tally.hits.load(Ordering::SeqCst) >= self.most || self.stop.load(Ordering::SeqCst)
-+    }
-+
-+    fn see(&self, kind: u32, worker: u32, file: u32, kill: u32, step: u32, found: &[(u64, u64)]) {
-+        let mut places = self.places.lock().unwrap();
-+        for &(block, offset) in found {
-+            let seen = places.entry((kind, worker, file, block)).or_default();
-+            if seen.last().is_none_or(|last| last.2 != offset) {
-+                seen.push((kill, step, offset));
-+            }
-+        }
-+    }
-+
-+    /// A file full of data that is not Android's, on the drive and deleted.
-+    fn other_file(&self, worker: u32, file: u32) {
-+        let path = self.dir.join(format!("other-{worker}"));
-+        let label = Label { kind: OTHER, worker, file, kill: 0, step: 0, sector: 0 };
-+        let bytes: Vec<u8> = (0..(48 << 20) / SECTOR as u32).flat_map(|sector| Label { sector, ..label }.bytes()).collect();
-+        let made = File::options().create(true).truncate(true).write(true).read(true).open(&path).unwrap();
-+        made.write_all_at(&bytes, 0).unwrap();
-+        made.sync_all().unwrap();
-+        self.see(OTHER, worker, file, 0, 0, &device(&made, 0, bytes.len() as u64));
-+        drop(made);
-+        fs::remove_file(&path).unwrap();
-+        File::open(&self.dir).unwrap().sync_all().unwrap();
-+        // SAFETY: has no arguments and cannot fail.
-+        unsafe { libc::sync() };
-+    }
-+
-+    fn work(&self, worker: u32, kind: Kind) {
-+        let dir = self.dir.join(format!("worker-{worker}"));
-+        fs::create_dir(&dir).unwrap();
-+        fs::write(dir.join("metadata"), [9; 4096]).unwrap();
-+        let path = dir.join("data");
-+        let size = kind.sectors() * SECTOR;
-+        let mut random = Random::new(u64::from(worker) << 32 | u64::from(std::process::id()));
-+        let (mut file, mut kill) = (0, 0);
-+        while !self.over() {
-+            self.other_file(worker, file);
-+            file += 1;
-+            if kind != Kind::Fresh {
-+                let label = Label { kind: DISK, worker, file, kill: 0, step: 0, sector: 0 };
-+                let bytes: Vec<u8> = (0..kind.sectors() as u32).flat_map(|sector| Label { sector, ..label }.bytes()).collect();
-+                fs::write(&path, bytes).unwrap();
-+            }
-+            for _ in 0..25 {
-+                if self.over() {
-+                    break;
-+                }
-+                kill += 1;
-+                if kind == Kind::Fresh {
-+                    file += 1;
-+                    let _ = fs::remove_file(&path);
-+                    File::create(&path).unwrap().set_len(size).unwrap();
-+                }
-+                self.kill_one(&path, kind, Label { kind: DISK, worker, file, kill, step: 0, sector: 0 }, &mut random);
-+                if kind == Kind::Fresh {
-+                    let left = File::open(&path).unwrap();
-+                    self.see(DISK, worker, file, kill, u32::MAX, &device(&left, 0, size));
-+                }
-+            }
-+            fs::remove_file(&path).unwrap();
-+        }
-+    }
-+
-+    fn kill_one(&self, path: &Path, kind: Kind, label: Label, random: &mut Random) {
-+        let first = fs::read(path).unwrap();
-+        let seed = 1 + random.below(1 << 40);
-+        let name = format!("{}::victim", module_path!().split_once("::").unwrap().1);
-+        let mut child = Command::new(std::env::current_exe().unwrap())
-+            .args([&name, "--exact", "--nocapture", "--test-threads=1"])
-+            .env(VICTIM, format!("{} {seed} {} {} {} {}", kind as u8, label.worker, label.file, label.kill, path.display()))
-+            .stdout(Stdio::null())
-+            .stderr(Stdio::piped())
-+            .spawn()
-+            .unwrap();
-+        let mut lines = BufReader::new(child.stderr.take().unwrap());
-+        let (enough, wait) = match kind {
-+            Kind::Strict => (1 + random.below(150), random.below(20_000)),
-+            Kind::Punched => (1 + random.below(300), random.below(1000)),
-+            Kind::Fresh => (1 + random.below(60), random.below(1000)),
-+        };
-+        let (told, hear) = std::sync::mpsc::channel();
-+        let reader = std::thread::spawn(move || {
-+            let (mut answered, mut places) = (0, Vec::new());
-+            let mut line = String::new();
-+            // A last line without its end is no report.
-+            while lines.read_line(&mut line).unwrap() > 0 && line.ends_with('\n') {
-+                let words: Vec<&str> = line.split_whitespace().collect();
-+                match words[..] {
-+                    ["done", n] => {
-+                        answered = n.parse::<u64>().unwrap();
-+                        if answered == enough {
-+                            let _ = told.send(());
-+                        }
-+                    }
-+                    ["at", step, block, offset] => {
-+                        places.push((step.parse::<u32>().unwrap(), block.parse::<u64>().unwrap(), offset.parse::<u64>().unwrap()));
-+                    }
-+                    ["thread", ..] | ["assertion", ..] => eprintln!("victim: {line}"),
-+                    _ => {}
-+                }
-+                line.clear();
-+            }
-+            (answered, places)
-+        });
-+        hear.recv_timeout(Duration::from_secs(60)).expect("the victim goes on until it is killed");
-+        std::thread::sleep(Duration::from_micros(wait));
-+        child.kill().unwrap();
-+        let (answered, places) = reader.join().unwrap();
-+        child.wait().unwrap();
-+        for (step, block, offset) in places {
-+            self.see(DISK, label.worker, label.file, label.kill, step, &[(block, offset)]);
-+        }
-+        self.tally.kills.fetch_add(1, Ordering::SeqCst);
-+        self.look(path, &first, kind, label, seed, answered as usize);
-+    }
-+
-+    fn look(&self, path: &Path, first: &[u8], kind: Kind, label: Label, seed: u64, answered: usize) {
-+        let steps: Vec<Step> = kind.steps(seed, label).take(answered + 1).collect();
-+        let mut before = first.to_vec();
-+        // Which blocks have nothing: never written, or given back since.
-+        let mut hole: Vec<bool> = first.chunks_exact(BLOCK as usize).map(|block| block.iter().all(|&byte| byte == 0)).collect();
-+        for step in &steps[..answered] {
-+            let touched = model(&mut before, step);
-+            if !matches!(step, Step::Read(..) | Step::Flush) {
-+                touched.iter().for_each(|sector| hole[(sector / SECTORS_PER_BLOCK) as usize] = matches!(step, Step::Discard(_)));
-+            }
-+        }
-+        let mut after = before.clone();
-+        let last = model(&mut after, &steps[answered]);
-+        let disk = File::open(path).unwrap();
-+        let mut found = vec![0; before.len()];
-+        disk.read_exact_at(&mut found, 0).unwrap();
-+        let of = |bytes: &[u8], sector: u64| bytes[(sector * SECTOR) as usize..][..SECTOR as usize].to_vec();
-+        if matches!(steps[answered], Step::Write(..)) && last.iter().any(|sector| hole[(sector / SECTORS_PER_BLOCK) as usize]) {
-+            self.tally.into_a_hole.fetch_add(1, Ordering::SeqCst);
-+            let done = last.iter().filter(|&&sector| of(&found, sector) == of(&after, sector)).count();
-+            if done != 0 && done != last.len() {
-+                self.tally.in_parts.fetch_add(1, Ordering::SeqCst);
-+            }
-+        }
-+        if std::env::var_os("AVO_HUNT_FAKE").is_some() && label.kill % 10 == 0 && hole.iter().any(|&hole| hole) {
-+            // For a check of the report, where the fault does not happen.
-+            let block = hole.iter().position(|&hole| hole).unwrap() * BLOCK as usize;
-+            let old: Vec<u8> = (0..8).flat_map(|n| Label { step: 1, sector: 100 + n, ..label }.bytes()).collect();
-+            found[block..block + BLOCK as usize].copy_from_slice(&old);
-+        }
-+        if found == before || found == after {
-+            return;
-+        }
-+        let inside = |sector: u64| last.contains(&sector);
-+        let wrong: Vec<u64> = (0..found.len() as u64 / SECTOR)
-+            .filter(|&sector| of(&found, sector) != of(&before, sector) && !(inside(sector) && of(&found, sector) == of(&after, sector)))
-+            .collect();
-+        if wrong.is_empty() {
-+            return;
-+        }
-+        let hit = self.tally.hits.fetch_add(1, Ordering::SeqCst) + 1;
-+        let mut text = format!(
-+            "===== HIT {hit}: {kind:?}, disk {}.{}, kill {}, seed {seed}, after {} kills\n{answered} steps were answered. Step {}, not answered: {}\n",
-+            label.worker, label.file, label.kill, self.tally.kills.load(Ordering::SeqCst), answered + 1, steps[answered].text()
-+        );
-+        let around = |n: usize, step: &Step| {
-+            let mut scratch = before.clone();
-+            n + 8 > answered || model(&mut scratch, step).iter().any(|sector| wrong.contains(sector))
-+        };
-+        for (n, step) in steps[..answered].iter().enumerate().filter(|(n, step)| around(n + 1, step)) {
-+            text += &format!("  step {}: {}\n", n + 1, step.text());
-+        }
-+        // The same bytes on other ways to the disk, the cached one first.
-+        let mut again = vec![("the same descriptor".to_string(), found.clone())];
-+        let mut read = |name: &str, file: &File| {
-+            let mut bytes = vec![0; found.len()];
-+            file.read_exact_at(&mut bytes, 0).unwrap();
-+            again.push((name.into(), bytes));
-+        };
-+        let now = device(&disk, 0, found.len() as u64);
-+        read("the same descriptor again", &disk);
-+        read("a new descriptor", &File::open(path).unwrap());
-+        let writable = File::options().read(true).write(true).open(path).unwrap();
-+        let synced = writable.sync_all();
-+        read(&format!("a new descriptor after fsync ({synced:?})"), &File::open(path).unwrap());
-+        let uncached = File::open(path).unwrap();
-+        #[cfg(target_os = "macos")]
-+        {
-+            use std::os::fd::AsRawFd;
-+            // SAFETY: changes how this descriptor reads, no more.
-+            assert_eq!(unsafe { libc::fcntl(uncached.as_raw_fd(), libc::F_NOCACHE, 1) }, 0);
-+        }
-+        read("without the cache", &uncached);
-+        std::thread::sleep(Duration::from_secs(2));
-+        read("a new descriptor two seconds later", &File::open(path).unwrap());
-+        let later = device(&disk, 0, found.len() as u64);
-+        for (name, bytes) in &again[1..] {
-+            let differ: Vec<u64> = wrong.iter().copied().filter(|&sector| of(bytes, sector) != of(&found, sector)).collect();
-+            text += &if differ.is_empty() { format!("  {name}: the same\n") } else {
-+                format!("  {name}: DIFFERENT in {differ:?}, first there: {}\n", describe(&of(bytes, differ[0])))
-+            };
-+        }
-+        let places = self.places.lock().unwrap();
-+        let mut blocks: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
-+        wrong.iter().for_each(|&sector| blocks.entry(sector / SECTORS_PER_BLOCK).or_default().push(sector));
-+        let (mut reused, mut other, mut outside) = (false, false, false);
-+        for (block, sectors) in &blocks {
-+            let here = now.iter().find(|(at, _)| at == block).map(|(_, offset)| *offset);
-+            let then = later.iter().find(|(at, _)| at == block).map(|(_, offset)| *offset);
-+            let bytes = of(&found, sectors[0]);
-+            let written = inside(sectors[0]);
-+            outside |= !written;
-+            text += &format!(
-+                "  block {block} (16 KiB page {}), sectors {sectors:?}, {}, {}\n    has {}\n    device offset {here:?}, after fsync {then:?}\n",
-+                block / 4,
-+                if hole[*block as usize] { "a hole before the write" } else { "NOT A HOLE before the write" },
-+                if written { "inside the write" } else { "OUTSIDE THE WRITE" },
-+                describe(&bytes)
-+            );
-+            let Some(source) = Label::of(&bytes) else { continue };
-+            other |= source.kind == OTHER;
-+            let seen = places.get(&(source.kind, source.worker, source.file, u64::from(source.sector) / SECTORS_PER_BLOCK));
-+            text += &format!("    its source block was at (kill, step, device offset) {:?}\n", seen.map_or(&[][..], |seen| &seen[..]));
-+            let same = seen.is_some_and(|seen| seen.iter().any(|(_, _, offset)| Some(*offset) == here || Some(*offset) == then));
-+            reused |= same;
-+            text += if same {
-+                "    REUSED: the same device block that held these bytes before\n"
-+            } else if here.is_none() && then.is_none() {
-+                "    NO DEVICE BLOCK is behind it\n"
-+            } else {
-+                "    ELSEWHERE: not a device block where these bytes were seen\n"
-+            };
-+        }
-+        self.tally.reused.fetch_add(reused as usize, Ordering::SeqCst);
-+        self.tally.other_file.fetch_add(other as usize, Ordering::SeqCst);
-+        self.tally.elsewhere.fetch_add(outside as usize, Ordering::SeqCst);
-+        let _ = io::stderr().write_all(text.as_bytes());
-+        if let Some(keep) = std::env::var_os("AVO_HUNT_KEEP") {
-+            fs::write(Path::new(&keep).join(format!("hit-{hit}.bin")), &found).unwrap();
-+        }
-+    }
-+}
-+
-+#[test]
-+fn labels_name_their_sector() {
-+    let label = Label { kind: OTHER, worker: 2, file: 7, kill: 9, step: 11, sector: 13 };
-+    assert_eq!(Label::of(&label.bytes()), Some(label));
-+    let mut torn = label.bytes();
-+    torn[256..].copy_from_slice(&Label { step: 12, ..label }.bytes()[256..]);
-+    assert_eq!(Label::of(&torn), None);
-+    assert!(describe(&torn).starts_with("MIXED: 16 of 16"));
-+    assert_eq!(describe(&[0; 512]), "zeros");
-+    assert!(describe(&[POISON; 512]).starts_with("POISON"));
-+}
-+
-+/// AVO_HUNT names a kind for each worker, as "strict,punched,punched".
-+/// It ends after AVO_HUNT_SECONDS or AVO_HUNT_HITS, and puts the disks with
-+/// something wrong in AVO_HUNT_KEEP.
++/// AVO_HUNT is `plain` or `places`. It ends after AVO_HUNT_SECONDS or after
++/// AVO_HUNT_HITS disks with foreign data, and puts those in AVO_HUNT_KEEP.
 +#[test]
 +#[ignore = "takes as long as it is told"]
 +fn hunt() {
 +    let set = |name: &str, or: &str| std::env::var(name).unwrap_or(or.into());
-+    let kinds: Vec<Kind> = set("AVO_HUNT", "strict,punched,fresh")
-+        .split(',')
-+        .map(|kind| match kind {
-+            "strict" => Kind::Strict,
-+            "punched" => Kind::Punched,
-+            "fresh" => Kind::Fresh,
-+            other => panic!("AVO_HUNT: {other}"),
-+        })
-+        .collect();
-+    let seconds = set("AVO_HUNT_SECONDS", "60").parse().unwrap();
-+    let hunt = Hunt {
-+        dir: folder("hunt"),
-+        places: Mutex::default(),
-+        tally: Tally::default(),
-+        until: Instant::now() + Duration::from_secs(seconds),
-+        most: set("AVO_HUNT_HITS", "6").parse().unwrap(),
-+        stop: AtomicBool::new(false),
++    let mode = set("AVO_HUNT", "plain");
++    let victim = match &mode[..] {
++        "plain" => "child",
++        "places" => "hunt::child_with_places",
++        other => panic!("AVO_HUNT: {other}"),
 +    };
-+    let result = std::thread::scope(|scope| {
-+        let workers: Vec<_> = kinds.iter().enumerate().map(|(n, &kind)| {
-+            let hunt = &hunt;
-+            scope.spawn(move || {
-+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hunt.work(n as u32, kind)));
-+                hunt.stop.fetch_or(result.is_err(), Ordering::SeqCst);
-+                result
-+            })
-+        }).collect();
-+        workers.into_iter().map(|worker| worker.join().unwrap()).collect::<Vec<_>>()
-+    });
-+    let count = |number: &AtomicUsize| number.load(Ordering::SeqCst);
-+    let tally = &hunt.tally;
-+    let _ = writeln!(
-+        io::stderr(),
-+        "===== {kinds:?}: {} kills, {} in a write into a hole, {} of those left in parts. {} hits: {} on a reused device block, \
-+         {} with data of the other file, {} outside the write",
-+        count(&tally.kills), count(&tally.into_a_hole), count(&tally.in_parts), count(&tally.hits), count(&tally.reused),
-+        count(&tally.other_file), count(&tally.elsewhere)
-+    );
-+    for result in result {
-+        result.unwrap();
++    let victim = format!("{}::{victim}", module_path!().split_once("::").unwrap().1.strip_suffix("::hunt").unwrap());
++    let until = Instant::now() + Duration::from_secs(set("AVO_HUNT_SECONDS", "60").parse().unwrap());
++    let most: u32 = set("AVO_HUNT_HITS", "3").parse().unwrap();
++    let (mut tally, mut places, mut run) = (Tally::default(), Places::default(), 0);
++    let mut steps_of: BTreeMap<u64, usize> = BTreeMap::new();
++    let say = |text: &str| io::stderr().write_all(text.as_bytes()).unwrap();
++    while Instant::now() < until && tally.foreign < most {
++        run += 1;
++        // From here to the kill it is the strict test, word for word.
++        let dir = folder("punch-kill");
++        let path = dir.join("data");
++        fs::write(dir.join("metadata"), [9; 4096]).unwrap();
++        fs::write(&path, pattern(4 << 20)).unwrap();
++        let sectors = (4 << 20) / SECTOR;
++        let mut when = Random::new(99);
++        for seed in 100..125 {
++            let first = fs::read(&path).unwrap();
++            let mut child = Command::new(std::env::current_exe().unwrap())
++                .args([&victim, "--exact", "--nocapture", "--test-threads=1"])
++                .env(JOB, format!("{seed} {}", path.display()))
++                .stdout(Stdio::null())
++                .stderr(Stdio::piped())
++                .spawn()
++                .unwrap();
++            let mut lines = BufReader::new(child.stderr.take().unwrap());
++            let mut told = Vec::new();
++            let mut hear = |told: &mut Vec<(u32, u64, u64)>| loop {
++                let mut line = String::new();
++                lines.read_line(&mut line).unwrap();
++                let Some(words) = line.strip_suffix('\n').map(|line| line.split(' ').collect::<Vec<_>>()) else { return None };
++                match words[..] {
++                    ["done", done] => return Some(done.parse::<u64>().unwrap()),
++                    ["at", step, block, offset] => {
++                        told.push((step.parse().unwrap(), block.parse().unwrap(), offset.parse().unwrap()));
++                    }
++                    _ => {}
++                }
++            };
++            let mut answered = 0;
++            for _ in 0..1 + when.below(150) {
++                answered = hear(&mut told).expect("the child goes on until it is killed");
++            }
++            std::thread::sleep(Duration::from_micros(when.below(20_000)));
++            child.kill().unwrap();
++            while let Some(done) = hear(&mut told) {
++                answered = done;
++            }
++            child.wait().unwrap();
++
++            let found = fs::read(&path).unwrap();
++            let disk = File::open(&path).unwrap();
++            let now = device(&disk, 0, found.len() as u64);
++            for (step, block, offset) in told {
++                places.see((run, seed, step), &[(block, offset)]);
++            }
++            tally.kills += 1;
++            let most_steps = steps_of.entry(seed).or_default();
++            *most_steps = (*most_steps).max(answered as usize + 1);
++            let mut random = Random::new(seed);
++            let steps = std::iter::from_fn(|| Some(next(&mut random, sectors))).flatten();
++            let steps: Vec<Step> = steps.take(answered as usize + 1).collect();
++            if let Some(text) = look(&first, &steps, &found, &mut tally) {
++                let mut report = format!("===== FOREIGN {}, {mode}: run {run}, seed {seed}, after {} kills\n{text}", tally.foreign, tally.kills);
++                report += &again(&path, &disk, &found);
++                report += &sources(&first, &steps, &found, &steps_of, &places, &now, &device(&disk, 0, found.len() as u64), run);
++                say(&report);
++                if let Some(keep) = std::env::var_os("AVO_HUNT_KEEP") {
++                    for (name, bytes) in [("before", &first), ("found", &found)] {
++                        fs::write(Path::new(&keep).join(format!("foreign-{}-{name}.bin", tally.foreign)), bytes).unwrap();
++                    }
++                }
++            }
++            places.see((run, seed, AFTER), &now);
++        }
++        fs::remove_dir_all(dir).unwrap();
++        // Two runs back is enough for a block that was freed since.
++        places.of_block.retain(|(of, _), _| of + 3 > run);
 +    }
-+    fs::remove_dir_all(&hunt.dir).unwrap();
++    let Tally { kills, writes, into_a_hole, torn, foreign } = tally;
++    say(&format!("===== {mode}: {kills} kills in {run} runs, {writes} in a write, {into_a_hole} of them into a hole, \
++                  {torn} torn inside a sector. {foreign} with foreign data\n"));
++}
++
++fn sector_of(bytes: &[u8], sector: u64) -> &[u8] {
++    &bytes[(sector * SECTOR) as usize..][..SECTOR as usize]
++}
++
++/// The disk before and after the last of `steps`, and the sectors it goes to.
++fn around(first: &[u8], steps: &[Step]) -> (Vec<u8>, Vec<u8>, Vec<u64>) {
++    let mut before = first.to_vec();
++    for step in &steps[..steps.len() - 1] {
++        model(&mut before, step);
++    }
++    let mut after = before.clone();
++    let last = model(&mut after, steps.last().unwrap());
++    (before, after, last)
++}
++
++/// Each byte that the unanswered step goes to may be as before or as after it.
++/// The rest is as before. Anything else is foreign.
++fn foreign(before: &[u8], after: &[u8], found: &[u8]) -> Vec<u64> {
++    // Where the step does not go, both are the same.
++    let fits = |at: usize| found[at] == before[at] || found[at] == after[at];
++    (0..found.len() as u64 / SECTOR)
++        .filter(|sector| !((sector * SECTOR) as usize..((sector + 1) * SECTOR) as usize).all(fits))
++        .collect()
++}
++
++fn look(first: &[u8], steps: &[Step], found: &[u8], tally: &mut Tally) -> Option<String> {
++    let (before, after, last) = around(first, steps);
++    let is_write = matches!(steps.last(), Some(Step::Write(..)));
++    let empty = |sector: &u64| {
++        let block = sector / SECTORS_PER_BLOCK * SECTORS_PER_BLOCK;
++        (block..block + SECTORS_PER_BLOCK).all(|sector| sector_of(&before, sector).iter().all(|&byte| byte == 0))
++    };
++    tally.writes += is_write as u32;
++    tally.into_a_hole += (is_write && last.iter().any(empty)) as u32;
++    let wrong = foreign(&before, &after, found);
++    if wrong.is_empty() {
++        let whole = |sector: &u64| [&before, &after].iter().any(|bytes| sector_of(bytes, *sector) == sector_of(found, *sector));
++        tally.torn += !last.iter().all(whole) as u32;
++        return None;
++    }
++    tally.foreign += 1;
++    let answered = steps.len() - 1;
++    let mut text = format!("{answered} steps were answered. Foreign sectors: {wrong:?}\n");
++    for (n, step) in steps.iter().enumerate().map(|(n, step)| (n + 1, step)) {
++        let mut scratch = before.clone();
++        if n + 7 > answered || model(&mut scratch, step).iter().any(|sector| wrong.contains(sector)) {
++            text += &format!("  step {n}{}: {}\n", if n > answered { ", not answered" } else { "" }, step.text());
++        }
++    }
++    text += "  each sector of the unanswered step, as before (b), after (a), both (=), torn (t) or foreign (F):\n    ";
++    text.extend(last.iter().map(|sector| {
++        let (b, a) = (sector_of(&before, *sector) == sector_of(found, *sector), sector_of(&after, *sector) == sector_of(found, *sector));
++        match (b, a, wrong.contains(sector)) {
++            (_, _, true) => 'F',
++            (true, true, _) => '=',
++            (true, false, _) => 'b',
++            (false, true, _) => 'a',
++            _ => 't',
++        }
++    }));
++    Some(text + "\n")
++}
++
++/// The same bytes on other ways to the disk.
++fn again(path: &Path, disk: &File, found: &[u8]) -> String {
++    let mut text = String::new();
++    let mut read = |name: &str, file: &File| {
++        let mut bytes = vec![0; found.len()];
++        file.read_exact_at(&mut bytes, 0).unwrap();
++        let differ = (0..found.len() as u64 / SECTOR).filter(|sector| sector_of(&bytes, *sector) != sector_of(found, *sector)).collect::<Vec<_>>();
++        text += &if differ.is_empty() { format!("  {name}: the same\n") } else { format!("  {name}: DIFFERENT in {differ:?}\n") };
++    };
++    read("the same file through another descriptor", disk);
++    let uncached = File::open(path).unwrap();
++    #[cfg(target_os = "macos")]
++    {
++        use std::os::fd::AsRawFd;
++        // SAFETY: changes how this descriptor reads, no more.
++        assert_eq!(unsafe { libc::fcntl(uncached.as_raw_fd(), libc::F_NOCACHE, 1) }, 0);
++    }
++    read("without the cache", &uncached);
++    let synced = File::options().read(true).write(true).open(path).unwrap().sync_all();
++    read(&format!("after fsync ({synced:?})"), &File::open(path).unwrap());
++    std::thread::sleep(Duration::from_secs(2));
++    read("two seconds later", &File::open(path).unwrap());
++    text
++}
++
++/// Where the foreign bytes are from. Every run writes the same data, so the
++/// steps of all seeds say which one wrote a sector, and the device blocks say
++/// whether this is the place where it was.
++#[allow(clippy::too_many_arguments)]
++fn sources(first: &[u8], steps: &[Step], found: &[u8], steps_of: &BTreeMap<u64, usize>, places: &Places,
++           now: &[(u64, u64)], later: &[(u64, u64)], run: u32) -> String {
++    let (before, after, _) = around(first, steps);
++    let wrong = foreign(&before, &after, found);
++    let mut wanted: HashMap<&[u8], Vec<String>> = wrong.iter().map(|&sector| (sector_of(found, sector), Vec::new())).collect();
++    let mut from: HashMap<u64, u64> = HashMap::new();
++    for (&seed, &count) in steps_of {
++        let mut random = Random::new(seed);
++        let all = std::iter::from_fn(|| Some(next(&mut random, first.len() as u64 / SECTOR))).flatten();
++        for (n, step) in all.take(count).enumerate() {
++            let Step::Write(at, bytes) = step else { continue };
++            for (i, bytes) in bytes.chunks_exact(SECTOR as usize).enumerate() {
++                if let Some(list) = wanted.get_mut(bytes) {
++                    list.push(format!("seed {seed}, step {}, sector {}", n + 1, at + i as u64));
++                    wrong.iter().filter(|&&sector| sector_of(found, sector) == bytes).for_each(|&sector| {
++                        from.insert(sector, at + i as u64);
++                    });
++                }
++            }
++        }
++    }
++    let start = pattern(first.len());
++    let mut text = String::new();
++    let mut blocks: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
++    wrong.iter().for_each(|&sector| blocks.entry(sector / SECTORS_PER_BLOCK).or_default().push(sector));
++    for (block, sectors) in blocks {
++        let place = |list: &[(u64, u64)]| list.iter().find(|(at, _)| *at == block).map(|(_, offset)| *offset);
++        let (here, then) = (place(now), place(later));
++        text += &format!("  block {block} (16 KiB page {}), device offset {here:?}, after fsync {then:?}\n", block / 4);
++        for &sector in &sectors {
++            let bytes = sector_of(found, sector);
++            let known = &wanted[bytes];
++            let in_start = start.chunks_exact(SECTOR as usize).position(|chunk| chunk == bytes);
++            text += &format!("    sector {sector}: {}\n", match (&known[..], in_start) {
++                ([], None) => format!("WRITTEN BY NO STEP: {bytes:02x?}"),
++                ([], Some(at)) => format!("the start's data, as in sector {at} and others"),
++                (list, _) => list.join("; "),
++            });
++        }
++        let had = here.and_then(|offset| places.of_device.get(&offset));
++        text += &format!("    this device block held (run, seed, step), block of the file: {:?}\n", had.map_or(&[][..], |list| &list[list.len().saturating_sub(12)..]));
++        if let Some(source) = sectors.iter().find_map(|sector| from.get(sector)) {
++            let source = source / SECTORS_PER_BLOCK;
++            let was: Vec<_> = (run.saturating_sub(1)..=run).filter_map(|run| places.of_block.get(&(run, source))).flatten().collect();
++            text += &format!("    block {source}, where the data belongs, was at (run, seed, step), device offset: {was:?}\n");
++            text += if was.iter().any(|(_, offset)| Some(*offset) == here || Some(*offset) == then) {
++                "    REUSED: the data's own device block is behind this one now\n"
++            } else if here.is_none() && then.is_none() {
++                "    NO DEVICE BLOCK is behind it\n"
++            } else {
++                "    NOT SEEN at this device block. Without `places` a block that came and went within this kill is not known\n"
++            };
++        }
++    }
++    text
++}
++
++#[test]
++fn only_bytes_from_before_or_after_fit() {
++    let first = pattern(16 * SECTOR as usize);
++    let steps = vec![Step::Discard(vec![(0, 8)]), Step::Write(1, vec![7; 1024])];
++    let (before, after, last) = around(&first, &steps);
++    assert_eq!(last, [1, 2]);
++    let mut found = before.clone();
++    found[512..812].fill(7);
++    assert_eq!(foreign(&before, &after, &found), [], "torn");
++    let mut tally = Tally::default();
++    assert_eq!(look(&first, &steps, &found, &mut tally), None);
++    assert_eq!((tally.torn, tally.into_a_hole, tally.foreign), (1, 1, 0));
++    found[600] = 3;
++    found[8 * 512] ^= 1;
++    assert_eq!(foreign(&before, &after, &found), [1, 8]);
++    assert!(look(&first, &steps, &found, &mut tally).unwrap().contains("Fb"));
++}
++
++/// The failure of 26 December 2026: data of sectors 2432 to 2447 in 7360 to
++/// 7375, under a write that the kill cut off.
++#[test]
++fn the_first_failure_is_explained() {
++    let first = pattern(4 << 20);
++    let mut random = Random::new(118);
++    let steps: Vec<Step> = std::iter::from_fn(|| Some(next(&mut random, 8192))).flatten().take(254).collect();
++    let Step::Write(at, bytes) = &steps[190] else { panic!("step 191 is a write") };
++    let (mut found, _, _) = around(&first, &steps);
++    let from = ((2432 - at) * SECTOR) as usize;
++    found[7360 * 512..7376 * 512].copy_from_slice(&bytes[from..from + 16 * 512]);
++    let mut tally = Tally::default();
++    let text = look(&first, &steps, &found, &mut tally).unwrap();
++    assert!(text.contains(&format!("Foreign sectors: {:?}", (7360..7376).collect::<Vec<u64>>())), "{text}");
++    let steps_of = BTreeMap::from([(102, 96), (118, 254)]);
++    let mut places = Places::default();
++    places.see((1, 118, 199), &[(304, 1 << 20), (305, (1 << 20) + 4096)]);
++    let explain = |offset: u64| sources(&first, &steps, &found, &steps_of, &places, &[(920, offset), (921, offset + 4096)], &[], 1);
++    let text = explain(1 << 20);
++    assert!(text.contains("sector 7360: seed 118, step 191, sector 2432"), "{text}");
++    assert_eq!(text.matches("REUSED").count(), 2, "{text}");
++    assert_eq!(explain(1 << 30).matches("NOT SEEN").count(), 2);
 +}

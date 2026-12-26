@@ -18,8 +18,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: holes punched, kinds: 'strict,strict,punched' }
-          - { name: never punched, kinds: 'fresh,fresh,fresh' }
+          - { name: plain }
+          - { name: places }
     env:
       PYTHONDONTWRITEBYTECODE: "1"
     steps:
@@ -58,9 +58,9 @@ jobs:
 
       - name: Hunt for 25 minutes
         env:
-          KINDS: ${{ matrix.kinds }}
+          MODE: ${{ matrix.name }}
           OUT: ${{ runner.temp }}/hunt
-        run: Tools/Engine/hunt-kills.sh "$KINDS" 1500 6 "$RUNNER_TEMP/avo.tar.gz"
+        run: Tools/Engine/hunt-kills.sh "$MODE" 1500 3 "$RUNNER_TEMP/avo.tar.gz"
 
       - name: Keep what it printed
         if: always()
