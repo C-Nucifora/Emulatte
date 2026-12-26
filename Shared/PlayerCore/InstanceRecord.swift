@@ -212,7 +212,9 @@ extension InstanceRecord {
     }
   }
 
-  static func contents(in folder: URL, state: FileState) throws -> Contents? {
+  // Only a managed folder listing or removal supplies the original ID.
+  // Ordinary reads still require the folder name to match the record.
+  static func contents(in folder: URL, state: FileState, expectedID: UUID? = nil) throws -> Contents? {
     let file = folder.appending(path: fileName)
     switch state {
     case .missing: return nil
@@ -234,7 +236,7 @@ extension InstanceRecord {
         "Emulatte can’t read this Android’s settings file, \(fileName). Restore it from a backup or move it out of the folder to start with fresh settings. Your apps and data are separate.")
     }
     guard record.format <= currentFormat else { return .newer }
-    guard record.id.uuidString == folder.lastPathComponent else {
+    guard record.id.uuidString == (expectedID?.uuidString ?? folder.lastPathComponent) else {
       throw PlayerError(
         "This Android’s settings file, \(fileName), belongs to another instance. Restore the whole folder from a backup.")
     }
