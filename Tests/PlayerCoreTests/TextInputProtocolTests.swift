@@ -311,7 +311,7 @@
         },
         test: { client in
           let probe = await SessionProbe(client: client, port: 1)
-          await probe.session.setWatchdog {
+          await probe.session.setWatchdog(patience: .milliseconds(150)) {
             var received = frames.makeAsyncIterator()
             try #require(await received.next() != nil)
           }
@@ -387,7 +387,7 @@
         },
         test: { client in
           let probe = await SessionProbe(client: client, port: 1)
-          await probe.session.setWatchdog {
+          await probe.session.setWatchdog(patience: .milliseconds(500)) {
             let (interval, advance) = AsyncStream<Void>.makeStream()
             waiting.yield(advance)
             for await _ in interval {}
@@ -427,8 +427,14 @@
   }
 
   extension TextInputSession {
-    fileprivate func setWatchdog(_ wait: @escaping @MainActor () async throws -> Void) {
-      waitForWatchdog = { _ in try await wait() }
+    fileprivate func setWatchdog(
+      patience: Duration, _ wait: @escaping @MainActor () async throws -> Void
+    ) {
+      self.patience = patience
+      waitForWatchdog = { duration in
+        #expect(duration == patience)
+        try await wait()
+      }
       retryDelay = .seconds(30)
     }
   }
