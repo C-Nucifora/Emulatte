@@ -180,6 +180,34 @@ struct AccessibilityTests {
     #expect(replacement.accessibilityTitle() == nil && !replacement.accessibilityPerformPress())
   }
 
+  @Test func wideningPreservesTheActionButDoesNotHideReplacedSpans() throws {
+    let tree = makeTree()
+    let paragraph = """
+      {"id":1,"role":"text","bounds":[0,0,80,20],"children":[],"value":"a👩‍💻b",
+       "links":[{"start":1,"end":3,"action":7}],"actions":[{"id":7,"label":"Developer"}]}
+      """
+    tree.apply(try snapshot(paragraph))
+    let owner = try #require(tree.element(id: 1))
+    let link = try #require(owner.state.links.first)
+    #expect(link.accessibilityTitle() == "👩‍💻")
+    let text = try #require(owner.accessibilityAttributedString(for: NSRange(location: 0, length: 7)))
+    let key = NSAttributedString.Key("AXLink")
+    var effective = NSRange(location: NSNotFound, length: 0)
+    let attribute = text.attribute(key, at: 5, effectiveRange: &effective)
+    #expect(attribute as? InlineLink === link)
+    #expect(effective == NSRange(location: 1, length: 5))
+    var pending: ElementAction?
+    tree.send = { pending = $0 }
+    #expect(link.accessibilityPerformPress())
+    let action = try #require(pending)
+    #expect(action.action == .custom(id: 7, label: "Developer") && action.canSend)
+    let fallback = try #require(owner.accessibilityCustomActions()?.first?.handler)
+    let changed = paragraph.replacingOccurrences(of: #""end":3"#, with: #""end":4"#)
+    tree.apply(try snapshot(changed, seq: 2))
+    #expect(!link.isAccessibilityElement() && !action.canSend && !fallback())
+    #expect(owner.state.links.first?.accessibilityTitle() == "👩‍💻")
+  }
+
   @Test func postsLinkRemovalAfterReplacingTheTree() throws {
     let tree = makeTree()
     let paragraph = """

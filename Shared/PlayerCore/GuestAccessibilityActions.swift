@@ -3,6 +3,9 @@ import Foundation
 /// Only the entries below become AppKit objects. Native selectors still use the guest's actions.
 package struct GuestAccessibilityActions: Sendable {
   package struct Link: Equatable, Sendable {
+    // Distinct guest spans can widen to the same display range. Keep the
+    // original offsets in equality so retained actions still go stale.
+    let source: GuestAccessibilityNode.Link
     package let range: NSRange
     package let text: String
     package let action: GuestAccessibilityAction
@@ -57,35 +60,50 @@ package struct GuestAccessibilityActions: Sendable {
     // Give spare menu slots to links without a child first. Stop before
     // copying any text that won't be used by either navigation path.
     let slots = Self.menuLimit - menu.count
+    var start = value.startIndex
     for span in spans.sorted(by: { $0.start < $1.start }) {
       guard let action = targets[span.action], span.start >= 0, span.start < span.end,
         span.end <= length else { continue }
-      let range = NSRange(location: span.start, length: span.end - span.start)
-      // Repeated spans can otherwise copy the entire reply for every link.
+      // Limit the copy both before and after including partial characters.
+      let size = span.end - span.start
+      guard size <= Self.linkLengthLimit else {
+        incomplete = true
+        continue
+      }
+      let lower = units.index(units.startIndex, offsetBy: span.start)
+      let upper = units.index(lower, offsetBy: size)
+      // Spans are ordered by start. Walk forward from the last aligned start
+      // if Android put this one inside a Swift Character, even inside a surrogate pair.
+      if let exact = String.Index(lower, within: value) {
+        start = exact
+      } else {
+        while start < lower {
+          let next = value.index(after: start)
+          if next > lower { break }
+          start = next
+        }
+      }
+      var end = String.Index(upper, within: value) ?? start
+      while end < upper { value.formIndex(after: &end) }
+      let indices = start..<end
+      let range = NSRange(indices, in: value)
       guard range.length <= Self.linkLengthLimit else {
         incomplete = true
         continue
       }
-      // Foundation on macOS can turn a partial character into a substring.
-      // Require both UTF-16 positions to be exact Swift Character boundaries.
-      let lower = units.index(units.startIndex, offsetBy: span.start)
-      let upper = units.index(lower, offsetBy: range.length)
-      guard let start = String.Index(lower, within: value),
-        let end = String.Index(upper, within: value) else { continue }
-      let indices = start..<end
       // Android normally sends a single whole-text link as a link control.
       // If it also sends a span, don't make a second stop for the same text.
-      let whole = range.length == length
+      let whole = size == length
         && (node.role == .link || (node.role == .text && spans.count == 1))
       if !whole && links.count < Self.linkLimit {
-        links.append(Link(range: range, text: String(value[indices]), action: action))
+        links.append(Link(source: span, range: range, text: String(value[indices]), action: action))
       } else {
         if !whole { incomplete = true }
         guard menuLinks.count < slots else {
           incomplete = true
           break
         }
-        menuLinks.append(Link(range: range, text: String(value[indices]), action: action))
+        menuLinks.append(Link(source: span, range: range, text: String(value[indices]), action: action))
       }
     }
     // Keep an Actions menu fallback until VoiceOver navigation is verified on a Mac.

@@ -75,8 +75,11 @@ struct GuestAccessibilityNodeTests {
                {"start":0,"end":2,"action":3}]
       """)
     let actions = GuestAccessibilityActions(text)
-    #expect(actions.links.map(\.text) == ["A👋🏽"])
-    #expect(actions.links.first?.range == NSRange(location: 3, length: 5))
+    #expect(actions.links.map(\.text) == ["📖", "A👋🏽", "👋🏽", "é"])
+    #expect(actions.links.map(\.range) == [
+      NSRange(location: 0, length: 2), NSRange(location: 3, length: 5),
+      NSRange(location: 4, length: 4), NSRange(location: 8, length: 2),
+    ])
     #expect(actions.menu.map(\.name) == ["Pin"])
     #expect(actions.menuLinks == actions.links)
     #expect(!actions.incomplete)
@@ -91,17 +94,60 @@ struct GuestAccessibilityNodeTests {
     #expect(GuestAccessibilityActions(secret).menuLinks.isEmpty)
   }
 
-  @Test func rejectsEitherEndpointInsideAJoinedEmoji() throws {
+  @Test(arguments: [
+    "👩‍💻", "🇦🇺", "1\u{FE0F}\u{20E3}", "✈\u{FE0F}", "\u{1100}\u{1161}\u{11A8}", "\r\n",
+  ])
+  func widensEitherEndpointToTheWholeCharacter(_ character: String) throws {
+    try #require(character.count == 1)
+    let value = String(decoding: try JSONEncoder().encode("a" + character + "b"), as: UTF8.self)
+    let width = character.utf16.count
+    for offset in 1..<width {
+      let text = try node("""
+        "role":"text","value":\(value),
+        "links":[{"start":0,"end":\(1 + offset),"action":1},
+                 {"start":\(1 + offset),"end":\(2 + width),"action":2}],
+        "actions":[{"id":1,"label":"prefix"},{"id":2,"label":"suffix"}]
+        """)
+      let offered = GuestAccessibilityActions(text)
+      #expect(offered.links.map(\.text) == ["a" + character, character + "b"])
+      #expect(offered.links.map(\.range) == [
+        NSRange(location: 0, length: 1 + width), NSRange(location: 1, length: 1 + width),
+      ])
+      #expect(offered.links.map(\.action) == [
+        .custom(id: 1, label: "prefix"), .custom(id: 2, label: "suffix"),
+      ])
+      #expect(offered.menuLinks == offered.links && !offered.incomplete)
+    }
+  }
+
+  @Test func onlyNonemptySpansInsideACharacterWiden() throws {
     let text = try node("""
-      "role":"text","value":"a👩‍💻b",
-      "links":[{"start":0,"end":3,"action":1},{"start":4,"end":7,"action":2},
-               {"start":1,"end":6,"action":3}],
-      "actions":[{"id":1,"label":"prefix"},{"id":2,"label":"suffix"},{"id":3,"label":"developer"}]
+      "role":"text","value":"👩‍💻",
+      "links":[{"start":2,"end":3,"action":1},{"start":2,"end":2,"action":2},
+               {"start":3,"end":2,"action":3},{"start":0,"end":6,"action":4}],
+      "actions":[{"id":1},{"id":2},{"id":3},{"id":4}]
       """)
     let offered = GuestAccessibilityActions(text)
     #expect(offered.links.map(\.text) == ["👩‍💻"])
-    #expect(offered.links.first?.range == NSRange(location: 1, length: 5))
+    #expect(offered.links.first?.action == .custom(id: 1, label: ""))
     #expect(offered.menuLinks == offered.links && offered.menu.isEmpty)
+  }
+
+  @Test(arguments: [4094, 4095])
+  func checksLengthAgainAfterWidening(_ count: Int) throws {
+    let prefix = String(repeating: "x", count: count)
+    let text = try node("""
+      "role":"text","value":"\(prefix)📖!",
+      "links":[{"start":0,"end":\(count + 1),"action":1}],
+      "actions":[{"id":1,"label":"Book"}]
+      """)
+    let result = GuestAccessibilityActions(text)
+    if count == 4094 {
+      #expect(result.links.first?.text == prefix + "📖")
+      #expect(result.links.first?.range.length == 4096 && !result.incomplete)
+    } else {
+      #expect(result.links.isEmpty && result.menuLinks.isEmpty && result.incomplete)
+    }
   }
 
   @Test(arguments: [64, 65, 25_171])
