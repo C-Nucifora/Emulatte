@@ -15,13 +15,14 @@ Instances/
     engine.log          what the engine printed
     instance.manifest   the engine's
     vm.lock             the engine's
-    disks-1/            the engine's
+    disks-1/            the first release and its data
+    disks-2/            the next release while the update waits
   6F96… set aside 2026-12-25 10.31.07/   out of use, with everything in it
 ```
 
 The app never reads or changes the engine's files. It runs `avo-vmm state --instance DIR` and reads the one line that comes back. [InstanceState.swift](../Shared/PlayerCore/InstanceState.swift) is the only file that reads what the engine prints: the `state` line, the last `error:` line, the answer to `update-confirm` and the `milestone` events. A change to the contract is a change to that file.
 
-The engine copies eight system images into its own disks at first start and on each update. It ignores the image path once the instance exists. A failed first start or update can consume a disk number. Only `state` tells the app which numbers to use.
+Each `disks-<n>` folder holds eight system images and four writable disks for one release. The engine creates `userdata.img`, `metadata.img`, `misc.img` and `frp.img` at first start. An update clones them and keeps the old folder until confirmation. On later starts the engine ignores the original image path. A failed first start or update can consume a disk number. Only `state` tells the app which numbers to use.
 
 While Android is stopped, **Android instance** lists the folders that haven't been set aside. The app checks the selected folder and record again under its lock, asks the engine for the state and checks the boot key. A missing or replaced folder, an unsupported layout or an incompatible key leaves the selection unchanged.
 
@@ -48,7 +49,6 @@ Choosing an installed instance saves its UUID and clears the old image path. The
       "securityPatch": { "system": "2026-12-05", "vendor": "2026-12-05", "boot": "2026-12-05" }
     }
   },
-  "waiting": { },
   "wentBack": { "identity": "<64 hex digits>", "version": "2027.1.1", "date": "2027-01-09T03:12:44Z", "automatic": true },
   "settings": { }
 }
@@ -76,15 +76,18 @@ The patch levels and the rollback index in `state` count more than the copy in t
 A part of the app that has a setting per instance keeps it under a key of its own in `settings`. The value is any JSON.
 
 ```swift
-try InstanceRecord.update(in: selection.folder) { $0.set(true, for: "localNetwork") }
-let allowed = try InstanceRecord.read(in: selection.folder)?.setting("localNetwork", as: Bool.self)
+var features = InstanceFeatures.load(selection.id)
+features.allowLocalNetwork = true
+try features.save(selection.id)
 ```
 
-`update` reads, changes and writes in one step, so two parts can save at the same time. A setting kept here moves with the instance when someone sets it aside or restores a backup, and goes when the instance is removed.
+`InstanceRecord.update` reads, changes and writes the record in one step. Settings in the record move with the instance when you set it aside or restore a backup. Removing the instance removes those settings.
 
-`InstanceStore.setting(_:of:fallback:)` and `save(_:as:of:)` do the same by the instance's UUID. The image's feature words with "Return unused memory" are under `features`, and the camera under `camera`.
+`InstanceStore.setting(_:of:fallback:)` and `save(_:as:of:)` work by instance UUID. The `features` entry holds the image's feature words, **Return unused memory to this Mac** and the local network choice. The camera uses `camera`.
 
 "Match this Mac", clipboard sharing and location still use app preferences keyed by the instance UUID. These preferences stay behind when an instance is removed.
+
+Window positions belong to launchers. Emulatte saves them in preferences and in `Window-<bundle-id>.json` under Application Support/Emulatte. Activities of the same package share a game controls file and draft across instances.
 
 ## Locks
 
@@ -105,7 +108,7 @@ State queries name the instance UUID. A passive read can see an update in progre
 | `none` | Checks that all eight system images are regular, nonempty files. For a download, checks the selected release and each image's size and hash against the signed manifest. Saves the release and passes its identity as `--label`. Passes `--data-size-gib` |
 | `confirmed` | Starts it |
 | `pending` | Starts the new release and follows [the update](#an-update-that-waits) |
-| `old-layout` | Doesn't start. Offers to set the instance aside or to move it to the Trash, and shows what the folder holds before it moves anything |
+| `old-layout` | Doesn't start. Offers to set the instance aside or to move it to the Trash, and shows what the folder holds before it moves anything. Return chooses **Show in Finder** in the removal alert. Click **Move to Trash** to remove the folder |
 | `new-layout` | Doesn't start. Says to update Emulatte |
 | `damaged` | Doesn't start. Says to restore the whole folder from a backup. Never offers removal as the repair. Setting aside stays on offer, which deletes nothing |
 | Another word | Doesn't start. Says to update Emulatte |
@@ -183,9 +186,9 @@ A clean shutdown can also leave `attempts=0` after days of use. For an automatic
 
 "Go Back to the Previous Android Version…" is on the Runtime page and in the menu bar menu while the state is `pending`. Android need not answer, boot or unlock. Going back loses everything done in Android since the update.
 
-When Emulatte offers **Try Again**, press Return to retry or Escape to keep both versions without starting Android. If the only choices are **Go Back** and **Not Now**, Return does nothing and Escape chooses **Not Now**. If the engine confirms the update while Android is stopping for a requested revert, Emulatte explains why it can no longer go back and restarts the same release.
+When Emulatte offers **Try Again**, press Return to retry or Escape to keep both versions without starting Android. If the only choices are **Go Back** and **Not Now**, Return does nothing and Escape chooses **Not Now**. If **OK** is the only button, Return and Escape both dismiss the alert. If the engine confirms the update while Android is stopping for a requested revert, Emulatte explains why it can no longer go back and restarts the same release.
 
-Choosing **Go Back** turns off accessibility sharing for this instance. An older disk can still hold permission that you withdrew in Android. If the engine refuses and confirms that the same disks are still in place, Emulatte keeps your existing choice. If it cannot confirm the outcome, sharing stays off. To allow it again, open **Emulatte > Settings > Android accessibility**. An automatic return from an update that never started leaves your choice alone.
+Choosing **Go Back** turns off accessibility sharing for this instance. An older disk can still hold permission that you withdrew in Android. If the engine refuses and confirms that the same disks are still in place, Emulatte keeps your existing choice. If it cannot confirm the outcome, sharing stays off. To allow it again, open **Emulatte > Settings… > Android accessibility**. An automatic return from an update that never started leaves your choice alone.
 
 The engine's `rollback` still describes the confirmed release until the update finishes. If that index is below the app's minimum, the app warns before installation and disables the command while the update waits. When the index is unknown, the engine checks the previous release on revert. If it refuses the revert, both versions stay on disk. Try the new version again or restore the whole instance from a backup with a supported version.
 
@@ -217,4 +220,4 @@ Outside updates the same milestones replace "Waiting for the guest service" whil
 
 ## Development builds
 
-A development build can test a package without a server. Set `EMULATTE_IMAGE_MANIFEST_URL` to a `file:` address of a `manifest.json` and `EMULATTE_IMAGE_PUBLIC_KEY` to the package key. The store checks the signature and every hash as for a download. A signed copy ignores both variables. The [UI smoke test](../Tests/UISmoke/README.md) covers two instances, updates and recovery of a missing release note this way.
+A development build can test a package without a server. Set `EMULATTE_IMAGE_MANIFEST_URL` to a `file:` address of a `manifest.json` and `EMULATTE_IMAGE_PUBLIC_KEY` to the package key. The store checks the signature and every hash as for a download. A copy signed with Developer ID ignores both variables. The [UI smoke test](../Tests/UISmoke/README.md) covers two instances, updates and recovery of a missing release note this way.
