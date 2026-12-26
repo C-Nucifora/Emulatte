@@ -1,0 +1,60 @@
+#!/usr/bin/env python3
+"""Stands in for the Mac's tools that ram_probe.py asks, by the name of the link.
+$MAC is the Mac's state, and $HURT names what goes wrong."""
+import json
+import os
+from pathlib import Path
+import plistlib
+import shutil
+import sys
+
+MAC, HURT, name, args = Path(os.environ["MAC"]), os.environ.get("HURT"), Path(sys.argv[0]).name, sys.argv[1:]
+DISK = "/dev/disk9"
+full = (MAC / "written").exists()  # the first piece is on the volume
+disk, volume = MAC / "disk", MAC / "volume"
+with open(MAC / "asked", "a") as log:
+    log.write(f"{name} {' '.join(args)}\n")
+if name == "vm_stat":
+    pages = 40000 if HURT == "no-memory" or HURT == "less-memory" and full else 200000
+    if HURT == "less-memory" and full:
+        pages = 20000
+    print(f"Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free:      {pages:20}.\nPages inactive:  9999999.")
+elif name == "sysctl" and args[-1] == "vm.swapusage":
+    used = 1390.25 + (40 if HURT == "swap" and full else 0)
+    print(f"total = 3072.00M  used = {used:.2f}M  free = 100.00M  (encrypted)")
+elif name == "sysctl":
+    print(2 if HURT == "pressure" else 1)
+elif name == "ioreg":
+    count = 5_000_000_000 + (300_000_000 if HURT == "ssd" and full else 0)
+    rows = [{"IORegistryEntryID": 1, "Statistics": {"Bytes (Write)": count}}]
+    if disk.exists():
+        rows.append({"IORegistryEntryID": 9, "Statistics": {"Bytes (Write)": 10 ** 12}})
+    sys.stdout.buffer.write(plistlib.dumps(rows))
+    sys.exit(1 if HURT == "ioreg" and full else 0)
+elif name == "diskutil" and args[0] == "eraseVolume":
+    assert args[1] == "APFS" and args[3] == DISK and disk.exists()
+    point = Path(os.environ["VOLUMES"]) / args[2]
+    point.mkdir()
+    volume.write_text(str(point))
+    print("Finished erase")
+elif name == "diskutil":
+    kind = "hfs" if HURT == "other-volume" else "apfs"
+    sys.stdout.buffer.write(plistlib.dumps({"MountPoint": args[-1], "FilesystemType": kind}))
+elif args[0] == "attach":
+    assert args[1] == "-nomount" and args[2].startswith("ram://")
+    disk.touch()
+    print(f"{DISK}          \t         \t")
+elif args[0] == "info":
+    images = [{"image-path": "/a/persons.dmg", "system-entities": [{"dev-entry": "/dev/disk4", "mount-point": "/Volumes/RAMPROBE-like"}]}]
+    if disk.exists():
+        points = [{"dev-entry": "/dev/disk10s1", "mount-point": volume.read_text()}] if volume.exists() else []
+        images.append({"image-path": "ram://1", "system-entities": [{"dev-entry": DISK}, {"dev-entry": "/dev/disk10"}, *points]})
+    sys.stdout.buffer.write(plistlib.dumps({"images": images}))
+elif args[0] == "detach":
+    assert args[-1] == DISK, "nothing else may be detached"
+    if HURT == "stays" or HURT == "stays-once" and "-force" not in args:
+        sys.exit(1)
+    if volume.exists():
+        shutil.rmtree(volume.read_text(), ignore_errors=True)
+        volume.unlink()
+    disk.unlink(missing_ok=True)

@@ -12,6 +12,46 @@ It works in a private folder in your own account. It needs no second Mac user an
 - `adb` from platform-tools that know `--one-device`.
 - Python 3.9 or later, as in Xcode's command line tools.
 
+## Probe a full volume in memory
+
+Before `full` can be written again, it has to be known what a full APFS volume does. [ram_probe.py](ram_probe.py) asks that alone, on a RAM disk of 250 MB, without Android, an engine or `adb`. **It has not run on a Mac.** Its [tests](test_ram_probe.py) use stand-ins on Linux and say nothing about APFS.
+
+```sh
+python3 -B Tests/PunchLab/ram_probe.py
+```
+
+It does this twice, the second time after killing the writers.
+
+1. Writes 4 MiB at a time, each synced before the next, then smaller pieces down to 4 KiB, until the volume has no room.
+2. Tries to write one 4 KiB block 20 times. Each try has to be refused.
+3. Deletes the filler. Within 60 seconds the block has to go through, tried every 100 ms.
+
+It prints what it filled, whether the write or the sync was refused, what the volume still called free, and how long the room took to come back. **It can't show** what a disk image costs the SSD, how long that takes on a real drive, or how much room `F_PREALLOCATE` needs.
+
+### What can reach the SSD
+
+Nothing that is written to the volume has a place on the SSD, and the script makes no file elsewhere. What it prints goes to the terminal, 64 KB at most. macOS may log the new disk. That leaves swap, because a RAM disk is ordinary memory that macOS can swap out.
+
+| Guard | Number | What it means |
+| --- | --- | --- |
+| Free memory to start | 1,024 MiB | Only `Pages free` of `vm_stat`. Inactive and speculative memory doesn't count, because macOS may have to write some of it before it can give it away |
+| Memory pressure to start | Normal, level 1 | What `kern.memorystatus_vm_pressure_level` says |
+| Free memory while it runs | 512 MiB | Counted the same way |
+| Growth of used swap | 32 MB | It stops. This counts all programs |
+| All writes that it allows itself | 520 MB | Two fills and the refused tries. Each is counted before it is made, in full, whatever comes of it |
+| What the whole Mac writes meanwhile | 200 MB | A second check. It counts all programs, so quit those that write a lot |
+| Time | 5 minutes | Each request 20 seconds, each command 20, each try to detach 30 |
+
+**It looks at all of these before each write, and four times a second while it waits for one.** So between two looks it adds at most 4 MiB to memory itself. How much macOS then swaps out before the next look is up to macOS, and nothing here can bound that. The most that could ever go to swap because of the probe is what it puts into memory: 520 MB if all of both fills went there, and about 60 MB for its own processes. With 1 GiB free before the start, none of it should.
+
+### If something goes wrong
+
+- **A keeper process owns the disk.** It detaches it as soon as the probe is gone, also after `kill -9`, first normally and then by force.
+- **A watcher process** ends the writers with the probe. If the probe shows no sign of life for 45 seconds, it ends the probe too.
+- The probe stops if either of them is gone.
+- It writes only to a volume that it has just made on its own RAM disk, through the open folder of that volume.
+- If the disk can't be detached, it says `STILL THERE`. The memory stays taken until `ram_probe.py cleanup` or a restart. If somebody kills the probe and the keeper together, `cleanup` is needed as well. It only detaches RAM disks with a volume called `RAMPROBE`.
+
 ## Start with these two runs
 
 **Run nothing larger before both have passed.** Use a new private folder and a disposable Android image. Don't connect or eject a disk meanwhile. Stop at the first thing that differs from the tables, also if the script goes on, and keep the folder.
