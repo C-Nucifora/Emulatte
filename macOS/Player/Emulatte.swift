@@ -109,6 +109,9 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
     model.session.hasLibraryWindow = { [weak self] in self?.library?.isVisible == true }
     installMenus(name: "Emulatte", library: self)
     status = MenuBar(library: self)
+    // Before anything here can start Android, while the session lock is not ours.
+    model.notifications.removeLeftoversAtLaunch(
+      holdsLauncherLock: model.launcherLock != nil, managedElsewhere: SessionLock.isTaken)
     let session = model.session
     // A Dock launch waits for the helper's scoped request. Starting here too
     // could repeat a failed boot before the helper has registered.
