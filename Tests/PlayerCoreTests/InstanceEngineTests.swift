@@ -254,18 +254,31 @@ struct InstanceEngineTests {
   }
 
   @Test func aCancelledTaskEndsTheCommand() async throws {
-    let (engine, folder) = try engine("exec sleep 30")
+    let (engine, folder) = try engine("""
+      trap '' TERM
+      : > "$0.started"
+      exec sleep 30
+      """)
     defer { try? FileManager.default.removeItem(at: folder) }
-    // The test runner ignores SIGTERM and its children inherit that, so this one
-    // also covers a command that has to be killed.
+    // Measure from cancelling a running command until it returns. Under load
+    // the test can wait much longer for its own turn on the executor.
     let task = Task.detached {
-      try engine.run(["update"], timeout: nil, grace: .milliseconds(300))
+      let result = Result { try engine.run(["update"], timeout: nil, grace: .milliseconds(300)) }
+      return (result, ContinuousClock.now)
     }
-    try await Task.sleep(for: .milliseconds(300))
-    task.cancel()
-    let started = ContinuousClock.now
-    await #expect(throws: CancellationError.self) { _ = try await task.value }
-    #expect(ContinuousClock.now - started < .seconds(10))
+    let cancellation = Task {
+      while !FileManager.default.fileExists(atPath: engine.binary.path + ".started") {
+        try await Task.sleep(for: .milliseconds(10))
+      }
+      let started = ContinuousClock.now
+      task.cancel()
+      return started
+    }
+    defer { cancellation.cancel() }
+    let (result, finished) = await task.value
+    try #require(throws: CancellationError.self) { try result.get() }
+    let started = try await cancellation.value
+    #expect(finished - started < .seconds(10))
   }
 
   /// The engine that the UI smoke test uses, with the made-up images of the
