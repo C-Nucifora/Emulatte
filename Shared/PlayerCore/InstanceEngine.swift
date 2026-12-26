@@ -10,9 +10,19 @@ import Foundation
 public struct InstanceEngine: Sendable {
   /// The temporary directory can be redirected, including through a link.
   static func checkRuntime(_ runtime: URL, outside instance: URL) throws {
-    let folder = instance.resolvingSymlinksInPath().standardizedFileURL.pathComponents
-    guard !runtime.resolvingSymlinksInPath().standardizedFileURL.pathComponents.starts(with: folder) else {
-      throw PlayerError("The temporary folder is inside this Android instance. Choose a temporary folder outside the instance and try again.")
+    let error = PlayerError(InstanceText.invalidRuntime)
+    func identity(_ folder: URL) throws -> (dev_t, ino_t) {
+      var info = stat()
+      guard lstat(folder.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else { throw error }
+      return (info.st_dev, info.st_ino)
+    }
+    // APFS can give the same directory different paths, even without a link.
+    let forbidden = try identity(instance.resolvingSymlinksInPath())
+    var folder = runtime.resolvingSymlinksInPath().standardizedFileURL
+    while true {
+      guard try identity(folder) != forbidden else { throw error }
+      if folder.path == "/" { return }
+      folder.deleteLastPathComponent()
     }
   }
 

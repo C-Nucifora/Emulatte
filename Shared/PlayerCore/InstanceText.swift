@@ -122,6 +122,9 @@ public enum InstanceText {
   private static let restore =
     "Emulatte changed nothing, so no data is lost. Restore the instance's whole folder from a backup."
 
+  static let invalidRuntime =
+    "Emulatte couldn’t set up a temporary folder outside this Android instance. Restart the Mac and try again. If this happens again, choose Help > Collect Diagnostics to report it."
+
   static let changedFolders =
     "The Android instance or its disk folders changed. Check them in the Finder and try again."
 
