@@ -749,3 +749,44 @@ the lock code separately.
 ## Virtual window fixture
 
 Run `python3 -B -m sim --vdm` here to advertise the optional streams. The default simulator answers both with `unknown operation`. The fixture models confirmation, association reuse, control, input, frame bytes and lock teardown. It uses test pictures. Run [Gate 2](../../Android/GuestService/vdm/Gate2.md) against its runtime folder with `--image` and `--no-adb`. The ordinary device suite covers the base operations.
+
+## Search for sequences that break an update
+
+[update_search.py](update_search.py) runs the engine's own instance code and the simulator of the
+UI smoke test on real files. It tries sequences of installs, updates, starts, confirms, returns,
+interruptions, copies and moved folders, and checks each step against
+[update_model.py](update_model.py). The rules there come from the
+[engine guide](../../Tools/Engine/README.md#instance-storage) and not from the engine's code.
+
+| Rule | What has to hold |
+| --- | --- |
+| P1 | No data that a start wrote is deleted, unless the person gave it up with a confirm or a return by hand. That covers the data as it was at that moment |
+| P2 | A refused command changes no name, size or content. What has to be refused is refused, and a held instance answers `busy` |
+| P3 | If the folders are not the ones that belong to the manifest, `state` says `damaged`, and no command removes anything |
+| P4 | A start boots one whole release with its own data or is refused. After nothing but interruptions it is not refused |
+
+CI runs it on Linux with the engine checkout that the job makes. To run it yourself, you need Rust
+and `libcrypto.so.3`.
+
+```sh
+Tools/Engine/engine-source.sh checkout "$engine_dir"
+python3 -B Tests/Acceptance/update_search.py "$engine_dir/engine/hvf"
+python3 -B Tests/Acceptance/update_search.py --simulator-only
+```
+
+It prints each broken rule with the shortest steps that show it. Give them to `--steps` to run just
+those. In a test, `update_search.run(steps, here)` does the same with a `here` from
+`update_search.world`.
+
+The bounds are at the top of `update_search.py`. They are fixed numbers, and the random part has a
+fixed seed, so every run does the same. CI ends the search after 240 seconds. That is a failure and
+means that the bounds are too high. For longer sequences and more of them, use `--long` or set
+`UPDATE_MODEL_LONG`, and choose another `--seed`.
+
+Moves of a folder in the middle of one operation are outside the engine's promise. The search tries
+them too, and reports what happens without failing.
+
+It can't show what APFS clones do, because on Linux a clone is a copy. Nor does it cut the power.
+An interruption ends the engine between two changes, and everything before that is on the disk.
+Android is a few bytes in each data disk. The images are signed by nobody, so a wrong key or an old
+release is only a word in a file.
