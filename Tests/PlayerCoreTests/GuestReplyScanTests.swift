@@ -4,7 +4,9 @@ import Testing
 @testable import PlayerCore
 
 struct GuestReplyScanTests {
-  @Test(arguments: [("apps", 16_384)])
+  @Test(arguments: [
+    ("activities", 4_096), ("permissions", 4_096), ("apps", 16_384),
+  ])
   func lists(_ key: String, _ limit: Int) throws {
     func reply(_ count: Int) -> Data {
       let items = String(repeating: "{},", count: count - 1) + "{}"
