@@ -358,7 +358,7 @@ Discard the instance and delete the private report when done.
 | `forms` | Headless | 25 sign-ins and 25 sign-ups cycle through native, Compose and WebView. Compare ordinary fields masked one second after focus moves and at the end, out of 75 at each point. |
 | `revealed` | Headless | Compare first focus and exposure on still and animated forms. A tick every 300 ms keeps accessibility events active. WebView and an installed browser are recorded separately. `page-focus` measures a host-observed interval. Coalesced transitions are invisible. |
 | `lists` | Headless | Each list advances five rows at a time to 996–1,000. Compare new exact mark counts with 1,000. Android can reuse view IDs. |
-| `browser` | Headless | Run just the browser portion of `revealed`, even if another fixture timed out. If the field or focus changes during a keyboard dump, the runner records `sample-retry` and tries up to three times within the same timeout. Locks and watch errors stop the sample. This case is separate from the seven in `all`. |
+| `browser` | Headless | Run just the browser portion of `revealed`, even if another fixture timed out. This case is separate from the seven in `all`. |
 | `nested` | Headless | Compare the inner password and sibling before and after reconnect. Restarting accessibility can give the window a new ID. |
 | `lock` | Headless | The picker opens the synthetic Mac root. The worker holds a 16 MiB file open. The runner pauses the first write chunk and a 240-row snapshot, then checks a fresh read and write fail while locked. A frame can already be buffered when the reader pauses. |
 
@@ -496,6 +496,13 @@ The former password’s place now holds **Send**.
    stops the fixture to reset the view counter and opens the same screen
    again. The `fresh-task` row must show a different task, unchanged root
    and view numbers, readable **Send** and no masked nodes.
+
+If the sampled field or focus changes during a keyboard dump, automatic
+cases record `sample-retry` and try again. The three attempts share one
+`--timeout` (10 seconds by default). A lock, watch error or missing field
+stops the sample. On timeout or continued changes the error gives the
+number of dumps started, last sequence and focus. Manual `field` samples
+still make one attempt.
 
 Each sample reports `truncated`, `ordinary_masked` and
 `since_first_snapshot_ms` (host monotonic time from the first snapshot

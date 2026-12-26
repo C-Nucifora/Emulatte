@@ -5,6 +5,7 @@ from copy import copy
 import json
 import re
 import socket
+import subprocess
 import threading
 import time
 import uuid
@@ -177,7 +178,12 @@ class Watch:
         require(self.args.command == "field", "Use field mode to record samples")
         require(phase in ("hidden-focused", "hidden-unfocused", "revealed-focused",
                           "revealed-unfocused", "hidden-again"), "Unknown field phase")
-        attempts = 3 if getattr(self.args, "browser", False) else 1
+
+        def progress(count):
+            unit = "attempt" if count == 1 else "attempts"
+            return f"after {count} {unit}, seq={self.seq} focus={self.focus}"
+
+        attempts = 3 if getattr(self.args, "fixture", False) else 1
         options = copy(self.args)
         if attempts > 1:
             deadline = time.monotonic() + options.timeout
@@ -193,8 +199,12 @@ class Watch:
                 if attempts > 1:
                     options.timeout = deadline - time.monotonic()
                     if options.timeout <= 0:
-                        raise TimeoutError(f"Sampling {phase}, last seq={self.seq} focus={self.focus}")
-            kind = input_type(adb(options, "shell", "dumpsys", "input_method"))
+                        raise TimeoutError(f"Sampling {phase} timed out {progress(attempt - 1)}")
+            try:
+                kind = input_type(adb(options, "shell", "dumpsys", "input_method"))
+            except subprocess.TimeoutExpired as error:
+                with self.changed:
+                    raise TimeoutError(f"Sampling {phase} timed out {progress(attempt)}") from error
             with self.changed:
                 if self.error:
                     raise self.error
@@ -202,8 +212,7 @@ class Watch:
                 if original == (self.nodes.get(node), self.focus):
                     self.record_sample(phase, node, ordinary, kind)
                     return
-                require(attempt < attempts, f"Field or focus changed during dumpsys after "
-                        f"{attempt} attempts, seq={self.seq} focus={self.focus}")
+                require(attempt < attempts, f"Field or focus changed during dumpsys {progress(attempt)}")
                 self.emit(event="sample-retry", phase=phase, attempt=attempt, seq=self.seq)
 
     def record_sample(self, phase, node, ordinary, kind):
