@@ -189,20 +189,24 @@ the same revision. It contains the test-only EmulatteLab.apk with AudioActivity.
 Build the developer engine locally on an Apple silicon Mac with the command
 below. The Android artifact supplies only the APK. The release engine has no tap.
 
-Before the first run, mute the default Mac output. From the repository root,
-check that this read-only command prints `True`. It starts no guest.
+For the first run, select the Mac’s built-in speakers and mute them. Avoid
+AirPlay and aggregate devices. They can report muted while playing or keep
+playing buffered sound after a stop. The lab cannot detect either case.
+From the repository root, check that this read-only command prints `True`. It starts no guest.
 
 ```sh
 PYTHONPATH=Tests/Lab python3 -B -c 'from audio import mac_output_muted; print(mac_output_muted())'
 ```
 
 Keep the Mac muted throughout the run. The runner reads the default output
-and its main mute control before boot, before starting the tone and every
-half second during playback. It refuses an unmuted or unreadable device,
-including a device without a mute control. If a check fails during playback,
-it stops the fixture and shuts down the guest. If the stop fails or blocks
-for half a second, it terminates the disposable engine. A device change or unmute can
-still let sound through between checks.
+and its main mute control before boot, before the tone and every half second
+through boot, setup, playback and shutdown. It refuses an unmuted or unreadable
+device, including a device without a main mute control.
+
+An unmuted or failed read kills the disposable engine immediately. A separate
+watchdog kills it if 1.5 seconds pass without a fresh muted sample, even when
+Core Audio hangs. It checks for interrupts and the lab deadline every 100 ms.
+These are software timings. Scheduling and queued sound can delay silence.
 
 The runner also requires the engine to confirm `AVO_VMM_MUTE=1`. This silences
 the Mac queue downstream of the tap. A device can ignore queue volume.
