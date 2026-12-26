@@ -8,6 +8,7 @@ struct SharingView: View {
   var body: some View {
     Form {
       LocalNetworkSection(session: session)
+      AndroidAccessibilitySection(model: model, session: session)
       FileTransferSection(transfers: model.transfers, model: model, session: session)
       SharedFolderSection(folder: model.sharedFolder, session: session)
       ClipboardSection(sync: session.clipboard, session: session)

@@ -20,10 +20,12 @@ use **Share Android Text and Controls…** or **Stop Sharing Android Text and
 Controls** in Settings.
 
 You can withdraw a saved permission after restarting the manager with both
-Mac features off. For a managed instance, Settings checks the local preference
-keys for that instance. For an attached guest, Settings reads `a11y.status`
-only if it needs the identity to check a saved allowance. Neither path opens
-the service or shows a permission sheet.
+Mac features off. Both **Android Runtime** and **Sharing** show the same
+choice. With Android running, Settings checks an existing choice against
+`a11y.status` without opening the service or showing a permission sheet.
+An attached guest must identify itself before Settings can match a choice.
+If Android reports that the check is unavailable, the manager keeps the
+choice and retries while the page is open.
 
 While Android is unlocked, macOS can read text and use controls, including
 in windows that block screenshots. Opening the notification shade on Android
@@ -33,8 +35,15 @@ logs contain no window text. On images that allow a swipe lock, dismiss it befor
 If Android cannot check the lock, the guest withholds the tree.
 
 The manager first asks for `a11y.status`. This returns only a guest instance
-UUID, a permission revision and a revocation flag. The Mac stores the
-decision in its preferences under the guest UUID and the managed instance
+UUID, a permission revision and, when supported, revocation and service
+status flags. The service can be disabled during normal idle time or while
+starting. Only a changed revision or a revocation withdraws an allowance,
+even when Android still lists the service as enabled. Turning VoiceOver or
+Switch Control back on cannot override a withdrawal or trigger another
+prompt. Choose **Share Android Text and Controls…** to ask again with the
+current revision.
+
+The Mac stores the decision under the guest UUID and the managed instance
 UUID. Attached guests use their own guest UUID in a separate namespace.
 A managed instance can get a new guest UUID after a disk change. It stays
 off if the manager already asked about that instance. Opening the same

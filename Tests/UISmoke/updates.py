@@ -433,8 +433,8 @@ def walk(driver, program, output, home, stack):
     permission = f"accessibilitySharing.{first}.{guest}"
     revoked = f"accessibilitySharing.{other}.{guest}"
     revision = str(uuid4()).upper()
-    # A separate attached guest has turned sharing off even though its revision still matches.
-    peer = Simulator(home.parent / "peer", faults={"revoked"})
+    # A separate attached guest cannot confirm its permission until Settings recovers.
+    peer = Simulator(home.parent / "peer", faults={"status_unavailable"})
     attached = f"accessibilitySharing.attached.{peer.accessibility_instance.upper()}"
     attached_revision = peer.accessibility_revision.upper()
     offline_trace = offline / "engine.jsonl"
@@ -493,19 +493,46 @@ def walk(driver, program, output, home, stack):
     check(choices.get(attached) == attached_revision, "Offline withdrawal changed an unrelated permission")
     peer.runtime.mkdir(mode=0o700)
     stack.enter_context(peer)
-    process = launch(executable, dict(settings, mode="attach", activeRuntime=peer.runtime.as_uri()))
-    manager = process.pid
-    wait("Status item", lambda: tool("status", manager))
-    tool("menu", manager, "Open Library")
-    wait("Android Runtime page", lambda: tool("select-row", manager, "Android Runtime"))
-    click("Connect")
-    wait("Settings recognised Android's revocation",
-         lambda: saved().get(attached) == "revoked"
-         and "To allow sharing, run Android and turn on VoiceOver or Switch Control." in texts())
-    names = buttons()
+
+    def connect_peer():
+        nonlocal manager, process
+        process = launch(executable, dict(settings, mode="attach", activeRuntime=peer.runtime.as_uri()))
+        manager = process.pid
+        wait("Status item", lambda: tool("status", manager))
+        tool("menu", manager, "Open Library")
+        wait("Android Runtime page", lambda: tool("select-row", manager, "Android Runtime"))
+        click("Connect")
+
+    connect_peer()
+    observations.observe(
+        wait, "Settings explains the unavailable check", texts,
+        lambda shown: "Android couldn’t confirm sharing permission, so check that Android is running." in shown)
+    check(saved().get(attached) == attached_revision, "A failed check withdrew permission")
+    with peer.lock:
+        peer.faults.remove("status_unavailable")
+    observations.observe(
+        wait, "Settings recovers the idle approval", lambda: (texts(), buttons()),
+        lambda view: "Sharing is allowed and will resume when you turn on VoiceOver or Switch Control."
+        in view[0] and STOP_SHARING in view[1])
+    quit_manager()
+
+    # Even a matching revision cannot override Android's revocation.
+    with peer.lock:
+        peer.faults.add("revoked")
+    connect_peer()
+    withdrawn = ("Sharing was turned off in Android, so turn on VoiceOver or Switch Control "
+                 "and allow sharing here to resume.")
     sharing_buttons = {STOP_SHARING, "Share Android Text and Controls…", "Withdraw Saved Permission",
                        "Don’t Allow", "Allow"}
-    check("Disconnect" in names and sharing_buttons.isdisjoint(names), names)
+    observations.observe(
+        wait, "Android Runtime recognised Android's revocation", lambda: (texts(), buttons(), saved()),
+        lambda view: withdrawn in view[0] and "Disconnect" in view[1]
+        and sharing_buttons.isdisjoint(view[1]) and view[2].get(attached) == "revoked")
+    wait("Sharing page", lambda: tool("select-row", manager, "Sharing"))
+    observations.observe(
+        wait, "Sharing also shows the withdrawal", lambda: (texts(), buttons()),
+        lambda view: withdrawn in view[0] and "Disconnect" not in view[1]
+        and sharing_buttons.isdisjoint(view[1]))
     check("accessibilityGrant" not in json.loads(sharing_session.read_text()),
           "The manager published a grant for a revoked guest")
     quit_manager()
