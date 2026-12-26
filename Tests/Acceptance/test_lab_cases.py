@@ -341,6 +341,18 @@ class CasesTest(unittest.TestCase):
             self.assertEqual([call[0] for call in watch().method_calls],
                              ["live", "socket_closed", "wait_closed"])
 
+    def test_dead_guest_does_not_hide_the_case_failure(self):
+        cases = lab_cases.Cases(Mock(), Namespace(), Mock())
+        with patch("lab_cases.Watch") as watch:
+            watch().wait_closed.side_effect = EOFError("guest exited")
+            with self.assertRaisesRegex(ValueError, "original failure"):
+                with cases.live():
+                    raise ValueError("original failure")
+            watch().wait_closed.assert_called_once_with()
+            with self.assertRaisesRegex(EOFError, "guest exited"):
+                with cases.live():
+                    pass
+
     def test_fields_nested_reconnect_and_typing(self):
         for case in ("fields", "nested", "timing"):
             rows = self.run_cases(case)

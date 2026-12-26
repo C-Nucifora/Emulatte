@@ -1,7 +1,7 @@
 """Run synthetic accessibility cases on an already verified development guest."""
 
 from argparse import Namespace
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -221,7 +221,12 @@ class Cases:
                     require(rows[:len(prior_masks)] == prior_masks, "Mask trace rotated or was cleared")
                     for row in rows[len(prior_masks):]:
                         self.record(event="mask", **row)
-        finally:
+        except BaseException:
+            # A dead guest can also fail the cleanup query. Keep the case error.
+            with suppress(Exception):
+                watch.wait_closed()
+            raise
+        else:
             watch.wait_closed()
 
     def launch(self, kind, revealed=False, animated=False, signup=False, form=0):
