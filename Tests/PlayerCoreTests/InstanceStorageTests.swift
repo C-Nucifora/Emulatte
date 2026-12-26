@@ -53,7 +53,9 @@ struct InstanceStorageTests {
         // Simulate a blocked file system call without leaking a test thread.
         return
       }
-      DispatchQueue.global().async { done(InstanceStorage.measure(entry, state: state)) }
+      // Only the stuck scan should wait for the deadline. A busy global
+      // queue can delay even a healthy scan past it.
+      done(InstanceStorage.measure(entry, state: state))
     }
     func read(_ id: UUID) async -> InstanceStorageReader.Snapshot {
       await withCheckedContinuation { continuation in
