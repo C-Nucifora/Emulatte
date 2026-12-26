@@ -797,6 +797,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
   /// sockets before the manager says that the session is over.
   private func connectionLost() async {
     guard !closing else { return }
+    controls.focusLost()
     let engineAnswers =
       (try? await control.perform(.touch(display: index, contacts: []))) != nil
     if engineAnswers {

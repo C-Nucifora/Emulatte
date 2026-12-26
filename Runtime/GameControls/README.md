@@ -102,7 +102,7 @@ Choose **Tilt with A, D and the arrow keys** to steer. A and left lean left.
 D and right lean right. Up pushes the top away. Down pulls it closer.
 In the editor, select Tilt or Shake in the Control picker. Neither has a touch
 point. Version 2 adds both kinds. Version 1 files keep their bindings and
-settings. The next save writes version 2.
+settings. Saving writes version 2 unless a macro needs version 3.
 
 | Setting | Default | Range and effect |
 | --- | --- | --- |
@@ -157,6 +157,16 @@ Select a macro or choose Add > Macro, then click Record. The editor warns, "Reco
 The recorder rounds times to hundredths of a second. It keeps each hold between 0.01 and 60 seconds. It splits longer pauses into waits of at most 60 seconds. If the waits and the next gesture together would exceed 1,000 steps, it drops both and stops. It also stops when the macro fills up.
 
 A nonempty recording replaces the macro's steps in one edit. Undo restores the previous steps. An empty recording leaves the macro alone.
+
+### Playing a macro
+
+**Repeat count** sets the total runs per press, from 1 to 999. Three digits keep a mistyped count from starting thousands of runs. The player reuses the same steps. Pressing again during playback queues one more sequence with the same count. The window shows how many runs follow the current one, including any queued sequence.
+
+**Speed** divides each duration by 0.5, 1, 2 or 4. Waits can reach zero. Taps and swipes keep the recorder's 10 ms minimum. The player finishes at most one step per tick and sends the last swipe position before lifting. A slow display can stretch short steps.
+
+Android sets no single minimum that works for every game. Its [input tool](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/services/core/java/com/android/server/input/InputShellCommand.java) sends a tap with the same timestamp for down and up. For a swipe it sends moves during the requested time. Check fast gestures in the target game.
+
+Versions 1 and 2 play once at recorded speed. Saving a different count or speed writes version 3 so older players refuse the file instead of losing the settings. Restoring all macros to one run at 1× lets you export version 2 again.
 
 ## Layouts from the earlier editor
 

@@ -9,6 +9,25 @@ struct ControlsEditorMacro: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
+      HStack {
+        Text("Repeat count")
+        Spacer()
+        TextField("Repeat count", value: count, format: .number)
+          .labelsHidden()
+          .multilineTextAlignment(.trailing)
+          .frame(width: 52)
+        Stepper("Repeat count", value: count, in: ControlLimits.macroRuns)
+          .labelsHidden()
+      }
+      Text("Includes the first run.")
+        .font(.caption)
+        .foregroundStyle(.secondary)
+      Picker("Speed", selection: speed) {
+        Text("0.5×").tag(MacroSpeed.half)
+        Text("1×").tag(MacroSpeed.normal)
+        Text("2×").tag(MacroSpeed.double)
+        Text("4×").tag(MacroSpeed.quadruple)
+      }
       Button("Record") { model.recordMacro(control.id) }
         .accessibilityLabel("Record macro")
       Text("Recordings store where you tap. Do not record passwords or PINs.")
@@ -33,6 +52,23 @@ struct ControlsEditorMacro: View {
         Button("Wait") { append(.wait(duration: 0.1)) }
       }
       .fixedSize()
+    }
+  }
+
+  private var count: Binding<Int> {
+    Binding(get: { macro.repeatCount }) { value in
+      let range = ControlLimits.macroRuns
+      var body = macro
+      body.repeatCount = min(max(value, range.lowerBound), range.upperBound)
+      update(body)
+    }
+  }
+
+  private var speed: Binding<MacroSpeed> {
+    Binding(get: { macro.speed }) { value in
+      var body = macro
+      body.speed = value
+      update(body)
     }
   }
 
@@ -90,6 +126,10 @@ struct ControlsEditorMacro: View {
   private func change(merging key: String? = nil, _ edit: (inout [MacroStep]) -> Void) {
     var body = macro
     edit(&body.steps)
+    update(body, merging: key)
+  }
+
+  private func update(_ body: MacroControl, merging key: String? = nil) {
     var next = control
     next.kind = .macro(body)
     model.update(next, merging: key)

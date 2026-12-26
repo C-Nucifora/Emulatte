@@ -110,8 +110,21 @@ struct SessionTests {
     #expect(session.repeatingMacros.first?.repeatsLeft == 2)
     switch reason {
     case .toggleKey: #expect(press(session, session.toggleKey))
-    case .lostFocus, .editor: session.focusLost()
-    case .appClosed, .androidStopped: session.close()
+    case .lostFocus:
+      session.focusLost()
+    case .editor:
+      session.focusLost()
+      #expect(sink.down.isEmpty)
+      // Saving the editor loads the profile again.
+      try session.load(session.profile)
+    case .appClosed:
+      session.close()
+    case .androidStopped:
+      // The display loses its connection before the window closes.
+      session.focusLost()
+      session.tick(at: 1)
+      #expect(sink.down.isEmpty)
+      session.close()
     }
     #expect(session.repeatingMacros.isEmpty)
     #expect(!session.needsTicks)
@@ -119,6 +132,19 @@ struct SessionTests {
     session.setEnabled(true)
     session.tick(at: 100)
     #expect(sink.sent.count == 4)
+  }
+
+  @Test func stopKeyDuringAWaitCancelsTheNextGesture() throws {
+    let body = MacroControl(
+      bindings: [.key(Keys.r)], steps: [.wait(duration: 1), .tap(at: point(0, 0), duration: 0.1)],
+      repeatCount: 999)
+    let session = try makeSession([Control(id: "a", label: "Wait", kind: .macro(body))])
+    #expect(press(session, Keys.r))
+    #expect(session.repeatingMacros.first?.repeatsLeft == 998)
+    #expect(press(session, session.toggleKey, at: 0.5))
+    #expect(!session.needsTicks)
+    session.tick(at: 2)
+    #expect(sink.sent.isEmpty)
   }
 
   @Test func fastestGesturesKeepSeparateFramesAndShortWaitsScale() throws {
