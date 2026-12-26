@@ -25,7 +25,9 @@ package struct InputWait {
     clicked: Bool = false, now: ContinuousClock.Instant
   ) -> (reason: Reason, duration: Duration, showedMessage: Bool, rejectedClick: Bool)? {
     announce = false
-    guard visible, active, !inputReady else {
+    // A primary click inside the picture can reach the key window before
+    // AppKit reports that the covering window has gone away.
+    guard visible || clicked, active, !inputReady else {
       defer {
         start = nil
         reason = nil
