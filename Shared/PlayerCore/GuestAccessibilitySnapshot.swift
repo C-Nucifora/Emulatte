@@ -43,8 +43,7 @@ struct AccessibilityBudget {
     while !values.isAtEnd && (custom > 0 || (local > 0 && named > 0)) {
       let action: GuestAccessibilityAction
       if custom == 0 {
-        let item = try values.superDecoder()
-        guard let name = try? item.singleValueContainer().decode(String.self) else {
+        guard let name = try GuestAccessibilityAction.readNameSkippingCustom(in: &values) else {
           cut = true
           continue
         }
