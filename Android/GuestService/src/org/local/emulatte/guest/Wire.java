@@ -10,6 +10,7 @@ import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.function.LongSupplier;
 
@@ -24,7 +25,15 @@ final class Wire {
 
     static List<String> imageFeatures(String property) {
         String words = property.trim();
-        return words.isEmpty() ? List.of() : List.of(words.split("\\s+"));
+        List<String> features = new ArrayList<>();
+        if (!words.isEmpty()) {
+            features.addAll(List.of(words.split("\\s+")));
+        }
+        // This describes the installed service, even on an image with an older property.
+        if (!features.contains(GuestAccess.FEATURE)) {
+            features.add(GuestAccess.FEATURE);
+        }
+        return features;
     }
 
     static String readRequest(InputStream in) throws IOException, RequestException {

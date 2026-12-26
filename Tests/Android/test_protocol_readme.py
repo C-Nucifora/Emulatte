@@ -109,6 +109,16 @@ class OperationTableTests(unittest.TestCase):
     rows = {code_spans(row[0])[0]: row[1:] for row in table(
         SECTIONS["Protocol v1"], "`op`", "Request fields", "Success reply fields")}
 
+    def test_window_operation_table(self):
+        rows = table(SECTIONS["Window connections"], "Operation", "5702", "Mac call site")
+        self.assertCountEqual([code_spans(row[0])[0] for row in rows], OPERATIONS.keys())
+        window = CONTRACT["ports"]["5702"]
+        for name, access, site in rows:
+            op, = code_spans(name)
+            self.assertEqual(access, "Before and after lease" if op in window["before_lease"]
+                             else "Leased" if op in window["operations"] else "No", op)
+            self.assertTrue(site, op)
+
     def test_optional_virtual_windows(self):
         operations = CONTRACT["features"]["vdm"]["operations"]
         rows = {code_spans(row[0])[0]: row[1:] for row in table(

@@ -53,7 +53,8 @@ class SchemaTests(unittest.TestCase):
                 self.assertIs(value[key], True, f"{where}.{key} is true or left out")
 
     def test_top_level(self):
-        self.assertEqual(set(CONTRACT), {"version", "envelope", "unknown_operation", "operations", "features"})
+        self.assertEqual(set(CONTRACT), {"version", "envelope", "unknown_operation",
+                                        "operations", "features", "ports"})
         self.assertEqual(set(CONTRACT["features"]), {"vdm"})
         self.assertFalse(set(VDM) & set(OPERATIONS))
         self.assertEqual(CONTRACT["version"], 1)
@@ -174,6 +175,43 @@ class GuestServiceTests(unittest.TestCase):
         self.assertEqual(len(cases), len(set(cases)), "repeated dispatch case")
         self.assertEqual(sorted(set(OPERATIONS) - set(cases)), [], "in protocol.json only")
         self.assertEqual(sorted(set(cases) - set(OPERATIONS)), [], "in RequestHandler.java only")
+
+    def test_listener_roles_and_window_prefix(self):
+        ports = CONTRACT["ports"]
+        self.assertEqual(set(ports), {"5701", "5702"})
+        self.assertEqual(ports["5701"], {"role": "manager", "operations": "all"})
+        window = ports["5702"]
+        self.assertEqual(window["role"], "window")
+        self.assertEqual(window["feature"], "window-port")
+        self.assertEqual(window["prefix"], {"type": "uint8", "min": 1, "max": 15, "before_lease": 255})
+        self.assertEqual(window["before_lease"], ["list", "displays"])
+        allowed = set(window["operations"])
+        self.assertEqual(len(allowed), len(window["operations"]))
+        self.assertLessEqual(allowed, set(OPERATIONS))
+        self.assertFalse(allowed & set(VDM))
+        access = self.java.files["GuestAccess"]
+        for port, role in ports.items():
+            name = role["role"].upper() + "_PORT"
+            self.assertIn(f"{name} = {port};", access)
+            self.assertIn(f"new VsockServer(handler, GuestAccess.{name})",
+                          (pc.GUEST / "src/org/local/emulatte/guest/GuestApplication.java").read_text())
+        self.assertIn('FEATURE = "window-port";', access)
+        self.assertIn("GuestAccess.FEATURE", self.java.files["Wire"])
+        self.assertIn("BEFORE_LEASE = 255;", access)
+        self.assertIn("PORTS = 16;", self.java.files["TextInputRules"])
+        def group(name):
+            body = re.search(rf"{name} = Set[.]of[(](.*?)[)];", access, re.S)[1]
+            return set(re.findall(r'"([^"]+)"', body))
+        self.assertEqual(group("DISCOVERY"), set(window["before_lease"]))
+        self.assertEqual(group("LEASED"), allowed - group("DISCOVERY"))
+        server = self.java.files["VsockServer"]
+        self.assertIn("VMADDR_CID_HOST", server)
+        self.assertIn("GuestAccess.read(mPort, in)", server)
+        self.assertIn("mHandler.handle(access, in, out, reply)", server)
+        handler = self.java.files["RequestHandler"]
+        self.assertLess(handler.index("access.authorize(op,"), handler.index("switch (op)"))
+        self.assertIn("DisplayWatch.stream(mContext, displays,", handler)
+        self.assertIn("displays = mDisplays.forAccess(access)", handler)
 
     def test_version_and_unknown_operation(self):
         handler = self.java.files["RequestHandler"]

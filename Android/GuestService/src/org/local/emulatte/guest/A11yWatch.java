@@ -24,6 +24,7 @@ final class A11yWatch {
     final A11ySchedule schedule = new A11ySchedule(SystemClock.elapsedRealtime());
 
     private final Context mContext;
+    private final Displays mDisplays;
     private final A11yBridge mBridge;
     private final String mGrant;
     private final OutputStream mOut;
@@ -33,9 +34,10 @@ final class A11yWatch {
     /** What this watch last put in {@link A11yBridge#nodes}. */
     private Map<Integer, A11yNode> mNodes;
 
-    private A11yWatch(Context context, A11yBridge bridge, String grant, int display,
-            OutputStream out) {
+    private A11yWatch(Context context, Displays displays, A11yBridge bridge, String grant,
+            int display, OutputStream out) {
         mContext = context;
+        mDisplays = displays;
         mBridge = bridge;
         mGrant = grant;
         this.display = display;
@@ -54,7 +56,7 @@ final class A11yWatch {
             // The Mac tries again after this code. Without one it would stop for good.
             throw new RequestException(e.getMessage(), "unavailable");
         }
-        A11yWatch watch = new A11yWatch(context, bridge, grant, display, out);
+        A11yWatch watch = new A11yWatch(context, displays, bridge, grant, display, out);
         bridge.watches.add(watch);
         try {
             watch.run(in);
@@ -122,7 +124,8 @@ final class A11yWatch {
     }
 
     private boolean isCurrent() {
-        return A11yBridge.current() == mBridge && A11ySession.allows(mContext, mGrant);
+        return mDisplays.stillAllowed(display) && A11yBridge.current() == mBridge
+                && A11ySession.allows(mContext, mGrant);
     }
 
     private boolean canSend() {
