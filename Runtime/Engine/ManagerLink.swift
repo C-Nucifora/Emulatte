@@ -109,6 +109,13 @@ enum LinkRecord {
       + .littleEndian(UInt32(body.count)) + .littleEndian(id) + body
   }
 
+  /// The launcher has the connection that came with the answer to `id`. This gets no
+  /// answer itself. `LauncherConnection.Waiting` says why the manager has to know.
+  static func received(_ id: UInt64) -> [UInt8] {
+    [version, receivedKind, 0, 0, 0, 0, 0, 0] + .littleEndian(id)
+  }
+  static let receivedKind: UInt8 = 9
+
   /// Hundredths of a second on the clock that both processes share. The 16 bits
   /// repeat after 11 minutes, so they only compare times that are close.
   private static func ticks(_ instant: SuspendingClock.Instant) -> UInt16 {
@@ -152,7 +159,7 @@ enum LinkRecord {
     guard bytes.recordID != 0, length <= maximumText else { return nil }
     // It gets a refusal that says so.
     if bytes[0] != version { return length }
-    guard 1...8 ~= bytes[1], length == 0 || bytes[1] == 7 else { return nil }
+    guard 1...receivedKind ~= bytes[1], length == 0 || bytes[1] == 7 else { return nil }
     return length
   }
 
@@ -240,7 +247,7 @@ public final class LauncherConnection: Sendable {
   }
 
   /// How many requests of one launcher can wait for an answer, or for the
-  /// launcher to read it. A launcher has 13 at most when everything happens at
+  /// launcher to read it and to say that it has the connection. A launcher has 13 at most when everything happens at
   /// once. More would let one that misbehaves use up the manager's memory.
   public static let waitingLimit = 64
 
@@ -283,6 +290,12 @@ public final class LauncherConnection: Sendable {
     socket = RecordSocket(
       descriptor, bodyLength: LinkRecord.bodyLength,
       onRecord: { socket, record throws(EngineError) in
+        if record.bytes[0] == LinkRecord.version, record.bytes[1] == LinkRecord.receivedKind {
+          guard record.descriptors.isEmpty, waiting.received(record.bytes.recordID) else {
+            throw .protocolViolation(line: "A launcher that has a connection nobody sent")
+          }
+          return
+        }
         let admission = Admission(waiting: waiting.add(1))
         guard admission != .close else {
           throw .protocolViolation(line: "A launcher that sends without reading")
@@ -306,31 +319,81 @@ public final class LauncherConnection: Sendable {
         if case .cancelDrop = request { starts = true }
         if starts { onRequest(request, reply) }
       },
-      onEnd: { _ in onEnd() })
+      onEnd: { _ in
+        waiting.end()
+        onEnd()
+      })
   }
 
   deinit { socket.close() }
 
   public func close() { socket.close() }
 
+  /// What the launcher has asked for and doesn't have yet.
+  ///
+  /// The manager keeps its copy of a connection until the launcher says that it has
+  /// it. macOS doesn't look at whoever still waits to receive a socket. If the sender
+  /// has closed its copy, `unp_gc` in XNU's bsd/kern/uipc_usrreq.c takes the socket
+  /// for abandoned and flushes it. It then arrives dead, with everything written to
+  /// it lost and no error at the other end. That happens whenever any program closes
+  /// a local socket at the wrong moment. A Mac lost one in eleven that way.
   private final class Waiting: Sendable {
-    private let count = Mutex(0)
+    private struct State {
+      var count = 0
+      /// By request. A launcher may repeat a number, which only confuses itself.
+      var held: [UInt64: [OwnedDescriptor]] = [:]
+      var isOver = false
+    }
+    private let state = Mutex(State())
 
     @discardableResult func add(_ change: Int) -> Int {
-      count.withLock { count in
-        count += change
-        return count
+      state.withLock { state in
+        state.count += change
+        return state.count
       }
+    }
+
+    /// There is no time limit. A launcher that never answers this has fewer requests
+    /// left for itself, and `end` closes what it leaves behind.
+    func hold(_ connection: OwnedDescriptor, for id: UInt64) {
+      state.withLock { if !$0.isOver { $0.held[id, default: []].append(connection) } }
+    }
+
+    /// False if nothing was sent for this request, or if the launcher said so before.
+    func received(_ id: UInt64) -> Bool {
+      // Closes outside the lock, when the last user of the connection lets go.
+      let connection = state.withLock { state -> OwnedDescriptor? in
+        guard let connection = state.held[id]?.popLast() else { return nil }
+        if state.held[id]?.isEmpty == true { state.held[id] = nil }
+        state.count -= 1
+        return connection
+      }
+      return connection != nil
+    }
+
+    /// The link is over, so nobody can receive anything any more.
+    func end() {
+      let held = state.withLock { state in
+        state.isOver = true
+        defer { state.held = [:] }
+        return state.held
+      }
+      withExtendedLifetime(held) {}
     }
   }
 
   private static func send(
     _ answer: LinkAnswer, id: UInt64, on socket: RecordSocket, _ waiting: Waiting
   ) {
-    var passed: OwnedDescriptor?
-    if case .connection(let descriptor) = answer { passed = descriptor }
-    // Fails only if the launcher is gone, and then nobody waits.
-    try? socket.send(LinkRecord.bytes(of: answer, id: id), passing: passed) { waiting.add(-1) }
+    let bytes = LinkRecord.bytes(of: answer, id: id)
+    // Sending fails only if the launcher is gone, and then nobody waits.
+    guard case .connection(let connection) = answer else {
+      try? socket.send(bytes) { waiting.add(-1) }
+      return
+    }
+    // First, because the launcher can be quick. It counts until `received`.
+    waiting.hold(connection, for: id)
+    try? socket.send(bytes, passing: connection)
   }
 }
 
@@ -345,7 +408,7 @@ public final class ManagerLink: Sendable {
     }
     let state = Mutex(State())
 
-    func answer(_ record: RecordSocket.Record) throws(EngineError) {
+    func answer(_ record: RecordSocket.Record, on socket: RecordSocket) throws(EngineError) {
       let bytes = record.bytes
       let waiting = state.withLock { $0.waiting.removeValue(forKey: bytes.recordID) }
       if bytes[0] != LinkRecord.version, let waiting {
@@ -358,6 +421,9 @@ public final class ManagerLink: Sendable {
         waiting?.completion(.failure(error))
         throw error
       }
+      // Also if nobody waits for it any more. Before `completion`, so that it goes
+      // out ahead of whatever that asks for next. Fails only if the link is over.
+      if case .connection = answer { try? socket.send(LinkRecord.received(bytes.recordID)) }
       completion(.success(answer))
     }
 
@@ -402,7 +468,9 @@ public final class ManagerLink: Sendable {
     self.later = later
     socket = RecordSocket(
       descriptor,
-      onRecord: { [requests] _, record throws(EngineError) in try requests.answer(record) },
+      onRecord: { [requests] socket, record throws(EngineError) in
+        try requests.answer(record, on: socket)
+      },
       onEnd: { [requests] reason in
         requests.end(reason)
         onEnd(reason)
