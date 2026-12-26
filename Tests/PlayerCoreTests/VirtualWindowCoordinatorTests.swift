@@ -1,6 +1,7 @@
 import Foundation
 import Synchronization
 import Testing
+import TestSupport
 
 @testable import PlayerCore
 
@@ -51,8 +52,9 @@ private final class WindowPeer: VirtualDeviceSocket, VirtualFrameSocket {
 
   @MainActor @discardableResult
   func expect(_ operation: String) async throws -> [String: Any] {
-    var iterator = writes.stream.makeAsyncIterator()
-    let bytes = try #require(await iterator.next())
+    let bytes = try await bounded { [writes] in
+      try #require(await writes.stream.first { _ in true })
+    }
     let message = try #require(
       try JSONSerialization.jsonObject(with: bytes.dropFirst(4)) as? [String: Any])
     try #require(message["op"] as? String == "vdm." + operation)
@@ -60,11 +62,9 @@ private final class WindowPeer: VirtualDeviceSocket, VirtualFrameSocket {
   }
 
   func waitForRead(_ size: Int) async throws {
-    var iterator = reads.stream.makeAsyncIterator()
-    while let count = await iterator.next() {
-      if count == size { return }
+    try await bounded { [reads] in
+      guard await reads.stream.first(where: { $0 == size }) != nil else { throw CancellationError() }
     }
-    throw CancellationError()
   }
 
   func header(
@@ -98,8 +98,10 @@ private final class WindowPeer: VirtualDeviceSocket, VirtualFrameSocket {
     #expect(release["generation"] as? Int == generation)
     // The next header read starts after the owner queues delivery on the main queue.
     try await waitForRead(4)
-    await withCheckedContinuation { continuation in
-      DispatchQueue.main.async { continuation.resume() }
+    try await bounded {
+      await withCheckedContinuation { continuation in
+        DispatchQueue.main.async { continuation.resume() }
+      }
     }
   }
 }
@@ -146,8 +148,9 @@ private final class Lab {
   }
 
   func next() async throws -> VirtualWindowCoordinator.Event {
-    var iterator = events.stream.makeAsyncIterator()
-    return try #require(await iterator.next())
+    try await bounded { [events] in
+      try #require(await events.stream.first { _ in true })
+    }
   }
 
   func expect(_ event: VirtualDeviceEvent) async throws {
@@ -290,7 +293,7 @@ struct VirtualWindowCoordinatorTests {
     try await lab.expectPicture(lab.first, sequence: 4)
     window.disconnect()
     try await lab.expectBlank(lab.first)
-    try await task.value
+    try await bounded { try await task.value }
   }
 
   @Test func systemHelpersAndReturnRequireFreshPixelsAndClick() async throws {
@@ -739,7 +742,7 @@ struct VirtualWindowCoordinatorTests {
     try await lab.expect(.retire(lab.second))
     try await lab.expect(.closed(lab.second))
     window.disconnect()
-    try await task.value
+    try await bounded { try await task.value }
     #expect(lab.original.isCancelled && lab.replacement.isCancelled)
   }
 
@@ -789,7 +792,7 @@ struct VirtualWindowCoordinatorTests {
     try await lab.expectBlank(lab.first)
     try await lab.expect(.retire(lab.second))
     try await lab.expect(.disconnected)
-    try await task.value
+    try await bounded { try await task.value }
   }
 
   enum PayloadFailure: CaseIterable {
@@ -1061,13 +1064,15 @@ struct VirtualWindowCoordinatorTests {
     switch end {
     case .locked:
       lab.control.reply(#""error":"locked""#, ok: false)
-      await #expect(throws: VirtualDeviceError.locked) { try await task.value }
+      let result = try await bounded { await task.result }
+      #expect(throws: VirtualDeviceError.locked) { try result.get() }
     case .controlEOF:
       lab.control.cancel()
-      await #expect(throws: VirtualDeviceError.disconnected) { try await task.value }
+      let result = try await bounded { await task.result }
+      #expect(throws: VirtualDeviceError.disconnected) { try result.get() }
     case .disconnect:
       windows.disconnect()
-      try await task.value
+      try await bounded { try await task.value }
     }
 
     // Window order is unspecified. Only the two displayed copies should be blanked.
@@ -1116,10 +1121,11 @@ struct VirtualWindowCoordinatorTests {
     try await lab.expectBlank(lab.second)
     try await lab.expect(.retire(lab.second))
     try await lab.expect(.disconnected)
+    let result = try await bounded { await task.result }
     if cancel {
-      await #expect(throws: CancellationError.self) { try await task.value }
+      #expect(throws: CancellationError.self) { try result.get() }
     } else {
-      await #expect(throws: VirtualDeviceError.locked) { try await task.value }
+      #expect(throws: VirtualDeviceError.locked) { try result.get() }
     }
     #expect(lab.control.isCancelled && lab.original.isCancelled && lab.replacement.isCancelled)
     #expect(!lab.coordinator.acceptsInput(for: lab.second))
