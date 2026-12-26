@@ -28,6 +28,8 @@ final class A11yPlatformTest {
             refresh();
             watch();
             announcements();
+            normalClose();
+            removedDuringRegistration();
             removal();
             leaseEnds();
             leasedDisplay();
@@ -154,6 +156,40 @@ final class A11yPlatformTest {
         check(!once().contains("snapshot"));
         GuestApplication.onCheck = () -> {};
         A11yEditor.current().finish();
+    }
+
+    private static void normalClose() throws Exception {
+        GuestAccess access = GuestAccess.read(5702, new ByteArrayInputStream(new byte[] {3}));
+        Displays window = new Displays(BRIDGE).forAccess(access);
+        window.monitor(Runnable::run, () -> { throw new AssertionError("closed socket"); });
+        var late = BRIDGE.displays.listener;
+        window.close();
+        late.onDisplayRemoved(7);
+        // Submit, apply and composition cleanup can run on the IME thread after close.
+        check(window.active() && window.owns(7));
+        android.view.Display old = BRIDGE.displays.panels[1];
+        try {
+            BRIDGE.displays.panels[1] = new android.view.Display(20, 3);
+            check(!window.active() && !window.owns(20));
+        } finally {
+            BRIDGE.displays.panels[1] = old;
+        }
+    }
+
+    private static void removedDuringRegistration() throws Exception {
+        GuestAccess access = GuestAccess.read(5702, new ByteArrayInputStream(new byte[] {3}));
+        android.view.Display old = BRIDGE.displays.panels[1];
+        BRIDGE.displays.registering = () -> BRIDGE.displays.panels[1] = new android.view.Display(20, 3);
+        try (Displays window = new Displays(BRIDGE).forAccess(access)) {
+            window.monitor(Runnable::run, () -> {});
+            throw new AssertionError("kept a panel removed during registration");
+        } catch (RequestException expected) {
+            check("unknown operation".equals(expected.getMessage()));
+        } finally {
+            BRIDGE.displays.registering = () -> {};
+            BRIDGE.displays.panels[1] = old;
+        }
+        check(BRIDGE.displays.listener == null);
     }
 
     private static void removal() throws Exception {
