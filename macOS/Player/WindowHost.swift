@@ -16,6 +16,7 @@ extension NSScreen {
 final class WindowHost: NSWindow, NSWindowRestoration {
   private var placementStore: WindowPlacementStore?
   private var lockedAspect: CGSize?
+  private var alwaysOnTop = false
   private var placement: WindowPlacement? {
     didSet {
       if let placement, placement != oldValue { placementStore?.save(placement) }
@@ -54,7 +55,9 @@ final class WindowHost: NSWindow, NSWindowRestoration {
     isRestorable = true
     disableSnapshotRestoration()
     restorationClass = WindowHost.self
-    if let saved = store.load(), let main = NSScreen.main,
+    let saved = store.load()
+    alwaysOnTop = saved?.alwaysOnTop ?? false
+    if let saved, let main = NSScreen.main,
       let restored = saved.restoredFrame(
         screens: NSScreen.screens.map(\.placementScreen), main: main.placementScreen,
         titleHeight: titleHeight)
@@ -73,6 +76,7 @@ final class WindowHost: NSWindow, NSWindowRestoration {
     }
     placementStore = store
     rememberFrame()
+    applyWindowLevel()
   }
 
   /// The Android app windows on screen. Each belongs to a process of its own, so
@@ -84,7 +88,8 @@ final class WindowHost: NSWindow, NSWindowRestoration {
     // Core Graphics counts down from the top of the first screen.
     guard let top = NSScreen.screens.first?.frame.maxY else { return [] }
     return windows.compactMap { window in
-      guard window[kCGWindowLayer] as? Int == 0,
+      guard let layer = window[kCGWindowLayer] as? Int,
+        layer == NSWindow.Level.normal.rawValue || layer == NSWindow.Level.floating.rawValue,
         let pid = window[kCGWindowOwnerPID] as? pid_t, pid != getpid(),
         let app = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier,
         app.hasPrefix(PlayerPaths.identifier + ".launcher."),
@@ -106,7 +111,7 @@ final class WindowHost: NSWindow, NSWindowRestoration {
     else { return }
     placement = WindowPlacement(
       frame: frame, screen: screen.placementScreen, lockedAspect: lockedAspect,
-      interfaceSize: interfaceSize)
+      interfaceSize: interfaceSize, alwaysOnTop: alwaysOnTop)
   }
 
   func finishPlacement() -> Task<Void, Never>? {
@@ -157,6 +162,28 @@ final class WindowHost: NSWindow, NSWindowRestoration {
     } else {
       // Setting the default increments clears AppKit's aspect constraint.
       contentResizeIncrements = NSSize(width: 1, height: 1)
+    }
+  }
+
+  private var canToggleAlwaysOnTop: Bool {
+    placementStore != nil && resizeState.phase == .windowed && !styleMask.contains(.fullScreen)
+  }
+
+  @objc func toggleAlwaysOnTop(_ sender: Any?) {
+    guard canToggleAlwaysOnTop else { return }
+    alwaysOnTop.toggle()
+    applyWindowLevel()
+    rememberFrame()
+  }
+
+  func applyWindowLevel() {
+    guard placementStore != nil else { return }
+    // Give AppKit a normal window before it enters full screen or Split View.
+    // The saved choice still belongs to the windowed Space.
+    if resizeState.phase == .entering {
+      if level == .floating { level = .normal }
+    } else if canToggleAlwaysOnTop {
+      level = alwaysOnTop ? .floating : .normal
     }
   }
 
@@ -228,6 +255,9 @@ final class WindowHost: NSWindow, NSWindowRestoration {
     case #selector(toggleAspectLock(_:)):
       (item as? NSMenuItem)?.state = lockedAspect == nil ? .off : .on
       return resizeState.canSaveFrame
+    case #selector(toggleAlwaysOnTop(_:)):
+      (item as? NSMenuItem)?.state = alwaysOnTop ? .on : .off
+      return canToggleAlwaysOnTop
     case #selector(actualSize(_:)):
       return hasFixedDisplay && resizeState.canSaveFrame && guestPixels != .zero
     case #selector(fitToScreen(_:)):

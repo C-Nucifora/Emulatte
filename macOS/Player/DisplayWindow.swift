@@ -676,6 +676,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
   func windowWillEnterFullScreen(_ notification: Notification) {
     window.rememberFrame()
     window.resizeState.phase = .entering
+    window.applyWindowLevel()
     window.applyAspect()
   }
 
@@ -686,6 +687,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
   private func finishTransition(_ phase: DisplayResize.Phase) {
     window.resizeState.phase = phase
     if phase == .windowed { window.rotation.exitFullScreen() }
+    window.applyWindowLevel()
     window.applyAspect()
     resize()
   }

@@ -429,6 +429,9 @@ func installMenus(name: String, library: LibraryDelegate? = nil) {
     window.addItem(
       withTitle: "Lock Aspect Ratio", action: #selector(WindowHost.toggleAspectLock(_:)),
       keyEquivalent: "")
+    window.addItem(
+      withTitle: "Always on Top", action: #selector(WindowHost.toggleAlwaysOnTop(_:)),
+      keyEquivalent: "")
     window.addItem(.separator())
     window.addItem(
       withTitle: "Show Android System", action: #selector(LauncherDelegate.openSystem(_:)),
