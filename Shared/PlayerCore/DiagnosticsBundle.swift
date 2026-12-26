@@ -1,6 +1,7 @@
 import Darwin
 import EngineClient
 import Foundation
+import RecordIO
 import SystemConfiguration
 
 /// Inputs are snapshots. Collecting never prepares an instance or launches the engine.
@@ -639,6 +640,32 @@ extension DiagnosticsBundle {
     var control: Control?
     var apps: [GuestApp]?
     var isolatesWindows: Bool?
+
+    /// The same as for a reply from Android, whose app list is most of this. A
+    /// thousand apps with very long names take less than 1 MiB.
+    static let maximumBytes = 16 << 20
+
+    init() {}
+
+    init(
+      stats: String?, control: Control?, apps: [GuestApp]?, isolatesWindows: Bool?
+    ) {
+      self.stats = stats
+      self.control = control
+      self.apps = apps
+      self.isolatesWindows = isolatesWindows
+    }
+
+    /// Reads until the app closes its end. Stops early at a report that is too long.
+    public init(reading file: FileHandle) throws {
+      var data = Data()
+      while data.count <= Self.maximumBytes,
+        let part = try file.read(upToCount: 1 << 16), !part.isEmpty
+      {
+        data += part
+      }
+      self = try CheckedJSON(data, bytes: Self.maximumBytes).decode(Self.self)
+    }
   }
 
   /// Asks the engine and Android. Each question has the usual time limit.
