@@ -290,7 +290,7 @@ When `list` advertises `installPrompt: true`, the Mac can include `installPrompt
 | --- | --- |
 | `installPrompt` | none |
 
-The guest checks for a lock before starting, before commit, before opening each prompt and while waiting. A lock ends the attempt with code `locked`. Android reports a cancelled installation with code `aborted`.
+The guest checks for a lock before starting, before commit and before opening each prompt. A lock at these checks ends the attempt with code `locked`. Once a question is open, the lock screen protects it. Locking after confirmation does not interrupt the installation. Android reports a cancelled installation with code `aborted`.
 
 Close the connection to cancel. `requireConnected` checks the connection before commit, before opening a prompt and about once a second while waiting. If it finds the connection closed, or unexpected bytes after the last APK, the guest abandons the session.
 
