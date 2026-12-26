@@ -177,6 +177,15 @@ final class AndroidElement: NSAccessibilityElement, NSAccessibilityElementProtoc
 
   override func accessibilityRole() -> NSAccessibility.Role? { cached?.role.macRole }
 
+  override func accessibilityRoleDescription() -> String? {
+    guard let node = cached else { return nil }
+    guard node.truncated == true else { return super.accessibilityRoleDescription() }
+    // VoiceOver can omit help when hints are off. Keep the warning out of editable text.
+    let role = node.role.macRole.description(with: accessibilitySubrole())
+      ?? super.accessibilityRoleDescription()
+    return role.map { "incomplete " + $0 } ?? "incomplete"
+  }
+
   override func accessibilitySubrole() -> NSAccessibility.Subrole? {
     guard let node = cached else { return nil }
     if node.password == true { return .secureTextField }

@@ -182,9 +182,11 @@ incomplete results.
 
 ## Guest behavior
 
-- When a node reports truncation, AXHelp starts with “Some content was
-  omitted.” The guest might have cut a value, a label or an action. Keep
-  AXValue unchanged and refuse both replacement and selection on that node.
+- When a node reports truncation, prefix AppKit’s role description with
+  “incomplete” so the warning is available even with hints off. AXHelp starts
+  with “Some content was omitted.” The guest might have cut a value, a label
+  or an action. Keep the label and AXValue unchanged and refuse both
+  replacement and selection on that node.
   Older guests mark only the snapshot, so a truncated snapshot still disables
   replacement on every field. Other fields allow selection within the
   supplied text. Recheck queued edits before sending. Ordinary keyboard
