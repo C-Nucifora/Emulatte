@@ -21,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Acceptance"))
 import sim
 from sim import Simulator
 
-FEATURES = "min-rollback stats subscribe-displays verified-boot instance-state updates-in-place milestones guarded-revert local-network-guard return-free-space output-gain passed-connections"
+FEATURES = "min-rollback stats subscribe-displays verified-boot instance-state updates-in-place milestones guarded-revert local-network-guard return-free-space output-gain"
 
 # A real engine exits while clients are still connected. The manager keeps its event
 # subscription until then, so shutdown must not wait for that connection to close.
@@ -385,7 +385,6 @@ class WindowSimulator(Simulator):
         if op == "image.info":
             reply = super().request(op, req)
             reply["image"]["fingerprint"] = self.release["fingerprint"]
-            reply["image"]["features"].append("window-port")
             return reply
         if op == "shutdown":
             # Android powers itself off, which is a stop that somebody asked for.
@@ -491,6 +490,8 @@ def main():
     # The named sockets stay for the driver, as in the developer engine.
     parser.add_argument("--connections-stdin", action="store_true")
     args, _ = parser.parse_known_args()
+    if args.connections_stdin:
+        parser.error("This engine never said that it takes passed connections")
     check_smoke_settings(parser, args)
     instances.check_folder(args.instance)
     try:
