@@ -339,3 +339,47 @@ The update walk proves the app's half against a simulated engine. It cannot prov
 clones disks, verifies images or keeps a way back. It bypasses the library
 grid. The windows, display leases, runtime
 manager and shutdown path all come from the built app.
+
+## Check removal in the Mac app
+
+Use a disposable Mac account with the built Emulatte.app. The main app must
+run under its own bundle identifier for this check. A test process uses a
+different preferences domain. Leave the Trash intact until you have compared
+the results.
+
+1. Start Android and save a small file from Android as
+   `~/Library/Caches/org.local.emulatte/from-android.txt`. Save a diagnostics
+   zip beside it as `report.zip`. Open **Emulatte > Remove All Emulatte Data…**
+   and press Escape. Android should still run. In Terminal, check the exact
+   marks written by the app. Both commands in the loop should print `1`.
+
+   ```sh
+   for name in from-android.txt report.zip; do
+     key=$(printf %s "$HOME/Library/Caches/org.local.emulatte/$name" |
+       tr '[:upper:]' '[:lower:]' | openssl dgst -sha256 -binary | base64)
+     defaults read org.local.emulatte "saved.$key"
+   done
+   ```
+
+2. Save a game control layout. Move a window and change an app setting so
+   you can recognise them later. Stop Android, open the removal sheet and
+   compare the listed sizes with Android Runtime. Press Return. The sheet
+   should cancel and the layout should still open.
+3. Open the sheet again. In Finder, add a file inside the app's
+   `Application Support/Emulatte/Controls` folder named `com.example.check.json`.
+   Confirm removal. Expect a second question with the updated list before
+   anything moves. Cancel and verify both layouts are still there.
+4. Repeat with **Android instances** cleared. Confirm and compare the Trash
+   with the sheet. Launchers, layouts and drafts should be there. Instances,
+   downloaded images and the two marked files should remain in place. Check
+   the report for the protected cache. Quit from the report.
+5. Before reopening, inspect `defaults read org.local.emulatte` and
+   `~/Library/Saved Application State/org.local.emulatte.savedState`.
+   Expect the save marks to remain. Record any old preferences or window
+   state that came back. Run the loop again. Reopen, select the instance in
+   **Android Runtime** and choose any custom engine, images or key again.
+   Start it and check that its apps and camera and network choices remain.
+6. Stop Android and repeat with **Android instances** selected. Check the
+   Trash for each instance, including dated folders. Their readable settings
+   should be empty. Downloaded images are permanently deleted. Quit and
+   verify that both saved files and their marks survived this second removal.
