@@ -8,22 +8,35 @@ public enum LauncherAllowance {
   /// Of the 98 apps in Tests/Compatibility, 96 have one entry and two have two.
   public static let perPackage = 4
   /// Android asks before it installs each package, so this only matters if
-  /// Android itself is lying.
+  /// Android itself is lying. All instances share it.
   public static let total = 256
 
-  /// `hasLauncher` says which apps have one already. Those keep it, and it counts.
+  /// `hasLauncher` says which apps have one already. Those keep it. Every bundle
+  /// in `installed` counts, whoever it belongs to and whether or not Android
+  /// still lists its app. `admits` decides again when one goes in place.
   public static func automatic(
-    in listed: [LauncherApp], hasLauncher: (LauncherApp) -> Bool
+    in listed: [LauncherApp], installed: InstalledLaunchers, hasLauncher: (LauncherApp) -> Bool
   ) -> Set<LauncherApp> {
-    let kept = listed.filter(hasLauncher)
-    var allowed = Set(kept)
-    var perPackage = Dictionary(grouping: allowed, by: \.package).mapValues(\.count)
+    guard let owner = listed.first?.owner else { return [] }
+    var allowed = Set(listed.filter(hasLauncher))
+    var activities = installed.activities(of: owner)
+    // One can have been made since the count.
+    let new = allowed.count { activities[$0.package]?.contains($0.activity) != true }
+    var total = installed.total + new
+    for app in allowed { activities[app.package, default: []].insert(app.activity) }
     for app in listed where !allowed.contains(app) {
-      guard allowed.count < total else { break }
-      guard perPackage[app.package, default: 0] < Self.perPackage else { continue }
-      perPackage[app.package, default: 0] += 1
+      guard total < Self.total else { break }
+      guard activities[app.package, default: []].count < perPackage else { continue }
+      activities[app.package, default: []].insert(app.activity)
       allowed.insert(app)
+      total += 1
     }
     return allowed
+  }
+
+  /// Whether there is still room for a launcher that isn't there yet.
+  static func admits(_ app: LauncherApp, in installed: InstalledLaunchers) -> Bool {
+    installed.total < total
+      && installed.activities(of: app.owner)[app.package, default: []].count < perPackage
   }
 }

@@ -44,7 +44,7 @@ struct LauncherRecheckTests {
   @Test func removalNeedsTwoListsAndFifteenRunningSeconds() async {
     var ledger = LauncherLedger()
     _ = ledger.update(["notes", "maps", "chess"], instance: "a")
-    let first = ledger.record(["chess"], instance: "a") { _ in false }
+    let first = ledger.record(["chess"], instance: "a")
     guard case .recheck(let absent) = first else {
       Issue.record("Missing apps need a second list")
       return
@@ -62,7 +62,7 @@ struct LauncherRecheckTests {
       sleep: { deadline in #expect(deadline == resume + .seconds(5)) },
       confirm: { missing in
         // Notes returned during an update. Chess is absent for the first time.
-        let second = ledger.record(["notes"], instance: "a", confirming: missing) { _ in false }
+        let second = ledger.record(["notes"], instance: "a", confirming: missing)
         guard case .remove(let apps, let instance) = second else {
           Issue.record("Maps should be gone")
           return
@@ -160,12 +160,12 @@ struct LauncherRecheckTests {
   @Test func aPauseAfterTheSecondListRequiresANewListBeforeRemoval() async {
     var ledger = LauncherLedger()
     _ = ledger.update(["maps", "notes", "chess"], instance: "a")
-    let first = ledger.record([], instance: "a") { _ in false }
+    let first = ledger.record([], instance: "a")
     guard case .recheck(let missing) = first else {
       Issue.record("Expected a second list")
       return
     }
-    let second = ledger.record(["chess"], instance: "a", confirming: missing) { _ in false }
+    let second = ledger.record(["chess"], instance: "a", confirming: missing)
     guard case .remove(let pending, let instance) = second else {
       Issue.record("Expected removal to be queued")
       return
@@ -185,7 +185,7 @@ struct LauncherRecheckTests {
       confirm: { candidates in
         requests += 1
         #expect(removed.isEmpty)
-        let fresh = ledger.record(["maps"], instance: "a", confirming: candidates) { _ in false }
+        let fresh = ledger.record(["maps"], instance: "a", confirming: candidates)
         guard case .remove(let absent, let owner) = fresh else {
           Issue.record("Notes should still be missing")
           return
