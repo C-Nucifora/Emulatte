@@ -208,6 +208,21 @@ incomplete results.
 
 ## Fields and inline links
 
+VoiceOver’s [Item Chooser](https://support.apple.com/guide/voiceover/item-chooser-vo2724/mac)
+already finds controls and links. Apple describes the
+[Web Rotor](https://support.apple.com/guide/voiceover/change-what-the-voiceover-rotor-shows-vo15219/mac)
+for webpages. Android windows use AXGroup. For their native content, offer
+AppKit’s [Text Fields](https://developer.apple.com/documentation/appkit/nsaccessibilitycustomrotor/rotortype/textfield)
+and [Links](https://developer.apple.com/documentation/appkit/nsaccessibilitycustomrotor/rotortype/link)
+rotors. Leave AXWebArea and its descendants to web navigation.
+
+Text Fields includes single-line and multiline fields. Use the label, hint
+or Mac role name, in that order. Never search entered text. Links follows
+AXChildren order, including each existing inline link after the parent’s
+Android children. Both lists skip passwords. Keep spans in editable fields
+and actions without a link child out of Links. A jump moves the cursor.
+Press the target separately to type or open a link.
+
 Use the guest’s role description for speech. The Android role still determines
 the AppKit control and its actions. For a field with an error, add “invalid”
 and the error to the spoken role. Limit the error there to 200 characters,
@@ -421,3 +436,9 @@ The test suites allow one minute per test to catch stalled reads.
    that typing still requires a press. In a form with two errors, correct one
    and check that only the other remains. Correct both and check that the
    rotor disappears. Try a second window and verify its errors stay separate.
+10. In the tree lab, compare VO-I with VO-U. Check for one Text Fields list
+    and one Links list at the window root and from within a paragraph.
+    Try both directions. Search for “Postal code”, then “123”. Only the
+    label should match in Text Fields. Jump to “terms” without opening it,
+    then press VO-Space. In a WebView, check for missing or repeated entries
+    with the corresponding Web Rotor options on and off.

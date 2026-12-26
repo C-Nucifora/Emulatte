@@ -3,11 +3,12 @@ import Foundation
 /// Entries follow the reachable tree in reading order. Keep ordinary nodes
 /// as starting points for a search from the current VoiceOver cursor.
 package struct GuestAccessibilityNavigation: Equatable, Sendable {
-  package enum Kind: Sendable { case heading, landmark, formError }
+  package enum Kind: Sendable { case heading, landmark, formError, textField, link }
 
   package struct Item: Equatable, Sendable {
     package let id: Int
     package let label: String?
+    package var inlineIndex: Int?
   }
 
   private struct Entry: Equatable, Sendable {
@@ -16,6 +17,11 @@ package struct GuestAccessibilityNavigation: Equatable, Sendable {
     var heading: String?
     let landmark: String?
     let formError: String?
+    let isField: Bool
+    let field: String?
+    let linkStart: Int
+    let isLink: Bool
+    var inlineStart: Int?
     let notice: String?
     var descendantNotice: String?
   }
@@ -26,15 +32,21 @@ package struct GuestAccessibilityNavigation: Equatable, Sendable {
   }
 
   private var entries: [Entry] = []
+  private var links: [Item] = []
+  private var positions: [Int: Int] = [:]
   private var unnamed: [UnnamedHeading] = []
   package private(set) var hasHeadings = false
   package private(set) var hasLandmarks = false
   package private(set) var hasFormErrors = false
-  package var isEmpty: Bool { !hasHeadings && !hasLandmarks && !hasFormErrors }
+  package private(set) var hasTextFields = false
+  package var hasLinks: Bool { !links.isEmpty }
+  package var isEmpty: Bool {
+    !hasHeadings && !hasLandmarks && !hasFormErrors && !hasTextFields && !hasLinks
+  }
 
   package init() {}
 
-  package mutating func append(_ node: GuestAccessibilityNode, depth: Int = 0) {
+  package mutating func append(_ node: GuestAccessibilityNode, depth: Int = 0, inWebArea: Bool = false) {
     // The tree visits each subtree in full. Drop unnamed headings before
     // visiting their siblings, even when some children were omitted.
     while let last = unnamed.last, last.depth >= depth { unnamed.removeLast() }
@@ -75,29 +87,57 @@ package struct GuestAccessibilityNavigation: Equatable, Sendable {
     if !titles.isEmpty { hasLandmarks = true }
     let formError = Self.formErrorLabel(node)
     if formError != nil { hasFormErrors = true }
+    let native = !inWebArea && node.password != true
+    let isField = native && node.role.isField
+    let isLink = native && node.role == .link
+    if isField { hasTextFields = true }
+    positions[node.id] = entries.count
     entries.append(
       Entry(
         id: node.id, isHeading: isHeading, heading: heading,
         landmark: titles.isEmpty ? nil : titles.joined(separator: ", "),
-        formError: formError, notice: node.truncationNotice))
+        formError: formError, isField: isField, field: isField ? Self.fieldName(node) : nil,
+        linkStart: links.count, isLink: isLink, notice: node.truncationNotice))
+    if isLink {
+      let name = [node.label, node.value].compactMap { $0 }.first { !$0.allSatisfy(\.isWhitespace) }
+      links.append(Item(id: node.id, label: name))
+    }
+  }
+
+  /// AXChildren places the existing span children after the Android children.
+  /// A field's spans can contain entered text. Keep them out of the window's list.
+  package mutating func appendInlineLinks(
+    of node: GuestAccessibilityNode, links children: [GuestAccessibilityActions.Link]
+  ) {
+    guard !children.isEmpty, node.password != true, !node.role.isField,
+      let position = positions[node.id] else { return }
+    entries[position].inlineStart = links.count
+    for (index, child) in children.enumerated() {
+      links.append(Item(id: node.id, label: child.text, inlineIndex: index))
+    }
+  }
+
+  private static func fieldName(_ node: GuestAccessibilityNode) -> String? {
+    [node.label, node.hint].compactMap { $0 }.first { !$0.allSatisfy(\.isWhitespace) }
   }
 
   private static func formErrorLabel(_ node: GuestAccessibilityNode) -> String? {
     guard let error = node.spokenError else { return nil }
     // Use the same error as the spoken role. Never name a field after its entered value.
-    for case let name? in [node.label, node.hint] where !name.allSatisfy(\.isWhitespace) {
-      return name == error ? error : name + ", " + error
-    }
-    return error
+    guard let name = fieldName(node), name != error else { return error }
+    return name + ", " + error
   }
 
   package func search(
-    _ kind: Kind, from current: Int?, backwards: Bool, filter: String
+    _ kind: Kind, from current: Int?, inlineIndex: Int? = nil, backwards: Bool, filter: String
   ) -> Item? {
     if kind == .heading && !hasHeadings { return nil }
+    if kind == .link {
+      return searchLinks(from: current, inlineIndex: inlineIndex, backwards: backwards, filter: filter)
+    }
     var index = backwards ? entries.count : -1
     if let current {
-      guard let start = entries.firstIndex(where: { $0.id == current }) else { return nil }
+      guard let start = positions[current] else { return nil }
       index = start
     }
     while true {
@@ -115,12 +155,44 @@ package struct GuestAccessibilityNavigation: Equatable, Sendable {
       case .formError:
         guard let error = entry.formError else { continue }
         name = error
+      case .textField:
+        guard entry.isField else { continue }
+        name = entry.field
+      case .link: return nil
       }
       guard filter.isEmpty || name?.localizedStandardContains(filter) == true else { continue }
       // For an unnamed heading let AppKit describe the original element.
       let notice = entry.notice ?? (kind == .heading ? entry.descendantNotice : nil)
       let label = name.map { title in notice.map { title + ". " + $0 } ?? title }
       return Item(id: entry.id, label: label)
+    }
+  }
+
+  private func searchLinks(
+    from current: Int?, inlineIndex: Int?, backwards: Bool, filter: String
+  ) -> Item? {
+    var index = backwards ? links.count : -1
+    if let current {
+      guard let position = positions[current] else { return nil }
+      let entry = entries[position]
+      if let inlineIndex {
+        guard let start = entry.inlineStart, inlineIndex >= 0, inlineIndex < links.count - start,
+          links[start + inlineIndex].id == current else { return nil }
+        index = start + inlineIndex
+      } else {
+        // A non-link sits between two links. A link starts after itself.
+        index = entry.linkStart - (!backwards && !entry.isLink ? 1 : 0)
+      }
+    }
+    while true {
+      index += backwards ? -1 : 1
+      guard links.indices.contains(index) else { return nil }
+      let item = links[index]
+      guard filter.isEmpty || item.label?.localizedStandardContains(filter) == true else { continue }
+      if let title = item.label, let position = positions[item.id], let notice = entries[position].notice {
+        return Item(id: item.id, label: title + ". " + notice, inlineIndex: item.inlineIndex)
+      }
+      return item
     }
   }
 }

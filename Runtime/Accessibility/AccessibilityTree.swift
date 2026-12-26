@@ -142,8 +142,8 @@ final class AccessibilityTree: InputAccessibility {
     rootElements = []
     // A truncated tree can reference omitted children. Visit each id once,
     // even if the guest sent a cycle, repeated root or multiple parents.
-    var pending = snapshot.roots.reversed().map { (id: $0, parent: nil as AndroidElement?, depth: 0) }
-    while let (id, parent, depth) = pending.popLast() {
+    var pending = snapshot.roots.reversed().map { (id: $0, parent: nil as AndroidElement?) }
+    while let (id, parent) = pending.popLast() {
       guard id > 0, next[id] == nil, let node = nodes[id] else { continue }
       let element = elements.removeValue(forKey: id) ?? AndroidElement(id: id, tree: self)
       next[id] = element
@@ -189,14 +189,14 @@ final class AccessibilityTree: InputAccessibility {
       element.state.children = []
       element.state.parent = parent
       if let parent { parent.state.children.append(element) } else { rootElements.append(element) }
-      // The stack finishes each Android window before beginning the next.
-      if let root = rootElements.last {
-        nextNavigation[root.state.id, default: GuestAccessibilityNavigation()].append(node, depth: depth)
-      }
-      for child in node.children.reversed() { pending.append((child, element, depth + 1)) }
+      for child in node.children.reversed() { pending.append((child, element)) }
     }
 
-    nextNavigation = nextNavigation.filter { !$0.value.isEmpty }
+    for root in rootElements {
+      var items = GuestAccessibilityNavigation()
+      root.state.collectNavigation(into: &items, depth: 0, inWebArea: false)
+      if !items.isEmpty { nextNavigation[root.state.id] = items }
+    }
     if nextNavigation != navigation { layoutChanged = true }
     navigation = nextNavigation
     for element in next.values { element.state.updateTable() }
