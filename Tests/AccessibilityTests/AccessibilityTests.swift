@@ -686,6 +686,9 @@ struct AccessibilityTests {
     search.filterString = "inbox"
     let first = try #require(window.rotor(rotor, resultFor: search))
     #expect(first.targetElement === group)
+    let identifier = group.accessibilityIdentifier()
+    #expect(identifier == "android-2")
+    #expect(identifier != window.accessibilityIdentifier())
     #expect(first.customLabel == "Mail, Inbox")
     #expect(group.accessibilityLabel() == "Messages")
 
@@ -695,7 +698,10 @@ struct AccessibilityTests {
     #expect(changed)
     #expect(window.rotor(rotor, resultFor: search) == nil)
     search.filterString = ""
-    #expect(window.rotor(rotor, resultFor: search)?.customLabel == "Mail, Sent")
+    let updated = try #require(window.rotor(rotor, resultFor: search))
+    #expect(updated.customLabel == "Mail, Sent")
+    #expect(updated.targetElement === group)
+    #expect(group.accessibilityIdentifier() == identifier)
     tree.apply(try snapshot(#"{"id":1,"role":"window","bounds":[0,0,80,100],"children":[]}"#, seq: 3))
     #expect(window.accessibilityCustomRotors().isEmpty)
     #expect(window.rotor(rotor, resultFor: search) == nil)
