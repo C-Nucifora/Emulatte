@@ -242,6 +242,20 @@ def walk(driver, program, output, home, stack):
     observe("The other instance keeps its launchers", lambda: launchers(first),
             lambda found: {"Lime", "Plum"} <= found.keys())
     observe("Nothing else started", starts, lambda names: names == [first, second, first])
+    # The release engine has no named sockets, so nothing here may depend on them.
+    # This walk never connects to the engine itself.
+    named = [event for event in events() if "named" in event]
+    check(not named, f"The app connected by name: {named}")
+    connections = [event for event in events() if "passed" in event]
+    for role in ("manager", "window"):
+        kinds = {event["passed"] for event in connections if event["role"] == role}
+        check(kinds == {"control", "guest"}, f"Connections for the {role}: {kinds}")
+    owners = {event["lease"]: set() for event in connections if event["role"] == "window"}
+    for event in connections:
+        if event["role"] == "window":
+            owners[event["lease"]].add(event["display"])
+    check(all(len(displays) == 1 for displays in owners.values()),
+          f"One lease has several displays: {owners}")
     # Nothing here starts Android again, so only the app itself can clean up.
     observe("A launcher of the removed instance is left", lambda: launchers(second),
             lambda found: "Lime (Android 2)" == found.get("Lime", {}).get("CFBundleName"))

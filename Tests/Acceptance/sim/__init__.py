@@ -103,6 +103,8 @@ class Control(socketserver.StreamRequestHandler):
         sim = self.server.sim
         # The display of the window this was passed for. None for everybody else.
         window = getattr(self.server, "window", None)
+        if not hasattr(self.server, "window"):
+            sim.named("control")
         if window is not None:
             with sim.lock:
                 sim.windows[self.wfile] = window
@@ -189,6 +191,8 @@ class Service(socketserver.StreamRequestHandler):
     def serve(self):
         sim = self.server.sim
         window = getattr(self.server, "window", None)
+        if not hasattr(self.server, "window"):
+            sim.named("guest")
         if self.rfile.readline() != b"CONNECT 5701\n":
             return
         if sim.guest_closed:
@@ -353,6 +357,9 @@ class Simulator(Android):
 
     def passed(self, kind, role, display, lease):
         """The app passed a connection. For tests that want to know."""
+
+    def named(self, kind):
+        """Somebody connected to a socket by name."""
 
     def hears(self, stream, word):
         """A window only gets events about its display, and the pause."""
