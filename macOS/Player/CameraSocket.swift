@@ -6,46 +6,34 @@ import Synchronization
 /// Avo sends one acknowledgement, then reads frames until EOF. Write on the
 /// capture queue itself so AVFoundation drops late frames under back pressure.
 final class CameraSocket: Sendable {
-  private let descriptor: Int32
-  private let closed = Mutex(false)
+  private struct State {
+    /// Nil until connected. Closed only when the last user of this object is gone.
+    var descriptor: Int32?
+    var cancelled = false
+  }
+  private let state = Mutex(State())
 
-  init?() {
-    let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
-    guard fd >= 0 else { return nil }
-    var enabled: Int32 = 1
-    guard fcntl(fd, F_SETFD, FD_CLOEXEC) == 0,
-      setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &enabled, socklen_t(MemoryLayout<Int32>.size)) == 0
-    else {
-      Darwin.close(fd)
-      return nil
-    }
-    descriptor = fd
+  deinit {
+    if let descriptor = state.withLock({ $0.descriptor }) { Darwin.close(descriptor) }
   }
 
-  deinit { Darwin.close(descriptor) }
-
-  var cancelled: Bool { closed.withLock { $0 } }
+  var cancelled: Bool { state.withLock { $0.cancelled } }
 
   func cancel() {
-    closed.withLock { $0 = true }
-    if shutdown(descriptor, SHUT_RDWR) == -1 && errno == ENOTCONN {
-      _ = shutdown(descriptor, SHUT_WR)
+    state.withLock { state in
+      state.cancelled = true
+      guard let descriptor = state.descriptor else { return }
+      if shutdown(descriptor, SHUT_RDWR) == -1 && errno == ENOTCONN {
+        _ = shutdown(descriptor, SHUT_WR)
+      }
     }
   }
 
-  func connect(path: String) -> Bool {
-    var address = sockaddr_un()
-    let bytes = Array(path.utf8)
-    guard !cancelled, bytes.count < MemoryLayout.size(ofValue: address.sun_path) else { return false }
-    address.sun_family = sa_family_t(AF_UNIX)
-    address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
-    withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: bytes) }
-    let result = withUnsafePointer(to: &address) { pointer in
-      pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-        Darwin.connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
-      }
-    }
-    guard result == 0, EnginePeer.accepts(descriptor), write(EngineCommand.cameraFeed) else { return false }
+  func connect(_ route: EngineRoute) -> Bool {
+    guard !cancelled, let connection = try? route.open(.control) else { return false }
+    let descriptor = connection.descriptor
+    state.withLock { $0.descriptor = descriptor }
+    guard write(EngineCommand.cameraFeed) else { return false }
     for expected in "ok\n".utf8 {
       var byte: UInt8 = 0
       var count: Int
@@ -58,7 +46,8 @@ final class CameraSocket: Sendable {
   }
 
   func write(_ data: Data) -> Bool {
-    data.withUnsafeBytes { bytes in
+    guard let descriptor = state.withLock({ $0.descriptor }) else { return false }
+    return data.withUnsafeBytes { bytes in
       var sent = 0
       while sent < bytes.count {
         guard !cancelled else { return false }
