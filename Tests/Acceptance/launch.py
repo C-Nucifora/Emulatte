@@ -6,6 +6,7 @@ import re
 import subprocess
 import time
 
+from activity_history import history_entries
 from protocol import require
 
 
@@ -207,8 +208,7 @@ def permission_for(record, body, package):
     target = re.escape(package)
     # AOSP prints the caller in the activity history. Some builds only
     # include the task number on the dialog and the activity underneath it.
-    history = re.split(r"(?m)^\s*\*?\s*Hist #\d+:\s*", body)[1:]
-    for entry in history:
+    for entry in history_entries(body):
         header = entry.splitlines()[0]
         if not re.search(component + r"\b", header):
             continue

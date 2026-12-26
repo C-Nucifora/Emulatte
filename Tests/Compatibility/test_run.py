@@ -52,6 +52,11 @@ class ObservationTests(unittest.TestCase):
         self.assertEqual(activity_state(local + other, 7, "org.example"), "other")
         caller = "    launchedFromPackage=org.example launchedFromUid=1234\n"
         self.assertEqual(activity_state(local + caller, 7, "org.example"), "permission_prompt")
+        spaced = local.replace("Hist #", "Hist  #")
+        self.assertEqual(activity_state(spaced + caller, 7, "org.example"), "permission_prompt")
+        self.assertEqual(activity_state(spaced + caller.replace("org.example", "org.other") +
+                                        "  * Hist  #0: ActivityRecord{b u0 org.example/.Main t31}\n",
+                                        7, "org.example"), "other")
         task = "  * Hist #0: ActivityRecord{b u0 org.example/.Main t31}\n"
         self.assertEqual(activity_state(local + task, 7, "org.example"), "permission_prompt")
         self.assertEqual(activity_state(local + task.replace("t31", "t32"), 7, "org.example"), "other")
