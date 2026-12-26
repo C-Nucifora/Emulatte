@@ -142,6 +142,8 @@ The mapping's on or off state is saved under `usesGameControls` in the launcher'
 
 The editor opens in its own window with a blank canvas the same shape as the display. The panel can include protected content, so the editor receives only its dimensions. Use the game window beside it to line up the controls. Quitting the app or pressing the window's close button asks about unsaved changes.
 
+Use Edit > Undo (Cmd-Z) and Edit > Redo (Shift-Cmd-Z) to step through changes. Edit > Delete (Cmd-Delete) removes the selected control. In a text field, these shortcuts edit the text. With no text selected, Cmd-Delete deletes back to the start of the line. File > Save (Cmd-S) writes the profile.
+
 When Android stops, the window keeps unsaved changes in `Controls/Drafts/<package>.json` without asking. Reopening the editor restores the changes and leaves the draft on disk. Save removes it after writing the profile. Revert and Discard remove it without changing the saved profile.
 
 Activities of one package share one draft. The editor checks the open file and its contents under the folder lock before removing or replacing it. If another launcher has written a newer draft, that file stays. An unreadable draft stays too, and the editor reports the problem. File operations run off the main thread. A close or quit during a save waits for the result.
