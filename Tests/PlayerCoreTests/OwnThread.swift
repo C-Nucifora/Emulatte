@@ -11,7 +11,7 @@ import Foundation
 func onOwnThread<Value: Sendable>(
   _ work: @escaping @Sendable () throws -> Value
 ) async throws -> Value {
-  try await withCheckedThrowingContinuation { continuation in
+  try await withCheckedThrowingContinuation { continuation in  // test-wait-ok Each caller's work has a limit.
     Thread.detachNewThread { continuation.resume(with: Result { try work() }) }
   }
 }

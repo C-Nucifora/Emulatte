@@ -228,13 +228,14 @@ struct DelayedProgressTests {
     let hasBegun = Mutex(false)
     // Like a disk, it doesn't hear that it was cancelled.
     let stuck = Mutex<CheckedContinuation<Void, Never>?>(nil)
-    defer { stuck.withLock { $0 }?.resume() }
+    let finishStuck: @Sendable () -> Void = { stuck.withLock { $0.take() }?.resume() }
+    defer { finishStuck() }
     let running = DelayedProgress.$pause.withValue(delay.pass) {
       Task {
         try await DelayedProgress.run(
           minimum: .seconds(1000), until: control,
           {
-            await withCheckedContinuation { continuation in
+            await withCheckedContinuation { continuation in  // test-wait-ok finishStuck also runs at the time limit.
               stuck.withLock { $0 = continuation }
               hasBegun.withLock { $0 = true }
             }
@@ -244,7 +245,11 @@ struct DelayedProgressTests {
     defer { running.cancel() }
     try await waitUntil { hasBegun.withLock { $0 } && !sheet.events.isEmpty == isShown }
     control.end(.closed)
-    #expect(try await outcome(of: running, release: delay.wake) == nil)
+    let ended: Void? = try await outcome(of: running) {
+      delay.wake()
+      finishStuck()
+    }
+    #expect(ended == nil)
     // The sheet must not be there when the window opens again.
     #expect(sheet.events == (isShown ? ["show", "hide"] : []))
   }
