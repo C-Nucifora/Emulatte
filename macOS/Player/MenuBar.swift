@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import EngineClient
 import Lifecycle
 import PlayerCore
 
@@ -8,6 +9,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
   private unowned let library: LibraryDelegate
   private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
   private let memory = BackgroundMemory()
+  private var levelWatch: AnyCancellable?
   private var phaseWatch: AnyCancellable?
   private var session: RuntimeManager { library.model.session }
 
@@ -49,6 +51,27 @@ final class MenuBar: NSObject, NSMenuDelegate {
 
     let state = session.backgroundState()
     note("Android · \(state.phase.label)")
+    levelWatch = nil
+    if let output = session.output {
+      let mute = add(output.selected.muted ? "Unmute Android" : "Mute Android",
+                     #selector(toggleMute), target: self)
+      let slider = NSSlider(value: output.selected.gain, minValue: 0, maxValue: 1,
+                            target: self, action: #selector(volume(_:)))
+      slider.setAccessibilityLabel("Volume")
+      let row = NSStackView(views: [NSTextField(labelWithString: "Volume"), slider])
+      row.edgeInsets = NSEdgeInsets(top: 4, left: 20, bottom: 4, right: 16)
+      row.frame.size = NSSize(width: 240, height: 30)
+      row.autoresizingMask = [.width]
+      let item = NSMenuItem()
+      item.view = row
+      menu.addItem(item)
+      levelWatch = session.$output.sink { [weak slider, weak mute] output in
+        guard let level = output?.selected else { return }
+        mute?.title = level.muted ? "Unmute Android" : "Mute Android"
+        slider?.doubleValue = level.gain
+      }
+      menu.addItem(.separator())
+    }
     add("Open Library", #selector(LibraryDelegate.showLibrary))
     add("Open Package…", #selector(LibraryDelegate.openPackages))
     if session.hasControl {
@@ -118,6 +141,14 @@ final class MenuBar: NSObject, NSMenuDelegate {
     add("About Emulatte", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), target: NSApp)
     menu.addItem(.separator())
     add("Quit Emulatte", #selector(NSApplication.terminate(_:)), target: NSApp).keyEquivalent = "q"
+  }
+
+  @objc private func toggleMute() {
+    if let output = session.output { session.changeOutput(.mute(!output.selected.muted)) }
+  }
+
+  @objc private func volume(_ sender: NSSlider) {
+    session.changeOutput(.volume(sender.doubleValue))
   }
 
   @objc private func focus(_ sender: NSMenuItem) {

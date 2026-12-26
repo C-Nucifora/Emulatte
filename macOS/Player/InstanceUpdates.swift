@@ -59,12 +59,14 @@ final class InstanceUpdates: ObservableObject {
 
   /// Asks the engine about the instance. Call it when the app opens, when the
   /// settings name another instance, and after anything that can change the state.
-  func refresh() {
+  func refresh() { refresh(engineChanged: false) }
+
+  func refresh(engineChanged: Bool) {
     // An exit or a revert reads its own result before following a new selection.
     guard !busy else { return }
     reading?.cancel()
     let settings = boot?.settings ?? session.settings
-    if snapshot?.id != target || !settings.isConfigured {
+    if engineChanged || snapshot?.id != target || !settings.isConfigured {
       snapshot = nil
       problem = nil
       notice = nil

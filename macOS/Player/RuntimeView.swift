@@ -1,5 +1,6 @@
 import AccessibilityBridge
 import AppKit
+import EngineClient
 import PlayerCore
 import SwiftUI
 
@@ -29,6 +30,19 @@ struct RuntimeView: View {
       && session.settings.selection == nil && session.settings.images == nil
       && (session.imageSetup != nil
         || (bundled != nil && session.settings.executable == nil && session.settings.renderer == nil))
+  }
+
+  private func sound(_ level: OutputLevel, change: @escaping (OutputLevel.Change) -> Void) -> some View {
+    Section("Sound") {
+      Slider(value: Binding(get: { level.gain }, set: { change(.volume($0)) }), in: 0...1) {
+        Text("Volume")
+      }
+      Toggle("Mute Android", isOn: Binding(get: { level.muted }, set: { change(.mute($0)) }))
+        .toggleStyle(.switch)
+        .accessibilityIdentifier("androidMuted")
+      Text("Mute affects only your Mac’s speakers. Recordings keep their sound.")
+        .font(.callout).foregroundStyle(.secondary)
+    }
   }
 
   var body: some View {
@@ -113,6 +127,19 @@ struct RuntimeView: View {
         }
         if let stall = session.gpuStallMilliseconds, session.hasControl {
           LabeledContent("Last GPU stall", value: "\(stall) ms")
+        }
+      }
+      if let output = session.output {
+        sound(output.selected, change: session.changeOutput)
+      } else if let id = stoppedInstance, let snapshot = updates.snapshot,
+        snapshot.id == id, snapshot.engine.contains(OutputLevel.feature)
+      {
+        sound(AndroidOutput.load(id)) { change in
+          guard stoppedInstance == id else { return }
+          var level = AndroidOutput.load(id)
+          level.apply(change)
+          AndroidOutput.save(level, for: id)
+          session.objectWillChange.send()
         }
       }
       if let accessibility = model.accessibilitySession {

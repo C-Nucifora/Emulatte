@@ -451,6 +451,7 @@ func installMenus(name: String, library: LibraryDelegate? = nil) {
       withTitle: "Always on Top", action: #selector(WindowHost.toggleAlwaysOnTop(_:)),
       keyEquivalent: "")
     window.addItem(.separator())
+    if let launcher = NSApp.delegate as? LauncherDelegate { window.addItem(launcher.muteItem) }
     window.addItem(
       withTitle: "Show Android System", action: #selector(LauncherDelegate.openSystem(_:)),
       keyEquivalent: ""
