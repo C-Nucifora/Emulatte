@@ -15,7 +15,7 @@ work="$HOME/emulatte-dev"
 Android/Image/remix/remix.py "$work"
 ```
 
-The command prints nine SHA-256 values and the path to a new `images-17174557-*` folder. Copy that folder to the Mac and [boot a fresh instance](../README.md#boot-on-apple-silicon). Keep the files together. Never copy the userdata template over an existing disk.
+The command prints nine SHA-256 values and the path to a new `images-17174557-*` folder. [Copy that folder to the Mac](#copy-the-images-to-a-mac) and [boot a fresh instance](../README.md#boot-on-apple-silicon). Keep the files together. Never copy the userdata template over an existing disk.
 
 Each run reads the checkout, including uncommitted edits. It checks every input against [inputs.ini](inputs.ini) before unpacking anything. Downloads go under `$work/cache`. The composer build checks its sources against [its own pins](../composer/inputs.ini) and keeps them and its results in `$work/cache/composer`. If curl fails through a proxy it retries directly over HTTPS. A digest mismatch stops the run. Check the source before removing a bad cached file. A failed build leaves previous image folders alone. Remove old folders when you no longer need them.
 
@@ -39,6 +39,45 @@ On the 12.9 GB Ubuntu builder a run with cached downloads and a cached composer 
 | Install files and compile policy | 10 to 12 |
 | Rebuild EROFS, sign and assemble super | 8 to 9 |
 | Read back, verify and hash images | 33 to 42 |
+
+## Copy the images to a Mac
+
+The repacker writes raw `super.img`. Its logical size is 8 GiB. About 1.95 GB is data. The rest is mostly holes that read as zeros. Put the folder on the same APFS volume as the instances so the engine can clone it instead of expanding the Android sparse format for every new instance.
+
+From the Mac, use a fresh destination. Replace the host and source path with the folder printed by the builder. The trailing slash copies its contents.
+
+```sh
+images=$(mktemp -d "$HOME/emulatte-dev.XXXXXXXX")
+rsync -aS builder:/path/to/images-17174557-example/ "$images/"
+stat -f '%z bytes' "$images/super.img"
+du -k "$images/super.img"
+(cd "$images" && shasum -a 256 *.img)
+Android/Image/verify-images.sh "$images"
+```
+
+Expect 8,589,934,592 bytes from `stat` and roughly 1.9 million KiB from `du`. Compare all nine hashes with the builder's output. Matching hashes confirm the contents but cannot tell you whether holes survived. If allocation is near 8 GiB, repeat the transfer to a fresh folder with a tool that preserves holes.
+
+| Method | What happens to the holes |
+| --- | --- |
+| Same-volume APFS clone | The clone shares the original blocks until either copy changes. |
+| `rsync -aS` | The receiver creates holes for zero runs. Add `-z` to compress the network transfer. |
+| Sparse-aware archive | Both the archiver and the extractor must support holes to restore them. |
+| Plain copy that writes every byte | The destination can allocate the full 8 GiB. |
+| Ordinary compressed archive | Zeros compress well but extraction can write all 8 GiB. |
+| Backup without hole support | Each independent copy or restore can consume 8 GiB. |
+
+## Convert an existing development folder once
+
+Use this only on a trusted development image folder from an older repack. Keep the original build hashes to check the source first. Stop anything using the folder. Never run this on an instance, a signed package or the app's installed images.
+
+From the checkout on a Mac with Python 3.10 or later, run this once for each folder.
+
+```sh
+images=/path/to/images-17174557-example
+python3 -B Android/Image/remix/raw_super.py "$images"
+```
+
+Allow about 2 GB of free space on APFS for the temporary file. The command checks the source folder, writes a raw file beside the original, compares every byte with the expanded source and checks the liblp geometry before replacing `super.img` atomically. It prints the new SHA-256. The other eight files stay unchanged. Repeat the size and allocation checks above. Existing instances keep their own disks.
 
 ## Virtual windows
 
@@ -144,6 +183,8 @@ The tool updates the system_ext CIL and mapping digest. The old ODM digest makes
 The repack omits the pvmfw descriptor because the Mac has no firmware disk. It signs the four vbmeta images with the AOSP test key. During assembly lpmake can print `Invalid sparse file format at header magic` while probing raw EROFS inputs. Check the command's exit status and final verification.
 
 [verify-images.sh](../verify-images.md) checks the nine files and chain layout. The tool then unpacks the new super image, checks the AVB signatures, hashes and five chain slots, compares both slots against the assembly inputs and compares the extracted trees. It reads back each payload file, removal and property, including the image stamp and the composer APEX. It checks the four unchanged top-level images against target-files, APK signatures against the framework, alignment, JNI bytes and symbol, and the display overlay's mirroring value.
+
+The repacker keeps the raw super image it used to extract both slots. It compares the raw bytes with the expanded Android sparse image, runs the structural check again on the final folder and prints the raw file's SHA-256 before publishing the folder.
 
 The original target-files ZIP describes stock. The repack produces no matching distribution archive. A boot test still needs to check grants, SELinux enforcement, service startup, overlay activation, touch routing and [the rebuilt composer](../composer/README.md#what-a-device-still-has-to-show). Use the [full source build](../README.md) for the player product and its adb settings. Repacking keeps Google's product identity.
 

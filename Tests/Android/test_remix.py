@@ -5,6 +5,8 @@ import hashlib
 import io
 import json
 import os
+import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -24,6 +26,7 @@ import payload
 import policy
 import product
 import remix
+import raw_super
 
 
 class Scratch(unittest.TestCase):
@@ -32,6 +35,73 @@ class Scratch(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         # macOS keeps temporary folders behind the /var symlink, which the input cache rejects.
         self.work = Path(directory.name).resolve()
+
+
+class RawSuper(Scratch):
+    def setUp(self):
+        super().setUp()
+        self.image = self.work / "super.img"
+        # liblp geometry, one nonzero fill, a hole, a second partition and a trailing hole.
+        first = bytes(4096) + b"gDla".ljust(4096, b"x")
+        second = b"partition".ljust(4096, b"y")
+        self.expanded = first + b"abcd" * 1024 + bytes(2 << 20) + second + bytes(2 << 20)
+        self.sparse = struct.pack("<I4H4I", 0xed26ff3a, 1, 0, 28, 12, 4096, len(self.expanded) // 4096, 5, 0)
+        for kind, blocks, data in ((0xcac1, 2, first), (0xcac2, 1, b"abcd"), (0xcac3, 512, b""),
+                                   (0xcac1, 1, second), (0xcac3, 512, b"")):
+            self.sparse += struct.pack("<2H2I", kind, 0, blocks, 12 + len(data)) + data
+        self.image.write_bytes(self.sparse)
+
+    def test_conversion_preserves_partition_bytes_and_holes(self):
+        with patch.object(raw_super.subprocess, "run"):
+            digest = raw_super.convert(self.work)
+        self.assertEqual(self.image.read_bytes(), self.expanded)
+        self.assertEqual(digest, hashlib.sha256(self.expanded).hexdigest())
+        self.assertEqual(self.image.stat().st_size, len(self.expanded))
+        self.assertLess(self.image.stat().st_blocks * 512, len(self.expanded))
+        with patch.object(raw_super.subprocess, "run"), self.assertRaisesRegex(ValueError, "no conversion"):
+            raw_super.convert(self.work)
+        self.assertEqual(self.image.read_bytes(), self.expanded)
+
+    def test_failed_conversion_leaves_the_original_alone(self):
+        for invalid in (self.sparse[:-1], self.sparse + b"x", self.sparse.replace(b"gDla", b"oops")):
+            self.image.write_bytes(invalid)
+            with patch.object(raw_super.subprocess, "run"), self.assertRaises(ValueError):
+                raw_super.convert(self.work)
+            self.assertEqual(self.image.read_bytes(), invalid)
+            self.assertEqual(list(self.work.iterdir()), [self.image])
+
+    def test_conversion_refuses_a_signed_store(self):
+        (self.work / "installed.json").write_text("{}")
+        with self.assertRaisesRegex(ValueError, "development folder"):
+            raw_super.convert(self.work)
+        self.assertEqual(self.image.read_bytes(), self.sparse)
+
+    def test_repacker_keeps_the_audited_file_and_checks_the_result(self):
+        raw = self.work / "super.raw"
+        with raw.open("wb") as output:
+            output.write(self.expanded[:12288])
+            output.seek(2 << 20, os.SEEK_CUR)
+            output.write(self.expanded[12288 + (2 << 20):16384 + (2 << 20)])
+            output.truncate(len(self.expanded))
+        before = raw.stat()
+        with patch.object(images, "call") as verify:
+            images.finish_super(self.work, raw)
+        verify.assert_called_once_with(images.VERIFY, self.work)
+        self.assertTrue(os.path.samestat(before, self.image.stat()))
+        self.assertEqual(self.image.read_bytes(), self.expanded)
+        self.assertLess(self.image.stat().st_blocks * 512, len(self.expanded))
+
+    def test_repacker_stops_on_wrong_contents_size_or_final_check(self):
+        raw = self.work / "super.raw"
+        for data in (self.expanded.replace(b"partition", b"corrupted"), self.expanded[:-1], self.expanded + b"x"):
+            raw.write_bytes(data)
+            with self.assertRaises(ValueError):
+                images.finish_super(self.work, raw)
+            self.assertEqual(self.image.read_bytes(), self.sparse)
+        raw.write_bytes(self.expanded)
+        with patch.object(images, "call", side_effect=subprocess.CalledProcessError(1, "verify-images.sh")):
+            with self.assertRaises(subprocess.CalledProcessError):
+                images.finish_super(self.work, raw)
 
 
 class Inputs(Scratch):
