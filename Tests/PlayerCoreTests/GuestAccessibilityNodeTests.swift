@@ -40,6 +40,7 @@ struct GuestAccessibilityNodeTests {
     var navigation = GuestAccessibilityNavigation()
     navigation.append(old)
     #expect(!navigation.hasHeadings)
+    #expect(!navigation.hasLandmarks)
   }
 
   @Test func keepsTruncationOutOfTheValueAndBlocksBothEdits() throws {
@@ -76,12 +77,55 @@ struct GuestAccessibilityNodeTests {
     var navigation = GuestAccessibilityNavigation()
     for node in snapshot.nodes { navigation.append(node) }
     #expect(navigation.hasHeadings)
-    #expect(navigation.search(from: nil, backwards: false, filter: "")?.label == "Inbox")
-    #expect(navigation.search(from: 2, backwards: false, filter: "")?.id == 3)
-    #expect(navigation.search(from: nil, backwards: true, filter: "")?.label == "Café")
-    #expect(navigation.search(from: 3, backwards: true, filter: "")?.id == 1)
-    #expect(navigation.search(from: nil, backwards: false, filter: "CAF")?.id == 3)
-    #expect(navigation.search(from: 3, backwards: false, filter: "") == nil)
-    #expect(navigation.search(from: 100, backwards: false, filter: "") == nil)
+    #expect(navigation.search(.heading, from: nil, backwards: false, filter: "")?.label == "Inbox")
+    #expect(navigation.search(.heading, from: 2, backwards: false, filter: "")?.id == 3)
+    let unnamed = try #require(navigation.search(.heading, from: nil, backwards: true, filter: ""))
+    #expect(unnamed.id == 4)
+    #expect(unnamed.label == nil)
+    #expect(navigation.search(.heading, from: 4, backwards: true, filter: "")?.label == "Café")
+    #expect(navigation.search(.heading, from: 3, backwards: true, filter: "")?.id == 1)
+    #expect(navigation.search(.heading, from: nil, backwards: false, filter: "CAF")?.id == 3)
+    #expect(navigation.search(.heading, from: 4, backwards: false, filter: "") == nil)
+    #expect(navigation.search(.heading, from: 100, backwards: false, filter: "") == nil)
+  }
+
+  @Test func landmarksUseDistinctTitlesAndExcludePasswords() throws {
+    let titled = try node(
+      #""role":"group","label":"Other","paneTitle":"Mail","containerTitle":"Inbox""#)
+    var navigation = GuestAccessibilityNavigation()
+    navigation.append(titled)
+    #expect(navigation.hasLandmarks)
+    #expect(!navigation.hasHeadings)
+    #expect(navigation.search(.landmark, from: nil, backwards: false, filter: "in")?.label
+      == "Mail, Inbox")
+    #expect(navigation.search(.landmark, from: nil, backwards: false, filter: "Other") == nil)
+    #expect(navigation.search(.landmark, from: 1, backwards: false, filter: "") == nil)
+    #expect(titled.label == "Other")
+    for fields in [
+      #""role":"group","paneTitle":"Mail""#,
+      #""role":"group","containerTitle":"Mail""#,
+      #""role":"group","paneTitle":"Mail","containerTitle":"Mail""#,
+    ] {
+      var single = GuestAccessibilityNavigation()
+      single.append(try node(fields))
+      #expect(single.search(.landmark, from: nil, backwards: true, filter: "")?.label == "Mail")
+    }
+    var hidden = GuestAccessibilityNavigation()
+    hidden.append(try node(
+      #""role":"textField","password":true,"paneTitle":"Private","containerTitle":"Hidden""#))
+    #expect(!hidden.hasLandmarks)
+  }
+
+  @Test func warnsInBothRotorsWithoutChangingTheSourceStrings() throws {
+    let button = try node(
+      #""role":"button","heading":true,"label":"Open","paneTitle":"Mail","truncated":true"#)
+    var navigation = GuestAccessibilityNavigation()
+    navigation.append(button)
+    let heading = navigation.search(.heading, from: nil, backwards: false, filter: "")
+    let landmark = navigation.search(.landmark, from: nil, backwards: false, filter: "")
+    #expect(heading?.label == "Open. Some content was omitted.")
+    #expect(landmark?.label == "Mail. Some content was omitted.")
+    #expect(button.label == "Open")
+    #expect(button.paneTitle == "Mail")
   }
 }
