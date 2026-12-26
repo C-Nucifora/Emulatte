@@ -1,7 +1,7 @@
 """Measure the developer engine's speaker submissions on a disposable Android guest."""
 
 import argparse
-from contextlib import ExitStack
+from contextlib import contextmanager, ExitStack
 import json
 import os
 from pathlib import Path
@@ -10,6 +10,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 from audio_metrics import analyse, SECOND
@@ -20,6 +21,84 @@ STEPS = ((6, "half", "output-gain 0.5"), (8, "quarter", "output-gain 0.25"),
          (10, "mute", "output-mute on"), (12, "restore", "output-mute off"),
          (14, "full", "output-gain 1"))
 START = ("shell", "am", "start", "-W", "--user", "0", "-n", APP + "/.AudioActivity")
+
+
+def mac_output_muted():
+    """Read the default Core Audio output's main mute control. Never change it."""
+    import ctypes as c
+
+    class Address(c.Structure):
+        _fields_ = [("selector", c.c_uint32), ("scope", c.c_uint32), ("element", c.c_uint32)]
+
+    core = c.CDLL("/System/Library/Frameworks/CoreAudio.framework/CoreAudio")
+    get = core.AudioObjectGetPropertyData
+    get.argtypes = [c.c_uint32, c.POINTER(Address), c.c_uint32, c.c_void_p,
+                    c.POINTER(c.c_uint32), c.c_void_p]
+    get.restype = c.c_int32
+
+    def read(obj, selector, scope):
+        address = Address(int.from_bytes(selector, "big"), int.from_bytes(scope, "big"), 0)
+        value = c.c_uint32()
+        size = c.c_uint32(c.sizeof(value))
+        status = get(obj, c.byref(address), 0, None, c.byref(size), c.byref(value))
+        if status or size.value != c.sizeof(value):
+            raise OSError(f"Core Audio {selector!r} on object {obj}: status {status}, {size.value} bytes")
+        return value.value
+
+    # kAudioObjectSystemObject, kAudioHardwarePropertyDefaultOutputDevice,
+    # kAudioDevicePropertyMute. A missing property is a read failure.
+    device = read(1, b"dOut", b"glob")
+    require(device != 0, "No default Mac output device")
+    mute = read(device, b"mute", b"outp")
+    require(mute in (0, 1), f"Unexpected Mac mute value {mute}")
+    return mute == 1
+
+
+def check_mute(stage):
+    try:
+        muted = mac_output_muted()
+    except Exception as error:
+        raise RuntimeError(f"{stage}: cannot read Mac output mute: {error}") from error
+    require(muted, f"{stage}: Mac output is unmuted")
+
+
+@contextmanager
+def guarded_tone(device, child):
+    # adb start -W and control replies can block even when the tone is playing.
+    finished = threading.Event()
+    failed = threading.Event()
+    failure = None
+    stopped = False
+
+    def monitor():
+        nonlocal failure
+        while not finished.wait(0.5):
+            try:
+                check_mute("During playback")
+            except (ValueError, RuntimeError) as error:
+                failure = error
+                failed.set()
+                # Give the normal force-stop a chance. Never wait on a stuck
+                # adb or control call with the owner's speakers unmuted.
+                if (not finished.wait(0.5) or not stopped) and child.poll() is None:
+                    print(f"{error}. Terminating the lab engine", file=sys.stderr, flush=True)
+                    child.terminate()
+                return
+
+    check_mute("Before tone")
+    watcher = threading.Thread(target=monitor, name="speaker-mute")
+    watcher.start()
+    try:
+        yield failed
+    finally:
+        try:
+            device(*STOP)
+            stopped = True
+        finally:
+            finished.set()
+            watcher.join()
+            if failure is not None:
+                raise failure
 
 
 def media_volume(device):
@@ -52,6 +131,7 @@ class AudioLab(Lab):
         with tempfile.TemporaryDirectory(prefix="audio.") as tmp:
             root = Path(tmp)
             env = dict(AVO_VMM_OUTPUT_WAV=str(wav), AVO_VMM_MUTE="1")
+            check_mute("Before guest boot")
             with self.engine(root, False, info, extra_env=env) as (child, _, _):
                 log = (root / "engine.log").read_text(errors="replace")
                 require(any(line.startswith("[vmm] recording speaker audio (AVO_VMM_MUTE=1) to ")
@@ -74,9 +154,10 @@ class AudioLab(Lab):
                         while time.monotonic_ns() < target:
                             require(child.poll() is None, "Engine exited during tone")
                             remaining = (target - time.monotonic_ns()) / SECOND
-                            time.sleep(max(0, min(self.timeout(), remaining)))
+                            if failed.wait(max(0, min(self.timeout(), remaining, 0.5))):
+                                raise RuntimeError("Mac mute check failed")
 
-                    try:
+                    with guarded_tone(device, child) as failed:
                         events["request"] = time.monotonic_ns()
                         reply = device(*START)
                         require("Status: ok" in reply, f"AudioActivity failed to start: {reply}")
@@ -85,8 +166,6 @@ class AudioLab(Lab):
                             command(sock, stream, line)
                             events[key] = time.monotonic_ns()
                         wait(78)
-                    finally:
-                        device(*STOP)
                     # Leave the request clock alongside the WAV even on a failed assertion.
                     (self.args.output / "events.json").write_text(json.dumps(events, indent=2) + "\n")
             errors = [line for line in (root / "engine.log").read_text(errors="replace").splitlines()
@@ -104,6 +183,7 @@ def main():
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
     if args.dry_run:
+        print("Require muted Mac output before boot, before the tone and throughout playback")
         print("Boot one temporary developer guest with", args.engine)
         print("Capture", args.output / "speaker.wav", "with the Mac queue silenced")
         print("Install", args.bundle / "EmulatteLab.apk", "and maximize guest music volume")
