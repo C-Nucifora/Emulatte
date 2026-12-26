@@ -30,12 +30,35 @@ public struct GuestFiles: Sendable {
 
   /// Returns the name Android assigned in Downloads.
   public func send(_ source: URL) async throws -> String {
+    try await send { (try Self.open(source), source.lastPathComponent) }
+  }
+
+  /// Opens a file for reading, but never through a link.
+  public static func open(_ source: URL) throws -> OwnedDescriptor {
+    guard source.isFileURL else { throw PlayerError("Choose a file on this Mac.") }
+    // O_NONBLOCK lets us inspect a FIFO without waiting for a writer.
+    let fd = Darwin.open(source.path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
+    guard fd >= 0 else { throw fileError() }
+    return OwnedDescriptor(fd)
+  }
+
+  /// Sends a file that a launcher opened. The name comes from the file itself.
+  public func send(_ file: OwnedDescriptor) async throws -> String {
+    try await send {
+      var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+      guard fcntl(file.descriptor, F_GETPATH, &path) == 0 else { throw Self.fileError() }
+      let bytes = path.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
+      return (file, URL(filePath: String(decoding: bytes, as: UTF8.self)).lastPathComponent)
+    }
+  }
+
+  private func send(
+    _ source: @escaping @Sendable () throws -> (OwnedDescriptor, String)
+  ) async throws -> String {
     try await withSocket { socket in
       let (input, size) = try await Self.io {
-        guard source.isFileURL else { throw PlayerError("Choose a file on this Mac.") }
-        // O_NONBLOCK lets us inspect a FIFO without waiting for a writer.
-        let fd = open(source.path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
-        guard fd >= 0 else { throw Self.fileError() }
+        let (file, name) = try source()
+        guard let fd = file.take() else { throw GuestError.transport(EBADF) }
         let input = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         var info = stat()
         guard fstat(fd, &info) == 0 else { throw Self.fileError() }
@@ -43,7 +66,7 @@ public struct GuestFiles: Sendable {
           throw PlayerError("Choose a regular file to send to Android.")
         }
         try socket.connect(route)
-        let request = Request(op: "file.import", name: source.lastPathComponent, size: info.st_size)
+        let request = Request(op: "file.import", name: name, size: info.st_size)
         try request.write(to: socket)
         return (input, info.st_size)
       }
