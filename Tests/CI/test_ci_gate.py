@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+import pkgutil
 import re
 import subprocess
 import sys
@@ -259,6 +260,16 @@ class DependencyTests(unittest.TestCase):
         # The engine's licence folder copies this one.
         self.assertTrue(ci_gate.depends_on("engine", "ThirdParty/AvoEngine/README.md"))
         self.assertTrue(ci_gate.depends_on("engine", "Tools/Engine/build-avo-vmm.sh"))
+
+    def test_window_walk_module_names_are_unique(self):
+        # updates.py and input_smoke.py put these directories ahead of UISmoke.
+        def modules(folder):
+            return {item.name for item in pkgutil.iter_modules([str(ROOT / "Tests" / folder)])}
+
+        walk = modules("UISmoke")
+        for folder in ("Acceptance", "Fixtures"):
+            with self.subTest(folder=folder):
+                self.assertEqual(walk & modules(folder), set())
 
     def test_window_probe_inputs(self):
         for path in ("Tests/VirtualWindowProbe/Probe.swift", "Tests/Acceptance/window_probe_guest.py",
