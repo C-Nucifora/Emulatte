@@ -56,6 +56,9 @@ public final class FrameDisplayView: NSView {
   private var retry: PresentationRetry?
   var retryLink: CADisplayLink? { retry?.link }
   private var observation: PresentationObservation?
+  /// A new presenter has taken over. An offer still in flight or refused
+  /// by the importer leaves the current picture and its coordinates usable.
+  public var onLayoutInstalled: (() -> Void)?
   public var onFirstFrame: (() -> Void)?
 
   /// Receives Metal's host time in seconds for each drawable shown by the
@@ -100,6 +103,7 @@ public final class FrameDisplayView: NSView {
     fallbackRing = ring
     fallbackFirstFrame = nil
     show(FramePresenter(source: .ring(ring), commandQueue: commandQueue), keepPicture: true)
+    onLayoutInstalled?()
     render()
   }
 
@@ -177,6 +181,7 @@ public final class FrameDisplayView: NSView {
       fallbackFirstFrame = nil
     }
     show(FramePresenter(source: .surfaces(frames), commandQueue: commandQueue), keepPicture: true)
+    onLayoutInstalled?()
   }
 
   func fallback(from id: SurfaceGeneration) {

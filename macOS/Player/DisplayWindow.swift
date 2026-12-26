@@ -135,6 +135,10 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     frames.frame = input.bounds
     frames.autoresizingMask = [.width, .height]
     input.isInputEnabled = false
+    frames.onLayoutInstalled = { [weak self] in
+      self?.setSourceSize(.zero)
+      self?.updateMessage()
+    }
     input.onKeyboardFocusNeeded = { [weak self] in
       self?.needsKeyboardFocus = true
       self?.updateMessage()
@@ -546,15 +550,17 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     guard !closing else { return }
     let active = !paused && !streamFailing && hasFrame && (index == 0 || launched)
     let ready = input.sourceSize != .zero
-    // Block input immediately. Only the message waits for a slow frame.
+    // TouchMapping rejects clicks without coordinates. Keep the keyboard,
+    // composition and controller active while the next picture arrives.
+    input.isInputEnabled = active
     let previous = inputWait.deadline
     if let gap = inputWait.update(
-      visible: visible, active: active, inputReady: ready, cause: cause, now: .now)
+      visible: visible, active: active, inputReady: ready, cause: cause, key: window.isKeyWindow, now: .now)
     {
       let milliseconds = gap.duration / Duration.milliseconds(1)
-      Self.inputLog.notice("Input gap \(gap.reason.rawValue, privacy: .public) \(milliseconds) ms")
+      Self.inputLog.notice(
+        "Input gap \(gap.reason.rawValue, privacy: .public) \(milliseconds) ms shown \(gap.showedMessage ? 1 : 0)")
     }
-    input.isInputEnabled = inputWait.enabled
     let waiting = inputWait.showing
     if inputWait.deadline != previous {
       waitTask?.cancel()
@@ -591,7 +597,8 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
       NSAccessibility.post(
         element: window, notification: .announcementRequested,
         userInfo: [
-          .announcement: message.stringValue, .priority: NSAccessibilityPriorityLevel.high.rawValue,
+          .announcement: "Waiting for Android. Clicks in \(window.title) are ignored until it's ready.",
+          .priority: NSAccessibilityPriorityLevel.medium.rawValue,
         ])
     }
   }
@@ -639,9 +646,6 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
       } catch FrameDisplayError.openFailed(errno: ENOENT) {
         return
       }
-      // Do not send touches using a mode the user has not seen yet.
-      setSourceSize(.zero)
-      updateMessage()
       frames.onFirstFrame = { [weak self] in
         self?.showedFirstFrame(width: info.width, height: info.height)
       }
@@ -763,7 +767,10 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
   func windowDidExitFullScreen(_ notification: Notification) { finishTransition(.windowed) }
   func windowDidFailToEnterFullScreen(_ window: NSWindow) { finishTransition(.windowed) }
   func windowDidFailToExitFullScreen(_ window: NSWindow) { finishTransition(.fullScreen) }
-  func windowDidBecomeKey(_ notification: Notification) { focusContent() }
+  func windowDidBecomeKey(_ notification: Notification) {
+    focusContent()
+    if inputWait.showing { updateMessage() }
+  }
   /// The close button asks about unsaved game controls. `close()` does not.
   func windowShouldClose(_ sender: NSWindow) -> Bool {
     controls.confirmClose { [weak self] in self?.window.performClose(nil) }
