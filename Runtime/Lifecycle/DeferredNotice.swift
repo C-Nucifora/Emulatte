@@ -10,9 +10,10 @@ public final class DeferredNotice {
   /// which `isGone` tells, or after `drop`. A newer notice replaces this one.
   ///
   /// The window has to be free at two looks in a row, because one sheet can follow
-  /// another and the notice should not get between them. It still can if the window
-  /// is free for longer than `interval`, and will after twice that time. The next
-  /// sheet then waits until somebody has closed the notice.
+  /// another and the notice should not get between them. These are samples and no
+  /// guarantee. A longer gap lets the notice in, normally after `interval` to twice
+  /// that, or later if the main actor is busy. A sheet that comes and goes between
+  /// two looks isn't seen at all. The next sheet waits until the notice is closed.
   ///
   /// Sheets that keep coming put the notice off for as long as they do. All that
   /// goes on meanwhile is the look, and it ends with the window.

@@ -34,7 +34,7 @@ struct DeferredNoticeTests {
     try await window.look()
     #expect(window.shown == 0)
     window.isBusy = false
-    await notice.waiting?.value
+    await outcome(of: notice.waiting)
     #expect(window.shown == 1)
   }
 
@@ -49,7 +49,7 @@ struct DeferredNoticeTests {
     window.closings += 1
     if dropped { notice.drop() }
     window.isBusy = false
-    await waiting?.value
+    await outcome(of: waiting)
     #expect(window.shown == 0)
   }
 
@@ -61,7 +61,7 @@ struct DeferredNoticeTests {
     let first = notice.waiting
     notice.drop()
     window.isBusy = false
-    await first?.value
+    await outcome(of: first)
     #expect(window.shown == 0)
     // That request can end the same way, with one notice of its own.
     window.isBusy = true
@@ -69,8 +69,8 @@ struct DeferredNoticeTests {
     let second = notice.waiting
     window.post(notice)
     window.isBusy = false
-    await second?.value
-    await notice.waiting?.value
+    await outcome(of: second)
+    await outcome(of: notice.waiting)
     #expect(window.shown == 1)
   }
 
@@ -86,7 +86,7 @@ struct DeferredNoticeTests {
         looks += 1
         return busy[min(looks, busy.count) - 1]
       }, isGone: { false }, show: { shownAfter = looks })
-    await notice.waiting?.value
+    await outcome(of: notice.waiting)
     #expect(shownAfter == busy.count)
   }
 }

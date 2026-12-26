@@ -218,7 +218,9 @@ extension LibraryDelegate {
   }
 
   /// The next step must not take a sheet of this removal for another one. AppKit lets
-  /// go of a sheet when it has slid away. Closing the window ends the wait too.
+  /// go of a sheet when it has slid away. Closing the window ends the wait too, but
+  /// nobody has shown that a person can close it under a sheet that is stuck. The one
+  /// that says "Please Wait" after a failed removal has no button that works.
   private func waitUntilGone(_ alert: NSAlert, from window: NSWindow) async {
     while removalControl?.reason == nil, window.isVisible, window.attachedSheet === alert.window {
       try? await Task.sleep(for: .milliseconds(10))
