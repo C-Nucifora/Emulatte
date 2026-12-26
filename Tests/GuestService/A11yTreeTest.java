@@ -887,6 +887,18 @@ final class A11yTreeTest {
             node.editable = node.showingHint = true;
             check(!A11yJson.body(build(node)).contains("\"links\""));
         });
+        test("links: omit either split surrogate boundary without changing action IDs", () -> {
+            A11yNode node = text(1, "a😀b");
+            node.addLink(2, 4, () -> true);
+            node.addLink(0, 2, () -> true);
+            node.addLink(1, 3, () -> true);
+            A11yTree.Snapshot tree = build(node);
+            check(A11yJson.body(tree).contains("\"links\":[{\"start\":1,\"end\":3,\"action\":3}]"));
+            equal(3, tree.nodes().get(1).customActions.size());
+            for (int id = 1; id <= 3; id++) {
+                check(A11yActions.clickLink(node, node, id));
+            }
+        });
         test("metadata: limit Compose descriptions and errors and mask every new field", () -> {
             A11yNode node = text(1, "secret");
             node.compose = node.checkable = true;

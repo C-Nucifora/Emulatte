@@ -106,7 +106,8 @@ final class A11yJson {
         boolean started = false;
         for (int i = 0; i < item.node.offeredLinks; i++) {
             A11yNode.InlineLink link = item.node.links.get(i);
-            if (link.end() > item.value.length()) {
+            if (link.end() > item.value.length() || splitsPair(item.value, link.start())
+                    || splitsPair(item.value, link.end())) {
                 continue;
             }
             if (!started) {
@@ -120,6 +121,11 @@ final class A11yJson {
         if (started) {
             mOut.append(']');
         }
+    }
+
+    private static boolean splitsPair(String text, int offset) {
+        return offset > 0 && offset < text.length()
+                && Character.isSurrogatePair(text.charAt(offset - 1), text.charAt(offset));
     }
 
     private void actions(A11yTree.Item item) {
