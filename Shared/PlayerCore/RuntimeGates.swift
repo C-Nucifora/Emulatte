@@ -59,7 +59,7 @@ public struct RuntimeGates: Sendable {
   /// The engine can change between starts. Only reuse the image's answer.
   static func bootOptions(
     for instance: UUID, engine: Set<String>, cameraAuthorized: Bool,
-    store: InstanceStore = InstanceStore(), defaults: UserDefaults = .standard
+    store: InstanceStore = InstanceStore(), output: OutputPreferences = .standard
   ) -> (camera: EngineCamera?, arguments: [String]) {
     let saved = InstanceFeatures.load(instance, store: store)
     let gates = Self(engine: engine, image: saved.image)
@@ -71,7 +71,7 @@ public struct RuntimeGates: Sendable {
     if gates.memoryReturn && saved.returnFreeMemory { arguments.append("--return-free-memory") }
     if gates.spaceReturn && saved.returnFreeSpace { arguments.append("--return-free-space") }
     if gates.localNetworkGuard && saved.allowLocalNetwork { arguments.append("--allow-local-network") }
-    if engine.contains(OutputLevel.feature) { arguments += AndroidOutput.load(instance, defaults: defaults).arguments }
+    if engine.contains(OutputLevel.feature) { arguments += output.load(instance).arguments }
     return (camera, arguments)
   }
 }

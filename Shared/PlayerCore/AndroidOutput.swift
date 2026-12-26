@@ -1,5 +1,6 @@
 import EngineClient
 import Foundation
+import Synchronization
 
 package struct AndroidOutput: Sendable {
   package private(set) var acknowledged: OutputLevel
@@ -22,7 +23,7 @@ package struct AndroidOutput: Sendable {
   package mutating func refresh(_ level: OutputLevel) { acknowledged = level }
 
   package mutating func select(
-    _ change: OutputLevel.Change, for id: UUID? = nil, defaults: UserDefaults = .standard
+    _ change: OutputLevel.Change, for id: UUID? = nil, preferences: OutputPreferences = .standard
   ) {
     // The first command may already be on the wire. Keep just the latest
     // slider position behind it, in order with any intervening mute.
@@ -34,22 +35,41 @@ package struct AndroidOutput: Sendable {
     }
     pending.append(change)
     // Stop can cancel the wait for a reply at any time.
-    if let id { Self.save(wanted, for: id, defaults: defaults) }
+    if let id { preferences.save(wanted, for: id) }
   }
 
   package enum Result { case accepted, refused, unknown }
 
   package mutating func finish(
-    _ result: Result, for id: UUID? = nil, defaults: UserDefaults = .standard
+    _ result: Result, for id: UUID? = nil, preferences: OutputPreferences = .standard
   ) {
     let change = pending.removeFirst()
     switch result {
     case .accepted: acknowledged.apply(change)
     case .refused:
       // A newer choice takes precedence over this refusal.
-      if let id { Self.save(wanted, for: id, defaults: defaults) }
+      if let id { preferences.save(wanted, for: id) }
     case .unknown: break
     }
+  }
+}
+
+// The manager writes the choice and prepares the next boot on different
+// threads. A preferences read can still return the previous write.
+package struct OutputPreferences {
+  private final class Writes: Sendable {
+    let levels = Mutex<[UUID: OutputLevel]>([:])
+  }
+
+  private static let manager = Writes()
+  private let writes: Writes
+  private let defaults: UserDefaults
+
+  package static var standard: Self { Self(defaults: .standard) }
+
+  init(defaults: UserDefaults) {
+    self.defaults = defaults
+    writes = defaults === UserDefaults.standard ? Self.manager : Writes()
   }
 
   static func key(_ id: UUID) -> String { "androidOutput.\(id.uuidString)" }
@@ -67,8 +87,12 @@ package struct AndroidOutput: Sendable {
     }
   }
 
-  package static func load(_ id: UUID, defaults: UserDefaults = .standard) -> OutputLevel {
-    guard let data = defaults.data(forKey: key(id)),
+  package func load(_ id: UUID) -> OutputLevel {
+    writes.levels.withLock { $0[id] ?? persisted(id) }
+  }
+
+  private func persisted(_ id: UUID) -> OutputLevel {
+    guard let data = defaults.data(forKey: Self.key(id)),
       let saved = try? JSONDecoder().decode(Saved.self, from: data)
     else { return OutputLevel() }
     var level = OutputLevel(muted: saved.muted ?? false)
@@ -76,7 +100,17 @@ package struct AndroidOutput: Sendable {
     return level
   }
 
-  package static func save(_ level: OutputLevel, for id: UUID, defaults: UserDefaults = .standard) {
-    defaults.set(try? JSONEncoder().encode(level), forKey: key(id))
+  package func save(_ level: OutputLevel, for id: UUID) {
+    writes.levels.withLock { levels in
+      levels[id] = level
+      defaults.set(try? JSONEncoder().encode(level), forKey: Self.key(id))
+    }
+  }
+
+  func forget(_ id: UUID) {
+    writes.levels.withLock { levels in
+      levels[id] = nil
+      defaults.removeObject(forKey: Self.key(id))
+    }
   }
 }

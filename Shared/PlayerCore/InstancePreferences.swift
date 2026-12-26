@@ -6,7 +6,7 @@ package enum InstancePreferences {
   package static let clipboard = "clipboardSyncInstances"
   package static let notifications = "notificationInstances"
 
-  static func forget(_ id: UUID, defaults: UserDefaults) throws {
+  static func forget(_ id: UUID, defaults: UserDefaults, output: OutputPreferences? = nil) throws {
     for key in [clipboard, notifications] {
       guard let saved = defaults.stringArray(forKey: key), saved.contains(id.uuidString) else { continue }
       defaults.set(saved.filter { $0 != id.uuidString }, forKey: key)
@@ -20,7 +20,7 @@ package enum InstancePreferences {
       else { continue }
       defaults.set(remaining, forKey: key)
     }
-    defaults.removeObject(forKey: AndroidOutput.key(id))
+    (output ?? OutputPreferences(defaults: defaults)).forget(id)
     AccessibilityConsent.forget(managedInstance: id, defaults: defaults)
     // Finish writing the choices before the folder can be put back from the
     // Trash, even if the manager exits immediately after the move.

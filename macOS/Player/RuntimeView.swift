@@ -158,11 +158,11 @@ struct RuntimeView: View {
       } else if let id = stoppedInstance, let snapshot = updates.snapshot,
         snapshot.id == id, updates.supportsSound
       {
-        sound(AndroidOutput.load(id)) { change in
+        sound(OutputPreferences.standard.load(id)) { change in
           guard stoppedInstance == id else { return }
-          var level = AndroidOutput.load(id)
+          var level = OutputPreferences.standard.load(id)
           level.apply(change)
-          AndroidOutput.save(level, for: id)
+          OutputPreferences.standard.save(level, for: id)
           session.objectWillChange.send()
         }
       }
