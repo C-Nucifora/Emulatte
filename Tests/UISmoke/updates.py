@@ -140,7 +140,7 @@ def sharing_manager(program, home, env, stack, choices):
     return bundle / "Contents/MacOS" / program.name, saved
 
 
-def walk(driver, program, output, home, stack):
+def walk(driver, program, output, home, stack, *, hosted=False):
     releases = Releases(home / "releases")
     releases.publish(1)
     trace = output / "updates.jsonl"
@@ -626,8 +626,14 @@ def walk(driver, program, output, home, stack):
     with click("Manage Instances"):
         observations.observe(wait, "Both commands belong to the older folder", lambda: buttons(presence=True),
                              lambda labels: {reveal, remove} <= set(labels))
-    wait("Finder is in the background", lambda: tool("frontmost") not in ("", "com.apple.finder"))
-    with click(reveal):
+    # AX can press Manage Instances while Finder is still in front. Bring
+    # the library forward and verify its PID before asking Finder to open.
+    if hosted:
+        tool("hid", "focus", manager)
+    else:
+        tool("menu", manager, "Open Library")
+    wait("Library ready to reveal the folder", lambda: enabled(reveal) and tool("focused-window", manager))
+    with observations.pressed(tool, "click", manager, reveal):
         observations.observe(wait, "The row opened the Finder", lambda: tool("frontmost"),
                              lambda app: app == "com.apple.finder")
     tool("menu", manager, "Open Library")
