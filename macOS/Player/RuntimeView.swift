@@ -26,7 +26,7 @@ struct RuntimeView: View {
   @State private var savedSharing: UUID?
   private let bundled = BundledRuntime.current
   private static let teamStatus = SystemSignatures().teamStatus
-  private static let acceptsOwnParts = SystemSignatures().isDevelopmentBuild
+  private static let acceptsOwnParts = RuntimeLabels.current.development
 
   private var imageFolder: Binding<URL?> {
     Binding(get: { session.settings.images }, set: session.chooseImages)
@@ -207,7 +207,7 @@ struct RuntimeView: View {
           }
           if !needsImage {
             path(
-              Self.acceptsOwnParts ? "Android images" : "Android system files", value: imageFolder,
+              RuntimeLabels.current.systemFiles, value: imageFolder,
               empty: session.settings.selection == nil ? nil : "Saved with this instance")
             DataDiskRow(updates: updates) { newDisk }
           }
@@ -254,10 +254,10 @@ struct RuntimeView: View {
       }.disabled(!session.canChangeInstance)
       if session.settings.mode == .managed {
         Section {
-          numeric("Virtual CPUs", value: $session.settings.cpus, unit: "CPUs")
-          numeric("Memory", value: $session.settings.memoryMiB, unit: "MB")
+          numeric(.cpus, value: $session.settings.cpus, unit: "CPUs")
+          numeric(.memory, value: $session.settings.memoryMiB, unit: "MB")
           systemDisplaySize
-          numeric("Refresh rate", value: $session.settings.refreshRate, unit: "Hz")
+          numeric(.refreshRate, value: $session.settings.refreshRate, unit: "Hz")
         } header: {
           Text("Performance and display")
         } footer: {
@@ -399,12 +399,12 @@ struct RuntimeView: View {
   @ViewBuilder private var rendererRow: some View {
     if let bundled {
       builtIn(
-        Self.acceptsOwnParts ? "GPU renderer" : "Graphics",
+        RuntimeLabels.current.graphics,
         value: $session.settings.renderer, folder: true,
         version: bundled.rendererVersion, detail: bundled.rendererBuild,
         canOverride: Self.acceptsOwnParts, software: $session.settings.softwareRendering)
     } else if Self.acceptsOwnParts {
-      path("GPU renderer", value: $session.settings.renderer, optional: true)
+      path(RuntimeLabels.current.graphics, value: $session.settings.renderer, optional: true)
     }
   }
 
@@ -481,8 +481,8 @@ struct RuntimeView: View {
   }
 
   @ViewBuilder private var systemDisplaySize: some View {
-    let width = "System display width"
-    let height = "System display height"
+    let width = RuntimeLabels.Field.displayWidth
+    let height = RuntimeLabels.Field.displayHeight
     let sizes = DisplayPreset.systemSizes
     let selection = Binding<DisplayPreset?>(
       get: {
@@ -518,40 +518,40 @@ struct RuntimeView: View {
   private var newDisk: some View {
     let size = session.settings.dataSizeGiB
     // The disk is configured in whole GiB. Show the same capacity in Finder units
-    // without changing the value or the field name used by validation.
+    // without changing the value used by validation.
     let equivalent: String?
-    if session.invalidNumbers["New data disk"] == nil, size > 0, size <= Int.max >> 30 {
+    if session.invalidNumbers[.newDisk] == nil, size > 0, size <= Int.max >> 30 {
       equivalent = "\(finderSize(size)) in Finder"
     } else {
       equivalent = nil
     }
     return numeric(
-      "New data disk", value: $session.settings.dataSizeGiB, unit: "GiB",
-      label: Self.acceptsOwnParts ? nil : "Storage for apps and data", detail: equivalent)
+      .newDisk, value: $session.settings.dataSizeGiB, unit: "GiB", detail: equivalent)
   }
 
   private func numeric(
-    _ name: String, value: Binding<Int>, unit: String, label: String? = nil, detail: String? = nil
+    _ field: RuntimeLabels.Field, value: Binding<Int>, unit: String, detail: String? = nil
   ) -> some View {
+    let label = RuntimeLabels.current.label(field)
     let text = Binding(
-      get: { session.invalidNumbers[name] ?? String(value.wrappedValue) },
+      get: { session.invalidNumbers[field] ?? String(value.wrappedValue) },
       set: { input in
         guard session.phase == .stopped else { return }
         guard let number = Int(input), number > 0 else {
-          session.invalidNumbers[name] = input
+          session.invalidNumbers[field] = input
           return
         }
-        session.invalidNumbers[name] = nil
+        session.invalidNumbers[field] = nil
         value.wrappedValue = number
       })
     return LabeledContent {
-      TextField(label ?? name, text: text)
+      TextField(label, text: text)
         .labelsHidden().multilineTextAlignment(.trailing).textFieldStyle(.roundedBorder)
         .frame(width: 88)
       Text(unit).foregroundStyle(.secondary).frame(width: 35, alignment: .leading)
     } label: {
       VStack(alignment: .leading, spacing: 2) {
-        Text(label ?? name)
+        Text(label)
         if let detail { Text(detail).font(.callout).foregroundStyle(.secondary) }
       }
     }

@@ -59,7 +59,7 @@ struct ImageSetupView: View {
                 .buttonStyle(.borderedProminent).controlSize(.large)
                 .disabled(
                   currentOffer?.canInstall != true || setup.checking || !session.canChangeInstance
-                    || session.invalidNumbers["New data disk"] != nil)
+                    || session.invalidNumbers[.newDisk] != nil)
             }
             if updates.problem != nil {
               Button("Check Again", action: updates.refresh)
