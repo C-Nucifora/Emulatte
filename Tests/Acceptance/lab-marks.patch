@@ -9,7 +9,7 @@
 +        }
          private boolean mMaskUnknown;
 @@ -73,2 +78,3 @@
-             keys.add(key);
+             keys.put(key.field(), new Origin(session, key.window()));
 +            ++mAdditions;
              if (keys.size() >= 2) {
 @@ -139,2 +145,6 @@

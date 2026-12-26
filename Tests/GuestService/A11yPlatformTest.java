@@ -25,6 +25,8 @@ final class A11yPlatformTest {
             windows();
             restart(false);
             restart(true);
+            replacement(42);
+            replacement(-1);
             reconnect();
             refresh();
             watch();
@@ -237,6 +239,30 @@ final class A11yPlatformTest {
         };
         field.editable = true;
         return field;
+    }
+
+    private static void replacement(int task) throws Exception {
+        AccessibilityNodeInfo root = new AccessibilityNodeInfo(100, 91, "");
+        AccessibilityNodeInfo password = new AccessibilityNodeInfo(100, 92, "private");
+        password.password = true;
+        root.children.add(password);
+        AccessibilityWindowInfo old = new AccessibilityWindowInfo(100, 7, root, task);
+        BRIDGE.windows.put(7, List.of(old));
+        String masked = once();
+        check(masked.contains("snapshot") && !masked.contains("private"));
+
+        // A new process starts numbering views at zero, even with the same task ID.
+        AccessibilityNodeInfo next = new AccessibilityNodeInfo(101, 91, "");
+        next.children.add(new AccessibilityNodeInfo(101, 92, "Send"));
+        BRIDGE.windows.put(7, List.of(new AccessibilityWindowInfo(101, 7, next, task)));
+        String fresh = once();
+        check(fresh.contains("Send") && !fresh.contains("\"password\":true"));
+
+        // A covered window can still return without its password signal.
+        password.password = false;
+        BRIDGE.windows.put(7, List.of(old));
+        String back = once();
+        check(back.contains("snapshot") && !back.contains("private"));
     }
 
     private static void reconnect() throws Exception {
