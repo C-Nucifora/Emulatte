@@ -20,13 +20,7 @@ struct LauncherIdentity {
     }
     guard isPackage else { throw .invalidPackage(package) }
 
-    // The manifest rule: `.Name` and `Name` are relative to the package.
-    var full = activity
-    if activity.hasPrefix(".") {
-      full = package + activity
-    } else if !activity.contains(".") {
-      full = "\(package).\(activity)"
-    }
+    let full = LauncherApp.fullActivity(activity, package: package)
     let isClass = Self.isDottedName(full) { scalar, isFirst in
       scalar == "$" || scalar == "_"
         || (isFirst ? scalar.properties.isXIDStart : scalar.properties.isXIDContinue)
@@ -104,6 +98,12 @@ public struct LauncherApp: Hashable, Sendable {
     self.category = category
     self.versionName = versionName
     self.versionCode = versionCode
+  }
+
+  /// The manifest rule: `.Name` and `Name` are relative to the package.
+  static func fullActivity(_ activity: String, package: String) -> String {
+    if activity.hasPrefix(".") { return package + activity }
+    return activity.contains(".") ? activity : "\(package).\(activity)"
   }
 
   /// What macOS shows. The instance already sets it apart from a Mac app.
