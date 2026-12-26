@@ -23,7 +23,7 @@ struct ControlsEditorView: View {
       notices
     }
     .frame(minWidth: 760, minHeight: 480)
-    .disabled(model.document.pending != nil)
+    .disabled(model.document.pending != nil || model.recording != nil)
     .onChange(of: model.document.hasUnsavedChanges, initial: true) {
       model.window?.isDocumentEdited = model.document.hasUnsavedChanges
     }
