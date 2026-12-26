@@ -65,7 +65,7 @@ enum EngineBinary {
           guard count <= answerBytes else {
             SetupDiagnostics.record(.oversizedReply(version: argument == "--version", limit: answerBytes))
             throw PlayerError(
-              "Emulatte received a reply it couldn’t use while checking Android support. \(RuntimeLabels.report)")
+              "Emulatte received a reply it couldn’t use while checking Android support. \(RuntimeLabels.restartMac)")
           }
         }
         if finished { break }

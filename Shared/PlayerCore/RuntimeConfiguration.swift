@@ -326,7 +326,7 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
     guard runtime.appending(path: "vsock.sock_4294967295").path.utf8.count < 104 else {
       try? FileManager.default.removeItem(at: runtime)
       SetupDiagnostics.record(.temporaryPathTooLong)
-      throw PlayerError("The path to this Mac’s temporary folder is too long to start Android. \(RuntimeLabels.report)")
+      throw PlayerError("The path to this Mac’s temporary folder is too long to start Android. \(RuntimeLabels.restartMac)")
     }
     // The command still takes IMAGES for an installed instance but ignores it.
     let images = images ?? instance

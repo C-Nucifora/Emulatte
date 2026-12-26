@@ -40,7 +40,10 @@ struct InstanceEngineTests {
     let link = folder.appending(path: "temporary")
     try FileManager.default.createSymbolicLink(at: link, withDestinationURL: runtime)
     for path in [instance, runtime, link] {
-      #expect(throws: PlayerError.self) { try InstanceEngine.checkRuntime(path, outside: instance) }
+      let failure = #expect(throws: PlayerError.self) {
+        try InstanceEngine.checkRuntime(path, outside: instance)
+      }
+      #expect(failure?.message.contains(RuntimeLabels.restartMac) == true)
     }
     try InstanceEngine.checkRuntime(folder.appending(path: "instance-2"), outside: instance)
   }
