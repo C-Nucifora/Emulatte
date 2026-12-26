@@ -1,6 +1,6 @@
 """Run the live runner over real sockets and shared memory in Linux CI."""
 
-from contextlib import redirect_stdout
+from contextlib import ExitStack, redirect_stdout
 import io
 import json
 from pathlib import Path
@@ -9,9 +9,10 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from device_common import OPERATIONS
+from device_common import OPERATIONS, SAFE
 from device_state import SETTINGS
 from device_suite import PAGES, Suite, main, parse_args
+from launch_frames import LaunchFrames
 from protocol import Guest, Rejected, receive
 from frames import Unavailable
 from sim import Simulator
@@ -216,9 +217,30 @@ class DeviceTests(unittest.TestCase):
 
     def test_filtered_subscription_sees_first_publication_at_launch(self):
         self.start(faults={"idle"})
-        rows = self.run_suite("--timeout", "1")
-        self.assertEqual(rows["engine.subscribe.port"]["status"], "pass")
-        self.assertEqual(rows["launch"]["status"], "pass")
+        args = parse_args(["--runtime", str(self.root), "--output", str(self.report), "--timeout", "1"])
+        self.report.mkdir()
+        suite = Suite(args, self.sim)
+        publish = self.sim.event
+        subscriptions = []
+
+        def first_layout(line):
+            if line.startswith("frames "):
+                subscriptions.extend(self.sim.subscribers.values())
+            publish(line)
+
+        with ExitStack() as stack, redirect_stdout(self.output), \
+                patch("launch.observe", LaunchFrames(self.sim).observe), \
+                patch.object(self.sim, "event", first_layout):
+            suite.connect(stack)
+            suite.list_apps()
+            suite.send(f"display {suite.port} 96 80 60")
+            suite.display = suite.mode(96, 80)
+            self.assertEqual(self.sim.screens[suite.port].sequence, 0)
+            suite.check("engine.subscribe.port", SAFE, "only requested port", suite.filtered)
+            suite.unplug(True)
+        self.assertIn({suite.port}, subscriptions)
+        self.assertEqual({r["check"]: r["status"] for r in suite.rows},
+                         {"engine.subscribe.port": "pass", "launch": "pass"}, self.output.getvalue())
 
     def test_host_fields_come_from_contract(self):
         self.start()

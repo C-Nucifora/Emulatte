@@ -1,4 +1,6 @@
+from contextlib import redirect_stdout
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -8,8 +10,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from emulatte_acceptance import CHECKS, Run, parse_args, selected
+from emulatte_acceptance import CHECKS, Run, main, parse_args, selected
 from frames import Unavailable
+from launch_frames import LaunchFrames
 from sim import Screen, Service, Simulator
 
 SCRIPT = Path(__file__).with_name("emulatte_acceptance.py")
@@ -37,6 +40,20 @@ class AcceptanceTests(unittest.TestCase):
         self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
         self.assertTrue((self.output / "report.md").is_file())
         return json.loads((self.output / "report.json").read_text())
+
+    def failed_input(self, check):
+        # Keep the socket limit for missing input feedback. Launch uses
+        # scripted frame times so it cannot consume the visibility interval.
+        output = io.StringIO()
+        with redirect_stdout(output), patch("launch.observe", LaunchFrames(self.sim).observe):
+            status = main(["--runtime", str(self.runtime), "--output", str(self.output),
+                           "--size", "96x80", "--timeout", "0.25", "--startup-timeout", "1",
+                           "--allow-accessibility", check])
+        self.assertEqual(status, 1, output.getvalue())
+        self.assertTrue((self.output / "report.md").is_file())
+        report = json.loads((self.output / "report.json").read_text())
+        self.assertEqual(report["checks"]["cleanup"]["status"], "pass", output.getvalue())
+        return report
 
     def need_ring(self):
         try:
@@ -317,12 +334,16 @@ class AcceptanceTests(unittest.TestCase):
         def ignore_touch(line):
             if line.startswith("touch"):
                 self.sim.commands.append(line)
+                if line != "touch 1":
+                    self.sim.paint(self.sim.screens[1])
             else:
                 original(line)
 
         with patch.object(self.sim, "command", ignore_touch):
-            report = self.run_cli("--timeout", "0.25", "tap", expected=1)
+            report = self.failed_input("tap")
+        self.assertEqual(report["checks"]["picture"]["status"], "pass")
         self.assertEqual(report["checks"]["tap"]["status"], "fail")
+        self.assertIn("Waiting for engine event", report["checks"]["tap"]["detail"])
         self.assertIn("touch 1", self.sim.commands)
         self.assertFalse(self.sim.screens)
 
@@ -366,8 +387,9 @@ class AcceptanceTests(unittest.TestCase):
     def test_transition_alone_never_reaches_input(self):
         self.need_ring()
         self.sim.faults.add("frozen")
-        report = self.run_cli("--allow-accessibility", "--timeout", "0.25", "type", expected=1)
+        report = self.failed_input("type")
         self.assertEqual(report["checks"]["frame"]["status"], "fail")
+        self.assertIn("No sustained app picture", report["checks"]["frame"]["detail"])
         for name in ("picture", "tap", "type"):
             self.assertEqual(report["checks"][name]["status"], "skip")
         self.assertFalse(any(c.startswith(("touch", "key")) for c in self.sim.commands))
@@ -375,8 +397,10 @@ class AcceptanceTests(unittest.TestCase):
     def test_acknowledged_keys_without_visible_text_fail(self):
         self.need_ring()
         self.sim.faults.add("ignore_keys")
-        report = self.run_cli("--allow-accessibility", "--timeout", "0.25", "type", expected=1)
+        report = self.failed_input("type")
+        self.assertEqual(report["checks"]["tap"]["status"], "pass")
         self.assertEqual(report["checks"]["type"]["status"], "fail")
+        self.assertIn("Waiting for snapshot after seq=1", report["checks"]["type"]["detail"])
         self.assertIn("key 18 0", self.sim.commands)
 
     def test_zero_duration_does_not_pass_pause(self):
