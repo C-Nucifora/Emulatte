@@ -4,13 +4,18 @@ what the README promises. See update_model.py for the rules and update_search.py
 There is no list of known failures. The search prints each broken rule with the shortest
 steps that show it."""
 
+import ast
+import contextlib
+import io
 import os
 from pathlib import Path
 import random
+import re
 import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 import update_machines
 from update_model import Violation
@@ -19,6 +24,26 @@ import update_search
 HERE = Path(__file__).resolve().parent
 # Only a safety net. Whoever reaches it has to lower the bounds in update_search.py.
 LIMIT = 240
+
+
+class PlantedFault(update_machines.Simulator):
+    """The simulator with a fault put in on purpose. A folder that somebody moves away in the
+    middle of a confirm loses its userdata.img at the new place.
+
+    Only test_what_is_printed_can_be_run_again uses it. It is here and not beside the other
+    machines, so that neither the search nor the UI smoke test can choose it."""
+
+    confirming = False
+
+    def do(self, command, cut=None, during=None):
+        self.confirming = command.startswith("confirm ")
+        return super().do(command, cut, during)
+
+    def one(self, words):
+        answer = super().one(words)
+        if self.confirming and words[0] == "move" and answer.startswith("ok"):
+            (self.world / words[2] / "userdata.img").unlink()
+        return answer
 
 
 @unittest.skipUnless(sys.platform == "linux", "needs Linux")
@@ -132,10 +157,23 @@ class SearchTests(unittest.TestCase):
                         break
 
     def test_what_is_printed_can_be_run_again(self):
-        """Also what somebody else does in the middle of an operation. Outside the promise, so it stays that way."""
-        steps = [("start", "a"), ("update", "a"), ("copy", "a", "b"), ("confirm", "a", "while", 2, "move a/disks-1 b/disks-11")]
-        found = update_search.run(steps, self.simulator)
-        self.assertEqual([(violation.rule, violation.inside, violation.steps) for violation in found], [("P1", False, steps)])
+        """The search finds the planted fault, and the steps that it prints show it again."""
+        # Only what somebody else does during an operation, from one beginning.
+        bounds, output = update_search.Bounds((), 0, 0), io.StringIO()
+        with unittest.mock.patch.object(update_search, "DURING", ((*update_search.WAITS, *update_search.COPY),)):
+            results = update_search.search(PlantedFault, bounds, 1, lambda text: None)
+        with contextlib.redirect_stdout(output):
+            update_search.report("planted", results)
+        printed = re.findall(r"^planted: (P\d) ([^:]+): ([^\n]+)\n    (\[.*?\])$", output.getvalue(), re.M | re.S)
+        lost = "a folder that was moved away during confirm lost files at its new place"
+        self.assertEqual([found[:3] for found in printed], [("P1", "outside the promise", lost)], output.getvalue())
+        steps = ast.literal_eval(printed[0][3])  # as --steps reads them
+        self.assertIn("while", steps[-1])
+        with update_search.world(PlantedFault) as planted:
+            again = update_search.run(steps, planted)
+        self.assertEqual([(violation.rule, violation.inside, violation.text, violation.steps) for violation in again],
+                         [("P1", False, lost, steps)])
+        self.assertEqual(update_search.run(steps, self.simulator), [], "without the fault nothing breaks")
 
     def test_steps_are_shortened_to_what_matters(self):
         real, update_search.REAL = update_search.REAL, self.simulator
