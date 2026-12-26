@@ -28,6 +28,9 @@ WRITTEN = ("userdata.img", "metadata.img", "misc.img")  # by what stands in for 
 DATA = WRITTEN + ("frp.img",)
 MANIFEST = "instance.manifest"
 KEY, OTHER_KEY = "ours", "theirs"
+# Words that say nothing by themselves, only where they come again: inodes, whatever an engine
+# makes up at random, and what the starts wrote.
+LONG = re.compile(r"\b(?:[0-9a-f]{10,}|start-\d+)\b")
 NEWEST = 9
 
 # What a step is. All of them are inside the README's promise. "engine" steps can end with the
@@ -288,7 +291,10 @@ class World:
         return min(self.told("a", "b"), self.told("b", "a"))
 
     def told(self, *order):
-        label, tags, text = {}, set(), {}
+        label, tags, text, long = {}, set(), {}, {}
+
+        def words(content):
+            return LONG.sub(lambda found: long.setdefault(found[0], f"w{len(long)}"), content)
         for x, name in zip(order, "xy"):
             if x in self.place:
                 label[self.place[x].who] = name
@@ -296,10 +302,15 @@ class World:
                     label[disks.who] = f"{name}{number}"
                     tags.add(disks.release())
         rank = {tag: str(position) for position, tag in enumerate(sorted(tag for tag in tags if tag))}
+
         def data(value):
             if value and value not in text:
                 text[value] = f"d{len(text)}"
             return text.get(value, "")
+
+        def manifest(content):
+            return words(self.machine.normal(content, lambda inode: label.get(self.names.get(inode), "gone"), rank))
+
         def folder(disks):
             if disks.release() and disks.data() is not None:
                 state = f"{rank[disks.release()]} {data(disks.data())}"
@@ -308,8 +319,9 @@ class World:
                 # what may happen to it, only whether some of each kind are.
                 state = "part " + " ".join(str((any(name in disks.files for name in kind), all(name in disks.files for name in kind)))
                                            for kind in (IMAGES, DATA))
-            others = sorted(name for name in disks.files if name not in IMAGES + DATA)
-            return f"{state} {others} holds {data(self.book.holds.get(disks.who))} written {data(self.book.written.get(disks.who))}"
+            others = sorted(f"{name}={words(content)}" for name, (_, content) in disks.files.items() if name not in IMAGES + DATA)
+            holds, written = (data(known.get(disks.who)) for known in (self.book.holds, self.book.written))
+            return f"{state} {others} holds {holds} written {written}"
         lines = []
         for x in order:
             place = self.place.get(x)
@@ -318,7 +330,7 @@ class World:
                 continue
             record = self.book.record.get(place.who)
             lines += [
-                self.machine.normal(place.manifest, lambda inode: label.get(self.names.get(inode), "gone"), rank) if place.manifest is not None else "none",
+                manifest(place.manifest) if place.manifest is not None else "none",
                 *(f"{number} {folder(disks)}" for number, disks in sorted(place.disks.items())),
                 " ".join(sorted(re.sub(r"\d+", "#", name) for name in (*place.files, *place.odd))),
                 f"{self.mismatch(x)} {place.who in self.book.touched} {sorted(record.live) if record else None}",
@@ -326,8 +338,8 @@ class World:
             ]
             if x in self.saved:
                 record = self.book.saved[x]
-                lines.append("saved " + self.machine.normal(self.saved[x], lambda inode: label.get(self.names.get(inode), "gone"), rank)
-                             + f" {sorted(record.live)} {sorted((number, label.get(who, 'gone')) for number, who in record.disks.items())}")
+                folders = sorted((number, label.get(who, "gone")) for number, who in record.disks.items())
+                lines.append(f"saved {manifest(self.saved[x])} {sorted(record.live)} {folders}")
         return "\n".join(lines)
 
     def look(self):
@@ -353,9 +365,9 @@ class World:
         """Whether the step has what it needs here. When steps before it are left out, it may not."""
         kind, *rest = step
         names = [name for name in rest if name in ("a", "b")]
-        if kind in ("copy", "swap", "manifest", "older", "exchange") or kind.startswith("confirm-"):
-            if names and names[0] not in self.place or kind in ("swap", "manifest", "exchange", "confirm-swap", "confirm-exchange") and len(self.place) < 2:
-                return False
+        both = kind in ("swap", "manifest", "exchange", "confirm-swap", "confirm-exchange")
+        if both and len(self.place) < 2 or (both or kind in ("copy", "older")) and names and names[0] not in self.place:
+            return False
         if kind == "manifest":
             return self.place[rest[0]].manifest is not None
         if kind in ("swap", "confirm-swap"):
