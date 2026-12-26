@@ -466,7 +466,7 @@ These are ours. The last line on standard error starts with `error:`.
 | 81 | `error: instance: busy: <reason>` | An engine or an update holds the instance |
 | 81 | `error: instance: none: <reason>` | `update` or `--revert` without an instance |
 | 81 | `error: instance: old-layout: <reason>`, or `new-layout`, or `damaged` | The instance can't start. See [state](#the-state-of-an-instance). Nothing was removed or changed |
-| 81 | `error: instance: replaced: <reason>` | A `disks-` folder of a release is not the folder that the engine made. Nothing was removed or changed. Put the right folder back, or restore the whole instance |
+| 81 | `error: instance: replaced: <reason>` | The instance's folders are not the ones on its record: it was copied, restored or put together by hand, or a `disks-` folder was swapped. Nothing was removed, emptied or written. [`adopt`](#take-an-instance-as-it-is) takes it as it is, once a person has said so |
 | 81 | `error: instance: leftover: <reason>` | A `disks-` folder that the instance gave up is still there, and is another folder than the one on record. The engine did not remove it. Look at what it holds and move it out of the instance |
 | 82 | `error: android: wipe: <reason>` | Android asked to erase its data while an update is pending |
 
@@ -610,6 +610,7 @@ Turn an app feature on because the engine lists its word, not because of a versi
 | `data-size` | `--data-size-gib` |
 | `guarded-revert` | `started` in `state`, `--if-unstarted` and `not-unused`. Only in `avo-vmm` |
 | `guest-shutdown` | `SIGTERM` and the end of the parent process ask Android's guest service to shut down |
+| `instance-adopt` | `avo-vmm adopt`, and an engine that takes no instance as it finds it: a copy or a restore is `replaced` until then |
 | `instance-held` | `held=yes` in `state`, the lock on the instance folder, and an engine that reaches the instance through the folder it has open, wherever that folder is moved. `update-confirm` waits for Android with it |
 | `instance-state` | `avo-vmm state`, `--label` and exit 81. See [Instance storage](#instance-storage) |
 | `live-microphone` | `microphone on` reaches a recording that is already running |
@@ -823,21 +824,31 @@ Nothing in an instance depends on where its folder is. Move it while the engine 
 
 So when a folder is moved under a running engine, or another instance is put in its place, the engine goes on in the folder it opened. It counts its start there, confirms there and removes the old disks there. Whatever has the path now is not touched, whether it is a folder or a link to one on another volume. A `disks-<n>` name that has become a link is not followed either: the engine removes nothing through it and calls the instance `damaged` at the next look. After `update` and `--revert`, the state line is that of the folder they changed. Before Android starts again after a guest restart, the engine checks that the manifest is the one it wrote last and that the disks it has open still have their name, and ends if not.
 
+**What the engine promises.** It defends an instance against three things:
+
+- a crash or a power cut at any moment;
+- the whole instance folder being moved, renamed or replaced, while an engine runs or between runs;
+- a `disks-<n>` folder being replaced, removed or added as a unit between two operations of the engine. That includes an instance that was put together by hand or restored in part.
+
+It does not promise to be right while another program changes files inside an instance during one operation of the engine. The engine's locks are the contract. A program that cooperates takes them. One that does not can remove the data itself, and no check in the engine changes that. Within one operation the engine still looks again right before each thing it removes, because that costs nothing.
+
 **The engine removes, empties, renames or overwrites nothing unless it holds the folder open and has it on record.** The manifest records the inode of the instance's own folder and of every `disks-<n>` folder when the engine makes it. Right before each step that destroys something, the engine compares the folder it has open with that record, on the open folder and on the instance's own volume. What fails the comparison stays exactly as it is, and the engine says so with a word of its own:
 
 | Step | What is compared | If it differs |
 |---|---|---|
-| A start | Every release's folder with the record | `state=damaged reason=replaced-disks`, exit 81 `replaced` |
+| A start, an `update`, a `--revert`, `state` | The instance's own folder and every release's folder with the record | `state=damaged reason=replaced-disks`, exit 81 `replaced`. Nothing is removed, emptied or written |
 | `update-confirm` | The folder Android runs from and the folder that goes, each with the one this engine opened | `error replaced: <reason>`. Still `pending`, nothing removed |
 | `--revert`, with or without `--if-unstarted` | Both folders with the record when the command opens them, and again after the old system is verified | Exit 81 `replaced`, or 80 `not-unused` with `--if-unstarted`. Nothing removed |
-| Removing a folder that the manifest gave up | The folder under that name, opened through no link, with the record. It is emptied through the open folder, and its name is removed last by a call that takes only an empty folder | `state=damaged reason=leftover-disks`, exit 81 `leftover`. The folder and the manifest stay |
+| Removing a folder that the manifest gave up | The folder under that name, opened through no link, with the record. It is emptied through the open folder, and its name is removed last by a call that takes only an empty folder. Before each file that goes, the release that stays has to be where the record says, and for `--if-unstarted` no mark that Android ran may have come | `state=damaged reason=leftover-disks`, exit 81 `leftover`. The folder and the manifest stay. If the release that stays is gone, nothing is removed |
 | Cleaning up after a start or an update that failed | Only a folder that this run made and put on record. A folder that took the number first makes the creation fail and stays | As above |
 
-A new folder is made under a name of its own, opened there, and then given its name by a rename that replaces nothing. So the engine knows which folder it made, whatever has the name afterwards. One case needs no record: an empty folder under a number that the manifest reserved is removed, because that loses nothing.
+A new folder is made under a name of its own, opened there, and then given its name by a rename that replaces nothing. So the engine knows which folder it made, whatever has the name afterwards. A folder under a number that the manifest reserved, and on nobody's record, goes only by a call that takes an empty folder. The engine never lists it and never empties it.
 
 A `leftover` folder uses space until somebody deals with it. The engine never decides that. Move the `disks-<n>` folder out of the instance, or delete it after a look. The next start then drops the mark and goes on. An app can show the folder and offer both.
 
-A copy or a restore of a whole instance has new inodes throughout, also for the instance's own folder. The engine sees that at the next start or update and puts the folders on record as they are, once. A folder that the manifest had given up keeps no record through that, so it becomes a `leftover`. A restore that puts files back into the same folder, as `rsync` does, gives `replaced`: restore into a new folder instead.
+**The engine takes no instance as it finds it.** A copy or a restore has new inodes, in whole or in part, and so does an instance put together from the folders of two. All of them are `replaced`, whatever their files say, and stay so until [`adopt`](#take-an-instance-as-it-is). That holds for a restore into the same folder too: the engine can't tell it from a swapped folder, and doesn't try.
+
+An instance from an engine before layout 2 has no record. With one release, the first operation that goes ahead puts its folder on record; an operation that is refused leaves the manifest as it was. With an update that waits there are two folders and nothing that says which is whose, so it is `replaced` as well.
 
 Sockets are the one thing an engine makes by a path, because macOS has no call that takes a folder for it. So a start needs `--runtime`, and refuses one that is the instance's folder or inside it. The engine keeps the runtime folder open. Before it binds a socket it removes what an earlier engine left under that name, through the open folder and only if it is a socket. Anything else there is an error and stays.
 
@@ -883,7 +894,7 @@ A start, an `update` or a `--revert` that ends with 81 for one of the last three
 | `data-size` | Bytes of `userdata.img` |
 | `clone` | Whether the volume can clone files. An instance on one that can't does not update |
 | `held` | `yes` at the end of the line while an engine, an `update` or a `--revert` holds the instance. Not there otherwise, and never from an engine that doesn't list `instance-held`. It is true for the moment of the answer |
-| `reason` | `no-manifest`, `manifest` for one that is unreadable, `disks` for one that is missing or has another size, `unknown-disks` for a folder the manifest doesn't account for, `replaced-disks` for a release's folder that is not the one on record, `leftover-disks` for a folder that the instance gave up and that is another one now |
+| `reason` | `no-manifest`, `manifest` for one that is unreadable, `disks` for one that is missing or has another size, `unknown-disks` for a folder the manifest doesn't account for, `replaced-disks` for an instance whose folders are not the ones on record, `leftover-disks` for a folder that the instance gave up and that is another one now |
 
 Ignore keys you don't know.
 
@@ -914,9 +925,26 @@ end 1f0c
 
 Digests are cut short here. The first line has the version of the layout. `state` is `new`, `confirmed` or `pending` with the count of `attempts`. `last` is the highest folder number ever used, so a number never comes back. `making 2` names a folder that is not finished and `dropping 1` one that is going away. They come after `last`, and the engine may remove those two. `state new` with `making 1` is a first install under way, which the command `state` reports as `none`. `current` and `previous` name the folders, and `previous` is there only while an update waits. A `disks` line has the number, label, vbmeta digest, Android version and the patch levels of system, vendor and boot, or four `-` where the images don't say. The older folder comes first. `boot` is `orange`, or `green` with the digest of the key. `size` has the four data disks in this order. `rollback` has one line for each location. `end` is the SHA-256 of every byte before that line.
 
-`folder` is the inode of the instance's own folder, and each `inode` line that of a `disks-<n>` folder, from when the engine made it. They come with layout 2. The engine reads a manifest of layout 1, which has neither, and writes it as layout 2 at the next start, update or going back. An engine from before layout 2 calls such an instance `new-layout` and leaves it alone, so an instance does not go back to an older engine.
+`folder` is the inode of the instance's own folder, and each `inode` line that of a `disks-<n>` folder, from when the engine made it. They come with layout 2. The engine reads a manifest of layout 1, which has neither, and writes it as layout 2 at the next start, update or going back. An engine from before layout 2 calls such an instance `new-layout` and leaves it alone, so an instance does not go back to an older engine. `making 2` has an `inode` line of its own once the folder is made.
 
 The engine takes a manifest only if it would write the same bytes itself. So a wrong sum, a missing line, a line it doesn't know and a number written another way all mean `damaged`. So do an Android version with anything but digits and dots, a patch level that is no date and a rollback location with anything but letters, digits and `_`. A higher version in the first line means `new-layout`. The engine replaces the file with a synced copy and one rename, and never edits it.
+
+#### Take an instance as it is
+
+```sh
+build/Engine/avo-vmm adopt --instance DIR --avb-key FILE [--avb-min-rollback INDEX]
+```
+
+`adopt` puts the instance's own folder and the folder of each release on record, whichever folders those are. Nothing else does that. Use it only with an engine that lists `instance-adopt`, with a stopped engine, and only after a person has said that this is their instance: the engine can't know. An app shows where the folder is and what `state` would say, asks, and then calls it.
+
+It checks first what can be checked, and changes nothing if one of these fails:
+
+- the manifest is of this engine's layouts and fits the folders that are there (81 with `damaged`, `old-layout` or `new-layout`);
+- every disk is there at its size (81 `damaged`);
+- the boot state and key are the instance's (79);
+- the images of each release are signed with the key and are the release that the manifest names (78).
+
+Then it writes the manifest in layout 2 and prints the new `state` line. A folder that the manifest had given up is on no record afterwards. The engine keeps it, and the instance is `leftover` until somebody moves that folder out. An instance that is already on record prints its state and changes nothing but the manifest's bytes.
 
 #### Update an instance
 
