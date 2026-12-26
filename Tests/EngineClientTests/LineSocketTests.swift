@@ -47,40 +47,22 @@ struct LineSocketTests {
   }
 
   @Test func anUnterminatedOutputReplyCannotGrowWithoutBound() async throws {
-    let listener = try openControlSocket(at: path)
-    defer {
-      close(listener)
-      unlink(path)
-    }
-    let control = try EngineControl(socketPath: path)
-    defer { control.close() }
-    let peer = try acceptPeer(listener)
-    defer { close(peer) }
-
-    // A blocking receive must not occupy the executor that sends the command.
-    @Sendable func answer(_ data: Data) async throws -> String {
-      try await withCheckedThrowingContinuation { continuation in
-        DispatchQueue.global().async {
-          continuation.resume(with: Result {
-            let line = try readLine(from: peer)
-            try writeAll(data, to: peer)
-            return line
-          })
+    let commands = try await withControlPeer(
+      at: path,
+      script: { peer in
+        let query = try readLine(from: peer)
+        try writeAll(Data(repeating: 65, count: OutputLevel.replyBytes + 1), to: peer)
+        let pause = try readLine(from: peer)
+        try writeAll(Data("rest of rejected line\nok\n".utf8), to: peer)
+        return [query, pause]
+      },
+      test: { control in
+        try await #require(throws: EngineError.protocolViolation(line: "Reply too long")) {
+          try await control.outputLevel()
         }
-      }
-    }
-
-    async let query = answer(Data(repeating: 65, count: OutputLevel.replyBytes + 1))
-    await #expect(throws: EngineError.protocolViolation(line: "Reply too long")) {
-      try await control.outputLevel()
-    }
-    let first = try await query
-    #expect(first == "output-level")
-
-    async let pause = answer(Data("rest of rejected line\nok\n".utf8))
-    try await control.perform(.pause)
-    let second = try await pause
-    #expect(second == "pause")
+        try await control.perform(.pause)
+      })
+    #expect(commands == ["output-level", "pause"])
   }
 
   @Test func aMalformedFeatureReplyFailsTheQuery() async throws {
