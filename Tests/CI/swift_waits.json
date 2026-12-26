@@ -9,14 +9,6 @@
       "let frames: [Frame] = try await withCheckedThrowingContinuation { continuation in"
     ]
   },
-  "Tests/CaptureTests/RecorderTests.swift": {
-    "Thread.sleep": [
-      "Thread.sleep(forTimeInterval: 0.005)"
-    ],
-    "withCheckedContinuation": [
-      "await withCheckedContinuation { done in"
-    ]
-  },
   "Tests/EngineClientTests/SurfaceBacklogTests.swift": {
     "withCheckedContinuation": [
       "while case .success(let event?) = await withCheckedContinuation({ mailbox.take($0) }) {"
@@ -36,20 +28,12 @@
     "DispatchSemaphore.wait": [
       "gate.wait()",
       "gate.wait()",
-      "gate.wait()",
-      "if returned.wait(timeout: .now() + 45) == .timedOut { gate.signal() }"
+      "gate.wait()"
     ],
     "withCheckedContinuation": [
       "await withCheckedContinuation { continuation in",
       "await withCheckedContinuation { continuation in",
-      "await withCheckedContinuation { continuation in",
-      "await withCheckedContinuation { continuation in",
       "await withCheckedContinuation { continuation in"
-    ]
-  },
-  "Tests/GameControlsTests/ProfileStoreTests.swift": {
-    "withCheckedThrowingContinuation": [
-      "try await withCheckedThrowingContinuation { done in"
     ]
   },
   "Tests/LauncherTests/LauncherCleanupTests.swift": {
@@ -58,10 +42,6 @@
     ]
   },
   "Tests/LauncherTests/LauncherFolderTests.swift": {
-    "DispatchSemaphore.wait": [
-      "try #require(done.wait(timeout: .now() + .milliseconds(1)) == .timedOut,",
-      "try #require(done.wait(timeout: deadline) == .success,                           )"
-    ],
     "usleep": [
       "usleep(300_000)"
     ]
@@ -70,11 +50,6 @@
     "DispatchSemaphore.wait": [
       "semaphore.wait()"
     ],
-    "withCheckedContinuation": [
-      "await withCheckedContinuation { continuation in"
-    ]
-  },
-  "Tests/LifecycleTests/DelayedProgressTests.swift": {
     "withCheckedContinuation": [
       "await withCheckedContinuation { continuation in"
     ]

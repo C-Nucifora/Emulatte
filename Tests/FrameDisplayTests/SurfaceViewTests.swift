@@ -341,7 +341,7 @@ struct SurfaceViewTests {
   /// It says nothing about later draws or completion on the GPU.
   private func drainRenders() async throws {
     try await bounded { @MainActor in
-      await withCheckedContinuation { continuation in
+      await withCheckedContinuation { continuation in // test-wait-ok The enclosing bounded call ends this.
         view.lendNewestFrame { _ in continuation.resume() }
       }
     }
@@ -593,12 +593,12 @@ struct SurfaceViewTests {
       // defer above could never run. A thread of its own lets the draw go.
       let returned = DispatchSemaphore(value: 0)
       Thread.detachNewThread {
-        if returned.wait(timeout: .now() + 45) == .timedOut { gate.signal() }
+        if returned.wait(timeout: .now() + 45) == .timedOut { gate.signal() } // test-wait-ok Only the thread made for this waits.
       }
       let start = ContinuousClock.now
       view.blank()
       // Give a detach posted straight to the main queue a chance to run.
-      await withCheckedContinuation { continuation in
+      await withCheckedContinuation { continuation in // test-wait-ok The main queue resumes this, and the test runs there.
         DispatchQueue.main.async { continuation.resume() }
       }
       returned.signal()

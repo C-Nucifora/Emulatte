@@ -200,7 +200,7 @@ struct RecorderTests {
   @discardableResult
   private func onOwnThread(_ body: @escaping @Sendable () -> Void) async throws -> Duration {
     try await bounded {
-      await withCheckedContinuation { done in
+      await withCheckedContinuation { done in // test-wait-ok Bounded, and another thread does the blocking.
         Thread.detachNewThread {
           let start = ContinuousClock.now
           body()
@@ -231,7 +231,7 @@ struct RecorderTests {
     try await onOwnThread {
       while recorder.isRecording {
         if gate.value { return }  // The test gave up.
-        Thread.sleep(forTimeInterval: 0.005)
+        Thread.sleep(forTimeInterval: 0.005) // test-wait-ok Polls on its own thread until the gate opens.
       }
       try? late.withFrame { try recorder.append($0, at: 3) }
     }

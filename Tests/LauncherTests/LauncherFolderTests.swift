@@ -38,7 +38,7 @@
         }
         let deadline = DispatchTime.now() + .seconds(45)
         while try !openedAgain(folder) {
-          try #require(done.wait(timeout: .now() + .milliseconds(1)) == .timedOut,
+          try #require(done.wait(timeout: .now() + .milliseconds(1)) == .timedOut, // test-wait-ok Its own thread signals, and the deadline ends the poll.
             "The call ended before the folder was unlocked.")
           try #require(DispatchTime.now() < deadline, "The call never opened the folder.")
         }
@@ -49,7 +49,7 @@
         usleep(300_000)
         let changed = Result { try change() }
         flock(folder, LOCK_UN)
-        try #require(done.wait(timeout: deadline) == .success, "The call did not finish.")
+        try #require(done.wait(timeout: deadline) == .success, "The call did not finish.") // test-wait-ok Its own thread signals, and the deadline ends this.
         try changed.get()
         // Stop here if it isn't free, or the next call would wait for it forever.
         try #require(flock(folder, LOCK_EX | LOCK_NB) == 0, "The call still has the lock.")

@@ -302,7 +302,7 @@ struct ProfileStoreTests {
     let mine = profile("Mine")
     let package = self.package
     let read = try await bounded {
-      try await withCheckedThrowingContinuation { done in
+      try await withCheckedThrowingContinuation { done in // test-wait-ok Bounded, and another thread blocks.
         Thread.detachNewThread {
           let read = Result { try store.userProfile(for: package) }
           // Saving puts a good file in its place, as for any damaged one.
