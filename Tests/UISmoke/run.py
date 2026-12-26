@@ -210,8 +210,9 @@ def exercise(driver, output, home, stack, send_input):
     def close_library():
         # The library's title follows the page it shows.
         titles, _ = state()
-        title, = (title for title in titles if title != system)
-        tool("close", manager, title)
+        library = [title for title in titles if title != system]
+        check(len(library) == 1, f"Expected one library window, got {titles}")
+        tool("close", manager, library[0])
 
     def texts(label):
         return json.loads(tool("texts", running[label].pid))
