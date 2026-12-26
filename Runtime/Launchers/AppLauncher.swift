@@ -151,12 +151,16 @@ public enum AppLauncher {
   ) -> [URL] {
     lazy var program = try? LauncherProgram(contentsOf: executable)
     var changed: [URL] = []
-    for url in bundles(in: directory) {
-      // Finishes the launcher at hand. A bundle is never left half written.
+    guard isWanted(), (try? FileStatus(directory))?.kind == S_IFDIR else { return [] }
+    for name in names(in: directory) {
       guard isWanted() else { break }
-      guard let program else { return [] }
-      let launcher = try? repair(url, in: directory, program: program, mac: mac)
-      if let launcher, launcher.changed { changed.append(launcher.url) }
+      for url in bundles(inFolder: directory.appending(path: name)) {
+        // Finishes the launcher at hand. A bundle is never left half written.
+        guard isWanted() else { return changed }
+        guard let program else { return [] }
+        let launcher = try? repair(url, in: directory, program: program, mac: mac)
+        if let launcher, launcher.changed { changed.append(launcher.url) }
+      }
     }
     return changed
   }

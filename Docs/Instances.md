@@ -173,6 +173,8 @@ A launcher that hears nothing from Emulatte for 10 seconds says so in its waitin
 
 With one instance, launchers have the app's plain name. If another instance already has a launcher for the same app, the later one shows its instance in brackets, as in "Notes (Work)", and has a coloured dot on its icon. It keeps both if the first launcher goes away. After a rename, the new name appears the next time Android lists its apps. Two instances whose names look the same also show the first characters of their IDs.
 
+If a Mac app has the same name, the launcher shows "(Android)" after its own. Emulatte looks through the Mac's apps for up to 5 seconds, because a network volume may not answer. Names it didn't reach count as unknown. A launcher that exists keeps the name it has, and a new one starts with the plain name. Emulatte compares them again when it next opens.
+
 ### Clean-up
 
 When Android next lists its apps, Emulatte tries to move the launchers of instances that are gone to the Trash. That includes duplicates in the same folders. Right before each move it checks again that the instance is still gone. If a launcher can't be moved, it tries again with a later list, when you open Emulatte and when you quit it. Android doesn't have to run for that. Quitting waits up to 5 seconds for it, and until then nothing can start Android again. Remove All Data first stops a clean-up and the repair of launchers after the launcher at hand, and goes on once they have stopped. If you cancel it, they start again. An instance folder that can't be read is not gone.
