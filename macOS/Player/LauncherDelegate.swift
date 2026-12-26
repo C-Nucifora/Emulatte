@@ -345,6 +345,8 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
       wakeReply = nil
       center.removeObserver(self)
     }
+    // The stream stays open for as long as this asks. A question ignores the
+    // answers that it already shows.
     var iterator = replies.makeAsyncIterator()
     var answer = await iterator.next()
     while let reply = answer, isOld(reply) { answer = await iterator.next() }
@@ -488,7 +490,6 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
       wakeReply?.yield(.switching(to: target))
     default: wakeReply?.yield(.failed)
     }
-    wakeReply?.finish()
   }
   @objc private func managerExited(_ note: Notification) {
     guard let manager,
