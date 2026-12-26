@@ -465,6 +465,66 @@ final class A11yTreeTest {
                 check(body.contains("\"password\":true"));
             }
         });
+        test("Compose: an accepted password stays masked across a quick focus change", () -> {
+            for (boolean animated : List.of(false, true)) {
+                for (boolean cut : List.of(false, true)) {
+                    A11yIds ids = new A11yIds();
+                    A11ySchedule schedule = new A11ySchedule(0);
+                    A11yEditor.start(7, 0x8081);
+                    for (int now : new int[] {0, 300, 400, 500, 1000}) {
+                        if (now == 300 && !animated) {
+                            continue;
+                        }
+                        if (now == 500) {
+                            A11yEditor.start(7, 0x8001);
+                            schedule.editorChanged(now);
+                        }
+                        schedule.changed(now);
+                        A11yNode password = text(3, "LabOnly729");
+                        password.description = password.error = "LabOnly729";
+                        password.children.add(text(6, "LabOnly729"));
+                        A11yNode ordinary = text(5, "email");
+                        password.compose = ordinary.compose = true;
+                        password.editable = ordinary.editable = true;
+                        password.focused = now < 400;
+                        ordinary.focused = !password.focused;
+                        A11yNode root = window(password, ordinary);
+                        root.focused = true;
+                        A11yRead read = schedule.begin(7, now);
+                        A11ySchedule.Work work = schedule.take(now);
+                        String body = A11yJson.body(read.build(List.of(root), ids, cut));
+                        check(read.accept(schedule, work, ids, now));
+                        check(!body.contains("LabOnly729") && password.isSecret());
+                        if (now >= 500) {
+                            check(body.contains("email") && !ids.isSecret(ordinary));
+                        }
+                        schedule.finished(now);
+                    }
+                    A11yEditor.current().finish();
+                }
+            }
+        });
+        test("Compose: rejected and ambiguous reads do not mark ordinary fields", () -> {
+            for (boolean ambiguous : List.of(false, true)) {
+                A11yIds ids = new A11yIds();
+                A11ySchedule schedule = new A11ySchedule(0);
+                A11yEditor.start(7, 0x8081);
+                A11yRead read = schedule.begin(7, 0);
+                A11yNode a = text(1, "a");
+                A11yNode b = text(2, "b");
+                a.compose = b.compose = a.editable = b.editable = a.focused = true;
+                b.focused = ambiguous;
+                A11yNode root = window(a, b);
+                root.focused = true;
+                read.build(List.of(root), ids, false);
+                if (!ambiguous) {
+                    A11yEditor.start(7, 0x8001);
+                }
+                equal(ambiguous, read.accept(schedule, schedule.take(0), ids, 0));
+                check(!ids.isSecret(view(1)) && !ids.isSecret(view(2)));
+                A11yEditor.current().finish();
+            }
+        });
         test("keyboard: only an agreeing settled read remembers a field", () -> {
             for (int type : new int[] {0x81, 0x800e1, 0x12, 0x80091}) {
                 A11yIds ids = new A11yIds();
