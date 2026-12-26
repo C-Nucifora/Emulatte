@@ -138,12 +138,14 @@ struct PanelHandoverTests {
   @Test func aStallDuringAWaitSaysSo() async throws {
     // The engine stops answering once the wait for the old window has begun.
     let isStalled = Mutex(false)
+    let answer = Pending<Void>()
+    defer { answer.cancel() }
     let time = ManualTime()
     let panels = WindowPanels<String>(
       isStalled: { isStalled.withLock { $0 } }, later: time.later,
       release: { _ in
         isStalled.withLock { $0 = true }
-        try? await Task.sleep(for: .seconds(1000))
+        try? await answer.value()
       })
     for link in ["a", "b"] { await panels.add(link) }
     _ = try await panels.fix(3, for: "a")
