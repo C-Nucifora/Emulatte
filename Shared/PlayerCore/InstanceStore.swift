@@ -79,7 +79,8 @@ final class InstanceLock: Sendable {
 public struct InstanceEntry: Equatable, Sendable, Identifiable {
   public let folder: URL
   /// Nil for a folder that was set aside. Nothing starts from one.
-  public let instance: UUID?
+  public var instance: UUID? { setAside == nil ? originalID : nil }
+  package let originalID: UUID
   /// Nil if the folder has no record that this app can read, as with an
   /// instance from before the `disks-<n>` layout.
   public var record: InstanceRecord? {
@@ -110,8 +111,9 @@ public struct InstanceEntry: Equatable, Sendable, Identifiable {
     guard recordFile != .unsafe else { throw PlayerError(InstanceText.unsafeRecord) }
     // Readable records can be rewritten atomically without changing their
     // contents, including when restoring settings after a failed move.
-    guard stillPresent(), record != nil || InstanceRecord.FileState.inspect(folder) == recordFile,
-      (try? InstanceRecord.read(in: folder)) == record
+    let current = InstanceRecord.FileState.inspect(folder)
+    guard stillPresent(), record != nil || current == recordFile,
+      (try? InstanceRecord.contents(in: folder, state: current, expectedID: originalID)) == contents
     else { throw PlayerError(InstanceText.changedInstance) }
     if needsRecordSetAside {
       var info = stat()
@@ -122,6 +124,18 @@ public struct InstanceEntry: Equatable, Sendable, Identifiable {
 
   /// When the folder was set aside, as its name says.
   public let setAside: String?
+  /// Only the exact names written by setAside are eligible. Finder copies
+  /// and unrecognised dates stay in place.
+  package var canRemove: Bool {
+    guard let setAside else { return folder.lastPathComponent == originalID.uuidString }
+    let date = DateFormatter()
+    date.locale = Locale(identifier: "en_US_POSIX")
+    date.dateFormat = "yyyy-MM-dd HH.mm.ss"
+    date.timeZone = TimeZone(secondsFromGMT: 0)
+    guard let stamp = date.date(from: setAside), date.string(from: stamp) == setAside else { return false }
+    return folder.lastPathComponent == originalID.uuidString + InstanceStore.setAsideMark + setAside
+  }
+
   fileprivate let device: dev_t
   fileprivate let inode: ino_t
 
@@ -258,25 +272,20 @@ public struct InstanceStore: Sendable {
       let folder = root.appending(path: name, directoryHint: .isDirectory)
       var info = stat()
       guard lstat(folder.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else { return nil }
-      var file = stat()
-      let regular = lstat(folder.appending(path: InstanceRecord.fileName).path, &file) == 0
-        && file.st_mode & S_IFMT == S_IFREG
+      let state = InstanceRecord.FileState.inspect(folder)
       if let id = UUID(uuidString: name) {
-        let state = InstanceRecord.FileState.inspect(folder)
         return InstanceEntry(
-          folder: folder, instance: id, contents: try? InstanceRecord.contents(in: folder, state: state),
+          folder: folder, originalID: id, contents: try? InstanceRecord.contents(in: folder, state: state),
           recordFile: state, folderCreated: Self.creationDate(of: folder), setAside: nil,
           device: info.st_dev, inode: info.st_ino)
       }
       guard let mark = name.range(of: Self.setAsideMark),
-        UUID(uuidString: String(name[..<mark.lowerBound])) != nil
+        let id = UUID(uuidString: String(name[..<mark.lowerBound]))
       else { return nil }
-      // The record names the instance by its old folder, so read it without that check.
-      let record = regular ? (try? Data(contentsOf: folder.appending(path: InstanceRecord.fileName)))
-        .flatMap(InstanceRecord.decode) : nil
       return InstanceEntry(
-        folder: folder, instance: nil, contents: record.map(InstanceRecord.Contents.record),
-        recordFile: .inspect(folder), folderCreated: Self.creationDate(of: folder),
+        folder: folder, originalID: id,
+        contents: try? InstanceRecord.contents(in: folder, state: state, expectedID: id),
+        recordFile: state, folderCreated: Self.creationDate(of: folder),
         setAside: String(name[mark.upperBound...]),
         device: info.st_dev, inode: info.st_ino)
     }.sorted {
@@ -399,7 +408,7 @@ public struct InstanceStore: Sendable {
 
   /// Check twice, before asking and again under both locks after confirmation.
   func checkRemoval(_ entry: InstanceEntry, state: InstanceState) throws {
-    try check(entry)
+    guard entry.canRemove, isEntry(entry.folder) else { throw PlayerError(InstanceText.changedInstance) }
     try entry.checkRemovalRecord()
     guard state.held != true else { throw Self.engineBusy }
     if state.kind == .pending {
