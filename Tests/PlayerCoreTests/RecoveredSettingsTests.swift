@@ -656,3 +656,67 @@ struct RecoveryRotationTests {
     }
   }
 }
+
+extension RecoveryRotationTests {
+  @Test(arguments: [4, 2])
+  func aLargeRemovalMakesTheEarlierSmallOnesUnnecessary(perSetting: Int) {
+    let small = perSetting == 4 ? 29 * 4 : 20 * 2
+    let sizes = Array(repeating: 4096, count: small) + Array(repeating: limit, count: 4)
+    let records = (0..<small).map { String($0 / perSetting) } + ["a", "b", "c", "d"]
+    let old = copies(sizes, records: records)
+    let plan = RecoveredSettings.removalPlan(old, record: "new", adding: 1)
+    #expect(plan.copies.count == (perSetting == 4 ? 88 : 21))
+    #expect(removed(old) == [small])
+  }
+
+  @Test func spareTheNewerCopyWhenOnlyOneFits() {
+    // Two files must go. The two pairs both lose a copy in the plan,
+    // but the large file alone covers the byte excess.
+    let sizes = Array(repeating: 1, count: 4) + Array(repeating: limit, count: 4)
+      + Array(repeating: 0, count: 121)
+    let records = ["a", "a", "b", "b"] + (4..<sizes.count).map(String.init)
+    let old = copies(sizes, records: records)
+    #expect(removed(old) == [0, 4])
+    #expect(removed(old, locked: [4]) == [0, 4, 5])
+  }
+
+  @Test func aSettingWithNoCopyGetsOneBackFirst() {
+    // Only one more file fits. The older setting has no surviving copy.
+    let old = copies([1, 1], records: ["a", "b"])
+    let plan = RecoveredSettings.RemovalPlan(
+      copies: old, counts: ["a": 0, "b": 1], count: 127, total: 0)
+    #expect(plan.needed(alreadyRemoved: []).map(\.record) == ["b"])
+  }
+
+  @Test func sparingNeverAddsADeletionOrDependsOnListingOrder() {
+    var generator = Generator()
+    for _ in 0..<100 {
+      var records: [String] = []
+      for key in 0..<Int.random(in: 4...55, using: &generator) {
+        let count = Int.random(in: 1...4, using: &generator)
+        records += Array(repeating: String(key), count: count)
+      }
+      let sizes = records.map { _ in
+        let maximum = Int.random(in: 0..<6, using: &generator) == 0 ? limit : 4096
+        return Int.random(in: 0...maximum, using: &generator)
+      }
+      let old = copies(sizes, records: records)
+      let bytes = Int.random(in: 1...limit, using: &generator)
+      let original = RecoveredSettings.removalPlan(old, record: "new", adding: bytes)
+      let allowed = Set(original.copies.map { Int($0.url.lastPathComponent)! })
+      let lost = removed(old, adding: bytes)
+      #expect(lost.count <= allowed.count && Set(lost).isSubset(of: allowed))
+      #expect(old.count + 1 - lost.count <= RecoveredSettings.fileCount)
+      #expect(sizes.reduce(bytes, +) - lost.reduce(0) { $0 + sizes[$1] } <= RecoveredSettings.folderBytes)
+      #expect(removed(old.shuffled(using: &generator), adding: bytes) == lost)
+
+      let locked = Set(old.indices.filter { _ in Int.random(in: 0..<8, using: &generator) == 0 })
+      let blocked = Set(locked.map { old[$0].url })
+      let fallback = RecoveredSettings.removalPlan(old, record: "new", adding: bytes, failed: blocked)
+      let attempts = removed(old, adding: bytes, locked: locked)
+      #expect(attempts.count == Set(attempts).count)
+      let deleted = Set(attempts).subtracting(locked)
+      #expect(deleted.isSubset(of: Set(fallback.copies.map { Int($0.url.lastPathComponent)! })))
+    }
+  }
+}

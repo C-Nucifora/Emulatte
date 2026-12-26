@@ -78,6 +78,7 @@ package enum RecoveredSettings {
   private static let removals = Mutex<[String: Int]>([:])
   static let valueBytes = 64 << 20
   static let folderBytes = 256 << 20
+  private static let copiesPerSetting = 4
   static let fileCount = 128
   static let reserve = 1 << 30
 
@@ -415,19 +416,72 @@ package enum RecoveredSettings {
     _ copies: [Copy], record: String, adding bytes: Int, delete: (Copy) -> Bool = { $0.remove() }
   ) {
     let previous = copies.sorted(by: Copy.older)
+    var failed: Set<URL> = []
+    var removed: Set<URL> = []
+    planning: while true {
+      let plan = removalPlan(previous, record: record, adding: bytes, failed: failed)
+      let needed = plan.needed(alreadyRemoved: removed)
+      for copy in needed where !removed.contains(copy.url) {
+        guard delete(copy) else {
+          // Recompute the original choices with this file still in place.
+          failed.insert(copy.url)
+          continue planning
+        }
+        removed.insert(copy.url)
+      }
+      return
+    }
+  }
+
+  struct RemovalPlan {
+    let copies: [Copy]
+    let counts: [String: Int]
+    let count: Int
+    let total: Int
+
+    /// Put back only copies from the plan. Give each setting a first copy
+    /// before a second, and prefer newer copies within each pass.
+    func needed(alreadyRemoved: Set<URL>) -> [Copy] {
+      guard count < fileCount, total <= folderBytes else { return copies }
+      let newest = copies.sorted { Copy.older($1, $0) }
+      var kept = counts
+      var room = folderBytes - total
+      var spared: Set<URL> = []
+      for firstOnly in [true, false] {
+        for copy in newest {
+          guard count + spared.count < fileCount else { break }
+          let remaining = kept[copy.record, default: 0]
+          guard remaining < copiesPerSetting, !firstOnly || remaining == 0,
+            copy.bytes <= room, !alreadyRemoved.contains(copy.url),
+            spared.insert(copy.url).inserted else { continue }
+          kept[copy.record, default: 0] += 1
+          room -= copy.bytes
+        }
+      }
+      return copies.filter { !spared.contains($0.url) }
+    }
+  }
+
+  /// Simulate the original oldest-first and byte choices without touching files.
+  /// The input is in rotation order. A failed deletion never frees a slot or bytes.
+  static func removalPlan(
+    _ previous: [Copy], record: String, adding bytes: Int, failed: Set<URL> = []
+  ) -> RemovalPlan {
     var counts = [record: 1]
     for copy in previous { counts[copy.record, default: 0] += 1 }
     var count = previous.count + 1
     var total = previous.reduce(bytes) { $0 + $1.bytes }
-    var attempted: Set<URL> = []
+    var attempted = failed
+    var planned: [Copy] = []
     func remove(_ copy: Copy) {
-      guard attempted.insert(copy.url).inserted, delete(copy) else { return }
+      guard attempted.insert(copy.url).inserted else { return }
+      planned.append(copy)
       counts[copy.record, default: 0] -= 1
       count -= 1
       total -= copy.bytes
     }
     for copy in previous where copy.record == record {
-      guard counts[record, default: 0] > 4 else { break }
+      guard counts[record, default: 0] > copiesPerSetting else { break }
       remove(copy)
     }
 
@@ -461,8 +515,9 @@ package enum RecoveredSettings {
         guard count > fileCount else { break }
         if eligible(copy) { remove(copy) }
       }
-      if count <= fileCount && total <= folderBytes { return }
+      if count <= fileCount && total <= folderBytes { break }
     }
+    return RemovalPlan(copies: planned, counts: counts, count: count, total: total)
   }
 
   private static func destination(_ directory: URL, record: String, suffix: String) -> URL {
