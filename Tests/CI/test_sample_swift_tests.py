@@ -23,25 +23,22 @@ class SampleSwiftTests(unittest.TestCase):
         path.write_text(f"#!/bin/sh\n{body}\n")
         path.chmod(0o755)
 
-    def observe(self, script, interval=60, length=3, setup=None):
-        driver = ["sample_swift_tests.py"]
-        if setup:
-            driver = ["-c", "import sys, sample_swift_tests as observer; " + setup +
-                      "; sys.exit(observer.run(sys.argv[1:], quiet=0.4))"]
+    def observe(self, script, interval=60, setup=""):
+        driver = ("import sys, sample_swift_tests as observer\n"
+                  f"{setup}\n"
+                  f"sys.exit(observer.run(sys.argv[1:], quiet=0.4, interval={interval}))")
         return subprocess.run(
-            [sys.executable, "-B", *driver, sys.executable, "-c", script],
+            [sys.executable, "-B", "-c", driver, sys.executable, "-c", script],
             cwd=TOOLS, capture_output=True, text=True,
-            env=dict(os.environ, PATH=f"{self.tools}:{os.environ['PATH']}",
-                     EMULATTE_SAMPLE_QUIET="0.4", EMULATTE_SAMPLE_GAP=str(interval),
-                     EMULATTE_SAMPLE_LENGTH=str(length)),
+            env=dict(os.environ, PATH=f"{self.tools}:{os.environ['PATH']}"),
         )
 
     def test_quiet_failure_samples_each_helper_once(self):
-        result = self.observe("import time; time.sleep(0.8); print('finished'); raise SystemExit(17)", length=2)
+        result = self.observe("import time; time.sleep(0.8); print('finished'); raise SystemExit(17)")
         self.assertEqual(result.returncode, 17, result.stderr)
         self.assertIn("finished\n", result.stdout)
         for pid in (123, 456):
-            self.assertEqual(result.stdout.count(f"sample {pid} 2\n"), 1)
+            self.assertEqual(result.stdout.count(f"sample {pid} 3\n"), 1)
             self.assertIn(f"stack for {pid}\n", result.stdout)
         self.assertEqual(result.stdout.count("::group::"), 2)
         self.assertEqual(result.stdout.count("::endgroup::"), 2)
@@ -55,6 +52,7 @@ class SampleSwiftTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "." * 20)
+        self.assertEqual(result.stderr, "")
 
     def test_sampler_failure_does_not_fail_tests_or_repeat_forever(self):
         self.tool("sample", 'echo "unavailable $1" >&2\n'
@@ -90,3 +88,4 @@ class SampleSwiftTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 11, result.stderr)
         self.assertEqual(result.stdout, "early")
+        self.assertEqual(result.stderr, "Test output pipe still open 0.2s after exit. Discarding later output.\n")
