@@ -1,0 +1,29 @@
+#!/usr/bin/env python3
+"""Stands in for adb. `-L tcp:localhost:PORT` names the server, as in the real one."""
+import socket
+import sys
+
+arguments = sys.argv[1:]
+assert arguments[0] == "-L", "never the owner's adb server"
+server = ("127.0.0.1", int(arguments[1].rsplit(":", 1)[1]))
+if arguments[-2:] == ["server", "nodaemon"]:
+    assert arguments[2:4] == ["--one-device", "punchlab-none"]
+    listener = socket.create_server(server)
+    while True:
+        listener.accept()[0].close()
+socket.create_connection(server, 2).close()
+assert arguments[2] == "-s"
+host, port = arguments[3].split(":")
+if arguments[4] in ("connect", "root"):
+    sys.exit(0)
+assert arguments[4] == "shell"
+script = arguments[5].encode()
+with socket.create_connection((host, int(port)), 5) as guest:
+    guest.settimeout(None)
+    guest.sendall(b"%d\n" % len(script) + script)
+    for line in guest.makefile("rb"):
+        if line[:1] == b"R":
+            sys.exit(int(line[1:]))
+        sys.stdout.buffer.write(line[1:])
+        sys.stdout.flush()
+sys.exit(1)

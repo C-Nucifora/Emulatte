@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+"""Stands in for avo-vmm-dev and the Android in it. Runs guest commands here,
+in a folder beside its data disk, with the tools in `guest`."""
+import os
+from pathlib import Path
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+
+HERE = Path(__file__).resolve().parent
+
+
+def value(flag):
+    return sys.argv[sys.argv.index(flag) + 1]
+
+
+instance, run = Path(value("--instance")), Path(value("--runtime"))
+assert "--return-free-space" in sys.argv
+assert instance.stat().st_mode & 0o077 == run.stat().st_mode & 0o077 == 0
+token = Path(value("--properties")).read_text().strip().split("=")[1]
+if os.environ.get("HURT") == "stranger":
+    token = "another"
+disks = instance / "disks-1"
+files = disks / "guest"
+files.mkdir(parents=True, exist_ok=True)
+for name in ("userdata.img", "metadata.img", "misc.img", "frp.img"):
+    with open(disks / name, "a") as disk:
+        disk.write("boot\n")
+with open(f"/dev/shm/avo.{os.getpid()}.0.1", "w"), open(f"/dev/shm/avo.{os.getpid()}.audio", "w"):
+    pass
+with open(os.environ["COMMANDS"] + ".engines", "a") as log:
+    log.write(f"{os.getpid()}\n")
+environment = {**os.environ, "PATH": f"{HERE}/guest:{os.environ['PATH']}", "TOKEN": token, "ENGINE": str(os.getpid())}
+SMALLER = (("/data/local/tmp", str(files)), ("/proc/sys/vm/drop_caches", "/dev/null"), ("count=1024 ", "count=8 "),
+           ("head -c 4194304 ", "head -c 65536 "))
+
+
+def leave(*_):
+    for path in Path("/dev/shm").glob(f"avo.{os.getpid()}.*"):
+        path.unlink()
+    os._exit(0)
+
+
+signal.signal(signal.SIGUSR1, leave)
+
+
+def serve(name, answer):
+    server = socket.socket(socket.AF_UNIX)
+    server.bind(str(run / name))
+    server.listen()
+
+    def loop():
+        while True:
+            threading.Thread(target=answer, args=(server.accept()[0],), daemon=True).start()
+    threading.Thread(target=loop, daemon=True).start()
+
+
+def adbd(connection):
+    with connection.makefile("rwb") as stream:
+        assert stream.readline() == b"CONNECT 5555\n"
+        stream.write(b"OK 1\n")
+        stream.flush()
+        size = stream.readline()
+        if not size:
+            return
+        script = stream.read(int(size)).decode()
+        with open(os.environ["COMMANDS"], "a") as log:
+            log.write(script.replace("\n", " ") + "\n")
+        for whole, small in SMALLER:
+            script = script.replace(whole, small)
+        child = subprocess.Popen(["bash", "-c", script], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT, env=environment)
+        for line in child.stdout:
+            stream.write(b"O" + line.rstrip(b"\n") + b"\n")
+            stream.flush()
+        stream.write(b"R%d\n" % child.wait())
+    connection.close()
+
+
+def control(connection):
+    with connection.makefile("rw") as stream:
+        line = stream.readline().strip()
+        if line == "stats":
+            errors = 1 if os.environ.get("HURT") == "punch" else 0
+            stream.write("ok cpu0.mmio=1 disk.flushes=2 disk.discards=5 disk.punched_bytes=4096 "
+                         f"disk.punch_errors={errors} disk.punch_unsupported=0 disk.punch_us=9 disk.punch_max_us=3\n")
+            return
+        stream.write("ok\n")
+        full = False
+        while True:
+            now = any(instance.parent.glob("filler-*"))
+            if now != full:
+                stream.write(f"disk full {'on' if now else 'off'}\n")
+                full = now
+            stream.flush()
+            time.sleep(0.02)
+
+
+serve("vsock.sock", adbd)
+serve("control.sock", control)
+while True:
+    time.sleep(1)

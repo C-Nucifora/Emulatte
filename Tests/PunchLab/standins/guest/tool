@@ -1,0 +1,11 @@
+#!/bin/bash
+# Stands in for every guest tool that would need Android, by the name of the link.
+case $(basename "$0") in
+getprop) case $1 in ro.boot.punchlab) echo "$TOKEN" ;; *) echo 1 ;; esac ;;
+id) echo 0 ;;
+awk) echo /dev/null ;;
+losetup) echo /dev/loop9 ;;
+reboot) kill -USR1 "$ENGINE" ;;
+fsck.f2fs) echo "[FSCK] one [Ok..]"; [ "$HURT" != fsck ] || echo "[FSCK] two [Fail]" ;;
+esac
+exit 0
