@@ -41,6 +41,44 @@ for the form checks. Normal RPCs use the device suite's 10 second timeout,
 adjustable with `--timeout` before the command. A display stays attached
 until you remove it. If creation times out, run `lab displays` to check.
 
+### Use an engine without named sockets
+
+`avo-vmm` has no `control.sock` or `vsock.sock`. It takes its
+[connections from the app](../../Tools/Engine/README.md#connections-from-the-app)
+that started it. `engine_starter.py` starts an engine this way and opens the
+two sockets in the runtime folder, so the tools here work with `--runtime` as
+before. Any program of yours can use these sockets, so use this for tests only.
+
+```sh
+python3 -B Tests/Acceptance/engine_starter.py --window 3 --window 255 -- \
+  avo-vmm cuttlefish IMAGES --instance DIR --runtime "$RUNTIME" --avb-key KEY
+```
+
+| Socket | Connections |
+| --- | --- |
+| `control.sock` | Control, manager |
+| `vsock.sock` | Guest port 5701 |
+| `window-3-control.sock` | Control for the window of display 3, with `--window 3` |
+| `window-3-vsock.sock` | Guest port 5702 for display 3, with `--window 3` |
+| `window-3-end.sock` | None. Connecting ends the lease of display 3, and the reply is the engine's result |
+| `window-255-vsock.sock` | Guest port 5702 before a window has a display, with `--window 255` |
+
+- The sockets appear once the engine can serve them. They go when it ends.
+- The engine writes the display's byte to the guest. A client must not send it.
+- The number after `CONNECT` has no effect. `footprint_adb.py` needs port 5555,
+  so it works only with the developer engine's own socket.
+- Ctrl-C or `SIGTERM` closes the channel. The engine then shuts Android down,
+  and the starter exits with the engine's status.
+
+Three checks of the window route need a running guest that lists `window-port`:
+
+1. Send `CONNECT 5701` on `window-3-vsock.sock` and then `install`. The guest
+   answers `unknown operation`, because it is on port 5702.
+2. Connect again and send `list`. A refused request doesn't affect the next
+   connection.
+3. Start `displays.watch` on `window-3-vsock.sock` and `subscribe 3` on
+   `window-3-control.sock`. Connect to `window-3-end.sock`. Both streams close.
+
 ### Accessibility stream and field samples
 
 Confirm permission only for this disposable instance. The lab opens the

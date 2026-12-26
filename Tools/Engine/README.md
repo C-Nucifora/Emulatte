@@ -651,6 +651,8 @@ A refused command gets `error not allowed` and the connection goes on. A line lo
 
 An event stream of a window carries all events that aren't about a display, as every stream does. Among them are the microphone, the camera, sound, milestones and a full disk.
 
+For tests, [engine_starter.py](../../Tests/Acceptance/engine_starter.py) starts such an engine and opens named sockets for it. See the [acceptance guide](../../Tests/Acceptance/README.md#use-an-engine-without-named-sockets).
+
 #### Input that lasts
 
 When a control connection closes, the engine lets go of what that connection was the last to set. It lifts its keys and touches, centres the gamepad and puts the phone at rest. So a launcher that is killed leaves no key down and no tilt behind. What another connection has set since stays. A connection that turns into an event stream or the camera feed counts as closed.
