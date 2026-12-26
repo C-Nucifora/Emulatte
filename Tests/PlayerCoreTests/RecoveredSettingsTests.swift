@@ -127,7 +127,8 @@ struct RecoveryNoticeTests {
     #expect(messages.first?.contains("date or permissions") == true)
   }
 
-  @Test func fullDiskAfterCapacityCheckLeavesOriginalAndReportsWhy() throws {
+  @Test(arguments: [true, false])
+  func fullDiskDuringWriteLeavesOriginalAndReportsWhy(oversized: Bool) throws {
     let files = FileManager.default
     let root = files.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
     defer { try? files.removeItem(at: root) }
@@ -136,7 +137,7 @@ struct RecoveryNoticeTests {
       if file.pathComponents.contains(root.lastPathComponent) { notices.withLock { $0.append(message) } }
     }
     defer { RecoveredSettings.onNotice(nil) }
-    let data = Data(count: RecoveredSettings.valueBytes + 1)
+    let data = Data(count: oversized ? RecoveredSettings.valueBytes + 1 : 2)
     var checked = false
     var attempted = false
     let copy = RecoveredSettings.preserve(
@@ -146,7 +147,7 @@ struct RecoveryNoticeTests {
         return data.count + RecoveredSettings.reserve
       },
       write: { file, bytes in
-        #expect(checked)
+        #expect(checked == oversized)
         attempted = true
         try file.write(contentsOf: bytes.prefix(1))
         throw POSIXError(.ENOSPC)
@@ -157,7 +158,28 @@ struct RecoveryNoticeTests {
     #expect(try files.contentsOfDirectory(atPath: folder.path).isEmpty)
     let messages = notices.withLock { $0 }
     #expect(messages.count == 1)
-    #expect(messages.first?.contains("Your original settings are still there. The disk is full.") == true)
+    #expect(messages.first?.hasSuffix(
+      "Your original settings are still there. This Mac’s disk is full. Free up space and try again.") == true)
+  }
+
+  @Test func unavailableCapacityStopsAnOversizedCopyBeforeWriting() throws {
+    let files = FileManager.default
+    let root = files.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
+    defer { try? files.removeItem(at: root) }
+    let notices = Mutex<[String]>([])
+    RecoveredSettings.onNotice { message, file in
+      if file.pathComponents.contains(root.lastPathComponent) { notices.withLock { $0.append(message) } }
+    }
+    defer { RecoveredSettings.onNotice(nil) }
+    let copy = RecoveredSettings.preserve(
+      Data(count: RecoveredSettings.valueBytes + 1), record: "runtimeConfiguration",
+      message: "", support: root, available: { _ in throw CocoaError(.fileReadUnknown) },
+      write: { _, _ in Issue.record("Wrote without checking free space") })
+    #expect(copy == nil)
+    let messages = notices.withLock { $0 }
+    #expect(messages.count == 1)
+    #expect(messages.first?.hasSuffix(
+      "Emulatte couldn’t read how much space is free on this Mac. Try again.") == true)
   }
 }
 
@@ -167,13 +189,17 @@ struct RecoveredSettingsTests {
       (1, "1 MB"), (1_000_001, "2 MB"), (999_000_000, "999 MB"),
       (999_000_001, "1 GB"), (1_000_000_000, "1 GB"), (1_000_000_001, "2 GB"),
     ] {
-      #expect(RecoveredSettings.RecoveryError.space(bytes).localizedDescription.contains(rounded))
+      #expect(RecoveredSettings.copyFailure(RecoveredSettings.RecoveryError.space(bytes)).contains(rounded))
     }
     let wrapped = NSError(domain: NSCocoaErrorDomain, code: NSFileWriteUnknownError,
                           userInfo: [NSUnderlyingErrorKey: POSIXError(.ENOSPC) as NSError])
     for error in [wrapped, CocoaError(.fileWriteOutOfSpace) as NSError] {
-      #expect(RecoveredSettings.copyFailure(error).contains("The disk is full."))
+      #expect(RecoveredSettings.copyFailure(error).contains("This Mac’s disk is full."))
     }
+    let unknown = NSError(domain: NSCocoaErrorDomain, code: NSFileWriteUnknownError,
+                          userInfo: [NSLocalizedDescriptionKey: "System error text"])
+    #expect(RecoveredSettings.copyFailure(unknown) == "Check the folder’s permissions in Finder and try again.")
+    #expect(RecoveredSettings.moveReason(unknown) == RecoveredSettings.copyFailure(unknown))
     let reason = RecoveredSettings.moveReason(POSIXError(.EXDEV))
     #expect(reason.contains("different volumes"))
     let reset = RecoveredSettings.moveMessage(for: URL(filePath: "/Instance.json"))

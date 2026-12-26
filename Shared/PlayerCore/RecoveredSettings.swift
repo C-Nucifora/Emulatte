@@ -87,7 +87,7 @@ package enum RecoveredSettings {
   }
 
   enum RecoveryError: LocalizedError {
-    case space(Int), verification, removing
+    case space(Int), capacityUnavailable, verification, removing
 
     var errorDescription: String? {
       switch self {
@@ -96,6 +96,8 @@ package enum RecoveredSettings {
         let unit = gb ? 1_000_000_000 : 1_000_000
         let amount = (missing - 1) / unit + 1
         return "Free at least \(amount.formatted()) \(gb ? "GB" : "MB") more to save this setting and leave 1 GiB available."
+      case .capacityUnavailable:
+        return "Emulatte couldn’t read how much space is free on this Mac. Try again."
       case .verification:
         return "Emulatte couldn’t verify the copy. Check Recovered Settings and try again."
       case .removing:
@@ -178,16 +180,17 @@ package enum RecoveredSettings {
   }
 
   static func copyFailure(_ error: any Error) -> String {
+    if let reason = error as? RecoveryError, let message = reason.errorDescription { return message }
     var cause: NSError? = error as NSError
     while let current = cause {
       if (current.domain == NSPOSIXErrorDomain && current.code == Int(ENOSPC))
         || (current.domain == NSCocoaErrorDomain && current.code == NSFileWriteOutOfSpaceError)
       {
-        return "The disk is full. Free up space on this Mac and try again."
+        return "This Mac’s disk is full. Free up space and try again."
       }
       cause = current.userInfo[NSUnderlyingErrorKey] as? NSError
     }
-    return error.localizedDescription
+    return "Check the folder’s permissions in Finder and try again."
   }
 
   static func owns(_ name: String) -> Bool {
@@ -265,7 +268,7 @@ package enum RecoveredSettings {
         do {
           try updateAttributes(target)
         } catch {
-          warning = " Emulatte couldn’t update the copy’s date or permissions. " + error.localizedDescription
+          warning = " Emulatte couldn’t update the copy’s date or permissions. Check the copy in Finder."
         }
         prune(previous, adding: 0)
         return target
@@ -293,7 +296,7 @@ package enum RecoveredSettings {
     if (error as? POSIXError)?.code == .EXDEV {
       return "The file and Recovered Settings are on different volumes. Move the file to a safe place on its own volume, then try again."
     }
-    return error.localizedDescription
+    return copyFailure(error)
   }
 
   /// The name alone cannot authorize deletion. Recheck the file at removal too.
@@ -396,7 +399,7 @@ package enum RecoveredSettings {
       if (try? matches(old.url, data: data)) == true { return (old.url, false) }
     }
     if data.count > valueBytes {
-      let free = try available(directory)
+      guard let free = try? available(directory) else { throw RecoveryError.capacityUnavailable }
       let missing = data.count - max(0, free) + reserve
       if missing > 0 { throw RecoveryError.space(missing) }
     }
