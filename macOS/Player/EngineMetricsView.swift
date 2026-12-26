@@ -18,7 +18,7 @@ struct EngineMetricsView: View {
 
   var body: some View {
     Section {
-      DisclosureGroup("Engine usage on this Mac", isExpanded: $expanded) {
+      DisclosureGroup("How Android uses this Mac", isExpanded: $expanded) {
         VStack(alignment: .leading, spacing: 6) {
           if let failure {
             Text(failure.rawValue).foregroundStyle(.secondary)
@@ -26,8 +26,8 @@ struct EngineMetricsView: View {
             LabeledContent(
               "CPU usage",
               value: cpu?.formatted(.percent.precision(.fractionLength(1))) ?? "Measuring…")
-            LabeledContent("Physical memory footprint") {
-              Text("\(sample.footprintMiB, format: .number.precision(.fractionLength(1))) MiB")
+            LabeledContent("Memory in use") {
+              Text(sample.footprint.formatted(.byteCount(style: .memory)))
             }
             Text("100% CPU equals one Mac core.").font(.caption).foregroundStyle(.secondary)
             if let stats { EngineCounters(stats: stats) }
@@ -89,20 +89,20 @@ private struct EngineCounters: View {
 
   var body: some View {
     Divider()
-    Text("Since engine start").font(.headline)
+    Text("Since Android started").font(.headline)
     ForEach(stats.displays.keys.sorted(), id: \.self) { index in
       if let display = stats.displays[index] {
         LabeledContent("Display \(index)") {
-          Text("\(display.published) published, \(display.read) GPU reads, \(display.skipped) skipped, \(display.unchanged) unchanged")
+          Text("\(display.published) frames shared, \(display.read) read from graphics hardware, \(display.skipped) skipped, \(display.unchanged) unchanged")
             .multilineTextAlignment(.trailing)
         }
       }
     }
-    LabeledContent("Disk flushes") {
+    LabeledContent("Requests to save pending changes") {
       Text("\(stats.flushes) in \(stats.flushMicroseconds) µs, \(stats.syncs) partitions synced")
     }
-    LabeledContent("Open flows now") { Text("\(stats.tcp) TCP, \(stats.udp) UDP") }
-    DisclosureGroup("Virtual CPU exits") {
+    LabeledContent("Network activity now") { Text("\(stats.tcp) TCP, \(stats.udp) UDP") }
+    DisclosureGroup("Times a virtual CPU returned control to the Mac") {
       ForEach(stats.exits.keys.sorted(), id: \.self) { index in
         if let exits = stats.exits[index] {
           Text("CPU \(index)").font(.headline)
@@ -111,7 +111,7 @@ private struct EngineCounters: View {
       }
     }
     if !stats.mmio.isEmpty {
-      DisclosureGroup("Memory-mapped I/O") { counts(stats.mmio) }
+      DisclosureGroup("Device access through memory") { counts(stats.mmio) }
     }
   }
 
@@ -124,13 +124,13 @@ private struct EngineCounters: View {
 
 private struct EngineSample {
   enum Failure: String, Error {
-    case exited = "The engine has stopped."
-    case unavailable = "Engine usage is unavailable."
+    case exited = "Android has stopped."
+    case unavailable = "Emulatte can’t measure Android’s CPU and memory use."
   }
 
   let pid: pid_t
   let start: UInt64
-  let footprintMiB: Double
+  let footprint: Int64
   private let cpuTime: UInt64
   private let timestamp: UInt64
 
@@ -147,7 +147,7 @@ private struct EngineSample {
     guard usage.ri_proc_start_abstime != 0 else { throw .unavailable }
     self.pid = pid
     start = usage.ri_proc_start_abstime
-    footprintMiB = Double(usage.ri_phys_footprint) / 1_048_576
+    footprint = Int64(usage.ri_phys_footprint)
     cpuTime = usage.ri_user_time + usage.ri_system_time
     timestamp = mach_absolute_time()
   }

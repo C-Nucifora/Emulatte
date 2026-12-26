@@ -398,7 +398,7 @@ def exercise(driver, output, home, stack, send_input):
         manager = start("manager", app / "Contents/MacOS/Emulatte", "--wake")
         wait("Setup status item", lambda: inspect("manager") and tool("status", manager))
         tool("menu", manager, "Set Up Android…")
-        wait("Image setup", lambda: "Choose Image Folder…" in json.loads(tool("buttons", manager)))
+        wait("Image setup", lambda: "Choose Android Folder…" in json.loads(tool("buttons", manager)))
         buttons = json.loads(tool("buttons", manager))
         check(("Download Android" in buttons) == configured, buttons)
         print("Image setup buttons", buttons)
