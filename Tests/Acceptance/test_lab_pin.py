@@ -5,6 +5,7 @@ from pathlib import Path
 import signal
 import subprocess
 import tempfile
+import time
 import traceback
 import unittest
 from unittest.mock import patch
@@ -21,8 +22,11 @@ locksettings() {
         echo 'Lock credential verified successfully' ;;
     set-pin)
         echo "$4" > credential
+        # Hold setup before ready until the host gives up and closes stdin.
+        [ ! -f slow ] || cat > /dev/null <&3
         [ ! -f fail ] ;;
     clear)
+        [ ! -f stuck ] || return 1
         [ "$(cat credential)" = "$5" ] || return 1
         : > credential ;;
     esac
@@ -42,7 +46,7 @@ class PinTest(unittest.TestCase):
         self.args = Namespace(adb="disposable", timeout=10)
         command = lab_pin.pin_command(self.args)
         self.assertEqual(command[:-1], ["adb", "-s", "disposable", "shell", "-T"])
-        self.local = ["sh", "-c", 'cd "$1" || exit 1\n' + COMMANDS + command[-1], "sh", self.path]
+        self.local = ["sh", "-c", 'cd "$1" || exit 1\nexec 3<&0\n' + COMMANDS + command[-1], "sh", self.path]
         shim = patch.object(lab_pin, "pin_command", return_value=self.local)
         shim.start()
         self.addCleanup(shim.stop)
@@ -104,12 +108,72 @@ class PinTest(unittest.TestCase):
                 proc.stdout.readline.return_value = b""
                 getattr(proc.stdin, method).side_effect = OSError(5, b"input bytes")
                 proc.wait.return_value = 1
-                with self.assertRaises(OSError) as caught, lab_pin.temporary_pin(self.args):
+                expected = OSError if method == "close" else ValueError
+                with self.assertRaises(expected) as caught, lab_pin.temporary_pin(self.args):
                     self.fail("Input failed")
-                self.assertEqual(caught.exception.errno, 5)
-                self.assertNotIn("input bytes", repr(caught.exception.args))
-                self.assertIsNone(caught.exception.__context__)
+                failure = caught.exception if method == "close" else caught.exception.__cause__
+                self.assertEqual(failure.errno, 5)
+                self.assertIsNone(failure.__context__)
+                self.assertIn("PIN shell input failed", str(caught.exception))
+                self.assertIn("Discard this instance", str(caught.exception))
+                self.assertNotIn("input bytes", "".join(traceback.format_exception(caught.exception)))
                 proc.wait.assert_called_once_with(timeout=self.args.timeout)
+
+    def assert_warned(self, problem):
+        for name in ("slow", "stuck"):
+            (self.path / name).touch()
+        # Catch a bare interrupt too, so a regression cannot stop the test run.
+        with self.assertRaises((ValueError, KeyboardInterrupt)) as caught, \
+                lab_pin.temporary_pin(self.args):
+            self.fail("Setup did not finish")
+        self.assertEqual(str(caught.exception), f"{problem}. PIN shell exited with status 1. "
+                         "Could not confirm PIN cleanup. Android may still have the lab PIN. "
+                         "Discard this instance.")
+        pin = self.pin.read_text().strip()
+        self.assertTrue(pin.isdigit())
+        self.assertNotIn(pin, "".join(traceback.format_exception(caught.exception)))
+
+    def during_setup(self, result):
+        """Replace the wait for ready once the held setup has set the PIN."""
+        def wait(*args):
+            deadline = time.monotonic() + self.args.timeout
+            while not self.pin.read_text().endswith("\n"):
+                self.assertLess(time.monotonic(), deadline, "Setup never set the PIN")
+                time.sleep(0.01)
+            if result is KeyboardInterrupt:
+                raise result
+            return result
+
+        return patch("lab_pin.select.select", wait)
+
+    def test_slow_setup_with_failed_cleanup_warns(self):
+        with self.during_setup(([], [], [])):
+            self.assert_warned("PIN shell did not report ready before the deadline")
+
+    def test_interrupted_setup_with_failed_cleanup_warns(self):
+        with self.during_setup(KeyboardInterrupt):
+            self.assert_warned("KeyboardInterrupt")
+
+    def test_interrupted_setup_with_confirmed_cleanup_stays_an_interrupt(self):
+        (self.path / "slow").touch()
+        with self.during_setup(KeyboardInterrupt), \
+                self.assertRaises(KeyboardInterrupt), lab_pin.temporary_pin(self.args):
+            self.fail("Setup did not finish")
+        self.assertEqual(self.pin.read_text(), "")
+
+    def test_shell_that_never_finishes_says_what_to_do(self):
+        for stopped in (subprocess.TimeoutExpired("adb", 10), KeyboardInterrupt()):
+            with self.subTest(stopped=stopped), patch("subprocess.Popen") as start:
+                proc = start.return_value.__enter__.return_value
+                proc.stdin.flush.side_effect = BrokenPipeError
+                proc.wait.side_effect = stopped
+                with self.assertRaises((ValueError, TimeoutError, KeyboardInterrupt)) as caught, \
+                        lab_pin.temporary_pin(self.args):
+                    self.fail("Setup did not finish")
+                self.assertEqual(str(caught.exception),
+                                 "PIN shell did not finish. Could not confirm PIN cleanup. "
+                                 "Android may still have the lab PIN. Discard this instance.")
+                proc.kill.assert_called_once_with()
 
     def test_setup_error_after_setting_still_clears(self):
         (self.path / "fail").touch()
