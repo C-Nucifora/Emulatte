@@ -248,7 +248,7 @@ struct InstanceEngineTests {
     let error = #expect(throws: PlayerError.self) {
       try engine.run(["state"], timeout: .milliseconds(300))
     }
-    #expect(error?.message.contains("didn't answer") == true)
+    #expect(error?.message.contains("couldn’t check this Android instance") == true)
     #expect(ContinuousClock.now - started < .seconds(10))
   }
 

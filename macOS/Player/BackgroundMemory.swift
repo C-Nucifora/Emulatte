@@ -31,6 +31,6 @@ final class BackgroundMemory {
     guard result == 0, usage.ri_proc_exit_abstime == 0, session.enginePID == pid else {
       return "Memory use unavailable"
     }
-    return "Engine using \(usage.ri_phys_footprint >> 20) MiB"
+    return "Android using \(usage.ri_phys_footprint >> 20) MiB"
   }
 }

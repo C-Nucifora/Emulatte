@@ -63,13 +63,13 @@ enum EngineBinary {
           guard received > 0 else { break }
           count += received
           guard count <= answerBytes else {
-            throw PlayerError("The engine's response to \(argument) exceeds 64 KiB.")
+            throw PlayerError("Emulatte received more than 64 KiB while checking Android support. \(RuntimeLabels.report)")
           }
         }
         if finished { break }
         guard SuspendingClock.now < deadline else {
           throw PlayerError(
-            "The engine did not answer. Open Emulatte again, or choose another engine in Runtime.")
+            "Emulatte timed out while checking Android support. Quit Emulatte and open it again. If this keeps happening, reinstall Emulatte.")
         }
       }
     } catch {
