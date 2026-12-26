@@ -300,7 +300,7 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     move(ignored)
     pointer("down", ignored)
     pointer("up", ignored)
-    obs.delivered_tap(driver, pid, 0)
+    wait("Plum still waiting after the click", lambda: message in texts("Plum"))
     guest.call("test.release", port=port)
     obs.observe(wait, "Plum cleared the message after the editor closed",
                 lambda: texts("Plum"), lambda labels: message not in labels, before=held)
@@ -658,3 +658,42 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     wait("Closed Applications", lambda: json.loads(tool("state", manager))["titles"] == [])
     focus("Plum")
     print("Additional keyboard checks in seconds", elapsed, "total", round(sum(elapsed.values()), 3))
+
+    # The resize was held while the pointer tests used the old coordinates.
+    # Give Plum typing focus once, then keep Shift down across the new layout.
+    before = obs.observe(wait, "Plum ready before the new layout", lambda: texts("Plum"),
+                         lambda labels: message not in labels)
+    cursor = len(inputs())
+    move(center)
+    pointer("down", center)
+    pointer("up", center)
+    wait("Plum got the focus click", lambda: contact(center) in inputs()[cursor:])
+    start = len(events())
+
+    def keys():
+        return [e["command"] for e in events()[start:] if e.get("command", "").startswith("key ")]
+
+    post("press", 56)
+    try:
+        wait("Shift is held before resizing", lambda: keys() == ["key 42 1"])
+        guest.call("test.resize")
+        held = obs.observe(wait, "Plum explains why input is waiting", lambda: texts("Plum"),
+                           lambda labels: message in labels, before=before)
+        guest.call("test.present", port=port)
+        obs.observe(wait, "Plum removed the message after presentation", lambda: texts("Plum"),
+                    lambda labels: message not in labels, before=held)
+        if keys() != ["key 42 1"]:
+            raise RuntimeError(f"Resize released Shift early: {keys()}")
+    finally:
+        acknowledged("release-ack", 56)
+    wait("Shift released after presentation", lambda: keys() == ["key 42 1", "key 42 0"])
+    # The new display can still have the port's text session or take raw keys.
+    typed = len(events())
+    obs.delivered_tap(driver, pid, 1)
+
+    def received_s():
+        commits = [e["text"]["text"] for e in events()[typed:] if e.get("port") == port
+                   and e.get("text", {}).get("op") == "commit"]
+        return (keys()[2:], commits) in [([], ["s"]), (["key 31 1", "key 31 0"], [])]
+
+    wait("Typed S after resize without clicking again", received_s)
