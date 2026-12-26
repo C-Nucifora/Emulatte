@@ -1,18 +1,18 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: C-Nucifora <cgnucifora@proton.me>
-Date: Sat, 26 Dec 2026 13:02:56 +0000
+Date: Sat, 26 Dec 2026 17:39:25 +0000
 Subject: [PATCH] remove release folders through one gate with tickets
 
 ---
- engine/hvf/vmm/src/instance.rs                | 1083 ++++++++++++-----
+ engine/hvf/vmm/src/instance.rs                | 1111 ++++++++++++-----
  engine/hvf/vmm/src/instance/tests.rs          |  154 ++-
  engine/hvf/vmm/src/instance/tests/updates.rs  |  129 +-
  .../vmm/src/instance/tests/updates/between.rs |   19 +-
- .../vmm/src/instance/tests/updates/stale.rs   |  322 ++++-
- 5 files changed, 1284 insertions(+), 423 deletions(-)
+ .../vmm/src/instance/tests/updates/stale.rs   |  368 +++++-
+ 5 files changed, 1357 insertions(+), 424 deletions(-)
 
 diff --git a/engine/hvf/vmm/src/instance.rs b/engine/hvf/vmm/src/instance.rs
-index daf89bf45efb3390f3c867337b62c7c48bb05ba3..386a512fbf70387a36181d6b9460f1f6d66e6373 100644
+index daf89bf45efb3390f3c867337b62c7c48bb05ba3..808328e9fd5778d0b0634927b0452999c28c396d 100644
 --- a/engine/hvf/vmm/src/instance.rs
 +++ b/engine/hvf/vmm/src/instance.rs
 @@ -4,16 +4,30 @@
@@ -793,9 +793,7 @@ index daf89bf45efb3390f3c867337b62c7c48bb05ba3..386a512fbf70387a36181d6b9460f1f6
 +        let granted = |folder: &Folder| -> io::Result<bool> {
 +            let named = instance.found(&name)?.is_some_and(|found| folder.is(&found).unwrap_or(false));
 +            Ok(named && stays() && matches!(permit(instance, &manifest, number, &name)?, Permit::Granted(now) if now.inode()? == folder.inode()?))
-         };
--        if left {
--            return Ok(true);
++        };
 +        let folder = match permit(instance, &manifest, number, &name)? {
 +            Permit::Gone => continue,
 +            Permit::Other => return Ok(Gone::Left(format!("{name} is no folder that can be opened"))),
@@ -811,7 +809,9 @@ index daf89bf45efb3390f3c867337b62c7c48bb05ba3..386a512fbf70387a36181d6b9460f1f6
 +                continue;
 +            }
 +            Permit::Granted(folder) => folder,
-+        };
+         };
+-        if left {
+-            return Ok(true);
 +        // The ticket is on the disk for good before the first file goes.
 +        folder.sync()?;
 +        eprintln!("[vmm] removing {name}");
@@ -830,11 +830,11 @@ index daf89bf45efb3390f3c867337b62c7c48bb05ba3..386a512fbf70387a36181d6b9460f1f6
 +                return Ok(Gone::Left(format!("{name} changed while it was removed")));
 +            }
 +            folder.unlink(&entry, 0)?;
-+        }
+         }
 +        step();
 +        if !stays() {
 +            return Ok(Gone::Left(format!("a release that stays is not where the record says, so {name} stays too")));
-         }
++        }
 +        instance.remove_folder(&name, &folder)?;
      }
 -    Ok(false)
@@ -1136,7 +1136,7 @@ index daf89bf45efb3390f3c867337b62c7c48bb05ba3..386a512fbf70387a36181d6b9460f1f6
  pub fn adopt(instance: &Path, boot: &Boot, check: Check) -> Result<String, Problem> {
      let none = || Problem::Refused("none", "there is no instance in this folder".into());
      let instance = match Folder::open(instance) {
-@@ -1497,35 +1941,69 @@ pub fn adopt(instance: &Path, boot: &Boot, check: Check) -> Result<String, Probl
+@@ -1497,35 +1941,71 @@ pub fn adopt(instance: &Path, boot: &Boot, check: Check) -> Result<String, Probl
          Err(e) => return Err(real_folder(e).into()),
      };
      instance.check_private()?;
@@ -1180,10 +1180,7 @@ index daf89bf45efb3390f3c867337b62c7c48bb05ba3..386a512fbf70387a36181d6b9460f1f6
          }
 -        inodes.insert(found.number, folder.inode()?);
 +        folders.push((found.number, folder));
-     }
--    manifest = Manifest { old: false, folder: Some(instance.inode()?), inodes, ..manifest };
--    manifest.write(&instance)?;
--    changed(instance, lock)
++    }
 +    // Nothing refuses it any more. Each folder that goes on record is used
 +    // from here on, so a ticket that is still in it is worth nothing, before
 +    // the record says so. If this ends in between, the instance is as it
@@ -1194,14 +1191,19 @@ index daf89bf45efb3390f3c867337b62c7c48bb05ba3..386a512fbf70387a36181d6b9460f1f6
 +        inodes.insert(*number, folder.inode()?);
 +    }
 +    // Nor does a folder keep one that the manifest had given up. It is on no
-+    // record afterwards, and no manifest from anywhere lets it go.
++    // record afterwards, and no manifest from anywhere lets it go. One that
++    // is not there is not listed any more.
++    forget_absent(instance, &mut manifest)?;
 +    for (number, _, _) in manifest.going() {
 +        for name in names_of(&manifest, number) {
 +            if let Ok(Some(folder)) = instance.sub(&name) {
 +                spend(&folder)?;
 +            }
 +        }
-+    }
+     }
+-    manifest = Manifest { old: false, folder: Some(instance.inode()?), inodes, ..manifest };
+-    manifest.write(&instance)?;
+-    changed(instance, lock)
 +    manifest = Manifest { old: false, folder: Some(instance.inode()?), inodes, tickets: BTreeMap::new(), unused: None, ..manifest };
 +    manifest.write(instance)?;
 +    Ok(tidy(instance)?)
@@ -1217,7 +1219,7 @@ index daf89bf45efb3390f3c867337b62c7c48bb05ba3..386a512fbf70387a36181d6b9460f1f6
      instance.0.unlock()?;
      Ok(told(&instance)?)
  }
-@@ -1534,44 +2012,72 @@ fn changed(instance: Folder, lock: File) -> Result<String, Problem> {
+@@ -1534,44 +2014,72 @@ fn changed(instance: Folder, lock: File) -> Result<String, Problem> {
  /// Gives the new state of the instance.
  pub fn update(update: &Update) -> Result<String, Problem> {
      let (instance, lock, manifest, ready) = open(update.instance, &update.boot)?;
@@ -1321,7 +1323,7 @@ index daf89bf45efb3390f3c867337b62c7c48bb05ba3..386a512fbf70387a36181d6b9460f1f6
  }
  
  /// Makes the release from before the update the current one again, and throws
-@@ -1585,6 +2091,17 @@ pub fn revert(instance: &Path, boot: &Boot, check: Check, if_unstarted: Option<u
+@@ -1585,6 +2093,17 @@ pub fn revert(instance: &Path, boot: &Boot, check: Check, if_unstarted: Option<u
          Problem::Io(e) if if_unstarted.is_some() => not_unused(e.to_string()),
          other => other,
      })?;
@@ -1339,7 +1341,7 @@ index daf89bf45efb3390f3c867337b62c7c48bb05ba3..386a512fbf70387a36181d6b9460f1f6
      let Some(Waiting { previous, .. }) = ready.waiting.clone() else {
          return Err(Problem::Update("not-pending", "nothing to go back from".into()));
      };
-@@ -1595,8 +2112,8 @@ pub fn revert(instance: &Path, boot: &Boot, check: Check, if_unstarted: Option<u
+@@ -1595,8 +2114,8 @@ pub fn revert(instance: &Path, boot: &Boot, check: Check, if_unstarted: Option<u
          Problem::Refused("replaced", why) if if_unstarted.is_some() => not_unused(why),
          other => other,
      };
@@ -1350,7 +1352,7 @@ index daf89bf45efb3390f3c867337b62c7c48bb05ba3..386a512fbf70387a36181d6b9460f1f6
      // The lock keeps every engine from starting them after this.
      if let Some(number) = if_unstarted {
          if ready.current.number != number {
-@@ -1610,14 +2127,11 @@ pub fn revert(instance: &Path, boot: &Boot, check: Check, if_unstarted: Option<u
+@@ -1610,14 +2129,11 @@ pub fn revert(instance: &Path, boot: &Boot, check: Check, if_unstarted: Option<u
      if found.vbmeta != previous.vbmeta {
          return Err(another_release());
      }
@@ -1369,7 +1371,7 @@ index daf89bf45efb3390f3c867337b62c7c48bb05ba3..386a512fbf70387a36181d6b9460f1f6
          return Err(not_unused("Android may have run from these disks. Ask before going back".into()));
      }
      for (number, folder) in [(ready.current.number, &now), (previous.number, &before)] {
-@@ -1625,19 +2139,21 @@ pub fn revert(instance: &Path, boot: &Boot, check: Check, if_unstarted: Option<u
+@@ -1625,19 +2141,21 @@ pub fn revert(instance: &Path, boot: &Boot, check: Check, if_unstarted: Option<u
              return Err(guarded(replaced(number)));
          }
      }
@@ -1401,7 +1403,7 @@ index daf89bf45efb3390f3c867337b62c7c48bb05ba3..386a512fbf70387a36181d6b9460f1f6
  }
  
  fn another_release() -> Problem {
-@@ -1767,8 +2283,8 @@ fn checked_as(instance: &Folder, taking: bool) -> Result<Manifest, Problem> {
+@@ -1767,8 +2285,8 @@ fn checked_as(instance: &Folder, taking: bool) -> Result<Manifest, Problem> {
          Look::Damaged("no-manifest") => refused("damaged", "instance.manifest is missing. Put it back, or restore the whole folder"),
          Look::Damaged("manifest") => refused("damaged", "instance.manifest is unreadable. Restore the whole folder"),
          Look::Damaged("disks") => refused("damaged", "a disk is missing or has another size. Restore the whole folder"),
@@ -1412,7 +1414,7 @@ index daf89bf45efb3390f3c867337b62c7c48bb05ba3..386a512fbf70387a36181d6b9460f1f6
          Look::Damaged(_) => refused("damaged", "there are disks that instance.manifest does not know. Restore the whole folder"),
      }
  }
-@@ -1787,84 +2303,30 @@ fn same_boot_state(manifest: &Manifest, is: &Boot) -> Result<(), Problem> {
+@@ -1787,84 +2305,24 @@ fn same_boot_state(manifest: &Manifest, is: &Boot) -> Result<(), Problem> {
      Err(Problem::BootState(format!("its disks were made {how}. Start it with the engine and image it was made with, or make a new instance")))
  }
  
@@ -1502,22 +1504,46 @@ index daf89bf45efb3390f3c867337b62c7c48bb05ba3..386a512fbf70387a36181d6b9460f1f6
 +    for (number, _, making) in manifest.going() {
 +        if let Gone::Left(why) = gate(instance, number)? {
 +            return Err(io::Error::other(format!("{why}. It was not removed")));
-+        }
-+        if making {
-+            left.making.remove(&number);
-+        } else {
-+            (left.dropping, left.unused) = (None, None);
          }
 -        if making { left.making = None } else { left.dropping = None }
-         left.inodes.remove(&number);
-+        left.tickets.remove(&number);
+-        left.inodes.remove(&number);
++        unlist(&mut left, number, making);
      }
      step();
      instance.sync()?;
-@@ -1872,20 +2334,65 @@ fn clear_while(instance: &Folder, manifest: Manifest, guard: Option<&dyn Fn() ->
+@@ -1872,20 +2330,95 @@ fn clear_while(instance: &Folder, manifest: Manifest, guard: Option<&dyn Fn() ->
      Ok(left)
  }
  
++/// Takes a folder that the manifest gives up off it.
++fn unlist(manifest: &mut Manifest, number: u32, making: bool) {
++    if making {
++        manifest.making.remove(&number);
++    } else {
++        (manifest.dropping, manifest.unused) = (None, None);
++    }
++    manifest.inodes.remove(&number);
++    manifest.tickets.remove(&number);
++}
++
++/// Takes off the manifest every folder that it gives up and that is not
++/// there, under neither of its names. Whoever writes a manifest does this
++/// first. A folder that comes under such a name afterwards need not be the
++/// one that went: it can be somebody else's, with their data in it. So it is
++/// on no record then, the instance is `damaged`, and nothing removes it.
++fn forget_absent(instance: &Folder, manifest: &mut Manifest) -> io::Result<()> {
++    for (number, _, making) in manifest.clone().going() {
++        let mut there = false;
++        for name in names_of(manifest, number) {
++            there |= instance.found(&name)?.is_some();
++        }
++        if !there {
++            unlist(manifest, number, making);
++        }
++    }
++    Ok(())
++}
++
 +/// Takes back what a command did that did not get through: the gate removes
 +/// the folder `number`, which it made, and the manifest is again, byte for
 +/// byte, what it was before. So a command that is refused leaves nothing
@@ -1564,6 +1590,7 @@ index daf89bf45efb3390f3c867337b62c7c48bb05ba3..386a512fbf70387a36181d6b9460f1f6
 +    // last. So whatever ends this run, the gate finds both sides of what was
 +    // made, and takes nothing for it that is not the folder on record.
 +    let ticket = new_ticket()?;
++    forget_absent(instance, manifest)?;
 +    *manifest = Manifest { old: false, last: number, folder: Some(instance.inode()?), ..manifest.clone() };
 +    manifest.making.insert(number);
 +    manifest.tickets.insert(number, ticket.clone());
@@ -1586,7 +1613,7 @@ index daf89bf45efb3390f3c867337b62c7c48bb05ba3..386a512fbf70387a36181d6b9460f1f6
      for name in IMAGES {
          eprintln!("[vmm] preparing {name}");
          copy(images, &folder, name)?;
-@@ -1920,8 +2427,14 @@ fn make(instance: &Folder, images: &Images, request: &Request, manifest: &mut Ma
+@@ -1920,8 +2453,14 @@ fn make(instance: &Folder, images: &Images, request: &Request, manifest: &mut Ma
      let found = (request.check)(&folder, &Indexes::new())?;
      let current = Release { number, label: request.label.into(), vbmeta: found.vbmeta, facts: found.facts };
      let ready = Ready { current, waiting: None, boot: request.boot.clone(), sizes, rollback: found.rollback };
@@ -2376,7 +2403,7 @@ index d3e8e5b45ec2a081d4b659d1df673301b1a55a3a..d572b5f26ddfa713ed5094acd902e158
      assert_eq!(fs::read(new.join("userdata.img")).ok(), Some(b"arrived".to_vec()));
  }
 diff --git a/engine/hvf/vmm/src/instance/tests/updates/stale.rs b/engine/hvf/vmm/src/instance/tests/updates/stale.rs
-index fb2524a3b8e76c7c36219c799e20080df29b36d1..46d7a597a9129f1facae9b1f7edc214785be24ce 100644
+index fb2524a3b8e76c7c36219c799e20080df29b36d1..8c0c92dc4250ea925faf3a2679a4e6d645229c0b 100644
 --- a/engine/hvf/vmm/src/instance/tests/updates/stale.rs
 +++ b/engine/hvf/vmm/src/instance/tests/updates/stale.rs
 @@ -8,8 +8,8 @@ fn request(place: &Place) -> Request<'_> {
@@ -2594,7 +2621,7 @@ index fb2524a3b8e76c7c36219c799e20080df29b36d1..46d7a597a9129f1facae9b1f7edc2147
      // The installation goes on: its engine holds the instance.
      let installing = lock(&opened(&place.instance)).ok().unwrap();
      assert_eq!(word(adopt(&place.instance, &green(), &check)), "busy");
-@@ -179,8 +266,197 @@ fn a_folder_that_moves_while_it_is_emptied_keeps_what_is_left() {
+@@ -179,8 +266,243 @@ fn a_folder_that_moves_while_it_is_emptied_keeps_what_is_left() {
      let (old, away) = (folder(&place.instance, 1), place.root.join("away"));
      let all = contents(&old);
      let moved = away.clone();
@@ -2793,4 +2820,50 @@ index fb2524a3b8e76c7c36219c799e20080df29b36d1..46d7a597a9129f1facae9b1f7edc2147
 +    assert_eq!(place.state(), "state=none clone=yes");
 +    drop(place.run("written by 1"));
 +    assert_eq!(place.folders(), vec![2]);
++}
++
++// The long search's finding: a folder that the manifest gave up was moved out,
++// the engine wrote a manifest meanwhile, and what then came under the name
++// went with the next start. It need not be the folder that left.
++#[test]
++fn a_folder_that_was_away_when_a_manifest_was_written_is_on_no_record() {
++    let cut = |name: &str| {
++        let place = Place::installed(name);
++        assert!(crash(13, || place.update_to(&SECOND)).is_none());
++        assert!(place.manifest().contains("making 2") && folder(&place.instance, 2).join("boot.img").exists());
++        place
++    };
++    // While it is away, an update is refused: that changes nothing, and the
++    // folder is the engine's own again when it is back, ticket and all.
++    let place = cut("away-refused");
++    let (made, away) = (folder(&place.instance, 2), place.root.join("away"));
++    fs::rename(&made, &away).unwrap();
++    let older = Release { index: FIRST.index, facts: "17 2026-11-05 2026-11-05 2026-11-05" };
++    refused_and_unchanged("an older update while a folder is away", &place, &|| word(place.update_to(&older)) == "older");
++    fs::rename(&away, &made).unwrap();
++    assert!(place.state().starts_with("state=confirmed current=1 "), "{}", place.state());
++    // While it is away, an update writes a manifest and is cut off. Then
++    // whatever comes under the name is on nobody's record.
++    let place = cut("away-written");
++    let (made, away) = (folder(&place.instance, 2), place.root.join("away"));
++    fs::rename(&made, &away).unwrap();
++    assert!(crash(13, || place.update_to(&SECOND)).is_none());
++    assert!(!place.manifest().contains("making 2") && place.manifest().contains("making 3"), "{}", place.manifest());
++    fs::rename(&away, &made).unwrap();
++    let before = all_of(&made);
++    assert_eq!(place.state(), "state=damaged reason=unknown-disks");
++    assert_eq!((word(started(&request(&place)).map(drop)), word(place.update_to(&SECOND))), ("damaged", "damaged"));
++    assert_eq!(all_of(&made), before);
++    // Somebody moves it out, and the instance goes on.
++    fs::rename(&made, &away).unwrap();
++    place.update_to(&SECOND).unwrap();
++    assert_eq!((place.says("current"), place.folders()), ("4".into(), vec![1, 4]));
++    // An adoption forgets what is not there in the same way.
++    let place = cut("away-adopted");
++    let (made, away) = (folder(&place.instance, 2), place.root.join("away"));
++    fs::rename(&made, &away).unwrap();
++    adopt(&place.instance, &green(), &check).unwrap();
++    assert!(!place.manifest().contains("making"));
++    fs::rename(&away, &made).unwrap();
++    assert_eq!(place.state(), "state=damaged reason=unknown-disks");
  }

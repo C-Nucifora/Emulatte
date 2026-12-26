@@ -911,6 +911,7 @@ def begin_folder(instance, manifest):
     run, the gate finds both sides of what was made, and takes nothing for it that is not
     the folder on record."""
     number, ticket = free_number(instance, manifest), new_ticket()
+    forget_absent(instance, manifest)
     manifest.update(next=number + 1, making=sorted([*manifest.get("making", []), number]),
                     layout=LAYOUT, folder=instance.lstat().st_ino)
     manifest.setdefault("tickets", {})[str(number)] = ticket
@@ -930,6 +931,19 @@ def begin_folder(instance, manifest):
         raise FileExistsError(errno.EEXIST, "another folder has the name", name.name)
     private.rename(name)
     return number, folder
+
+
+def forget_absent(instance, manifest):
+    """Takes off the manifest every folder that it gives up and that is not there, under
+    neither of its names. Whoever writes a manifest does this first. A folder that comes
+    under such a name afterwards need not be the one that went: it can be somebody else's,
+    with their data in it. So it is on no record then, the instance is damaged, and
+    nothing removes it."""
+    for number in given_up(manifest):
+        if not any(seen(instance, name) for name in names_of(manifest, number)):
+            left = unlisted(manifest, number)
+            manifest.clear()
+            manifest.update(left)
 
 
 def free_number(instance, manifest):
@@ -1505,7 +1519,9 @@ def adopt(instance, key, minimum=0):
                 # Nothing refuses it any more.
                 for folder in folders.values():
                     spend(folder)
-                # Nor does a folder keep a ticket that the manifest had given up.
+                # Nor does a folder keep a ticket that the manifest had given up. One
+                # that is not there is not listed any more.
+                forget_absent(place, manifest)
                 for number in given_up(manifest):
                     for name in names_of(manifest, number):
                         try:
