@@ -68,7 +68,7 @@ The guest names an editor only when it takes text. An editor of input type `TYPE
 
 `DisplayWindow` owns one `WindowControls`. It calls `start(package:title:)` when it opens an app, `displaySizeChanged()` after each change of `InputView.sourceSize`, `focusLost()` when the view releases its input and `close()` when the window closes. The Android System window never calls `start`, so it has no controls.
 
-`start` reads `Controls/<package>.json` in the app's Application Support folder and makes a `ControlsSession`. A package without a file gets an empty profile. A file that cannot be read shows an alert and also leaves the profile empty. Saving in the editor replaces such a file.
+`start` reads `Controls/<package>.json` in the app's Application Support folder and makes a `ControlsSession`. Instances with the same package share its profile and draft. Each launcher remembers whether the controls are on. A package without a file gets an empty profile. A file that cannot be read shows an alert and also leaves the profile empty. Saving in the editor replaces such a file.
 
 `ControlsEvents` reads the window's events through a local monitor, ahead of `InputView`. The monitor runs only while the profile has controls. With an empty profile every event reaches `InputView` as it would without this library.
 
