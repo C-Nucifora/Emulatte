@@ -9,6 +9,7 @@ struct LibraryView: View {
   @State private var dropping = false
   @State private var search = ""
   @FocusState private var searchFocused: Bool
+  @FocusState private var focusedApp: String?
   @AppStorage("groupLibraryByCategory") private var grouped = true
   @State private var shownError: String?
   @State private var showingError = false
@@ -252,6 +253,14 @@ struct LibraryView: View {
       }
       .padding(24)
     }
+    .onChange(of: results.map(\.id)) {
+      if let id = model.appManagement.selectedID, !results.contains(where: { $0.id == id }) {
+        model.appManagement.selectedID = nil
+      }
+    }
+    .onChange(of: focusedApp) {
+      if let focusedApp { model.appManagement.selectedID = focusedApp }
+    }
     .overlay { if results.isEmpty { ContentUnavailableView.search(text: search) } }
     .searchable(text: $search, prompt: "Search apps")
     .searchFocused($searchFocused)
@@ -264,8 +273,10 @@ struct LibraryView: View {
   }
 
   private func tile(_ app: GuestApp, showsPackage: Bool) -> some View {
-    Button {
-      model.launch(app)
+    let selected = model.appManagement.selectedID == app.id
+    return Button {
+      model.appManagement.selectedID = app.id
+      focusedApp = app.id
     } label: {
       VStack(spacing: 4) {
         ZStack {
@@ -287,6 +298,20 @@ struct LibraryView: View {
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
+    .background {
+      if selected {
+        RoundedRectangle(cornerRadius: 8).fill(Color.accentColor.opacity(0.16))
+          .strokeBorder(Color.accentColor, lineWidth: 2).padding(-5)
+      }
+    }
+    .focused($focusedApp, equals: app.id)
+    .simultaneousGesture(TapGesture(count: 2).onEnded { model.launch(app) })
+    .onKeyPress(.return) {
+      model.launch(app)
+      return .handled
+    }
+    .accessibilityAddTraits(selected ? .isSelected : [])
+    .accessibilityAction(.default) { model.launch(app) }
     .help(details(app))
     .contextMenu { AppContextMenu(model: model, app: app) }
     .disabled(model.opening.contains(app.id))

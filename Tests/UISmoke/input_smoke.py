@@ -144,6 +144,7 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
 
     shortcut(1, 31)  # Command-S
     shortcut(51, 14, 56)  # Command-Delete becomes Alt-Backspace
+    shortcut(34, 23)  # Command-I
     shortcut(3, 33)  # Command-F
     shortcut(6, 44)  # Command-Z
     post("press", 56)

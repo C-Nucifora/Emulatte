@@ -148,6 +148,9 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
   func validateMenuItem(_ item: NSMenuItem) -> Bool {
     let session = model.session
     switch item.action {
+    case #selector(getInfo), #selector(showAppSettings), #selector(forceStopApp):
+      return canManageApp
+    case #selector(uninstallApp): return canUninstallApp
     case #selector(findApps):
       return NSApp.keyWindow === library && session.ready && !session.library.isEmpty
     case #selector(start):
@@ -287,6 +290,8 @@ func installMenus(name: String, library: LibraryDelegate? = nil) {
       withTitle: "Receive a File from Android…", action: #selector(LibraryDelegate.receiveFile),
       keyEquivalent: ""
     ).target = library
+    file.addItem(.separator())
+    library.addAppCommands(to: file)
     file.addItem(.separator())
   }
   file.addItem(withTitle: "Back", action: #selector(InputView.androidBack(_:)), keyEquivalent: "[")
