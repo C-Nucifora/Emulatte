@@ -9,6 +9,13 @@ struct ControlsEditorMacro: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
+      Button("Record") { model.recordMacro(control.id) }
+        .accessibilityLabel("Record macro")
+      Text("Recordings store where you tap. Do not record passwords or PINs.")
+        .font(.callout)
+      Text("Stop or press Escape in this editor to replace the steps. You can undo this change.")
+        .font(.caption)
+        .foregroundStyle(.secondary)
       ForEach(macro.steps.indices, id: \.self) { index in
         step(index)
         Divider()

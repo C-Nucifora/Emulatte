@@ -1,6 +1,7 @@
 import AppKit
 import Carbon.HIToolbox
 import GameControls
+import PlayerInput
 import SwiftUI
 
 /// The window gets undo: and redo: before its delegate. A text editor can
@@ -8,6 +9,14 @@ import SwiftUI
 @MainActor
 final class ControlsProfileWindow: NSWindow {
   weak var editor: ControlsEditorModel?
+
+  override func sendEvent(_ event: NSEvent) {
+    if event.type == .keyDown, Int(event.keyCode) == kVK_Escape, let recording = editor?.recording {
+      recording.finish()
+      return
+    }
+    super.sendEvent(event)
+  }
 
   // Edit > Delete uses delete:, which needs a selection in a text view.
   // Give the field its line-editing command before the menu sees the key.
@@ -25,9 +34,11 @@ final class ControlsProfileWindow: NSWindow {
   override func validateMenuItem(_ item: NSMenuItem) -> Bool {
     switch item.action {
     case #selector(undoProfile(_:)):
+      guard editor?.recording == nil else { return false }
       if let text = firstResponder as? NSTextView { return text.undoManager?.canUndo == true }
       return isKeyWindow && editor?.document.pending == nil && editor?.document.history.canUndo == true
     case #selector(redoProfile(_:)):
+      guard editor?.recording == nil else { return false }
       if let text = firstResponder as? NSTextView { return text.undoManager?.canRedo == true }
       return isKeyWindow && editor?.document.pending == nil && editor?.document.history.canRedo == true
     default: return super.validateMenuItem(item)
@@ -35,7 +46,7 @@ final class ControlsProfileWindow: NSWindow {
   }
 
   @objc(undo:) func undoProfile(_ sender: Any?) {
-    guard isKeyWindow else { return }
+    guard isKeyWindow, editor?.recording == nil else { return }
     if let text = firstResponder as? NSTextView {
       text.undoManager?.undo()
     } else if editor?.document.pending == nil {
@@ -44,7 +55,7 @@ final class ControlsProfileWindow: NSWindow {
   }
 
   @objc(redo:) func redoProfile(_ sender: Any?) {
-    guard isKeyWindow else { return }
+    guard isKeyWindow, editor?.recording == nil else { return }
     if let text = firstResponder as? NSTextView {
       text.undoManager?.redo()
     } else if editor?.document.pending == nil {
@@ -63,10 +74,12 @@ final class ControlsEditorWindow: NSObject, NSWindowDelegate, NSMenuItemValidati
 
   /// - Parameters:
   ///   - document: the saved controls and any changes a forced close left unsaved.
+  ///   - input: the Android window that supplies pointer gestures.
   ///   - displaySize: the display's size in pixels.
   ///   - onSaved: gets each saved profile.
   init(
-    document: ProfileDocument, displaySize: CGSize, toggleKey: UInt16 = ControlsEvents.toggleKey,
+    document: ProfileDocument, input: InputView, displaySize: CGSize,
+    toggleKey: UInt16 = ControlsEvents.toggleKey,
     onSaved: @escaping @MainActor (ControlProfile) -> Void
   ) {
     model = ControlsEditorModel(
@@ -82,6 +95,7 @@ final class ControlsEditorWindow: NSObject, NSWindowDelegate, NSMenuItemValidati
     window.setContentSize(NSSize(width: 1040, height: 700))
     window.editor = model
     window.delegate = self
+    model.input = input
     model.window = window
     window.center()
     window.setFrameAutosaveName("Emulatte.ControlsEditor")
@@ -93,21 +107,25 @@ final class ControlsEditorWindow: NSObject, NSWindowDelegate, NSMenuItemValidati
 
   var document: ProfileDocument { model.document }
 
+  private var canEdit: Bool {
+    window.isKeyWindow && model.recording == nil && document.pending == nil
+  }
+
   private var editingControls: Bool {
-    window.isKeyWindow && document.pending == nil && !(window.firstResponder is NSText)
+    canEdit && !(window.firstResponder is NSText)
   }
 
   func validateMenuItem(_ item: NSMenuItem) -> Bool {
     switch item.action {
     case #selector(saveDocument(_:)):
-      return window.isKeyWindow && document.pending == nil && document.canSave
+      return canEdit && document.canSave
     case #selector(delete(_:)): return editingControls && model.selected != nil
     default: return true
     }
   }
 
   @objc func saveDocument(_ sender: Any?) {
-    guard window.isKeyWindow, document.pending == nil, document.canSave else { return }
+    guard canEdit, document.canSave else { return }
     model.save()
   }
 
@@ -128,6 +146,7 @@ final class ControlsEditorWindow: NSObject, NSWindowDelegate, NSMenuItemValidati
   /// AppKit needs an immediate answer. Cancel the close while a write is
   /// pending and retry it from the run loop once the write succeeds.
   func confirmClose(retry: @escaping @MainActor @Sendable () -> Void) -> Bool {
+    model.recording?.finish(showEditor: false)
     guard !awaitingClose else { return false }
     if document.pending == nil {
       guard document.hasUnsavedChanges else { return true }
@@ -168,6 +187,7 @@ final class ControlsEditorWindow: NSObject, NSWindowDelegate, NSMenuItemValidati
 
   func windowWillClose(_ notification: Notification) {
     awaitingClose = false
+    model.recording?.finish(showEditor: false)
     model.stopCapture()
     onClose?()
   }
