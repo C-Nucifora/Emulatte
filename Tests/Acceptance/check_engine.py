@@ -27,7 +27,7 @@ def sources(revision):
         if name in ("main.rs", "control.rs", "features.rs", "cuttlefish.rs", "instance.rs",
                     "avb.rs", "stats.rs", "milestones.rs", "frames.rs", "camera.rs", "modem.rs", "sensors.rs",
                     "gnss.rs", "link.rs", "virtio/gpu/render.rs",
-                    "virtio/gpu/surfaces.rs", "virtio/sound/tap.rs"):
+                    "virtio/gpu/surfaces.rs", "virtio/sound.rs", "virtio/sound/tap.rs"):
             source = git("show", f"{revision}:{path}")
             result[name] = without_comments(source.split("mod tests {")[0])
     return result
@@ -45,11 +45,13 @@ class EngineTests(unittest.TestCase):
     def setUpClass(cls):
         commits = git("log", "--reverse", "--format=%H %s", "upstream..series").splitlines()
         first = next(line.split()[0] for line in commits if line.split()[1] == "harden")
-        cls.builds = {"avo-vmm": sources("series"), "avo-vmm-dev": sources(first + "^")}
+        cls.revisions = {"avo-vmm": "series", "avo-vmm-dev": first + "^"}
+        cls.builds = {binary: sources(revision) for binary, revision in cls.revisions.items()}
         cls.stages = ENGINES[:ENGINES.index(ENGINE) + 1]
 
     def entries(self, group):
-        return ((name, item) for name, item in CONTRACT[group].items() if item["status"] in self.stages)
+        return ((name, item) for name, item in CONTRACT[group].items()
+                if item["status"] in self.stages and item.get("until", ENGINE) not in self.stages[:-1])
 
     def test_series(self):
         for binary, files in self.builds.items():
@@ -135,6 +137,21 @@ class EngineTests(unittest.TestCase):
                     self.assertIn(f'["{word}"] => {str(word == "on").lower()}', control)
                 self.assertIn('words == ["output-level"] => format!("ok {}\\n", controls.output.line())', control)
                 self.assertIn('sound.set_output(options.output.clone())', files["cuttlefish.rs"])
+
+    def test_sound_stays_out_of_shared_memory(self):
+        if "locked" not in self.stages:
+            self.skipTest("before private-sound")
+        self.assertEqual(CONTRACT["events"]["audio"]["until"], "audio")
+        for binary, files in self.builds.items():
+            with self.subTest(binary=binary):
+                self.assertNotIn("virtio/sound/tap.rs", files)
+                source = "\n".join(files.values())
+                self.assertNotIn("audio playback", source)
+                self.assertNotIn("originals", files["virtio/sound.rs"])
+                # Frame layouts are the only names the engine makes there.
+                names = git("grep", "-n", "shm::name(", self.revisions[binary], "--", "engine/hvf/vmm/src")
+                self.assertEqual([line.split(":")[1] for line in names.splitlines()], ["engine/hvf/vmm/src/frames.rs"])
+                self.assertNotIn("tap::", git("show", f"{self.revisions[binary]}:engine/hvf/vmm/src/cuttlefish.rs"))
 
     def test_event_formats(self):
         for binary, files in self.builds.items():

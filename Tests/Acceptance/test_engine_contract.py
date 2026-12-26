@@ -35,7 +35,7 @@ class SchemaTests(unittest.TestCase):
             "features": {"variants", "sim", "smoke", "releaseRequired", "diskCounters",
                          "measuredDiskCounters"},
             "commands": {"args", "sim", "reply", "errors", "errorPrefix", "errorExamples", "lockedErrors"},
-            "events": {"args", "sim"},
+            "events": {"args", "sim", "until"},
             "verbs": {"args", "options", "engineOnly", "feature"},
             "flags": {"arg", "feature", "required"},
             "exits": {"constant", "subject", "words", "partition", "feature", "updateWords", "guardedWords", "lockedWords"},
@@ -56,6 +56,9 @@ class SchemaTests(unittest.TestCase):
                     self.assertIn(item.get("smoke"), (None, "main", "held", "network", "space", "guarded", "locked", "optional"))
                     if "sim" in item:
                         self.assertIs(item["sim"], True)
+                    if "until" in item:
+                        # The last engines that send it. Later ones never do.
+                        self.assertGreaterEqual(ENGINES.index(item["until"]), ENGINES.index(item["status"]))
                     if group == "features":
                         self.assertLessEqual(set(item["variants"]), CONTRACT["variants"].keys())
                         self.assertTrue(item["variants"])

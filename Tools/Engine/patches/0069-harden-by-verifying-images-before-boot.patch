@@ -2327,7 +2327,7 @@ index 0000000000000000000000000000000000000000..752cf8570522b972fb4e36bedcfbb4ef
 +    }
 +}
 diff --git a/engine/hvf/vmm/src/cuttlefish.rs b/engine/hvf/vmm/src/cuttlefish.rs
-index 2abc35c9d42672532a09639ab34ed931c1f7ae33..dd3b6c463c56b1e862e541ce3c440b4f34b0d3d2 100644
+index 5c6ea7de88f0a291d2a797b5743aa6e29ca874d0..4bf19851a461686b2a3fa3dd50eda35987c0d083 100644
 --- a/engine/hvf/vmm/src/cuttlefish.rs
 +++ b/engine/hvf/vmm/src/cuttlefish.rs
 @@ -8,6 +8,7 @@ use crate::gnss::Gnss;
@@ -2687,7 +2687,7 @@ index 2abc35c9d42672532a09639ab34ed931c1f7ae33..dd3b6c463c56b1e862e541ce3c440b4f
      if options.verbose {
          for (name, start, size) in disk.layout() {
              eprintln!("[vmm] partition {name:20} at {:>8} MiB, {:>8} KiB", start >> 20, size >> 10);
-@@ -1021,7 +1149,7 @@ fn boot(options: &Options, instance: &Instance, renderer: Option<&RenderHost>, b
+@@ -1017,7 +1145,7 @@ fn boot(options: &Options, instance: &Instance, renderer: Option<&RenderHost>, b
          machine.add_virtio(Box::new(Balloon::new()));
      }
  
@@ -2696,7 +2696,7 @@ index 2abc35c9d42672532a09639ab34ed931c1f7ae33..dd3b6c463c56b1e862e541ce3c440b4f
      let stop = machine.run(&images.kernel, &initrd, &cmdline, options.timeout)?;
      eprintln!("[vmm] {stop:?}");
      Ok(stop)
-@@ -1109,6 +1237,116 @@ mod shutdown_tests {
+@@ -1105,6 +1233,116 @@ mod shutdown_tests {
      }
  }
  
@@ -2813,7 +2813,7 @@ index 2abc35c9d42672532a09639ab34ed931c1f7ae33..dd3b6c463c56b1e862e541ce3c440b4f
  #[cfg(test)]
  mod recovery_request_tests {
      use super::*;
-@@ -1282,6 +1520,48 @@ mod log_tests {
+@@ -1278,6 +1516,48 @@ mod log_tests {
          std::fs::remove_dir_all(&instance).unwrap();
      }
  
@@ -2944,15 +2944,15 @@ index e88f116981fe1e77528feb79059cd39ce1852c5f..b4db5131bccb4165e36eca16f1be1df8
      fn composite_disk_has_a_valid_gpt_and_routes_partitions() {
          let dir = std::env::temp_dir().join(format!("avo-disk-test-{}", std::process::id()));
 diff --git a/engine/hvf/vmm/src/features.rs b/engine/hvf/vmm/src/features.rs
-index 8190ebe2a3fa867bd1add67761703d9d3610b7f4..99c3950f61e458298c0f9d17dbeea87cad75ba82 100644
+index 3fd01889c11ccc8984bdacb6c2728c5aa70ca46c..7fa7d8a645f9aaa09659edcdaafa05edad7c16c4 100644
 --- a/engine/hvf/vmm/src/features.rs
 +++ b/engine/hvf/vmm/src/features.rs
 @@ -5,13 +5,15 @@
  //! from before `features` answers with an error, and has none of them.
  
  /// Every word, in alphabetical order.
--pub const FEATURES: [&str; 20] = [
-+pub const FEATURES: [&str; 24] = [
+-pub const FEATURES: [&str; 21] = [
++pub const FEATURES: [&str; 25] = [
      // Cameras of `--cameras` tell Android which way they look (virtio/media.rs).
      "camera-facing",
      // A frame event means new pixels, so an idle display sends none (frames.rs).
@@ -2964,7 +2964,7 @@ index 8190ebe2a3fa867bd1add67761703d9d3610b7f4..99c3950f61e458298c0f9d17dbeea87c
      // SIGTERM and the end of the parent ask Android's guest service to shut down.
      "guest-shutdown",
      // `avo-vmm adopt` takes an instance as it is, when somebody asks. Nothing
-@@ -30,6 +32,8 @@ pub const FEATURES: [&str; 20] = [
+@@ -30,6 +32,8 @@ pub const FEATURES: [&str; 21] = [
      "loopback-guard",
      // The `milestone` events, if the image sends them (milestones.rs).
      "milestones",
@@ -2973,7 +2973,7 @@ index 8190ebe2a3fa867bd1add67761703d9d3610b7f4..99c3950f61e458298c0f9d17dbeea87c
      // `motion` (sensors.rs).
      "motion",
      // Speaker gain and mute at launch and on the control socket.
-@@ -50,6 +54,12 @@ pub const FEATURES: [&str; 20] = [
+@@ -52,6 +56,12 @@ pub const FEATURES: [&str; 21] = [
      // The `surface-…` commands (virtio/gpu/surfaces.rs). They are refused
      // without a renderer that can copy into IOSurfaces.
      "surfaces",
