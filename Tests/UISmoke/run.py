@@ -1,5 +1,6 @@
 """Drive Emulatte and two signed launcher bundles on a disposable macOS runner."""
 
+from collections import Counter
 from contextlib import closing, contextmanager, ExitStack
 import errno
 import fcntl
@@ -132,8 +133,9 @@ def check_grid(manager, labels, tool, wait):
         window, = observations.windows(tool, manager)
         if window["count"] != 1 or tool("row-state", manager, "Applications") != "selected":
             return None
-        points = json.loads(tool("app-grid", manager, *labels))
-        if len(points) != len(labels) or len({tuple(point) for point in points}) != len(labels):
+        grid = json.loads(tool("app-grid", manager, *labels))
+        points = grid.values()
+        if grid.keys() != set(labels) or len({tuple(point) for point in points}) != len(labels):
             return None
         width = round(window["frame"][0] / window["scale"])
         centres = sorted({x for x, _ in points})
@@ -386,6 +388,7 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
         # Check every prerequisite again on each poll, under the same deadline.
         checks = (*requires, (description, test))
         failed = description
+        unavailable = Counter()
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
             for name, process in running.items():
@@ -401,7 +404,12 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
             else:
                 print(description, result)
                 return result
+            for args, value in sample_reads.items():
+                if value.startswith("Unavailable "):
+                    unavailable[args, value] += 1
             time.sleep(0.1)
+        if unavailable:
+            print("Unavailable driver reads during wait", dict(unavailable))
         print("Last driver observations", failed, sample_reads)
         if requires and "manager" in running:
             try:
