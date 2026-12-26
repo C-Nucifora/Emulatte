@@ -180,6 +180,90 @@ Replay the Linux stand-ins without a Mac, image or adb installation.
 python3 -B -m unittest discover -s Tests/Acceptance -p test_lab_footprint.py
 ```
 
+## Measure frame pacing
+
+Use a disposable, awake development guest with its stock service, user 0
+unlocked and automatic pause off. Keep Emulatte closed. Run the developer
+engine headlessly with gfxstream and connect adb first. Leave two app ports
+free. Set `SOURCE` to this checkout, `RUNTIME` to the private engine socket
+directory, `SERIAL` to that guest and `BUNDLE` to the matching extracted
+[lab bundle](#collect-binaries-on-a-builder). Check the serial carefully.
+Two instances can share a build fingerprint.
+
+Preview without a device. Install both test APKs once, before measurement.
+Skip installation for a matching APK already on this guest. No guest
+replacement, reboot, accessibility grant or notification grant is needed.
+
+```sh
+python3 -B "$SOURCE/Tests/Lab/pacing.py" --dry-run
+(
+  set -e
+  cd "$BUNDLE"
+  shasum -a 256 -c SHA256SUMS
+  test "$(env -u HTTPS_PROXY -u https_proxy -u HTTP_PROXY -u http_proxy -u ALL_PROXY -u all_proxy git -C "$SOURCE" rev-parse HEAD)" = "$(cat source-commit.txt)"
+  adb -s "$SERIAL" install -t EmulatteLab.apk
+  adb -s "$SERIAL" install -t EmulattePacingGame.apk
+)
+```
+
+Allow about two minutes. The runner writes only JSON lines to stdout.
+Expect **9–12 KiB** for a complete log. It opens no Mac window and saves no
+pixels, traces or temporary files. This estimate excludes installation and
+the guest's own writes. Android can persist game settings, including resets,
+and update its normal app and system data during the run.
+
+```sh
+umask 077
+python3 -B "$SOURCE/Tests/Lab/pacing.py" --runtime "$RUNTIME" --adb "$SERIAL" > pacing.jsonl
+grep '"event": "verdict"' pacing.jsonl
+```
+
+The runner chooses two free ports from 1–15 and creates two 320 × 480
+panels. The second stays on at 120 Hz. The first runs the same SurfaceView
+in the declared game and then the ordinary lab package. Each runs two routes.
+
+1. **Panel** sends `display <port> 320 480 <hz>` at 120, 30, 60 and 120 Hz.
+2. **Game** holds the panel at 120 Hz, measures the default, then uses
+   adb shell `cmd game set --fps` for 30 and 60 and measures again after
+   reset. The runner records Android's non-game refusal and keeps measuring.
+   A successful command with unchanged rates means Android ignored it.
+   Other command failures stop the run.
+
+Each step discards the first log report, then measures four full one-second
+intervals. The activity logs cumulative Choreographer callbacks and successful
+`unlockCanvasAndPost` calls with a monotonic timestamp. Each post changes the
+colour. The runner checks the session, category, display ID and control mode,
+and reads engine `stats` at the tick boundaries. The target subscription
+enables headless readback. Notifications can coalesce, so `engine_frames`
+counts the change in `display<port>.published`, with GPU readbacks reported
+separately. These are distinct frames available to a window. The test does
+not measure Mac presentation, energy use or games with independent render loops.
+
+Check for 16 `step` rows, four `verdict` rows and a final `complete` row.
+Compare `panel_hz` (physical mode), `app_hz` (rate reported to the app),
+`callbacks_s`, `posts_s` and `engine_fps`. Each `intervals` entry contains
+elapsed guest milliseconds, callbacks, posts and published frames.
+
+| Verdict | Evidence at the requested rate, with ±10% tolerance |
+| --- | --- |
+| caps rendering | Both callbacks and posts fall to the target. |
+| drops frames after rendering | Callbacks and posts stay near baseline while engine output falls to the target. |
+| no effect | All three rates stay near baseline. |
+
+Read `by_fps` alongside each verdict. The two baseline readings must agree.
+A target counts only if its tolerance band lies below both baseline bands,
+except for explicit refusals with unchanged rates. A game already running at
+60 fps can show a 30 cap while leaving 60 unproven. A null verdict means
+mixed evidence, unstable baselines or no measurable headroom. Rerun on an
+idle guest. The runner rejects missing ticks and guest and host durations
+that disagree by more than 10%. The usual lab timeout is 10 seconds per
+command or report. Set `--timeout` for slower guests.
+
+The case resets the fixture game's overrides and selects standard mode.
+It stops both fixtures and removes only panels whose IDs still match.
+Discard the guest if interrupted before cleanup. Replay the socket tests
+without Android using `python3 -B -m unittest discover -s Tests/Lab -v`.
+
 ## Observe installer access on first boot
 
 Start this **before the first install** on a fresh development guest. There

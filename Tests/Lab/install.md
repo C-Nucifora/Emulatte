@@ -55,3 +55,17 @@ adb -s "$SERIAL" install VdmRedaction.apk
 adb -s "$SERIAL" install -r --allow-persistent EmulatteGuestService-vdm.apk
 adb -s "$SERIAL" reboot
 ```
+
+For **frame pacing only**, skip the seven-case setup. Use the normal
+development guest with adb already connected. From this bundle run the
+following on a fresh instance. Both activities use the same drawing code.
+See Tests/Lab/README.md for the measurements and disk budget.
+
+```sh
+python3 -B "$SOURCE/Tests/Lab/pacing.py" --dry-run
+shasum -a 256 -c SHA256SUMS
+adb -s "$SERIAL" install -t EmulatteLab.apk
+adb -s "$SERIAL" install -t EmulattePacingGame.apk
+umask 077
+python3 -B "$SOURCE/Tests/Lab/pacing.py" --runtime "$RUNTIME" --adb "$SERIAL" > pacing.jsonl
+```
