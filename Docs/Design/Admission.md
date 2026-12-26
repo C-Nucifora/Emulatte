@@ -335,11 +335,18 @@ Everything else is refused there, including `list`, `launch`, `content.offer`, `
 | The engine's channel that nobody reads | 60 seconds without one byte leaving | Manager | Same. It is long because closing the channel stops Android | Android stops |
 | The handshake with the manager | 30 seconds, 10 for `--diagnostics` | Launcher, command | The manager reads the launcher's files first | "Emulatte didn't answer in time" |
 | The diagnostics report | 10 seconds to send and to read | Both ends | A command must end | The ZIP says "reply took too long" |
-| Offering a drop to an app | 60 seconds | Manager | As for other requests to Android | An error for that drop |
+| Offering a drop to an app | 60 seconds. None before | Manager, or the launcher with today's engine | As for other requests to Android | An error for that drop |
 | Open guest connections for each window | 32 | Engine | A window that is taken over must not use up the guest's threads. A window normally holds three long ones | An error for that request. The window stays |
 | Open passed connections in all | The smaller of an eighth of the engine's file limit and a quarter of the Mac's thread limit | Engine | Android's disks and network need files too | An error for that request. It must allow 15 windows, so the engine first raises its own file limit. An app opened from the Finder starts with 256. The engine logs the result |
 | One command line from a window | 64 KiB | Engine | A window must not fill the engine's memory | The connection closes and the window reconnects |
 | The `CONNECT` line | 256 bytes within 10 seconds | Engine | Same | An error for that request |
+
+## What changes with today's engine
+
+An engine that doesn't list `passed-connections` keeps its named sockets, and the app connects to those as before. There is no channel, no Mach service and no warning about overdue operations. These two things are different all the same:
+
+- Offering a drop to an app has a limit of 60 seconds. Before, the app waited for Android without an end. A person sees an error for that drop.
+- Connections to the engine and to Android open through new code. On macOS a connect by name never waits for the engine. It succeeds at once or fails, so there is nothing to cancel.
 
 ## Tests and tools
 
