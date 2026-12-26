@@ -100,7 +100,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
     }
 
     menu.addItem(.separator())
-    let keep = add("Keep Android ready", #selector(LibraryDelegate.toggleReady))
+    let keep = add("Keep Android Ready", #selector(LibraryDelegate.toggleReady))
     keep.isEnabled = state.local || state.keepReady
     keep.state = state.keepReady ? .on : .off
     if !state.local {
@@ -110,9 +110,12 @@ final class MenuBar: NSObject, NSMenuDelegate {
     } else {
       note("Pauses 10 seconds after the last window closes.")
     }
-    let login = add("Open at login", #selector(LibraryDelegate.toggleLogin))
+    let login = add("Open at Login", #selector(LibraryDelegate.toggleLogin))
     login.state = BackgroundLogin.enabled ? .on : .off
     login.isEnabled = !library.model.changingLogin
+    menu.addItem(.separator())
+    add("Settings…", #selector(LibraryDelegate.settings))
+    add("About Emulatte", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), target: NSApp)
     menu.addItem(.separator())
     add("Quit Emulatte", #selector(NSApplication.terminate(_:)), target: NSApp).keyEquivalent = "q"
   }
