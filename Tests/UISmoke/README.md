@@ -68,6 +68,9 @@ runner’s preferences file metadata and checksum before adding a unique key
 to the runner’s Emulatte domain with `defaults`. It reads the key back after
 removal and deletes it. It also checks for files written back at exit and
 again after the update walk.
+On macOS, Foundation can use the runner’s real per-user temporary folder
+even when the test sets `TMPDIR`. The test creates a marked runtime folder
+there in that case. Run this check only on a disposable GitHub-hosted Mac.
 If a file appears during cleanup, the job lists its path
 relative to the test home before retrying cleanup.
 
