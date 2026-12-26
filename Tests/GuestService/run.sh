@@ -1,5 +1,5 @@
 #!/bin/sh
-# Tests the parts of the guest service that need no Android classes: wire format, argument checks,
+# Host tests for the guest service, including its wire format, argument checks,
 # notification, follow and app management rules, folder limits, file export and the
 # accessibility tree.
 # Needs JDK 17 or newer on PATH.
@@ -34,6 +34,11 @@ javac --release 17 -encoding UTF-8 -Xlint:all -cp "$work" -d "$work" \
     "$tests/ClipboardFilterTest.java" "$tests/ContentOfferPlanTest.java" \
     "$tests/HostStateRulesTest.java" "$tests/ManageRulesTest.java" "$tests/ObbFilesTest.java" \
     "$tests/TextInputTest.java" "$tests/TextInputOrderTest.java"
+# Only the Android-facing tests use the small framework doubles in platform.
+javac --release 17 -encoding UTF-8 -Xlint:all -cp "$work" -d "$work" \
+    -sourcepath "$tests/platform" "$source/A11yBridge.java" "$source/A11yReader.java" \
+    "$source/A11yWatch.java" "$source/A11yActor.java" "$tests/A11yPlatformTest.java"
+java -cp "$work" org.local.emulatte.guest.A11yPlatformTest
 java -cp "$work" org.local.emulatte.logreader.LogSliceTest
 java -cp "$work" org.local.emulatte.guest.LogRequestsTest
 java -cp "$work" org.local.emulatte.guest.WireTest

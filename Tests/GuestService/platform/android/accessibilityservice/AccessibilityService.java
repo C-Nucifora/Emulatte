@@ -1,0 +1,21 @@
+package android.accessibilityservice;
+
+import android.content.Context;
+import android.content.Intent;
+import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityWindowInfo;
+
+import java.util.List;
+import java.util.Map;
+
+public abstract class AccessibilityService extends Context {
+    public final Map<Integer, List<AccessibilityWindowInfo>> windows = new java.util.HashMap<>();
+    public Map<Integer, List<AccessibilityWindowInfo>> getWindowsOnAllDisplays() { return windows; }
+    public void clearCache() {}
+    public void disableSelf() {}
+    protected abstract void onServiceConnected();
+    public abstract void onAccessibilityEvent(AccessibilityEvent event);
+    public abstract void onInterrupt();
+    public abstract boolean onUnbind(Intent intent);
+    public void onDestroy() {}
+}

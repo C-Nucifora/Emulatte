@@ -175,18 +175,6 @@ class GuestPackageTests(unittest.TestCase):
         self.assertEqual(self.attribute(config, "accessibilityFlags"),
                          "flagRetrieveInteractiveWindows")
 
-    def test_watch_checks_the_keyboard_through_the_last_write(self):
-        # The Java tests exercise A11yRead. Check its Android-only callers here.
-        source = GUEST / "src" / self.package.replace(".", "/")
-        reader = (source / "A11yReader.java").read_text()
-        self.assertIn("return read.build(windows, mBridge.ids, mCut)", reader)
-        watch = (source / "A11yWatch.java").read_text()
-        self.assertLess(watch.index("schedule.begin(display,"), watch.index("reader.read("))
-        self.assertLess(watch.index("!read.accept("), watch.index("A11yJson.snapshot("))
-        self.assertLess(watch.index("!read.current()"), watch.index("A11yJson.announce("))
-        bridge = (source / "A11yBridge.java").read_text()
-        self.assertIn("previous.on(watch.display) != A11yEditor.current().on(watch.display)", bridge)
-
 
 class AudioPolicyTests(unittest.TestCase):
     def test_no_stub_outputs(self):
