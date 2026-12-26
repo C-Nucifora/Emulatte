@@ -304,7 +304,24 @@ def seed_runtime(tool, temporary, first_runtime, stack, failures):
     return runtime
 
 
-def exercise(driver, output, home, stack, send_input, failures):
+def hosted_runner():
+    return (os.environ.get("GITHUB_ACTIONS") == "true"
+            and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted")
+
+
+def check_environment():
+    if not hosted_runner():
+        if os.environ.get("EMULATTE_SMOKE_REMOVE_DATA") == "1":
+            raise SystemExit("Removal requires a GitHub-hosted runner.")
+        if os.environ.get("EMULATTE_SMOKE_USE_REAL_PREFERENCES") != "1":
+            raise SystemExit("This test uses the account’s real Emulatte preferences. "
+                             "Set EMULATTE_SMOKE_USE_REAL_PREFERENCES=1 to continue.")
+    elif os.environ.get("EMULATTE_SMOKE_REMOVE_DATA") != "1":
+        raise SystemExit("The hosted removal test requires EMULATTE_SMOKE_REMOVE_DATA=1.")
+    print("This test uses the account’s real Emulatte preferences.")
+
+
+def exercise(driver, output, home, stack, send_input, failures, cleanup):
     walk_start = time.strftime("%Y-%m-%d %H:%M:%S")
     trace = output / "engine.jsonl"
     env = dict(os.environ, HOME=str(home), CFFIXED_USER_HOME=str(home),
@@ -553,8 +570,7 @@ def exercise(driver, output, home, stack, send_input, failures):
                "Show Android System", "Force Stop Android…", "Keep Android Ready", "Open at Login",
                "Rename Instance…", "Remove Instance…"}
     wait("Library Android menu", lambda: android <= set(json.loads(tool("bar", manager, "Android"))))
-    hosted = (os.environ.get("GITHUB_ACTIONS") == "true"
-              and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted")
+    hosted = hosted_runner()
     if send_input:
         labels = ["Lime", "Plum", *extra]
 
@@ -1199,16 +1215,11 @@ def exercise(driver, output, home, stack, send_input, failures):
     check(not mirrored, f"Accessibility requests with VoiceOver off: {mirrored}")
 
     check(not running, f"Still running after shutdown: {list(running)}")
-    if hosted:
-        # Never confirm removal in the home used for the other walks, or on
-        # a developer Mac. Verify the manager took its lock in the new home.
-        with removal_check(failures, "First manager"):
-            first_plist = home / "Library/Preferences/org.local.emulatte.plist"
-            check(first_plist.is_file(), f"Missing preferences in the first test home: {first_plist}")
-            print("First manager saved preferences in its test home")
+    if hosted and os.environ.get("EMULATTE_SMOKE_REMOVE_DATA") == "1":
+        # Removal clears the runner's real preferences even with a temporary home.
         verify_marker = None
         with removal_check(failures, "Runner preferences setup"):
-            verify_marker = runner_preference(stack, failures)
+            verify_marker = runner_preference(cleanup, failures)
         disposable = home / "removal"
         temporary = disposable / "tmp"
         temporary.mkdir(parents=True, mode=0o700)
@@ -1258,13 +1269,14 @@ def exercise(driver, output, home, stack, send_input, failures):
         if verify_marker:
             with removal_check(failures, "Runner preferences after quit"):
                 verify_marker()
-                print("Runner preferences marker survived removal")
+                print("Runner preferences marker gone after quit")
         for path in (instance, preferences, runtime):
             if path is not None:
                 with removal_check(failures, "Removal"):
                     check(not path.exists() and not path.is_symlink(), f"Removal left {path}")
         with removal_check(failures, "After quit"):
             check_removed(disposable, runtime)
+        return verify_marker
 
 
 def runner_preference(stack, failures):
@@ -1280,20 +1292,26 @@ def runner_preference(stack, failures):
         print("Runner preferences before marker", snapshot)
 
     def defaults(action, *args):
-        return subprocess.run(["/usr/bin/defaults", action, domain, marker, *args],
-                              env=real_env, capture_output=True, text=True, timeout=30, check=True)
+        result = subprocess.run(["/usr/bin/defaults", action, domain, marker, *args],
+                                env=real_env, capture_output=True, text=True, timeout=30)
+        if action == "read" and result.returncode and "does not exist" in result.stderr:
+            return None
+        result.check_returncode()
+        return result.stdout.strip()
 
-    def verify():
-        check(defaults("read").stdout.strip() == value, "The runner preferences marker changed")
+    def verify_removed():
+        check(defaults("read") is None, "The runner preferences marker is still present")
 
     def cleanup():
         with removal_check(failures, "Runner preferences cleanup"):
-            defaults("delete")
+            if defaults("read") is not None:
+                defaults("delete")
 
     stack.callback(cleanup)
     defaults("write", "-string", value)
-    verify()
-    return verify
+    check(defaults("read") == value, "Could not read the runner preferences marker before removal")
+    print("Runner preferences marker readable before removal")
+    return verify_removed
 
 
 def preference_snapshot(path):
@@ -1372,6 +1390,7 @@ def smoke_home():
 def main():
     if sys.argv[3:] not in ([], ["--input"]):
         raise SystemExit("Usage: run.py DRIVER OUTPUT [--input]")
+    check_environment()
     driver, output = map(Path, sys.argv[1:3])
     output.mkdir(mode=0o700)
     with smoke_home() as home:
@@ -1380,14 +1399,23 @@ def main():
         second.mkdir()
         before = crashes(home) | crashes(second) | crashes(home / "removal")
         try:
-            with ExitStack() as stack:
-                failures = []
-                exercise(driver, output, home, stack, bool(sys.argv[3:]), failures)
-            with ExitStack() as stack:
-                updates.walk(driver, PROGRAM, output, second, stack)
-            if (home / "removal").exists():
-                with removal_check(failures, "After updates"):
-                    check_removed(home / "removal")
+            failures = []
+            with ExitStack() as cleanup:
+                with ExitStack() as stack:
+                    verify_marker = exercise(driver, output, home, stack, bool(sys.argv[3:]), failures, cleanup)
+                # Both walks wait for their children before their stacks close.
+                # Leave the marker untouched through the update walk to catch late writes.
+                try:
+                    with ExitStack() as stack:
+                        updates.walk(driver, PROGRAM, output, second, stack)
+                finally:
+                    if (home / "removal").exists():
+                        with removal_check(failures, "After updates"):
+                            check_removed(home / "removal")
+                    if verify_marker:
+                        with removal_check(failures, "Runner preferences after updates"):
+                            verify_marker()
+                            print("Runner preferences marker gone after updates")
             check(not failures, "Removal checks failed:\n" + "\n".join(failures))
         finally:
             # The app keeps the engine's output here, and the folder is about to go.

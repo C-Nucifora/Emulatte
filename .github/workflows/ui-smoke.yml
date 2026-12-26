@@ -77,6 +77,8 @@ jobs:
           "$bin/SurfaceProbe" window-check
 
       - name: Exercise app windows
+        env:
+          EMULATTE_SMOKE_REMOVE_DATA: "1"
         run: python3 -Bu Tests/UISmoke/run.py "$RUNNER_TEMP/windows" "$RUNNER_TEMP/ui-smoke" --input
 
       - name: Save window images and trace
