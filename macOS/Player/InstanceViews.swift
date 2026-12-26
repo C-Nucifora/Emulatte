@@ -105,6 +105,10 @@ private struct StorageRow: View {
             row("Kept for going back", storage.kept)
           }
           row("Other files", storage.other)
+          if entry.record?.setting("features", as: InstanceFeatures.self)?.returnFreeSpace == true {
+            Text("This instance is set to return unused space to this Mac.")
+              .font(.callout).fixedSize(horizontal: false, vertical: true)
+          }
           if checksSpaceReturn, let notice = session.spaceReturnNotice {
             Text(notice).font(.callout).fixedSize(horizontal: false, vertical: true)
           }
