@@ -208,6 +208,14 @@ The editor warns, "Recordings store where you tap. Do not record passwords or PI
 
 A gesture counts as a tap if it ends less than 4 Android display pixels from where it started. Otherwise the macro swipes straight from start to finish. The recorder shortens holds over 60 seconds and splits longer pauses into waits of up to 60 seconds each. A macro holds up to 1,000 steps, including waits.
 
+### Repeat a macro
+
+In **Game > Edit Game Controls…**, select a macro. **Repeat count** includes the first run. Enter 1 to 999 and choose **Speed** (0.5×, 1×, 2× or 4×). Save the profile. One press plays the whole sequence. Recording new steps keeps these settings.
+
+Try three runs at 2× with a pause between taps. Check that the Android window shows **2 repeats left**, then **1 repeat left**, then **0 repeats left**. The count disappears after the last run. Press the key above Tab to turn off game controls and stop playback. Turn controls back on and check that playback stays stopped.
+
+Start a fresh sequence for each check. Switch windows, reopen the editor, close the app or stop Android. Each action should stop the macro immediately, even during a wait or with another press queued.
+
 ## Check screenshots and recordings
 
 Open **File** in an app window. Check that **Copy Screenshot**, **Save Screenshot** and **Start Recording** are absent. The current display paths can include protected content. Emulatte needs frames with that content removed by Android before it can capture them.

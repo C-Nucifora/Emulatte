@@ -147,9 +147,9 @@ final class WindowControls {
 
   /// The editor needs the size of the display, never its pixels.
   func edit() {
+    session?.focusLost()
     if let editor { return editor.show() }
     guard let files, opening == nil else { return }
-    session?.focusLost()
     let size = input.sourceSize
     opening = Task { [weak self, loading] in
       defer { self?.opening = nil }
