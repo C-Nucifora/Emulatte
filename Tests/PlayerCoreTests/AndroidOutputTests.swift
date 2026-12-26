@@ -5,6 +5,22 @@ import Testing
 @testable import PlayerCore
 
 struct AndroidOutputTests {
+  @Test func oversizedSoundUsesDefaultsUntilTheNextSave() throws {
+    let id = UUID()
+    let defaults = try #require(UserDefaults(suiteName: id.uuidString))
+    defer { defaults.removePersistentDomain(forName: id.uuidString) }
+    var data = Data(#"{"muted":true}"#.utf8)
+    data.append(Data(repeating: 32, count: (64 << 10) - data.count))
+    defaults.set(data, forKey: AndroidOutput.key(id))
+    #expect(AndroidOutput.load(id, defaults: defaults).muted)
+    data.append(32)
+    defaults.set(data, forKey: AndroidOutput.key(id))
+    #expect(AndroidOutput.load(id, defaults: defaults) == OutputLevel())
+    #expect(defaults.data(forKey: AndroidOutput.key(id)) == data)
+    AndroidOutput.save(OutputLevel(muted: true), for: id, defaults: defaults)
+    #expect(AndroidOutput.load(id, defaults: defaults).muted)
+  }
+
   @Test func choicesFollowTheInstanceUntilRemoval() throws {
     let first = UUID(), other = UUID()
     let name = "output-\(first)"
