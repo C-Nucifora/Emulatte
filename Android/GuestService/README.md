@@ -879,7 +879,7 @@ The code logs no text, description or value from any app. It logs the class name
 | Exact password marks across windows | 65,536 | About 4 MiB of keys. The oldest window moves into the filter first. All its fields and previously marked views stay masked. |
 | Discarded password marks | 4 MiB | A shared filter stores only bits for IDs. It holds no text. |
 
-The snapshot field `truncated` is true if any of the first seven cut something. A node can also carry its own `truncated` flag. A cut elsewhere in the tree does not set this flag. Do not write a cut `value` back with `setText`. That would lose the rest. The guest refuses `setText` on a password field if the text has a bullet in it, because that text started from the masked value.
+The snapshot field `truncated` is true if any of the first seven cut something. A node can also carry its own `truncated` flag. A cut elsewhere in the tree does not set this flag. Do not write a cut `value` back with `setText`. That would lose the rest. The guest also refuses `setText` if the refreshed text exceeds 4 KiB in UTF-8, even if it fit in the last snapshot. It refuses `setText` on a password field if the text has a bullet in it, because that text started from the masked value.
 
 #### Android 17 sources
 

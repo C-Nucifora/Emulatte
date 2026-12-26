@@ -866,10 +866,17 @@ final class A11yTreeTest {
             equal(100f, A11yActions.step(0, 100, 98, true, true));
             equal(0f, A11yActions.step(0, 100, 2, true, false));
         });
+        test("actions: refreshed text has to fit in a snapshot", () -> {
+            String full = "é".repeat(A11yTree.MAX_STRING_BYTES / 2);
+            check(A11yActions.canWrite("new", false, full));
+            check(!A11yActions.canWrite("new", false, full + "x"));
+            check(!A11yActions.canWrite("new", true, "x".repeat(4097)));
+            check(A11yActions.canWrite("new", false, null));
+        });
         test("actions: bullets never go back into a password field", () -> {
-            check(!A11yActions.canWrite(BULLETS + "x", true));
-            check(A11yActions.canWrite("hunter2", true));
-            check(A11yActions.canWrite(BULLETS, false));
+            check(!A11yActions.canWrite(BULLETS + "x", true, null));
+            check(A11yActions.canWrite("hunter2", true, BULLETS));
+            check(A11yActions.canWrite(BULLETS, false, "text"));
         });
         test("actions: only labelled actions from apps are custom", () -> {
             check(A11yActions.isCustom(0x7f0a0001, "Archive"));
