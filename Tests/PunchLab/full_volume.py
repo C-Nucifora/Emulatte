@@ -7,7 +7,7 @@ For a small and a larger disk image: fills it, checks that a waiting write is
 refused, deletes the filler and times how soon the write goes through. Then again,
 but the waiting process is killed first. Last, how much room F_PREALLOCATE leaves
 to want, and what each step costs the disk below the image. Prints one JSON line
-for each finding and exits 0 whatever they are, so a finding is not a red job.
+for each finding. Only a part that broke makes the job red, and no finding does.
 """
 import ctypes
 import errno
@@ -44,10 +44,11 @@ def put(file, size, offset):
 
 
 def waiter(path):
-    """Tries one block every 100 ms, as the engine does, and says each result."""
-    file = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    """Tries one new block every 100 ms, as the engine does, and says each
+    result. The file is there already: a full volume makes no new one."""
+    file = os.open(path, os.O_RDWR)
     while True:
-        where = put(file, BLOCK, 0)
+        where = put(file, BLOCK, BLOCK)
         print(where or "written", time.time(), flush=True)
         if not where:
             return
@@ -65,6 +66,25 @@ def fill(path):
                 size = max(BLOCK, size // 16)
             else:
                 return offset, where
+    finally:
+        os.close(file)
+
+
+def new_file(path):
+    """Whether an empty file can still be made."""
+    try:
+        os.close(os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600))
+        os.unlink(path)
+        return "made"
+    except OSError as error:
+        return errno.errorcode[error.errno]
+
+
+def old_block(path):
+    """Whether a block that is there already can be written again."""
+    file = os.open(path, os.O_RDWR)
+    try:
+        return put(file, BLOCK, 0) or "written"
     finally:
         os.close(file)
 
@@ -110,10 +130,13 @@ def start(late):
 def rounds(image, size):
     for killed in (False, False, True, True):
         late, filler = image.point / f"late-{time.time_ns()}", image.point / "filler"
+        with open(late, "wb") as file:
+            put(file.fileno(), BLOCK, 0)
         free, below, began = image.free(), image.taken(), time.time()
         asked, where = fill(filler)
         say("full", volume=size, free_before=free, asked=asked, refused_at=where, says_free=image.free(),
             seconds=round(time.time() - began, 2), image_grew=image.taken() - below)
+        say("on the full volume", volume=size, new_file=new_file(image.point / "new"), old_block=old_block(late))
         child = start(late)
         first = [child.stdout.readline().split()[0] for _ in range(20)]
         say("a waiting block", volume=size, tries=first)
@@ -160,17 +183,26 @@ def headroom(folder, size):
 
 
 def main():
-    folder = Path(tempfile.mkdtemp(prefix="full."))
+    folder, broken = Path(tempfile.mkdtemp(prefix="full.")), 0
     for size in (250 * MB, 4000 * MB):
-        image = Image(folder, size)
-        try:
-            rounds(image, size)
-        finally:
-            image.detach()
-        image.path.unlink()
-        headroom(folder, size + 12 * MB)
-    say("done")
+        # One part that breaks does not cost the others.
+        for part in (filled, headroom):
+            try:
+                part(folder, size + (12 * MB if part is headroom else 0))
+            except Exception as why:
+                broken += 1
+                say("THIS PART BROKE", part=part.__name__, volume=size, error=repr(why))
+    say("done", broken=broken)
+    return 1 if broken else 0
+
+
+def filled(folder, size):
+    image = Image(folder, size)
+    try:
+        rounds(image, size)
+    finally:
+        image.detach()
 
 
 if __name__ == "__main__":
-    waiter(sys.argv[2]) if sys.argv[1:2] == ["waiter"] else main()
+    waiter(sys.argv[2]) if sys.argv[1:2] == ["waiter"] else sys.exit(main())
