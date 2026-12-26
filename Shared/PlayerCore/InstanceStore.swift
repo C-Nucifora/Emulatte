@@ -278,7 +278,7 @@ public struct InstanceStore: Sendable {
   }
 
   /// Only the display name changes. Reread the other settings under the record lock.
-  func rename(_ entry: InstanceEntry, to name: String, requireIdle: () throws -> Void = {}) throws {
+  package func rename(_ entry: InstanceEntry, to name: String, tools: InstanceTools? = nil) throws {
     let trimmed = try InstanceText.proposedName(name)
     let previous = InstanceText.cleanedName(entry.record?.name ?? "Android")
     guard trimmed.filter({ !$0.isWhitespace }) != previous.filter({ !$0.isWhitespace }) else {
@@ -288,7 +288,13 @@ public struct InstanceStore: Sendable {
     let manager = try SessionLock(support: support, shared: true)
     let lock = try InstanceLock(folder: entry.folder)
     defer { withExtendedLifetime((manager, lock)) {} }
-    try requireIdle()
+    // The record can be renamed even when the configured engine won't run.
+    try Self.requireIdleEngine(in: entry.folder)
+    if let tools, tools.features.contains(EngineWord.instanceHeld),
+      let state = try? tools.engine.state(of: entry.folder), state.held == true
+    {
+      throw Self.engineBusy
+    }
     try check(entry)
     let updated = try InstanceRecord.update(in: entry.folder) { record in
       guard record.name == entry.record?.name else {

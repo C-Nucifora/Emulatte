@@ -398,6 +398,7 @@ struct InstanceStoreTests {
           engine.waitUntilExit()
         }
         try #require(ready.fileHandleForReading.readData(ofLength: 1) == Data("1".utf8))
+        #expect(throws: PlayerError.self) { try store.rename(entry, to: "Work") }
         for held in [nil, false] {
           #expect(throws: PlayerError.self) {
             try store.remove(entry, state: { InstanceState(kind: .confirmed, held: held) }) { _ in
@@ -410,6 +411,8 @@ struct InstanceStoreTests {
         #expect(entry.stillPresent())
       }
       #expect(engine.terminationStatus == 0)
+      try store.rename(entry, to: "Work")
+      #expect(try InstanceRecord.read(in: entry.folder)?.name == "Work")
       #expect(try store.setAside(entry.folder) != nil)
     }
   }
