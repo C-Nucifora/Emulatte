@@ -53,9 +53,9 @@ public enum PackageError: Error, Equatable, Sendable, LocalizedError {
     case .io(let detail):
       "Could not read the package. \(detail)"
     case .diskFull:
-      "This Mac’s disk is full, so there is no room to unpack the package. Free up space and try again."
+      "There isn’t enough space available to unpack this package. Free up space and try again."
     case .freeSpaceUnknown:
-      "The free space on this Mac could not be read, so the package was not unpacked. Try again."
+      "Emulatte couldn’t check the available space on this Mac, so it didn’t unpack the package. Try again. If this keeps happening, restart your Mac."
     }
   }
 }

@@ -56,8 +56,10 @@ public enum ImageStoreError: LocalizedError, Equatable, Sendable {
     case .publicationUnconfirmed:
       "The new images are in place, but the disk could not confirm the change. Check the disk and reinstall before use."
     case .storage: "The app could not read or save the Android images."
-    case .diskFull: "The disk is full. Free up space and install the images again."
-    case .freeSpaceUnknown: "The free space could not be read. Nothing was downloaded."
+    case .diskFull:
+      "There isn’t enough space available to save the Android system files. Free up space and try again."
+    case .freeSpaceUnknown:
+      "The app couldn’t check the available space on this Mac, so it didn’t download the Android system files. Try again. If this keeps happening, restart your Mac."
     case .cancelled: "The image installation was cancelled."
     }
   }

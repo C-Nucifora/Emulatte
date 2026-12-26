@@ -682,7 +682,7 @@ struct ImageSourceTests {
       (.busy, "Wait for it to finish"), (.untrustedRecord, "Download it again"),
       (.publicationUnconfirmed, "Check the disk"), (.storage, "Check disk space"),
       (.diskFull, "Free up space"),
-      (.freeSpaceUnknown, "couldn’t read the free space"),
+      (.freeSpaceUnknown, "restart your Mac"),
       (.cancelled, "resume"),
     ]
     for (error, advice) in cases {

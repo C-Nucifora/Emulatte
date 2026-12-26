@@ -157,7 +157,7 @@
       let outer = try ZipArchive(source: MemorySource(bytes: [UInt8](bundle)), budget: budget)
       #expect(throws: PackageError.freeSpaceUnknown) { try outer.nestedArchive(outer.entries[0]) }
       let text = try #require(PackageError.freeSpaceUnknown.errorDescription)
-      #expect(text.contains("could not be read") && !text.contains("half"))
+      #expect(text.contains("couldn’t check the available space") && !text.contains("half"))
       #expect(FreeSpace.bytes(at: URL(filePath: "/missing/folder")) == nil)
       #expect(FreeSpace.bytes(at: FileManager.default.temporaryDirectory) != nil)
     }
