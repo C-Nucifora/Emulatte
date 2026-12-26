@@ -35,9 +35,9 @@ public final class EngineChannel: Sendable {
   public typealias Completion = @Sendable (Result<Void, EngineError>) -> Void
 
   /// How many connections the engine may owe an answer for. It normally answers at
-  /// once. Each holds an open file here, and an app that was opened from the
-  /// Finder may have 256. Windows get fewer, so that they can't lock the manager
-  /// out. Ending a lease always works.
+  /// once. Each holds an open file here, so this bounds what a stalled engine can
+  /// make the manager hold. Windows get fewer, so that the manager always has room
+  /// for its own. Ending a lease always works.
   public static let outstandingLimit = 128
   public static let outstandingWindowLimit = 96
 

@@ -1227,6 +1227,7 @@ final class RuntimeManager: NSObject, ObservableObject {
       {
         // The engine can be reachable before the vsock device is ready.
       }
+      // Android listens only once it is unlocked, so keep asking. The 500 ms is a guess.
       try await Task.sleep(for: .milliseconds(500))
     }
   }
@@ -1365,6 +1366,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     try await withThrowingTaskGroup(of: GuestClient.Library.self) { group in
       group.addTask { try await guest.list() }
       group.addTask {
+        // Or a dead connection would wait out the 60 s limit for replies. The 10 s is a guess.
         try await Task.sleep(for: .seconds(10))
         throw GuestError.unavailable
       }

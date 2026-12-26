@@ -18,7 +18,7 @@ public final class EngineControl: Sendable {
   public typealias Completion = @Sendable (Result<Void, EngineError>) -> Void
 
   /// How long `perform` waits for an answer. The engine answers at once, so this
-  /// only ends the wait for one that hangs.
+  /// only ends the wait for one that hangs. The 30 s is a guess.
   public static let replyTimeout = Duration.seconds(30)
 
   private let replies: ReplyQueue
