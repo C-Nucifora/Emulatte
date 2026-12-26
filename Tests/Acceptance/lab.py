@@ -11,6 +11,7 @@ import sys
 import time
 
 from lab_cases import CASES, run_cases
+from lab_window import CASES as WINDOW_CASES
 from lab_lock import check_lock
 from lab_watch import Watch
 from device_common import checked_reply
@@ -161,7 +162,7 @@ def parse_args(argv):
                        help="print the steps and adb commands without contacting an engine or device")
     cases.add_argument("case", choices=("all", *CASES, "swipe", "service-off", "install-locked",
                                         "install-lock-pending", "tree", "browser", "installer-appop",
-                                        "window-port", "window-display"),
+                                        *WINDOW_CASES),
                        nargs="?", default="all")
     cases.add_argument("--probe", type=Path, help="bundled EmulatteProbe.apk for the install lock cases")
     accessibility_option(cases)
@@ -189,7 +190,7 @@ def main(argv=None):
     if getattr(args, "case", None) == "installer-appop":
         import lab_appop
         return lab_appop.preview(args) if args.dry_run else lab_appop.run(args, emit)
-    if getattr(args, "case", None) in ("window-port", "window-display"):
+    if getattr(args, "case", None) in WINDOW_CASES:
         import lab_window
         if args.dry_run:
             return lab_window.preview(args.case)
