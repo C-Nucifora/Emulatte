@@ -84,6 +84,9 @@ public struct GuestAccessibilityNode: Decodable, Sendable {
   private let enabled: Bool?
   public var isEnabled: Bool { enabled ?? true }
 
+  // Bound both snapshot comparisons and action lookup before sorting or validating spans.
+  package var linkSpans: ArraySlice<Link> { (links ?? []).prefix(1024) }
+
   package var displayLabel: String? {
     guard role == .group, password != true, label == nil,
       let containerTitle, !containerTitle.allSatisfy(\.isWhitespace) else { return label }

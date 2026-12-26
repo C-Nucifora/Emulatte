@@ -192,11 +192,14 @@ Resolve only the direct label in the current tree. Omit the title element
 when Android has already copied its text into the field’s label.
 
 Each inline link needs a matching action and a nonempty UTF-16 range inside
-the value. Skip all links when the value exceeds 8,192 UTF-16 units. If an
-endpoint splits a character, include the whole character in the link text
-and keep the original action ID. Skip spans longer than 4,096 UTF-16 units
-before or after widening. Provide up to 64 link children per node, in reading
-order. Where links overlap, the attributed text points to the later child.
+the value. Skip all links when the value exceeds 8,192 UTF-16 units. Examine
+only the first 1,024 spans in guest order, including invalid spans. When the
+guest sends more, keep named commands and app actions but omit any extra
+link actions from the menu. If an endpoint splits a character, include the
+whole character in the link text and keep the original action ID.
+Skip spans longer than 4,096 UTF-16 units before or after widening.
+Provide up to 64 link children per node, in reading order. Where links
+overlap, the attributed text points to the later child.
 Both links remain available as children and in Actions within the limits.
 Each link uses the view’s frame because Android supplies no character bounds.
 Hit testing still targets the view. A whole-text link normally arrives as

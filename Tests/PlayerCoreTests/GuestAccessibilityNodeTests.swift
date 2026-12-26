@@ -184,8 +184,45 @@ struct GuestAccessibilityNodeTests {
     #expect(offered.menu.isEmpty)
   }
 
-  @Test(arguments: [64, 65, 25_171])
-  func boundsLinksInReadingOrder(count: Int) throws {
+  @Test(arguments: [1024, 1025])
+  func countsRejectedSpansBeforeSorting(count: Int) throws {
+    let invalid = #"{"start":2,"end":2,"action":1}"#
+    var spans = Array(repeating: invalid, count: 1023)
+    spans.append(#"{"start":1,"end":2,"action":1}"#)
+    if count > 1024 { spans.append(#"{"start":0,"end":1,"action":2}"#) }
+    let text = try node("""
+      "role":"text","value":"ab","links":[\(spans.joined(separator: ","))],
+      "actions":[{"id":1},{"id":2}]
+      """)
+    let offered = GuestAccessibilityActions(text)
+    #expect(offered.incomplete == (count > 1024))
+    #expect(offered.links.map(\.text) == ["b"])
+    #expect(offered.menuLinks == offered.links)
+  }
+
+  private func overflowingLinks() throws -> GuestAccessibilityActions {
+    let rejected = String(repeating: #"{"start":0,"end":0,"action":1},"#, count: 1024)
+    let text = try node("""
+      "role":"text","value":"ab","links":[\(rejected){"start":0,"end":1,"action":2}],
+      "actions":["expand",{"id":1},{"id":2,"label":"Omitted link"},
+                 {"id":33554432,"label":"Save"},{"id":-1,"label":"Share"}]
+      """)
+    return GuestAccessibilityActions(text)
+  }
+
+  @Test func keepsAppActionsAndNamedCommandsAfterSpanOverflow() throws {
+    let offered = try overflowingLinks()
+    #expect(offered.menu.map(\.name) == ["Expand", "Save", "Share"])
+  }
+
+  @Test func omittedLinkDoesNotReturnAsACustomAction() throws {
+    let offered = try overflowingLinks()
+    #expect(offered.links.isEmpty && offered.menuLinks.isEmpty && offered.incomplete)
+    #expect(!offered.menu.contains { $0.action == .custom(id: 2, label: "Omitted link") })
+  }
+
+  @Test(arguments: [(64, 1), (65, 65), (25_171, 25_171 - 64)])
+  func boundsLinksInReadingOrder(count: Int, firstMenuID: Int) throws {
     let ids = (1...count).reversed()
     let actions = ids.map { #"{"id":\#($0),"label":"x"}"# }.joined(separator: ",")
     let links = ids.map {
@@ -197,11 +234,12 @@ struct GuestAccessibilityNodeTests {
       "role":"text","value":"\(value)","links":[\(links)],"actions":[\(actions)]
       """)
     let offered = GuestAccessibilityActions(text)
-    #expect(offered.links.map(\.range.location) == Array(0..<64))
+    // In the large reversed list, every span in the input prefix starts at 64.
+    let locations = count > 1024 ? Array(repeating: 64, count: 64) : Array(0..<64)
+    #expect(offered.links.map(\.range.location) == locations)
     #expect(offered.incomplete == (count > 64))
     #expect(offered.menuLinks.count == 64 && text.value == value)
-    let first = count == 64 ? 1 : count
-    #expect(offered.menuLinks.first?.action == .custom(id: first, label: "x"))
+    #expect(offered.menuLinks.first?.action == .custom(id: firstMenuID, label: "x"))
   }
 
   @Test func aSingleFullTextSpanStaysInTheMenuWithoutAChild() throws {

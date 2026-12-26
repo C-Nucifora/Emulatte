@@ -19,6 +19,8 @@ package struct GuestAccessibilityActions: Sendable {
   private static let linkLimit = 64
   private static let linkValueLimit = 8192
   private static let linkLengthLimit = 4096
+  // A11yTree.java:266 reserves positive IDs below this for links.
+  private static let firstAppActionID = 0x02000000
   private static let menuLimit = 64
   package private(set) var links: [Link] = []
   package private(set) var menu: [MenuItem] = []
@@ -26,10 +28,11 @@ package struct GuestAccessibilityActions: Sendable {
   package private(set) var incomplete = false
 
   package init(_ node: GuestAccessibilityNode? = nil) {
-    guard let node, node.password != true, node.role != .window, let actions = node.actions else {
-      return
-    }
-    let spans = node.links ?? []
+    guard let node, node.password != true, node.role != .window else { return }
+    let spans = node.linkSpans
+    let omittedSpans = spans.count < (node.links?.count ?? 0)
+    incomplete = omittedSpans
+    guard let actions = node.actions else { return }
     let linkIDs = Set(spans.map(\.action))
     var targets: [Int: GuestAccessibilityAction] = [:]
     var standard: Set<String> = []
@@ -47,6 +50,8 @@ package struct GuestAccessibilityActions: Sendable {
       }
     }
     for case let .custom(id, label) in actions where !linkIDs.contains(id) && !label.isEmpty {
+      // An omitted link must not reappear under its action label.
+      if omittedSpans && (1..<Self.firstAppActionID).contains(id) { continue }
       guard menu.count < Self.menuLimit else {
         incomplete = true
         break
