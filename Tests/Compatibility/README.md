@@ -249,11 +249,12 @@ Of the 14 target engines (`unity`, `unreal`, `godot`, `cocos`, `libgdx`, `sdl`, 
 
 ## Inspector safety bounds
 
-`inspect_apk.py` reads untrusted archives strictly in memory (never extracting files to disk) and rejects hostile inputs before allocating unbounded memory. Path traversal (`..`), absolute paths, drive prefixes, backslashes, and control characters in archive member names are rejected in both outer and nested archives.
+`inspect_apk.py` reads untrusted archives strictly in memory (never extracting files to disk) and rejects hostile inputs before allocating unbounded memory. Path traversal (`..`), absolute paths, drive prefixes, backslashes, and control characters in archive member names are rejected in both outer and nested archives. So are repeated names and any compression except stored and DEFLATE, because `zipfile` does not bound what one bzip2 or LZMA read returns. A damaged package raises `ValueError`.
 
 | Bound | Limit | Purpose |
 | --- | --- | --- |
 | `MAX_ARCHIVE_ENTRIES` | 65,536 | Maximum ZIP entries in an outer or nested archive |
+| `MAX_CENTRAL_DIRECTORY_BYTES` | 16 MiB | Maximum ZIP central directory, checked before `zipfile` reads it |
 | `MAX_NESTED_APKS` | 32 | Maximum nested `.apk` splits inside one `.apks` or `.xapk` |
 | `MAX_NESTED_DEPTH` | 1 | Nested archives inside a nested `.apk` are rejected |
 | `MAX_DECLARED_ENTRY_BYTES` | 4 GiB | Maximum declared uncompressed size for any archive entry |
@@ -264,10 +265,12 @@ Of the 14 target engines (`unity`, `unreal`, `godot`, `cocos`, `libgdx`, `sdl`, 
 | `MAX_TOTAL_READ_BYTES` | 512 MiB | Shared cap on all decompressed bytes read from one package |
 | `MAX_COMPRESSION_RATIO` | 100:1 | Zip-bomb limit applied once a member decompresses past 1 MiB (`COMPRESSION_RATIO_MIN_BYTES`) |
 | `MAX_AXML_STRINGS` | 65,536 | Maximum string pool entries in binary XML |
+| `MAX_AXML_STRING_BYTES` | 32 MiB | Maximum string pool bytes decoded in one binary XML document |
+| `MAX_CLASS_NAME_CHARS` | 4,096 | Maximum package plus component name |
 | `MAX_AXML_CHUNKS` | 200,000 | Maximum chunks parsed in binary XML |
 | `MAX_AXML_DEPTH` | 128 | Maximum element nesting depth in binary XML |
 | `MAX_ELF_SECTIONS` | 4,096 | Maximum ELF64 section headers |
-| `MAX_ELF_DYNAMIC_ENTRIES` / `MAX_ELF_DYNAMIC_BYTES` | 4,096 / 64 KiB | Maximum `SHT_DYNAMIC` entries and section size |
+| `MAX_ELF_DYNAMIC_ENTRIES` / `MAX_ELF_DYNAMIC_BYTES` | 4,096 / 64 KiB | Maximum entries and size of the one `SHT_DYNAMIC` section; a second section is rejected |
 | `MAX_ELF_STRTAB_BYTES` | 16 MiB | Maximum referenced ELF `.dynstr` table size |
 | `MAX_ELF_SONAME_BYTES` | 512 bytes | Maximum length of one `DT_NEEDED` soname string |
 

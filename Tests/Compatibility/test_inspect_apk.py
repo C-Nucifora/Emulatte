@@ -1040,5 +1040,91 @@ class TestHostileInputs(unittest.TestCase):
                 inspect_apk.parse_axml(build_axml(deep_tree))
 
 
+class TestInspectorBounds(unittest.TestCase):
+    """Each input once went past a bound, or met a guard that no test reached."""
+
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmpdir.name)
+        self.manifest = build_axml(make_manifest_tree(package="org.example.bounds"))
+
+    def tearDown(self):
+        self.tmpdir.cleanup()
+
+    def _apk(self, members, compression=zipfile.ZIP_STORED) -> Path:
+        path = self.root / "bounds.apk"
+        with zipfile.ZipFile(path, "w", compression) as archive:
+            for name, data in members:
+                archive.writestr(name, data)
+        return path
+
+    def _refuses(self, path: Path, message: str) -> None:
+        with self.assertRaisesRegex(ValueError, message):
+            inspect_apk.inspect_apk(path)
+
+    def test_refuses_compression_that_zipfile_cannot_bound(self):
+        for method in (zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA):
+            path = self._apk([("AndroidManifest.xml", self.manifest)], method)
+            self._refuses(path, "unsupported compression")
+
+    def test_refuses_repeated_and_nul_member_names(self):
+        with self.assertWarns(UserWarning):
+            path = self._apk([("AndroidManifest.xml", self.manifest)] * 2)
+        self._refuses(path, "appears twice")
+        path = self._apk([("AndroidManifest.xml_x", self.manifest)])
+        path.write_bytes(path.read_bytes().replace(b"xml_x", b"xml\x00x"))
+        self._refuses(path, "control characters")
+
+    def test_bounds_the_central_directory_and_entry_count(self):
+        path = self._apk([("AndroidManifest.xml", self.manifest), ("a", b"")])
+        with patch.object(inspect_apk, "MAX_CENTRAL_DIRECTORY_BYTES", 64):
+            self._refuses(path, "central directory exceeds")
+        with patch.object(inspect_apk, "MAX_ARCHIVE_ENTRIES", 1):
+            self._refuses(path, "2 entries")
+
+    def test_string_pool_offsets_cannot_multiply_the_text(self):
+        # Three strings of 20 bytes, so a budget of 40 is too small for them.
+        data = build_axml(("manifest", [(None, "package", "org.example.abcdefgh")], []))
+        with patch.object(inspect_apk, "MAX_AXML_STRING_BYTES", 8):
+            with self.assertRaisesRegex(ValueError, "AXML strings"):
+                inspect_apk.parse_axml(data)
+        pool = bytearray(data[8:])
+        count = struct.unpack_from("<I", pool, 8)[0]
+        pool[28 : 28 + 4 * count] = bytes(4 * count)
+        strings = inspect_apk._parse_string_pool(
+            bytes(pool[: struct.unpack_from("<I", pool, 4)[0]]), inspect_apk._ReadBudget(1 << 10)
+        )
+        self.assertTrue(all(text is strings[0] for text in strings))
+
+    def test_bounds_class_names_and_chunk_count(self):
+        with self.assertRaisesRegex(ValueError, "Class name exceeds"):
+            inspect_apk._resolve_class_name("p" * 4096, ".Main")
+        with patch.object(inspect_apk, "MAX_AXML_CHUNKS", 1):
+            with self.assertRaisesRegex(ValueError, "chunk count"):
+                inspect_apk.parse_axml(self.manifest)
+
+    def test_bounds_elf_dynamic_sections_entries_and_strings(self):
+        elf = build_elf64(needed=["libGLESv2.so"])
+        with patch.object(inspect_apk, "MAX_ELF_STRTAB_BYTES", 4):
+            with self.assertRaisesRegex(ValueError, "string table size"):
+                inspect_apk._read_elf64_needed(elf)
+        with patch.object(inspect_apk, "MAX_ELF_DYNAMIC_ENTRIES", 1):
+            with self.assertRaisesRegex(ValueError, "entries exceed"):
+                inspect_apk._read_elf64_needed(elf)
+        # A second copy of the dynamic section header, which is the last one.
+        twice = bytearray(elf + elf[-64:])
+        struct.pack_into("<H", twice, 60, struct.unpack_from("<H", twice, 60)[0] + 1)
+        with self.assertRaisesRegex(ValueError, "2 dynamic sections"):
+            inspect_apk._read_elf64_needed(bytes(twice))
+
+    def test_damaged_packages_raise_value_error_and_exit_cleanly(self):
+        deep = "[" * 100000 + "]" * 100000
+        path = self._apk([("manifest.json", deep), ("other.apk", b"")])
+        self._refuses(path, "Invalid package")
+        path.write_bytes(b"not a zip")
+        self._refuses(path, "Invalid package")
+        self.assertEqual(inspect_apk.main([str(path)]), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

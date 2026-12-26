@@ -19,6 +19,7 @@ import re
 import struct
 import sys
 import zipfile
+import zlib
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -28,6 +29,7 @@ DEFAULT_MANIFEST = Path(__file__).resolve().parent / "apps.json"
 
 # Explicit safety bounds for inspecting untrusted APK/APKS/XAPK packages.
 MAX_ARCHIVE_ENTRIES = 65536
+MAX_CENTRAL_DIRECTORY_BYTES = 16 * 1024 * 1024  # 16 MiB, read before the entries are counted
 MAX_NESTED_APKS = 32
 MAX_NESTED_DEPTH = 1
 MAX_DECLARED_ENTRY_BYTES = 4 * 1024 * 1024 * 1024  # 4 GiB (e.g. XAPK OBB entry)
@@ -39,6 +41,8 @@ MAX_TOTAL_READ_BYTES = 512 * 1024 * 1024  # 512 MiB total decompressed bytes rea
 MAX_COMPRESSION_RATIO = 100
 COMPRESSION_RATIO_MIN_BYTES = 1024 * 1024  # enforce ratio check above 1 MiB
 MAX_AXML_STRINGS = 65536
+MAX_AXML_STRING_BYTES = 32 * 1024 * 1024  # 32 MiB decoded per document
+MAX_CLASS_NAME_CHARS = 4096  # package plus component name
 MAX_AXML_CHUNKS = 200000
 MAX_AXML_DEPTH = 128
 MAX_ELF_SECTIONS = 4096
@@ -182,7 +186,7 @@ def compute_size_and_sha256(path: Path) -> Tuple[int, str]:
     return size, digest.hexdigest()
 
 
-def _parse_string_pool(chunk: bytes) -> List[str]:
+def _parse_string_pool(chunk: bytes, budget: _ReadBudget) -> List[str]:
     if len(chunk) < 28:
         raise ValueError("Truncated AXML string pool header")
     header_size = struct.unpack_from("<H", chunk, 2)[0]
@@ -198,8 +202,12 @@ def _parse_string_pool(chunk: bytes) -> List[str]:
         struct.unpack_from("<I", chunk, header_size + i * 4)[0] for i in range(string_count)
     ]
     strings: List[str] = []
+    decoded: Dict[int, str] = {}
     chunk_len = len(chunk)
     for off in offsets:
+        if off in decoded:
+            strings.append(decoded[off])
+            continue
         pos = strings_start + off
         if pos >= chunk_len:
             raise ValueError("AXML string offset out of bounds")
@@ -220,6 +228,7 @@ def _parse_string_pool(chunk: bytes) -> List[str]:
                 pos += 1
             if pos + byte_len > chunk_len:
                 raise ValueError("Truncated AXML UTF-8 string data")
+            budget.consume(byte_len, "AXML strings")
             text = chunk[pos : pos + byte_len].decode("utf-8", errors="replace")
         else:
             if pos + 2 > chunk_len:
@@ -236,7 +245,9 @@ def _parse_string_pool(chunk: bytes) -> List[str]:
                 pos += 2
             if pos + char_len * 2 > chunk_len:
                 raise ValueError("Truncated AXML UTF-16 string data")
+            budget.consume(char_len * 2, "AXML strings")
             text = chunk[pos : pos + char_len * 2].decode("utf-16-le", errors="replace")
+        decoded[off] = text
         strings.append(text)
     return strings
 
@@ -277,6 +288,7 @@ def parse_axml(data: bytes) -> Dict[str, Any]:
     stack: List[Dict[str, Any]] = []
     root: Optional[Dict[str, Any]] = None
     chunks_seen = 0
+    string_budget = _ReadBudget(MAX_AXML_STRING_BYTES)
 
     while pos + 8 <= len(data):
         chunks_seen += 1
@@ -287,7 +299,7 @@ def parse_axml(data: bytes) -> Dict[str, Any]:
             raise ValueError(f"Invalid AXML chunk size {csize} at offset {pos}")
         chunk = data[pos : pos + csize]
         if ctype == CHUNK_STRING_POOL:
-            strings = _parse_string_pool(chunk)
+            strings = _parse_string_pool(chunk, string_budget)
         elif ctype == CHUNK_XML_RES_MAP:
             count = (csize - chdr) // 4
             res_map = list(struct.unpack_from(f"<{count}I", chunk, chdr))
@@ -333,6 +345,8 @@ def parse_axml(data: bytes) -> Dict[str, Any]:
 def _resolve_class_name(package: str, name: str) -> str:
     if not name:
         return ""
+    if len(package) + len(name) > MAX_CLASS_NAME_CHARS:
+        raise ValueError(f"Class name exceeds limit of {MAX_CLASS_NAME_CHARS} characters")
     if name.startswith("."):
         return package + name
     if "." not in name:
@@ -385,18 +399,43 @@ def _validate_zip_member_name(name: str) -> None:
 def _validate_archive_entries(archive: zipfile.ZipFile) -> List[zipfile.ZipInfo]:
     """Validate archive entry count, entry names, and declared sizes before reading."""
     infos = archive.infolist()
+    seen: set[str] = set()
     if len(infos) > MAX_ARCHIVE_ENTRIES:
         raise ValueError(
             f"Archive contains {len(infos)} entries, exceeding limit {MAX_ARCHIVE_ENTRIES}"
         )
     for info in infos:
-        _validate_zip_member_name(info.filename)
+        # filename stops at a NUL, so check the name as stored.
+        _validate_zip_member_name(info.orig_filename)
+        if info.filename in seen:
+            raise ValueError(f"Archive member appears twice: {info.filename!r}")
+        seen.add(info.filename)
+        # zipfile bounds its output only for DEFLATE. One bzip2 read can return gigabytes.
+        if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+            raise ValueError(
+                f"Archive member {info.filename!r} uses unsupported compression {info.compress_type}"
+            )
         if info.file_size < 0 or info.file_size > MAX_DECLARED_ENTRY_BYTES:
             raise ValueError(
                 f"Archive member {info.filename!r} declares size {info.file_size}, "
                 f"exceeding limit {MAX_DECLARED_ENTRY_BYTES}"
             )
     return infos
+
+
+def _open_archive(source: Any) -> zipfile.ZipFile:
+    """Open a ZIP after checking the size of its central directory, which zipfile reads whole."""
+    handle = open(source, "rb") if isinstance(source, Path) else source
+    try:
+        end = zipfile._EndRecData(handle)
+    finally:
+        if handle is not source:
+            handle.close()
+    if end is not None and end[zipfile._ECD_SIZE] > MAX_CENTRAL_DIRECTORY_BYTES:
+        raise ValueError(
+            f"Archive central directory exceeds limit of {MAX_CENTRAL_DIRECTORY_BYTES} bytes"
+        )
+    return zipfile.ZipFile(source, "r")
 
 
 def _read_zip_member_bounded(
@@ -414,7 +453,7 @@ def _read_zip_member_bounded(
         raise ValueError(
             f"Archive member {info.filename!r} would exceed total read limit {budget.limit}"
         )
-    buf = bytearray()
+    buf = io.BytesIO()
     total = 0
     compress_size = info.compress_size
     with archive.open(info, "r") as stream:
@@ -434,8 +473,9 @@ def _read_zip_member_bounded(
                         f"Archive member {info.filename!r} exceeds maximum compression ratio "
                         f"({MAX_COMPRESSION_RATIO}:1)"
                     )
-            buf.extend(chunk)
-    return bytes(buf)
+            buf.write(chunk)
+    # getvalue shares the buffer; bytes(bytearray) would hold a second copy.
+    return buf.getvalue()
 
 
 def _find_nested_base_apk(
@@ -495,7 +535,7 @@ def _read_package_contents(
 ) -> Tuple[bytes, List[str], List[str], Dict[str, bytes]]:
     """Read manifest bytes, sorted ABIs, member file list, and selected binary blobs."""
     budget = _ReadBudget(MAX_TOTAL_READ_BYTES)
-    with zipfile.ZipFile(path, "r") as archive:
+    with _open_archive(path) as archive:
         infos = _validate_archive_entries(archive)
         names_list = [info.filename for info in infos]
         info_by_name = {info.filename: info for info in infos}
@@ -527,7 +567,7 @@ def _read_package_contents(
         blobs = {}
         for info in apk_infos:
             nested_bytes = _read_zip_member_bounded(archive, info, MAX_NESTED_APK_BYTES, budget)
-            with zipfile.ZipFile(io.BytesIO(nested_bytes), "r") as part:
+            with _open_archive(io.BytesIO(nested_bytes)) as part:
                 part_infos = _validate_archive_entries(part)
                 part_names = [pinfo.filename for pinfo in part_infos]
                 if any(pname.endswith((".apk", ".apks", ".xapk")) for pname in part_names):
@@ -591,9 +631,10 @@ def _read_elf64_needed(data: bytes) -> List[str]:
         sh_link = struct.unpack_from("<I", data, off + 40)[0]
         sections.append((sh_type, sh_offset, sh_size, sh_link))
     needed: List[str] = []
-    for sh_type, sh_offset, sh_size, sh_link in sections:
-        if sh_type != 6:  # SHT_DYNAMIC
-            continue
+    dynamic = [section for section in sections if section[0] == 6]  # SHT_DYNAMIC
+    if len(dynamic) > 1:
+        raise ValueError(f"ELF has {len(dynamic)} dynamic sections")
+    for sh_type, sh_offset, sh_size, sh_link in dynamic:
         if sh_size > MAX_ELF_DYNAMIC_BYTES:
             raise ValueError(
                 f"ELF SHT_DYNAMIC size {sh_size} exceeds limit {MAX_ELF_DYNAMIC_BYTES}"
@@ -1148,6 +1189,7 @@ def _parse_manifest_metadata(root: Dict[str, Any], preferred_activity: Optional[
     required_gl_textures: set[str] = set()
     screen_requirements: Dict[str, Any] = {}
     compatible_screens: List[Dict[str, Any]] = []
+    seen_screens: set[Tuple[Any, Any]] = set()
     required_libraries: set[str] = set()
     required_native_libraries: set[str] = set()
     activities_by_name: Dict[str, Dict[str, Any]] = {}
@@ -1215,7 +1257,8 @@ def _parse_manifest_metadata(root: Dict[str, Any], preferred_activity: Optional[
                 else:
                     continue
                 entry = {"size": s_val, "density": d_val}
-                if entry not in compatible_screens:
+                if (s_val, d_val) not in seen_screens:
+                    seen_screens.add((s_val, d_val))
                     compatible_screens.append(entry)
         elif tag == "application":
             for ac in child["children"]:
@@ -1314,10 +1357,14 @@ def inspect_apk(path: Path, preferred_activity: Optional[str] = None) -> Dict[st
     """Inspect an APK, APKS, or XAPK file and return its verified metadata dictionary."""
     apk_path = Path(path)
     size, sha256 = compute_size_and_sha256(apk_path)
-    manifest_bytes, abis, file_list, blobs = _read_package_contents(apk_path)
-    root = parse_axml(manifest_bytes)
-    meta = _parse_manifest_metadata(root, preferred_activity=preferred_activity)
-    engine_info = detect_engine(file_list, manifest_root=root, binary_blobs=blobs)
+    try:
+        manifest_bytes, abis, file_list, blobs = _read_package_contents(apk_path)
+        root = parse_axml(manifest_bytes)
+        meta = _parse_manifest_metadata(root, preferred_activity=preferred_activity)
+        engine_info = detect_engine(file_list, manifest_root=root, binary_blobs=blobs)
+    except (zipfile.BadZipFile, zlib.error, struct.error, EOFError, RuntimeError) as exc:
+        # RuntimeError covers encrypted members and JSON nested too deep.
+        raise ValueError(f"Invalid package {apk_path.name}: {exc}") from exc
     native_code = "arm64-v8a" if "arm64-v8a" in abis else ("none" if not abis else "unsupported")
     return {
         "file": apk_path.name,
@@ -1398,7 +1445,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0
     if not args.paths:
         parser.error("provide one or more package paths, or pass --engines")
-    results = [inspect_apk(p, preferred_activity=args.activity) for p in args.paths]
+    try:
+        results = [inspect_apk(p, preferred_activity=args.activity) for p in args.paths]
+    except (OSError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     output = results[0] if len(results) == 1 else results
     print(json.dumps(output, indent=2))
     return 0
