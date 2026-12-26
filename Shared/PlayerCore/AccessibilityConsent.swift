@@ -3,7 +3,18 @@ import Foundation
 public struct GuestAccessibilityStatus: Decodable, Equatable, Sendable {
   public let instance: UUID
   public let revision: UUID
-  public let revoked: Bool
+  public let revoked: Bool?
+  /// Service membership can change during startup and is not a permission decision.
+  public let enabled: Bool?
+
+  package init(instance: UUID, revision: UUID, revoked: Bool?, enabled: Bool? = nil) {
+    self.instance = instance
+    self.revision = revision
+    self.revoked = revoked
+    self.enabled = enabled
+  }
+
+  fileprivate var isRevoked: Bool { revoked == true }
 }
 
 /// One manager owns the decision. Launchers only see the grant for a live connection.
@@ -181,7 +192,7 @@ package final class AccessibilityConsent {
         choice.allowed && choice.guest == status.instance
         && choice.value != status.revision.uuidString
         && !(matchesManagedDisk && choice.managed != nil)
-      if status.revoked || stale {
+      if status.isRevoked || stale {
         choice.withdraw(in: defaults, as: "revoked")
       }
     }
@@ -204,21 +215,21 @@ package final class AccessibilityConsent {
       }
     case .approved(let previous):
       if previous.instance == status.instance, previous.revision == status.revision,
-        previous.revoked || !status.revoked
+        previous.isRevoked || !status.isRevoked
       {
         pending = .approved(status)
         decision = .allowed
       } else {
         pending = nil
-        decision = status.revoked ? .revoked : .denied
+        decision = status.isRevoked ? .revoked : .denied
       }
       return decision
     case nil:
-      if !status.revoked, saved == status.revision.uuidString {
+      if !status.isRevoked, saved == status.revision.uuidString {
         decision = .allowed
         return decision
       }
-      if status.revoked || saved == "revoked" {
+      if status.isRevoked || saved == "revoked" {
         defaults.set("revoked", forKey: key)
         decision = .revoked
         return decision

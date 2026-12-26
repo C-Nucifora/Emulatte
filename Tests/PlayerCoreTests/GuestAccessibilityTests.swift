@@ -22,7 +22,8 @@
         },
         test: { client in
           let status = try await client.accessibilityStatus()
-          #expect(status.instance == instance && status.revision == revision && status.revoked)
+          #expect(status.instance == instance && status.revision == revision && status.revoked == true)
+          #expect(status.enabled == nil)
         })
     }
 
