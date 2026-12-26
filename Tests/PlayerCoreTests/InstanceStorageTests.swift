@@ -477,9 +477,9 @@ struct InstanceStorageTests {
       let contents = InstanceStore.summary(of: entry.folder)
       let question = InstanceText.removal(kind: state.kind, usage: usage, contents: contents)
       #expect(question.contains("disks-7 (") && question.contains("disks-2 ("))
-      // The sharing note must follow the total without a second, inflated sum.
+      // No second, inflated sum before or after the sharing note.
       let note = try #require(usage.sharingNote)
-      #expect(question.contains("Uses \(usage.total.onDisk) on this Mac. \(note)"))
+      #expect(question.contains("Uses \(usage.total.onDisk) on this Mac. \(note) The folder"))
     }
   }
 
