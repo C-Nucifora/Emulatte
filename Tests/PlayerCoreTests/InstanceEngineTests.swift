@@ -310,6 +310,26 @@ struct InstanceEngineTests {
     return (tools, record, root.appending(path: "1002"), release)
   }
 
+  @Test func storageFollowsTheSimulatedEnginesPendingUpdate() throws {
+    try withInstance { tools, first, images, release in
+      let entry = try #require(tools.store.entries().first)
+      let disk = entry.folder.appending(path: "disks-1/userdata.img")
+      let handle = try FileHandle(forWritingTo: disk)
+      try handle.write(contentsOf: Data(repeating: 4, count: 1 << 20))
+      try handle.close()
+      let pending = try tools.update(first.id, images: images, release: release).after
+      let usage = try #require(InstanceStorage.measure(entry, state: pending.state))
+      #expect(usage.disks.count == 2)
+      #expect(usage.data.apparent == pending.state.dataSize)
+      #expect(usage.total.allocated < usage.data.apparent)
+      #expect(usage.kept.apparent == usage.disks[1]?.total.apparent)
+      #expect(usage.kept.allocated > 0)
+      print("Simulated update", usage.summary, "· Android data", usage.data.onDisk,
+        "· System images", usage.system.onDisk, "· Kept for going back", usage.kept.onDisk,
+        "· Other files", usage.other.onDisk)
+    }
+  }
+
   @Test func pickingAnInstanceChecksTheOriginalFolderRecordAndBootKey() throws {
     try withInstance { tools, first, images, release in
       let store = tools.store

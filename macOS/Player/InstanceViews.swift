@@ -37,15 +37,22 @@ struct InstancePicker: View {
         }
       }
       .pickerStyle(.menu)
-      .disabled(entries.isEmpty)
+      .disabled(entries.isEmpty || !session.canChangeInstance)
       .accessibilityIdentifier("android-instance")
       .help("Choose the Android instance and data disk to start")
+      if let selected, let entry = entries.first(where: { $0.instance == selected }) {
+        StorageRow(
+          entry: entry, state: updates.snapshot?.id == selected ? updates.snapshot?.state : nil,
+          phase: session.phase, reload: reload
+        ).id(entry.id)
+      }
       if session.selectingInstance {
         ProgressView("Checking Android instance…").controlSize(.small)
       } else if selected != nil {
         Button("Set Up Another Android…") { session.chooseImages(nil) }
+          .disabled(!session.canChangeInstance)
       }
-    }.disabled(!session.canChangeInstance)
+    }
     .task(id: ListKey(selected: selected, ready: session.canChangeInstance, reload: reload)) {
       let found = await Task.detached {
         InstanceStore().entries().filter { $0.instance != nil }
@@ -64,6 +71,68 @@ struct InstancePicker: View {
     let detail = entry.record == nil ? "No readable record" : version
     let name = detail.map { "\(entry.name) · \($0)" } ?? entry.name
     return "\(name) · \(entry.folder.lastPathComponent.prefix(8))"
+  }
+}
+
+private struct StorageRow: View {
+  let entry: InstanceEntry
+  let state: InstanceState?
+  let phase: RuntimeManager.Phase
+  let reload: UUID
+  @State private var storage: InstanceStorage?
+  @State private var unavailable = false
+
+  private struct Scan: Equatable {
+    let entry: InstanceEntry
+    let state: InstanceState?
+    let phase: RuntimeManager.Phase
+    let reload: UUID
+  }
+
+  var body: some View {
+    Group {
+      if let storage {
+        DisclosureGroup {
+          row("Android data", storage.data)
+          row("System images", storage.system)
+          if state?.previous != nil {
+            row("Kept for going back", storage.kept)
+          }
+          row("Other files", storage.other)
+          if let note = storage.sharingNote {
+            Text(note).font(.callout).foregroundStyle(.secondary)
+              .fixedSize(horizontal: false, vertical: true)
+          }
+        } label: {
+          Text(storage.summary)
+            .accessibilityLabel("\(entry.name), \(entry.folder.lastPathComponent.prefix(8)). \(storage.summary)")
+        }
+      } else if unavailable {
+        Text("Emulatte couldn’t measure the space this Android instance uses.")
+      } else {
+        ProgressView("Checking disk space…").controlSize(.small)
+      }
+    }
+    .task(id: Scan(entry: entry, state: state, phase: phase, reload: reload)) {
+      let scan = Task.detached { [entry, state] in
+        InstanceStorage.measure(entry, state: state)
+      }
+      let result = await withTaskCancellationHandler {
+        await scan.value
+      } onCancel: {
+        scan.cancel()
+      }
+      guard !Task.isCancelled else { return }
+      storage = result
+      unavailable = result == nil
+    }
+  }
+
+  private func row(_ name: String, _ size: InstanceStorage.Size) -> some View {
+    LabeledContent(name, value: size.onDisk)
+      .accessibilityElement(children: .ignore)
+      .accessibilityLabel(name)
+      .accessibilityValue(size.onDisk)
   }
 }
 
@@ -147,9 +216,7 @@ struct DataDiskRow<NewDisk: View>: View {
 
   var body: some View {
     if let bytes = updates.snapshot?.state.dataSize {
-      LabeledContent(
-        "Data disk",
-        value: ByteCountFormatter.string(fromByteCount: bytes, countStyle: .binary))
+      LabeledContent("Data disk capacity", value: bytes.formatted(.byteCount(style: .binary)))
     } else {
       newDisk()
     }

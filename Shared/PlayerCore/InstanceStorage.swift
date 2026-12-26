@@ -225,3 +225,23 @@ public struct InstanceStorage: Equatable, Sendable {
     }
   }
 }
+
+extension InstanceStorage.Size {
+  public var onDisk: String {
+    allocated.formatted(.byteCount(style: .file, spellsOutZero: false))
+  }
+}
+
+extension InstanceStorage {
+  public var summary: String {
+    mayOverlap ? "Uses up to \(total.onDisk) on this Mac" : "Uses \(total.onDisk) on this Mac"
+  }
+
+  public var sharingNote: String? {
+    if mayOverlap {
+      return "Files can share space. macOS can’t tell how much they share, so the actual total may be lower."
+    }
+    if countedSharedSpace { return "Shared space counts once in the total." }
+    return nil
+  }
+}
