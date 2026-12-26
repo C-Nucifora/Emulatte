@@ -5,8 +5,8 @@ Subject: [PATCH] test hole punching against a model and kills
 
 ---
  engine/hvf/vmm/src/virtio/block.rs            |  17 +
- .../hvf/vmm/src/virtio/block/tests/punch.rs   | 774 ++++++++++++++++++
- 2 files changed, 791 insertions(+)
+ .../hvf/vmm/src/virtio/block/tests/punch.rs   | 794 ++++++++++++++++++
+ 2 files changed, 811 insertions(+)
  create mode 100644 engine/hvf/vmm/src/virtio/block/tests/punch.rs
 
 diff --git a/engine/hvf/vmm/src/virtio/block.rs b/engine/hvf/vmm/src/virtio/block.rs
@@ -53,10 +53,10 @@ index 69d56630e4540b8a36e46d0b2e46ee8930498b12..de39e666ae3f50aaac320f494d03d9e8
          let mut bytes: Vec<_> = (0..4 << 20).map(|i| (i % 251 + 1) as u8).collect();
 diff --git a/engine/hvf/vmm/src/virtio/block/tests/punch.rs b/engine/hvf/vmm/src/virtio/block/tests/punch.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..133c13303743401d6730c6bb965355f3f6cb05ce
+index 0000000000000000000000000000000000000000..ab239509b9a6c88c9025ff70f7b5d930bdafdbf7
 --- /dev/null
 +++ b/engine/hvf/vmm/src/virtio/block/tests/punch.rs
-@@ -0,0 +1,774 @@
+@@ -0,0 +1,794 @@
 +//! Hole punching on a real file: against a model, on a clone, through kills
 +//! of the process, on a volume that cannot do it and on one that is full.
 +//!
@@ -364,8 +364,13 @@ index 0000000000000000000000000000000000000000..133c13303743401d6730c6bb965355f3
 +
 +/// What a kill left where it should not have: which steps there were, which of
 +/// them were answered, and where each wrong sector's bytes come from. `first`
-+/// is the disk before step 1, and the last of `steps` got no answer. None if
-+/// every sector is as before that step or, where it goes, as after it.
++/// is the disk before step 1, and the last of `steps` got no answer.
++///
++/// None if the disk keeps the promise in the engine guide. Where the unanswered
++/// step does not go, everything is as before it. Where it goes, each byte is as
++/// before it or as after it: a kill can stop a write at any byte, and the parts
++/// that are done need not be the first ones. Where there was nothing before,
++/// that is zero. Data from another place never fits, and that is the point.
 +fn wrong_after_a_kill(first: &[u8], steps: &[Step], found: &[u8]) -> Option<String> {
 +    let of = |bytes: &[u8], sector: u64| bytes[(sector * SECTOR) as usize..][..SECTOR as usize].to_vec();
 +    let last = steps.len();
@@ -375,8 +380,9 @@ index 0000000000000000000000000000000000000000..133c13303743401d6730c6bb965355f3
 +    touched.push(model(&mut after, &steps[last - 1]));
 +    let wrong: Vec<u64> = (0..found.len() as u64 / SECTOR)
 +        .filter(|&sector| {
-+            let is = of(found, sector);
-+            is != of(&before, sector) && !(touched[last - 1].contains(&sector) && is == of(&after, sector))
++            let (is, before, after) = (of(found, sector), of(&before, sector), of(&after, sector));
++            // Both are the same where the step does not go.
++            !is.iter().zip(before.iter().zip(&after)).all(|(is, (before, after))| is == before || is == after)
 +        })
 +        .collect();
 +    if wrong.is_empty() {
@@ -416,7 +422,14 @@ index 0000000000000000000000000000000000000000..133c13303743401d6730c6bb965355f3
 +            text += &match parts {
 +                Some((cut, a, b)) => format!("{cut} bytes as {a} left them, the rest as {b}"),
 +                None if is.iter().all(|&byte| byte == 0) => "ZEROS, which it never had".into(),
-+                None => format!("UNKNOWN, no version it ever had: {:02x?} ...", &is[..32]),
++                None => match steps.iter().enumerate().find_map(|(n, step)| {
++                    let Step::Write(at, bytes) = step else { return None };
++                    let from = bytes.chunks_exact(SECTOR as usize).position(|bytes| *bytes == is[..])?;
++                    Some((n + 1, at + from as u64))
++                }) {
++                    Some((n, at)) => format!("FROM ANOTHER PLACE, as step {n} wrote it to sector {at}"),
++                    None => format!("UNKNOWN, no version it ever had: {:02x?} ...", &is[..32]),
++                },
 +            };
 +        }
 +        let from = versions.iter().map(|(n, _)| name(*n)).collect::<Vec<_>>().join(", ");
@@ -441,11 +454,19 @@ index 0000000000000000000000000000000000000000..133c13303743401d6730c6bb965355f3
 +    assert_eq!(with(0, &[]), None, "the last write did nothing");
 +    assert_eq!(with(1, &[7; 512]), None, "or half of what it should");
 +    assert_eq!(with(1, &[7; 1024]), None);
++    assert_eq!(with(2, &[7; 100]), None, "it stopped inside a sector");
++    assert_eq!(with(1, &[[7; 100], [0; 100], [7; 100]].concat()), None, "and not in order");
++    let kept = vec![Step::Write(1, vec![7; 512])];
++    let mut zeros = first.clone();
++    zeros[512..1024].fill(0);
++    assert!(wrong_after_a_kill(&first, &kept, &zeros).unwrap().contains("sector 1: ZEROS"), "only where there was nothing");
 +    for (sector, bytes, expected) in [
 +        (1, vec![3; 512], "sector 1: OLD DATA, all of it as step 1 left it"),
 +        (3, first[3 * 512..4 * 512].to_vec(), "sector 3: OLD DATA, all of it as the start left it"),
-+        (2, vec![7; 100], "sector 2: 100 bytes as step 4 left them, the rest as step 2"),
-+        (0, vec![7; 512], "sector 0: UNKNOWN"),
++        (0, vec![3; 100], "sector 0: 100 bytes as step 1 left them, the rest as step 2"),
++        (0, vec![7; 512], "sector 0: FROM ANOTHER PLACE, as step 4 wrote it to sector 1"),
++        (2, [vec![7; 100], vec![9; 1], vec![7; 411]].concat(), "sector 2: UNKNOWN"),
++        (2, vec![0xdb; 512], "sector 2: UNKNOWN"),
 +        (9, vec![0; 512], "sector 9: ZEROS"),
 +    ] {
 +        let text = with(sector, &bytes).unwrap();
@@ -504,8 +525,7 @@ index 0000000000000000000000000000000000000000..133c13303743401d6730c6bb965355f3
 +        child.wait().unwrap();
 +
 +        // All of what it reported counts. It may have been in the middle of
-+        // one more step: a sector of that is as before it or as
-+        // after it, and nothing else.
++        // one more step, which `wrong_after_a_kill` allows for.
 +        let mut random = Random::new(seed);
 +        let steps = std::iter::from_fn(|| Some(next(&mut random, sectors))).flatten();
 +        let steps: Vec<Step> = steps.take(answered as usize + 1).collect();
