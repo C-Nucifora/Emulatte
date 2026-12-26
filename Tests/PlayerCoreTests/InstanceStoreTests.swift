@@ -583,12 +583,19 @@ struct InstanceStoreTests {
       let bytes = try? Data(contentsOf: file)
       let entry = try #require(store.entries().first { $0.instance == id })
       #expect(entry.record == nil)
+      let attributes = try FileManager.default.attributesOfItem(atPath: folder.path)
+      #expect(entry.folderCreated == attributes[.creationDate] as? Date)
+      #if canImport(Darwin)
+        #expect(entry.folderCreated != nil)
+      #endif
       let text = InstanceText.removal(kind: .confirmed, usage: nil, entry: entry)
       if kind.hasPrefix("newer") {
+        #expect(entry.detail == "Needs a newer Emulatte")
         #expect(text.contains("Update Emulatte to use it.") && !text.contains("damaged"))
         let failure = #expect(throws: PlayerError.self) { try store.record(of: id) }
         #expect(failure?.message == InstanceText.newerRecord)
       } else {
+        #expect(entry.detail == "Details unavailable")
         #expect(!text.contains("Update Emulatte"))
       }
       if bytes != nil { #expect(text.contains("settings file, Instance.json")) }
@@ -635,6 +642,7 @@ struct InstanceStoreTests {
         to: folder.appending(path: InstanceRecord.setAsideName))
       let entry = try #require(store.entries().first)
       #expect(entry.record == nil && entry.instance == id)
+      #expect(entry.detail == "Settings set aside")
       #expect(entry.recoveryAdvice == InstanceText.recordSetAside)
       #expect(!store.setting("localNetwork", of: id, fallback: false))
       #expect(throws: PlayerError.self) { try store.record(of: id) }
