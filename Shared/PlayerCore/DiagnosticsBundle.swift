@@ -33,6 +33,14 @@ public struct DiagnosticsBundle: Sendable {
 
   public private(set) var androidLog: Data?
   private var requestedAndroidLog = false
+  private var androidLogError: GuestError?
+
+  public var androidLogUnavailable: String {
+    let reason = androidLogError?.errorDescription
+      ?? "Check that Android is running and unlocked, and allow access if asked. Older images cannot share logs."
+    return reason + " You can still save the other diagnostics."
+  }
+
   public var includeApps = false
   public var includeCrashes = false
   public var displays: [Display] = []
@@ -62,12 +70,23 @@ public struct DiagnosticsBundle: Sendable {
     var bundle = self
     bundle.requestedAndroidLog = true
     bundle.androidLog = nil
+    bundle.androidLogError = nil
     guard let runtime else { return bundle }
     let files = GuestFiles(socketPath: GuestClient(runtime: runtime).socketPath)
-    let text: String? = await sample(timeout: Self.androidLogTimeout) { output in
-      if let text = try? await files.diagnosticLog() { output.yield(text) }
+    let reply: Result<String, GuestError>? = await sample(timeout: Self.androidLogTimeout) { output in
+      do {
+        let text = try await files.diagnosticLog()
+        output.yield(.success(text))
+      } catch GuestError.logCooldown {
+        output.yield(.failure(.logCooldown))
+      } catch {
+        // Other failures use the general advice. Never display arbitrary guest text.
+      }
     }
-    if let text {
+    switch reply {
+    case .failure(let error): bundle.androidLogError = error
+    case nil: break
+    case .success(let text):
       let safe = Self.redact(text, includeApps: includeApps, excludePaths: true, android: true)
       let bytes = Self.completeLines(Data(safe.utf8), limit: Self.logBytes)
       if !bytes.isEmpty { bundle.androidLog = bytes }

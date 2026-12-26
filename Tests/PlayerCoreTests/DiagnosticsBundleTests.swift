@@ -171,7 +171,7 @@ struct DiagnosticsBundleTests {
     }
   }
 
-  @Test(arguments: ["old", "locked", "unfinished", "oversized", "excess", "refused"])
+  @Test(arguments: ["old", "locked", "unfinished", "oversized", "excess", "refused", "log_cooldown", "unknown"])
   func unavailableLogDoesNotPreventCollection(_ failure: String) async throws {
     try await withTemporaryFolder { root in
       try await withGuest(
@@ -180,6 +180,10 @@ struct DiagnosticsBundleTests {
           try guest.expectRequest(["v": 1, "op": "diagnostics.log"])
           if failure == "old" {
             try guest.reply(#"{"v":1,"ok":false,"error":"unknown operation"}"#)
+          } else if failure == "log_cooldown" || failure == "unknown" {
+            try guest.reply("""
+              {"v":1,"ok":false,"code":"\(failure)","error":"Wait one minute after a completed Android log request or six minutes after an interrupted one."}
+              """)
           } else if failure == "locked" {
             try guest.reply(#"{"v":1,"ok":false,"code":"locked","error":"Unlock Android"}"#)
           } else {
@@ -203,6 +207,11 @@ struct DiagnosticsBundleTests {
           bundle.runtime = root
           let snapshot = await bundle.collectingAndroidLog()
           #expect(snapshot.androidLog == nil)
+          let advice = snapshot.androidLogUnavailable
+          #expect(advice.contains("You can still save the other diagnostics."))
+          #expect(advice.contains("one minute") == (failure == "log_cooldown"))
+          #expect(advice.contains("six minutes") == (failure == "log_cooldown"))
+          #expect(!advice.contains("Wait one minute after a completed"))
           let folder = root.appending(path: "without-log")
           try await snapshot.collect(in: folder)
           #expect(try contents(folder, "manifest.json").contains("Android log unavailable"))

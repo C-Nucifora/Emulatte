@@ -54,7 +54,7 @@ extension LibraryDelegate {
         guard !request.isCancelled, window.attachedSheet === progress.window else { return }
         window.endSheet(progress.window, returnCode: .OK)
         showLibrary()
-        guard await reviewAndroidLog(bundle.androidLog, in: window) else { return }
+        guard await reviewAndroidLog(bundle, in: window) else { return }
       }
       let panel = NSSavePanel()
       panel.nameFieldStringValue = "Emulatte Diagnostics.zip"
@@ -69,9 +69,9 @@ extension LibraryDelegate {
     }
   }
 
-  private func reviewAndroidLog(_ log: Data?, in window: NSWindow) async -> Bool {
+  private func reviewAndroidLog(_ bundle: DiagnosticsBundle, in window: NSWindow) async -> Bool {
     let sheet = NSAlert()
-    if let log {
+    if let log = bundle.androidLog {
       sheet.messageText = "Review android.log (\(log.count.formatted()) bytes)"
       sheet.informativeText = """
         Scroll through the full log before saving. The filter can miss names, messages, split secrets and encoded text.
@@ -89,9 +89,7 @@ extension LibraryDelegate {
       sheet.addButton(withTitle: "Save…")
     } else {
       sheet.messageText = "Android log unavailable"
-      sheet.informativeText = """
-        Check that Android is running and unlocked, and allow access if asked. Older images cannot share logs. You can still save the other diagnostics.
-        """
+      sheet.informativeText = bundle.androidLogUnavailable
       sheet.addButton(withTitle: "Save Without Log…")
     }
     sheet.addButton(withTitle: "Cancel")

@@ -12,6 +12,7 @@ public enum GuestError: LocalizedError, Sendable {
   case gameDataRefused
   /// The guest service is allowed, but started before it was.
   case gameDataNeedsRestart
+  case logCooldown
   case rejected(String)
 
   public var errorDescription: String? {
@@ -24,15 +25,18 @@ public enum GuestError: LocalizedError, Sendable {
     case .gameDataRefused:
       "Allow Emulatte Guest Service to install unknown apps, then restart Android."
     case .gameDataNeedsRestart: "Restart Android so that it can copy game data."
+    case .logCooldown:
+      "If the last Android log request finished, wait one minute before trying again. If it was interrupted, wait six minutes."
     case .rejected(let reason): AndroidMessage.quoted(reason)
     }
   }
 
-  /// Of the requests that use this, only those for game data send a code.
+  /// Use the code for known refusals. The guest's wording can change.
   static func rejection(_ reason: String, code: String?) -> GuestError {
     switch code {
     case "refused": .gameDataRefused
     case "unavailable": .gameDataNeedsRestart
+    case "log_cooldown": .logCooldown
     default: .rejected(reason)
     }
   }
