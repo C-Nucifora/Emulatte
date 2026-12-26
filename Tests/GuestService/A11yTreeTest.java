@@ -240,6 +240,32 @@ final class A11yTreeTest {
             check(!ids.isSecret(new A11yNode(foreign, null)));
             check(ids.of(embedded) != ids.of(foreign));
         });
+        test("ids: a full page cannot exhaust the browser window", () -> {
+            A11yIds ids = new A11yIds();
+            for (int i = 1; i <= 6000; i++) {
+                ids.markSecret(new A11yNode.Key(1, i));
+            }
+            A11yNode address = view(9000);
+            address.editable = true;
+            check(!ids.isSecret(address));
+            ids.removed(1);
+            equal(0, ids.markedWindows());
+            // A covered window can return under its old ID with a revealed password.
+            check(ids.isSecret(view(1)) && !ids.isSecret(address));
+        });
+        test("ids: removal releases the window including its overflow state", () -> {
+            A11yIds ids = new A11yIds();
+            for (int i = 1; i <= A11yIds.MAX_SECRETS + 1; i++) {
+                ids.markSecret(new A11yNode.Key(1, i));
+            }
+            ids.removed(1);
+            equal(0, ids.markedWindows());
+            A11yNode next = new A11yNode(new A11yNode.Key(2, 1), null);
+            next.editable = true;
+            check(!ids.isSecret(next));
+            check(ids.isSecret(view(1)) && ids.isSecret(view(A11yIds.MAX_SECRETS + 1)));
+            check(!ids.isSecret(window()));
+        });
         test("ids: overflow covers even earlier fields but only in one window", () -> {
             A11yIds ids = new A11yIds();
             for (int i = 1; i <= A11yIds.MAX_SECRETS; i++) {
