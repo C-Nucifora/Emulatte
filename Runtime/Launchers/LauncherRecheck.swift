@@ -1,0 +1,54 @@
+import Foundation
+
+/// Give Android time to finish an update before confirming a missing launcher.
+/// A paused guest makes no progress. Only a running guest can supply the second list.
+@MainActor
+public final class LauncherRecheck {
+  private let session: UUID
+  private let missing: Set<String>
+  private var remaining: Duration = .seconds(15)
+  private var timer: (deadline: ContinuousClock.Instant, task: Task<Void, Never>)?
+  public private(set) var confirming = false
+
+  public init(session: UUID, missing: Set<String>) {
+    self.session = session
+    self.missing = missing
+  }
+
+  deinit { timer?.task.cancel() }
+
+  /// The caller cancels a confirmation already in flight before pausing it.
+  public func pause(at now: ContinuousClock.Instant = .now) {
+    if let timer {
+      timer.task.cancel()
+      remaining = max(.zero, now.duration(to: timer.deadline))
+      self.timer = nil
+    }
+    confirming = false
+  }
+
+  /// The session can pause or change while the wakeup is queued.
+  @discardableResult
+  public func resume(
+    runningSession: @escaping @MainActor () -> UUID?,
+    now: ContinuousClock.Instant = .now,
+    sleep: @escaping @MainActor (ContinuousClock.Instant) async throws -> Void = {
+      try await Task.sleep(until: $0, clock: .continuous)
+    },
+    confirm: @escaping @MainActor (Set<String>) -> Void
+  ) -> Task<Void, Never>? {
+    guard timer == nil, !confirming, runningSession() == session else { return nil }
+    let deadline = now + remaining
+    let task = Task { [weak self] in
+      do { try await sleep(deadline) } catch { return }
+      guard !Task.isCancelled, let self else { return }
+      timer = nil
+      remaining = .zero
+      guard runningSession() == session else { return }
+      confirming = true
+      confirm(missing)
+    }
+    timer = (deadline, task)
+    return task
+  }
+}

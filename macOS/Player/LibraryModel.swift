@@ -54,6 +54,8 @@ final class LibraryModel: ObservableObject {
   private var launchTasks: [GuestApp: Task<Void, Never>] = [:]
   // LibraryLaunchers.swift looks after these.
   var syncTask: Task<Void, Never>?
+  var launcherRecheck: LauncherRecheck?
+  var launcherSyncOnResume: Set<String>?
   let launcherWork = LatestTask()
   let iconResults = NewestResults<String, LauncherIconCache.Rendered>()
   /// Launchers rebuilt after a failed check, until one there passes.
@@ -92,9 +94,22 @@ final class LibraryModel: ObservableObject {
       self?.systemDisplay?.setPaused(paused)
       self?.notifications.setPaused(paused)
       self?.accessibilitySession?.setPaused(paused)
-      if !paused, let self, self.appManagement.refreshOnResume {
+      guard let self else { return }
+      if paused {
+        // A manual pause can interrupt the second list even after the timer fired.
+        if self.launcherRecheck?.confirming == true {
+          self.refreshTask?.cancel()
+          self.refreshTask = nil
+          self.refreshState = .idle
+        }
+        self.launcherRecheck?.pause()
+      } else if self.appManagement.refreshOnResume {
         self.appManagement.refreshOnResume = false
         self.refresh()
+      } else if let missing = self.launcherSyncOnResume {
+        self.syncLaunchers(confirming: missing)
+      } else {
+        self.resumeLauncherRecheck()
       }
     }
     session.onReady = { [weak self] record in
@@ -116,6 +131,8 @@ final class LibraryModel: ObservableObject {
       self.notifications.connect(record, instance: self.session.instance)
     }
     session.onStop = { [weak self] in
+      self?.launcherRecheck = nil
+      self?.launcherSyncOnResume = nil
       self?.appManagement.disconnect()
       self?.notifications.disconnect()
       self?.accessibilitySession?.stop()
@@ -336,11 +353,19 @@ final class LibraryModel: ObservableObject {
 
   func refresh(reportsFailure: Bool, confirming missing: Set<String>? = nil) {
     refreshTask?.cancel()
+    if missing == nil, launcherRecheck?.confirming == true { launcherRecheck = nil }
+    launcherSyncOnResume = nil
     refreshState = .refreshing
     refreshTask = Task {
       defer {
         if !Task.isCancelled {
           refreshTask = nil
+          if launcherRecheck?.confirming == true {
+            launcherRecheck = nil
+          } else if refreshState == .failed {
+            // A failed refresh on resume didn't supersede the pending check.
+            resumeLauncherRecheck()
+          }
           if refreshState == .refreshing { refreshState = .idle }
           session.pauseIfIdle()
         }
@@ -407,6 +432,8 @@ final class LibraryModel: ObservableObject {
   /// The old list can no longer supply an icon or a label. Don't wait for a
   /// successful refresh to stop a publish that's still waiting on the lock.
   func cancelLauncherWork(for package: String) {
+    launcherRecheck = nil
+    launcherSyncOnResume = nil
     syncTask?.cancel()
     syncTask = nil
     cancelLaunches { $0.package == package }

@@ -1,0 +1,109 @@
+import AppLaunchers
+import Foundation
+import Testing
+
+@MainActor
+@Suite("Launcher removal after a pause")
+struct LauncherRecheckTests {
+  private let id = UUID()
+  private let start = ContinuousClock.now
+
+  @Test func removalNeedsTwoListsAndFifteenRunningSeconds() async {
+    var ledger = LauncherLedger()
+    _ = ledger.update(["notes", "maps", "chess"], instance: "a")
+    let first = ledger.record(["chess"], instance: "a") { _ in false }
+    guard case .recheck(let absent) = first else {
+      Issue.record("Missing apps need a second list")
+      return
+    }
+    let check = LauncherRecheck(session: id, missing: absent)
+    let old = check.resume(
+      runningSession: { id }, now: start,
+      sleep: { deadline in #expect(deadline == start + .seconds(15)) },
+      confirm: { _ in Issue.record("The cancelled timer asked Android for a list") })
+    check.pause(at: start + .seconds(10))
+    let resume = start + .seconds(500)
+    var removed: [String] = []
+    let current = check.resume(
+      runningSession: { id }, now: resume,
+      sleep: { deadline in #expect(deadline == resume + .seconds(5)) },
+      confirm: { missing in
+        // Notes returned during an update. Chess is absent for the first time.
+        let second = ledger.record(["notes"], instance: "a", confirming: missing) { _ in false }
+        guard case .remove(let apps, let instance) = second else {
+          Issue.record("Maps should be gone")
+          return
+        }
+        ledger.forget(apps, instance: instance) { removed.append($0) }
+      })
+    await old?.value
+    await current?.value
+    #expect(removed == ["maps"])
+    #expect(ledger.update([], instance: "a") == ["notes", "chess"])
+    #expect(
+      check.resume(runningSession: { id }, confirm: { _ in Issue.record("Polled again") }) == nil)
+  }
+
+  @Test(arguments: [false, true])
+  func aQueuedWakeupCannotQueryAPausedOrSwitchedGuest(switched: Bool) async {
+    let check = LauncherRecheck(session: id, missing: ["notes"])
+    var running: UUID? = id
+    var commands = 0
+    let timer = check.resume(
+      runningSession: { running },
+      sleep: { _ in
+        running = switched ? UUID() : nil
+      }, confirm: { _ in commands += 1 })
+    await timer?.value
+    #expect(commands == 0)
+    #expect(!check.confirming)
+    #expect(check.resume(runningSession: { running }, confirm: { _ in commands += 1 }) == nil)
+  }
+
+  @Test func replacingAListCancelsItsTimer() async {
+    var check: LauncherRecheck? = LauncherRecheck(session: id, missing: ["notes"])
+    let timer = check?.resume(
+      runningSession: { id }, sleep: { _ in },
+      confirm: { _ in
+        Issue.record("A superseded list cannot confirm removal")
+      })
+    check = nil
+    await timer?.value
+    #expect(timer?.isCancelled == true)
+  }
+
+  @Test func repeatedPausesPreserveTheRemainingDelay() async {
+    let check = LauncherRecheck(session: id, missing: ["notes"])
+    var requests = 0
+    let first = check.resume(
+      runningSession: { id }, now: start, sleep: { _ in }, confirm: { _ in requests += 1 })
+    check.pause(at: start + .seconds(6))
+    check.pause(at: start + .seconds(20))
+    let second = check.resume(
+      runningSession: { id }, now: start + .seconds(30), sleep: { _ in },
+      confirm: { _ in requests += 1 })
+    check.pause(at: start + .seconds(34))
+    let last = check.resume(
+      runningSession: { id }, now: start + .seconds(100),
+      sleep: { deadline in #expect(deadline == start + .seconds(105)) },
+      confirm: { _ in requests += 1 })
+    await first?.value
+    await second?.value
+    await last?.value
+    #expect(requests == 1)
+  }
+
+  @Test func anInterruptedRequestIsDueOnResume() async {
+    let check = LauncherRecheck(session: id, missing: ["maps"])
+    var requests: [Set<String>] = []
+    await check.resume(runningSession: { id }, sleep: { _ in }, confirm: { requests.append($0) })?
+      .value
+    #expect(check.confirming)
+    check.pause()
+    let resume = start + .seconds(60)
+    await check.resume(
+      runningSession: { id }, now: resume, sleep: { deadline in #expect(deadline == resume) },
+      confirm: { requests.append($0) })?.value
+    #expect(requests == [["maps"], ["maps"]])
+  }
+}

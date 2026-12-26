@@ -88,6 +88,22 @@ extension LibraryModel {
     }
   }
 
+  func resumeLauncherRecheck() {
+    launcherRecheck?.resume(
+      runningSession: { [weak self] in
+        guard let self, self.session.ready else { return nil }
+        return self.session.record?.id
+      },
+      confirm: { [weak self] absent in
+        guard let self else { return }
+        guard self.installing == nil, self.refreshState != .refreshing else {
+          self.launcherRecheck = nil
+          return
+        }
+        self.refresh(reportsFailure: false, confirming: absent)
+      })
+  }
+
   /// Makes launchers for Spotlight within the automatic allowance and removes
   /// the launchers of uninstalled apps.
   /// The first list of a session checks them all, and later ones only changes.
@@ -100,14 +116,25 @@ extension LibraryModel {
       Set(apps.map(\.id)), instance: session.instance?.path, confirming: previous
     ) { !FileManager.default.fileExists(atPath: $0) }
     Self.launcherLedger = ledger
+    launcherSyncOnResume = nil
+    launcherRecheck = nil
     syncTask = launcherWork.run { [self, ledger] in
       defer {
         if !Task.isCancelled {
           syncTask = nil
+          if case .recheck(let absent) = step, record.id == session.record?.id {
+            launcherRecheck = LauncherRecheck(session: record.id, missing: absent)
+            resumeLauncherRecheck()
+          }
           session.pauseIfIdle()
         }
       }
-      guard !Task.isCancelled, record.id == session.record?.id, session.ready else { return }
+      guard !Task.isCancelled, record.id == session.record?.id else { return }
+      guard session.ready else {
+        // The second list already arrived. Use it on resume without asking again.
+        launcherSyncOnResume = previous
+        return
+      }
       if case .remove(let removed, let instance) = step, installing == nil,
         refreshState != .refreshing
       {
@@ -147,13 +174,6 @@ extension LibraryModel {
       icons = icons.filter { packages.contains($0.key) }
       iconResults.keep(packages)
       await iconCache.keep(packages)
-      guard case .recheck(let absent) = step else { return }
-      // Give Android time to finish an update, then refresh the grid and Spotlight together.
-      do { try await Task.sleep(for: .seconds(15)) } catch { return }
-      guard !Task.isCancelled, record.id == session.record?.id, session.ready,
-        installing == nil, refreshState != .refreshing
-      else { return }
-      refresh(reportsFailure: false, confirming: absent)
     }
   }
 
