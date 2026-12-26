@@ -109,9 +109,8 @@ The stock guest lacks input callback timestamps and a mark counter. For those
 two measurements only, use a clean developer checkout with the
 [remix build inputs](../../Android/Image/remix/README.md#update-the-guest-service)
 in `$work`. Set `PATCHES` to the absolute path of **this** Tests/Acceptance
-directory. The focus trace applies to the tree at `b95b6160` and the password
-changes at `ab6e49e1`. The additional mark counter requires the latter.
-On Linux, run this in the guest source checkout at `ab6e49e1`:
+directory. Use the guest sources and both patches from the same revision.
+On Linux, run this in the guest source checkout.
 
 ```sh
 labgit() { env -u HTTPS_PROXY -u https_proxy -u HTTP_PROXY -u http_proxy -u ALL_PROXY -u all_proxy git "$@"; }
@@ -138,9 +137,11 @@ adb -s "$SERIAL" shell setprop log.tag.EmulatteLab DEBUG
 
 The optional patches log only while an authorised watch is live on the
 unlocked display and debug logging is enabled. Each line carries the display,
-event kind and either guest uptime in milliseconds or the process-wide count
-of additions to the exact password sets. No node text, key, input type or
-address is logged. Keep a single watch open. Close unrelated editors and
+event kind and numbers such as guest uptime in milliseconds or the count of
+additions to the exact password sets. The [lab restart case](../Lab/README.md)
+also records its synthetic target’s PID, task, root and view numbers. The
+keyboard reports whether it knew the display for a password editor. No node
+text, keystroke, input type or address is logged. Keep a single watch open. Close unrelated editors and
 disable other keyboard services. Restart a measurement if logcat rotates,
 the guest restarts, focus is ambiguous or logging was off. When done, restore
 the tag and discard the instance or reinstall the unmodified guest and reboot.

@@ -107,6 +107,8 @@ def preview(args):
     shell("setprop", "log.tag.EmulatteLab", "DEBUG")
     for name in selected:
         print("# Case", name)
+        if name in ("fields", "revealed"):
+            trace()
         if name == "fields":
             for kind in ("native", "compose", "web"):
                 inspect(kind)
@@ -130,12 +132,27 @@ def preview(args):
                 for kind in ("native", "compose", "web"):
                     for animated in (False, True):
                         inspect(kind, True, animated)
+                for reconnect in (False, True):
+                    shell("am", "force-stop", PACKAGE)
+                    launch("restart")
+                    trace()
+                    print("# Record sign-in PID, task, root and view. Click Sign in and wait for Reopen.")
+                    trace()
+                    shell("am", "kill", "--user", "0", PACKAGE)
+                    shell("pidof", PACKAGE, "||", "true")
+                    if reconnect:
+                        print("# Reconnect before Reopen. Check the stale mark on Send.")
+                    else:
+                        print("# Reopen on the same watch. Check Send is readable.")
+                    trace()
+                    trace()
+                    print("# Click Restored and check the task leaves recent apps.")
+                print("# Reset the fixture view counter.")
                 shell("am", "force-stop", PACKAGE)
-                launch("restart")
-                print("# Click Sign in, wait for Reopen, then stop only the background fixture.")
-                shell("am", "kill", "--user", "0", PACKAGE)
-                shell("pidof", PACKAGE, "||", "true")
-                print("# Reopen on the same watch. Check the new process and the Send label.")
+                trace()
+                launch("fresh")
+                trace()
+                print("# Require a new task with the same root and view and readable Send.")
             print("# Serve the packaged HTML on loopback. Skip absent or unready browsers.")
             adb("reverse", "tcp:0", "tcp:<host-port>")
             shell("cmd", "package", "query-activities", "--brief", "--components",
@@ -219,6 +236,9 @@ def preview(args):
             print("# If still hidden and both policies disable swipe, report it as unreachable.")
             print("# Poll until hidden. Check the watch resumes if it paused.")
             adb(*swipe_command("<guest-apk>", "state"))
+        if name in ("fields", "revealed"):
+            trace()
+            print("# Count password editor reports with an unknown display.")
     print("# Stop the fixture, restore the trace tag and remove the panel.")
     shell("am", "force-stop", PACKAGE)
     shell("setprop", "log.tag.EmulatteLab", "<previous>")

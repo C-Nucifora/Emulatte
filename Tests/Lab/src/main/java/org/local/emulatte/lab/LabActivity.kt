@@ -12,6 +12,8 @@ import android.text.method.PasswordTransformationMethod
 import android.view.SurfaceControlViewHost
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.View
+import android.view.accessibility.AccessibilityNodeInfo
 import android.webkit.WebView
 import android.widget.Button
 import android.widget.EditText
@@ -44,7 +46,7 @@ class LabActivity : ComponentActivity() {
         }
         val mode = intent.getStringExtra("case") ?: "native"
         when (mode) {
-            "restart" -> restartForm(state)
+            "restart", "fresh" -> restartForm(state, mode == "fresh")
             "compose" -> {
                 trace("compose")
                 setContent { ComposeForm(revealed, animated, signup, form, ::trace) }
@@ -80,17 +82,31 @@ class LabActivity : ComponentActivity() {
     }
 
     // Keep the task and view creation order, but replace the password with a plain label.
-    private fun restartForm(state: Bundle?) {
+    private fun restartForm(state: Bundle?, fresh: Boolean) {
+        val target = object : View.AccessibilityDelegate() {
+            override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
+                super.onInitializeAccessibilityNodeInfo(host, info)
+                info.extras.putInt("org.local.emulatte.lab.restartPid", Process.myPid())
+            }
+        }
         val restored = state != null && state.getInt("task") == taskId &&
             state.getInt("pid") != Process.myPid()
         setContentView(column(this).apply {
-            if (restored) {
-                addView(TextView(context).apply { text = "Send" })
-                addView(TextView(context).apply { text = "Restored" })
+            if (restored || fresh) {
+                addView(TextView(context).apply {
+                    accessibilityDelegate = target
+                    text = "Send"
+                })
+                addView(Button(context).apply {
+                    text = "Restored"
+                    isAllCaps = false
+                    setOnClickListener { finishAndRemoveTask() }
+                })
             } else {
                 addView(EditText(context).apply {
                     inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
                     setText(SECRET)
+                    accessibilityDelegate = target
                     isFocusable = false
                 })
                 addView(Button(context).apply {
