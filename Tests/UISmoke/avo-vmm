@@ -12,6 +12,7 @@ import signal
 import socket
 import socketserver
 import sys
+import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import instances
@@ -204,7 +205,10 @@ class WindowSimulator(Simulator):
         super().unsubscribe(stream)
 
     def command(self, line):
-        self.log(command=line)
+        if line.startswith("touch "):
+            self.log(command=line, received_ns=time.monotonic_ns())
+        else:
+            self.log(command=line)
         if line == "features":
             # The driver makes this file partway through. Windows opened after that ask
             # for surface frames, which takes both words. This engine agrees and never
