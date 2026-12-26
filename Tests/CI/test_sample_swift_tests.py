@@ -3,6 +3,7 @@
 from contextlib import redirect_stderr, redirect_stdout
 import io
 from pathlib import Path
+import select
 import subprocess
 import sys
 import unittest
@@ -22,6 +23,25 @@ class SampleSwiftTests(unittest.TestCase):
         self.assertEqual(result.stdout, b"first\nlast")
         self.assertEqual(result.stderr, b"")
 
+    def test_signal_becomes_shell_exit_status(self):
+        child = "import os, signal; os.kill(os.getpid(), signal.SIGKILL)"
+        result = subprocess.run([sys.executable, "-B", observer.__file__, sys.executable, "-c", child],
+                                capture_output=True)
+        self.assertEqual(result.returncode, 137, result.stderr)
+
+    def test_output_is_flushed_before_the_child_exits(self):
+        child = "print('ready', flush=True)\nraise SystemExit(0 if input() == 'go' else 1)"
+        # Ignore PYTHONUNBUFFERED so the wrapper must flush the line itself.
+        command = [sys.executable, "-E", "-B", observer.__file__, sys.executable, "-c", child]
+        with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE) as wrapper:
+            # On failure the context manager closes stdin, releasing the child.
+            self.assertTrue(select.select([wrapper.stdout], [], [], 30)[0], "No line before the reply")
+            self.assertEqual(wrapper.stdout.readline(), b"ready\n")
+            output, errors = wrapper.communicate(b"go\n")
+            self.assertEqual(wrapper.returncode, 0, errors)
+            self.assertEqual(output, b"")
+
     def monotonic(self):
         return self.now
 
@@ -38,7 +58,11 @@ class SampleSwiftTests(unittest.TestCase):
         pending = list(writes)
 
         def stall(timeout):
+            self.assertGreater(timeout, 0, "Diagnostic retried after its deadline")
+            self.assertLess(self.now, end + observer.JOIN_TIMEOUT, "Diagnostic outlived the observer join")
             self.now += timeout
+            if self.now >= end:
+                self.done.set()
             raise subprocess.TimeoutExpired(stuck, timeout)
 
         def popen(command, **kwargs):
@@ -61,6 +85,8 @@ class SampleSwiftTests(unittest.TestCase):
             # Run the observer inline. Deliver writes at their scheduled times
             # during each wait, just as the pipe reader would on another thread.
             def wait(delay):
+                if done.is_set():
+                    return True
                 until = min(self.now + delay, end)
                 while pending and pending[0][0] <= until:
                     self.now, data = pending.pop(0)
@@ -70,10 +96,12 @@ class SampleSwiftTests(unittest.TestCase):
                     done.set()
                 return done.is_set()
 
+            self.done = done
             done.wait = wait
             thread.return_value.start.assert_called_once_with()
             thread.call_args.kwargs["target"]()
-            wait(end - self.now)
+            if self.now < end:
+                wait(end - self.now)
             return process.wait()
 
         stdout = io.TextIOWrapper(io.BytesIO())
@@ -83,6 +111,7 @@ class SampleSwiftTests(unittest.TestCase):
              patch.object(observer.threading, "Thread") as thread, patch.object(subprocess, "Popen", popen), \
              redirect_stdout(stdout), redirect_stderr(stderr):
             result = observer.run(["tests"])
+        self.thread = thread
         self.processes["tests"].kill.assert_not_called()
         self.assertEqual(result, status)
         return stdout.buffer.getvalue(), stderr.getvalue()
@@ -121,6 +150,16 @@ class SampleSwiftTests(unittest.TestCase):
                 self.assertIn("timed out", errors)
                 self.assertIn(tool, errors)
 
+    def test_stuck_sample_stops_before_the_observer_join_expires(self):
+        # The command exits during the first 0.25s of the sample.
+        end = 90.25
+        _, errors = self.observe(end=end, stuck="sample")
+        self.assertIs(self.thread.call_args.kwargs.get("daemon"), True)
+        self.thread.return_value.join.assert_called_once_with(5)
+        self.processes["sample"].kill.assert_called_once()
+        self.assertIn("timed out", errors)
+        self.assertEqual(self.now, end + 4)
+
     def test_drain_ends_even_if_a_child_inherits_the_pipe(self):
         self.now = 0
         process = MagicMock()
@@ -135,6 +174,8 @@ class SampleSwiftTests(unittest.TestCase):
             if not done.is_set():
                 return readers, [], []
             # The inherited pipe stays open. Its next write is at second 11.
+            self.assertGreater(timeout, 0, "Pipe polled after its drain deadline")
+            self.assertLess(self.now, 10, "Pipe drain continued after ten seconds")
             self.now += timeout
             return (readers if self.now >= 11 else []), [], []
 
