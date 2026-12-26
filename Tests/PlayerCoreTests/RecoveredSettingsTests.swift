@@ -784,6 +784,19 @@ extension RecoveryRotationTests {
     }
   }
 
+  @Test func nothingGoesForSpaceThatCannotBeFreed() {
+    // The four large files alone are over the limit and cannot be removed.
+    let large = Array(repeating: limit, count: 4)
+    let pairs = copies(
+      Array(repeating: 4096, count: 40) + large, records: (0..<44).map { String($0 < 40 ? $0 / 2 : $0) })
+    #expect(removed(pairs, locked: [40, 41, 42, 43]) == [40, 41, 42, 43])
+
+    // With the new copy there are 131 files, so three still have to go.
+    let many = copies(Array(repeating: 4096, count: 126) + large)
+    let locked: Set = [126, 127, 128, 129]
+    #expect(Set(removed(many, locked: locked)).subtracting(locked) == [0, 1, 2])
+  }
+
   @Test func aCopyThatIsGoneCountsWhenPlanningAgain() {
     // The first deletion works and the next one fails. Forgetting the space
     // that the first one freed would cost a third copy.
