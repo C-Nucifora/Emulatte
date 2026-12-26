@@ -4,6 +4,7 @@
   import Glibc
 #endif
 import Foundation
+import RecordIO
 import Synchronization
 
 /// Counts what one package has used against `PackageLimits`. The archives inside a bundle share
@@ -139,8 +140,8 @@ final class SpoolFile: ZipSource {
 
 package enum FreeSpace {
   /// Space that macOS reports for a new file, including what it would clear to make room. Some
-  /// volumes report zero for the second figure. Nil if the volume doesn't say. Use it for a limit
-  /// or a warning only. A write within it can still fail because the disk is full.
+  /// volumes report zero for the second figure. Nil if the volume doesn't say. A write within it
+  /// can still find the disk full.
   package static func bytes(at folder: URL) -> UInt64? {
     #if canImport(Darwin)
       var folder = folder
@@ -148,19 +149,13 @@ package enum FreeSpace {
       let values = try? folder.resourceValues(forKeys: [
         .volumeAvailableCapacityKey, .volumeAvailableCapacityForImportantUsageKey,
       ])
-      let sizes = [
-        values?.volumeAvailableCapacity.map(Int64.init),
-        values?.volumeAvailableCapacityForImportantUsage,
-      ]
-      if let known = sizes.compactMap({ $0 }).max() { return UInt64(max(known, 0)) }
-      var info = statfs()
-      guard statfs(folder.path, &info) == 0, info.f_blocks > 0 else { return nil }
-      let (free, overflow) = info.f_bavail.multipliedReportingOverflow(by: UInt64(info.f_bsize))
-      return overflow ? .max : free
+      return VolumeSpace.bytes(
+        [
+          values?.volumeAvailableCapacity.map(Int64.init),
+          values?.volumeAvailableCapacityForImportantUsage,
+        ], at: folder)
     #else
-      var info = statvfs()
-      guard statvfs(folder.path, &info) == 0 else { return nil }
-      return UInt64(info.f_bavail) * UInt64(info.f_frsize)
+      return VolumeSpace.bytes([], at: folder)
     #endif
   }
 }

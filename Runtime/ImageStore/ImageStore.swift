@@ -39,13 +39,11 @@ public struct ImageStore: Sendable {
   var backoff: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
   var freeSpace: @Sendable (URL) throws -> Int = { url in
     let volume = try? url.resourceValues(forKeys: [.volumeAvailableCapacityKey])
-    if let capacity = volume?.volumeAvailableCapacity { return capacity }
-    var info = statfs()
-    guard statfs(url.path, &info) == 0, info.f_blocks > 0 else {
+    let reading = volume?.volumeAvailableCapacity.map(Int64.init)
+    guard let free = VolumeSpace.bytes([reading], at: url) else {
       throw ImageStoreError.freeSpaceUnknown
     }
-    let (free, overflow) = info.f_bavail.multipliedReportingOverflow(by: UInt64(info.f_bsize))
-    return overflow ? .max : Int(clamping: free)
+    return Int(clamping: free)
   }
 
   /// `androidKey` is the SHA-256 of the Android public key in the app, or nil

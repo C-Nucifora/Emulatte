@@ -9,6 +9,8 @@ private func writeFailure() -> ImageStoreError {
   FullDisk.isCause(errno) ? .diskFull : .storage
 }
 
+/// A writer calls `synchronize()` before its deferred close. Every byte has reached the volume or
+/// failed by then, so an error from that close can't hide a lost write.
 func openPartial(_ url: URL) throws -> FileHandle {
   let fd = open(url.path, O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0o600)
   guard fd >= 0 else { throw writeFailure() }
