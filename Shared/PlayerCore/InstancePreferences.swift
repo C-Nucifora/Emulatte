@@ -16,7 +16,9 @@ package enum InstancePreferences {
     }
     // Leave other instances' choices intact, including keys from newer builds.
     for key in [LocationChoiceStore.key, HostStateStore.key] {
-      guard let data = defaults.data(forKey: key),
+      guard let data = defaults.data(forKey: key), data.count <= 4 << 20,
+        (try? JSONScan.read(data, maxValues: key == LocationChoiceStore.key ? 32_768 : 65_536,
+                            maxKeys: 4_096)) != nil,
         var saved = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
         saved.removeValue(forKey: id.uuidString) != nil,
         let remaining = try? JSONSerialization.data(withJSONObject: saved)

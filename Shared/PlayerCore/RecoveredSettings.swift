@@ -108,6 +108,11 @@ package enum SavedRecord<Value> {
   case valid(Value)
   case damaged(preserved: Bool)
 
+  package var value: Value? {
+    if case .valid(let value) = self { return value }
+    return nil
+  }
+
   package var canReplace: Bool {
     if case .damaged(false) = self { return false }
     return true

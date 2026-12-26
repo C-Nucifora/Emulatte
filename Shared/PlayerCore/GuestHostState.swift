@@ -197,30 +197,45 @@ public struct HostStateStore {
     let resume: [String]
   }
 
-  public init(defaults: UserDefaults = .standard) {
+  private let support: URL
+  private static let recovered = "hostStateRequiresOptIn"
+
+  public init(defaults: UserDefaults = .standard, support: URL = PlayerPaths.support) {
     self.defaults = defaults
+    self.support = support
   }
 
   public subscript(instance: UUID) -> HostStateFollowing {
     get {
-      guard let saved = all[instance.uuidString] else { return HostStateFollowing() }
-      return HostStateFollowing(
-        off: Set(saved.off.compactMap(GuestHostState.Item.init(rawValue:))),
-        pendingResume: Set(saved.resume.compactMap(GuestHostState.Item.init(rawValue:))))
+      let current = saved
+      if let entry = current.value?[instance.uuidString] {
+        return HostStateFollowing(
+          off: Set(entry.off.compactMap(GuestHostState.Item.init(rawValue:))),
+          pendingResume: Set(entry.resume.compactMap(GuestHostState.Item.init(rawValue:))))
+      }
+      let disabled = HostStateFollowing(off: Set(GuestHostState.Item.allCases))
+      if case .damaged = current { return disabled }
+      return defaults.bool(forKey: Self.recovered) ? disabled : HostStateFollowing()
     }
     nonmutating set {
-      var instances = all
+      let current = saved
+      guard current.canReplace else { return }
+      var instances = current.value ?? [:]
       instances[instance.uuidString] = Saved(
         off: newValue.off.map(\.rawValue).sorted(),
         resume: newValue.pendingResume.map(\.rawValue).sorted())
-      if let data = try? JSONEncoder().encode(instances) { defaults.set(data, forKey: Self.key) }
+      guard instances.count <= 4_096, let data = try? JSONEncoder().encode(instances),
+        data.count <= 4 << 20 else { return }
+      // Saving one instance must not re-enable following for the others.
+      if case .damaged = current { defaults.set(true, forKey: Self.recovered) }
+      defaults.set(data, forKey: Self.key)
     }
   }
 
-  private var all: [String: Saved] {
-    defaults.data(forKey: Self.key).flatMap {
-      try? JSONDecoder().decode([String: Saved].self, from: $0)
-    } ?? [:]
+  private var saved: SavedRecord<[String: Saved]> {
+    .json(Self.key, defaults: defaults,
+          message: "Emulatte couldn’t read which Mac settings Android should follow. Turn on the ones you want to share.",
+          bytes: 4 << 20, keys: 4_096, values: 65_536, support: support)
   }
 }
 
