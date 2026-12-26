@@ -49,6 +49,11 @@ final class GuestSocket: Sendable {
   }
 
   /// `cancel` and the time limit also end the wait for somebody else's answer.
+  ///
+  /// A connect by name has nothing to interrupt. In XNU, `unp_connect` in
+  /// bsd/kern/uipc_usrreq.c marks both ends as connected without waiting for
+  /// `accept`. If the listener's queue is full, `sonewconn` in uipc_socket2.c gives
+  /// it no socket, and the connect fails at once with ECONNREFUSED.
   private func open(_ route: EngineRoute) throws(EngineError) -> Int32 {
     guard case .passed(let source) = route else { return try route.open(.guest).descriptor }
     let opening = source.begin(.guest)
