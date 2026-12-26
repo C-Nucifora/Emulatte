@@ -14,6 +14,7 @@ import protocol_contract as pc
 
 CONTRACT = pc.load()
 OPERATIONS = CONTRACT["operations"]
+LINKS = CONTRACT["features"]["links"]["operations"]
 VDM = CONTRACT["features"]["vdm"]["operations"]
 
 # Operations that the acceptance fixtures answer and the guest service does not.
@@ -55,7 +56,7 @@ class SchemaTests(unittest.TestCase):
     def test_top_level(self):
         self.assertEqual(set(CONTRACT), {"version", "envelope", "unknown_operation",
                                         "operations", "features", "ports"})
-        self.assertEqual(set(CONTRACT["features"]), {"vdm"})
+        self.assertEqual(set(CONTRACT["features"]), {"vdm", "links"})
         self.assertFalse(set(VDM) & set(OPERATIONS))
         self.assertEqual(CONTRACT["version"], 1)
         self.assertEqual(set(CONTRACT["envelope"]), {"request", "reply"})
@@ -120,12 +121,12 @@ class SchemaTests(unittest.TestCase):
                          {"reply_bytes": True, "codes": ["locked", "log_cooldown"], "lock": "unlocked"})
 
     def test_every_lock_refusal_has_a_code(self):
-        self.assertEqual([name for name, op in (OPERATIONS | VDM).items() if op["lock"] == "unlocked"
+        self.assertEqual([name for name, op in (OPERATIONS | VDM | LINKS).items() if op["lock"] == "unlocked"
                           and "locked" not in op.get("codes", [])], [])
 
     def test_operations(self):
         extra = ("lock", "codes", "events", "one_of", "followups", "guest_ops", "matched_text")
-        for name, op in (OPERATIONS | VDM).items():
+        for name, op in (OPERATIONS | VDM | LINKS).items():
             with self.subTest(op=name):
                 self.assertRegex(name, r"^[a-z0-9]+(\.[a-z]+)*$")
                 rules = {"a11y.watch": ("node_rules",), "file.import": ("size_rule",)}
@@ -314,18 +315,39 @@ class GuestServiceTests(unittest.TestCase):
         users = [name for name, text in self.java.files.items() if "KeyguardManager" in text]
         self.assertEqual(users, [])
 
+    def test_reserved_link_messages(self):
+        self.assertEqual(CONTRACT["features"]["links"]["status"], "reserved")
+        self.assertFalse(set(LINKS) & (set(OPERATIONS) | set(VDM)))
+        source = self.java.files["LinkWire"]
+        for text in (source, pc.Swift().files["LinkWire"]):
+            self.assertEqual(set(re.findall(r'"(links[.]\w+)"', text)), set(LINKS))
+        target, = LINKS["links.resolve"]["reply"]["targets"]
+        self.assertEqual(LINKS["links.open"]["request"]["target"], target)
+        # These types have no dispatch case. Check their fields separately so
+        # reserved names cannot silently become valid in the live protocol.
+        contract = {**CONTRACT, "operations": LINKS}
+        self.assert_guest_names(source, contract)
+        reads = pc.java_names(r'(?:\btext|\bnumber)\(\w+,\s*"{}"', source)
+        reads |= pc.java_names(pc.JAVA_READ, source)
+        expected = set(CONTRACT["envelope"]["request"])
+        for op in LINKS.values():
+            expected |= pc.names(op.get("request", {}))
+        self.assertEqual(reads, expected)
+
     def test_contract_lists_everything_the_guest_names(self):
-        """The other direction, over all the sources at once."""
-        source = self.java.all()
+        source = "\n".join(text for name, text in self.java.files.items() if name != "LinkWire")
+        self.assert_guest_names(source, CONTRACT)
+
+    def assert_guest_names(self, source, contract):
         read = pc.java_names(pc.JAVA_READ, source)
-        self.assertEqual(sorted(read - pc.java_reads(CONTRACT)), [], "fields read")
+        self.assertEqual(sorted(read - pc.java_reads(contract)), [], "fields read")
         # A put call, a JsonWriter name, or a key in JSON text written by hand.
         written = pc.java_names(r'(?:\.put\(\s*"{0}"\s*,|\.name\(\s*"{0}"\s*\)|\\"{0}\\":)',
                                 source)
-        self.assertEqual(sorted(written - pc.java_writes(CONTRACT)), [], "fields written")
-        self.assertEqual(sorted(pc.java_codes(source) - pc.codes(CONTRACT)), [], "error codes")
+        self.assertEqual(sorted(written - pc.java_writes(contract)), [], "fields written")
+        self.assertEqual(sorted(pc.java_codes(source) - pc.codes(contract)), [], "error codes")
         events = pc.java_names(pc.JAVA_EVENT, source)
-        listed = {event for op in OPERATIONS.values() for event in op.get("events", {})}
+        listed = {event for op in contract["operations"].values() for event in op.get("events", {})}
         self.assertEqual(sorted(events - listed), [], "events")
 
 
