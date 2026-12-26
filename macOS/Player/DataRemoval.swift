@@ -4,7 +4,7 @@ import UserNotifications
 
 extension LibraryDelegate {
   static func removalSheet(
-    running: Bool, changed: Bool = false, blocked: String? = nil,
+    running: Bool, changed: Bool = false, changedFile: URL? = nil, blocked: String? = nil,
     updates: [URL] = [], bytes: (PlayerData.Group) -> Int64
   ) -> (NSAlert, NSButton) {
     let alert = NSAlert()
@@ -39,6 +39,7 @@ extension LibraryDelegate {
         """
     } else if !running && changed {
       alert.messageText = "The list changed. Review it again."
+      if let changedFile { alert.informativeText = "Changed item\n\(changedFile.path)\n\n" + alert.informativeText }
     }
     func label(_ group: PlayerData.Group) -> String {
       let size = InstanceStorage.formatted(bytes(group))
@@ -76,6 +77,7 @@ extension LibraryDelegate {
       defer { removingData = false }
       do {
         var changed = false
+        var changedFile: URL?
         var keep = false
         var blocked: String?
         var updates: [URL: InstanceState] = [:]
@@ -87,7 +89,8 @@ extension LibraryDelegate {
           let session = model.session
           let running = session.phase != .stopped
           let (alert, android) = Self.removalSheet(
-            running: running, changed: changed, blocked: blocked, updates: Array(updates.keys),
+            running: running, changed: changed, changedFile: changedFile, blocked: blocked,
+            updates: Array(updates.keys),
             bytes: plan.bytes)
           if keep { android.state = .off }
           guard await alert.beginRemovalSheet(for: window) == .alertFirstButtonReturn else { return }
@@ -109,8 +112,9 @@ extension LibraryDelegate {
           do {
             try await finishRemoval(plan, android: android.state == .on, confirmed: updates, in: window)
             return
-          } catch PlayerData.Removal.Review.changed {
+          } catch PlayerData.Removal.Review.changed(let file) {
             changed = true
+            changedFile = file
             keep = android.state == .off
             blocked = nil
             updates = [:]

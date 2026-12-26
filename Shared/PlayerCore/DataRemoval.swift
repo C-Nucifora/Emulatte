@@ -26,7 +26,7 @@ extension PlayerData {
     var retainedMarks: Set<String> = []
 
     package enum Review: Error {
-      case changed
+      case changed(URL?)
       case keepInstances(String)
       case waitingUpdates([URL: InstanceState])
     }
@@ -51,17 +51,37 @@ extension PlayerData {
 
     /// AppKit and the preferences daemon can replace files while the sheet
     /// is open. Compare their names and kinds, then use the fresh identities.
-    private func matches(_ old: Item, _ new: Item) -> Bool {
-      guard old.url.path == new.url.path, old.group == new.group,
-        old.device == new.device else { return false }
+    private func changedFile(_ old: Item, _ new: Item) -> URL? {
+      if old == new { return nil }
+      guard old.url.path == new.url.path, old.group == new.group, old.device == new.device,
+        old.contents.count == new.contents.count else { return new.url }
       let parent = old.url.deletingLastPathComponent().path
       let systemFiles = Domain.allCases.contains { $0.folder(paths.library).path == parent }
       let placement = parent == paths.support.path && old.url.lastPathComponent.hasPrefix("Window-")
-      guard systemFiles || placement else { return old == new }
-      return old.contents.elementsEqual(new.contents) { a, b in
-        a.url.path == b.url.path && a.kind == b.kind
-          && (a.kind == S_IFREG || a.kind == S_IFDIR || a == b)
+      let strict = [paths.gpu.path.lowercased(), paths.installers.path.lowercased()]
+      for (a, b) in zip(old.contents.reversed(), new.contents.reversed()) where a != b {
+        guard systemFiles || placement, a.url.path == b.url.path, a.kind == b.kind,
+          a.kind == S_IFREG || a.kind == S_IFDIR else { return b.url }
+        // Only the stopped engine and installer write these cache trees.
+        let path = a.url.path.lowercased()
+        if strict.contains(where: { path == $0 || path.hasPrefix($0 + "/") }) { return b.url }
       }
+      return systemFiles || placement ? nil : new.url
+    }
+
+    /// Name an added file before its parent, whose timestamp also changed.
+    /// Keep paths on the confirmation sheet and out of logs.
+    private func change(in current: Removal) -> URL? {
+      let before = items.flatMap(\.contents)
+      let after = current.items.flatMap(\.contents)
+      let oldPaths = Set(before.map { $0.url.path })
+      let newPaths = Set(after.map { $0.url.path })
+      if let added = after.last(where: { !oldPaths.contains($0.url.path) }) { return added.url }
+      if let missing = before.last(where: { !newPaths.contains($0.url.path) }) { return missing.url }
+      for (old, new) in zip(items, current.items) {
+        if let changed = changedFile(old, new) { return changed }
+      }
+      return nil
     }
 
     /// Take the lock before asking for a fresh inventory. Retain it through
@@ -70,11 +90,11 @@ extension PlayerData {
       try paths.checkDirectories(paths.support)
       let manager = try SessionLock(support: paths.support)
       let current = try refresh()
-      guard current.entries == entries, items.elementsEqual(current.items, by: matches),
+      guard current.entries == entries, items.elementsEqual(current.items, by: { changedFile($0, $1) == nil }),
         current.domains == domains, current.savedMarks == savedMarks,
         current.problems == problems, current.emptyFolders == emptyFolders,
         current.imageFolders == imageFolders, current.retainedMarks == retainedMarks
-      else { throw Review.changed }
+      else { throw Review.changed(change(in: current)) }
       return (current, manager)
     }
 
@@ -135,7 +155,7 @@ extension PlayerData {
         }
         if !blocked.isEmpty { throw Review.keepInstances(blocked.joined(separator: "\n\n")) }
         if pending != confirmed {
-          if pending.isEmpty { throw Review.changed }
+          if pending.isEmpty { throw Review.changed(nil) }
           throw Review.waitingUpdates(pending)
         }
       }
@@ -267,7 +287,7 @@ extension PlayerData {
         {
           throw PlayerError("A folder is in place of a file. Check its contents.")
         }
-        guard let parent = try status(url.deletingLastPathComponent()) else { throw Review.changed }
+        guard let parent = try status(url.deletingLastPathComponent()) else { throw Review.changed(nil) }
         var contents: [File] = []
         var bytes: Int64 = 0
         try Self.inspect(url, device: parent.st_dev, files: &contents, bytes: &bytes)
