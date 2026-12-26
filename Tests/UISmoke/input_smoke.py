@@ -156,6 +156,14 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     focus("Lime")
     focus("Plum")
     plum = running["Plum"].pid
+
+    def buttons(*, presence=False):
+        return json.loads(tool("buttons", plum, presence=presence))
+
+    def placing(with_tap=True):
+        names = buttons()
+        return "Combo step 1" in names and ("Tap" in names) == with_tap
+
     wait("Saved game controls are active",
          lambda: obs.command_state(tool, plum, "Game", "Enable Game Controls") == "enabled on")
     wait("Plum ready after the Game menu", lambda: display_focus("Plum"))
@@ -203,7 +211,11 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     # Start with keyboard focus in Android. Keep the same input cursor through
     # placement so any stray key, scroll, touch or text fails the next click.
     tool("command", plum, "Game", "Place Game Controls…")
-    wait("Editing on Plum", lambda: {"Tap", "Combo step 1"} <= set(json.loads(tool("buttons", plum))))
+    wait("Editing on Plum", placing)
+    for menu, title in (("Android", "Back"), ("Edit", "Copy Mac Text to Android Clipboard"),
+                        ("Edit", "Copy Android Text to Mac Clipboard")):
+        wait(f"{title} disabled during placement",
+             lambda: obs.command_state(tool, plum, menu, title) == "disabled off")
     move(center)
     pointer("scroll", center)
     pointer("down", center)
@@ -217,11 +229,62 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     obs.delivered_tap(driver, plum, 6, "command")
     wait("Placement undo restored the draft",
          lambda: obs.command_state(tool, plum, "Edit", "Redo") == "enabled off")
+    tool("click", plum, "Tap")
+    obs.delivered_tap(driver, plum, 51, "command")
+    wait("Command-Delete removed Tap", lambda: placing(with_tap=False))
+    obs.delivered_tap(driver, plum, 6, "command")
+    wait("Undo restored Tap", placing)
     obs.delivered_tap(driver, plum, 53)  # Escape
-    wait("Placement closed", lambda: display_focus("Plum")
-         and "Combo step 1" not in json.loads(tool("buttons", plum)))
+    wait("Placement closed", lambda: display_focus("Plum") and "Combo step 1" not in buttons())
     obs.delivered_tap(driver, plum, 0)
     wait("Placement did not grant typing focus", lambda: prompt in texts("Plum"))
+
+    # Compare the handle's AX centre with the letterboxed picture after resize.
+    # Allow for rounding the pointer and truncating the AX centre to points.
+    def near(actual, expected):
+        return abs(actual[0] - expected[0]) <= 2 and abs(actual[1] - expected[1]) <= 2
+
+    def tap_at(expected):
+        location = hid("button-point", plum, "Tap")
+        if location:
+            return near(tuple(map(int, location.split())), expected)
+
+    def saved_tap():
+        controls = json.loads(profile.read_text())["controls"]
+        return next(c["at"] for c in controls if c["id"] == "tap")
+
+    tool("command", plum, "Game", "Enable Game Controls")
+    wait("Mapping switched off",
+         lambda: obs.command_state(tool, plum, "Game", "Enable Game Controls") == "enabled off")
+    tool("command", plum, "Game", "Place Game Controls…")
+    wait("Placing with mapping off", placing)
+    original = saved_tap()
+    origin = point(original["x"], original["y"])
+    destination = point(0.38, 0.65)
+    wait("Tap aligned with the resized picture", lambda: tap_at(origin))
+    move(origin)
+    pointer("down", origin)
+    try:
+        pointer("drag", destination)
+    finally:
+        pointer("up", destination)
+    wait("Tap followed the drag", lambda: tap_at(destination))
+    wait("Drag enabled Save", lambda: obs.command_state(tool, plum, "File", "Save") == "enabled off")
+    obs.delivered_tap(driver, plum, 1, "command")
+    wait("Command-S saved the drag", lambda: near(point(**saved_tap()), destination)
+         and obs.command_state(tool, plum, "Edit", "Undo") == "enabled off")
+    obs.delivered_tap(driver, plum, 6, "command")
+    wait("Undo moved Tap back", lambda: tap_at(origin))
+    obs.delivered_tap(driver, plum, 1, "command")
+    wait("Command-S restored the original target", lambda: saved_tap() == original
+         and obs.command_state(tool, plum, "Edit", "Redo") == "enabled off")
+    tool("click", plum, "Done editing game controls")
+    wait("Done closed placement", lambda: display_focus("Plum") and "Combo step 1" not in buttons())
+    wait("Placement saves kept mapping off",
+         lambda: obs.command_state(tool, plum, "Game", "Enable Game Controls") == "enabled off")
+    tool("command", plum, "Game", "Enable Game Controls")
+    wait("Mapping switched back on",
+         lambda: obs.command_state(tool, plum, "Game", "Enable Game Controls") == "enabled on")
     click(point(0.27, 0.31))
     tap(0)
     expect("Mapping resumed after placement", f"{lift} 2:8192:24575", lift)
@@ -246,9 +309,6 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     # Record before the guest opens its text editor, while R can play a macro.
     pid = running["Plum"].pid
 
-    def buttons(*, presence=False):
-        return json.loads(tool("buttons", pid, presence=presence))
-
     # This editor covers Plum on the hosted desktop. See the stream go away
     # before each handoff so neither read can accept the preceding layout.
     def covered(offset):
@@ -260,6 +320,8 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     opening = len(events())
     tool("command", pid, "Game", "Edit Game Controls…")
     wait("Macro on the canvas", lambda: "Combo step 1" in buttons(presence=True))
+    wait("Place in Game available before recording",
+         lambda: tool("button-state", pid, "Place in Game…") == "enabled")
     tool("click", pid, "Combo step 1")
     wait("Macro inspector", lambda: "Record macro" in buttons(presence=True))
     wait("Editor covered Plum", lambda: covered(opening))
@@ -269,6 +331,10 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     wait("Plum subscribed for recording", lambda: uncovered(recording))
     # Recording replaces Waiting for Android only when the input size is back.
     location = wait("Recording ready for touches", lambda: hid("text-point", pid, "Recording"))
+    wait("Recording disables Place in Game",
+         lambda: tool("button-state", pid, "Place in Game…") == "disabled")
+    wait("Recording disables placement in the Game menu",
+         lambda: obs.command_state(tool, pid, "Game", "Place Game Controls…") == "disabled off")
     target = tuple(map(int, location.split()))
     # Move two backing pixels before releasing. Android sees the drift, but
     # the macro should store a single tap at the original press.
