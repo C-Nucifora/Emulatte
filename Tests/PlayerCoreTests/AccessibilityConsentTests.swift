@@ -177,7 +177,7 @@ struct AccessibilityConsentTests {
 
     let attached = AccessibilityConsent(managedInstance: nil, defaults: defaults)
     if idle {
-      let inspected = try await attached.inspectAttachedPermission { first }
+      let inspected = try await attached.inspectPermission { first }
       #expect(inspected)
     } else {
       #expect(attached.check(first, attempt: attached.begin()) == .denied)
@@ -560,7 +560,7 @@ struct AccessibilityConsentTests {
     #expect(defaults.string(forKey: saved) == first.revision.uuidString)
     let current = GuestAccessibilityStatus(
       instance: first.instance, revision: revoked ? first.revision : UUID(), revoked: revoked)
-    let inspected = try await settings.inspectAttachedPermission { current }
+    let inspected = try await settings.inspectPermission { current }
     #expect(inspected)
     #expect(!settings.canTurnOff && settings.grant == nil)
     let managed = AccessibilityConsent(managedInstance: id, defaults: defaults)
@@ -587,12 +587,34 @@ struct AccessibilityConsentTests {
     }
   }
 
+  @Test(arguments: [true, false])
+  func settingsRecoverAnAndroidWithdrawalWithoutPrompting(managed: Bool) async throws {
+    let name = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: name))
+    defer { defaults.removePersistentDomain(forName: name) }
+    let id = managed ? UUID() : nil
+    let access = AccessibilityConsent(managedInstance: id, defaults: defaults)
+    let attempt = access.begin()
+    #expect(access.check(first, attempt: attempt) == .ask)
+    access.answer(true, attempt: attempt)
+    #expect(access.ready(attempt: attempt))
+    let settings = AccessibilityConsent(managedInstance: id, defaults: defaults)
+    let off = GuestAccessibilityStatus(
+      instance: first.instance, revision: UUID(), revoked: true, enabled: false)
+    try await settings.inspectPermission { off }
+    #expect(!settings.canTurnOff && settings.grant == nil && settings.decision == .revoked)
+    let restarted = AccessibilityConsent(managedInstance: id, defaults: defaults)
+    try await restarted.inspectPermission { first }
+    #expect(!restarted.canTurnOff && restarted.decision == .revoked)
+    #expect(restarted.check(first, attempt: restarted.begin()) == .revoked)
+  }
+
   @Test func attachedSettingsReadOnlyWhenNeededAndNeverGrantAccess() async throws {
     let name = UUID().uuidString
     let defaults = try #require(UserDefaults(suiteName: name))
     defer { defaults.removePersistentDomain(forName: name) }
     let access = AccessibilityConsent(managedInstance: nil, defaults: defaults)
-    try await access.inspectAttachedPermission {
+    try await access.inspectPermission {
       Issue.record("Nothing is saved for an attached guest.")
       return first
     }
@@ -602,18 +624,18 @@ struct AccessibilityConsentTests {
     #expect(access.ready(attempt: attempt))
     let other = GuestAccessibilityStatus(instance: UUID(), revision: UUID(), revoked: false)
     let unrelated = AccessibilityConsent(managedInstance: nil, defaults: defaults)
-    try await unrelated.inspectAttachedPermission { other }
+    try await unrelated.inspectPermission { other }
     #expect(!unrelated.canTurnOff)
     let settings = AccessibilityConsent(managedInstance: nil, defaults: defaults)
-    let stale = try await settings.inspectAttachedPermission {
+    let stale = try await settings.inspectPermission {
       settings.invalidate()
       return first
     }
     #expect(!stale && !settings.canTurnOff)
-    try await settings.inspectAttachedPermission { first }
+    try await settings.inspectPermission { first }
     #expect(settings.canTurnOff)
     #expect(settings.decision == nil && settings.grant == nil)
-    try await settings.inspectAttachedPermission {
+    try await settings.inspectPermission {
       Issue.record("Repeated a completed status lookup.")
       return first
     }
@@ -639,7 +661,7 @@ struct AccessibilityConsentTests {
     let (replies, reply) = AsyncStream.makeStream(of: Void.self)
     let suspended = Task {
       defer { start.finish() }
-      return try await settings.inspectAttachedPermission {
+      return try await settings.inspectPermission {
         start.yield()
         var iterator = replies.makeAsyncIterator()
         _ = await iterator.next()

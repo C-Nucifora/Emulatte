@@ -127,14 +127,18 @@ package final class AccessibilityConsent {
       .contains(where: \.allowed)
   }
 
-  /// An attached runtime has no managed UUID. Only Settings needs this lookup while idle.
+  /// Check a saved choice without starting a connection or recording a prompt.
+  /// An attached runtime needs a guest lookup to identify which choice applies.
   @discardableResult
-  package func inspectAttachedPermission(
+  package func inspectPermission(
     read: @MainActor () async throws -> GuestAccessibilityStatus
   ) async throws -> Bool {
-    guard managedInstance == nil, status == nil, attempt == nil, !Task.isCancelled,
-      Choice.saved(in: defaults).contains(where: \.allowed)
-    else { return false }
+    guard status == nil, attempt == nil, !Task.isCancelled else { return false }
+    if let managedInstance {
+      guard !Choice.related(to: managedInstance, in: defaults).isEmpty else { return false }
+    } else if Choice.saved(in: defaults).isEmpty {
+      return false
+    }
     let token = UUID()
     inspection = token
     defer { if inspection == token { inspection = nil } }
@@ -142,7 +146,14 @@ package final class AccessibilityConsent {
       let current = try await read()
       guard inspection == token, !Task.isCancelled else { return false }
       status = current
-      _ = reconcile(current)
+      let choices = reconcile(current)
+      let saved = defaults.string(forKey: key(current))
+      if current.isRevoked || saved == "revoked" {
+        defaults.set("revoked", forKey: key(current))
+        decision = .revoked
+      } else if saved != current.revision.uuidString && !choices.isEmpty {
+        decision = .denied
+      }
       return true
     } catch {
       guard inspection == token, !Task.isCancelled else { return false }
