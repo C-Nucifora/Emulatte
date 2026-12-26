@@ -2,6 +2,7 @@ import AppLaunchers
 import Foundation
 import GameControls
 import ImageStore
+import RecordIO
 
 extension PlayerData {
   package enum Group: String, CaseIterable, Sendable {
@@ -169,7 +170,9 @@ extension PlayerData {
       }
       var left = problems
       func attempt(_ url: URL, _ work: () throws -> Void) {
-        do { try work() } catch { left.append(url.path + "\n" + error.localizedDescription) }
+        // Reading a damaged choice during removal must not create files outside the preview.
+        do { try RecoveredSettings.$removingData.withValue(true, operation: work) }
+        catch { left.append(url.path + "\n" + error.localizedDescription) }
       }
       if android {
         for entry in entries where items.contains(where: { $0.url == entry.folder }) {
@@ -339,7 +342,7 @@ extension PlayerData {
       throw PlayerError("Could not check this app’s identity.")
     }
     let plist = try PropertyListSerialization.propertyList(
-      from: Data(contentsOf: file), format: nil) as? [String: Any]
+      from: RecordFile.read(file, limit: 1 << 20), format: nil) as? [String: Any]
     return plist?["CFBundleIdentifier"] as? String == id
   }
 
@@ -382,6 +385,12 @@ extension PlayerData {
           plan.imageFolders.append(folder)
         }
         plan.imageFolders.append(root)
+      case .recovered:
+        let folder = kind.inFolder(support)
+        for name in plan.names(folder) where RecoveredSettings.owns(name) {
+          plan.add(folder.appending(component: name), .records)
+        }
+        plan.emptyFolders.append(folder)
       case .displays:
         let folder = kind.inFolder(support)
         for name in plan.names(folder) where name.hasSuffix(".lock") {
