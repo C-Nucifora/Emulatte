@@ -164,6 +164,201 @@
       }
     }
 
+    @Test func unknownFreeSpaceAllowsTheOfferedSize() async throws {
+      try await withTemporaryFolder { folder in
+        try await withGuest(
+          script: { guest in
+            try guest.expectRequest(["v": 1, "op": "file.export"])
+            try guest.reply(#"{"v":1,"ok":true,"name":"notes.txt","size":5}"#)
+            try guest.expectRequest(["v": 1, "op": "file.accept"])
+            try guest.writeFrame(Data("abcde".utf8))
+            try guest.writeFrame(Data())
+            try guest.reply(#"{"v":1,"ok":true}"#)
+            try guest.waitForClose()
+          },
+          test: { client in
+            let files = GuestFiles(socketPath: client.socketPath) { _ in nil }
+            _ = try await files.receive { folder.appending(path: $0) }
+          })
+        #expect(try Data(contentsOf: folder.appending(path: "notes.txt")) == Data("abcde".utf8))
+      }
+    }
+
+    @Test func unknownFreeSpaceStopsAFileLargerThanOffered() async throws {
+      try await withTemporaryFolder { folder in
+        let error = PlayerError(
+          "The file is larger than Android reported. Emulatte couldn’t check the available space here. Choose another location.")
+        try await withGuest(
+          script: { guest in
+            try guest.expectRequest(["v": 1, "op": "file.export"])
+            try guest.reply(#"{"v":1,"ok":true,"name":"endless","size":5}"#)
+            try guest.expectRequest(["v": 1, "op": "file.accept"])
+            try guest.writeFrame(Data("abcde".utf8))
+            try guest.writeFrame(Data("f".utf8))
+            try guest.waitForClose()
+          },
+          test: { client in
+            let files = GuestFiles(socketPath: client.socketPath) { _ in nil }
+            await expectError(error) {
+              _ = try await files.receive { _ in folder.appending(path: "endless") }
+            }
+          })
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
+      }
+    }
+
+    @Test func unknownFreeSpaceAndSizeAreRefusedBeforeAnythingIsSent() async throws {
+      try await withTemporaryFolder { folder in
+        let error = PlayerError(
+          "Emulatte couldn’t check the available space here. Android didn’t report the file size. Choose another location.")
+        try await withGuest(
+          script: { guest in
+            try guest.expectRequest(["v": 1, "op": "file.export"])
+            try guest.reply(#"{"v":1,"ok":true,"name":"endless"}"#)
+            try guest.waitForClose()
+          },
+          test: { client in
+            let files = GuestFiles(socketPath: client.socketPath) { _ in nil }
+            await expectError(error) {
+              _ = try await files.receive { _ in folder.appending(path: "endless") }
+            }
+          })
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
+      }
+    }
+
+    enum Step: CaseIterable { case write, close, publish }
+
+    /// The limit passes, and then the disk turns out to be full. Nothing real is filled.
+    @Test(arguments: Step.allCases, [ENOSPC, EDQUOT])
+    func aFullDiskHasItsOwnMessageAndKeepsNothing(step: Step, code: Int32) async throws {
+      let full = POSIXError(try #require(POSIXErrorCode(rawValue: code)))
+      var calls = GuestFiles.FileCalls()
+      switch step {
+      case .write: calls.write = { _, _ in throw full }
+      case .close:
+        calls.close = {
+          try $0.close()
+          throw full
+        }
+      case .publish: calls.publish = { _, _ in code }
+      }
+      try await withTemporaryFolder { folder in
+        try await withGuest(
+          script: sendsAFile,
+          test: { [calls] client in
+            let files = GuestFiles(socketPath: client.socketPath, calls: calls) { _ in 1 << 30 }
+            await expectError(
+              PlayerError(
+                "There isn’t enough space available on this disk. Free up space or choose another disk, then try again.")
+            ) {
+              _ = try await files.receive { _ in folder.appending(path: "notes.txt") }
+            }
+          })
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
+      }
+    }
+
+    @Test func aPartialFileThatCannotBeDeletedIsReported() async throws {
+      var calls = GuestFiles.FileCalls()
+      calls.write = { _, _ in throw POSIXError(.ENOSPC) }
+      calls.remove = { _ in EACCES }
+      try await withTemporaryFolder { folder in
+        try await withGuest(
+          script: sendsAFile,
+          test: { [calls] client in
+            let files = GuestFiles(socketPath: client.socketPath, calls: calls) { _ in 1 << 30 }
+            let error = await #expect(throws: GuestFiles.UnfinishedFile.self) {
+              _ = try await files.receive { _ in folder.appending(path: "notes.txt") }
+            }
+            let left = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+            let unfinished = try #require(error)
+            #expect(left == [unfinished.file.lastPathComponent])
+            let text = unfinished.localizedDescription
+            #expect(text.hasPrefix("There isn’t enough space available on this disk."))
+            #expect(text.contains("open “\(folder.path)” and look for “\(left[0])”"))
+          })
+      }
+    }
+
+    /// Another program can delete the partial file first. Then nothing is left to report.
+    @Test func aPartialFileThatIsAlreadyGoneKeepsTheOriginalError() async throws {
+      var calls = GuestFiles.FileCalls()
+      calls.publish = { from, _ in
+        unlink(from)
+        return ENOENT
+      }
+      try await withTemporaryFolder { folder in
+        try await withGuest(
+          script: sendsAFile,
+          test: { [calls] client in
+            let files = GuestFiles(socketPath: client.socketPath, calls: calls) { _ in 1 << 30 }
+            await expectError(POSIXError(.ENOENT)) {
+              _ = try await files.receive { _ in folder.appending(path: "notes.txt") }
+            }
+          })
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
+      }
+    }
+
+    /// Cancels once the first chunk is on the disk and Android has more to send.
+    @Test(arguments: [true, false])
+    func cancellingAHalfSentFileAccountsForIt(deletes: Bool) async throws {
+      var calls = GuestFiles.FileCalls()
+      if !deletes { calls.remove = { _ in EACCES } }
+      try await withTemporaryFolder { folder in
+        try await withGuest(
+          script: { guest in
+            try guest.expectRequest(["v": 1, "op": "file.export"])
+            try guest.reply(#"{"v":1,"ok":true,"name":"notes.txt"}"#)
+            try guest.expectRequest(["v": 1, "op": "file.accept", "limit": 1 << 30])
+            try guest.writeFrame(Data("abc".utf8))
+            try guest.waitForClose()
+          },
+          test: { [calls] client in
+            let files = GuestFiles(socketPath: client.socketPath, calls: calls) { _ in 1 << 30 }
+            let (counts, received) = AsyncStream.makeStream(of: Int64.self)
+            let transfer = Task {
+              // Ends the wait below if the transfer fails before any progress.
+              defer { received.finish() }
+              return try await files.receive(
+                progress: { received.yield($0) },
+                destination: { _ in folder.appending(path: "notes.txt") })
+            }
+            for await count in counts {
+              #expect(count == 3)
+              break
+            }
+            transfer.cancel()
+            let result = await transfer.result
+            let left = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+            #expect(throws: (any Error).self) { try result.get() }
+            guard case .failure(let error) = result else { return }
+            if deletes {
+              #expect(error is CancellationError)
+              #expect(left.isEmpty)
+            } else {
+              let unfinished = try #require(error as? GuestFiles.UnfinishedFile)
+              #expect(unfinished.cause is CancellationError)
+              #expect(left == [unfinished.file.lastPathComponent])
+              #expect(unfinished.localizedDescription.hasPrefix("In the Finder, open"))
+            }
+          })
+      }
+    }
+
+    private let sendsAFile: @Sendable (GuestConnection) throws -> Void = { guest in
+      try guest.expectRequest(["v": 1, "op": "file.export"])
+      try guest.reply(#"{"v":1,"ok":true,"name":"notes.txt"}"#)
+      try guest.expectRequest(["v": 1, "op": "file.accept", "limit": 1 << 30])
+      // The client can hang up as soon as a write fails.
+      do {
+        try guest.writeFrame(Data("abc".utf8))
+        try guest.writeFrame(Data())
+        try guest.reply(#"{"v":1,"ok":true}"#)
+      } catch {}
+    }
+
     @Test func theDiskLimitLeavesRoomForTheMac() {
       let gib: Int64 = 1 << 30
       #expect(GuestLimits.receivedBytes(free: 100 * gib) == 98 * gib)
