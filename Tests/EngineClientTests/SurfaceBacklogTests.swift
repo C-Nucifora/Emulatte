@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import TestSupport
 
 @testable import EngineClient
 
@@ -10,15 +11,17 @@ struct SurfaceBacklogTests {
     try mailbox.receive("ok")
     try mailbox.receive("paused")
     mailbox.end(.closed)
-    let next = await withCheckedContinuation { mailbox.take($0) }
+    let next = try await bounded { await withCheckedContinuation { mailbox.take($0) } }
     #expect(next == .success(nil))
   }
 
-  @Test func aWaitingReaderReceivesTheDisconnectError() async {
+  @Test func aWaitingReaderReceivesTheDisconnectError() async throws {
     let mailbox = EventMailbox(command: "subscribe")
-    let next = await withCheckedContinuation { reader in
-      mailbox.take(reader)
-      mailbox.end(.disconnected)
+    let next = try await bounded {
+      await withCheckedContinuation { reader in
+        mailbox.take(reader)
+        mailbox.end(.disconnected)
+      }
     }
     #expect(next == .failure(.disconnected))
   }
@@ -39,9 +42,13 @@ struct SurfaceBacklogTests {
     }
     mailbox.end(.disconnected)
 
-    var events = [EngineEvent]()
-    while case .success(let event?) = await withCheckedContinuation({ mailbox.take($0) }) {
-      events.append(event)
+    let events = try await bounded {
+      var events = [EngineEvent]()
+      while case .success(let event?) = await withCheckedContinuation({ mailbox.take($0) }) {
+        try Task.checkCancellation()
+        events.append(event)
+      }
+      return events
     }
     let leases = events.compactMap { event -> EngineSurfaceFrame? in
       if case .surfaceFrame(let frame) = event { frame } else { nil }
