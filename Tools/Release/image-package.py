@@ -319,6 +319,9 @@ def pack_image(path, chunks, chunk_size, pool, jobs):
     source, before = open_image(path)
     whole, size, results, pending = hashlib.sha256(), 0, [], collections.deque()
     with source:
+        if path.name == "super.img" and source.peek(4).startswith(bytes.fromhex("3aff26ed")):
+            raise PackageError("super.img is Android sparse. Rebuild with Android/Image/release/release.py "
+                               "and use its raw images and matching facts file.")
         while True:
             block = source.read(chunk_size)
             if not block:
