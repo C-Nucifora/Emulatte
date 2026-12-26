@@ -4,7 +4,8 @@ import UserNotifications
 
 extension LibraryDelegate {
   static func removalSheet(
-    running: Bool, changed: Bool = false, blocked: String? = nil, bytes: (PlayerData.Group) -> Int64
+    running: Bool, changed: Bool = false, blocked: String? = nil,
+    updates: [URL] = [], bytes: (PlayerData.Group) -> Int64
   ) -> (NSAlert, NSButton) {
     let alert = NSAlert()
     alert.messageText = running ? "Stop Android before removing data" : "Remove Emulatte data?"
@@ -25,6 +26,16 @@ extension LibraryDelegate {
         All instances, logs, downloaded Android images and camera and network choices will stay. Select an instance again in Android Runtime. Choose any custom engine, images or key again.
 
         Remove Data moves app launchers, game control layouts and drafts to the Trash. It permanently deletes settings, records and caches, turns off Open at Login and clears notifications.
+        """
+    } else if !running && !updates.isEmpty {
+      alert.messageText = "Move both Android versions to the Trash?"
+      let folders = updates.map(\.path).sorted().joined(separator: "\n")
+      alert.informativeText = """
+        Each folder below has a waiting update. Removing it moves both Android versions to the Trash. Clear Android instances to keep them all.
+
+        \(folders)
+
+        \(alert.informativeText)
         """
     } else if !running && changed {
       alert.messageText = "The list changed. Review it again."
@@ -67,6 +78,7 @@ extension LibraryDelegate {
         var changed = false
         var keep = false
         var blocked: String?
+        var updates: [URL: InstanceState] = [:]
         while true {
           let plan = try await Task.detached(priority: .userInitiated) {
             try PlayerData.current.removalPreview()
@@ -75,7 +87,8 @@ extension LibraryDelegate {
           let session = model.session
           let running = session.phase != .stopped
           let (alert, android) = Self.removalSheet(
-            running: running, changed: changed, blocked: blocked, bytes: plan.bytes)
+            running: running, changed: changed, blocked: blocked, updates: Array(updates.keys),
+            bytes: plan.bytes)
           if keep { android.state = .off }
           guard await alert.beginRemovalSheet(for: window) == .alertFirstButtonReturn else { return }
           if running {
@@ -94,14 +107,18 @@ extension LibraryDelegate {
             throw PlayerError("Emulatte is busy. Wait for other tasks to finish and try again.")
           }
           do {
-            try await finishRemoval(plan, android: android.state == .on, in: window)
+            try await finishRemoval(plan, android: android.state == .on, confirmed: updates, in: window)
             return
           } catch PlayerData.Removal.Review.changed {
             changed = true
             keep = android.state == .off
             blocked = nil
+            updates = [:]
+          } catch PlayerData.Removal.Review.waitingUpdates(let pending) {
+            updates = pending
           } catch PlayerData.Removal.Review.keepInstances(let reason) {
             blocked = reason
+            updates = [:]
           }
         }
       } catch {
@@ -110,7 +127,9 @@ extension LibraryDelegate {
     }
   }
 
-  private func finishRemoval(_ plan: PlayerData.Removal, android: Bool, in window: NSWindow) async throws {
+  private func finishRemoval(
+    _ plan: PlayerData.Removal, android: Bool, confirmed: [URL: InstanceState], in window: NSWindow
+  ) async throws {
     let session = model.session
     let settings = session.settings
     let progress = NSAlert()
@@ -120,7 +139,7 @@ extension LibraryDelegate {
     var left: [String]
     do {
       let result = try await Task.detached(priority: .userInitiated) {
-        try plan.remove(android: android, settings: settings)
+        try plan.remove(android: android, settings: settings, confirmed: confirmed)
       }.value
       left = result.remaining
       removalLock = result.lock

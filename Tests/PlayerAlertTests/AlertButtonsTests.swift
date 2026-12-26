@@ -71,6 +71,18 @@ struct AlertButtonsTests {
     #expect(instances.title.contains("up to"))
   }
 
+  @Test func datedUpdateNamesBothVersionsAndDefaultsToCancel() {
+    _ = NSApplication.shared
+    let folder = URL(fileURLWithPath: "/Instances/Android set aside 2026-12-24 12.34.56")
+    let (alert, instances) = LibraryDelegate.removalSheet(running: false, updates: [folder]) { _ in 1024 }
+    #expect(alert.messageText.contains("both Android versions"))
+    #expect(alert.informativeText.contains(folder.path))
+    #expect(alert.informativeText.contains("waiting update"))
+    #expect(instances.isEnabled)
+    #expect(alert.window.defaultButtonCell?.title == "Cancel")
+    #expect(alert.buttons.first?.hasDestructiveAction == true)
+  }
+
   @Test func diagnosticsNamesTheActionAndLeavesExtrasOff() {
     _ = NSApplication.shared
     let (sheet, apps, crashes, android) = LibraryDelegate.diagnosticsSheet()

@@ -27,6 +27,7 @@ extension PlayerData {
     package enum Review: Error {
       case changed
       case keepInstances(String)
+      case waitingUpdates([URL: InstanceState])
     }
 
     struct Item: Equatable, Sendable {
@@ -50,7 +51,7 @@ extension PlayerData {
     /// the report so another manager cannot start while the app is quitting.
     func confirm(_ refresh: () throws -> Removal) throws -> SessionLock {
       try paths.checkDirectories(paths.support)
-      let manager = try SessionLock(support: paths.support, shared: true)
+      let manager = try SessionLock(support: paths.support)
       let current = try refresh()
       guard current.entries == entries, current.items == items, current.domains == domains,
         current.problems == problems, current.emptyFolders == emptyFolders,
@@ -81,37 +82,44 @@ extension PlayerData {
 
     /// A preview grants no authority over a replacement file or a new instance.
     func remove(
-      android: Bool, checkInstance: (InstanceEntry) throws -> Void = { _ in },
-      removeInstance: (InstanceEntry) throws -> Void,
+      android: Bool, holding lock: SessionLock? = nil, confirmed: [URL: InstanceState] = [:],
+      checkInstance: (InstanceEntry) throws -> InstanceState = { _ in InstanceState(kind: .none) },
+      removeInstance: (InstanceEntry, InstanceState?, SessionLock) throws -> Void,
       trash: (URL) throws -> Void, clear: (String) throws -> Void, finish: Bool = true
     ) throws -> [String] {
       let store = InstanceStore(support: paths.support)
       try paths.checkDirectories(paths.support)
-      let manager = try SessionLock(support: paths.support, shared: true)
+      let manager = try lock ?? SessionLock(support: paths.support)
       defer { withExtendedLifetime(manager) {} }
       try paths.checkDirectories(paths.instances)
       if try status(paths.instances) != nil {
         _ = try FileManager.default.contentsOfDirectory(atPath: paths.instances.path)
       }
       let current = store.entries()
-      for entry in current where entry.canRemove { try store.withRemovalLocks(entry) {} }
+      for entry in current where entry.canRemove { try store.checkIdleForRemoval(entry, holding: manager) }
       guard current == entries else {
         throw PlayerError("The list of Android instances changed. Try again.")
       }
 
       if android {
         var blocked: [String] = []
-        for entry in entries {
+        var pending: [URL: InstanceState] = [:]
+        for entry in entries where entry.canRemove {
           do {
             guard items.contains(where: { $0.url == entry.folder }) else {
               throw PlayerError("This folder contains protected files or could not be checked.")
             }
-            try store.withRemovalLocks(entry) { try checkInstance(entry) }
+            let state = try checkInstance(entry)
+            if entry.setAside != nil && state.kind == .pending { pending[entry.folder] = state }
           } catch {
             blocked.append(entry.folder.path + "\n" + error.localizedDescription)
           }
         }
         if !blocked.isEmpty { throw Review.keepInstances(blocked.joined(separator: "\n\n")) }
+        if pending != confirmed {
+          if pending.isEmpty { throw Review.changed }
+          throw Review.waitingUpdates(pending)
+        }
       }
       var left = problems
       func attempt(_ url: URL, _ work: () throws -> Void) {
@@ -121,17 +129,7 @@ extension PlayerData {
         for entry in entries where items.contains(where: { $0.url == entry.folder }) {
           attempt(entry.folder) {
             try paths.checkDirectories(entry.folder)
-            if entry.instance != nil {
-              try removeInstance(entry)
-            } else {
-              try store.withRemovalLocks(entry) {
-                try checkInstance(entry)
-                _ = try InstanceRecord.moveWithoutSettings(in: entry) { folder in
-                  try trash(folder)
-                  return nil
-                }
-              }
-            }
+            try removeInstance(entry, confirmed[entry.folder], manager)
           }
         }
       }
@@ -305,8 +303,17 @@ extension PlayerData {
     try checkDirectories(support)
     try checkDirectories(instances)
     if try status(instances) != nil {
-      _ = try FileManager.default.contentsOfDirectory(atPath: instances.path)
+      let names = try FileManager.default.contentsOfDirectory(atPath: instances.path)
       plan.entries = InstanceStore(support: support).entries()
+      // Also report older or localised names that the instance list may
+      // not recognise yet. They never become removal candidates.
+      let listed = Set(plan.entries.map { $0.folder.lastPathComponent })
+      for name in names.sorted() where !listed.contains(name) {
+        guard let mark = name.range(of: InstanceStore.setAsideMark),
+          UUID(uuidString: String(name[..<mark.lowerBound])) != nil else { continue }
+        let folder = instances.appending(component: name)
+        plan.problems.append(folder.path + "\nCheck this folder in the Finder. Its name has changed.")
+      }
       for entry in plan.entries {
         if entry.canRemove {
           plan.add(entry.folder, .android, instance: entry)
