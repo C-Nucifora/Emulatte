@@ -536,6 +536,16 @@
       }
     }
 
+    @Test(arguments: ["com.example.\u{212A}elvin", "com.example.café"])
+    func rejectsNonASCIIPackageNames(_ name: String) throws {
+      let apk = try makeAPK(name)
+      try withFiles([("player.apk", apk)]) { urls in
+        #expect(throws: PackageError.malformed("Invalid package name or manifest root.")) {
+          try PackageArchive(url: urls[0])
+        }
+      }
+    }
+
     @Test func invalidManifestIdentitiesAreRejected() throws {
       let files = [
         ("package.apk", try makeAPK("player")),
