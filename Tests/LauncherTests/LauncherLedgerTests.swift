@@ -6,6 +6,25 @@ import Testing
 struct LauncherLedgerTests {
   private let instance = "/instances/a"
 
+  @Test func aPartialInventoryCannotRemoveLaunchersOrPlacements() throws {
+    var ledger = LauncherLedger(rebuilding: true)
+    _ = ledger.record(["notes"], instance: instance, confirming: ["missing"]) { _ in
+      Issue.record("Retired an owner during recovery")
+      return true
+    }
+    ledger = try JSONDecoder().decode(LauncherLedger.self, from: JSONEncoder().encode(ledger))
+    ledger.finishRecovery(managed: [instance])
+    #expect(ledger.needsInventory)
+    #expect(!ledger.forget(instance: instance) { _ in Issue.record("Removed a launcher") })
+    _ = ledger.record(["notes"], instance: nil) { _ in true }
+    ledger.finishRecovery(managed: [instance, "/instances/b"])
+    #expect(ledger.needsInventory)
+    _ = ledger.record([], instance: "/instances/b") { _ in true }
+    ledger.finishRecovery(managed: [instance, "/instances/b"])
+    #expect(!ledger.needsInventory)
+    #expect(ledger.forget(instance: instance) { _ in Issue.record("Removed a shared launcher") })
+  }
+
   @Test func removingAnInstanceTakesOnlyItsLastLaunchersAndPlacements() throws {
     var ledger = LauncherLedger()
     let other = "/instances/b"

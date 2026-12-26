@@ -297,6 +297,12 @@ public struct InstanceStore: Sendable {
     (try? FileManager.default.attributesOfItem(atPath: folder.path))?[.creationDate] as? Date
   }
 
+  /// Failure to enumerate is not proof that no other launcher owners exist.
+  package func launcherOwners() throws -> Set<String> {
+    let names = try FileManager.default.contentsOfDirectory(atPath: root.path)
+    return Set(names.filter { UUID(uuidString: $0) != nil }.map { root.appending(path: $0).path })
+  }
+
   /// Every folder that is an instance or was set aside, the ones in use first.
   public func entries() -> [InstanceEntry] {
     let names = (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? []

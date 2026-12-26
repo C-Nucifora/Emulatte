@@ -60,6 +60,7 @@ package enum RecoveredSettings {
     try PlayerPaths.privateDirectory(directory)
     let files = FileManager.default
     let prefix = record + "-"
+    var existing: URL?
     var previous: [(URL, Date)] = []
     for url in try files.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
       let stem = url.deletingPathExtension().lastPathComponent
@@ -73,10 +74,20 @@ package enum RecoveredSettings {
       if url.pathExtension == suffix, info.st_size == data.count,
         try RecordFile.read(url, limit: data.count) == data
       {
-        return (url, false)
+        existing = url
+        continue
       }
       let attributes = try files.attributesOfItem(atPath: url.path)
       previous.append((url, attributes[.modificationDate] as? Date ?? .distantPast))
+    }
+    func prune() throws {
+      for (old, _) in previous.sorted(by: { $0.1 > $1.1 }).dropFirst(3) {
+        try files.removeItem(at: old)
+      }
+    }
+    if let existing {
+      try prune()
+      return (existing, false)
     }
     #if canImport(CryptoKit)
       let token = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
@@ -95,9 +106,7 @@ package enum RecoveredSettings {
     try handle.close()
     guard try RecordFile.read(temporary, limit: data.count) == data, link(temporary.path, url.path) == 0
     else { throw CocoaError(.fileWriteUnknown) }
-    for (old, _) in previous.sorted(by: { $0.1 > $1.1 }).dropFirst(3) {
-      try files.removeItem(at: old)
-    }
+    try prune()
     return (url, true)
   }
 }
@@ -139,5 +148,21 @@ extension SavedRecord where Value: Decodable {
       try JSONScan.read(data, maxValues: values, maxKeys: keys, maxAssociations: associations)
       return try JSONDecoder().decode(Value.self, from: data)
     }
+  }
+}
+
+extension SavedRecord where Value: Codable {
+  package static func launcherLedger(_ key: String, defaults: UserDefaults = .standard,
+                                     support: URL = PlayerPaths.support) -> Self {
+    .json(key, defaults: defaults,
+          message: "Emulatte couldn’t read which Android apps own these launchers. It won’t remove launchers while that information is missing.",
+          bytes: 32 << 20, values: 131_074, associations: 65_536, support: support)
+  }
+
+  package static func ledgerData(_ value: Value) throws -> Data {
+    let data = try JSONEncoder().encode(value)
+    guard data.count <= 32 << 20 else { throw JSONScan.Failure.tooLarge }
+    try JSONScan.read(data, maxValues: 131_074, maxAssociations: 65_536)
+    return data
   }
 }

@@ -53,6 +53,15 @@ struct RecoveredSettingsTests {
     #expect(try Data(contentsOf: backup) == bytes)
   }
 
+  @Test func countLedgerAssociationsAcrossOwners() throws {
+    let entries = Array(repeating: "a", count: 32_768)
+    let ledger = ["one": entries, "two": entries]
+    _ = try SavedRecord<[String: [String]]>.ledgerData(ledger)
+    #expect(throws: JSONScan.Failure.tooLarge) {
+      try SavedRecord<[String: [String]]>.ledgerData(ledger.merging(["three": ["a"]]) { $1 })
+    }
+  }
+
   @Test func failedPreservationForbidsReplacement() throws {
     let id = UUID().uuidString
     let defaults = try #require(UserDefaults(suiteName: id))
