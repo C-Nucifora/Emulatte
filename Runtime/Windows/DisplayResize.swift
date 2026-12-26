@@ -161,6 +161,11 @@ package struct InterfaceSize: RawRepresentable, Codable, Equatable, Sendable {
   package var isCustom: Bool { preset == nil }
   package var customTitle: String { isCustom ? "Custom… (\(dpi) dpi)" : "Custom…" }
 
+  // Keep the saved choice for retries. Only check it once Android reports its DPI.
+  package func confirmed(reportedDPI: Int?, scale: CGFloat) -> InterfaceSize? {
+    reportedDPI == density(scale: scale) ? self : nil
+  }
+
   package func density(scale: CGFloat) -> Int {
     isCustom ? dpi : Int((CGFloat(dpi) * scale).rounded())
   }

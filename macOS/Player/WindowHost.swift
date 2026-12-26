@@ -32,6 +32,11 @@ final class WindowHost: NSWindow, NSWindowRestoration, NSMenuDelegate {
     }
   }
   private(set) var interfaceSize = InterfaceSize.standard
+  var reportedDPI: Int?
+  private var confirmedSize: InterfaceSize? {
+    interfaceSize.confirmed(reportedDPI: reportedDPI, scale: backingScaleFactor)
+  }
+
   var onInterfaceSizeChange: (() -> Void)? {
     didSet { Self.interfaceMenu.isHidden = onInterfaceSizeChange == nil }
   }
@@ -368,11 +373,12 @@ final class WindowHost: NSWindow, NSWindowRestoration, NSMenuDelegate {
     case #selector(customDensity(_:)):
       guard let menuItem = item as? NSMenuItem else { return false }
       menuItem.title = interfaceSize.customTitle
-      menuItem.state = interfaceSize.isCustom ? .on : .off
+      menuItem.state = confirmedSize?.isCustom == true ? .on : .off
       return onInterfaceSizeChange != nil && attachedSheet == nil
     case #selector(chooseInterfaceSize(_:)):
-      guard let menuItem = item as? NSMenuItem else { return false }
-      menuItem.state = (menuItem.representedObject as? InterfaceSize) == interfaceSize ? .on : .off
+      guard let menuItem = item as? NSMenuItem, let size = menuItem.representedObject as? InterfaceSize
+      else { return false }
+      menuItem.state = size == confirmedSize ? .on : .off
       return onInterfaceSizeChange != nil
     case #selector(toggleAspectLock(_:)):
       (item as? NSMenuItem)?.state = lockedAspect == nil ? .off : .on

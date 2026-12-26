@@ -270,6 +270,18 @@ struct InterfaceSizeTests {
     #expect(!InterfaceSize.presets.contains(size))
   }
 
+  @Test func menuChecksOnlyTheSavedChoiceAtTheReportedDensity() throws {
+    let custom = try #require(InterfaceSize(dpi: "320"))
+    for choice in [custom, .standard] {
+      #expect(choice.confirmed(reportedDPI: nil, scale: 2) == nil)
+      #expect(choice.confirmed(reportedDPI: 280, scale: 2) == nil)
+      #expect(choice.confirmed(reportedDPI: 320, scale: 2) == choice)
+    }
+    #expect(custom.confirmed(reportedDPI: 320, scale: 1) == custom)
+    #expect(InterfaceSize.standard.confirmed(reportedDPI: 320, scale: 1) == nil)
+    #expect(InterfaceSize.standard.confirmed(reportedDPI: 160, scale: 1) == .standard)
+  }
+
   @Test func savedPresetsKeepTheirNamesAndClearTheCustomCheckmark() throws {
     for (name, size) in zip(["Smaller", "Default", "Larger"], InterfaceSize.presets) {
       let saved = try JSONEncoder().encode(name)
