@@ -193,21 +193,23 @@ struct MatchMacSection: View {
     } header: {
       Text("Match this Mac")
     } footer: {
-      if !canEdit { Text("Start Android once to choose what it matches.") }
-      Text(
-        "Language and region, and the time format, are off until you turn them on. Every Android app can read them. Each Android instance has its own switches."
-      )
-      Text(
-        "Reduce Motion and Increase Contrast start on. Android apps can see both of these settings."
-      )
-      Text(
-        "If you change one of these in Android’s settings, the Mac leaves it alone. Turn its switch on again to match the Mac. Changing the language restarts open Android apps."
-      )
-      if !matcher.isSupported {
-        Text("This Android image is too old to match the Mac. Use a newer build.")
-      }
-      if let failure = matcher.failure {
-        Text(failure)
+      RuntimeFooter {
+        if !canEdit { Text("Start Android once to choose what it matches.") }
+        Text(
+          "Language and region, and the time format, are off until you turn them on. Every Android app can read them. Each Android instance has its own switches."
+        )
+        Text(
+          "Reduce Motion and Increase Contrast start on. Android apps can see both of these settings."
+        )
+        Text(
+          "If you change one of these in Android’s settings, the Mac leaves it alone. Turn its switch on again to match the Mac. Changing the language restarts open Android apps."
+        )
+        if !matcher.isSupported {
+          Text("This Android image is too old to match the Mac. Use a newer build.")
+        }
+        if let failure = matcher.failure {
+          Text(failure)
+        }
       }
     }
     // Android reports a change made there when it next hears from the Mac.
