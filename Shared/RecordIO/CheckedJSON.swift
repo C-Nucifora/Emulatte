@@ -9,9 +9,11 @@ package struct CheckedJSON: Sendable {
   package init(
     _ data: Data, bytes: Int, values: Int? = nil, arrays: [String: Int] = [:],
     wordBytes: [String: Int] = [:], maxArray: Int = .max, maxKeys: Int = .max,
-    maxAssociations: Int = .max
+    maxAssociations: Int = .max, acceptsUTF8BOM: Bool = false
   ) throws {
     guard data.count <= bytes else { throw JSONScan.Failure.tooLarge }
+    // Count the mark against the original byte budget. Scan exactly what we decode.
+    let data = acceptsUTF8BOM && data.starts(with: [0xef, 0xbb, 0xbf]) ? data.dropFirst(3) : data
     // Even a list of single digits needs separators. Preserve the full byte
     // allowance for formats without a smaller schema-specific value budget.
     scan = try JSONScan.read(

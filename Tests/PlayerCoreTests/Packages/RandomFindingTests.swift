@@ -20,8 +20,23 @@
       }
     }
 
+    @Test func aMarkedManifestOpens() throws {
+      let manifest = Data([0xef, 0xbb, 0xbf]) + Data(#"{"expansions":[]}"#.utf8)
+      let xapk = try zip([ZipFile("manifest.json", manifest), ZipFile("base.apk", try makeAPK())])
+      try withFiles([("player.xapk", xapk)]) { urls in
+        _ = try PackageArchive(url: urls[0])
+      }
+    }
+
     @Test func aDeeplyNestedObjectIsRejected() throws {
-      let manifest = Data(String(repeating: #"{"a":"#, count: 513).utf8)
+      try reject(Data(String(repeating: #"{"a":"#, count: 513).utf8))
+    }
+
+    @Test func nestingAfterAnEarlierValueIsRejected() throws {
+      try reject(Data(#"["x","#.utf8) + Data(repeating: 91, count: 512))
+    }
+
+    private func reject(_ manifest: Data) throws {
       let xapk = try zip([ZipFile("manifest.json", manifest)])
       try withFiles([("player.xapk", xapk)]) { urls in
         #expect(throws: PackageError.malformed("Invalid XAPK manifest.")) {

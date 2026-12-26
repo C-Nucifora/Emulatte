@@ -14,7 +14,7 @@ public enum ProfileError: Error, Equatable, LocalizedError {
   public var errorDescription: String? {
     switch self {
     case .unreadable(let reason):
-      "This is not a readable game controls profile: \(reason)."
+      "Emulatte couldn’t read this game controls profile. " + reason + (reason.hasSuffix(".") ? "" : ".")
     case .unsupportedVersion(let version):
       "This profile is version \(version). This app reads versions 1 to \(ControlProfile.currentVersion)."
     case .tooLarge:
@@ -33,7 +33,7 @@ extension ControlProfile {
     var profile: ControlProfile
     do {
       // The version comes first: a newer file may not decode as this one.
-      let document = try CheckedJSON(data, bytes: ControlLimits.fileBytes)
+      let document = try CheckedJSON(data, bytes: ControlLimits.fileBytes, acceptsUTF8BOM: true)
       let version = try document.decode(Header.self).version
       guard version == 1 || version == currentVersion else {
         throw ProfileError.unsupportedVersion(version)
