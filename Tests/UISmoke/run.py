@@ -2,6 +2,7 @@
 
 from collections import Counter
 from contextlib import closing, contextmanager, ExitStack
+from datetime import datetime, timezone
 import errno
 import fcntl
 import hashlib
@@ -1174,8 +1175,24 @@ def exercise(driver, output, home, stack, send_input):
     check(not mirrored, f"Accessibility requests with VoiceOver off: {mirrored}")
 
 
+def record_late_writes(home, remaining, output):
+    lines = [f"Smoke home {home}", "UID:GID  Bytes  Modified (UTC)  Path"]
+    for name in remaining:
+        try:
+            info = (home / name).lstat()
+        except OSError as error:
+            # The writer can rename or remove a file after the directory scan.
+            lines.append(f"{name!r}  {error.strerror}")
+            continue
+        modified = datetime.fromtimestamp(info.st_mtime, timezone.utc).isoformat(timespec="microseconds")
+        lines.append(f"{info.st_uid}:{info.st_gid}  {info.st_size}  {modified}  {name!r}")
+    listing = "\n".join(lines) + "\n"
+    print(listing, end="")
+    (output / "late-writes.txt").write_text(listing, encoding="utf-8")
+
+
 @contextmanager
-def smoke_home():
+def smoke_home(output):
     directory = tempfile.TemporaryDirectory(prefix="ui-smoke-")
     home = Path(directory.name).resolve()
     try:
@@ -1184,6 +1201,7 @@ def smoke_home():
         # The process stacks have waited for the managers and launchers.
         # Something can still write between the last read and rmdir.
         deadline = time.monotonic() + 5
+        first_failure = True
         while True:
             try:
                 directory.cleanup()
@@ -1191,7 +1209,10 @@ def smoke_home():
             except OSError as error:
                 remaining = sorted(str(p.relative_to(home)) for p in home.rglob("*"))
                 print("Late writes during smoke cleanup", remaining)
-                # Name whoever is still running, so the log shows the writer.
+                if first_failure:
+                    record_late_writes(home, remaining, output)
+                    first_failure = False
+                # A matching process is a lead. A system service may also have written the file.
                 listing = subprocess.run(["ps", "-axo", "pid,etime,command"], capture_output=True, text=True)
                 print("Processes still running", [
                     line.strip()[:240] for line in listing.stdout.splitlines()
@@ -1206,7 +1227,7 @@ def main():
         raise SystemExit("Usage: run.py DRIVER OUTPUT [--input]")
     driver, output = map(Path, sys.argv[1:3])
     output.mkdir(mode=0o700)
-    with smoke_home() as home:
+    with smoke_home(output) as home:
         # The update walk has a home of its own, so each part finds one instance.
         second = home / "updates"
         second.mkdir()
