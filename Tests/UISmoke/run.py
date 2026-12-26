@@ -282,7 +282,7 @@ def exercise(driver, output, home, stack, send_input):
     app_commands = {"Open", "Get Info", "Show in Android Settings", "Force Stop…", "Uninstall…"}
     wait("Library app commands", lambda: app_commands <= set(json.loads(tool("bar", manager, "File"))))
     android = {"Back", "Start Android", "Stop Android", "Pause Android", "Android Settings",
-               "Keep Android Ready", "Open at Login"}
+               "Show Android System", "Force Stop Android…", "Keep Android Ready", "Open at Login"}
     wait("Library Android menu", lambda: android <= set(json.loads(tool("bar", manager, "Android"))))
     hosted = (os.environ.get("GITHUB_ACTIONS") == "true"
               and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted")
