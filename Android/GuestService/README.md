@@ -966,7 +966,7 @@ The optional header fields use existing snapshot IDs. They add no display text o
 
 We match column ranges regardless of vertical position, so a table's only column header can apply to cells above it, while HTML searches upwards and to the left. A row header has no header of its own, so “March” does not link to “Month”.
 
-The four additional fields `error`, `labeledBy`, `links` and `roleDescription` are optional. The guest leaves all four off password nodes and never uses a password node as a label source. The two strings each count against the 4 KiB string and 1 MiB snapshot budgets after existing labels, help and actions. If a shortened string would still exceed the remaining budget, the guest omits it and marks the node and snapshot truncated. The label ID refers to one of the existing 1,500 nodes. Each link range refers to one action already charged 40 bytes plus its label. The numeric metadata also counts toward the 16 MiB frame limit.
+The four additional fields `error`, `labeledBy`, `links` and `roleDescription` are optional. The guest leaves all four off password nodes and never uses a password node as a label source. The two strings each count against the 16 KiB string and 1 MiB snapshot budgets after existing labels, help and actions. If a shortened string would still exceed the remaining budget, the guest omits it and marks the node and snapshot truncated. The label ID refers to one of the nodes in the snapshot. Each link range refers to one action already charged 40 bytes plus its label. The numeric metadata also counts toward the 16 MiB frame limit.
 
 A link that covers all the text keeps the `link` role. Links inside a paragraph appear as custom actions named after the linked words. When a range extends beyond the transmitted `value` or either end splits a UTF-16 surrogate pair, the guest omits the range and keeps the action. If no complete ranges remain it omits `links`. The guest checks the text and span range again, then asks [Android to click the refreshed span](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/view/AccessibilityInteractionController.java#1431). If Android cannot find the link, the request fails.
 
@@ -1031,10 +1031,12 @@ The code logs no text, description or value from any app. It logs the class name
 
 | Limit | Value | Reason and effect |
 | --- | --- | --- |
-| Nodes in a snapshot | 1,500 | Keeps snapshots small. The rest are left out. |
-| Depth in a snapshot | 32 | Same. A window is depth 1. Folded layouts do not count. |
-| One string | 4 KiB of UTF-8 | Cut at a whole character. |
+| Nodes in a snapshot | 6,000 | As many as the guest reads and the Mac keeps. The rest are left out. |
+| Depth in a snapshot | 101 | The 100 levels of views that the guest reads, plus the window at depth 1. Folded layouts do not count. |
+| One string | 16 KiB of UTF-8 | As much as the Mac keeps. Cut at a whole character. |
+| One live announcement | 4 KiB of UTF-8 | Speech cannot be skimmed. The element itself still holds up to 16 KiB. |
 | All text in a snapshot | 1 MiB of UTF-8 | Keeps the escaped frame under the Mac's 16 MiB. The last node gets what is left, cut at a whole character, and later nodes are left out. Each custom action counts 40 bytes besides its label. |
+| A whole snapshot frame | 16 MiB | The Mac's limit for one frame. The text budget normally keeps a frame well below it. Otherwise the guest leaves out nodes from the end, along with every reference to them. |
 | Views read for a snapshot | 6,000 | Ends the reading of an app that never runs out of virtual views. |
 | Depth read | 100 | The later steps recurse to this depth. |
 | Unanswered call | 5 seconds, once per window | Android's own limit for one call to an app. The guest then stops asking for that window's views, sends what it has and tries again. |
@@ -1049,7 +1051,11 @@ The code logs no text, description or value from any app. It logs the class name
 | Numbered views | 100,000 | About 10 MB. Past this, only views in the last snapshot of some display keep their numbers. This does not prune password marks. |
 | Password records across windows | 65,536 | Each exact mark or whole-window rule costs one record. If every record already belongs to a different window, the next untracked password makes the guest mask fields in all untracked windows. Buttons and other controls remain readable. |
 
-The snapshot field `truncated` is true if any of the first seven cut something. A node can also carry its own `truncated` flag. A cut elsewhere in the tree does not set this flag. Do not write a cut `value` back with `setText`. That would lose the rest. The guest refuses `setText` if the last snapshot had only part of the node's text or none of it for lack of space, or if the refreshed text exceeds 4 KiB in UTF-8. It refuses `setText` on a password field if the text has a bullet in it, because that text started from the masked value.
+The snapshot field `truncated` is true if a limit on nodes, depth, a string, all text, the frame, views read or depth read cut something, or if an app did not answer. A node can also carry its own `truncated` flag. A cut elsewhere in the tree does not set this flag. Do not write a cut `value` back with `setText`. That would lose the rest. The guest refuses `setText` if the last snapshot had only part of the node's text or none of it for lack of space, or if the refreshed text exceeds 16 KiB in UTF-8. It refuses `setText` on a password field if the text has a bullet in it, because that text started from the masked value.
+
+These limits decide how much of a long screen reaches the Mac, not what kind of information does.
+
+An older guest stops at 1,500 nodes, depth 32 and 4 KiB for each string. A newer Mac app shows what it gets. VoiceOver says “incomplete” for each element that the guest shortened. Any Mac app that has the [snapshot budgets](../../Runtime/Accessibility/README.md#snapshot-limits) keeps everything a newer guest sends. One from before them has no limits of its own below the 16 MiB frame, so it takes the larger snapshots too, but needs more time and memory for them. The frames have not changed.
 
 #### Android 17 sources
 

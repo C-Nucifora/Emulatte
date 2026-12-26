@@ -13,12 +13,15 @@ import java.util.Set;
  * limits and hides passwords. Has no Android types.
  */
 final class A11yTree {
-    static final int MAX_NODES = 1_500;
-    static final int MAX_DEPTH = 32;
-    static final int MAX_STRING_BYTES = 4 << 10;
+    /** What the reader visits and the Mac keeps. */
+    static final int MAX_NODES = 6_000;
+    /** The reader stops at 100 levels of views. The window is one more. */
+    static final int MAX_DEPTH = 101;
+    /** What the Mac keeps of one string. */
+    static final int MAX_STRING_BYTES = 16 << 10;
     /**
      * All text in one snapshot. The Mac accepts frames up to 16 MiB. JSON can turn one byte into
-     * six, so without this 1,500 nodes with long text could exceed that.
+     * six, so without this a few hundred long strings could exceed that.
      */
     static final int MAX_TEXT_BYTES = 1 << 20;
 

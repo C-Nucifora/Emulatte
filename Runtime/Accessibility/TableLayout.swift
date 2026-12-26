@@ -115,7 +115,7 @@ final class TableLayout {
     let current = members(cells)
     let changes = current.symmetricDifference(members(previousCells))
     guard !changes.isEmpty else { return old }
-    // A single span can exceed the guest's entire 1,500-node snapshot.
+    // A single span can cover far more positions than a snapshot has nodes.
     // Keep large spans searchable without allocating an object per index.
     let occupied = RangeSet(current.map(\.positions))
     let count = occupied.ranges.reduce(0) { $0 + $1.count }
