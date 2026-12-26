@@ -14,6 +14,7 @@ package enum RecoveredSettings {
   private static let notify = Mutex<Notice?>(nil)
   private static let failures = Mutex<Set<String>>([])
   private static let lock = NSLock()
+  @TaskLocal static var removingData = false
   static let valueBytes = 64 << 20
   static let folderBytes = 256 << 20
   static let fileCount = 128
@@ -46,7 +47,8 @@ package enum RecoveredSettings {
   package static func preserve(
     _ value: Any, record: String, message: String, support: URL = PlayerPaths.support
   ) -> URL? {
-    let directory = support.appending(path: "Recovered Settings", directoryHint: .isDirectory)
+    guard !removingData else { return nil }
+    let directory = PlayerData.Support.recovered.inFolder(support)
     let handler = notify.withLock { $0 }
     do {
       let data: Data
@@ -71,6 +73,24 @@ package enum RecoveredSettings {
       }
       return nil
     }
+  }
+
+  static func owns(_ name: String) -> Bool {
+    if name.first == "." { return UUID(uuidString: String(name.dropFirst())) != nil }
+    guard name.hasSuffix(".json") || name.hasSuffix(".plist") else { return false }
+    let stem = (name as NSString).deletingPathExtension
+    guard let separator = stem.lastIndex(of: "-") else { return false }
+    let token = stem[stem.index(after: separator)...]
+    guard token.count == 64, token.allSatisfy(\.isHexDigit) else { return false }
+    let key = String(stem[..<separator])
+    let known = ["runtimeConfiguration", "testRuntimeConfiguration", "launcherApps",
+                 LocationChoiceStore.key, HostStateStore.key, InstancePreferences.clipboard,
+                 InstancePreferences.notifications]
+    if known.contains(key) { return true }
+    let parts = key.split(separator: ".", omittingEmptySubsequences: false)
+    return parts.count == 3 && parts[0] == "accessibilitySharing"
+      && (parts[1] == "attached" || UUID(uuidString: String(parts[1])) != nil)
+      && UUID(uuidString: String(parts[2])) != nil
   }
 
   private static func save(_ data: Data, in directory: URL, record: String, suffix: String) throws
