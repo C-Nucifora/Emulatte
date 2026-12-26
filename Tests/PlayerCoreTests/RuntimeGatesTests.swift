@@ -16,6 +16,17 @@ struct RuntimeGatesTests {
   private let engine: Set<String> = ["camera-facing", "return-free-memory"]
   private let image: Set<String> = ["external-camera", "keyboard", "virtio-balloon"]
 
+  @Test func onlyReuseFeaturesForTheSameImage() {
+    var state = InstanceFeatures()
+    state.image = image
+    #expect(state.cachedImage(for: "new", pending: true).isEmpty)
+    state.imageIdentity = "old"
+    #expect(state.cachedImage(for: "new", pending: false).isEmpty)
+    #expect(state.cachedImage(for: "old", pending: false) == image)
+    let unknown = RuntimeGates(engine: [], image: [], engineKnown: false)
+    #expect(unknown.localNetworkMessage(allowed: false).contains("couldn’t check"))
+  }
+
   @Test func instanceKeepsItsOwnImageReportAndPreference() throws {
     try withInstance { instance, store in try keepsItsOwn(instance, store) }
   }
@@ -216,6 +227,8 @@ struct RuntimeGatesTests {
       let answer = Data(repeating: 32, count: (64 << 10) - word.count) + word
       try answer.write(to: file)
       #expect(try EngineBinary.features(from: binary) == ["camera-facing"])
+      try Data(String(repeating: "stats ", count: 257).utf8).write(to: file)
+      #expect(throws: EngineError.replyTooLarge) { try EngineBinary.features(from: binary) }
       try (answer + Data([32])).write(to: file)
       let error = #expect(throws: PlayerError.self) {
         try EngineBinary.features(from: binary)

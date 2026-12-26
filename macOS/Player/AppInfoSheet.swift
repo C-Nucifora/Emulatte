@@ -66,7 +66,11 @@ struct AppInfoSheet: View {
         if case GuestAppError.unsupported = error {
           model.appManagement.supported = false
         }
-        failure = session.connectionFailure(error)
+        if case GuestError.replyTooLarge = error {
+          failure = "The app details were too large. Close this window and choose Get Info again."
+        } else {
+          failure = session.connectionFailure(error)
+        }
       }
     }
   }

@@ -1,8 +1,16 @@
 package enum EngineQuery: String {
   case features, stats
 
-  package static func capabilities(_ body: String) -> Set<String> {
-    Set(body.split(whereSeparator: \.isWhitespace).map(String.init))
+  package static func capabilities(_ body: String) throws(EngineError) -> Set<String> {
+    var features = Set<String>()
+    var count = 0
+    for range in body.lazy.split(whereSeparator: \.isWhitespace) {
+      let word = body[range.startIndex..<range.endIndex]
+      guard count < 256, word.utf8.count <= 256 else { throw .replyTooLarge }
+      count += 1
+      features.insert(String(word))
+    }
+    return features
   }
 }
 
@@ -11,7 +19,7 @@ extension EngineControl {
   public func features() async throws -> Set<String> {
     do {
       let body = try await reply(to: EngineQuery.features.rawValue)
-      return EngineQuery.capabilities(body)
+      return try EngineQuery.capabilities(body)
     } catch EngineError.rejected {
       return []
     }

@@ -100,7 +100,19 @@ struct AppGameDataTests {
     let file = try #require(data.files.first)
     await guest.failList(.locked)
     await data.remove(file, package: "com.game", guest: guest, running: false)
-    #expect(data.files.isEmpty)
+    #expect(data.files.first == file)
+    #expect(data.message?.contains("Get Info") == true)
+    #expect(await guest.requests == ["list com.game", "list com.game"])
+  }
+
+  @Test func failedRecheckNeverRemovesGameData() async throws {
+    let guest = try Guest()
+    let data = AppGameData()
+    await data.refresh(package: "com.game", guest: guest)
+    let files = data.files
+    await guest.failList(.replyTooLarge)
+    await data.remove(try #require(files.first), package: "com.game", guest: guest, running: false)
+    #expect(data.files == files)
     #expect(data.message?.contains("Get Info") == true)
     #expect(await guest.requests == ["list com.game", "list com.game"])
   }

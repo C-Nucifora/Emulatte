@@ -6,9 +6,18 @@ import Testing
 
 @Suite("Engine queries")
 struct EngineQueryTests {
-  @Test func capabilityWords() {
-    #expect(EngineQuery.capabilities(" stats  future\tstats ") == ["stats", "future"])
-    #expect(EngineQuery.capabilities("").isEmpty)
+  @Test func capabilityWords() throws {
+    #expect(try EngineQuery.capabilities(" stats  future\tstats ") == ["stats", "future"])
+    #expect(try EngineQuery.capabilities("").isEmpty)
+  }
+
+  @Test func countRepeatedFeaturesBeforeDeduplication() throws {
+    let full = String(repeating: "stats ", count: 256)
+    #expect(try EngineQuery.capabilities(full) == ["stats"])
+    #expect(throws: EngineError.replyTooLarge) { try EngineQuery.capabilities(full + "stats") }
+    let word = String(repeating: "é", count: 128)
+    #expect(try EngineQuery.capabilities(word) == [word])
+    #expect(throws: EngineError.replyTooLarge) { try EngineQuery.capabilities("stats " + word + "x") }
   }
 
   @Test func mixedRepliesKeepCommandOrder() throws {
@@ -118,6 +127,16 @@ struct EngineQueryTests {
       #expect(new["disk.punch_us"] as? Int == 91)
       #expect(new["disk.punch_max_us"] as? Int == 73)
     }
+  }
+
+  @Test func statsCountsAndKeyBytes() throws {
+    let required = "disk.flushes=1 disk.flush_us=2 disk.syncs=3 net.tcp=4 net.udp=5"
+    let full = required + (0..<(16_384 - 5)).map { " mmio.x\($0)=1" }.joined()
+    #expect(try EngineStats(body: full).mmio.count == 16_384 - 5)
+    #expect(throws: EngineError.replyTooLarge) { try EngineStats(body: full + " extra=1") }
+    let key = String(repeating: "é", count: 128)
+    #expect(try EngineStats(body: required + " " + key + "=1").tcp == 4)
+    #expect(throws: EngineError.replyTooLarge) { try EngineStats(body: required + " " + key + "x=1") }
   }
 
   @Test func sparseCountersAndFutureFields() throws {

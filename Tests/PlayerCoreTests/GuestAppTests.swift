@@ -6,6 +6,21 @@
 
   @Suite("Guest app management", .timeLimit(.minutes(1)))
   struct GuestAppTests {
+    @Test(arguments: ["activities", "permissions"])
+    func oversizedAppInfoFailsBeforeDecodingDetails(_ key: String) async throws {
+      try await withGuest(
+        script: { guest in
+          _ = try guest.request()
+          let items = String(repeating: "{},", count: 4_096) + "{}"
+          try guest.reply(#"{"v":1,"ok":true,"\#(key)":[\#(items)]}"#)
+        },
+        test: { client in
+          await expectError(GuestError.replyTooLarge) {
+            _ = try await client.appInfo(package: "com.example.notes")
+          }
+        })
+    }
+
     @Test(arguments: [true, false], [true, false, nil] as [Bool?])
     func appInfoDecodesOptionalFields(hasStorage: Bool, languages: Bool?) async throws {
       try await withGuest(
