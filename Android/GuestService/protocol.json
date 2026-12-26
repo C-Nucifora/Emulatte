@@ -9,11 +9,11 @@
     "5701": {"role": "manager", "operations": "all"},
     "5702": {
       "role": "window", "feature": "window-port",
-      "prefix": {"type": "uint8", "min": 1, "max": 15, "before_lease": 255},
-      "before_lease": ["list", "displays"],
+      "prefix": {"type": "uint8", "min": 1, "max": 15},
+      "first_request_ms": 5000,
       "operations": [
-        "list", "displays", "displays.watch", "display.density", "launch", "text.attach",
-        "clipboard.get", "clipboard.set", "content.offer", "file.import", "a11y.watch", "a11y.action"
+        "displays", "displays.watch", "display.density", "text.attach",
+        "clipboard.get", "clipboard.set", "a11y.watch", "a11y.action"
       ]
     }
   },

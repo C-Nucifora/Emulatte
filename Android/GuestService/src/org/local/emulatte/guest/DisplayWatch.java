@@ -77,6 +77,10 @@ final class DisplayWatch implements DisplayManager.DisplayListener {
                     .put("ok", true).put("event", "displays");
             mDisplays.list(reply);
             String snapshot = reply.toString();
+            if (!mDisplays.active()) {
+                Looper.myLooper().quit();
+                return;
+            }
             if (!snapshot.equals(mPrevious)) {
                 Wire.writeReply(mOut, snapshot);
                 mPrevious = snapshot;

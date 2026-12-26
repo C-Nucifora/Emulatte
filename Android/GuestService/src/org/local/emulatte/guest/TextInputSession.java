@@ -47,6 +47,7 @@ final class TextInputSession {
     private static final Handler sMain = new Handler(Looper.getMainLooper());
 
     private final int mPort;
+    private final Displays mDisplays;
     private final FileInputStream mIn;
     private final OutputStream mOut;
     private final ArrayBlockingQueue<String> mEvents = new ArrayBlockingQueue<>(MAX_EVENTS);
@@ -54,16 +55,17 @@ final class TextInputSession {
     /** The last operation that went to the editor or was dropped. Main thread only. */
     private long mApplied;
 
-    private TextInputSession(int port, FileInputStream in, OutputStream out) {
+    private TextInputSession(int port, Displays displays, FileInputStream in, OutputStream out) {
         mPort = port;
+        mDisplays = displays;
         mIn = in;
         mOut = out;
     }
 
-    static void attach(Context context, JSONObject request, FileInputStream in, OutputStream out)
-            throws IOException, RequestException {
+    static void attach(Context context, Displays displays, JSONObject request, FileInputStream in,
+            OutputStream out) throws IOException, RequestException {
         int port = TextInputRules.port(RequestHandler.requireInteger(request, "port"));
-        TextInputSession session = new TextInputSession(port, in, out);
+        TextInputSession session = new TextInputSession(port, displays, in, out);
         try {
             Wire.writeReply(out, frame("ready"));
         } catch (IOException | RuntimeException ignored) {
@@ -93,6 +95,14 @@ final class TextInputSession {
 
     int port() {
         return mPort;
+    }
+
+    boolean active() {
+        return mDisplays.active();
+    }
+
+    boolean accepts(int display) {
+        return mDisplays.owns(display) && active();
     }
 
     /** Queues an event for the Mac. Never blocks, so the main thread can call it. */
@@ -137,7 +147,12 @@ final class TextInputSession {
     private void write() {
         try {
             while (true) {
-                Wire.writeReply(mOut, mEvents.take());
+                String frame = mEvents.take();
+                if (!active()) {
+                    close();
+                    return;
+                }
+                Wire.writeReply(mOut, frame);
             }
         } catch (IOException | RuntimeException e) {
             close();

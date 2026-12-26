@@ -199,19 +199,28 @@ v1 stream. The manager supplies it in the connection record. The engine chooses
 the listener by role regardless of the client's `CONNECT` number. Neither a
 JSON field nor a subsequent byte can change that choice.
 
-- **255** permits only `list` and `displays`. The launcher checks its activity
-  and finds occupied panels before acquiring a lease. This connection cannot
-  gain privileges later.
-- **1 through 15** identify the leased physical display port. Android display
-  IDs can change. The guest filters both display replies and watch events by
-  physical port. It checks `text.attach` and `display.density` against the
-  pinned port and resolves every requested display ID against the currently
-  enabled panels. A lost mapping stops accessibility delivery. The manager
-  must close the window's connections when its lease ends.
-- All other bytes are invalid. A disallowed operation gets `unknown operation`
-  without a code before the guest reads its arguments. A display mismatch
-  gets the same refusal. As on 5701, the guest drains and closes after an
-  error. Ask the private link for a fresh descriptor for the next request.
+Only **1 through 15** are valid. There is no pre-lease access. Byte 255,
+zero and EOF are refused. From accept the engine byte and the complete first
+frame have **5 seconds total**. Partial reads do not renew that deadline.
+A refused request can drain only until this deadline. Later stream frames
+have no new timeout. The engine admits up to 32 open
+guest connections per window.
+
+The guest resolves the panel to one enabled Android display ID before
+reading client data. It filters lists, events, editor operations and actions
+by this pair. Removal ends the connection even if a replacement has the
+same port and `uniqueID`. Resizing in place keeps the connection while the
+Android ID is unchanged. The manager must end the lease in the engine too.
+
+A disallowed operation gets `unknown operation` without a code before the
+guest reads its arguments. A display mismatch gets the same refusal. Ask
+the private link for a fresh descriptor for the next request.
+
+The manager checks the activity and occupied panels before granting a lease.
+It launches only the package and activity in the bundle it verified. For
+a drop it imports the files itself and passes only those returned names to
+`content.offer` for that window. A window never supplies guest file names
+or chooses a target package. These rules apply on older images too.
 
 A developer engine with a named socket lets a lab client send `CONNECT 5702`
 and supply the byte itself. Anyone with access to that socket can also select
@@ -219,8 +228,9 @@ and supply the byte itself. Anyone with access to that socket can also select
 that passes window connections must have the engine supply the byte exactly once.
 
 The two ports share the same handlers, lock checks, consent, password rules
-and size limits. The clipboard and Downloads are shared Android resources.
-A lease does not make them private to a display. Accessibility still needs a
+and size limits. The clipboard is Android-wide.
+Windows can read it while Android is unlocked, except for sensitive clips.
+Downloads remain shared Android storage. Only the manager imports files. Accessibility still needs a
 live grant from the manager. The list below matches [protocol.json](protocol.json).
 The call sites are in [macOS/Player](../../macOS/Player) unless a helper is
 named. A **No** row identifies the manager path. `WindowControls` sends
@@ -228,12 +238,12 @@ engine input and needs no extra guest operation.
 
 | Operation | 5702 | Mac call site |
 | --- | --- | --- |
-| `list` | Before and after lease | `LauncherDelegate.swift:93` checks the activity |
+| `list` | No | `LauncherDelegate.swift:93` checks the activity |
 | `image.info` | No | `RuntimeManager.swift:795` reads image features |
-| `displays` | Before and after lease | `LauncherDelegate.swift:97` finds occupied ports, `DisplayWindow.swift:320` confirms the panel |
+| `displays` | Leased | `LauncherDelegate.swift:97` finds occupied ports, `DisplayWindow.swift:320` confirms the panel |
 | `displays.watch` | Leased | `DisplayWindow.swift:410` follows panel changes |
 | `display.density` | Leased | `DisplayWindow.swift:344,490` sets the scale |
-| `launch` | Leased | `DisplayWindow.swift:349` opens or reopens the app |
+| `launch` | No | `DisplayWindow.swift:349` opens or reopens the app |
 | `icon` | No | `LibraryLaunchers.swift:39` writes launcher icons |
 | `install` | No | `LibraryModel.swift:365` installs an archive |
 | `uninstall` | No | `AppInfoActions.swift:115` removes an app |
@@ -249,10 +259,10 @@ engine input and needs no extra guest operation.
 | `clipboard.get` | Leased | `DisplayWindow.swift:560` via `TextTransfer.swift:30` copies from Android |
 | `clipboard.set` | Leased | `DisplayWindow.swift:560` via `TextTransfer.swift:28` copies to Android |
 | `clipboard.watch` | No | `ClipboardSync.swift:57` starts automatic sync |
-| `content.offer` | Leased | `DropView.swift:52` via `GuestOffer.swift:68` delivers a drop |
+| `content.offer` | No | `DropView.swift:52` via `GuestOffer.swift:68` delivers a drop |
 | `clock.set` | No | `RuntimeManager.swift:780` starts clock sync |
 | `host.state` | No | `RuntimeManager.swift:783` starts settings sync |
-| `file.import` | Leased | `DropView.swift:52` via `GuestOffer.swift:36–38` saves a file before offering it |
+| `file.import` | No | `DropView.swift:52` via `GuestOffer.swift:36–38` saves a file before offering it |
 | `diagnostics.log` | No | `DiagnosticsView.swift:48` requests Android logs |
 | `file.export` | No | `FileTransfers.swift:164` receives a picked file |
 | `folder.attach` | No | `SharedFolder.swift:89` shares a Mac folder |

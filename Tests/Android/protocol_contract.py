@@ -122,9 +122,10 @@ class Java:
                     self.cases[name] = "\n".join([body, *called])
         self.members = dict((member, kind) for kind, member in
                             re.findall(r"\bfinal\s+(\w+)\s+(m[A-Z]\w*);", handler))
-        # Typed locals before the switch can also supply a case with its receiver.
+        # Dispatch parameters can supply a case with its receiver, e.g. the scoped displays.
+        parameters = re.search(r"boolean handle\(([^)]*)\)", self.prelude)[1]
         self.members.update((name, kind) for kind, name in
-                            re.findall(r"^        ([A-Z]\w+) (\w+) = ", self.prelude, re.M))
+                            re.findall(r"([A-Z]\w+) (\w+)", parameters))
 
     def references(self, text):
         words = set(re.findall(r"\b\w+\b", text))

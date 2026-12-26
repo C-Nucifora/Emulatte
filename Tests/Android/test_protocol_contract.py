@@ -183,8 +183,10 @@ class GuestServiceTests(unittest.TestCase):
         window = ports["5702"]
         self.assertEqual(window["role"], "window")
         self.assertEqual(window["feature"], "window-port")
-        self.assertEqual(window["prefix"], {"type": "uint8", "min": 1, "max": 15, "before_lease": 255})
-        self.assertEqual(window["before_lease"], ["list", "displays"])
+        self.assertEqual(window["prefix"], {"type": "uint8", "min": 1, "max": 15})
+        self.assertNotIn("before_lease", window)
+        self.assertEqual(window["first_request_ms"], 5000)
+        self.assertIn("TIMEOUT_MS = 5_000;", self.java.files["WindowRequest"])
         allowed = set(window["operations"])
         self.assertEqual(len(allowed), len(window["operations"]))
         self.assertLessEqual(allowed, set(OPERATIONS))
@@ -197,21 +199,37 @@ class GuestServiceTests(unittest.TestCase):
                           (pc.GUEST / "src/org/local/emulatte/guest/GuestApplication.java").read_text())
         self.assertIn('FEATURE = "window-port";', access)
         self.assertIn("GuestAccess.FEATURE", self.java.files["Wire"])
-        self.assertIn("BEFORE_LEASE = 255;", access)
+        self.assertNotIn("BEFORE_LEASE", access)
         self.assertIn("PORTS = 16;", self.java.files["TextInputRules"])
         def group(name):
             body = re.search(rf"{name} = Set[.]of[(](.*?)[)];", access, re.S)[1]
             return set(re.findall(r'"([^"]+)"', body))
-        self.assertEqual(group("DISCOVERY"), set(window["before_lease"]))
-        self.assertEqual(group("LEASED"), allowed - group("DISCOVERY"))
+        self.assertEqual(group("LEASED"), allowed)
         server = self.java.files["VsockServer"]
         self.assertIn("VMADDR_CID_HOST", server)
-        self.assertIn("GuestAccess.read(mPort, in)", server)
-        self.assertIn("mHandler.handle(access, in, out, reply)", server)
+        self.assertIn("GuestAccess.read(mPort, first == null ? in : first)", server)
+        self.assertLess(server.index("mHandler.displays(access)"), server.index("Wire.readRequest("))
+        self.assertIn("mHandler.monitor(displays,", server)
+        self.assertIn("mHandler.handle(access, displays, frame, in, out, reply)", server)
         handler = self.java.files["RequestHandler"]
         self.assertLess(handler.index("access.authorize(op,"), handler.index("switch (op)"))
         self.assertIn("DisplayWatch.stream(mContext, displays,", handler)
-        self.assertIn("displays = mDisplays.forAccess(access)", handler)
+        self.assertIn("mDisplays.forAccess(access)", handler)
+        self.assertIn("TextInputSession.attach(mContext, displays,", handler)
+
+    def test_recheck_display_after_lookup_and_before_typing(self):
+        launch = self.java.files["Apps"].split("void launch(", 1)[1].split("void icon(", 1)[0]
+        check = launch.index("if (!displays.stillAllowed(displayId))")
+        self.assertLess(launch.index("launcherActivities(packageName)"), check)
+        self.assertLess(check, launch.index("mContext.startActivity("))
+        text = self.java.files["TextInputService"]
+        apply = text.split("void apply(", 1)[1].split("void onCreate(", 1)[0]
+        self.assertLess(apply.index("!session.accepts(service.mEditorDisplay)"),
+                        apply.index("service.perform("))
+        self.assertIn("session.accepts(service.getDisplayId())", apply)
+        writer = self.java.files["TextInputSession"].split("private void write()", 1)[1]
+        self.assertLess(writer.index("mEvents.take()"), writer.index("if (!active())"))
+        self.assertLess(writer.index("if (!active())"), writer.index("Wire.writeReply("))
 
     def test_version_and_unknown_operation(self):
         handler = self.java.files["RequestHandler"]

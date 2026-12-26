@@ -44,16 +44,26 @@ final class RequestHandler {
         mLocation = new LocationSwitch(context);
     }
 
+    Displays displays(GuestAccess access) throws RequestException {
+        return mDisplays.forAccess(access);
+    }
+
+    void monitor(Displays displays, Runnable disconnect) throws RequestException {
+        displays.monitor(mContext.getMainExecutor(), disconnect);
+    }
+
     /** Returns true when a streaming operation has already sent its own replies. */
-    boolean handle(GuestAccess access, FileInputStream in, OutputStream out, JSONObject reply)
-            throws RequestException, IOException, JSONException {
-        JSONObject request = parse(Wire.readRequest(in));
+    boolean handle(GuestAccess access, Displays displays, String frame, FileInputStream in,
+            OutputStream out, JSONObject reply) throws RequestException, IOException, JSONException {
+        JSONObject request = parse(frame);
         if (requireInteger(request, "v") != VERSION) {
             throw new RequestException("unsupported protocol version");
         }
         String op = requireString(request, "op");
-        access.authorize(op, name -> requireInteger(request, name), mDisplays::enabledPort);
-        Displays displays = mDisplays.forAccess(access);
+        if (!displays.active()) {
+            throw GuestAccess.denied();
+        }
+        access.authorize(op, name -> requireInteger(request, name), displays::enabledPort);
         switch (op) {
             case "list" -> mApps.list(reply);
             case "image.info" -> reply.put("image", ImageInfo.read());
@@ -124,7 +134,7 @@ final class RequestHandler {
                     mContext, NotificationMirror.token(request.opt("id")));
             // Text input: one Mac window types through the input method. See TextInputSession.
             case "text.attach" -> {
-                TextInputSession.attach(mContext, request, in, out);
+                TextInputSession.attach(mContext, displays, request, in, out);
                 return true;
             }
             case "a11y.status" -> A11ySession.status(mContext, reply);
