@@ -200,7 +200,7 @@ final class Installer {
                 throw new RequestException("interrupted while waiting for the installer");
             }
             if (result == null) {
-                AppPackages.requireUnlocked(mContext);
+                // A lock can follow confirmation while Android is still installing.
                 requireConnected(connection);
                 continue;
             }

@@ -35,7 +35,7 @@ public enum InstallResult: Sendable {
     switch self {
     case .ready, .installed: nil
     case .locked:
-      "Unlock Android in the Android System window, then try installing again."
+      "Unlock Android in the Android System window, then try installing again. The transfer will start over."
     case .declined:
       "Installation was cancelled in Android."
     case .rejected:
