@@ -12,7 +12,7 @@ Open `build/Emulatte.app` and choose a connection in **Android Runtime**.
 
 1. Choose **Local engine**. For a repacked development image, set **Engine** to `build/Engine/avo-vmm-dev`. Check that **Development setup** appears. Leave **Android public key** empty.
 2. Set **Android images** to the [checked image folder](../Android/Image/verify-images.md). If the download page appears, click **Choose Image Folder…**. Select `build/Renderer` for **GPU renderer** or leave it empty for software rendering.
-3. In **New data disk**, keep the suggested 64 GiB or enter another positive whole number of GiB. The sparse disk takes up space on the Mac as Android writes to it.
+3. In **New data disk**, keep the suggested 64 GiB or enter another positive whole number of GiB that fits a 64-bit file size. The sparse disk takes up space on the Mac as Android writes to it.
 4. Click **Start Android**. Once the app list appears, check that **Data disk** shows the capacity as read-only. Continue with [unlocking Android](#unlock-android).
 
 If Emulatte asks for a public key for a development image, check the engine filename. Build `avo-vmm-dev` with `Tools/Engine/build-avo-vmm.sh --dev`. A Developer ID build of the app accepts only verified images. Use the local development app for this check.
@@ -23,10 +23,10 @@ If the engine is already running, choose **Running engine** and select the priva
 
 ### Test a signed download
 
-This optional check needs your own HTTPS host. There is no public download yet.
-You can test the download separately from starting Android. For a packaged app,
-follow the [release guide](../Tools/Release/README.md) to configure the manifest
-URL, public keys and oldest supported release.
+To test a download over HTTPS, use your own host. There is no public download yet.
+For a packaged app, set `EmulatteImageManifestURL` and `EmulatteImagePublicKeys`
+before building. The [release guide](../Tools/Release/README.md) explains how to set
+the address, keys and oldest supported release.
 
 To test a [signed package](../Tools/Release/image-package.md) without editing the bundle,
 quit the development app. Replace the example URL with your manifest URL and use the
@@ -63,10 +63,12 @@ boot state and signing key.
 
 At first start the engine copies the eight system images and creates the data
 disks. To test an in-place update, use a newer signed package and an engine
-that reports `updates-in-place`. Stop Android and choose **Install Update**.
+that reports `updates-in-place`. The instance's volume must support file cloning.
+Stop Android and choose **Install Update**.
 Unlock Android to finish. Before confirmation you can
 [go back to the previous release](Instances.md#the-way-back) if it still
 meets the app's minimum rollback index and passes verification.
+Going back discards changes since the update and turns off accessibility sharing.
 
 ### Unlock Android
 
@@ -79,11 +81,13 @@ To unlock Android, choose **Window > Show Android System** from an app window, o
 1. Drop a trusted APK, APKS, APKM or XAPK into **Installer**. Check the package ID, version, **Requested permissions** and **Selected APKs**. Android verifies signatures. An XAPK's OBB files show as **Game data**, and Emulatte copies them into Android after Android confirms the install. A loose OBB file beside an APK is refused, so choose the XAPK that includes it.
 2. Click **Install…**. Emulatte opens **Android System** and transfers the selected APKs. If you close the window, click **Show Android System** in **Installer**. If another app covers the prompt, right-click inside Android System to go back.
 3. After the transfer, Android 17 may ask you to approve Emulatte Guest Service as the source. Choose the one-time option if offered. Confirm each installation in **Android System**.
-4. When **Installed** appears, click **Show Applications** and find the app.
+4. When **Installed** appears, wait for the app list to refresh. Click **Show Applications** if the package has a launcher. If the refresh fails, click **Refresh Applications**.
 
 An XAPK can bring game data. No signature covers it, so Android cannot tell if someone changed it, even when the app itself is genuine. Get games with data only from a source you trust. If the archive holds other files that look like app data, **Installer** names the ones it does not install. Quitting during an install asks first and says what you would lose.
 
-Start installing another new app. Click **Cancel** in **Installer** while Android awaits confirmation. Emulatte refreshes **Applications** after cancellation. Check that the app is absent and retry with **Install…** to check for a fresh prompt. If you already confirmed the install, Android may finish it after that refresh. Click **Refresh** again before retrying.
+Start installing another new app. Click **Cancel** in **Installer** while Android awaits confirmation. Emulatte refreshes **Applications** after cancellation. Check that the app is absent. Click **Install Again…** and look for a fresh prompt. If you already confirmed the install, Android may finish it after that refresh. Click **Refresh** again before retrying.
+
+Right-click an app in **Applications** and choose **Get Info** to check its permissions. **Clear Data…** opens Android's storage settings. **Force Stop…** can lose unsaved work. **Uninstall…** asks you to confirm in Android System.
 
 ## Check two windows
 
@@ -106,6 +110,10 @@ If you cancel near the end of a transfer, check the destination before trying ag
 ## Choose what to share
 
 Open **Sharing**. On a new **Local engine** instance, expect no shared folder and no mirrored alerts. Enable either independently. With **Running engine**, both controls should be unavailable.
+
+Unlock Android before sharing files or clipboard text. If the image allows a swipe lock, dismiss it too. A failed lock check blocks sharing.
+
+Local network access starts off. While the local engine runs, turn on **Allow Android apps to reach your local network**. This gives apps access to nearby devices and services on your Mac's network addresses. Restart Android after changing the switch. Whoever starts an external engine controls its network access.
 
 ### Shared folder
 
@@ -151,7 +159,7 @@ Turn on VoiceOver or Switch Control. Emulatte asks once per Android instance
 before sharing text and controls with macOS. This can include protected
 windows and private notifications in the open notification shade while
 Android is unlocked. Capture stays off. To change your choice or restore
-sharing after turning the service off in Android, open **Emulatte > Settings
+sharing after turning the service off in Android, open **Emulatte > Settings…
 > Android accessibility**. After you use **Go Back** to restore an older
 Android version, check that sharing stays off until you allow it again.
 For a local instance, you can also choose **Stop Sharing Android Text and
@@ -162,7 +170,7 @@ Follow the checks at the end of the [accessibility guide](../Runtime/Accessibili
 
 ## Check a local instance after restart
 
-Click **Stop**. If an app is open, an install is in progress or a file is being copied, Emulatte asks before stopping. Quitting asks the same question about work you could lose. With **Running engine**, **Disconnect** closes this Mac's app windows and leaves Android running.
+Click **Stop**. If an app is open, an install is in progress or a file is being copied, Emulatte asks before stopping. Quitting asks the same question about work you could lose. With **Running engine**, **Disconnect** closes this Mac's app windows and leaves Android running. Return never confirms a destructive action in these alerts. Escape cancels it. If Android takes too long to stop, choose **Keep Waiting** or click **Force Stop**.
 
 For a local engine, confirm with **Stop Android** if asked and wait for **Offline**. Click **Start Android** without reselecting the images. The instance starts from its own disks even if the original folder has changed or gone. Unlock Android and check that Markor still has your note.
 
@@ -184,7 +192,7 @@ Log Mac model, macOS, player and guest builds, vCPUs, assigned MiB, graphics bac
 
 | Measurement | Method |
 | --- | --- |
-| VM startup | Record **Android Runtime > Time to app list** separately for the first image import, a cold boot from the saved snapshot with **Start Android** and attachment with **Connect**. |
+| VM startup | Record **Android Runtime > Time to app list** separately for the first image import, a cold boot from the instance's own disks with **Start Android** and attachment with **Connect**. |
 | App launch | Time the click in **Applications** to the first usable control after setup. Close the window between runs. Force-stop the app in Android Settings for cold launches only. Report separate medians for three cold and three warm launches. |
 | CPU and memory | Keep **Android Runtime > Engine usage on this Mac** expanded and visible for a local engine. Log **CPU usage** as a percentage and **Physical memory footprint** in MiB. One busy core counts as 100%. Use Activity Monitor for an attached `avo-vmm`, Emulatte and each launcher separately. Name the memory column. |
 | Frame times | Choose **Game > Show Frame Rates**. The choice is remembered for each app. Keep the game visible and log the title bar each second over the same race segment. **fps shown** counts Metal presentations per second. **published** counts the frames the engine made for that display in the same second, when the engine reports them. A lower **shown** means frames are being lost on the Mac. **ms p95** shows the 95th percentile of gaps between presentations when available. Log freezes separately because p95 excludes gaps of a second or longer. Use an in-game counter for game FPS. |
