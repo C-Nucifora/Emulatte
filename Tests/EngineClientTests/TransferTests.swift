@@ -2,16 +2,16 @@ import Testing
 
 @testable import EngineClient
 
-@Suite("Messages with a time limit", .timeLimit(.minutes(1)))
+@Suite("Messages with a time limit", .timeLimit(.minutes(1)), .endsAtTimeLimit)
 struct TransferTests {
   @Test func aWholeMessageCrosses() async throws {
     let (one, other) = try OwnedDescriptor.socketPair()
     let bytes = (0..<3_000_000).map { UInt8(truncatingIfNeeded: $0) }
-    async let sent: Void = onOwnThread {
+    async let sent: Void = onOwnThread(endedBy: one.descriptor) {
       try one.write(bytes, within: .seconds(1000))
       one.close()
     }
-    async let read = onOwnThread { try other.readToEnd(limit: 4_000_000, within: .seconds(1000)) }
+    async let read = onOwnThread(endedBy: other.descriptor) { try other.readToEnd(limit: 4_000_000, within: .seconds(1000)) }
     #expect(try await read == bytes)
     try await sent
   }

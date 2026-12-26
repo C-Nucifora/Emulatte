@@ -9,7 +9,7 @@ import Testing
 
 @testable import EngineClient
 
-@Suite("Engine channel", .timeLimit(.minutes(1)))
+@Suite("Engine channel", .timeLimit(.minutes(1)), .endsAtTimeLimit)
 struct EngineChannelTests {
   private let window = WindowLease(display: 3, number: 0x0102)!
   /// Longer than this suite may run.
@@ -241,7 +241,7 @@ struct EngineChannelTests {
     defer { close(commands) }
     #expect(record.prefix(4) == [1, 1, 1, 255])
     let answer = Task { try await control.reply(to: "features") }
-    let command = try await onOwnThread { try readLine(from: commands) }
+    let command = try await onOwnThread(endedBy: commands) { try readLine(from: commands) }
     #expect(command == "features")
     #expect(write(commands, "ok one\n", 7) == 7)
     #expect(try await answer.value == "one")
@@ -250,7 +250,7 @@ struct EngineChannelTests {
     defer { events.close() }
     let (_, stream) = try await engine.next()
     defer { close(stream) }
-    #expect(try await onOwnThread { try readLine(from: stream) } == "subscribe none")
+    #expect(try await onOwnThread(endedBy: stream) { try readLine(from: stream) } == "subscribe none")
   }
 
   @Test func routesAreEqualWhenTheyReachTheSameEngine() throws {
@@ -278,6 +278,7 @@ private final class StandInEngine: Sendable {
   init() throws {
     (channel, owned) = try EngineChannel.make()
     end = owned.descriptor
+    atTimeLimit { [channel] in channel.close() }
   }
 
   deinit {
@@ -289,7 +290,7 @@ private final class StandInEngine: Sendable {
 
   /// The app writes from its own queue, which needs a thread that the tests don't hold.
   func next(passing: Bool = true) async throws -> (record: [UInt8], passed: Int32) {
-    try await onOwnThread { try self.read(passing: passing) }
+    try await onOwnThread(endedBy: end) { try self.read(passing: passing) }
   }
 
   private func read(passing: Bool) throws -> (record: [UInt8], passed: Int32) {
@@ -354,7 +355,7 @@ private func isReadable(_ descriptor: Int32) -> Bool {
 
 /// The next byte, or nil at the end of the connection.
 private func byte(from descriptor: Int32) async throws -> UInt8? {
-  try await onOwnThread {
+  try await onOwnThread(endedBy: descriptor) {
     var byte: UInt8 = 0
     let count = read(descriptor, &byte, 1)
     guard count >= 0 else { throw POSIXError(.EIO) }

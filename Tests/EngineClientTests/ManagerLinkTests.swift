@@ -10,7 +10,7 @@ import Testing
 @testable import EngineClient
 
 // A descriptor that nobody closes would otherwise hang the whole run.
-@Suite("Private link", .timeLimit(.minutes(1)))
+@Suite("Private link", .timeLimit(.minutes(1)), .endsAtTimeLimit)
 struct ManagerLinkTests {
   /// Both ends, with a manager that answers as `answer` says.
   private final class Pair: Sendable {
@@ -23,12 +23,19 @@ struct ManagerLinkTests {
     ) throws {
       let (one, other) = try OwnedDescriptor.socketPair()
       let ended = ended.continuation
-      // Nobody moves this clock, so no request runs out of time.
+      // Nobody moves this clock, so no request runs out of time once it has arrived.
+      // The way there still counts. The launcher writes a real deadline, and the
+      // manager subtracts what the trip really took. One of 20 seconds that arrives
+      // after 18 is refused at once.
       let time = ManualTime()
       manager = LauncherConnection(one, later: time.later, onRequest: answer) {
         ended.yield("manager")
       }
       link = ManagerLink(other, later: time.later) { _ in ended.yield("launcher") }
+      atTimeLimit { [manager, link] in
+        manager.close()
+        link.close()
+      }
     }
   }
 
@@ -235,7 +242,7 @@ struct ManagerLinkTests {
       let reply = try #require(held.withLock { $0.popLast() })
       reply(.connection(near))
     }
-    #expect(try await onOwnThread { try far.readToEnd(limit: 1, within: .seconds(1000)) } == [])
+    #expect(try await onOwnThread(endedBy: far.descriptor) { try far.readToEnd(limit: 1, within: .seconds(1000)) } == [])
     guard case .done = try await pair.link.ask(.launch) else {
       Issue.record("A late answer must not end the link.")
       return
@@ -247,6 +254,7 @@ struct ManagerLinkTests {
     let (other, end) = try OwnedDescriptor.socketPair()
     let time = ManualTime()
     let link = ManagerLink(end, later: time.later) { _ in }
+    atTimeLimit { link.close() }
     let answer = link.begin(LinkRequest.launch)
     let isOver = Mutex(false)
     answer.whenFinished { _ in isOver.withLock { $0 = true } }
@@ -319,6 +327,7 @@ struct ManagerLinkTests {
     let manager = LauncherConnection(
       one, later: time.later, onRequest: { _, reply in held.withLock { $0 = reply } }, onEnd: {})
     let link = ManagerLink(other, later: time.later) { _ in }
+    atTimeLimit { link.close() }
     let asked = Task { try await link.ask(.launch) }
     while held.withLock({ $0 == nil }) { try await Task.sleep(for: .milliseconds(1)) }
     time.pass(LinkLimits.android - LinkLimits.margin)
@@ -347,6 +356,7 @@ struct ManagerLinkTests {
         held.withLock { $0 = reply }
       }, onEnd: {})
     let link = ManagerLink(other, later: time.later) { _ in }
+    atTimeLimit { link.close() }
     guard case .done = try await link.ask(.launch) else {
       Issue.record("The answer came in time.")
       return
@@ -368,6 +378,7 @@ struct ManagerLinkTests {
         reply(.done)
       }, onEnd: {})
     let link = ManagerLink(other, later: ManualTime().later) { _ in }
+    atTimeLimit { link.close() }
     // The end of a drop still counts, or its files would go with the next one.
     for request in [LinkRequest.launch, .cancelDrop] {
       guard case .refused(LinkRefusal.notReady.rawValue) = try await link.ask(request) else {
@@ -404,6 +415,7 @@ struct ManagerLinkTests {
     // The other way round.
     let (first, second) = try OwnedDescriptor.socketPair()
     let link = ManagerLink(first, later: ManualTime().later) { _ in }
+    atTimeLimit { link.close() }
     let laterManager = RecordSocket(
       second, bodyLength: { _ in 0 },
       onRecord: { socket, record throws(EngineError) in
@@ -433,6 +445,7 @@ struct ManagerLinkTests {
         held.withLock { $0 = reply }
       }, onEnd: {})
     let link = ManagerLink(other, later: time.later) { _ in }
+    atTimeLimit { link.close() }
     let start = SuspendingClock.now
     let asked = link.begin(LinkRequest.launch)
     let hasAnswer = Mutex(false)
@@ -519,6 +532,8 @@ struct ManagerLinkTests {
       }, onEnd: { ended.continuation.finish() })
     let sent = Mutex<UInt64>(0)
     let blocked = AsyncStream.makeStream(of: Void.self)
+    // Ends the thread below, which nobody waits for once the test is over.
+    atTimeLimit { _ = shutdown(other.descriptor, Int32(SHUT_RDWR)) }
     // It blocks once the socket is full.
     Thread.detachNewThread {
       defer { blocked.continuation.finish() }
