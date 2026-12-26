@@ -452,7 +452,16 @@ struct DiagnosticsBundleTests {
       try files.createSymbolicLink(at: instance.appending(path: "console.log"), withDestinationURL: disk)
       let size = DiagnosticsBundle.logBytes
       var bytes = Data("Authorization: ".utf8) + Data(repeating: 97, count: size)
-      bytes.append(Data("\nlast complete line\n".utf8))
+      let marker = "link" + UUID().uuidString.prefix(8)
+      bytes.append(Data("""
+
+        https://example.org/\(marker)
+        https://example.org/?key=\(marker)
+        myapp://invite/#\(marker)
+        {"op":"links.open","url":"https:\\/\\/example.org\\/\(marker)"}
+        last complete line
+
+        """.utf8))
       try bytes.write(to: instance.appending(path: "kernel.log"))
       try Data("continuous log".utf8).write(to: instance.appending(path: "logcat.log"))
       try Data("rotated\nnet.example.reader".utf8).write(to: instance.appending(path: "logcat.1.log"))
@@ -465,6 +474,10 @@ struct DiagnosticsBundleTests {
       try await bundle.save(to: archive)
       let optIn = root.appending(path: "opt-in")
       try extract(archive, to: optIn)
+      for file in try files.contentsOfDirectory(atPath: optIn.path) {
+        let leaked = try contents(optIn, file).contains(marker)
+        #expect(!leaked)
+      }
       // A new file needs a matching explanation on the diagnostics sheet.
       let described: Set<String> = [
         "host.json", "runtime.json", "engine.json", "session.json", "manifest.json",
@@ -501,6 +514,8 @@ struct DiagnosticsBundleTests {
       #expect(!names.contains("userdata.img"))
       for name in names {
         let text = try contents(folder, name)
+        let leaked = text.contains(marker)
+        #expect(!leaked)
         #expect(text.utf8.count == manifest.files[name])
         #expect(!text.contains("net.example.reader"))
         #expect(!text.contains(root.path))
