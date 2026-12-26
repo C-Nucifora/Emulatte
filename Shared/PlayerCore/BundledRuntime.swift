@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import RecordIO
 import Security
 
 /// The engine and renderer a packaged app carries, in the layout that
@@ -54,13 +55,17 @@ public struct BundledRuntime: Equatable, Sendable {
         || lstat(app.appending(path: "Contents/Helpers/avo-vmm-dev").path, &info) == 0
     else { return nil }
     self.app = app
-    let plist = NSDictionary(contentsOf: app.appending(path: "Contents/Info.plist"))
+    let metadata = app.appending(path: "Contents/Info.plist")
+    let plist = (try? RecordFile.read(metadata, limit: 1 << 20)).flatMap {
+      try? PropertyListSerialization.propertyList(from: $0, format: nil) as? [String: Any]
+    }
     let build = plist?["CFBundleVersion"] as? String
     version = (plist?["CFBundleShortVersionString"] as? String).map { short in
       build.map { "\(short) (\($0))" } ?? short
     }
     let file = app.appending(path: "Contents/Resources/Renderer/source.properties")
-    let lines = ((try? String(contentsOf: file, encoding: .utf8)) ?? "")
+    let properties = try? RecordFile.read(file, limit: 1 << 20)
+    let lines = (properties.flatMap { String(data: $0, encoding: .utf8) } ?? "")
       .split(whereSeparator: \.isNewline)
     func property(_ name: String) -> String? {
       lines.first { $0.hasPrefix("\(name)=") }.map { String($0.dropFirst(name.count + 1)) }
@@ -179,15 +184,17 @@ enum RuntimeChecks {
   }
 
   static func publicKey(_ key: URL, bundled: BundledRuntime?) throws -> Data {
-    if let bundled, let resource = bundled.avbKey, samePath(key, resource) {
+    let builtIn = bundled?.avbKey.map { samePath(key, $0) } ?? false
+    if let bundled, builtIn {
       guard let path = realPath(key), isInside(path, [bundled.app]) else {
         throw PlayerError("The built-in Android public key is damaged. Reinstall Emulatte.")
       }
     }
-    var info = stat()
-    guard key.isFileURL, lstat(key.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
-      let data = try? Data(contentsOf: key), !data.isEmpty
-    else { throw PlayerError("Choose a readable Android public key file in Runtime.") }
+    guard key.isFileURL, let data = try? RecordFile.read(key, limit: 1 << 20), !data.isEmpty else {
+      throw PlayerError(builtIn
+        ? "Emulatte couldn’t read a required app file. Install a fresh copy of Emulatte and try again."
+        : "Choose a readable Android public key file in Runtime.")
+    }
     return data
   }
 
