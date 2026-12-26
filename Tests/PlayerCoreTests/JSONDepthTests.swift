@@ -39,6 +39,21 @@ struct JSONDepthTests {
     #expect(runtime.value == nil)
   }
 
+  /// The clean-up of launchers reads the ledger where it must not touch the disk.
+  @Test func aLedgerCanBeReadWithoutKeepingACopy() throws {
+    typealias Ledger = SavedRecord<[String: [String]]>
+    let name = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: name))
+    defer { defaults.removePersistentDomain(forName: name) }
+    #expect(Ledger.readableLedger("launcherApps", defaults: defaults) == nil)
+    defaults.set(Data("[".utf8), forKey: "launcherApps")
+    #expect(Ledger.readableLedger("launcherApps", defaults: defaults) == nil)
+    #expect(defaults.data(forKey: "launcherApps") == Data("[".utf8))
+    let saved = ["/one": ["a/A"]]
+    defaults.set(try Ledger.ledgerData(saved), forKey: "launcherApps")
+    #expect(Ledger.readableLedger("launcherApps", defaults: defaults) == saved)
+  }
+
   #if os(macOS)
     @Test(arguments: ["[", #"{"a":"#])
     func guestConnections(_ opening: String) async throws {

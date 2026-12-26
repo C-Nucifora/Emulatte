@@ -255,4 +255,36 @@ struct LauncherCleanupTests {
         keep: { _, _, _ in Issue.record("Saved") }))
     #expect(!cleanup.isRunning)
   }
+
+  /// The saved ledger was damaged, and another instance has listed its apps since.
+  /// Nobody knows any more what the one that is gone had.
+  @Test func aLedgerThatIsRebuiltLeavesUnknownLaunchersAlone() async throws {
+    var rebuilt = LauncherLedger(rebuilding: true)
+    _ = rebuilt.record(["c/C"], instance: "/kept")
+    let before = rebuilt
+    let left = rebuilt.retryCleanup(where: { $0 == "/gone" }) { _, _ in
+      Issue.record("Moved a launcher that nobody claims")
+    }
+    #expect(left.isEmpty && rebuilt == before)
+  }
+
+  /// It is damaged while an attempt works from an older copy.
+  @Test func anAttemptNeverWritesIntoARebuiltLedger() async throws {
+    let cleanup = LauncherCleanup()
+    let gate = Gate()
+    let saved = Saved(ledger(["a/A"]))
+    let running = Task {
+      await cleanup.run(
+        latest: { saved.ledger },
+        .init(
+          isDeleted: { $0 == "/gone" }, remove: { _, _, _ in gate.pass() }, keep: saved.keep))
+    }
+    try await waitUntil { gate.isReached }
+    var rebuilt = LauncherLedger(rebuilding: true)
+    _ = rebuilt.record(["c/C", "d/D"], instance: "/kept")
+    saved.ledger = rebuilt
+    gate.open()
+    await running.value
+    #expect(saved.saves == 1 && saved.ledger == rebuilt)
+  }
 }
