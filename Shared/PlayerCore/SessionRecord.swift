@@ -142,7 +142,7 @@ public final class DisplayLease: Sendable {
   init(
     session: UUID, occupiedPorts: Set<Int>, support: URL, displays: Range<Int> = 1..<16
   ) throws {
-    let locks = support.appending(path: "Displays", directoryHint: .isDirectory)
+    let locks = PlayerData.Support.displays.inFolder(support)
     try PlayerPaths.privateDirectory(locks)
     // Scanout 0 is the guest's system and permission display.
     for candidate in displays where !occupiedPorts.contains(candidate) {
@@ -186,7 +186,7 @@ public final class DisplayLease: Sendable {
   package static func owns(
     port: Int, session: UUID, pid: pid_t, support: URL = PlayerPaths.support
   ) -> Bool {
-    let path = support.appending(path: "Displays/\(port).lock").path
+    let path = PlayerData.Support.displays.inFolder(support).appending(path: "\(port).lock").path
     let fd = LockFile.open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
     guard fd >= 0 else { return false }
     defer { close(fd) }
@@ -239,7 +239,7 @@ public final class DisplayLease: Sendable {
 
   static func reclaim(_ index: Int, session: UUID, pid: pid_t, support: URL) -> Reclaim {
     let owner = Array(Self.owner(session, pid).utf8)
-    let path = support.appending(path: "Displays/\(index).lock").path
+    let path = PlayerData.Support.displays.inFolder(support).appending(path: "\(index).lock").path
     let fd = LockFile.open(path, O_RDWR | O_NOFOLLOW)
     guard fd >= 0 else { return .notAbandoned }
     func isRecorded() -> Bool {

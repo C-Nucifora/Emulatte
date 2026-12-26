@@ -105,7 +105,7 @@ public struct DiagnosticsBundle: Sendable {
         "\(destination.lastPathComponent) already exists. Choose another name, or add --replace to replace it.")
     }
     if !replacing { try refuseExisting() }
-    let root = files.temporaryDirectory.appending(path: UUID().uuidString)
+    let root = PlayerData.Scratch.diagnostics.makeURL(in: PlayerData.current.temporary)
     try files.createDirectory(
       at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
     defer { try? files.removeItem(at: root) }

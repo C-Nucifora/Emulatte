@@ -308,16 +308,14 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
     var environment = tools.engine.environment
     if files.renderer != nil {
       // avo-vmm prunes stale cache keys. Never let it touch another app's cache.
-      let cache = URL.cachesDirectory.appending(
-        path: "org.local.emulatte/GPU", directoryHint: .isDirectory)
+      let cache = PlayerData.current.gpu
       try PlayerPaths.privateDirectory(cache)
       environment = try RuntimeChecks.engineEnvironment(
         environment, cache: cache, layers: files.layers)
     }
     process.environment = environment
     // Keep even the longest hybrid vsock name below Darwin's 104-byte sun_path.
-    var template = FileManager.default.temporaryDirectory.appending(path: "ap.XXXXXX").path
-      .utf8CString
+    var template = PlayerData.current.runtimeTemplate.path.utf8CString
     guard
       let runtime = template.withUnsafeMutableBufferPointer({ chars -> URL? in
         guard let directory = mkdtemp(chars.baseAddress!) else { return nil }
@@ -343,6 +341,7 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
     let log: EngineLog
     do {
       try InstanceEngine.checkRuntime(runtime, outside: instance)
+      try Data().write(to: PlayerData.runtimeMarker(runtime), options: .withoutOverwriting)
       arguments += try files.boot.arguments(in: runtime)
       log = try EngineLog(folder: instance)
       let output = try log.handle()
