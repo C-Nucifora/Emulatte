@@ -481,7 +481,11 @@ if __name__ == "__main__":
                 print(instances.state_line(folder), "held=yes")
                 sys.exit(0)
             if reply in ("replaced", "leftover"):
-                print(f"state=damaged reason={reply}-disks")
+                numbers = []
+                if reply == "replaced":
+                    numbers = [pair for pair in instances.state_line(folder).split()
+                               if pair.startswith(("current=", "previous="))]
+                print(f"state=damaged reason={reply}-disks", *numbers)
                 sys.exit(0)
         if sys.argv[1:2] == ["cuttlefish"] and reply in ("exit-replaced", "exit-leftover"):
             issue = reply.removeprefix("exit-")

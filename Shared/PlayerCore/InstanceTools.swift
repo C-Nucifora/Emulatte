@@ -192,8 +192,7 @@ public struct InstanceTools: Sendable {
     fileprivate let folders: [String: InstanceEntry.DiskFolder]
 
     package var detail: String {
-      let names = folders.keys.sorted().joined(separator: ", ")
-      return "This Android instance was copied, restored or changed outside Emulatte. The engine will accept the folder below and the disks listed in the instance’s record. Continue only if you recognise this copy and its data.\n\n\(entry.folder.path)\nDisk folders in this copy\n\(names)"
+      InstanceText.adoption(entry: entry, state: state, folders: folders.keys.sorted())
     }
   }
 
@@ -238,7 +237,7 @@ public struct InstanceTools: Sendable {
     }
     if let refusal {
       if let message = InstanceText.refusedStart(refusal) { throw PlayerError(message) }
-      throw PlayerError("The engine couldn’t accept these Android disks. Check the instance folder and the Android public key, then try again.")
+      throw PlayerError(InstanceText.adoptionFailed)
     }
     // A successful adoption can still leave an interrupted update's folder.
     let state = try engine.state(of: entry.folder)
@@ -383,7 +382,7 @@ extension RuntimeConfiguration {
     -> (refusal: EngineRefusal?, after: InstanceSnapshot)
   {
     guard mode == .managed, let tools = try instanceTools() else {
-      throw PlayerError("The engine is not configured.")
+      throw PlayerError(InstanceText.noEngine)
     }
     return try tools.revert(id, automatic: automatic, current: current)
   }

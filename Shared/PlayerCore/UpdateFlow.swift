@@ -525,7 +525,7 @@ public enum UpdateText {
   public static func notice(_ notice: UpdateFlow.Notice) -> String {
     switch notice {
     case .replaced:
-      return "Emulatte stopped Android because its disk folders changed during the update. Check the instance in the Finder before starting Android again."
+      return InstanceText.stoppedForReplacement
     case .confirmed: return "Android is up to date. The previous version is gone."
     case .wentBack(true, let word):
       return "The new Android version failed its check, so Emulatte went back to the previous version. Your apps and data are as they were before the update. Wait for a newer release.\(engineWord(word))"
