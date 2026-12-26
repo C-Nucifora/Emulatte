@@ -55,6 +55,7 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
   private var libraryIsOpen = false
   private static let systemQuitLimit = Duration.seconds(60)
   private var status: MenuBar?
+  private var confirmedDownload: Int?
 
   init(lock: LauncherLock?) { model = LibraryModel(lock: lock) }
 
@@ -226,7 +227,11 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
 
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
     let session = model.session
-    guard session.phase != .stopped else { return .terminateNow }
+    let download = GetApps.shared.downloadID
+    // The engine's exit retries a confirmed quit. A new download still needs a warning.
+    if session.phase == .stopped, session.imageSetup?.installing != true,
+      download == confirmedDownload
+    { return .terminateNow }
     // Read the event before the alert, which handles events of its own.
     let isSystemQuit = isSystemQuit
     guard session.confirm(.quit) else { return .terminateCancel }
@@ -234,8 +239,13 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
     if isSystemQuit { return waitForAndroid(sender) }
     // Keep the regular event loop running. If a shutdown stalls the user
     // can still reach the status menu and the explicit force-stop warning.
-    session.onTermination = { allowed in
-      if allowed { Task { @MainActor in sender.terminate(nil) } }
+    session.onTermination = { [weak self] allowed in
+      guard allowed else { return }
+      Task { @MainActor in
+        self?.confirmedDownload = download
+        sender.terminate(nil)
+        self?.confirmedDownload = nil
+      }
     }
     Task {
       if session.phase == .stopping { session.forceStop() } else { session.stopToQuit() }

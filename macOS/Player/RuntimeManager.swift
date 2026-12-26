@@ -313,7 +313,8 @@ final class RuntimeManager: NSObject, ObservableObject {
       hasSystemWindow: hasSystemWindow?() == true, hasLibraryWindow: hasLibraryWindow?() == true,
       busy: pauseRequested || canPauseWhenIdle?() != true,
       mirrorsNotifications: mirrorsNotifications?() == true, installing: installing?(),
-      transferring: transferring?() == true, engineRunning: plan?.process?.isRunning == true)
+      transferring: transferring?() == true, engineRunning: plan?.process?.isRunning == true,
+      installingImage: imageSetup?.installing == true, downloadingFDroid: GetApps.shared.downloadID != nil)
   }
 
   func pauseIfIdle() { background.handle(.activityChanged, session: self) }
