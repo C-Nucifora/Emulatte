@@ -145,7 +145,7 @@
     }
   }
 
-  private func selectedFolder(_ folder: URL) throws -> URL {
+  func selectedFolder(_ folder: URL) throws -> URL {
     // FolderAccess rejects symlinks in the path, including the Mac's /var alias.
     guard let path = realpath(folder.path, nil) else {
       throw GuestPeerError("Could not resolve the temporary folder.")

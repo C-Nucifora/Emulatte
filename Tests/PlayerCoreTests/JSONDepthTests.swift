@@ -43,7 +43,8 @@ struct JSONDepthTests {
       try await reject { try await GuestClipboardSession(guest: $0).watch { _ in } }
       try await reject { _ = try await $0.setClock(millis: 1) }
       try await reject { _ = try await GuestFiles(socketPath: $0.socketPath).diagnosticLog() }
-      try await withTemporaryFolder { root in
+      try await withTemporaryFolder { folder in
+        let root = try selectedFolder(folder)
         try await reject { try await $0.shareFolder(root) {} }
       }
       try await reject { _ = try await $0.notificationAccess(request: false) }
