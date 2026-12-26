@@ -257,6 +257,8 @@ def exercise(driver, output, home, stack, send_input):
     first_boot = events()[0]
     check(not first_boot["allowLocalNetwork"], "Unexpected --allow-local-network on first start")
     tool("menu", manager, "Open Library")
+    edit = {"Undo", "Redo", "Find…", "Cut", "Copy", "Paste", "Select All"}
+    wait("Library Edit menu", lambda: edit <= set(json.loads(tool("bar", manager, "Edit"))))
     android = {"Start Android", "Stop Android", "Pause Android", "Android Settings",
                "Keep Android Ready", "Open at Login"}
     wait("Library Android menu", lambda: android <= set(json.loads(tool("bar", manager, "Android"))))
@@ -343,6 +345,8 @@ def exercise(driver, output, home, stack, send_input):
     captures = {"Save Screenshot", "Copy Screenshot", "Start Recording",
                 "Capture off to protect private content"}
     for label in bundles:
+        wait(f"{label} Edit menu",
+             lambda: edit <= set(json.loads(tool("bar", running[label].pid, "Edit"))))
         wait(f"{label} Settings",
              lambda: "Settings…" in json.loads(tool("bar", running[label].pid, "application")))
         wait(f"{label} game menu",

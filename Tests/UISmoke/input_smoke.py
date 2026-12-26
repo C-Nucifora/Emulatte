@@ -136,6 +136,21 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
         post("release", 56)
     tap(3)
     expect("Shift released before F", "key 42 0", "key 33 1", "key 33 0")
+
+    def shortcut(mac, android, modifier=29):
+        tap(mac, "command")
+        expect(f"Android shortcut {mac}", f"key {modifier} 1", f"key {android} 1",
+               f"key {android} 0", f"key {modifier} 0")
+
+    shortcut(3, 33)  # Command-F
+    shortcut(6, 44)  # Command-Z
+    post("press", 56)
+    try:
+        expect("Shift before Redo", "key 42 1")
+        shortcut(6, 44)  # Shift-Command-Z
+    finally:
+        post("release", 56)
+    expect("Shift after Redo", "key 42 0")
     post("press", 1)
     try:
         post("press", 2)

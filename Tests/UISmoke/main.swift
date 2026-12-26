@@ -298,6 +298,7 @@ case "hid":
         event.type = .flagsChanged
       }
       event.flags = shift ? .maskShift : []
+      if fields.contains("command") { event.flags.insert(.maskCommand) }
       if fields.last == "substitute" {
         // The text system sees q. The password path reads the physical A key instead.
         var unit: UniChar = 0x71

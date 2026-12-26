@@ -32,6 +32,7 @@ final class LibraryModel: ObservableObject {
   let transfers = FileTransfers()
   let sharedFolder = SharedFolder()
   @Published var appManagement = AppManagement()
+  @Published var focusSearch = false
   @Published var page: LibraryPage? = .apps
   @Published var packages: [PackageItem] = []
   @Published var selectedPackage: UUID?
