@@ -317,6 +317,7 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
       guard session.confirm(.quit) else { return .terminateCancel }
     }
     if session.removingInstance {
+      model.ownershipScan.abandon()
       session.onTermination = { [self] allowed in
         if allowed { finishQuit(sender, replies: true) } else { sender.reply(toApplicationShouldTerminate: false) }
       }

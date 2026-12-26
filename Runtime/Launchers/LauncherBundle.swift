@@ -152,8 +152,8 @@ struct LauncherBundle {
   }
 
   /// What a launcher in `folder` says about itself, for `InstalledLaunchers`.
-  static func item(at url: URL) throws -> InstalledLaunchers.Item? {
-    guard let info = try info(of: url),
+  static func item(at url: URL, isWanted: () -> Bool = { true }) throws -> InstalledLaunchers.Item? {
+    guard let info = try info(of: url, isWanted: isWanted),
       let owner = (info[AppLauncher.instanceKey] as? String).flatMap(LauncherOwner.init),
       let package = info["PlayerPackage"] as? String,
       let activity = info["PlayerActivity"] as? String,
@@ -239,13 +239,13 @@ struct LauncherBundle {
     try PropertyListSerialization.data(fromPropertyList: values, format: .xml, options: 0)
   }
 
-  private static func info(of url: URL) throws -> [String: Any]? {
+  private static func info(of url: URL, isWanted: () -> Bool = { true }) throws -> [String: Any]? {
     let plist = url.appending(path: "Contents/Info.plist")
-    guard try FileStatus(url)?.kind == S_IFDIR,
-      try FileStatus(url.appending(path: "Contents"))?.kind == S_IFDIR,
-      try FileStatus(plist)?.kind == S_IFREG
+    guard isWanted(), try FileStatus(url)?.kind == S_IFDIR,
+      isWanted(), try FileStatus(url.appending(path: "Contents"))?.kind == S_IFDIR,
+      isWanted(), try FileStatus(plist)?.kind == S_IFREG
     else { return nil }
-    let data = try LauncherReader.read(plist, limit: LauncherReader.plist)
+    let data = try LauncherReader.read(plist, limit: LauncherReader.plist, isWanted: isWanted)
     guard let info = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
     else { throw LauncherReader.Unreadable(url: url) }
     return info

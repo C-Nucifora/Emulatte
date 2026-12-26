@@ -245,8 +245,12 @@ public enum AppLauncher {
       bundles.compactMap { try? LauncherBundle.item(at: $0) }, total: bundles.count)
   }
 
-  public static func confirmsAbsence(of owner: LauncherOwner, in directory: URL) -> Bool {
-    InstalledLaunchers.confirmsAbsence(of: owner, in: directory, read: LauncherBundle.item(at:))
+  public static func confirmsAbsence(
+    of owner: LauncherOwner, in directory: URL, isWanted: () -> Bool
+  ) -> Bool {
+    InstalledLaunchers.confirmsAbsence(of: owner, in: directory, isWanted: isWanted) {
+      try LauncherBundle.item(at: $0, isWanted: isWanted)
+    }
   }
 
   public struct Sweep: Sendable {

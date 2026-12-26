@@ -144,3 +144,47 @@ public final class LauncherCleanup {
     }
   }
 }
+
+/// A read-only check after an instance has gone to the Trash. Quit can leave
+/// a stalled read behind. Only a complete, timely answer can dismiss the warning.
+@MainActor
+public final class LauncherOwnershipScan {
+  private var stop: (() -> Void)?
+
+  public init() {}
+
+  public func abandon() { stop?() }
+
+  public func run(_ scan: @escaping @Sendable (@Sendable () -> Bool) -> Bool) async -> Bool {
+    await run(until: .init(after: .seconds(5)), scan)
+  }
+
+  func run(
+    until deadline: LauncherCleanup.Deadline,
+    _ scan: @escaping @Sendable (@Sendable () -> Bool) -> Bool
+  ) async -> Bool {
+    guard stop == nil, !deadline.isOver() else { return false }
+    let stopped = Mutex(false)
+    let wanted: @Sendable () -> Bool = { !stopped.withLock { $0 } && !deadline.isOver() }
+    let (answers, answer) = AsyncStream.makeStream(of: Bool.self)
+    stop = {
+      stopped.withLock { $0 = true }
+      answer.finish()
+    }
+    let timer = Task {
+      do { try await deadline.wait() } catch { return }
+      answer.finish()
+    }
+    defer {
+      timer.cancel()
+      abandon()
+      stop = nil
+    }
+    DispatchQueue.global(qos: .userInitiated).async {
+      if wanted() { answer.yield(scan(wanted)) }
+      answer.finish()
+    }
+    for await absent in answers { return absent && wanted() }
+    return false
+  }
+}

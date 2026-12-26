@@ -1,4 +1,5 @@
 import Dispatch
+import Foundation
 import Synchronization
 import Testing
 
@@ -71,6 +72,40 @@ struct LauncherCleanupTests {
       saves += 1
       for instance in gone { ledger.adopt(instance, from: updated, since: snapshot) }
     }
+  }
+
+  @Test(arguments: [true, false])
+  func anOwnershipScanAbandonsAStalledRead(quitting: Bool) async throws {
+    let scan = LauncherOwnershipScan()
+    let limit = Limit()
+    let gate = Gate()
+    defer { gate.open() }
+    let finished = Mutex(false)
+    let reads = Mutex(0)
+    let root = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    for name in ["A", "B"] {
+      try FileManager.default.createDirectory(
+        at: root.appending(path: "key/" + name + ".app"), withIntermediateDirectories: true)
+    }
+    let result = Task {
+      await scan.run(until: limit.deadline) { wanted in
+        defer { finished.withLock { $0 = true } }
+        return InstalledLaunchers.confirmsAbsence(of: .attached, in: root, isWanted: wanted) { _ in
+          reads.withLock { $0 += 1 }
+          gate.pass()
+          return .init(owner: .instance(UUID()), package: "a", activity: "A", isNamed: false)
+        }
+      }
+    }
+    try await waitUntil { gate.isReached }
+    if quitting { scan.abandon() } else { limit.pass() }
+    let absent = await result.value
+    #expect(!absent && !finished.withLock { $0 })
+    gate.open()
+    try await waitUntil { finished.withLock { $0 } }
+    #expect(reads.withLock { $0 } == 1)
+    #expect(await scan.run(until: Limit().deadline) { wanted in wanted() })
   }
 
   @Test func aCleanUpSavesOnlyWhatIsGone() async {

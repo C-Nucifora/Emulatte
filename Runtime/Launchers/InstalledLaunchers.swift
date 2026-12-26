@@ -29,21 +29,24 @@ public struct InstalledLaunchers: Sendable {
   /// Only for deciding whether to warn after a damaged ledger. A partial
   /// inventory cannot establish absence and never authorizes a removal.
   static func confirmsAbsence(
-    of owner: LauncherOwner, in root: URL, read: (URL) throws -> Item?
+    of owner: LauncherOwner, in root: URL, isWanted: () -> Bool = { true },
+    read: (URL) throws -> Item?
   ) -> Bool {
+    guard isWanted() else { return false }
     var info = stat()
-    guard lstat(root.path, &info) == 0 else { return errno == ENOENT }
-    guard info.st_mode & S_IFMT == S_IFDIR else { return false }
+    guard lstat(root.path, &info) == 0 else { return errno == ENOENT && isWanted() }
+    guard info.st_mode & S_IFMT == S_IFDIR, isWanted() else { return false }
     let files = FileManager.default
     do {
       for name in try files.contentsOfDirectory(atPath: root.path) {
         // A bundle dragged out of its identity folder cannot be attributed.
         guard !name.lowercased().hasSuffix(".app") else { return false }
         let folder = root.appending(component: name)
-        guard lstat(folder.path, &info) == 0 else { return false }
+        guard isWanted(), lstat(folder.path, &info) == 0 else { return false }
         if info.st_mode & S_IFMT == S_IFREG { continue }
-        guard info.st_mode & S_IFMT == S_IFDIR else { return false }
+        guard info.st_mode & S_IFMT == S_IFDIR, isWanted() else { return false }
         for app in try files.contentsOfDirectory(atPath: folder.path) {
+          guard isWanted() else { return false }
           let entry = folder.appending(component: app)
           if app.lowercased().hasSuffix(".app") {
             guard let item = try read(entry), item.owner != owner else { return false }
@@ -53,7 +56,7 @@ public struct InstalledLaunchers: Sendable {
           }
         }
       }
-      return true
+      return isWanted()
     } catch {
       return false
     }
