@@ -1,6 +1,5 @@
 """Stream Swift test output and collect stacks if the test runner goes quiet."""
 
-import os
 from pathlib import Path
 import select
 import subprocess
@@ -34,10 +33,10 @@ def diagnostic(command, done):
                     raise subprocess.TimeoutExpired(command, deadline - start) from None
 
 
-def sample(pid, length, done):
+def sample(pid, done):
     with tempfile.TemporaryDirectory() as folder:
         report = Path(folder) / "sample.txt"
-        out, err = diagnostic(["sample", pid, str(length), "-file", report], done)
+        out, err = diagnostic(["sample", pid, "3", "-file", report], done)
         stacks = report.read_bytes() if report.exists() else b""
         heading = f"\n::group::Swift test stacks for pid {pid}\n".encode()
         sys.stdout.buffer.write(heading + out + err + stacks + b"\n::endgroup::\n")
@@ -53,6 +52,7 @@ def stream(process, done, output):
             deadline = time.monotonic() + DRAIN_TIMEOUT
         timeout = 0.1 if deadline is None else deadline - time.monotonic()
         if timeout <= 0:
+            print(f"Test output pipe still open {DRAIN_TIMEOUT}s after exit. Discarding later output.", file=sys.stderr)
             break
         if not select.select([process.stdout], [], [], timeout)[0]:
             continue
@@ -63,7 +63,7 @@ def stream(process, done, output):
     return process.wait()
 
 
-def run(command, quiet=90, interval=60, length=3):
+def run(command, quiet=90, interval=60):
     done = threading.Event()
     last_output = time.monotonic()
 
@@ -99,7 +99,7 @@ def run(command, quiet=90, interval=60, length=3):
                 if done.is_set():
                     return
                 try:
-                    sample(pid, length, done)
+                    sample(pid, done)
                 except (OSError, subprocess.TimeoutExpired) as error:
                     print(f"Could not sample {pid}: {error}", file=sys.stderr)
             next_sample = time.monotonic() + interval
@@ -116,6 +116,4 @@ def run(command, quiet=90, interval=60, length=3):
 
 
 if __name__ == "__main__":
-    sys.exit(run(sys.argv[1:], quiet=float(os.getenv("EMULATTE_SAMPLE_QUIET", "90")),
-                 interval=float(os.getenv("EMULATTE_SAMPLE_GAP", "60")),
-                 length=int(os.getenv("EMULATTE_SAMPLE_LENGTH", "3"))))
+    sys.exit(run(sys.argv[1:]))
