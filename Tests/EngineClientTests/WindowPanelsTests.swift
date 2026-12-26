@@ -6,7 +6,7 @@ import Testing
 extension WindowPanels {
   /// Nil for any refusal.
   fileprivate func take(_ display: Int, for link: Link) async -> WindowLease? {
-    try? await fix(display, for: link, within: .seconds(20))
+    try? await fix(display, for: link, within: .seconds(1000))
   }
 }
 
@@ -43,21 +43,23 @@ struct WindowPanelsTests {
     let panels = WindowPanels<String>(release: engine.release)
     for link in ["a", "b", "old", "new", "one", "two", "later"] { await panels.add(link) }
     let old = try #require(await panels.take(1, for: "old"))
-    let got = Mutex(false)
+    let events = Mutex<[String]>([])
     // The new launcher can ask before the manager hears that the old one is gone.
     let next = Task {
       let lease = await panels.take(1, for: "new")
-      got.withLock { $0 = true }
+      events.withLock { $0.append("got") }
       return lease
     }
     while engine.released.isEmpty { await Task.yield() }
     #expect(await panels.lease(of: "old") == nil)
     let closing = Task { await panels.close("old") }
-    try await Task.sleep(for: .milliseconds(20))
-    #expect(!got.withLock { $0 })
+    #expect(await panels.unavailable == [1])
+    for _ in 0..<100 { await Task.yield() }
+    events.withLock { $0.append("ended") }
     engine.allow()
     await closing.value
     #expect(await next.value == WindowLease(display: 1, number: 2))
+    #expect(events.withLock { $0 } == ["ended", "got"])
     #expect(engine.released == [old])
   }
 

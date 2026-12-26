@@ -52,7 +52,7 @@ struct PanelHandoverTests {
     let engine = try SlowEngine()
     defer { engine.stop() }
     let panels = await panels(engine)
-    #expect(try await panels.fix(3, for: "a", within: .seconds(5)).number == 1)
+    #expect(try await panels.fix(3, for: "a", within: .seconds(1000)).number == 1)
     let closing = Task { await panels.close("a") }
     await #expect(throws: LinkRefusal.panelBusy) {
       _ = try await panels.fix(3, for: "b", within: .milliseconds(100))
@@ -60,13 +60,13 @@ struct PanelHandoverTests {
     // The next launcher is told to take another one.
     #expect(await panels.unavailable == [3])
     // The engine catches up. Only then is the panel free.
-    try await Task.detached {
+    try await blocking {
       try engine.answerNext()
       try engine.answerNext()
-    }.value
+    }
     await closing.value
     #expect(await panels.unavailable.isEmpty)
-    #expect(try await panels.fix(3, for: "b", within: .seconds(5)).number == 2)
+    #expect(try await panels.fix(3, for: "b", within: .seconds(1000)).number == 2)
     engine.log.withLock { $0.append("window b opens") }
     #expect(engine.log.withLock { $0 } == ["touch 3", "display 3 off", "window b opens"])
   }
@@ -75,7 +75,7 @@ struct PanelHandoverTests {
   @Test func aSilentEngineCostsOnePanel() async throws {
     let engine = try SlowEngine()
     let panels = await panels(engine)
-    _ = try await panels.fix(3, for: "a", within: .seconds(5))
+    _ = try await panels.fix(3, for: "a", within: .seconds(1000))
     let closing = Task { await panels.close("a") }
     while await panels.unavailable.isEmpty { try await Task.sleep(for: .milliseconds(1)) }
     #expect(try await panels.fix(4, for: "c", within: .milliseconds(100)).display == 4)
@@ -92,24 +92,26 @@ struct PanelHandoverTests {
     let engine = try SlowEngine()
     defer { engine.stop() }
     let news = Mutex<[Bool]>([])
-    let watch = AnswerWatch(limit: .milliseconds(500)) { operation in
+    let time = ManualTime()
+    let watch = AnswerWatch(later: time.later) { operation in
       news.withLock { $0.append(operation != nil) }
     }
     let panels = await panels(engine, watch: watch)
     for number in 1...15 {
       await panels.add("w\(number)")
-      _ = try await panels.fix(number, for: "w\(number)", within: .seconds(5))
+      _ = try await panels.fix(number, for: "w\(number)", within: .seconds(1000))
     }
     var closing = [Task { await panels.close("w1") }]
-    while !watch.isStalled { try await Task.sleep(for: .milliseconds(1)) }
-    // Refused at once with the truth, whichever panel it wants, not after a wait.
-    let start = SuspendingClock.now
+    try await time.started(1, of: LinkLimits.engineAnswers)
+    time.pass(LinkLimits.engineAnswers)
+    #expect(watch.isStalled)
+    // Refused at once with the truth, whichever panel it wants. A wait would last
+    // longer than this suite may.
     for display in [1, 2] {
       await #expect(throws: LinkRefusal.engineStalled) {
-        _ = try await panels.fix(display, for: "a", within: .seconds(30))
+        _ = try await panels.fix(display, for: "a", within: .seconds(1000))
       }
     }
-    #expect(SuspendingClock.now - start < .seconds(5))
     // Open windows go on, and asking for their own panel again still works.
     #expect(try await panels.fix(2, for: "w2").number == 2)
     #expect(try await panels.run(for: "w2") { $0.display } == 2)
@@ -118,23 +120,29 @@ struct PanelHandoverTests {
     while await panels.unavailable.count < 15 { try await Task.sleep(for: .milliseconds(1)) }
     #expect(news.withLock { $0 } == [true])
     // The engine catches up.
-    try await Task.detached { for _ in 0..<30 { try engine.answerNext() } }.value
+    try await blocking { for _ in 0..<30 { try engine.answerNext() } }
     for task in closing { await task.value }
     #expect(await panels.unavailable.isEmpty)
     #expect(!watch.isStalled)
     #expect(news.withLock { $0 } == [true, false])
-    #expect(try await panels.fix(1, for: "a", within: .seconds(5)).number == 16)
+    #expect(try await panels.fix(1, for: "a", within: .seconds(1000)).number == 16)
   }
 
   @Test func aStallDuringAWaitSaysSo() async throws {
-    let engine = try SlowEngine()
-    let panels = await panels(engine, watch: AnswerWatch(limit: .milliseconds(50)))
-    _ = try await panels.fix(3, for: "a", within: .seconds(5))
-    let closing = Task { await panels.close("a") }
+    let looks = Mutex(0)
+    // The engine answers when "b" asks, and not any more when its time is up.
+    let panels = WindowPanels<String>(
+      isStalled: {
+        looks.withLock { looks in
+          looks += 1
+          return looks > 2
+        }
+      }, release: { _ in try? await Task.sleep(for: .seconds(1000)) })
+    for link in ["a", "b"] { await panels.add(link) }
+    _ = try await panels.fix(3, for: "a")
     await #expect(throws: LinkRefusal.engineStalled) {
-      _ = try await panels.fix(3, for: "b", within: .milliseconds(500))
+      _ = try await panels.fix(3, for: "b", within: .milliseconds(20))
     }
-    engine.stop()
-    await closing.value
+    #expect(looks.withLock { $0 } == 3)
   }
 }

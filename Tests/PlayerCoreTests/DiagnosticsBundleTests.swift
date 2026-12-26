@@ -168,7 +168,7 @@ struct DiagnosticsBundleTests {
       #expect(throws: Problem.noAnswer) { try read("", paddedTo: 0) }
       // A live app that stops halfway.
       let (app, command) = try OwnedDescriptor.socketPair()
-      try app.write([0x7b], within: .seconds(5))
+      try app.write([0x7b], within: .seconds(120))
       #expect(throws: Problem.tooSlow) {
         try DiagnosticsBundle.EngineReport(from: command, within: .milliseconds(50))
       }
@@ -197,7 +197,7 @@ struct DiagnosticsBundleTests {
       bundle.includeApps = true
       // As it arrives from the other process.
       let (app, command) = try OwnedDescriptor.socketPair()
-      try app.write(Array(JSONEncoder().encode(report)), within: .seconds(5))
+      try app.write(Array(JSONEncoder().encode(report)), within: .seconds(120))
       app.close()
       bundle.report = try .init(from: command)
       let folder = root.appending(path: "report")

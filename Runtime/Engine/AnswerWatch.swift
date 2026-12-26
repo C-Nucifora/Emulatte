@@ -1,9 +1,3 @@
-#if canImport(Darwin)
-  import Dispatch
-#else
-  // Linux Dispatch does not mark every type as Sendable.
-  @preconcurrency import Dispatch
-#endif
 import Synchronization
 
 /// Says whether the engine answers. It counts as stalled exactly while a command
@@ -47,6 +41,7 @@ public final class AnswerWatch: Sendable {
   private let state = Mutex(State())
   private let limit: Duration
   private let writingLimit: Duration
+  private let later: Later
   private let onChange: @Sendable (Operation?) -> Void
 
   /// `onChange` hears the oldest overdue operation whenever that changes, and nil
@@ -55,10 +50,18 @@ public final class AnswerWatch: Sendable {
   ///
   /// `writingLimit` is for a command that this Mac hasn't written yet. That is not
   /// the engine's time, but if it never ends, nothing reaches Android either.
-  public init(
+  public convenience init(
     limit: Duration = LinkLimits.engineAnswers, writingLimit: Duration = LinkLimits.channelStall,
     onChange: @escaping @Sendable (Operation?) -> Void = { _ in }
   ) {
+    self.init(limit: limit, writingLimit: writingLimit, later: runLater, onChange: onChange)
+  }
+
+  init(
+    limit: Duration = LinkLimits.engineAnswers, writingLimit: Duration = LinkLimits.channelStall,
+    later: @escaping Later, onChange: @escaping @Sendable (Operation?) -> Void = { _ in }
+  ) {
+    self.later = later
     self.limit = limit
     self.writingLimit = writingLimit
     self.onChange = onChange
@@ -72,9 +75,8 @@ public final class AnswerWatch: Sendable {
       state.waiting[state.last] = (operation, false)
       return state.last
     }
-    let limit = isSent ? limit : writingLimit
-    DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + limit.interval) {
-      [weak self] in self?.change { $0.waiting[id]?.isOverdue = true }
+    later(isSent ? limit : writingLimit) { [weak self] in
+      self?.change { $0.waiting[id]?.isOverdue = true }
     }
     return id
   }

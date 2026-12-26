@@ -42,6 +42,16 @@ public enum LinkLimits {
   public static let reportTransfer = Duration.seconds(10)
 }
 
+/// Runs something after a while. Only tests bring anything but `runLater`: a clock
+/// that they move, to step through a deadline and see that nothing came early.
+typealias Later = @Sendable (_ limit: Duration, _ action: @escaping @Sendable () -> Void) -> Void
+
+/// Time asleep doesn't count.
+let runLater: Later = { limit, action in
+  DispatchQueue.global(qos: .userInitiated).asyncAfter(
+    deadline: .now() + limit.interval, execute: action)
+}
+
 /// One answer that may come from another process, or never. The first outcome
 /// counts. A connection that arrives after that is closed, because nobody has it.
 public final class Pending<Value: Sendable>: Sendable {
@@ -69,8 +79,8 @@ public final class Pending<Value: Sendable>: Sendable {
 
   @discardableResult
   public func expire(after limit: Duration, _ command: String) -> Self {
-    DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + limit.interval) {
-      [weak self] in self?.finish(.failure(.noReply(command: command)))
+    runLater(limit) { [weak self] in
+      self?.finish(.failure(.noReply(command: command)))
     }
     return self
   }
