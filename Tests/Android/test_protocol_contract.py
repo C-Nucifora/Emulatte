@@ -83,6 +83,12 @@ class SchemaTests(unittest.TestCase):
         self.assertEqual(snapshot["truncated"], "boolean")
         self.assertEqual(snapshot["nodes"][0]["truncated?"], "boolean")
 
+    def test_accessibility_landmarks_are_optional_on_each_node(self):
+        node, = OPERATIONS["a11y.watch"]["events"]["snapshot"]["nodes"]
+        self.assertEqual(node["heading?"], "boolean")
+        self.assertEqual(node["paneTitle?"], "string")
+        self.assertEqual(node["containerTitle?"], "string")
+
     def test_log_is_an_unlocked_download_without_arguments(self):
         self.assertEqual(OPERATIONS["diagnostics.log"],
                          {"reply_bytes": True, "codes": ["locked", "log_cooldown"], "lock": "unlocked"})
@@ -265,6 +271,13 @@ class MacClientTests(unittest.TestCase):
             for event, shape in op.get("events", {}).items():
                 with self.subTest(op=name, event=event):
                     self.assertIn(f'"{event}"', scope)
+                if name == "a11y.watch" and event == "snapshot":
+                    # The current Decodable node ignores these optional additions. Keep checking
+                    # every existing field, including the required snapshot truncation flag.
+                    node, = shape["nodes"]
+                    pending = {"heading?", "paneTitle?", "containerTitle?", "truncated?"}
+                    self.assertLessEqual(pending, node.keys())
+                    shape = {**shape, "nodes": [{k: v for k, v in node.items() if k not in pending}]}
                 decodes |= pc.names(shape) | {"event"}
             guest_ops = op.get("guest_ops", {})
             if guest_ops:

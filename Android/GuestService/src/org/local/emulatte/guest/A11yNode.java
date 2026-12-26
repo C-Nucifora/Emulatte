@@ -37,6 +37,7 @@ final class A11yNode {
     String description;
     /** A window title or a pane title. */
     String title;
+    String containerTitle;
     String hint;
     String state;
     String tooltip;

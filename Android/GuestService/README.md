@@ -798,6 +798,8 @@ Only `id`, `role`, `bounds` and `children` are always there. Flags are left out 
 | `label` | The content description, else the text of anything but a text role, else the window or pane title. An unnamed field can also take the description or text of its visible label. |
 | `value` | The text of a `text`, `heading`, `textField` or `textArea` |
 | `hint`, `state`, `help` | Hint, state description and help. Help gives the error first, then the tooltip if different. |
+| `heading` | Android marks this node as a heading, even if its role is a button or another control. |
+| `paneTitle`, `containerTitle` | Android's names for the pane and container, independent of the label. A window title remains a window label. |
 | `truncated` | True if the guest shortened a string on this node or omitted a label or action for lack of space. Absent on older guests. |
 | `enabled`, `focused`, `selected`, `password`, `expanded` | Booleans. `expanded` is absent if the node does not expand. |
 | `checked` | 0, 1 or 2 for mixed. Absent if not checkable. |
@@ -847,7 +849,7 @@ The guest remembers recognised fields by window and view ID across reconnects un
 
 The guest leaves out the windows of an on-screen keyboard and their popups, because key previews and suggestions show what is typed. Emulatte Keyboard has no window. If someone picks another keyboard in Android, VoiceOver cannot reach its keys, and the Mac's keyboard still types.
 
-For a recognised password field, the Mac gets the secure field role, masked value, selection and standard actions such as focus and set text. The guest omits the field's children, description, related label, pane title, hint, state description, error, tooltip and custom actions, including links. Any of these can repeat part of the password, including hints that Android puts in an empty field's text. A password or its child cannot label another field. Live regions skip the field and its children.
+For a recognised password field, the Mac gets the secure field role, masked value, selection and standard actions such as focus and set text. The guest omits the field's children, description, related label, heading flag, pane and container titles, hint, state description, error, tooltip and custom actions, including links. Any of these can repeat part of the password, including hints that Android puts in an empty field's text. A password or its child cannot label another field. Live regions skip the field and its children.
 
 Other controls keep their labels and actions. The guest cannot recognise a password that an app copies into a separate, ordinary label.
 

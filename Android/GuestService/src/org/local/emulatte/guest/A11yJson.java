@@ -52,6 +52,9 @@ final class A11yJson {
         string("hint", item.hint);
         string("state", item.state);
         string("help", item.help);
+        flag("heading", node.heading && !node.isSecret());
+        string("paneTitle", item.paneTitle);
+        string("containerTitle", item.containerTitle);
         if (!node.enabled) {
             mOut.append(",\"enabled\":false");
         }
