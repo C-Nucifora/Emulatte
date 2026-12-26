@@ -113,6 +113,10 @@ The manager can't close a window's connections itself. The engine has one end an
 
 If the manager forgets the record, the first one with a higher lease number for that panel does the same.
 
+#### Unplug with a lease (request to the engine)
+
+Not built. `display <n> off` could name the lease, as in `display <n> off lease <number>`. The engine would do nothing, and say so, if that panel already belongs to a later lease. The same goes for releasing its touches. The manager would then not have to wait for an unplug before the next window gets the panel, and a stalled command would cost no panel.
+
 ### Engine
 
 1. Read records and hand each descriptor to the code that serves an accepted connection today.
@@ -230,13 +234,15 @@ A lease ends when the launcher closes its window, quits or crashes. The kernel f
 3. Unplug the panel if the launcher didn't.
 4. Only then answer kind 2 for that number on another link. Until then that launcher waits.
 
-The manager's own work for a window ends with its lease too. Launches, drops and imports are cancelled first, and the panel is free only when they have stopped or their time is over. After Android has named the display, the manager checks that the lease is still the same one before it acts. Otherwise a late answer could name the next window's display.
+A panel changes hands only when nothing of its last window can still arrive. The manager waits for the answers to three things, without a time limit: the record that ends the lease, the commands that release the touches and unplug the panel, and any launch or drop that Android may already have. A command that was sent can't be called back, so giving up on it would let it hit the next window. The engine orders its records, but not a record against a command on another connection.
 
-The engine's channel has the longest of these limits, because reaching it stops Android. An engine that is only slow doesn't get there. The clock starts when the channel's socket is full and starts again with every byte that leaves. A record has 16 bytes, so hundreds of them have to be unread first. A window needs about ten to open.
+If an answer never comes, that panel stays out of use until Android stops. `freePanels` lists it as occupied, so the next launcher takes another one. All fifteen can be lost that way, but only with an engine that has stopped answering.
 
-One known limit stays. A peer that reads a few bytes every few seconds never reaches the limit for a link, and keeps one thread of the manager busy. Only launchers that Emulatte made and checked hold a link, each has at most 128 answers waiting, and the end of its window ends it.
+Lookups and imports of a closed window are cancelled. After Android has named the display, the manager checks that the lease is still the same one before it acts. A launch or drop that has gone out is not cancelled, because closing the connection would only hide its answer.
 
-Three waits have no limit on purpose. The first connection of a start waits until the engine has set up Android. A file takes as long as it is large. A display watch and a text session last as long as their window. The end of the link ends all of them.
+One case is left. Android answers such a request within 60 seconds or the manager closes the connection. Android may still carry it out after that. It names the display of the old window, which has been unplugged by then. That is acceptable as long as Android doesn't give the same number to a new display. The lab has to check that. The manager can't.
+
+Other waits have no limit on purpose either. The first connection of a start waits until the engine has set up Android. A file takes as long as it is large. A display watch and a text session last as long as their window. The end of the link ends all of them.
 
 #### An image without the window port
 
@@ -296,11 +302,11 @@ Everything else is refused there, including `list`, `launch`, `content.offer`, `
 | Requests of one launcher waiting at the manager | 64 | Manager | One that misbehaves must not use up the manager's memory. A launcher has 13 at most when everything happens at once. Answers that it hasn't read yet count too, and at 128 the manager closes the link | An error that says to wait, or to quit the app and open it again. After a closed link the window closes |
 | The engine takes a window's connection | 10 seconds | Manager | A stalled engine must not hold a launcher's request | "Android isn't ready. Wait a moment and try again." |
 | A launcher waits for a connection | 20 seconds | Launcher | Longer than the manager's own wait, so that its reason arrives | An error for that request |
-| A launcher waits for its panel | 45 seconds | Launcher | The window before has to end first, which takes 25 seconds at worst | "Emulatte didn't answer in time" |
+| A window waits for a panel whose last window hasn't settled | 10 seconds | Manager | That takes moments, or never ends if the engine stalls | "The last window on this Android display hasn't closed yet. Quit this app and open it again." It then gets another panel |
+| A launcher waits for its panel | 20 seconds | Launcher | Longer than the manager's own wait | "Emulatte didn't answer in time" |
+| Asking Android what its image can do, if the start couldn't | 5 seconds | Manager | With the engine's 10 seconds it fits into the launcher's 20 | "Android isn't ready. Wait a moment and try again." |
+| Connections that the engine hasn't answered for | 128, of which windows get 96 | Manager | Each holds an open file, and an app opened from the Finder may have 256. The engine normally answers at once | "Too many connections to Android are open. Close an app window and try again." |
 | A launcher waits for a launch, a delivery or the free panels | 130 seconds | Launcher | Two requests to Android, which may take 60 seconds each | The same |
-| Work of a closed window | 5 seconds | Manager | It is cancelled, and a stuck call must not keep the panel. Whatever still comes back does nothing | Nothing |
-| The engine ends a lease | 5 seconds | Manager | A stalled engine must not keep the panel. It takes records in order, so it can't accept the next window before it has ended the last one | Nothing |
-| Each command that unplugs a panel | 5 seconds, before 30 | Manager | Same | Nothing |
 | A link that nobody reads | 10 seconds without one byte leaving | Both ends | Nobody may keep the writer busy | The app's window closes |
 | The engine's channel that nobody reads | 60 seconds without one byte leaving | Manager | Same. It is long because closing the channel stops Android | Android stops |
 | The handshake with the manager | 30 seconds, 10 for `--diagnostics` | Launcher, command | The manager reads the launcher's files first | "Emulatte didn't answer in time" |
