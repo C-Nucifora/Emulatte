@@ -33,7 +33,9 @@ struct LockFileTests {
       let path = folder + "/lock"
       let starting = DispatchGroup()
       for _ in 0..<4 {
-        DispatchQueue.global().async(group: starting) {
+        starting.enter()
+        Thread.detachNewThread {
+          defer { starting.leave() }
           for _ in 0..<50 {
             let process = Process()
             process.executableURL = URL(filePath: "/usr/bin/true")

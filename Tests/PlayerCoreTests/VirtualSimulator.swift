@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import TestSupport
 
 @testable import PlayerCore
 
@@ -19,12 +20,19 @@ func withVirtualSimulator(
   }
   try Task.checkCancellation()
   try launchProcess(simulator)
+  // The simulator can inherit a blocked or ignored SIGTERM from the test runner.
+  @Sendable func stop() {
+    EngineExit.signals(for: simulator)?(SIGKILL)
+  }
+  defer { if simulator.isRunning { stop() } }
   try await withTaskCancellationHandler {
     let failure: (any Error)?
     do {
-      let ready = await withCheckedContinuation { continuation in
-        DispatchQueue.global().async {
-          continuation.resume(returning: output.fileHandleForReading.availableData)
+      let ready: Data = try await bounded {
+        try await withCheckedThrowingContinuation { continuation in
+          Thread.detachNewThread {
+            continuation.resume(with: Result { try readReadySignal(output.fileHandleForReading) })
+          }
         }
       }
       try Task.checkCancellation()
@@ -32,18 +40,28 @@ func withVirtualSimulator(
       try await test(input.fileHandleForWriting)
       failure = nil
     } catch {
+      stop()
       failure = error
     }
 
     input.fileHandleForWriting.closeFile()
     // A cancelled test would stop iterating the stream before the child exits.
-    let status = await Task { await statuses.first { _ in true } }.value
+    let status = try await bounded { await statuses.first { _ in true } }
     if let failure { throw failure }
     try Task.checkCancellation()
     #expect(simulator.terminationReason == .exit)
     #expect(status == 0)
   } onCancel: {
-    // The simulator can inherit a blocked or ignored SIGTERM from the test runner.
-    EngineExit.signals(for: simulator)?(SIGKILL)
+    stop()
   }
+}
+
+// Cancelling a task cannot interrupt a pipe read. Wait for data or EOF on the
+// only reader, with its own deadline in case a child keeps the pipe open.
+private func readReadySignal(_ reader: FileHandle) throws -> Data {
+  var pipe = pollfd(fd: reader.fileDescriptor, events: Int16(POLLIN), revents: 0)
+  let ready = poll(&pipe, 1, 45_000)
+  guard ready != 0 else { throw POSIXError(.ETIMEDOUT) }
+  guard ready > 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+  return reader.availableData
 }
