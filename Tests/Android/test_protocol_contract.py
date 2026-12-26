@@ -113,6 +113,15 @@ class SchemaTests(unittest.TestCase):
                          {"name": "string", "size": "integer", "modified?": "integer"})
         self.assertIn("var modified: Int64?", pc.Swift().files["GuestFiles"])
 
+    def test_import_sets_the_file_time_after_writing_before_publication(self):
+        source = pc.Java().files["DownloadImport"]
+        write = source.index("write(context, pending, in, size);")
+        publish = source.index("resolver.applyBatch(")
+        self.assertLess(source.index('DownloadTime.parse(request.opt("modified")'), write)
+        self.assertRegex(source[write:publish],
+                         r"if \(modified != null\) \{\s*requireUnlocked\(context\);\s*"
+                         r"setModified\(resolver, pending, stagingName, modified\);")
+
     def test_import_reserves_android_storage(self):
         self.assertEqual(OPERATIONS["file.import"]["size_rule"],
                          "usable_minus_storage_low_bytes_and_pending_imports")

@@ -600,22 +600,31 @@ There is no additional fixed size cap. The guest checks the reserve while
 copying and after syncing. Other apps can still consume space during a write.
 
 ```json
-{"v":1,"op":"file.import","name":"notes.pdf","size":1234,"modified":1609556645000}
+{"v":1,"op":"file.import","name":"photo.jpg","size":1234,"modified":1609556645000}
 ```
 
 `modified` is an optional integer in milliseconds since the Unix epoch,
 like the time in a shared folder entry. The guest accepts zero through
 its wall clock at request time, inclusive. Missing, non-integer, negative
-and future values leave the normal download time in place. The Mac
-encoder declares the field but does not yet send it.
+and future values leave the normal download time in place.
+
+The Mac encoder declares `modified` and will send it only for photos and
+videos. Android's [file picker](https://android.googlesource.com/platform/packages/apps/DocumentsUI/+/android-17.0.0_r2/src/com/android/documentsui/RecentsLoader.java#40)
+hides files modified more than 45 days ago from Recents. A two-year-old
+PDF keeps its import time and appears in Recents. A two-year-old photo
+keeps its file time and drops out of Recents. It remains in Downloads
+and in galleries that show that folder.
 
 The guest sets the pending file's modification time after writing it.
 If storage cannot set the time, the import still completes. Android
 [rescans on publication](https://android.googlesource.com/platform/packages/providers/MediaProvider/+/android-17.0.0_r2/src/com/android/providers/media/MediaProvider.java#10292)
 and reads the file time in whole seconds. The [photo picker](https://android.googlesource.com/platform/packages/providers/MediaProvider/+/android-17.0.0_r2/src/com/android/providers/media/photopicker/data/ExternalDbFacade.java#108)
-uses the capture date Android could extract, then the file time. Android
-may need a time zone or GPS time to interpret old EXIF dates. Downloads
-and the image or video collection share one row. The guest leaves type
+uses the capture time when Android can determine it. Without an EXIF time
+zone or usable GPS time, [Android infers the offset](https://android.googlesource.com/platform/packages/providers/MediaProvider/+/android-17.0.0_r2/src/com/android/providers/media/scan/ModernMediaScanner.java#1936)
+only if the file time differs from the capture time by less than 24 hours.
+Otherwise the picker uses the file time.
+
+Downloads and the image or video collection share one row. The guest leaves type
 detection to Android. See the [import date check](../../Tests/Lab/README.md#check-import-dates).
 
 `name` must be one file name, not `.` or `..`, without `/` or NUL. The guest prefixes `_` to `.nomedia` and to names that look like MediaStore's `.pending-` or `.trashed-` files.

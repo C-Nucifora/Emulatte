@@ -307,40 +307,61 @@ Use a normal run with the queue test switch unset and a safe listening level.
 
 ## Check import dates
 
-Use a fresh, unlocked development guest running this revision. Set `SOURCE`
-to this checkout, `RUNTIME` to the engine's private socket directory and
-`SERIAL` to its adb serial. Use two small synthetic images in the current
-directory. Give `capture.jpg` EXIF `DateTimeOriginal` of `2020:01:02 03:04:05`
-and `OffsetTimeOriginal` of `+00:00`, with no subseconds. Use a plain PNG
-without metadata for `plain.png`. The lab client supplies the optional
-timestamp directly until the Mac sender includes it.
+Use a fresh, unlocked development guest running this revision. Keep the
+checkout and any images outside Desktop, Documents and Downloads on the
+Mac. If macOS asks for folder access, stop and leave the prompt unanswered.
+Set `SOURCE` to this checkout, `RUNTIME` to the engine's private socket
+directory and `SERIAL` to its adb serial.
+
+Run this with Python 3 and Pillow. The lab client creates the images in
+memory. Both JPEGs have the same EXIF capture time, a year before the
+supplied file time. Only the red one has a time zone. Neither has GPS
+data. The green PNG omits `modified` entirely.
 
 ```sh
 PYTHONPATH="$SOURCE/Tests/Acceptance" python3 -B - "$RUNTIME" "$SERIAL" <<'PY'
 from argparse import Namespace
 from contextlib import ExitStack
+from io import BytesIO
 from pathlib import Path
 import sys
+from PIL import ExifTags, Image
 from lab import Lab
 from protocol import receive
+
+def image(color, fmt, **options):
+    data = BytesIO()
+    Image.new("RGB", (160, 120), color).save(data, fmt, **options)
+    return data.getvalue()
+
+def jpeg(color, offset=None):
+    tags = {ExifTags.Base.DateTimeOriginal: "2020:01:02 03:04:05"}
+    if offset:
+        tags[ExifTags.Base.OffsetTimeOriginal] = offset
+    exif = Image.Exif()
+    exif[ExifTags.IFD.Exif] = tags
+    return image(color, "JPEG", exif=exif)
 
 args = Namespace(runtime=Path(sys.argv[1]), adb=sys.argv[2], timeout=10)
 with ExitStack() as stack:
     guest = Lab(stack, args).guest
-    for name, data, modified in [
-        ("capture.jpg", Path("capture.jpg").read_bytes(), 1609556645000),
-        ("plain.png", Path("plain.png").read_bytes(), 1609556645000),
-        ("text.jpg", b"plain text", -1),
+    old = {"modified": 1609556645000}
+    for name, data, fields in [
+        ("capture.jpg", jpeg("red", "+00:00"), old),
+        ("no-zone.jpg", jpeg("yellow"), old),
+        ("plain.png", image("blue", "PNG"), old),
+        ("fresh.png", image("green", "PNG"), {}),
+        ("text.jpg", b"plain text", {"modified": -1}),
     ]:
         with guest.request("file.import", name="EmulatteDate-" + name, size=len(data),
-                           modified=modified) as (sock, stream):
+                           **fields) as (sock, stream):
             sock.sendall(data)
             print(receive(stream)["name"])
 PY
 adb -s "$SERIAL" shell "content query --uri content://media/external_primary/file --projection _id:_display_name:relative_path:owner_package_name:is_download:is_pending:is_trashed:media_type:mime_type:date_modified:datetaken --where \"_display_name LIKE 'EmulatteDate-%'\""
 ```
 
-Expect three rows owned by `org.local.emulatte.guest` in `Download/`, each
+Expect five rows owned by `org.local.emulatte.guest` in `Download/`, each
 with `is_download=1`, `is_pending=0` and `is_trashed=0`. Compare the names
 with the replies. MediaStore reports modification times in seconds and
 capture times in milliseconds.
@@ -348,15 +369,20 @@ capture times in milliseconds.
 | Name | Expected type | `date_modified` | `datetaken` |
 | --- | --- | ---: | ---: |
 | EmulatteDate-capture.jpg | 1, image/jpeg | 1609556645 | 1577934245000 |
+| EmulatteDate-no-zone.jpg | 1, image/jpeg | 1609556645 | null |
 | EmulatteDate-plain.png | 1, image/png | 1609556645 | null |
+| EmulatteDate-fresh.png | 1, image/png | Import time | null |
 | EmulatteDate-text.jpg | Android may infer 1, image/jpeg from the suffix | Import time | null |
 
-Check the real images in the picker and a gallery with access to Downloads.
-The JPEG should sort by capture time and the PNG by the supplied file time.
-The text must keep its name and bytes. A broken or absent thumbnail is
-expected. Trash the PNG in Files and check it disappears from both views.
-Restore it, then delete the test files and empty the trash. Repeat the
-query and check that no rows remain.
+Check all four images in the photo picker and a gallery with access to
+Downloads. The picker should place green at import time, yellow and blue
+in January 2021 and red in January 2020. In the file picker's Recents,
+expect only green among the four images. The text must keep its name and
+bytes. A broken or absent thumbnail is expected.
+
+Trash the blue PNG in Files and check it disappears from the photo picker
+and gallery. Restore it, then delete the test files and empty the trash.
+Repeat the query and check that no rows remain.
 
 ## Measure frame pacing
 
