@@ -12,7 +12,11 @@ An instance is a copy of Android with its own apps and data. Keep separate insta
 
 Stop Android. Choose the copy you want under **Android instance** and click **Start Android**. If two names match, use the short ID to tell them apart. With Android stopped, use **Rename Instance…** to give a copy a clearer name.
 
-A Dock icon opens an app in the selected instance. It doesn't switch instances for you. Emulatte keeps a launcher if another instance still lists that app. If a launcher says the app is no longer installed, check which instance you started. The same app can share a launcher, window position and game layout across instances while keeping separate Android data.
+## Open an app from the Dock
+
+Each Dock icon opens the app in the instance it belongs to. If Android is stopped, Emulatte starts that instance. If another instance is running, save your work before choosing **Stop and Open**. This closes the apps in the running instance.
+
+Install the same app in two instances and you get two Dock icons. Each remembers its own window position. The two copies share a game controls layout, but keep separate Android data.
 
 ## Remove one instance
 
