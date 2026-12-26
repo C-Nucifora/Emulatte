@@ -137,6 +137,12 @@ extension LibraryDelegate {
   ) async throws {
     let session = model.session
     let settings = session.settings
+    // Moving the window while the worker clears preferences must not
+    // write the library frame back. A failed attempt leaves it usable.
+    let autosave = window.frameAutosaveName
+    let restorable = window.isRestorable
+    window.setFrameAutosaveName("")
+    window.isRestorable = false
     let progress = NSAlert()
     progress.messageText = "Removing Emulatte data…"
     progress.addButton(withTitle: "Please Wait").isEnabled = false
@@ -148,11 +154,9 @@ extension LibraryDelegate {
       }.value
       left = result.remaining
       removalLock = result.lock
-      // The report is the last window. Moving or closing it must not save
-      // the library frame back into preferences after they were cleared.
-      window.setFrameAutosaveName("")
-      window.isRestorable = false
     } catch {
+      window.setFrameAutosaveName(autosave)
+      window.isRestorable = restorable
       window.endSheet(progress.window)
       session.endDataRemoval(quitting: false)
       throw error
