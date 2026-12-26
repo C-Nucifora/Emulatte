@@ -10,14 +10,30 @@ Start Android and unlock it. Turn on VoiceOver on the Mac. Switch Control uses t
 
 While Android is unlocked, macOS can read windows that block screenshots. Opening the Android notification shade can expose private notifications even with mirroring off. Recognised passwords appear as bullets. Some revealed passwords can still be read.
 
-## Move around and type
+## Find a field or link
 
-Use VoiceOver to explore the Android window. You can press buttons, follow links, adjust sliders and scroll when the Android app offers those actions. Apps differ in how much they tell VoiceOver.
+You can press buttons, adjust sliders and scroll when the Android app offers those actions. VO means your VoiceOver modifier. By default, hold Control and Option together or use Caps Lock.
 
-- Use the heading rotor to move between headings in reading order.
-- Use the landmark rotor to find named panes and groups. These rotors appear when the window has matching items.
-- Use **Form errors** to find fields the app says you need to correct. You can search for a word in the error message. The rotor appears only when Android reports an error.
-- To type, move to an editable field and press it with VoiceOver. Moving the VoiceOver cursor alone doesn't put the keyboard in the field. Wait for Android to focus it before typing.
+1. Move the VoiceOver cursor into the Android window. Press VO-U to open the rotor.
+2. Use Left Arrow or Right Arrow to choose a list. Use Up Arrow or Down Arrow to find an item. You can also type part of its name.
+3. Press Return to move to the item. Press VO-Space to use it. For a text field, wait for Android to focus the field before typing.
+
+The lists depend on what the app tells VoiceOver.
+
+- **Text Fields** finds single-line and multiline fields. Search for a label or hint. The search skips the text you entered.
+- **Links** finds links, including those inside a paragraph. Pressing a link asks Android to open it. Emulatte can't send it to your Mac browser.
+- **Form errors** finds fields that need attention. Search for a word in the error message.
+- Use the heading and landmark rotors to find headings, named panes and groups.
+
+**Text Fields** and **Links** skip password fields and leave webpages to VoiceOver's web navigation. Links inside editable fields don't appear in **Links**. If you can't find an item, try VO-I to open the Item Chooser.
+
+## Read inside text
+
+Move to a passage or text field. Press VO-Shift-Down Arrow to interact with it.
+1. Press VO-Command-Left Arrow or VO-Command-Right Arrow to choose characters, words or lines when available.
+2. Press VO-Command-Down Arrow to read the next one. Press VO-Command-Up Arrow to go back.
+
+An accented letter or a combined emoji takes one character step. A line ends at a line break in the text. A long line that wraps across the window still counts as one line. VoiceOver can't tell which characters are visible or where each one sits on the screen. In a recognised password field you can read only the bullets.
 
 ## Stop sharing
 
