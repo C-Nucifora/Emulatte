@@ -73,7 +73,7 @@ An image set says in `init_boot.img` how it behaves, such as `behaviour=refuse`.
   The driver builds launchers for the returned activities and passes the
   session ID to both with `--session`.
 * The launchers have separate PIDs, expected bundle IDs and distinct display
-  ports. Core Graphics reports one on-screen layer-zero window per launcher.
+  ports. Core Graphics initially reports one normal window per launcher.
   Each title matches its app label. The frame width matches the guest width
   in backing pixels. The height allows 20 to 40 points for the title bar.
 * Each launcher's File menu disables Save Screenshot, Copy Screenshot and Start
@@ -91,6 +91,12 @@ An image set says in `init_boot.img` how it behaves, such as `behaviour=refuse`.
   lease, PID, single window and resized dimensions. After Plum quits,
   opening it again restores the window size and Android display dimensions.
   The manager's Pause Android and Resume Android actions reach the simulator.
+* On the hosted Mac, **Window > Always on Top** changes Plum's Accessibility
+  checkmark and its Core Graphics level. Lime stays at its normal level.
+  Plum still floats after minimising and restoring, hiding and unhiding, and
+  launching a new process. The command is disabled in full screen. On return
+  to the desktop Plum floats until the test switches the command off.
+  Android System has no such command.
 * The simulator's `features` answer has no `surfaces` word for the first two
   windows, and neither sends a `surface-` command. Before Lime reopens, the
   driver makes the simulator list `surfaces` and `surface-subscriptions`, which
