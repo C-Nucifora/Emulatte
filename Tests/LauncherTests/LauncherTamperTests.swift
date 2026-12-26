@@ -78,6 +78,23 @@
         }
       }
 
+      @Test func anEditedInstanceIsNotBelieved() throws {
+        try withFolder { root in
+          let app = try make(in: root).url
+          var info = try propertyList(app)
+          info[AppLauncher.instanceKey] = otherOwner.text
+          try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+            .write(to: app.appending(path: "Contents/Info.plist"))
+          try resign(app)
+          try withProcess(app) { process in
+            try #expect(
+              AppLauncher.owner(
+                ofProcess: process, launcher: app, in: root,
+                executable: TestProgram.genuine.get()) == nil)
+          }
+        }
+      }
+
       @Test func repairReplacesTheProgramWithoutAndroid() throws {
         try withFolder { root in
           let icns = Data("icon".utf8)
@@ -212,8 +229,9 @@
       }
 
       private func accepts(_ process: pid_t, _ app: URL, _ root: URL) throws -> Bool {
-        AppLauncher.isRunning(
-          process, launcher: app, in: root, executable: try TestProgram.genuine.get())
+        AppLauncher.owner(
+          ofProcess: process, launcher: app, in: root, executable: try TestProgram.genuine.get())
+          == owner
       }
 
       /// Starts the stand-in program directly, without Launch Services.

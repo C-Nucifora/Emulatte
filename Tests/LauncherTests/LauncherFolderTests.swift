@@ -44,7 +44,7 @@
           defer { chmod(launchers.path, 0o700) }
           let failure = try whileWaiting(for: app) {
             try AppLauncher.remove(
-              package: "com.example.notes", activity: ".MainActivity", in: launchers)
+            owner: owner, package: "com.example.notes", activity: ".MainActivity", in: launchers)
           } change: {
             // Nothing in this folder can be looked at any more.
             try #require(chmod(launchers.path, 0) == 0)
@@ -81,7 +81,7 @@
           let current = Mutex(true)
           let failure = try whileWaiting(for: app) {
             try AppLauncher.remove(
-              package: "com.example.notes", activity: ".MainActivity", in: launchers,
+            owner: owner, package: "com.example.notes", activity: ".MainActivity", in: launchers,
               isCurrent: { current.withLock { $0 } })
           } change: {
             current.withLock { $0 = false }

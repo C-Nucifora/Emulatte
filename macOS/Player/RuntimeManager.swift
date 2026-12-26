@@ -17,6 +17,8 @@ final class RuntimeManager: NSObject, ObservableObject {
   static let requestSystem = Notification.Name("org.local.emulatte.showSystem")
   static let wakeReady = Notification.Name("org.local.emulatte.wakeReady")
   static let startFailed = Notification.Name("org.local.emulatte.startFailed")
+  /// Another Android is in the way. `instance` in the user info names it, if stopping it would help.
+  static let otherAndroid = Notification.Name("org.local.emulatte.otherAndroid")
   static let sessionEnded = Notification.Name("org.local.emulatte.sessionEnded")
   static let willPause = Notification.Name("org.local.emulatte.willPause")
   static let pauseCancelled = Notification.Name("org.local.emulatte.pauseCancelled")
@@ -27,27 +29,33 @@ final class RuntimeManager: NSObject, ObservableObject {
     let pid: pid_t
     let token: UUID
     let session: UUID?
+    /// The running instance that the person agreed to stop for this launcher.
+    let replacing: UUID?
 
-    init(session: UUID?) {
+    init(session: UUID?, replacing: UUID? = nil) {
       pid = getpid()
       token = UUID()
       self.session = session
+      self.replacing = replacing
     }
 
     var payload: String {
-      "\(pid):\(token.uuidString):\(session?.uuidString ?? "")"
+      [String(pid), token.uuidString, session?.uuidString ?? "", replacing?.uuidString ?? ""]
+        .joined(separator: ":")
     }
 
     init?(_ notification: Notification) {
       guard let text = notification.object as? String else { return nil }
       let parts = text.split(separator: ":", omittingEmptySubsequences: false)
-      guard parts.count == 3, let pid = Int32(parts[0]), pid > 1,
+      guard parts.count == 4, let pid = Int32(parts[0]), pid > 1,
         let token = UUID(uuidString: String(parts[1]))
       else { return nil }
       self.pid = pid
       self.token = token
       session = UUID(uuidString: String(parts[2]))
       if !parts[2].isEmpty && session == nil { return nil }
+      replacing = UUID(uuidString: String(parts[3]))
+      if !parts[3].isEmpty && replacing == nil { return nil }
     }
   }
 
@@ -150,6 +158,10 @@ final class RuntimeManager: NSObject, ObservableObject {
   // A Dock launcher starts without a session. Once answered it belongs to
   // that VM for its lifetime, including retries already in the event queue.
   private var launcherSessions: [pid_t: UUID] = [:]
+  /// Which Android each of them belongs to, from the check of its code.
+  private var owners: [pid_t: LauncherOwner] = [:]
+  /// The launcher request that a question or a check is about. It repeats meanwhile.
+  private var switching: UUID?
   private var identifier = UUID()
   private var latestRefresh = UUID()
   private var started = ContinuousClock.now
@@ -164,6 +176,8 @@ final class RuntimeManager: NSObject, ObservableObject {
 
   var runtime: URL? { plan?.runtime }
   var runningInstanceID: UUID? { plan?.selection?.id }
+  /// Whose launchers to make for the apps that Android lists.
+  var launcherOwner: LauncherOwner { runningInstanceID.map(LauncherOwner.instance) ?? .attached }
   var instance: URL? { plan?.instance }
   /// Also known while Android is stopped, so its files can be found and restored.
   var instanceFolder: URL? {
@@ -250,15 +264,15 @@ final class RuntimeManager: NSObject, ObservableObject {
 
   /// Compares the running code with this program. That reads both programs and
   /// waits for Security, so it must stay off the main thread and off Swift's own.
-  private nonisolated static func isGenuine(_ pid: pid_t, launcher: URL) async -> Bool {
+  private nonisolated static func owner(of pid: pid_t, launcher: URL) async -> LauncherOwner? {
     await withCheckedContinuation { continuation in
       DispatchQueue.global(qos: .userInitiated).async {
         let program = try? AppLauncher.program
         continuation.resume(
-          returning: program.map {
-            AppLauncher.isRunning(
-              pid, launcher: launcher, in: PlayerPaths.launchers, executable: $0)
-          } ?? false)
+          returning: program.flatMap {
+            AppLauncher.owner(
+              ofProcess: pid, launcher: launcher, in: PlayerPaths.launchers, executable: $0)
+          })
       }
     }
   }
@@ -276,6 +290,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     }
     let session = launcherSessions[pid]
     launchers[pid] = nil
+    owners[pid] = nil
     if systemRequestedBy == pid { systemRequestedBy = nil }
     waiting[pid] = nil
     failed[pid] = nil
@@ -317,6 +332,10 @@ final class RuntimeManager: NSObject, ObservableObject {
     // A launcher can appear in the workspace before its first wake request.
     let hasApps = !waiting.isEmpty || NSWorkspace.shared.runningApplications.contains { app in
       if let session = launcherSessions[app.processIdentifier], session != record?.id {
+        return false
+      }
+      // It may be asking whether to stop this Android. It has no window here.
+      if let owner = owners[app.processIdentifier], let current = currentOwner, owner != current {
         return false
       }
       return app.processIdentifier != pid && !app.isTerminated && mayBeLauncher(app)
@@ -363,13 +382,14 @@ final class RuntimeManager: NSObject, ObservableObject {
   private func check(_ source: NSRunningApplication, bundle: URL) {
     let pid = source.processIdentifier
     Task { [weak self] in
-      let accepted = await Self.isGenuine(pid, launcher: bundle)
-      guard let self, let waited = self.checks.finish(source, pid: pid, accepted: accepted)
+      let owner = await Self.owner(of: pid, launcher: bundle)
+      guard let self, let waited = self.checks.finish(source, pid: pid, accepted: owner != nil)
       else { return }
-      guard accepted else {
+      guard let owner else {
         onRejectedLauncher?(source, bundle)
         return
       }
+      owners[pid] = owner
       onAcceptedLauncher?(bundle)
       for held in waited { handle(held, from: source) }
     }
@@ -397,6 +417,7 @@ final class RuntimeManager: NSObject, ObservableObject {
       onShowLibrary?()
       return
     }
+    guard isForRunningAndroid(held, from: source) else { return }
     if held.name == Self.requestSystem {
       guard hasControl else {
         if phase == .starting || phase == .stopped { systemRequestedBy = request.pid }
@@ -427,6 +448,122 @@ final class RuntimeManager: NSObject, ObservableObject {
     }
   }
 
+  /// The Android that runs or starts. Nil while stopped, and until a new
+  /// instance has its ID.
+  private var currentOwner: LauncherOwner? {
+    guard phase != .stopped else { return nil }
+    if let plan { return plan.selection.map { LauncherOwner.instance($0.id) } ?? .attached }
+    return settings.mode == .attach
+      ? .attached : settings.selection.map { LauncherOwner.instance($0.id) }
+  }
+
+  /// A launcher opens its own Android and never the selected one. True if that
+  /// one runs, or is the one to start now. Otherwise this answers the launcher,
+  /// or leaves it to ask again.
+  private func isForRunningAndroid(_ held: HeldRequest, from source: NSRunningApplication) -> Bool {
+    let request = held.request
+    guard let owner = owners[request.pid] else { return false }
+    if phase != .stopped {
+      // A new instance gets its ID while it starts.
+      guard let current = currentOwner else { return false }
+      if owner == current { return true }
+      guard held.name == Self.requestWake, failed[request.pid] != request.token,
+        switching != request.token
+      else { return false }
+      guard case .instance(let wanted) = owner, case .instance(let running) = current else {
+        answerOtherAndroid(request, running: nil)
+        return false
+      }
+      if request.replacing == running {
+        // Once it has stopped, the next request starts the other one.
+        if phase != .stopping { replace(for: held, with: wanted) }
+      } else if phase != .stopping {
+        answerOtherAndroid(request, running: running)
+      }
+      return false
+    }
+    switch owner {
+    case .attached:
+      if settings.mode == .attach { return true }
+      if held.name == Self.requestWake { answerOtherAndroid(request, running: nil) }
+      return false
+    case .instance(let id):
+      guard settings.mode == .managed else {
+        if held.name == Self.requestWake { answerOtherAndroid(request, running: nil) }
+        return false
+      }
+      if settings.selection?.id == id {
+        // The app reads an instance's state right after it was chosen, and can't start then.
+        return held.name != Self.requestWake || !(updates.busy || selectingInstance)
+      }
+      guard held.name == Self.requestWake, failed[request.pid] != request.token,
+        switching == nil
+      else { return false }
+      guard canChangeInstance else {
+        // The app reads the selected instance for a moment after it opens.
+        if imageSetup?.installing == true { refuse(request) }
+        return false
+      }
+      switching = request.token
+      Task {
+        let chosen = await select(id)
+        switching = nil
+        // The person may have closed it, and macOS can reuse its number.
+        if chosen { handle(held, from: source) } else if held.isRunning { refuse(request) }
+      }
+      return false
+    }
+  }
+
+  private func refuse(_ request: WakeRequest) {
+    onShowLibrary?()
+    answer(request, success: false)
+  }
+
+  /// Only identifiers travel. The launcher reads the names itself.
+  private func answerOtherAndroid(_ request: WakeRequest, running: UUID?) {
+    DistributedNotificationCenter.default().postNotificationName(
+      Self.otherAndroid, object: request.token.uuidString,
+      userInfo: running.map { ["instance": $0.uuidString] }, deliverImmediately: true)
+  }
+
+  /// Checks that the other instance can start before this one stops for it.
+  private func replace(for held: HeldRequest, with wanted: UUID) {
+    let request = held.request
+    let token = identifier
+    let requested = settings
+    let source = imageSetup?.source
+    switching = request.token
+    Task {
+      defer { switching = nil }
+      let result = await Task.detached(priority: .userInitiated) {
+        Result { try requested.selecting(Self.entry(wanted), source: source) }
+      }.value
+      guard held.isRunning, identifier == token, phase != .stopped, phase != .stopping else { return }
+      if case .failure(let failure) = result {
+        self.error = failure.localizedDescription
+        refuse(request)
+        return
+      }
+      // The launcher has already said that apps close. Ask only about more than that.
+      var state = backgroundState()
+      state.hasApps = false
+      let boot = phase == .starting || phase == .waitingForAndroid ? plan?.process : nil
+      guard confirm(.stop, in: state) else {
+        answer(request, success: false)
+        return
+      }
+      stop(.requested, confirmedBoot: boot)
+    }
+  }
+
+  private nonisolated static func entry(_ id: UUID) throws -> InstanceEntry {
+    guard let entry = InstanceStore().entries().first(where: { $0.instance == id }) else {
+      throw PlayerError("This Android instance is no longer on this Mac.")
+    }
+    return entry
+  }
+
   private func answer(_ request: WakeRequest, success: Bool) {
     if waiting[request.pid]?.request == request { waiting[request.pid] = nil }
     if success {
@@ -454,28 +591,36 @@ final class RuntimeManager: NSObject, ObservableObject {
   }
 
   func selectInstance(_ entry: InstanceEntry) {
-    guard canChangeInstance, settings.mode == .managed, entry.instance != settings.selection?.id
-    else { return }
+    guard entry.instance != settings.selection?.id else { return }
+    Task { await select { entry } }
+  }
+
+  private func select(_ id: UUID) async -> Bool { await select { try Self.entry(id) } }
+
+  /// Returns whether the instance is now the selected one.
+  @discardableResult
+  private func select(_ entry: @escaping @Sendable () throws -> InstanceEntry) async -> Bool {
+    guard canChangeInstance, settings.mode == .managed else { return false }
     let requested = settings
     let source = imageSetup?.source
     selectingInstance = true
-    Task {
-      let result = await Task.detached(priority: .userInitiated) {
-        Result { try requested.selecting(entry, source: source) }
-      }.value
-      selectingInstance = false
-      guard canChangeInstance, settings == requested else { return }
-      do {
-        let chosen = try result.get()
-        if chosen.images != nil {
-          // There is a downloaded package but the engine found no disks.
-          guard confirmNewInstance(), canChangeInstance, settings == requested else { return }
-        }
-        invalidNumbers["New data disk"] = nil
-        settings = chosen
-      } catch {
-        self.error = error.localizedDescription
+    let result = await Task.detached(priority: .userInitiated) {
+      Result { try requested.selecting(entry(), source: source) }
+    }.value
+    selectingInstance = false
+    guard canChangeInstance, settings == requested else { return false }
+    do {
+      let chosen = try result.get()
+      if chosen.images != nil {
+        // There is a downloaded package but the engine found no disks.
+        guard confirmNewInstance(), canChangeInstance, settings == requested else { return false }
       }
+      invalidNumbers["New data disk"] = nil
+      settings = chosen
+      return true
+    } catch {
+      self.error = error.localizedDescription
+      return false
     }
   }
 
@@ -760,7 +905,8 @@ final class RuntimeManager: NSObject, ObservableObject {
       if let launcher = launchers[pid], !launcher.isTerminated { onShowSystem?() }
     }
     let session = SessionRecord(
-      runtime: plan.runtime, refreshRate: ownsEngine ? settings.refreshRate : nil)
+      runtime: plan.runtime, instance: plan.selection?.id,
+      refreshRate: ownsEngine ? settings.refreshRate : nil)
     while true {
       try Task.checkCancellation()
       do {
@@ -1041,8 +1187,10 @@ final class RuntimeManager: NSObject, ObservableObject {
   }
 
   /// Asks only if ending now would cost something. False when the user keeps Android.
-  func confirm(_ ending: AndroidLifecycle.Ending) -> Bool {
-    guard let warning = backgroundState().warning(before: ending) else { return true }
+  func confirm(
+    _ ending: AndroidLifecycle.Ending, in state: AndroidLifecycle.State? = nil
+  ) -> Bool {
+    guard let warning = (state ?? backgroundState()).warning(before: ending) else { return true }
     let token = identifier
     let alert = NSAlert()
     alert.alertStyle = .warning

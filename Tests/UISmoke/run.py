@@ -17,6 +17,7 @@ import time
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import installer
+import launchers
 import observations
 import updates
 
@@ -338,8 +339,8 @@ def exercise(driver, output, home, stack, send_input):
     def open_app(label, launch_services=False):
         package = library[label]["package"]
         activity = library[label]["activity"]
-        bundle = Path(tool("make", PROGRAM, package, activity, label))
-        key = hashlib.sha256(f"{package}\0{activity}".encode()).hexdigest()[:32]
+        bundle = Path(tool("make", PROGRAM, record["instance"], package, activity, label))
+        key = launchers.key(record["instance"], package, activity)
         check(bundle.parent.samefile(home / "Applications/Emulatte" / key),
               f"Unexpected path {bundle}")
         if launch_services:
@@ -910,6 +911,10 @@ def main():
                 exercise(driver, output, home, stack, bool(sys.argv[3:]))
             with ExitStack() as stack:
                 updates.walk(driver, PROGRAM, output, second, stack)
+            third = home / "launchers"
+            third.mkdir()
+            with ExitStack() as stack:
+                launchers.walk(driver, PROGRAM, output, third, stack)
         finally:
             # The app keeps the engine's output here, and the folder is about to go.
             for log in home.glob("Library/Application Support/Emulatte/Instances/*/engine.log"):
