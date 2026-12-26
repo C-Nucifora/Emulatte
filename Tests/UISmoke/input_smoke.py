@@ -7,6 +7,8 @@ import select
 import sys
 import time
 
+import observations as obs
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Acceptance"))
 from protocol import Guest
 
@@ -193,13 +195,25 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     def buttons():
         return json.loads(tool("buttons", pid))
 
+    # This editor covers Plum on the hosted desktop. See the stream go away
+    # before each handoff so neither read can accept the preceding layout.
+    def covered(offset):
+        return obs.since(events, offset, lambda e: e.get("unsubscribed") == [port])
+
+    def uncovered(offset):
+        return obs.since(events, offset, lambda e: e.get("command") == f"subscribe {port}")
+
+    opening = len(events())
     tool("command", pid, "Game", "Edit Game Controls…")
     wait("Macro on the canvas", lambda: "Combo step 1" in buttons())
     tool("click", pid, "Combo step 1")
     wait("Macro inspector", lambda: "Record macro" in buttons())
+    wait("Editor covered Plum", lambda: covered(opening))
+    recording = len(events())
     tool("click", pid, "Record macro")
     wait("Recording in Plum", lambda: "Stop recording" in buttons())
-    # Stop is available before the newly uncovered picture accepts touches.
+    wait("Plum subscribed for recording", lambda: uncovered(recording))
+    # Recording replaces Waiting for Android only when the input size is back.
     location = wait("Recording ready for touches", lambda: hid("text-point", pid, "Recording"))
     target = tuple(map(int, location.split()))
     # Move two backing pixels before releasing. Android sees the drift, but
@@ -224,8 +238,10 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     finally:
         pointer("up", end)
     expect("Recorded drag ended", contact(end), lift)
+    stopping = len(events())
     tool("click", pid, "Stop recording")
     wait("Swipe in the editor", lambda: "End of Combo step 3" in buttons())
+    wait("Editor covered Plum after recording", lambda: covered(stopping))
     tool("click", pid, "Save")
 
     def saved_steps():
@@ -241,13 +257,23 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
                                (steps[2]["to"], end)]:
         if point(position["x"], position["y"]) != expected:
             raise RuntimeError(f"Recorded {position} instead of {expected}")
-    tap(13, "command")
+    closing = len(events())
+    obs.delivered_tap(driver, pid, 13, "command")
     wait("Closed the macro editor", lambda: json.loads(tool("state", pid))["titles"] == ["Plum"])
-    # Closing the editor can uncover Plum a second time. This command
-    # becomes available once the first frame restores the input size.
+    wait("Plum subscribed after closing the editor", lambda: uncovered(closing))
+    wait("Plum is key after closing the editor", lambda: hid("focused", pid) == "yes")
+    # The subscription precedes layout delivery. The command needs a nonzero
+    # input size, which the window restores on the first presented frame.
     wait("Plum ready for playback",
-         lambda: tool("command-state", pid, "Game", "Edit Game Controls…") == "enabled off")
-    click(center)  # Select this display for keyboard input again.
+         lambda: obs.command_state(tool, pid, "Game", "Edit Game Controls…") == "enabled off")
+    # Check that menu tracking has ended and the input view itself handles a
+    # fresh key. It must ask for a click without sending anything to Android.
+    prompt = "Click inside this window to type"
+    wait("No click prompt before the key", lambda: prompt not in texts("Plum"))
+    obs.delivered_tap(driver, pid, 0)
+    wait("Plum asks for the playback click",
+         lambda: hid("focused", pid) == "yes" and prompt in texts("Plum"))
+    click(point(0.6, 0.36))  # Clear of the prompt in the middle of the picture.
     tap(15)
 
     def playback():
