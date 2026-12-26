@@ -144,9 +144,9 @@ extension SavedRecord where Value: Decodable {
     values: Int = 4_096, associations: Int = .max, support: URL = PlayerPaths.support
   ) -> Self {
     read(key, defaults: defaults, message: message, support: support) { raw in
-      guard let data = raw as? Data, data.count <= bytes else { return nil }
-      try JSONScan.read(data, maxValues: values, maxKeys: keys, maxAssociations: associations)
-      return try JSONDecoder().decode(Value.self, from: data)
+      guard let data = raw as? Data else { return nil }
+      return try CheckedJSON(data, bytes: bytes, values: values, maxKeys: keys,
+                             maxAssociations: associations).decode(Value.self)
     }
   }
 }

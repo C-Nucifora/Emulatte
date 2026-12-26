@@ -18,6 +18,15 @@
       }
     }
 
+    @Test(arguments: ["[", #"{"a":"#])
+    func deepJSON(_ opening: String) throws {
+      try withSession { session in
+        try Data(String(repeating: opening, count: 513).utf8).write(to: session.file)
+        #expect(SessionRecord.trusted(at: session.file) == nil)
+        #expect(SessionRecord.current(at: session.file) == nil)
+      }
+    }
+
     @Test func aLargeSessionCannotSupplySocketsOrGrants() throws {
       try withSession { session in
         var data = try Data(contentsOf: session.file)

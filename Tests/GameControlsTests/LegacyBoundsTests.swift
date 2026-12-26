@@ -4,6 +4,13 @@ import Testing
 @testable import GameControls
 
 struct LegacyBoundsTests {
+  @Test(arguments: ["[", #"{"a":"#])
+  func deepJSON(_ opening: String) throws {
+    let data = Data(String(repeating: opening, count: 513).utf8)
+    #expect(throws: ProfileError.self) { try ControlProfile.load(from: data) }
+    #expect(throws: ProfileError.self) { try ControlProfile(name: "Game", legacyData: data) }
+  }
+
   @Test func legacyLayoutLimits() throws {
     let entry = LegacyTouchBinding(keyCode: 1, label: "A", x: 0, y: 1)
     func layout(_ count: Int) throws -> Data {

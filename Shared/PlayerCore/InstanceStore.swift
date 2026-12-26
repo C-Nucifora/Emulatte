@@ -591,9 +591,6 @@ extension InstanceStore {
 extension InstanceRecord {
   /// For a folder that was set aside, whose name no longer is the instance's.
   static func decode(_ data: Data) -> InstanceRecord? {
-    guard (try? checkSize(data)) != nil else { return nil }
-    let decoder = JSONDecoder()
-    decoder.dateDecodingStrategy = .iso8601
-    return try? decoder.decode(InstanceRecord.self, from: data)
+    try? checkSize(data).decode(InstanceRecord.self, dates: .iso8601)
   }
 }

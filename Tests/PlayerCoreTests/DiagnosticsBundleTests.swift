@@ -115,6 +115,30 @@ struct DiagnosticsBundleTests {
     }
   }
 
+  @Test(arguments: ["[", #"{"a":"#])
+  func deepDiagnosticsAreSkipped(_ opening: String) async throws {
+    try await withTemporaryFolder { root in
+      var settings = RuntimeConfiguration()
+      let id = UUID()
+      settings.selection = InstanceSelection(id: id)
+      let instance = InstanceStore(support: root).directory(id)
+      try FileManager.default.createDirectory(at: instance, withIntermediateDirectories: true)
+      let data = Data(String(repeating: opening, count: 513).utf8)
+      try data.write(to: instance.appending(path: "EngineExit.json"))
+      try data.write(to: root.appending(path: "Emulatte-2026.ips"))
+      var bundle = DiagnosticsBundle(settings: settings)
+      bundle.support = root
+      bundle.reports = root
+      bundle.includeCrashes = true
+      let folder = root.appending(path: "diagnostics")
+      try await bundle.collect(in: folder)
+      let engine = try contents(folder, "engine.json")
+      #expect(!engine.contains("lastExit"))
+      let names = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+      #expect(!names.contains { $0.hasSuffix(".txt") })
+    }
+  }
+
   @Test func engineExitSurvivesAnotherStart() async throws {
     try await withTemporaryFolder { root in
       var settings = RuntimeConfiguration()

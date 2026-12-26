@@ -33,10 +33,9 @@ package enum InstancePreferences {
     let host = HostStateStore(defaults: defaults, support: support)
     for (key, readable) in [(LocationChoiceStore.key, location.readable), (HostStateStore.key, host.readable)] {
       guard readable else { continue }
-      guard let data = defaults.data(forKey: key), data.count <= 4 << 20,
-        (try? JSONScan.read(data, maxValues: key == LocationChoiceStore.key ? 32_768 : 65_536,
-                            maxKeys: 4_096)) != nil,
-        var saved = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+      let values = key == LocationChoiceStore.key ? 32_768 : 65_536
+      guard let data = defaults.data(forKey: key),
+        var saved = try? CheckedJSON(data, bytes: 4 << 20, values: values, maxKeys: 4_096).object(),
         saved.removeValue(forKey: id.uuidString) != nil,
         let remaining = try? JSONSerialization.data(withJSONObject: saved)
       else { continue }
