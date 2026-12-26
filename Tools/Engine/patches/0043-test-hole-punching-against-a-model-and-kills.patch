@@ -5,8 +5,8 @@ Subject: [PATCH] test hole punching against a model and kills
 
 ---
  engine/hvf/vmm/src/virtio/block.rs            |  17 +
- .../hvf/vmm/src/virtio/block/tests/punch.rs   | 557 ++++++++++++++++++
- 2 files changed, 574 insertions(+)
+ .../hvf/vmm/src/virtio/block/tests/punch.rs   | 635 ++++++++++++++++++
+ 2 files changed, 652 insertions(+)
  create mode 100644 engine/hvf/vmm/src/virtio/block/tests/punch.rs
 
 diff --git a/engine/hvf/vmm/src/virtio/block.rs b/engine/hvf/vmm/src/virtio/block.rs
@@ -53,20 +53,21 @@ index 69d56630e4540b8a36e46d0b2e46ee8930498b12..de39e666ae3f50aaac320f494d03d9e8
          let mut bytes: Vec<_> = (0..4 << 20).map(|i| (i % 251 + 1) as u8).collect();
 diff --git a/engine/hvf/vmm/src/virtio/block/tests/punch.rs b/engine/hvf/vmm/src/virtio/block/tests/punch.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..6f99da41c31412e88a7102a5f4ffca199dbf5493
+index 0000000000000000000000000000000000000000..68396e2121d7d8af17f74215d667e880d8796f47
 --- /dev/null
 +++ b/engine/hvf/vmm/src/virtio/block/tests/punch.rs
-@@ -0,0 +1,557 @@
+@@ -0,0 +1,635 @@
 +//! Hole punching on a real file: against a model, on a clone, through kills
 +//! of the process, on a volume that cannot do it and on one that is full.
 +//!
-+//! What a kill leaves is what the kernel had. No test here cuts the power.
++//! What a kill leaves is what the kernel had, flushed or not. No test here
++//! cuts the power, so none says that a flush reaches the drive.
 +
 +use super::*;
 +use crate::disk::{CompositeDisk, Partition};
-+use std::collections::BTreeMap;
 +use std::fs::{self, File};
-+use std::io::{BufRead, BufReader, Write};
++use std::io::{BufRead, BufReader, Read, Write};
++use std::os::unix::fs::MetadataExt;
 +use std::path::{Path, PathBuf};
 +use std::process::{Command, Stdio};
 +use std::sync::atomic::{AtomicI32, AtomicU32};
@@ -337,17 +338,41 @@ index 0000000000000000000000000000000000000000..6f99da41c31412e88a7102a5f4ffca19
 +                for step in next(&mut random, sectors) {
 +                    guest.does(&step, None);
 +                    done += 1;
-+                    if let Step::Flush = step {
-+                        writeln!(io::stderr(), "flushed {done}").unwrap();
-+                    }
++                    // One write: `writeln!` makes several, and a kill can
++                    // come between them.
++                    io::stderr().write_all(format!("done {done}\n").as_bytes()).unwrap();
 +                }
 +            }
 +        }
 +    }
 +}
 +
++/// The next step that the child says is done. A last line without its end is
++/// no report: `done 12` may be the start of `done 123`.
++fn next_report(lines: &mut impl BufRead) -> Option<u64> {
++    loop {
++        let mut line = String::new();
++        lines.read_line(&mut line).unwrap();
++        if let Some(done) = line.strip_suffix('\n')?.strip_prefix("done ") {
++            return Some(done.parse().unwrap());
++        }
++    }
++}
++
 +#[test]
-+fn a_kill_loses_nothing_that_was_flushed() {
++fn a_report_cut_short_by_a_kill_does_not_count() {
++    let reports = |mut log: &[u8]| std::iter::from_fn(|| next_report(&mut log)).collect::<Vec<_>>();
++    assert_eq!(reports(b"running 1 test\ndone 1\ndone 12\n"), [1, 12]);
++    for cut in ["", "d", "done ", "done 1", "done 13"] {
++        assert_eq!(reports(format!("done 1\ndone 12\n{cut}").as_bytes()), [1, 12], "{cut:?}");
++    }
++}
++
++/// Every request that got its answer is there after the process was killed,
++/// also without a flush. This is about the engine and the kernel: it passes
++/// with flushes that do nothing.
++#[test]
++fn a_killed_process_leaves_every_answered_request() {
 +    let _timed = timed("the kills");
 +    let dir = folder("punch-kill");
 +    let path = dir.join("data");
@@ -358,53 +383,37 @@ index 0000000000000000000000000000000000000000..6f99da41c31412e88a7102a5f4ffca19
 +    for seed in 100..125 {
 +        let mut now = fs::read(&path).unwrap();
 +        let mut child = spawn(&format!("{seed} {}", path.display()));
-+        let mut lines = BufReader::new(child.stderr.take().unwrap()).lines().map(|line| line.unwrap());
-+        // Once a few flushes are through, at any moment after that.
-+        let mut flushed = 0;
-+        let mut hear = |line: String| {
-+            if let Some(done) = line.strip_prefix("flushed ") {
-+                flushed = done.parse::<u64>().unwrap();
-+            }
-+        };
-+        for _ in 0..1 + when.below(12) {
-+            hear(lines.next().expect("the child goes on until it is killed"));
++        let mut lines = BufReader::new(child.stderr.take().unwrap());
++        // Once some steps are through, at any moment after that.
++        let mut answered = 0;
++        for _ in 0..1 + when.below(150) {
++            answered = next_report(&mut lines).expect("the child goes on until it is killed");
 +        }
 +        std::thread::sleep(Duration::from_micros(when.below(20_000)));
 +        child.kill().unwrap();
-+        lines.for_each(&mut hear);
-+        child.wait().unwrap();
-+        assert!(flushed > 0);
-+
-+        // Up to its last flush all of it counts. From there to the next one,
-+        // which it did not report, each sector may be as before or as after
-+        // any step that touched it, and nothing else.
-+        let mut random = Random::new(seed);
-+        let mut later: BTreeMap<u64, Vec<Vec<u8>>> = BTreeMap::new();
-+        let sector_of = |bytes: &[u8], sector: u64| bytes[(sector * SECTOR) as usize..][..SECTOR as usize].to_vec();
-+        let mut done = 0;
-+        let mut durable = Vec::new();
-+        'replay: loop {
-+            for step in next(&mut random, sectors) {
-+                for sector in model(&mut now, &step) {
-+                    if done >= flushed {
-+                        later.entry(sector).or_default().push(sector_of(&now, sector));
-+                    }
-+                }
-+                done += 1;
-+                if done == flushed {
-+                    durable = now.clone();
-+                } else if done > flushed && matches!(step, Step::Flush) {
-+                    break 'replay;
-+                }
-+            }
++        while let Some(done) = next_report(&mut lines) {
++            answered = done;
 +        }
++        child.wait().unwrap();
++
++        // All of what it reported counts. It may have been in the middle of
++        // one more step: a sector of that is as before it or as
++        // after it, and nothing else.
++        let mut random = Random::new(seed);
++        let mut steps = std::iter::from_fn(|| Some(next(&mut random, sectors))).flatten();
++        for step in steps.by_ref().take(answered as usize) {
++            model(&mut now, &step);
++        }
++        let sector_of = |bytes: &[u8], sector: u64| bytes[(sector * SECTOR) as usize..][..SECTOR as usize].to_vec();
++        let mut after = now.clone();
++        let touched = model(&mut after, &steps.next().unwrap());
 +        // Through a disk that is opened again, as the next start does.
 +        let guest = Guest::new(&path, discard::punch);
 +        for sector in 0..sectors {
 +            let found = guest.read(sector, 1);
 +            assert!(
-+                found == sector_of(&durable, sector) || later.get(&sector).is_some_and(|versions| versions.contains(&found)),
-+                "seed {seed}: sector {sector} after {flushed} steps"
++                found == sector_of(&now, sector) || touched.contains(&sector) && found == sector_of(&after, sector),
++                "seed {seed}: sector {sector} after {answered} steps"
 +            );
 +        }
 +    }
@@ -501,9 +510,16 @@ index 0000000000000000000000000000000000000000..6f99da41c31412e88a7102a5f4ffca19
 +        Ok(())
 +    });
 +    let before = STATS.punch_us.load(Ordering::Relaxed);
-+    assert_eq!(guest.discard(&[(0, 8), (16, 8), (32, 8)]), S_OK);
-+    assert!(STATS.punch_us.load(Ordering::Relaxed) >= before + 6000);
-+    assert!(STATS.punch_max_us.load(Ordering::Relaxed) >= 6000);
++    for _ in 0..2 {
++        assert_eq!(guest.discard(&[(0, 8), (16, 8), (32, 8)]), S_OK);
++    }
++    // Other tests count here too. Whichever request was the longest, the
++    // total has at least one of these two on top of it.
++    let longest = STATS.punch_max_us.load(Ordering::Relaxed);
++    let total = STATS.punch_us.load(Ordering::Relaxed);
++    assert!(longest >= 6000, "{longest}");
++    assert!(total >= before + 12_000, "{total}");
++    assert!(total >= longest + 6000, "the longest is not the total: {longest} of {total}");
 +    fs::remove_dir_all(dir).unwrap();
 +}
 +
@@ -538,30 +554,90 @@ index 0000000000000000000000000000000000000000..6f99da41c31412e88a7102a5f4ffca19
 +    fs::remove_dir_all(dir).unwrap();
 +}
 +
++/// The longest that one `hdiutil` may take. It needs a few seconds.
++const HDIUTIL_LIMIT: Duration = Duration::from_secs(60);
++
++/// Runs `command` and ends it after `limit`.
++fn bounded(command: &mut Command, limit: Duration) -> Result<(), String> {
++    let mut child = command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
++    let began = Instant::now();
++    let status = loop {
++        if let Some(status) = child.try_wait().unwrap() {
++            break status;
++        }
++        if began.elapsed() > limit {
++            child.kill().unwrap();
++            child.wait().unwrap();
++            return Err(format!("{command:?} took longer than {limit:?}"));
++        }
++        std::thread::sleep(Duration::from_millis(20));
++    };
++    let mut error = String::new();
++    let _ = child.stderr.take().unwrap().read_to_string(&mut error);
++    if status.success() { Ok(()) } else { Err(format!("{command:?}: {status}: {error}")) }
++}
++
++fn hdiutil(arguments: &[&str], paths: &[&Path]) -> Result<(), String> {
++    bounded(Command::new("/usr/bin/hdiutil").args(arguments).args(paths), HDIUTIL_LIMIT)
++}
++
++/// A folder that a volume may be mounted on. Made before the volume is, so
++/// that no way out of a test leaves the volume behind.
++struct MountPoint(PathBuf);
++
++impl MountPoint {
++    fn new(path: PathBuf) -> MountPoint {
++        fs::create_dir(&path).unwrap();
++        MountPoint(path)
++    }
++
++    /// Also true if nobody can tell. This runs while a test panics too.
++    fn mounted(&self) -> bool {
++        let volume = |path: &Path| fs::metadata(path).map(|found| found.dev()).ok();
++        let (here, around) = (volume(&self.0), self.0.parent().and_then(volume));
++        here.is_none() || here != around
++    }
++
++    /// Ok only once nothing is mounted here any more.
++    fn detach(&self) -> Result<(), String> {
++        if self.mounted() {
++            hdiutil(&["detach", "-force", "-quiet"], &[&self.0])?;
++        }
++        if self.mounted() { Err(format!("{} is still mounted", self.0.display())) } else { Ok(()) }
++    }
++}
++
++impl Drop for MountPoint {
++    fn drop(&mut self) {
++        if let Err(error) = self.detach() {
++            let _ = writeln!(io::stderr(), "[punch tests] {error}");
++        }
++    }
++}
++
++#[test]
++fn a_command_that_hangs_is_ended() {
++    let began = Instant::now();
++    let error = bounded(Command::new("/bin/sleep").arg("30"), Duration::from_millis(100)).unwrap_err();
++    assert!(error.contains("took longer than") && began.elapsed() < Duration::from_secs(10), "{error}");
++    assert!(bounded(Command::new("/bin/sh").args(["-c", "echo no >&2; exit 3"]), HDIUTIL_LIMIT).unwrap_err().contains("no"));
++    assert_eq!(bounded(&mut Command::new("/usr/bin/true"), HDIUTIL_LIMIT), Ok(()));
++}
++
 +/// What macOS really answers for a volume that cannot punch: exFAT, in a
 +/// disk image.
 +#[test]
 +fn an_exfat_volume_gives_nothing_back() {
-+    struct Mounted(PathBuf);
-+    impl Drop for Mounted {
-+        fn drop(&mut self) {
-+            let _ = Command::new("/usr/bin/hdiutil").args(["detach", "-force", "-quiet"]).arg(&self.0).status();
-+        }
-+    }
-+    fn hdiutil(command: &mut Command) {
-+        let output = command.output().unwrap();
-+        assert!(output.status.success(), "{command:?}: {}", String::from_utf8_lossy(&output.stderr));
-+    }
 +    let _timed = timed("exFAT");
 +    let dir = folder("punch-exfat");
-+    let (image, volume) = (dir.join("image.dmg"), dir.join("volume"));
-+    fs::create_dir(&volume).unwrap();
-+    hdiutil(Command::new("/usr/bin/hdiutil").args(["create", "-quiet", "-size", "32m", "-fs", "ExFAT", "-volname", "PUNCH"]).arg(&image));
-+    hdiutil(Command::new("/usr/bin/hdiutil").args(["attach", "-quiet", "-nobrowse", "-mountpoint"]).arg(&volume).arg(&image));
-+    let mounted = Mounted(volume.clone());
-+    let path = volume.join("data");
++    let image = dir.join("image.dmg");
++    let volume = MountPoint::new(dir.join("volume"));
++    hdiutil(&["create", "-quiet", "-size", "32m", "-fs", "ExFAT", "-volname", "PUNCH"], &[&image]).unwrap();
++    hdiutil(&["attach", "-quiet", "-nobrowse", "-mountpoint"], &[&volume.0, &image]).unwrap();
++    assert!(volume.mounted());
++    let path = volume.0.join("data");
 +    let bytes = pattern(4 << 20);
-+    fs::write(volume.join("metadata"), [9; 4096]).unwrap();
++    fs::write(volume.0.join("metadata"), [9; 4096]).unwrap();
 +    fs::write(&path, &bytes).unwrap();
 +    let (disk, start) = userdata_disk(&path, false);
 +    let length = disk.userdata().unwrap().discard_block as i64;
@@ -573,7 +649,9 @@ index 0000000000000000000000000000000000000000..6f99da41c31412e88a7102a5f4ffca19
 +    assert!(guest.block.shared.cannot_punch.load(Ordering::Relaxed));
 +    assert!(fs::read(&path).unwrap() == bytes);
 +    drop(guest);
-+    drop(mounted);
++    // The folder goes only once the volume has.
++    volume.detach().unwrap();
++    drop(volume);
 +    fs::remove_dir_all(dir).unwrap();
 +}
 +
