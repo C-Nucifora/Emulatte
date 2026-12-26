@@ -143,10 +143,6 @@ public final class A11yBridge extends AccessibilityService {
         if ((event.getEventType() & IGNORED_EVENTS) != 0) {
             return;
         }
-        if (event.getEventType() == AccessibilityEvent.TYPE_WINDOWS_CHANGED
-                && (event.getWindowChanges() & AccessibilityEvent.WINDOWS_CHANGE_REMOVED) != 0) {
-            ids.removed(event.getWindowId());
-        }
         int display = event.getDisplayId();
         long now = SystemClock.elapsedRealtime();
         for (A11yWatch watch : watches) {
