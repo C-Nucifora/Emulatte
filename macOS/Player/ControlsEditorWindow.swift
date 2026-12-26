@@ -78,14 +78,16 @@ final class ControlsEditorWindow: NSObject, NSWindowDelegate, NSMenuItemValidati
   ///   - document: the saved controls and any changes a forced close left unsaved.
   ///   - input: the Android window that supplies pointer gestures.
   ///   - displaySize: the display's size in pixels.
+  ///   - availability: follows the game window while this editor is open.
   ///   - onSaved: gets each saved profile and whether it was saved during placement.
   init(
     document: ProfileDocument, input: InputView, displaySize: CGSize,
-    toggleKey: UInt16 = ControlsEvents.toggleKey,
+    availability: PlacementAvailability, toggleKey: UInt16 = ControlsEvents.toggleKey,
     onSaved: @escaping @MainActor (ControlProfile, Bool) -> Void
   ) {
     model = ControlsEditorModel(
-      document: document, displaySize: displaySize, toggleKey: toggleKey, onSaved: onSaved)
+      document: document, displaySize: displaySize, toggleKey: toggleKey,
+      availability: availability, onSaved: onSaved)
     window = ControlsProfileWindow(
       contentViewController: NSHostingController(rootView: ControlsEditorView(model: model)))
     super.init()
@@ -112,14 +114,12 @@ final class ControlsEditorWindow: NSObject, NSWindowDelegate, NSMenuItemValidati
     }
   }
 
-  var canPlace: Bool {
-    placement == nil && recording == nil && document.pending == nil && model.draft.hasPositions
-  }
+  var canPlace: Bool { model.canPlace }
 
   func place() {
     guard canPlace, let input = model.input, let display = input.window,
-      let content = display.contentView, display.attachedSheet == nil
-    else { return show() }
+      let content = display.contentView
+    else { return }
     window.makeFirstResponder(nil)
     model.stopCapture()
     model.endDrag()
@@ -235,6 +235,9 @@ final class ControlsEditorWindow: NSObject, NSWindowDelegate, NSMenuItemValidati
   func windowShouldClose(_ sender: NSWindow) -> Bool {
     confirmClose { [weak self] in self?.window.performClose(nil) }
   }
+
+  func windowWillBeginSheet(_ notification: Notification) { model.hasEditorSheet = true }
+  func windowDidEndSheet(_ notification: Notification) { model.hasEditorSheet = false }
 
   func windowDidResignKey(_ notification: Notification) {
     model.stopCapture()

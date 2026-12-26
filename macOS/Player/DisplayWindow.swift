@@ -54,10 +54,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
   var canEditGameControls: Bool {
     launched && !closing && !paused && input.sourceSize != .zero
   }
-  var canPlaceGameControls: Bool {
-    launched && !closing && !paused && !streamFailing && input.pictureSize != .zero
-      && window.attachedSheet == nil && controls.canPlace
-  }
+  var canPlaceGameControls: Bool { controls.canPlace }
   var canToggleGameControls: Bool {
     canEditGameControls && controls.mode == .play && controls.hasControls
   }
@@ -584,6 +581,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     // TouchMapping rejects clicks without coordinates. Keep the keyboard,
     // composition and controller active while the next picture arrives.
     input.isInputEnabled = controls.mode.acceptsInput(active: active)
+    controls.availability.hasLivePicture = launched && input.isInputEnabled && input.pictureSize != .zero
     let previous = inputWait.deadline
     if let gap = inputWait.update(
       visible: visible, active: active, inputReady: ready, cause: cause, key: window.isKeyWindow,
@@ -802,6 +800,14 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
   func windowDidExitFullScreen(_ notification: Notification) { finishTransition(.windowed) }
   func windowDidFailToEnterFullScreen(_ window: NSWindow) { finishTransition(.windowed) }
   func windowDidFailToExitFullScreen(_ window: NSWindow) { finishTransition(.fullScreen) }
+  func windowWillBeginSheet(_ notification: Notification) {
+    controls.availability.hasGameSheet = true
+  }
+
+  func windowDidEndSheet(_ notification: Notification) {
+    controls.availability.hasGameSheet = false
+  }
+
   func windowDidBecomeKey(_ notification: Notification) {
     focusContent()
     if inputWait.showing { updateMessage() }
@@ -857,6 +863,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     guard !closing else { return }
     let savePlacement = window.finishPlacement()
     closing = true
+    controls.availability.hasLivePicture = false
     waitTask?.cancel()
     NSWorkspace.shared.notificationCenter.removeObserver(self)
     accessibilityWatch?.stop()

@@ -14,7 +14,7 @@ struct ControlsEditorView: View {
             Text("Line up the controls with the game in its window.")
               .font(.callout)
             Button("Place in Game…") { model.placeInGame?() }
-              .disabled(!model.draft.hasPositions)
+              .disabled(!model.canPlace)
           }
           .padding(8)
           ControlsEditorCanvas(model: model)
