@@ -3,6 +3,7 @@ package org.local.emulatte.lab
 import android.content.Context
 import android.os.Build
 import android.os.Bundle
+import android.util.Log
 import android.text.InputType
 import android.text.method.PasswordTransformationMethod
 import android.view.SurfaceControlViewHost
@@ -25,6 +26,13 @@ class LabActivity : ComponentActivity() {
     private val signup get() = intent.getBooleanExtra("signup", false)
     private val form get() = intent.getIntExtra("form", 0)
 
+    private fun trace(step: String) {
+        if (Log.isLoggable("EmulatteLab", Log.DEBUG)) {
+            val panel = display ?: return
+            Log.d("EmulatteLab", "${panel.displayId} fixture $step")
+        }
+    }
+
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         if (Build.TYPE !in listOf("eng", "userdebug")) {
@@ -33,7 +41,10 @@ class LabActivity : ComponentActivity() {
         }
         val mode = intent.getStringExtra("case") ?: "native"
         when (mode) {
-            "compose" -> setContent { ComposeForm(revealed, animated, signup, form) }
+            "compose" -> {
+                trace("compose")
+                setContent { ComposeForm(revealed, animated, signup, form, ::trace) }
+            }
             "compose-list" -> setContent { PasswordList() }
             "tree" -> setContentView(treeDetails(this))
             "web", "web-list" -> {
@@ -46,7 +57,10 @@ class LabActivity : ComponentActivity() {
                     loadUrl("file:///android_asset/lab.html#$flags")
                 })
             }
-            "nested" -> setContentView(embedded(this, 2))
+            "nested" -> {
+                trace("nested")
+                setContentView(embedded(this, 2))
+            }
             "large" -> setContentView(column(this).apply {
                 // Visible, independent views near the guest's one MiB snapshot text budget.
                 repeat(240) { row ->
@@ -120,6 +134,7 @@ class LabActivity : ComponentActivity() {
                 val root = if (depth == 1) nativeForm(context) else embedded(context, depth - 1)
                 host.setView(root, width, height)
                 setChildSurfacePackage(requireNotNull(host.surfacePackage))
+                trace(if (depth == 1) "inner" else "outer")
             }
             override fun surfaceDestroyed(holder: SurfaceHolder) {
                 child?.let { if (hosts.remove(it)) it.release() }

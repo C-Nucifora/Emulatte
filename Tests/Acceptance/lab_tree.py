@@ -48,11 +48,12 @@ def tree(cases):
     with cases.live() as watch:
         # The Compose controls can appear after the platform views.
         watch.wait_for(lambda: any("Delivery" in (n.get("value"), n.get("label"))
-                                   for n in watch.nodes.values()))
+                                   for n in watch.nodes.values()), "Delivery tab")
         with watch.changed:
             node, action = check_tree(watch.nodes)
         watch.command(dict(node=node, action=dict(id=action)))
-        watch.wait_for(lambda: any(n.get("value") == "Opened terms" for n in watch.nodes.values()))
+        watch.wait_for(lambda: any(n.get("value") == "Opened terms" for n in watch.nodes.values()),
+                       "terms link result")
         timings = measure(cases, watch.grant)
     cases.emit(event="tree", truncated=True, heading=True, paneTitle=True, containerTitle=True,
                error=True, labeledBy=True, roleDescription=True, links=2, activated=True,
