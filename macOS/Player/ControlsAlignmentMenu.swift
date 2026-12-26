@@ -21,6 +21,11 @@ struct ControlsSnapping {
 final class ControlsAlignmentMenu: NSObject, NSMenuDelegate {
   private let snapping: ControlsSnapping
   private let align = NSMenuItem(title: "Align Controls", action: nil, keyEquivalent: "")
+  private let axes = NSMenu(title: "Align Controls")
+  private let choices: [(ControlAxis, NSMenu)] = [
+    (.row, NSMenu(title: "Match Row With")),
+    (.column, NSMenu(title: "Match Column With")),
+  ]
   private let snap = NSMenuItem(title: "Snap to Controls", action: nil, keyEquivalent: "")
   private let currentWindow: @MainActor () -> NSWindow?
 
@@ -37,6 +42,9 @@ final class ControlsAlignmentMenu: NSObject, NSMenuDelegate {
     snap.target = self
     snap.action = #selector(toggleSnapping)
     game.addItem(snap)
+    for (_, menu) in choices {
+      axes.addItem(withTitle: menu.title, action: nil, keyEquivalent: "").submenu = menu
+    }
     game.addItem(align)
   }
 
@@ -51,46 +59,71 @@ final class ControlsAlignmentMenu: NSObject, NSMenuDelegate {
   }
 
   @objc private func toggleSnapping() {
-    snapping.enabled.toggle()
-    snap.state = snapping.enabled ? .on : .off
+    // Another launcher can write the preference while this menu is open.
+    let enabled = snap.state != .on
+    snapping.enabled = enabled
+    snap.state = enabled ? .on : .off
   }
 
   func menuNeedsUpdate(_ menu: NSMenu) {
     snap.state = snapping.enabled ? .on : .off
-    align.submenu = nil
-    align.isEnabled = false
+    let targets = alignmentTargets()
+    // AppKit and Accessibility can still be tracking the same menu items.
+    for (axis, submenu) in choices {
+      while submenu.numberOfItems > targets.count {
+        submenu.removeItem(at: submenu.numberOfItems - 1)
+      }
+      let existing = submenu.items
+      for (index, target) in targets.enumerated() {
+        let item: NSMenuItem
+        if index < existing.count {
+          item = existing[index]
+          if item.title != target.title { item.title = target.title }
+        } else {
+          item = submenu.addItem(
+            withTitle: target.title, action: #selector(match(_:)), keyEquivalent: "")
+          item.target = self
+        }
+        let guide = ControlGuide(axis, reference: target.id)
+        if item.representedObject as? ControlGuide != guide { item.representedObject = guide }
+      }
+    }
+    if targets.isEmpty {
+      align.submenu = nil
+    } else if align.submenu == nil {
+      align.submenu = axes
+    }
+    align.isEnabled = !targets.isEmpty
+  }
+
+  private func alignmentTargets() -> [(id: String, title: String)] {
     guard let editor, let moving = editor.selected,
       moving.alignmentCenter(aspect: editor.aspect) != nil
-    else { return }
+    else { return [] }
 
     let controls = editor.draft.controls.filter { $0.alignmentCenter(aspect: editor.aspect) != nil }
-    guard controls.count > 1 else { return }
     let names = controls.map { ControlsEditorNames.handle(.body, of: $0) }
-    let titles = controls.indices.map { index in
-      let name = names[index]
-      guard names.firstIndex(of: name) != names.lastIndex(of: name),
-        let point = controls[index].alignmentCenter(aspect: editor.aspect)
-      else { return name }
-      return "\(name) (\(ControlsEditorNames.position(point)))"
-    }
-    let axes = NSMenu(title: align.title)
-    for axis in ControlAxis.allCases {
-      let title = axis == .row ? "Match Row With" : "Match Column With"
-      let choices = NSMenu(title: title)
-      for index in controls.indices where controls[index].id != moving.id {
-        var label = titles[index]
-        if titles.firstIndex(of: label) != titles.lastIndex(of: label) {
-          label += " — \(index + 1)"
-        }
-        let item = choices.addItem(
-          withTitle: label, action: #selector(match(_:)), keyEquivalent: "")
-        item.target = self
-        item.representedObject = ControlGuide(axis, reference: controls[index].id)
+    let counts = Dictionary(grouping: names, by: { $0 }).mapValues(\.count)
+    var targets: [(id: String, title: String)] = []
+    for (index, control) in controls.enumerated() where control.id != moving.id {
+      var title = names[index]
+      if counts[title, default: 0] > 1, let point = control.alignmentCenter(aspect: editor.aspect) {
+        title += " (\(ControlsEditorNames.position(point)))"
       }
-      axes.addItem(withTitle: title, action: nil, keyEquivalent: "").submenu = choices
+      targets.append((control.id, title))
     }
-    align.submenu = axes
-    align.isEnabled = true
+
+    // Rounded positions can be identical. Number only those menu entries.
+    let collisions = Dictionary(grouping: targets, by: { $0.title }).mapValues(\.count)
+    var numbers: [String: Int] = [:]
+    for index in targets.indices {
+      let title = targets[index].title
+      if collisions[title, default: 0] > 1 {
+        numbers[title, default: 0] += 1
+        targets[index].title += " [\(numbers[title, default: 0])]"
+      }
+    }
+    return targets
   }
 
   @objc private func match(_ item: NSMenuItem) {
