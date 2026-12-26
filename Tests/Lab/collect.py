@@ -13,8 +13,8 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 GRADLE = "gradle-8.11.1"
 DIGEST = "f397b287023acdba1e9f6fc5ea72d22dd63669d59ed4a289a29b1a76eee151c6"
-APKS = ("EmulatteLab.apk", "EmulatteGuestService-lab.apk", "EmulatteProbe.apk",
-        "VdmRedaction.apk", "gate/EmulatteGuestService-vdm.apk")
+APKS = ("EmulatteLab.apk", "EmulattePacingGame.apk", "EmulatteGuestService-lab.apk",
+        "EmulatteProbe.apk", "VdmRedaction.apk", "gate/EmulatteGuestService-vdm.apk")
 
 
 def sha256(path):
@@ -50,17 +50,23 @@ def fixture(work):
         for name in ("settings.gradle", "build.gradle", "gradle.properties"):
             project.mkdir(exist_ok=True)
             shutil.copyfile(HERE / name, project / name)
-        shutil.copytree(HERE / "src", project / "src")
+        for name in ("src", "game/src"):
+            shutil.copytree(HERE / name, project / name)
+        shutil.copyfile(HERE / "game/build.gradle", project / "game/build.gradle")
         env = dict(os.environ, ANDROID_USER_HOME=str(folder / "android"))
         subprocess.run([folder / GRADLE / "bin/gradle", "--no-daemon", "assembleDebug"],
                        env=env, cwd=project, check=True)
-        apk, = (project / "build/outputs/apk/debug").glob("*.apk")
-        subprocess.run([tools / "apksigner", "verify", apk], check=True)
-        report = subprocess.check_output([tools / "aapt2", "dump", "permissions", apk], text=True)
-        if report.splitlines() != ["package: org.local.emulatte.lab",
-                                   "uses-permission: name='android.permission.POST_NOTIFICATIONS'"]:
-            raise ValueError("Unexpected lab package or permission")
-        shutil.copyfile(apk, work / "EmulatteLab.apk")
+        for module, name, expected in (
+            (project, "EmulatteLab.apk", ["package: org.local.emulatte.lab",
+                                          "uses-permission: name='android.permission.POST_NOTIFICATIONS'"]),
+            (project / "game", "EmulattePacingGame.apk", ["package: org.local.emulatte.lab.game"]),
+        ):
+            apk, = (module / "build/outputs/apk/debug").glob("*.apk")
+            subprocess.run([tools / "apksigner", "verify", apk], check=True)
+            report = subprocess.check_output([tools / "aapt2", "dump", "permissions", apk], text=True)
+            if report.splitlines() != expected:
+                raise ValueError(f"Unexpected package or permission in {name}")
+            shutil.copyfile(apk, work / name)
 
 
 def collect(work, revision):
