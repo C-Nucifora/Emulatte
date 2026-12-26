@@ -776,6 +776,7 @@ struct InstanceStoreTests {
         }
       }
       #expect(failure?.message.contains("sharing are off") == true)
+      #expect(failure?.message.contains("full volume and unmuted") == true)
       for key in keys { #expect(defaults.stringArray(forKey: key) == []) }
       #expect(try InstanceRecord.read(in: entry.folder) == entry.record)
       let destination = store.support.appending(path: "Trash").appending(path: record.id.uuidString)

@@ -433,7 +433,7 @@ public struct InstanceStore: Sendable {
         return try move(folder)
       } catch {
         throw PlayerError(
-          "\(error.localizedDescription) Clipboard sharing, notifications, location and accessibility sharing are off. Match this Mac uses its defaults.")
+          "\(error.localizedDescription) Clipboard sharing, notifications, location and accessibility sharing are off. Match this Mac uses its defaults. Android sound is back at full volume and unmuted.")
       }
     }
   }

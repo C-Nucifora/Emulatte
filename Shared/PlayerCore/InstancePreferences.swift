@@ -26,7 +26,7 @@ package enum InstancePreferences {
     // Trash, even if the manager exits immediately after the move.
     guard defaults.synchronize() else {
       throw PlayerError(
-        "Emulatte couldn’t save the changes to sharing. The instance is still in place. Check its sharing settings before starting Android.")
+        "Emulatte couldn’t save the changes to sound and sharing. The instance is still in place. Check its sound and sharing settings before starting Android.")
     }
   }
 }
