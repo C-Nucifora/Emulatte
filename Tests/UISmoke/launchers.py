@@ -143,7 +143,9 @@ def walk(driver, program, output, home, stack):
     check(starts() == [first, second, first], starts())
     wait("The stopped instance's launcher quit", lambda: running["second"].poll() is not None)
 
+    # An app is open, so the manager asks as it always does.
     tool("menu", manager, "Stop Android")
+    tool("press", manager, "Stop Android")
     wait("Android stopped again", lambda: not session.exists())
     wait("The first launcher quit", lambda: running["first"].poll() is not None)
     shutil.rmtree(support / "Instances" / second)
