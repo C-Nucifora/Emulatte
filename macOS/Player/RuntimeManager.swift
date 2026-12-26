@@ -157,8 +157,7 @@ final class RuntimeManager: NSObject, ObservableObject {
   private var outputWorker: Task<Void, Never>?
   private var readOutput = false
   private var outputControl: EngineControl?
-  /// What the library says about an engine that doesn't answer.
-  private var stallMessage: String?
+  private var stallWarning = StallWarning()
   private var reportedOutputFailure = false
   private var connection: Task<Void, Never>?
   private var subscription: Task<Void, Never>?
@@ -1126,11 +1125,14 @@ final class RuntimeManager: NSObject, ObservableObject {
     let route = plan.channel.map { SessionRoutes.Registration(.passed($0), for: id.uuidString) }
     defer { withExtendedLifetime(route) {} }
     if let channel = plan.channel {
+      stallWarning.begin(id)
       host = try LauncherHost(
         session: id, owner: Self.owner(of: plan), channel: channel, control: control
       ) { [weak self] operation in
         guard let self else { return }
-        Task { @MainActor in self.engineStalled(on: operation, token: token) }
+        Task { @MainActor in
+          self.apply(self.stallWarning.report(operation, in: id, over: self.error))
+        }
       }
     }
     let session = SessionRecord(
@@ -1231,22 +1233,14 @@ final class RuntimeManager: NSObject, ObservableObject {
 
   /// Open windows may go on, so this stops nothing. The library shows it with its
   /// button to Android Runtime, where Android stops and starts.
-  private func engineStalled(on operation: AnswerWatch.Operation?, token: UUID) {
-    guard identifier == token, phase != .stopping, phase != .stopped else { return }
-    let old = stallMessage
-    stallMessage = operation?.overdueText
-    if let stallMessage {
-      error = stallMessage
+  private func apply(_ change: StallWarning.Change) {
+    switch change {
+    case .none: break
+    case .show(let text):
+      error = text
       onShowLibrary?()
-    } else if let old, error == old {
-      error = nil
+    case .clear: error = nil
     }
-  }
-
-  /// Nobody waits for an answer once Android stops or has ended. Other errors stay.
-  private func clearStallMessage() {
-    if let stallMessage, error == stallMessage { error = nil }
-    stallMessage = nil
   }
 
   /// Waits for as long as the engine takes to set up its devices.
@@ -1695,7 +1689,7 @@ final class RuntimeManager: NSObject, ObservableObject {
   /// Leaves the event subscription running. Android can still fill the disk while it
   /// shuts down, so `finish` ends that once the engine has gone.
   private func disconnect() {
-    clearStallMessage()
+    apply(stallWarning.end(over: error))
     outputWorker?.cancel()
     outputControl = nil
     reportedOutputFailure = false
@@ -1732,7 +1726,7 @@ final class RuntimeManager: NSObject, ObservableObject {
   private func engineExited(token: UUID, status: Int32) {
     guard identifier == token else { return }
     // Before the reason for the exit is chosen, which can be an earlier error.
-    clearStallMessage()
+    apply(stallWarning.end(over: error))
     let lastError = plan?.log?.lastError
     plan?.recordEngineExit(status: status, lastError: lastError)
     let refusal = EngineRefusal(status: status, lastError: lastError)
