@@ -160,9 +160,17 @@ func find(_ elements: [AXUIElement], matching test: (AXUIElement) -> Bool) -> AX
   }
 }
 
-func buttonNames(_ element: AXUIElement) -> [String] {
-  if let labels = buttonLabels(element) { return labels }
-  return children(element).flatMap(buttonNames)
+// AppKit names the search field's buttons differently across releases.
+func isSearchField(_ element: AXUIElement, role: String?) -> Bool {
+  role == "AXSearchField" || (role == kAXTextFieldRole
+    && attribute(element, kAXSubroleAttribute) as? String == "AXSearchField")
+}
+
+func buttonNames(_ element: AXUIElement, skipSearch: Bool = false) -> [String] {
+  let role = attribute(element, kAXRoleAttribute) as? String
+  if skipSearch && isSearchField(element, role: role) { return [] }
+  if role == kAXButtonRole { return buttonText(element) }
+  return children(element).flatMap { buttonNames($0, skipSearch: skipSearch) }
 }
 
 /// AppKit can dismiss the alert before replying to AXPress. Only a fresh
@@ -659,6 +667,7 @@ case "library-visible":
     var guide = false
     func visit(_ element: AXUIElement) {
       let role = attribute(element, kAXRoleAttribute) as? String
+      if isSearchField(element, role: role) { return }
       let row = role == kAXRowRole
       let labels = role == kAXButtonRole ? buttonText(element) : []
       if role == kAXButtonRole, labels.isEmpty,
@@ -697,10 +706,13 @@ case "app-grid":
   let apps = Set(args.dropFirst(3))
   var points: [String: [Int]] = [:]
   func visit(_ element: AXUIElement) {
-    guard let labels = buttonLabels(element) else {
+    let role = attribute(element, kAXRoleAttribute) as? String
+    if isSearchField(element, role: role) { return }
+    guard role == kAXButtonRole else {
       children(element).forEach(visit)
       return
     }
+    let labels = buttonText(element)
     let matches = apps.intersection(labels)
     guard let name = matches.first else { return }
     guard matches.count == 1, points[name] == nil else {
@@ -736,11 +748,12 @@ case "sheets":
     let sheets = windows.compactMap { window in
       find([window]) { attribute($0, kAXRoleAttribute) as? String == kAXSheetRole }
     }
-    return sheets.map(buttonNames)
+    return sheets.map { buttonNames($0) }
   }
 case "buttons":
   let windows = appWindows(pid_t(args[2])!)
-  try printList { windows.flatMap(buttonNames) }
+  let library = args.count == 4 && args[3] == "library"
+  try printList { windows.flatMap { buttonNames($0, skipSearch: library) } }
 case "enabled-button", "button-state":
   if let button = find(
     appWindows(pid_t(args[2])!),
@@ -1134,7 +1147,7 @@ case "click", "open-dialog":
     }
     Thread.sleep(forTimeInterval: 0.1)
   } while Date() < deadline
-  fail("No enabled button \(args[3]) in \(appWindows(pid).flatMap(buttonNames))")
+  fail("No enabled button \(args[3]) in \(appWindows(pid).flatMap { buttonNames($0) })")
 case "colour":
   // The middle of a captured window. Black means that it has no picture.
   guard let image = NSImage(contentsOfFile: args[2]), let data = image.tiffRepresentation,
