@@ -22,14 +22,15 @@ import java.net.InetSocketAddress;
 /** Accepts vsock connections from the host and answers one request on each. */
 final class VsockServer implements Runnable {
     private static final String TAG = "EmulatteGuestService";
-    private static final int PORT = 5701;
     private static final int BACKLOG = 128;
     private static final long RETRY_DELAY_MS = 5_000;
     private static final long DRAIN_IDLE_MS = 5_000;
 
     private final RequestHandler mHandler;
+    private final int mPort;
 
-    VsockServer(RequestHandler handler) {
+    VsockServer(RequestHandler handler, int port) {
+        mPort = port;
         mHandler = handler;
     }
 
@@ -55,9 +56,9 @@ final class VsockServer implements Runnable {
         FileDescriptor listener = Os.socket(
                 OsConstants.AF_VSOCK, OsConstants.SOCK_STREAM | OsConstants.SOCK_CLOEXEC, 0);
         try {
-            Os.bind(listener, new VmSocketAddress(PORT, OsConstants.VMADDR_CID_ANY));
+            Os.bind(listener, new VmSocketAddress(mPort, OsConstants.VMADDR_CID_ANY));
             Os.listen(listener, BACKLOG);
-            Log.i(TAG, "listening on vsock port " + PORT);
+            Log.i(TAG, "listening on vsock port " + mPort);
             while (true) {
                 accept(listener);
             }
@@ -91,7 +92,8 @@ final class VsockServer implements Runnable {
             JSONObject reply = new JSONObject().put("v", RequestHandler.VERSION);
             boolean ok = false;
             try {
-                if (mHandler.handle(in, out, reply)) {
+                GuestAccess access = GuestAccess.read(mPort, in);
+                if (mHandler.handle(access, in, out, reply)) {
                     return;
                 }
                 ok = true;

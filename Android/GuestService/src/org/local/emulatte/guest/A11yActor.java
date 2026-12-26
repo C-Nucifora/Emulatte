@@ -15,7 +15,7 @@ import java.util.Map;
 final class A11yActor {
     private A11yActor() {}
 
-    static void act(Context context, JSONObject request) throws RequestException {
+    static void act(Context context, Displays displays, JSONObject request) throws RequestException {
         long display = RequestHandler.requireInteger(request, "display");
         long id = RequestHandler.requireInteger(request, "node");
         Object action = request.opt("action");
@@ -35,7 +35,7 @@ final class A11yActor {
                 throw A11yBridge.stale();
             }
             // Refresh can wait for an app while the original session closes.
-            if (A11yBridge.require(context, grant) != bridge
+            if (!displays.stillAllowed(display) || A11yBridge.require(context, grant) != bridge
                     || !GuestApplication.sharingAllowed(context)) {
                 throw A11yBridge.stale();
             }

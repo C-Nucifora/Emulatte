@@ -29,12 +29,10 @@ final class Apps {
 
     private final Context mContext;
     private final PackageManager mPackageManager;
-    private final Displays mDisplays;
 
-    Apps(Context context, Displays displays) {
+    Apps(Context context) {
         mContext = context;
         mPackageManager = context.getPackageManager();
-        mDisplays = displays;
     }
 
     void list(JSONObject reply) throws JSONException {
@@ -60,9 +58,10 @@ final class Apps {
         reply.put("sdk", Build.VERSION.SDK_INT).put("apps", apps);
     }
 
-    void launch(String packageName, String activity, long display) throws RequestException {
+    void launch(Displays displays, String packageName, String activity, long display)
+            throws RequestException {
         GuestApplication.sharingState(mContext).require(UNLOCK_REQUIRED);
-        int displayId = mDisplays.require(display);
+        int displayId = displays.require(display);
         boolean launchable = launcherActivities(packageName).stream()
                 .anyMatch(info -> info.activityInfo.name.equals(activity));
         if (!launchable) {
@@ -75,7 +74,10 @@ final class Apps {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
                         | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
         ActivityOptions options = ActivityOptions.makeBasic().setLaunchDisplayId(displayId);
-        // Android may have locked during the display and activity lookups.
+        // The panel may have changed or Android may have locked during the activity lookup.
+        if (!displays.stillAllowed(displayId)) {
+            throw new RequestException("display is no longer available on that port");
+        }
         GuestApplication.sharingState(mContext).require(UNLOCK_REQUIRED);
         try {
             mContext.startActivity(intent, options.toBundle());

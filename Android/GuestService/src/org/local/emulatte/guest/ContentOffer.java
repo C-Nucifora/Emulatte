@@ -38,15 +38,13 @@ final class ContentOffer {
 
     private final Context mContext;
     private final PackageManager mPackageManager;
-    private final Displays mDisplays;
 
-    ContentOffer(Context context, Displays displays) {
+    ContentOffer(Context context) {
         mContext = context;
         mPackageManager = context.getPackageManager();
-        mDisplays = displays;
     }
 
-    void offer(JSONObject request) throws RequestException {
+    void offer(Displays displays, JSONObject request) throws RequestException {
         String packageName = ContentOfferPlan.validatePackageName(
                 RequestHandler.requireString(request, "package"));
         long display = RequestHandler.requireInteger(request, "display");
@@ -62,7 +60,7 @@ final class ContentOffer {
         String text = hasText ? RequestHandler.requireString(request, "text") : null;
 
         GuestApplication.sharingState(mContext).require(UNLOCK_REQUIRED);
-        int displayId = mDisplays.require(display);
+        int displayId = displays.require(display);
         requireInstalled(packageName);
 
         List<Uri> uris = null;
@@ -88,7 +86,7 @@ final class ContentOffer {
 
         ActivityOptions options = ActivityOptions.makeBasic().setLaunchDisplayId(displayId);
         // The display may have disconnected or Android may have locked during the lookups.
-        mDisplays.require(displayId);
+        displays.require(displayId);
         GuestApplication.sharingState(mContext).require(UNLOCK_REQUIRED);
         try {
             mContext.startActivity(intent, options.toBundle());

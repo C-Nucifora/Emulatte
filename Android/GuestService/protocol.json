@@ -5,6 +5,18 @@
     "reply": {"v": "integer", "ok": "boolean", "event?": "string", "error?": "string", "code?": "string"}
   },
   "unknown_operation": "unknown operation",
+  "ports": {
+    "5701": {"role": "manager", "operations": "all"},
+    "5702": {
+      "role": "window", "feature": "window-port",
+      "prefix": {"type": "uint8", "min": 1, "max": 15, "before_lease": 255},
+      "before_lease": ["list", "displays"],
+      "operations": [
+        "list", "displays", "displays.watch", "display.density", "launch", "text.attach",
+        "clipboard.get", "clipboard.set", "content.offer", "file.import", "a11y.watch", "a11y.action"
+      ]
+    }
+  },
   "operations": {
     "list": {
       "reply": {"sdk": "integer", "apps": [{"package": "string", "activity": "string", "label": "string", "category": "integer", "system": "boolean", "versionName": "string", "versionCode": "integer"}]},

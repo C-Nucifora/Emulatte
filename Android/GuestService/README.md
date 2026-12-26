@@ -1,6 +1,6 @@
 # EmulatteGuestService
 
-`EmulatteGuestService` is the Android side of Emulatte, with package name `org.local.emulatte.guest`. It is a persistent, platform-signed, privileged system app for the Android 17 Cuttlefish image. It listens on virtio-vsock port 5701 and answers the macOS app without adb.
+`EmulatteGuestService` is the Android side of Emulatte, with package name `org.local.emulatte.guest`. It is a persistent, platform-signed, privileged system app for the Android 17 Cuttlefish image. It listens on virtio-vsock ports 5701 and 5702 and answers the macOS app without adb.
 
 It lists and launches apps, reports displays and icons, installs and uninstalls apps, reports an app's details, force-stops apps, opens their pages and some general pages in Android's settings, transfers and watches clipboard text, imports, exports and hands dropped files or text to apps, mirrors some public notifications, shows one Mac folder in Android's file picker, passes Android's accessibility tree to VoiceOver, sets Android's clock, matches some Android settings to the Mac, switches its location setting and shuts Android down. It is also Android's input method, so that typing follows the Mac's keyboard.
 
@@ -45,7 +45,7 @@ File export and folder access use Android's file picker.
 
 | Component | Access | Purpose |
 | --- | --- | --- |
-| `GuestApplication` | persistent | Starts the vsock listener. |
+| `GuestApplication` | persistent | Starts both vsock listeners. |
 | `ExportPickerActivity` | not exported | Temporary, translucent activity that runs one export's file picker and holds its read grant. |
 | `UninstallPromptActivity` | not exported | Temporary, translucent activity that holds one uninstall confirmation, so closing the connection can remove it. |
 | `MacFolderProvider` | exported, requires `MANAGE_DOCUMENTS`, grants URI permissions | Shows the shared Mac folder through the Storage Access Framework. |
@@ -72,7 +72,7 @@ File export and folder access use Android's file picker.
 
 - Android honours `android:persistent` for system apps only. A sideloaded copy would not get the same lifetime.
 - The service starts after user 0 unlocks, so connections fail during early boot. The Mac gives each startup `list` attempt 10 seconds. After a timeout, an unavailable service or an expected connection error, it waits 500 ms and tries again. Startup has no overall deadline.
-- If the vsock listener fails, the service tries to open it again after 5 seconds.
+- If either vsock listener fails, the service tries to open it again after 5 seconds.
 - It runs only as user 0. On a headless system user image it would not see the foreground user's apps.
 - The listener and connection threads catch every `Throwable`. A crash-looping persistent app can lead RescueParty to prompt for a factory reset.
 - A process restart drops open connections, including the folder share, display, clipboard and notification watches, accessibility streams, and pickers. On startup the service abandons leftover install sessions and turns off an accessibility service that the last run left on.
@@ -185,6 +185,89 @@ Do not half-close a connection during an operation. The guest treats it as a dis
 | `location.set` | `enabled` | none |
 | `shutdown` | none | none |
 
+### Window connections
+
+Both listeners require the host CID. Port 5701 accepts every operation in the
+build, including the optional virtual device operations. It reads v1 directly.
+The manager checks `image.info` there for `window-port` in `image.features`.
+If an older guest lacks the word, the manager requests manager connections
+for launchers too and reports the missing isolation in diagnostics. A connection
+failure on an image advertising the feature must never trigger that fallback.
+
+On 5702 the engine writes one unsigned byte before forwarding the client's
+v1 stream. The manager supplies it in the connection record. The engine chooses
+the listener by role regardless of the client's `CONNECT` number. Neither a
+JSON field nor a subsequent byte can change that choice.
+
+- **255** permits only `list` and `displays`. The launcher checks its activity
+  and finds occupied panels before acquiring a lease. This connection cannot
+  gain privileges later.
+- **1 through 15** identify the leased physical display port. Android display
+  IDs can change. The guest filters both display replies and watch events by
+  physical port. It checks `text.attach` and `display.density` against the
+  pinned port and resolves every requested display ID against the currently
+  enabled panels. A lost mapping stops accessibility delivery. The manager
+  must close the window's connections when its lease ends.
+- All other bytes are invalid. A disallowed operation gets `unknown operation`
+  without a code before the guest reads its arguments. A display mismatch
+  gets the same refusal. As on 5701, the guest drains and closes after an
+  error. Ask the private link for a fresh descriptor for the next request.
+
+A developer engine with a named socket lets a lab client send `CONNECT 5702`
+and supply the byte itself. Anyone with access to that socket can also select
+5701. This is why the release engine must have no named listeners. A starter
+that passes window connections must have the engine supply the byte exactly once.
+
+The two ports share the same handlers, lock checks, consent, password rules
+and size limits. The clipboard and Downloads are shared Android resources.
+A lease does not make them private to a display. Accessibility still needs a
+live grant from the manager. The list below matches [protocol.json](protocol.json).
+The call sites are in [macOS/Player](../../macOS/Player) unless a helper is
+named. A **No** row identifies the manager path. `WindowControls` sends
+engine input and needs no extra guest operation.
+
+| Operation | 5702 | Mac call site |
+| --- | --- | --- |
+| `list` | Before and after lease | `LauncherDelegate.swift:93` checks the activity |
+| `image.info` | No | `RuntimeManager.swift:795` reads image features |
+| `displays` | Before and after lease | `LauncherDelegate.swift:97` finds occupied ports, `DisplayWindow.swift:320` confirms the panel |
+| `displays.watch` | Leased | `DisplayWindow.swift:410` follows panel changes |
+| `display.density` | Leased | `DisplayWindow.swift:344,490` sets the scale |
+| `launch` | Leased | `DisplayWindow.swift:349` opens or reopens the app |
+| `icon` | No | `LibraryLaunchers.swift:39` writes launcher icons |
+| `install` | No | `LibraryModel.swift:365` installs an archive |
+| `uninstall` | No | `AppInfoActions.swift:115` removes an app |
+| `app.info` | No | `AppInfoSheet.swift:61` reads app details |
+| `app.stop` | No | `AppInfoActions.swift:118` stops an app |
+| `app.settings` | No | `AppInfoActions.swift:75,77` opens app settings |
+| `app.clear.request` | No | `AppInfoActions.swift:79` requests data removal |
+| `settings.open` | No | `AppInfoActions.swift:73` opens Android settings |
+| `location.set` | No | `LocationFeed.swift:136` switches location |
+| `obb.list` | No | `AppGameData.swift:31` lists game data |
+| `obb.import` | No | `LibraryModel.swift:365` via `GuestObb.swift:37` imports game data |
+| `obb.remove` | No | `AppGameData.swift:71` removes game data |
+| `clipboard.get` | Leased | `DisplayWindow.swift:560` via `TextTransfer.swift:30` copies from Android |
+| `clipboard.set` | Leased | `DisplayWindow.swift:560` via `TextTransfer.swift:28` copies to Android |
+| `clipboard.watch` | No | `ClipboardSync.swift:57` starts automatic sync |
+| `content.offer` | Leased | `DropView.swift:52` via `GuestOffer.swift:68` delivers a drop |
+| `clock.set` | No | `RuntimeManager.swift:780` starts clock sync |
+| `host.state` | No | `RuntimeManager.swift:783` starts settings sync |
+| `file.import` | Leased | `DropView.swift:52` via `GuestOffer.swift:36–38` saves a file before offering it |
+| `diagnostics.log` | No | `DiagnosticsView.swift:48` requests Android logs |
+| `file.export` | No | `FileTransfers.swift:164` receives a picked file |
+| `folder.attach` | No | `SharedFolder.swift:89` shares a Mac folder |
+| `notifications.status` | No | `NotificationRelay.swift:133` checks access |
+| `notifications.request` | No | `NotificationRelay.swift:138` requests access |
+| `notifications.watch` | No | `NotificationRelay.swift:207` mirrors notifications |
+| `notifications.open` | No | `NotificationRelay.swift:461` opens a notification |
+| `notifications.dismiss` | No | `NotificationRelay.swift:405` dismisses a notification |
+| `text.attach` | Leased | `DisplayWindow.swift:108` connects the window's input method |
+| `a11y.status` | No | `LibraryModel.swift:151` via `AccessibilitySession.swift:93` checks consent |
+| `a11y.connect` | No | `LibraryModel.swift:151` via `AccessibilitySession.swift:108` opens a grant |
+| `a11y.watch` | Leased | `DisplayWindow.swift:187` via `AccessibilityWatch.swift:79` reads the tree |
+| `a11y.action` | Leased | `DisplayWindow.swift:187` via `AccessibilityWatch.swift:48` acts on a node |
+| `shutdown` | No | `RuntimeManager.swift:1123` stops Android |
+
 ### Virtual windows
 
 Only images built with the [virtual window option](vdm/README.md) advertise `vdm` in
@@ -247,10 +330,11 @@ The [ranchu composer](https://android.googlesource.com/device/generic/goldfish/+
 
 ### Image identity
 
-`image.info` takes no arguments. The Mac calls `GuestClient.imageInfo()`. The reply's `image` object contains only build metadata, so the service can return it while locked. `features` lists the space-separated words in `ro.emulatte.features` as a JSON array. A missing property gives `[]`. Older guests omit the field. Ignore unknown words.
+`image.info` takes no arguments. The Mac calls `GuestClient.imageInfo()`. The reply's `image` object contains only build metadata, so the service can return it while locked. `features` lists the space-separated words in `ro.emulatte.features` as a JSON array. This service adds `window-port` even if the property is missing. Older guests may omit the field. Ignore unknown words.
 
 | Word | What the image includes |
 | --- | --- |
+| `window-port` | The guest service supports [window connections](#window-connections) on 5702 |
 | `external-camera` | The external camera configuration in `vendor/etc` |
 | `keyboard` | Both input method files for Emulatte Keyboard |
 | `virtio-balloon` | An init command to load `virtio_balloon.ko` |
@@ -265,7 +349,7 @@ The other fields are strings, including `sdk`. A missing property gives an empty
 | `revision` | `ro.emulatte.revision` |
 | `payloadSHA256` | `ro.emulatte.payload_sha256` |
 | `stockBuild` | `ro.emulatte.stock_build` |
-| `features` | `ro.emulatte.features` |
+| `features` | `ro.emulatte.features` plus the service capability `window-port` |
 | `fingerprint` | `ro.build.fingerprint` |
 | `release` | `ro.build.version.release` |
 | `sdk` | `ro.build.version.sdk` |

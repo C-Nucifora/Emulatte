@@ -2,6 +2,7 @@ package android.content;
 
 public class Context {
     public static final int MODE_PRIVATE = 0;
+    public final android.hardware.display.DisplayManager displays = new android.hardware.display.DisplayManager();
     public final ContentResolver resolver = new ContentResolver();
     public final SharedPreferences prefs = new SharedPreferences();
 
@@ -11,6 +12,6 @@ public class Context {
     public String getPackageName() { return "org.local.emulatte.guest"; }
 
     public <T> T getSystemService(Class<T> type) {
-        return type.cast(new android.hardware.display.DisplayManager());
+        return type.cast(displays);
     }
 }
