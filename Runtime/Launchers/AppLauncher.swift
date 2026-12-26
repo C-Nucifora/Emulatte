@@ -130,13 +130,13 @@ public enum AppLauncher {
     return changed
   }
 
-  /// Whether this app has a launcher's folder, in whatever state.
+  /// Whether this app has a launcher, in whatever state.
   public static func exists(for app: LauncherApp, in directory: URL) -> Bool {
     guard
       let identity = try? LauncherIdentity(
         owner: app.owner, package: app.package, activity: app.activity)
     else { return false }
-    return FileManager.default.fileExists(atPath: directory.appending(path: identity.key).path)
+    return !bundles(inFolder: directory.appending(path: identity.key)).isEmpty
   }
 
   /// Deletes the launcher of an uninstalled app. Leaves anything Emulatte did
@@ -166,32 +166,76 @@ public enum AppLauncher {
     return (identity.bundleIdentifier, identity.package + "/" + identity.activity)
   }
 
-  /// Every launcher in `directory` that says which Android it belongs to.
+  /// The launchers in `directory`, and how many bundles there are in all.
   public static func installed(in directory: URL) -> InstalledLaunchers {
-    InstalledLaunchers(bundles(in: directory).compactMap { try? LauncherBundle.item(at: $0) })
+    let bundles = bundles(in: directory).filter {
+      isKey($0.deletingLastPathComponent().lastPathComponent)
+    }
+    return InstalledLaunchers(
+      bundles.compactMap { try? LauncherBundle.item(at: $0) }, total: bundles.count)
+  }
+
+  public struct Sweep: Sendable {
+    public let removed: [URL]
+    /// Everything else that is no launcher of an instance. Emulatte can't tell
+    /// what it is, or couldn't move it.
+    public let left: [URL]
   }
 
   /// Moves launchers from before they belonged to an instance to the Trash.
-  /// Returns their IDs, so their window placements can go as well.
-  public static func trashUnbound(in directory: URL) -> [(bundleID: String, appID: String)] {
-    bundles(in: directory).compactMap { url in
-      guard let ids = try? LauncherBundle.unbound(at: url),
-        (try? FileManager.default.trashItem(at: url, resultingItemURL: nil)) != nil
-      else { return nil }
-      // Fails if something else is in the folder, which stays.
-      rmdir(url.deletingLastPathComponent().path)
-      return ids
+  ///
+  /// `forget` clears what is kept for a launcher elsewhere. It goes first, so
+  /// that after any failure the bundle is still there for the next try.
+  public static func trashUnbound(
+    in directory: URL, forget: (_ bundleID: String, _ appID: String) throws -> Void
+  ) -> Sweep {
+    var removed: [URL] = []
+    var left: [URL] = []
+    guard (try? FileStatus(directory))?.kind == S_IFDIR else { return Sweep(removed: [], left: []) }
+    for name in names(in: directory) where name != ".DS_Store" {
+      let folder = directory.appending(path: name)
+      let apps = bundles(inFolder: folder)
+      if apps.contains(where: { (try? LauncherBundle.item(at: $0)) != nil }) { continue }
+      var isDone = false
+      for app in apps {
+        guard let identity = try? LauncherBundle.unbound(at: app),
+          let locked = try? LockedFolder(for: identity, in: directory, create: false)
+        else { continue }
+        defer { locked.unlock() }
+        // Look again under the lock, which also proved that the folder is ours.
+        guard (try? LauncherBundle.unbound(at: app))?.key == identity.key,
+          (try? forget(identity.bundleIdentifier, identity.package + "/" + identity.activity))
+            != nil,
+          (try? FileManager.default.trashItem(at: app, resultingItemURL: nil)) != nil
+        else { continue }
+        removed.append(app)
+        locked.removeIfEmpty()
+        isDone = true
+      }
+      if !isDone { left.append(folder) }
     }
+    return Sweep(removed: removed, left: left)
+  }
+
+  private static func isKey(_ name: String) -> Bool {
+    name.utf8.count == 32
+      && name.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+  }
+
+  private static func names(in folder: URL) -> [String] {
+    (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+  }
+
+  /// Never looks through a link, which could lead to anybody's apps.
+  private static func bundles(inFolder folder: URL) -> [URL] {
+    guard (try? FileStatus(folder))?.kind == S_IFDIR else { return [] }
+    return names(in: folder).filter { $0.hasSuffix(".app") && !$0.hasPrefix(".") }
+      .map { folder.appending(path: $0) }
   }
 
   private static func bundles(in directory: URL) -> [URL] {
-    func names(in folder: URL) -> [String] {
-      (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
-    }
-    return names(in: directory).map { directory.appending(path: $0) }.flatMap { folder in
-      names(in: folder).filter { $0.hasSuffix(".app") && !$0.hasPrefix(".") }
-        .map { folder.appending(path: $0) }
-    }
+    guard (try? FileStatus(directory))?.kind == S_IFDIR else { return [] }
+    return names(in: directory).flatMap { bundles(inFolder: directory.appending(path: $0)) }
   }
 
   /// The Android that the launcher at `url` belongs to, if `process` is running
@@ -207,7 +251,7 @@ public enum AppLauncher {
       isPlaced(url, in: directory, as: bundle.identity),
       let hash = try? bundle.verify(url), CodeSignature.isRunning(process, hash: hash)
     else { return nil }
-    return bundle.identity.owner
+    return bundle.app.owner
   }
 
   /// The key in a launcher's `Info.plist` for the Android it belongs to.
@@ -414,6 +458,14 @@ private struct LockedFolder {
       try Self.move(whole, to: destination, flags: RENAME_SWAP)
     }
     return AppLauncher.Launcher(url: destination, changed: true)
+  }
+
+  /// Fails if something else is in the folder, which then stays.
+  func removeIfEmpty() {
+    if (try? FileManager.default.contentsOfDirectory(atPath: url.path)) == [".DS_Store"] {
+      try? FileManager.default.removeItem(at: url.appending(path: ".DS_Store"))
+    }
+    rmdir(url.path)
   }
 
   func removeLauncher(of identity: LauncherIdentity, trash: Bool = false, isCurrent: () -> Bool) throws {

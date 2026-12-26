@@ -149,7 +149,8 @@
       try await withGuest(
         script: { guest in
           try guest.expectRequest([
-            "v": 1, "op": "launch", "package": "com.example.notes", "activity": ".Main",
+            "v": 1, "op": "launch", "package": "com.example.notes",
+            "activity": "com.example.notes.Main",
             "display": 2,
           ])
           try guest.reply(#"{"v":1,"ok":true}"#)

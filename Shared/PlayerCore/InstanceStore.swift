@@ -1,3 +1,5 @@
+import AppLaunchers
+
 #if canImport(Darwin)
   import Darwin
   import FileLocks
@@ -248,8 +250,13 @@ public struct InstanceStore: Sendable {
   public func shownName(of id: UUID) -> String {
     let entries = entries().filter { $0.instance != nil }
     guard let entry = entries.first(where: { $0.instance == id }) else { return "Android" }
-    let isShared = entries.contains { $0.id != entry.id && $0.name == entry.name }
-    return isShared ? "\(entry.name) · \(entry.identifier(in: entries))" : entry.name
+    // Compare what people see. A long name can lose the part that differs.
+    let shown = LauncherApp.instanceName(entry.name)
+    let isShared = entries.contains {
+      $0.id != entry.id && LauncherApp.instanceName($0.name) == shown
+    }
+    return LauncherApp.instanceName(
+      entry.name, identifier: isShared ? entry.identifier(in: entries) : nil)
   }
 
   /// Whether another instance is here than the one named.

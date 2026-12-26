@@ -4,16 +4,15 @@ import CryptoKit
 
 /// A validated package and activity pair in one Android.
 struct LauncherIdentity {
-  let owner: LauncherOwner
   let package: String
   let activity: String
   /// Stable across runs, and safe as a file name or bundle identifier part.
   let key: String
 
-  static let prefix = "org.local.emulatte.launcher.h"
-  var bundleIdentifier: String { Self.prefix + key }
+  var bundleIdentifier: String { LauncherApp.bundleID(forKey: key) }
 
-  init(owner: LauncherOwner, package: String, activity: String) throws(AppLauncherError) {
+  /// Launchers from before they belonged to an instance have no owner.
+  init(owner: LauncherOwner?, package: String, activity: String) throws(AppLauncherError) {
     let isPackage = Self.isDottedName(package) { scalar, isFirst in
       scalar.isASCII
         && (scalar.properties.isAlphabetic || (!isFirst && (scalar == "_" || "0"..."9" ~= scalar)))
@@ -27,10 +26,10 @@ struct LauncherIdentity {
     }
     guard !activity.isEmpty, isClass else { throw .invalidActivity(activity) }
 
-    self.owner = owner
     self.package = package
     self.activity = full
-    key = String(SHA256.hash(data: Data("\(owner.text)\0\(package)\0\(full)".utf8)).hex.prefix(32))
+    let parts = [owner?.text, package, full].compactMap { $0 }
+    key = String(SHA256.hash(data: Data(parts.joined(separator: "\0").utf8)).hex.prefix(32))
   }
 
   private static func isDottedName(
@@ -93,7 +92,7 @@ public struct LauncherApp: Hashable, Sendable {
   ) {
     self.owner = owner
     self.package = package
-    self.activity = activity
+    self.activity = Self.fullActivity(activity, package: package)
     self.label = label
     self.category = category
     self.versionName = versionName
@@ -101,9 +100,22 @@ public struct LauncherApp: Hashable, Sendable {
   }
 
   /// The manifest rule: `.Name` and `Name` are relative to the package.
-  static func fullActivity(_ activity: String, package: String) -> String {
+  /// Compare, record and open activities in this form only.
+  public static func fullActivity(_ activity: String, package: String) -> String {
+    if activity.isEmpty { return activity }
     if activity.hasPrefix(".") { return package + activity }
     return activity.contains(".") ? activity : "\(package).\(activity)"
+  }
+
+  public static func bundleID(forKey key: String) -> String { "org.local.emulatte.launcher.h" + key }
+
+  /// The name of an instance as a launcher shows it. `identifier` tells apart two
+  /// instances that look the same, so the name gives way to it and not the
+  /// other way round.
+  public static func instanceName(_ name: String, identifier: String? = nil) -> String {
+    let tail = identifier.map { " · " + $0 } ?? ""
+    let room = LauncherName.maximumBytes - tail.utf8.count
+    return (LauncherName.line(name, maximumBytes: room) ?? "Android") + tail
   }
 
   /// What macOS shows. The instance already sets it apart from a Mac app.
@@ -123,7 +135,7 @@ public struct LauncherApp: Hashable, Sendable {
 enum LauncherName {
   private static let fallback = "Android App"
   /// APFS allows 255 bytes of UTF-8 in one name, and `.app` takes four.
-  private static let maximumBytes = 251
+  static let maximumBytes = 251
 
   /// One line without control, direction-override or private-use characters.
   static func display(_ label: String) -> String {

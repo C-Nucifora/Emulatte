@@ -1,6 +1,7 @@
 import AppKit
 import AppLaunchers
 import PlayerCore
+import OSLog
 import PlayerWindows
 
 /// Keeps the launchers and icons in step with the apps Android lists.
@@ -23,8 +24,13 @@ extension LibraryModel {
     DispatchQueue.global(qos: .utility).async {
       guard let program = try? AppLauncher.program else { return }
       // These could open any instance, so none of them is worth repairing.
-      for old in AppLauncher.trashUnbound(in: PlayerPaths.launchers) {
-        try? Self.forgetPlacement(appID: old.appID, bundleID: old.bundleID)
+      let sweep = AppLauncher.trashUnbound(in: PlayerPaths.launchers) { bundleID, appID in
+        try Self.forgetPlacement(appID: appID, bundleID: bundleID)
+      }
+      if !sweep.left.isEmpty {
+        let names = sweep.left.map(\.lastPathComponent).sorted().joined(separator: ", ")
+        Logger(subsystem: PlayerPaths.identifier, category: "launchers")
+          .notice("Left alone in the launcher folder: \(names, privacy: .public)")
       }
       let mac = MacAppNames.installed(launchers: PlayerPaths.launchers)
       AppLauncher.repairAll(in: PlayerPaths.launchers, executable: program, mac: mac)
@@ -146,7 +152,7 @@ extension LibraryModel {
     let step = ledger.record(
       Set(apps.map(\.id)), instance: session.instance?.path, confirming: previous)
     Self.launcherLedger = ledger
-    let deleted = ledger.deleted { !FileManager.default.fileExists(atPath: $0) }
+    let deleted = ledger.deleted(where: Self.isGone)
     if case .remove(let removed, _) = step {
       pendingLauncherRemoval = removed
     } else {
@@ -182,11 +188,11 @@ extension LibraryModel {
       await findNames(for: owner)
       guard !Task.isCancelled, record.id == session.record?.id else { return }
       let named = apps.map { launcherApp($0, owner: owner) }
-      let elsewhere = installed?.launchers.count(besides: owner) ?? 0
+      let onDisk = installed?.launchers ?? InstalledLaunchers()
       guard let (automatic, missing) = try? await Self.offPool({
         let existing = Set(named.filter { AppLauncher.exists(for: $0, in: PlayerPaths.launchers) })
         let automatic = LauncherAllowance.automatic(
-          in: named, elsewhere: elsewhere, hasLauncher: existing.contains)
+          in: named, installed: onDisk, hasLauncher: existing.contains)
         return (automatic, automatic.subtracting(existing))
       }), !Task.isCancelled, record.id == session.record?.id else { return }
       // A previously skipped app may now fit, even if its icon hasn't changed.
@@ -234,6 +240,15 @@ extension LibraryModel {
     try WindowPlacementStore.forget(
       appID: appID, bundleID: bundleID, support: PlayerPaths.support, defaults: defaults
     ) { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
+  }
+
+  /// Only a folder that is certainly not there. One that can't be looked at stays.
+  private nonisolated static func isGone(_ folder: String) -> Bool {
+    let store = InstanceStore()
+    guard let id = UUID(uuidString: URL(filePath: folder).lastPathComponent),
+      store.directory(id).path == folder
+    else { return false }
+    return !store.exists(id)
   }
 
   private nonisolated static func owner(of folder: String) -> LauncherOwner? {

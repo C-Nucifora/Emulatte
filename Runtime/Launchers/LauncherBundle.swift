@@ -101,7 +101,7 @@ struct LauncherBundle {
       "NSPrincipalClass": "NSApplication",
       "PlayerActivity": identity.activity,
       "PlayerCategory": app.category,
-      AppLauncher.instanceKey: identity.owner.text,
+      AppLauncher.instanceKey: app.owner.text,
       "PlayerLabel": label,
       "PlayerPackage": identity.package,
     ]
@@ -148,17 +148,22 @@ struct LauncherBundle {
       isNamed: info[instanceNameKey] != nil)
   }
 
-  /// The IDs of a launcher from before launchers belonged to an instance, or nil
-  /// for anything else. Its folder is named after its bundle ID.
-  static func unbound(at url: URL) throws -> (bundleID: String, appID: String)? {
-    guard try FileStatus(url.appending(path: executable)) != nil, let info = try info(of: url),
-      info[AppLauncher.instanceKey] == nil,
+  /// The identity of a launcher from before launchers belonged to an instance,
+  /// or nil for anything else. The bundle's own contents have to give the name of
+  /// the folder it is in, as Emulatte made it then. Nothing here follows a link.
+  static func unbound(at url: URL) throws -> LauncherIdentity? {
+    let folder = url.deletingLastPathComponent()
+    guard url.pathExtension == "app", try FileStatus(folder)?.kind == S_IFDIR,
+      let info = try info(of: url), info[AppLauncher.instanceKey] == nil,
       let package = info["PlayerPackage"] as? String,
       let activity = info["PlayerActivity"] as? String,
-      let bundleID = info["CFBundleIdentifier"] as? String,
-      bundleID == LauncherIdentity.prefix + url.deletingLastPathComponent().lastPathComponent
+      try FileStatus(url.appending(path: "Contents/MacOS"))?.kind == S_IFDIR,
+      try FileStatus(url.appending(path: executable))?.kind == S_IFREG,
+      let identity = try? LauncherIdentity(owner: nil, package: package, activity: activity),
+      identity.key == folder.lastPathComponent,
+      info["CFBundleIdentifier"] as? String == identity.bundleIdentifier
     else { return nil }
-    return (bundleID, package + "/" + activity)
+    return identity
   }
 
   /// Compares the bundle at `url` with what would be written there now. Returns

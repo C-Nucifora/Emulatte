@@ -11,6 +11,22 @@ public struct LauncherLedger: Codable, Equatable, Sendable {
 
   public init() {}
 
+  /// Lists from before every spelling of an activity counted as one app.
+  public init(from decoder: any Decoder) throws {
+    let values = try decoder.container(keyedBy: CodingKeys.self)
+    apps = try values.decode([String: Set<String>].self, forKey: .apps).mapValues(Self.canonical)
+  }
+
+  private static func canonical(_ ids: Set<String>) -> Set<String> {
+    Set(
+      ids.map { id in
+        guard let slash = id.firstIndex(of: "/") else { return id }
+        let package = String(id[..<slash])
+        let activity = String(id[id.index(after: slash)...])
+        return package + "/" + LauncherApp.fullActivity(activity, package: package)
+      })
+  }
+
   public enum Step: Equatable, Sendable {
     case done
     case recheck(Set<String>)
@@ -28,12 +44,13 @@ public struct LauncherLedger: Codable, Equatable, Sendable {
     }
     let absent = update(listed, instance: instance)
     guard let missing else { return absent.isEmpty ? .done : .recheck(absent) }
-    let confirmed = absent.intersection(missing)
+    let confirmed = absent.intersection(Self.canonical(missing))
     return confirmed.isEmpty ? .done : .remove(confirmed, instance: instance)
   }
 
   /// Returns the apps to check again in this instance.
   public mutating func update(_ listed: Set<String>, instance: String) -> Set<String> {
+    let listed = Self.canonical(listed)
     let gone = apps[instance, default: []].subtracting(listed)
     apps[instance] = listed.union(gone)
     return gone
@@ -42,7 +59,7 @@ public struct LauncherLedger: Codable, Equatable, Sendable {
   /// Records a list from an external engine. It could be a different Android
   /// each time, so a missing app says nothing.
   public mutating func replaceAttached(_ listed: Set<String>) {
-    apps[Self.attached] = listed
+    apps[Self.attached] = Self.canonical(listed)
   }
 
   /// Forgets confirmed uninstalls and removes their launchers. Keep the claim
@@ -50,7 +67,7 @@ public struct LauncherLedger: Codable, Equatable, Sendable {
   public mutating func forget(
     _ removed: Set<String>, instance: String, removeLauncher: (String) throws -> Void
   ) {
-    for id in apps[instance, default: []].intersection(removed) {
+    for id in apps[instance, default: []].intersection(Self.canonical(removed)) {
       do {
         try removeLauncher(id)
         apps[instance]?.remove(id)

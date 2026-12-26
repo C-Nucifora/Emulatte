@@ -120,31 +120,117 @@
         }
       }
 
+      /// A launcher as Emulatte made it before launchers belonged to an instance.
+      private func plant(
+        _ app: URL, key: String, instance: String? = nil, program: Bool = true
+      ) throws {
+        let files = FileManager.default
+        let programs = app.appending(path: "Contents/MacOS")
+        try files.createDirectory(at: programs, withIntermediateDirectories: true)
+        let executable = programs.appending(path: "PlayerLauncher")
+        if program {
+          try Data().write(to: executable)
+        } else {
+          try files.createDirectory(at: executable, withIntermediateDirectories: false)
+        }
+        var info = [
+          "CFBundleIdentifier": LauncherApp.bundleID(forKey: key), "PlayerPackage": "com.example.old",
+          "PlayerActivity": "com.example.old.Main",
+        ]
+        info[AppLauncher.instanceKey] = instance
+        try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+          .write(to: app.appending(path: "Contents/Info.plist"))
+      }
+
+      private func oldKey() throws -> String {
+        try LauncherIdentity(owner: nil, package: "com.example.old", activity: ".Main").key
+      }
+
       @Test func onlyLaunchersWithoutAnInstanceAreSwept() throws {
         try withFolder { root in
-          let kept = try make(in: root).url
           let files = FileManager.default
-          func plant(_ folder: String, _ identifier: String) throws -> URL {
-            let app = root.appending(path: "\(folder)/Notes.app")
-            try files.createDirectory(
-              at: app.appending(path: "Contents/MacOS"), withIntermediateDirectories: true)
-            try Data().write(to: app.appending(path: "Contents/MacOS/PlayerLauncher"))
-            try PropertyListSerialization.data(
-              fromPropertyList: [
-                "CFBundleIdentifier": identifier, "PlayerPackage": "notes",
-                "PlayerActivity": "notes.Main",
-              ], format: .xml, options: 0
-            ).write(to: app.appending(path: "Contents/Info.plist"))
-            return app
-          }
-          let key = String(repeating: "a", count: 32)
-          let old = try plant(key, "org.local.emulatte.launcher.h" + key)
-          let unrelated = try plant("Other", "com.example.unrelated")
-          let swept = AppLauncher.trashUnbound(in: root)
-          #expect(swept.map(\.bundleID) == ["org.local.emulatte.launcher.h" + key])
-          #expect(swept.map(\.appID) == ["notes/notes.Main"])
+          let kept = try make(in: root).url
+          let key = try oldKey()
+          let old = root.appending(path: "\(key)/Old.app")
+          try plant(old, key: key)
+          try Data().write(to: old.deletingLastPathComponent().appending(path: ".DS_Store"))
+          var forgotten: [String] = []
+          let sweep = AppLauncher.trashUnbound(in: root) { forgotten += [$0, $1] }
+          #expect(forgotten == [LauncherApp.bundleID(forKey: key), "com.example.old/com.example.old.Main"])
+          #expect(sweep.removed.map(\.lastPathComponent) == ["Old.app"])
+          #expect(sweep.left.isEmpty)
           #expect(!files.fileExists(atPath: old.deletingLastPathComponent().path))
-          for url in [kept, unrelated] { #expect(files.fileExists(atPath: url.path)) }
+          #expect(files.fileExists(atPath: kept.path))
+        }
+      }
+
+      enum Impostor: CaseIterable { case link, otherFolder, damaged, folderAsProgram, linkedRoot }
+
+      @Test(arguments: Impostor.allCases)
+      func theSweepLeavesAnythingElseAlone(_ impostor: Impostor) throws {
+        try withFolder { base in
+          let files = FileManager.default
+          var root = base.appending(path: "Launchers")
+          try files.createDirectory(at: root, withIntermediateDirectories: false)
+          let key = try oldKey()
+          let app: URL
+          switch impostor {
+          case .link:
+            // Its folder has the right name, and is somebody else's.
+            app = base.appending(path: "Outside/\(key)/Old.app")
+            try plant(app, key: key)
+            try files.createSymbolicLink(
+              at: root.appending(path: key), withDestinationURL: app.deletingLastPathComponent())
+          case .otherFolder:
+            app = root.appending(path: "Mine/Old.app")
+            try plant(app, key: "Mine")
+          case .damaged:
+            app = try make(in: root).url
+            var info = try propertyList(app)
+            info[AppLauncher.instanceKey] = nil
+            try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+              .write(to: app.appending(path: "Contents/Info.plist"))
+          case .folderAsProgram:
+            app = root.appending(path: "\(key)/Old.app")
+            try plant(app, key: key, program: false)
+          case .linkedRoot:
+            app = root.appending(path: "\(key)/Old.app")
+            try plant(app, key: key)
+            root = base.appending(path: "Link")
+            try files.createSymbolicLink(
+              at: root, withDestinationURL: base.appending(path: "Launchers"))
+          }
+          let sweep = AppLauncher.trashUnbound(in: root) { bundle, _ in
+            Issue.record("Forgot \(bundle)")
+          }
+          #expect(sweep.removed.isEmpty)
+          #expect(sweep.left.count == (impostor == .linkedRoot ? 0 : 1))
+          #expect(files.fileExists(atPath: app.path))
+        }
+      }
+
+      @Test func anInterruptedSweepCanTryAgain() throws {
+        try withFolder { root in
+          let key = try oldKey()
+          let old = root.appending(path: "\(key)/Old.app")
+          try plant(old, key: key)
+          let failed = AppLauncher.trashUnbound(in: root) { _, _ in
+            throw CocoaError(.fileWriteNoPermission)
+          }
+          #expect(failed.removed.isEmpty && failed.left.map(\.lastPathComponent) == [key])
+          #expect(FileManager.default.fileExists(atPath: old.path))
+          #expect(AppLauncher.trashUnbound(in: root) { _, _ in }.removed.count == 1)
+        }
+      }
+
+      @Test func everyBundleOnDiskCounts() throws {
+        try withFolder { root in
+          _ = try make(in: root)
+          let damaged = try make(in: root, notes(package: "com.example.other")).url
+          try Data().write(to: damaged.appending(path: "Contents/Info.plist"))
+          let installed = AppLauncher.installed(in: root)
+          #expect(installed.total == 2)
+          #expect(installed.activities(of: owner).keys.sorted() == ["com.example.notes"])
         }
       }
 

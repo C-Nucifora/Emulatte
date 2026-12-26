@@ -1,4 +1,5 @@
 import AppLaunchers
+import Foundation
 import Testing
 
 @Suite("Launchers nobody asked for")
@@ -10,7 +11,18 @@ struct LauncherAllowanceTests {
   private func automatic(
     _ apps: [LauncherApp], kept: Set<LauncherApp> = [], elsewhere: Int = 0
   ) -> Set<LauncherApp> {
-    LauncherAllowance.automatic(in: apps, elsewhere: elsewhere) { kept.contains($0) }
+    let owner = LauncherOwner.instance(UUID())
+    let others = (0..<elsewhere).map {
+      InstalledLaunchers.Item(owner: owner, package: "other", activity: "A\($0)", isNamed: false)
+    }
+    // The bundles on disk include the ones to keep.
+    return LauncherAllowance.automatic(
+      in: apps, installed: InstalledLaunchers(others, total: elsewhere + kept.count)
+    ) { kept.contains($0) }
+  }
+
+  private func automatic(_ apps: [LauncherApp], installed: InstalledLaunchers) -> Set<LauncherApp> {
+    LauncherAllowance.automatic(in: apps, installed: installed) { _ in false }
   }
 
   @Test func ordinaryAppsAllGetOne() {
@@ -35,6 +47,18 @@ struct LauncherAllowanceTests {
     #expect(automatic(apps) == Set(apps.prefix(256)))
     let kept = Set(apps.suffix(300))
     #expect(automatic(apps, kept: kept) == kept)
+  }
+
+  @Test func launchersAwaitingRemovalStillCount() {
+    let owner = LauncherOwner.attached
+    func installed(_ apps: [LauncherApp]) -> InstalledLaunchers {
+      InstalledLaunchers(
+        apps.map { .init(owner: owner, package: $0.package, activity: $0.activity, isNamed: false) })
+    }
+    let gone = installed((0..<256).map { app("com.example.gone\($0)") })
+    #expect(automatic([app("com.example.new")], installed: gone) == [])
+    let entries = installed((0..<4).map { app("com.example.many", $0) })
+    #expect(automatic([app("com.example.many", 9)], installed: entries) == [])
   }
 
   @Test func allInstancesShareTheTotal() {

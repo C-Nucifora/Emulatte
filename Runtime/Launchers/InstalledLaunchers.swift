@@ -10,14 +10,27 @@ public struct InstalledLaunchers: Sendable {
     public init(owner: LauncherOwner, package: String, activity: String, isNamed: Bool) {
       self.owner = owner
       self.package = package
-      self.activity = activity
+      self.activity = LauncherApp.fullActivity(activity, package: package)
       self.isNamed = isNamed
     }
   }
 
   private let items: [Item]
+  /// Every bundle, also one that no longer says what it is.
+  let total: Int
 
-  public init(_ items: [Item] = []) { self.items = items }
+  public init(_ items: [Item] = [], total: Int? = nil) {
+    self.items = items
+    self.total = max(total ?? 0, items.count)
+  }
+
+  /// All of this Android's launchers for each package, also for apps that it
+  /// no longer lists. Their launchers stay until a second list confirms that.
+  func activities(of owner: LauncherOwner) -> [String: Set<String>] {
+    items.reduce(into: [:]) { found, item in
+      if item.owner == owner { found[item.package, default: []].insert(item.activity) }
+    }
+  }
 
   /// Whether another Android has a launcher for this package. Its icons may
   /// then need a badge.
@@ -29,17 +42,10 @@ public struct InstalledLaunchers: Sendable {
   /// launcher that exists keeps its choice, so only a new name for the instance
   /// can change what people see.
   public func naming(_ app: LauncherApp, instance: String) -> LauncherApp {
-    // Launchers record the full class name, and Android may list a short one.
-    let activity = LauncherApp.fullActivity(app.activity, package: app.package)
-    let same = items.filter { $0.package == app.package && $0.activity == activity }
+    let same = items.filter { $0.package == app.package && $0.activity == app.activity }
     let own = same.first { $0.owner == app.owner }
     var app = app
     app.instanceName = (own?.isNamed ?? !same.isEmpty) ? instance : nil
     return app
-  }
-
-  /// How many launchers belong to any other Android.
-  public func count(besides owner: LauncherOwner) -> Int {
-    items.count { $0.owner != owner }
   }
 }

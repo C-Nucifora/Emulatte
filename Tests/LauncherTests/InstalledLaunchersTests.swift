@@ -45,12 +45,4 @@ struct InstalledLaunchersTests {
     #expect(alone.naming(app(work), instance: "Office").instanceName == "Office")
     #expect(alone.sharesPackage("notes", of: work))
   }
-
-  @Test func theOtherInstancesCountTogether() {
-    let installed = InstalledLaunchers([
-      item(home), item(home, "notes.Edit"), item(work), item(.attached),
-    ])
-    #expect(installed.count(besides: home) == 2)
-    #expect(installed.count(besides: .instance(UUID())) == 4)
-  }
 }

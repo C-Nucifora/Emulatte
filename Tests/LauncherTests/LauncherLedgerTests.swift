@@ -56,6 +56,14 @@ struct LauncherLedgerTests {
     #expect(ledger.update([], instance: instance) == ["notes"])
   }
 
+  @Test func everySpellingOfAnActivityIsTheSameApp() {
+    var ledger = LauncherLedger()
+    _ = ledger.update(["notes/.Main"], instance: instance)
+    #expect(ledger.update(["notes/notes.Main"], instance: instance) == [])
+    #expect(ledger.update(["notes/Main"], instance: instance) == [])
+    #expect(ledger.update([], instance: instance) == ["notes/notes.Main"])
+  }
+
   @Test func onlyAppsMissingFromBothListsCanBeRemoved() {
     var ledger = LauncherLedger()
     _ = ledger.update(["notes", "maps", "chess"], instance: instance)
@@ -71,11 +79,11 @@ struct LauncherLedgerTests {
 
   @Test func aReturningActivityEndsTheCheckEvenIfAnotherDisappears() {
     var ledger = LauncherLedger()
-    _ = ledger.update(["notes/Main"], instance: instance)
-    let first = ledger.record(["notes/Other"], instance: instance)
-    #expect(first == .recheck(["notes/Main"]))
+    _ = ledger.update(["notes/notes.Main"], instance: instance)
+    let first = ledger.record(["notes/notes.Other"], instance: instance)
+    #expect(first == .recheck(["notes/notes.Main"]))
     let second = ledger.record(
-      ["notes/Main"], instance: instance, confirming: ["notes/Main"]
+      ["notes/notes.Main"], instance: instance, confirming: ["notes/notes.Main"]
     )
     #expect(second == .done)
   }

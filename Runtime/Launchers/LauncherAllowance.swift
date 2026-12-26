@@ -11,19 +11,23 @@ public enum LauncherAllowance {
   /// Android itself is lying. All instances share it.
   public static let total = 256
 
-  /// `hasLauncher` says which apps have one already. Those keep it, and it counts.
-  /// So does every launcher in `elsewhere`, which other instances have.
+  /// `hasLauncher` says which apps have one already. Those keep it. Every bundle
+  /// in `installed` counts, whoever it belongs to and whether or not Android
+  /// still lists its app.
   public static func automatic(
-    in listed: [LauncherApp], elsewhere: Int, hasLauncher: (LauncherApp) -> Bool
+    in listed: [LauncherApp], installed: InstalledLaunchers, hasLauncher: (LauncherApp) -> Bool
   ) -> Set<LauncherApp> {
-    let kept = listed.filter(hasLauncher)
-    var allowed = Set(kept)
-    var perPackage = Dictionary(grouping: allowed, by: \.package).mapValues(\.count)
+    guard let owner = listed.first?.owner else { return [] }
+    var allowed = Set(listed.filter(hasLauncher))
+    var total = max(installed.total, allowed.count)
+    var activities = installed.activities(of: owner)
+    for app in allowed { activities[app.package, default: []].insert(app.activity) }
     for app in listed where !allowed.contains(app) {
-      guard allowed.count + elsewhere < total else { break }
-      guard perPackage[app.package, default: 0] < Self.perPackage else { continue }
-      perPackage[app.package, default: 0] += 1
+      guard total < Self.total else { break }
+      guard activities[app.package, default: []].count < perPackage else { continue }
+      activities[app.package, default: []].insert(app.activity)
       allowed.insert(app)
+      total += 1
     }
     return allowed
   }

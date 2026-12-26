@@ -3,6 +3,7 @@
 #else
   import Glibc
 #endif
+@testable import AppLaunchers
 import Foundation
 import Testing
 
@@ -232,6 +233,27 @@ struct InstanceStoreTests {
       try FileManager.default.removeItem(at: store.directory(ids[0]))
       #expect(!store.exists(ids[0]))
       #expect(store.shownName(of: ids[1]) == "Work")
+    }
+  }
+
+  @Test func longNamesKeepWhatTellsThemApart() throws {
+    try withStore { store in
+      let ids = try ["1", "2"].map {
+        try #require(UUID(uuidString: $0 + "2345678-0000-0000-0000-000000000000"))
+      }
+      // Both differ from the other only after the part that fits.
+      let flags = String(repeating: "\u{1F1E6}\u{1F1FA}", count: 34)
+      for (id, end) in zip(ids, ["\u{1F1E9}\u{1F1EA}", "\u{1F1EB}\u{1F1F7}"]) {
+        try PlayerPaths.privateDirectory(store.directory(id))
+        try InstanceRecord(id: id, name: flags + end).write(in: store.directory(id))
+      }
+      let shown = ids.map { id in
+        var app = LauncherApp(owner: .instance(id), package: "notes", activity: ".Main", label: "Notes")
+        app.instanceName = store.shownName(of: id)
+        return app.shownName
+      }
+      #expect(Set(shown).count == 2)
+      #expect(shown[0].contains("12345678") && shown[1].contains("22345678"))
     }
   }
 
