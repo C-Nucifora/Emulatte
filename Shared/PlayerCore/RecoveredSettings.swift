@@ -353,7 +353,7 @@ package enum RecoveredSettings {
     return info
   }
 
-  private struct Copy {
+  struct Copy {
     let url: URL
     let info: stat
     // A rename updates change time even if setting the new date fails.
@@ -377,7 +377,14 @@ package enum RecoveredSettings {
     // Large preferences and renamed records count as files only.
     var bytes: Int { info.st_size > valueBytes ? 0 : Int(info.st_size) }
 
-    func remove() -> Bool {
+    static func older(_ a: Copy, _ b: Copy) -> Bool {
+      let lhs = a.rotationOrder
+      let rhs = b.rotationOrder
+      if lhs != rhs { return lhs < rhs }
+      return a.url.lastPathComponent < b.url.lastPathComponent
+    }
+
+    fileprivate func remove() -> Bool {
       guard let current = managed(url), current.st_dev == info.st_dev,
         current.st_ino == info.st_ino else { return false }
       return unlink(url.path) == 0
@@ -400,18 +407,21 @@ package enum RecoveredSettings {
       guard !name.hasPrefix("."), let info = managed(url),
         let separator = name.lastIndex(of: "-") else { return nil }
       return Copy(url: url, info: info, record: String(name[..<separator]))
-    }.sorted { $0.rotationOrder < $1.rotationOrder }
+    }
   }
 
   /// The new copy counts toward the budgets but is never a deletion candidate.
-  private static func prune(_ previous: [Copy], record: String, adding bytes: Int) {
+  static func prune(
+    _ copies: [Copy], record: String, adding bytes: Int, delete: (Copy) -> Bool = { $0.remove() }
+  ) {
+    let previous = copies.sorted(by: Copy.older)
     var counts = [record: 1]
     for copy in previous { counts[copy.record, default: 0] += 1 }
     var count = previous.count + 1
     var total = previous.reduce(bytes) { $0 + $1.bytes }
     var attempted: Set<URL> = []
     func remove(_ copy: Copy) {
-      guard attempted.insert(copy.url).inserted, copy.remove() else { return }
+      guard attempted.insert(copy.url).inserted, delete(copy) else { return }
       counts[copy.record, default: 0] -= 1
       count -= 1
       total -= copy.bytes
@@ -421,14 +431,37 @@ package enum RecoveredSettings {
       remove(copy)
     }
 
-    // Two copies per setting is a goal, not a guarantee. 65 × 2 is 130 files,
-    // and 3 × 2 × 64 MiB is 384 MiB. Give up singletons last.
+    // When both limits are exceeded, bytes decide first. Each removal also
+    // lowers the count. Stable sorting keeps the oldest first for equal sizes.
+    let largestFirst = total > folderBytes
+      ? previous.filter { $0.bytes > 0 }.sorted { $0.bytes > $1.bytes } : []
+    // Try to keep two copies per setting. Give up singletons last.
     for floor in [2, 1, 0] {
-      for copy in previous {
-        guard count > fileCount || total > folderBytes else { return }
-        if count <= fileCount && copy.bytes == 0 { continue }
-        if counts[copy.record, default: 0] > floor { remove(copy) }
+      func eligible(_ copy: Copy) -> Bool {
+        counts[copy.record, default: 0] > floor && !attempted.contains(copy.url)
       }
+
+      for copy in largestFirst {
+        let excess = total - folderBytes
+        guard excess > 0 else { break }
+        guard eligible(copy) else { continue }
+        if copy.bytes < excess {
+          // No single copy can do it. Free the most bytes with this removal.
+          remove(copy)
+        } else {
+          // Prefer the oldest copy that finishes the job. If all such copies
+          // are locked, the next eligible one will be smaller than the excess.
+          for old in previous where old.bytes >= excess && eligible(old) {
+            remove(old)
+            if total <= folderBytes { break }
+          }
+        }
+      }
+      for copy in previous {
+        guard count > fileCount else { break }
+        if eligible(copy) { remove(copy) }
+      }
+      if count <= fileCount && total <= folderBytes { return }
     }
   }
 
@@ -463,8 +496,10 @@ package enum RecoveredSettings {
       throw CocoaError(.fileWriteInvalidFileName)
     }
     let previous = try copies(in: directory)
-    for old in previous where old.record == record && old.url.pathExtension == suffix
-      && old.info.st_size == data.count {
+    let candidates = previous.filter {
+      $0.record == record && $0.url.pathExtension == suffix && $0.info.st_size == data.count
+    }
+    for old in candidates.sorted(by: Copy.older) {
       if (try? matches(old.url, data: data)) == true { return (old.url, false) }
     }
     if data.count > valueBytes {
