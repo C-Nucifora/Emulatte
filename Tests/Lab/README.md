@@ -474,6 +474,11 @@ is installed, tracing is enabled and Emulatte Keyboard is active. Use just
 one watch. A keyboard callback with no display cannot identify which panel
 it belongs to.
 
+The runner uses the APKs already installed on the guest. The install
+commands in `--dry-run` are instructions for the operator. A newer fixture
+paired with a guest that predates the `identity` trace cannot prove a
+collision. Missing numbers are inconclusive even if the process changed.
+
 Before the browser, `revealed` runs a synthetic sign-in twice. No account
 or network sign-in is involved. Each run starts in a separate task. The
 runner checks the password, clicks **Sign in** and waits for **Reopen**
@@ -529,6 +534,15 @@ packages. An empty trace is inconclusive. These observations omit app text.
   the keyguard even on failure. Expect `sharing: paused` on swipe-enabled
   images. The stock image's first-boot exception can produce `sharing: allowed`
   on a forced nonsecure keyguard.
+
+  For normal Swipe, both policy values must be false. On the stock
+  image the [static overlay](../../Android/Image/overlay/EmulatteFrameworkOverlay/res/values/config.xml)
+  sets the framework value to true. Without a credential Android
+  [combines it with the stored disable bit](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/core/java/com/android/internal/widget/LockPatternUtils.java#742)
+  using OR. [Settings shows None](https://android.googlesource.com/platform/packages/apps/Settings/+/android-17.0.0_r2/src/com/android/settings/password/ChooseLockGeneric.java#956)
+  even after selecting Swipe. No user setting, system property or visible
+  Mac window overrides that resource. The helper’s one-off `force_show`
+  request leaves the policy unchanged.
 
   Cross-check on a disposable guest before running the headless case.
   Start with the display awake. Confirm user 0 and an empty credential,
