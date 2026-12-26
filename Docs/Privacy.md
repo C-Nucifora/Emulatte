@@ -64,7 +64,7 @@ The folder can also contain `kernel.log`, `console.log`, `engine.log`, older cop
 
 **Help > Collect Diagnostics** saves a ZIP where you choose. Emulatte doesn't upload it. It can contain Mac and display details, runtime settings, engine and session status, performance counters, Android release and rollback history, and up to 512 KiB from the end of each kernel, console and engine log, including older copies.
 
-The ZIP skips both logcat files. **Include Android logs** starts off. It requests up to five minutes of app, system and crash messages while Android is running and unlocked. Android may ask permission and remembers your answer for one minute. Emulatte shows up to 512 KiB of filtered text for `android.log`. You can cancel before saving.
+The ZIP skips both logcat files. **Include Android logs** starts off. It requests up to five minutes of app, system and crash messages while Android is running and unlocked. Android may ask permission and remembers your answer for one minute. Wait a minute after each request before collecting Android logs again. Time asleep does not count. If you try sooner, you can still save the other diagnostics. Emulatte shows up to 512 KiB of filtered text for `android.log`. You can cancel before saving.
 
 Crash summaries and Android package names are separate options. Including package names keeps more lines about apps, websites and files. Filters can miss messages and secrets. Review every file before sharing.
 

@@ -80,7 +80,7 @@ class SchemaTests(unittest.TestCase):
 
     def test_log_is_an_unlocked_download_without_arguments(self):
         self.assertEqual(OPERATIONS["diagnostics.log"],
-                         {"reply_bytes": True, "codes": ["locked"], "lock": "unlocked"})
+                         {"reply_bytes": True, "codes": ["locked", "log_cooldown"], "lock": "unlocked"})
 
     def test_every_lock_refusal_has_a_code(self):
         self.assertEqual([name for name, op in (OPERATIONS | VDM).items() if op["lock"] == "unlocked"
