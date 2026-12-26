@@ -57,16 +57,33 @@ final class InstanceUpdates: ObservableObject {
     return await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
   }
 
+  @Published private(set) var supportsSound = false
+  private var soundProbe: Task<Void, Never>?
+
+  // A different engine can add or remove sound controls. Leave the instance
+  // and its update notices alone when only the executable changes.
+  func checkSoundSupport() {
+    soundProbe?.cancel()
+    supportsSound = false
+    let settings = session.settings
+    guard settings.mode == .managed, settings.selection != nil else { return }
+    soundProbe = Task {
+      let supported = await Task.detached {
+        (try? settings.instanceTools()?.features.contains(OutputLevel.feature)) == true
+      }.value
+      guard !Task.isCancelled else { return }
+      supportsSound = supported
+    }
+  }
+
   /// Asks the engine about the instance. Call it when the app opens, when the
   /// settings name another instance, and after anything that can change the state.
-  func refresh() { refresh(engineChanged: false) }
-
-  func refresh(engineChanged: Bool) {
+  func refresh() {
     // An exit or a revert reads its own result before following a new selection.
     guard !busy else { return }
     reading?.cancel()
     let settings = boot?.settings ?? session.settings
-    if engineChanged || snapshot?.id != target || !settings.isConfigured {
+    if snapshot?.id != target || !settings.isConfigured {
       snapshot = nil
       problem = nil
       notice = nil
@@ -76,6 +93,10 @@ final class InstanceUpdates: ObservableObject {
     reading = Task { [weak self, source = session.imageSetup?.source, plan = boot?.plan] in
       let result = await Self.read(id, settings, source, running: plan)
       guard let self, !Task.isCancelled, self.target == id else { return }
+      if self.session.settings.executable == settings.executable, case .success(let found) = result {
+        self.soundProbe?.cancel()
+        self.supportsSound = found?.engine.contains(OutputLevel.feature) == true
+      }
       self.take(result)
     }
   }
@@ -113,7 +134,11 @@ final class InstanceUpdates: ObservableObject {
     boot = (plan, session.settings)
     milestones = []
     bootStarted = nil
-    if let found = plan.snapshot { take(found) }
+    if let found = plan.snapshot {
+      soundProbe?.cancel()
+      supportsSound = found.engine.contains(OutputLevel.feature)
+      take(found)
+    }
     perform(flow.handle(.started(token)))
   }
 

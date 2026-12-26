@@ -54,7 +54,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
     levelWatch = nil
     if let output = session.output {
       let mute = add(output.acknowledged.muted ? "Unmute Android" : "Mute Android",
-                     #selector(toggleMute), target: self)
+                     #selector(LibraryDelegate.toggleMute))
       let slider = NSSlider(value: output.selected.gain, minValue: 0, maxValue: 1,
                             target: self, action: #selector(volume(_:)))
       slider.setAccessibilityLabel("Volume")
@@ -66,9 +66,12 @@ final class MenuBar: NSObject, NSMenuDelegate {
       item.view = row
       menu.addItem(item)
       levelWatch = session.$output.sink { [weak slider, weak mute] output in
+        slider?.isEnabled = output != nil
+        mute?.isEnabled = output != nil
         guard let output else { return }
         mute?.title = output.acknowledged.muted ? "Unmute Android" : "Mute Android"
         slider?.doubleValue = output.selected.gain
+        slider?.setAccessibilityValueDescription(output.selected.gain.formatted(.percent.precision(.fractionLength(0))))
       }
       menu.addItem(.separator())
     }
@@ -141,10 +144,6 @@ final class MenuBar: NSObject, NSMenuDelegate {
     add("About Emulatte", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), target: NSApp)
     menu.addItem(.separator())
     add("Quit Emulatte", #selector(NSApplication.terminate(_:)), target: NSApp).keyEquivalent = "q"
-  }
-
-  @objc private func toggleMute() {
-    if let output = session.output { session.changeOutput(.mute(!output.acknowledged.muted)) }
   }
 
   @objc private func volume(_ sender: NSSlider) {

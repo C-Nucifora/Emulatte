@@ -41,7 +41,7 @@ struct RuntimeView: View {
       Toggle("Mute Android", isOn: Binding(get: { level.muted }, set: { change(.mute($0)) }))
         .toggleStyle(.switch)
         .accessibilityIdentifier("androidMuted")
-      Text("Mute affects only your Mac’s speakers. Recordings keep their sound.")
+      Text("Silences Android on this Mac, including headphones.")
         .font(.callout).foregroundStyle(.secondary)
     }
   }
@@ -133,7 +133,7 @@ struct RuntimeView: View {
       if let output = session.output {
         sound(output.selected, change: session.changeOutput)
       } else if let id = stoppedInstance, let snapshot = updates.snapshot,
-        snapshot.id == id, snapshot.engine.contains(OutputLevel.feature)
+        snapshot.id == id, updates.supportsSound
       {
         sound(AndroidOutput.load(id)) { change in
           guard stoppedInstance == id else { return }

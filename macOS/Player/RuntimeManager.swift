@@ -67,11 +67,12 @@ final class RuntimeManager: NSObject, ObservableObject {
         damagedInstanceIsRemovable = false
       }
       selectHostState()
-      if settings.selection != oldValue.selection || settings.mode != oldValue.mode
-        || settings.executable != oldValue.executable,
+      if settings.selection != oldValue.selection || settings.mode != oldValue.mode,
         phase == .stopped
       {
-        updates.refresh(engineChanged: settings.executable != oldValue.executable)
+        updates.refresh()
+      } else if settings.executable != oldValue.executable, phase == .stopped {
+        updates.checkSoundSupport()
       }
     }
   }
@@ -134,6 +135,8 @@ final class RuntimeManager: NSObject, ObservableObject {
   @Published private(set) var output: AndroidOutput?
   private var outputWorker: Task<Void, Never>?
   private var readOutput = false
+  private var outputControl: EngineControl?
+  private var reportedOutputFailure = false
   private var connection: Task<Void, Never>?
   private var subscription: Task<Void, Never>?
   private var stopReason: UpdateFlow.Stop?
@@ -858,48 +861,72 @@ final class RuntimeManager: NSObject, ObservableObject {
     UserDefaults.standard.set([id.uuidString: output.acknowledged.muted], forKey: Self.speakerKey)
   }
 
+  func toggleMute() {
+    if let output { changeOutput(.mute(!output.wanted.muted)) }
+  }
+
   func changeOutput(_ change: OutputLevel.Change) {
     guard output != nil, phase != .stopping else { return }
-    output?.select(change)
+    output?.select(change, for: runningInstanceID)
     updateOutput()
   }
 
-  // Keep reads and changes in order, including a read after a stream reconnect.
+  private func reportSoundFailure(_ failure: Error) {
+    guard !reportedOutputFailure else { return }
+    reportedOutputFailure = true
+    error = "Couldn’t update Android sound. \(failure.localizedDescription)"
+    onShowLibrary?()
+  }
+
+  // A timeout can leave an unanswered command at the head of the reply queue.
+  // Keep sound on its own connection so we can ask again on a fresh socket.
   private func updateOutput(read: Bool = false) {
-    guard let control, phase != .stopping else { return }
+    guard let plan, phase != .stopping else { return }
     if read { readOutput = true }
     guard outputWorker == nil else { return }
     outputWorker = Task {
-      while self.control === control, !Task.isCancelled {
-        do {
-          if readOutput {
-            readOutput = false
-            let level = try await control.outputLevel()
-            guard !Task.isCancelled else { return }
-            if output == nil { output = AndroidOutput(level) } else { output?.refresh(level) }
+      var recovering: AndroidOutput?
+      defer { if !Task.isCancelled { outputWorker = nil } }
+      while !Task.isCancelled {
+        if readOutput {
+          readOutput = false
+          do {
+            let sound = try EngineControl(socketPath: plan.controlPath)
+            let level = try await sound.outputLevel()
+            try Task.checkCancellation()
+            outputControl = sound
+            var current = recovering ?? output ?? AndroidOutput(level)
+            current.refresh(level)
+            output = current
+            recovering = nil
             publishMute()
-          } else if let change = output?.next {
-            do {
-              try await control.changeOutput(change)
-            } catch {
-              guard !Task.isCancelled else { return }
-              output?.finish(succeeded: false)
-              throw error
-            }
+          } catch {
             guard !Task.isCancelled else { return }
-            output?.finish(succeeded: true)
-            if case .mute = change { publishMute() }
-          } else {
-            outputWorker = nil
+            reportSoundFailure(error)
             return
           }
-          if let id = runningInstanceID, let output {
-            AndroidOutput.save(output.acknowledged, for: id)
-          }
+        }
+        guard let sound = outputControl, let change = output?.next else { return }
+        do {
+          try await sound.changeOutput(change)
+          try Task.checkCancellation()
+          output?.finish(.accepted)
+          if case .mute = change { publishMute() }
         } catch {
           guard !Task.isCancelled else { return }
-          self.error = "Couldn’t update Android sound. \(error.localizedDescription)"
-          onShowLibrary?()
+          if case EngineError.rejected = error {
+            output?.finish(.refused, for: runningInstanceID)
+          } else {
+            // The engine may have applied the change. Hide stale controls
+            // until it tells us what it did. Keep later choices in order.
+            recovering = output
+            recovering?.finish(.unknown)
+            output = nil
+            outputControl = nil
+            UserDefaults.standard.removeObject(forKey: Self.speakerKey)
+            readOutput = true
+          }
+          reportSoundFailure(error)
         }
       }
     }
@@ -1243,6 +1270,8 @@ final class RuntimeManager: NSObject, ObservableObject {
   /// shuts down, so `finish` ends that once the engine has gone.
   private func disconnect() {
     outputWorker?.cancel()
+    outputControl = nil
+    reportedOutputFailure = false
     outputWorker = nil
     readOutput = false
     if output != nil { UserDefaults.standard.removeObject(forKey: Self.speakerKey) }
