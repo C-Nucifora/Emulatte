@@ -7,6 +7,26 @@ import Testing
 @Suite("Android alert buttons")
 @MainActor
 struct AlertButtonsTests {
+  @Test func aQuestionThatIsOutOfDateCanBeTakenBack() async {
+    let parent = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 350, height: 190), styleMask: [.titled],
+      backing: .buffered, defer: false)
+    parent.isReleasedWhenClosed = false
+    parent.makeKeyAndOrderFront(nil)
+    defer { parent.close() }
+    let alert = NSAlert()
+    alert.addActions(destructive: "Stop and Open")
+    let news = Task {
+      while alert.window.sheetParent == nil { await Task.yield() }
+      alert.endSheet()
+    }
+    #expect(await alert.beginSheetModal(for: parent) == .abort)
+    await news.value
+    #expect(parent.attachedSheet == nil)
+    // Without a sheet there is nothing to take back.
+    alert.endSheet()
+  }
+
   private func check(
     _ alert: NSAlert, titles: [String], primary: String?, destructive: String? = nil
   ) {

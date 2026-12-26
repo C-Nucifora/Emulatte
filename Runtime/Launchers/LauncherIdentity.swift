@@ -2,29 +2,24 @@ import Foundation
 #if canImport(CryptoKit)
 import CryptoKit
 
-/// A validated package and activity pair.
+/// A validated package and activity pair in one Android.
 struct LauncherIdentity {
   let package: String
   let activity: String
   /// Stable across runs, and safe as a file name or bundle identifier part.
   let key: String
 
-  var bundleIdentifier: String { "org.local.emulatte.launcher.h\(key)" }
+  var bundleIdentifier: String { LauncherApp.bundleID(forKey: key) }
 
-  init(package: String, activity: String) throws(AppLauncherError) {
+  /// Launchers from before they belonged to an instance have no owner.
+  init(owner: LauncherOwner?, package: String, activity: String) throws(AppLauncherError) {
     let isPackage = Self.isDottedName(package) { scalar, isFirst in
       scalar.isASCII
         && (scalar.properties.isAlphabetic || (!isFirst && (scalar == "_" || "0"..."9" ~= scalar)))
     }
     guard isPackage else { throw .invalidPackage(package) }
 
-    // The manifest rule: `.Name` and `Name` are relative to the package.
-    var full = activity
-    if activity.hasPrefix(".") {
-      full = package + activity
-    } else if !activity.contains(".") {
-      full = "\(package).\(activity)"
-    }
+    let full = LauncherApp.fullActivity(activity, package: package)
     let isClass = Self.isDottedName(full) { scalar, isFirst in
       scalar == "$" || scalar == "_"
         || (isFirst ? scalar.properties.isXIDStart : scalar.properties.isXIDContinue)
@@ -33,7 +28,8 @@ struct LauncherIdentity {
 
     self.package = package
     self.activity = full
-    key = String(SHA256.hash(data: Data("\(package)\0\(full)".utf8)).hex.prefix(32))
+    let parts = [owner?.text, package, full].compactMap { $0 }
+    key = String(SHA256.hash(data: Data(parts.joined(separator: "\0").utf8)).hex.prefix(32))
   }
 
   private static func isDottedName(
@@ -47,8 +43,34 @@ struct LauncherIdentity {
 }
 #endif
 
+/// The Android that a launcher opens. A launcher never moves to another one.
+public enum LauncherOwner: Hashable, Sendable {
+  case instance(UUID)
+  /// An engine that somebody else started. It has no instance here.
+  case attached
+
+  public init?(_ text: String) {
+    if text == "attached" {
+      self = .attached
+    } else if let id = UUID(uuidString: text) {
+      self = .instance(id)
+    } else {
+      return nil
+    }
+  }
+
+  /// The form that the launcher's `Info.plist` and identity use.
+  public var text: String {
+    switch self {
+    case .instance(let id): id.uuidString
+    case .attached: "attached"
+    }
+  }
+}
+
 /// One Android activity to make a launcher for, as the guest describes it.
 public struct LauncherApp: Hashable, Sendable {
+  public let owner: LauncherOwner
   public let package: String
   public let activity: String
   public let label: String
@@ -58,19 +80,49 @@ public struct LauncherApp: Hashable, Sendable {
   /// Whether a Mac app has the same name, so that this one has to say that it
   /// is the Android app.
   public var sharesMacName = false
+  /// The name of this app's Android instance, for a launcher that has to tell
+  /// itself apart from the same app in another instance.
+  public var instanceName: String?
 
   /// Every string is untrusted. The launcher cleans what it shows and refuses
   /// a package or activity that Android itself would not accept.
   public init(
-    package: String, activity: String, label: String, category: Int = -1,
+    owner: LauncherOwner, package: String, activity: String, label: String, category: Int = -1,
     versionName: String = "", versionCode: Int64 = 0
   ) {
+    self.owner = owner
     self.package = package
-    self.activity = activity
+    self.activity = Self.fullActivity(activity, package: package)
     self.label = label
     self.category = category
     self.versionName = versionName
     self.versionCode = versionCode
+  }
+
+  /// The manifest rule: `.Name` and `Name` are relative to the package.
+  /// Compare, record and open activities in this form only.
+  public static func fullActivity(_ activity: String, package: String) -> String {
+    if activity.isEmpty { return activity }
+    if activity.hasPrefix(".") { return package + activity }
+    return activity.contains(".") ? activity : "\(package).\(activity)"
+  }
+
+  public static func bundleID(forKey key: String) -> String { "org.local.emulatte.launcher.h" + key }
+
+  /// The name of an instance as a launcher shows it. `identifier` tells apart two
+  /// instances that look the same, so the name gives way to it and not the
+  /// other way round.
+  public static func instanceName(_ name: String, identifier: String? = nil) -> String {
+    let tail = identifier.map { " · " + $0 } ?? ""
+    let room = LauncherName.maximumBytes - tail.utf8.count
+    return (LauncherName.line(name, maximumBytes: room) ?? "Android") + tail
+  }
+
+  /// What macOS shows. The instance already sets it apart from a Mac app.
+  var shownName: String {
+    let name = LauncherName.display(label)
+    if let instance = instanceName.flatMap(LauncherName.instance) { return "\(name) (\(instance))" }
+    return sharesMacName ? LauncherName.android(name) : name
   }
 
   /// The version to show people. Android lets an app leave its name out.
@@ -83,7 +135,7 @@ public struct LauncherApp: Hashable, Sendable {
 enum LauncherName {
   private static let fallback = "Android App"
   /// APFS allows 255 bytes of UTF-8 in one name, and `.app` takes four.
-  private static let maximumBytes = 251
+  static let maximumBytes = 251
 
   /// One line without control, direction-override or private-use characters.
   static func display(_ label: String) -> String {
@@ -92,6 +144,9 @@ enum LauncherName {
 
   /// What macOS shows for an app that shares its name with a Mac app.
   static func android(_ name: String) -> String { name + " (Android)" }
+
+  /// Cleaning the result again changes nothing, so a rebuilt launcher agrees.
+  static func instance(_ name: String) -> String? { line(name, maximumBytes: maximumBytes) }
 
   /// Returns nil if the text has nothing to see in it.
   static func line(_ text: String, maximumBytes: Int) -> String? {

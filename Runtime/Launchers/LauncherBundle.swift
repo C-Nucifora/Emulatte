@@ -12,6 +12,8 @@ struct LauncherBundle {
   /// True once the shown name has had its suffix. The launcher is the only
   /// record of that, so it goes when the Android app does.
   private static let suffixKey = "PlayerNameHasSuffix"
+  /// The instance's name, in a launcher that shows it. Kept like the suffix.
+  private static let instanceNameKey = "PlayerInstanceName"
 
   private(set) var app: LauncherApp
   let identity: LauncherIdentity
@@ -23,7 +25,8 @@ struct LauncherBundle {
     self.app = app
     self.program = program
     self.icns = icns
-    identity = try LauncherIdentity(package: app.package, activity: app.activity)
+    identity = try LauncherIdentity(
+      owner: app.owner, package: app.package, activity: app.activity)
     notices = try LauncherNotice.load()
   }
 
@@ -31,13 +34,14 @@ struct LauncherBundle {
   /// check the rest of it. The values are cleaned like any other untrusted text.
   init?(reading url: URL, program: LauncherProgram) throws {
     guard let info = try Self.info(of: url),
+      let owner = (info[AppLauncher.instanceKey] as? String).flatMap(LauncherOwner.init),
       let package = info["PlayerPackage"] as? String,
       let activity = info["PlayerActivity"] as? String,
       let label = info["PlayerLabel"] as? String
     else { return nil }
     try self.init(
       app: LauncherApp(
-        package: package, activity: activity, label: label,
+        owner: owner, package: package, activity: activity, label: label,
         category: info["PlayerCategory"] as? Int ?? -1,
         versionName: info["CFBundleShortVersionString"] as? String ?? "",
         versionCode: (info["CFBundleVersion"] as? String).flatMap(Int64.init) ?? 0),
@@ -47,8 +51,11 @@ struct LauncherBundle {
 
   /// Without an icon from Android, the one already in the bundle has to do. A
   /// suffix stays even if the Mac app is gone, so a name changes at most once.
+  /// The instance's name stays too, until the caller has a newer one.
   mutating func keepIconAndSuffix(of url: URL) throws {
-    if try Self.info(of: url)?[Self.suffixKey] as? Bool == true { app.sharesMacName = true }
+    let info = try Self.info(of: url)
+    if info?[Self.suffixKey] as? Bool == true { app.sharesMacName = true }
+    if app.instanceName == nil { app.instanceName = info?[Self.instanceNameKey] as? String }
     let icon = url.appending(path: Self.icon)
     guard icns == nil, try FileStatus(icon)?.kind == S_IFREG else { return }
     icns = try Data(contentsOf: icon)
@@ -72,7 +79,7 @@ struct LauncherBundle {
   /// The suffix for a Mac app of the same name is added there too.
   private func contents(named fileName: String) throws -> [String: Data] {
     let label = LauncherName.display(app.label)
-    let shown = app.sharesMacName ? LauncherName.android(label) : label
+    let shown = app.shownName
     var info: [String: Any] = [
       "CFBundleDevelopmentRegion": "en",
       // A URL can hand back accents in another Unicode form.
@@ -94,11 +101,15 @@ struct LauncherBundle {
       "NSPrincipalClass": "NSApplication",
       "PlayerActivity": identity.activity,
       "PlayerCategory": app.category,
+      AppLauncher.instanceKey: app.owner.text,
       "PlayerLabel": label,
       "PlayerPackage": identity.package,
     ]
     var files: [String: Data] = [:]
     if app.sharesMacName { info[Self.suffixKey] = true }
+    if let name = app.instanceName.flatMap(LauncherName.instance) {
+      info[Self.instanceNameKey] = name
+    }
     if let manager = program.manager { info[AppLauncher.managerKey] = manager }
     if let icns {
       info["CFBundleIconFile"] = "AppIcon"
@@ -120,6 +131,39 @@ struct LauncherBundle {
       return try FileStatus(url.appending(path: executable)) != nil
     }
     return identifier as? String == identity.bundleIdentifier
+  }
+
+  /// What a launcher in `folder` says about itself, for `InstalledLaunchers`.
+  static func item(at url: URL) throws -> InstalledLaunchers.Item? {
+    guard let info = try info(of: url),
+      let owner = (info[AppLauncher.instanceKey] as? String).flatMap(LauncherOwner.init),
+      let package = info["PlayerPackage"] as? String,
+      let activity = info["PlayerActivity"] as? String,
+      let identity = try? LauncherIdentity(owner: owner, package: package, activity: activity),
+      identity.key == url.deletingLastPathComponent().lastPathComponent,
+      info["CFBundleIdentifier"] as? String == identity.bundleIdentifier
+    else { return nil }
+    return InstalledLaunchers.Item(
+      owner: owner, package: package, activity: identity.activity,
+      isNamed: info[instanceNameKey] != nil)
+  }
+
+  /// The identity of a launcher from before launchers belonged to an instance,
+  /// or nil for anything else. The bundle's own contents have to give the name of
+  /// the folder it is in, as Emulatte made it then. Nothing here follows a link.
+  static func unbound(at url: URL) throws -> LauncherIdentity? {
+    let folder = url.deletingLastPathComponent()
+    guard url.pathExtension == "app", try FileStatus(folder)?.kind == S_IFDIR,
+      let info = try info(of: url), info[AppLauncher.instanceKey] == nil,
+      let package = info["PlayerPackage"] as? String,
+      let activity = info["PlayerActivity"] as? String,
+      try FileStatus(url.appending(path: "Contents/MacOS"))?.kind == S_IFDIR,
+      try FileStatus(url.appending(path: executable))?.kind == S_IFREG,
+      let identity = try? LauncherIdentity(owner: nil, package: package, activity: activity),
+      identity.key == folder.lastPathComponent,
+      info["CFBundleIdentifier"] as? String == identity.bundleIdentifier
+    else { return nil }
+    return identity
   }
 
   /// Compares the bundle at `url` with what would be written there now. Returns

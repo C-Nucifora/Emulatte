@@ -1,4 +1,5 @@
 import AppKit
+import AppLaunchers
 import Lifecycle
 import PlayerCore
 
@@ -9,12 +10,27 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
   NSMenuItemValidation, NSMenuDelegate
 {
   private let app: GuestApp
+  /// The only Android that this launcher opens, from its signed Info.plist.
+  private let owner: LauncherOwner
   private var controller: DisplayWindow?
   private var pending: Task<Void, Never>?
   private var waiting: NSWindow?
   private var terminating = false
   private var quitting = false
-  private var wakeReply: AsyncStream<Bool>.Continuation?
+  private enum Reply {
+    case ready, failed
+    /// What runs, if stopping it would let this app open.
+    case otherAndroid(running: UUID, boot: UUID)
+    /// Emulatte is set to use the other kind of engine.
+    case otherConnection
+    case switching(to: UUID)
+  }
+  private var wakeReply: AsyncStream<Reply>.Continuation?
+  /// When the manager last answered anything. Time that the Mac sleeps doesn't count.
+  private var lastHeard = SuspendingClock.now
+  private var waitingText: NSTextField?
+  /// The manager says at once that it heard, even if Android then takes long.
+  private static let silence = Duration.seconds(10)
   private var manager: NSRunningApplication?
   private var sessionID: UUID?
   let muteItem = NSMenuItem(title: "", action: #selector(LauncherDelegate.setMute(_:)), keyEquivalent: "")
@@ -24,7 +40,14 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
   /// The manager's settings. Another process's changes arrive through KVO.
   private let managerDefaults = UserDefaults(suiteName: PlayerPaths.identifier)
 
-  init(app: GuestApp) { self.app = app }
+  init(app: GuestApp, owner: LauncherOwner) {
+    self.app = app
+    self.owner = owner
+  }
+
+  private func isOwn(_ record: SessionRecord) -> Bool {
+    owner == (record.instance.map(LauncherOwner.instance) ?? .attached)
+  }
 
   func applicationWillFinishLaunching(_ notification: Notification) {
     muteItem.target = self
@@ -63,7 +86,7 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     let args = CommandLine.arguments
     if let flag = args.firstIndex(of: "--session") {
       guard flag + 1 < args.count, let expected = UUID(uuidString: args[flag + 1]),
-        SessionRecord.current()?.id == expected
+        let record = SessionRecord.current(), record.id == expected, isOwn(record)
       else {
         NSApp.terminate(nil)
         return
@@ -74,6 +97,30 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
   }
 
   private func beginLaunch() {
+    // A copy has the same identity, so nothing below may act on it. The manager
+    // would refuse it without a word.
+    guard
+      AppLauncher.isInPlace(
+        Bundle.main.bundleURL, owner: owner, package: app.package, activity: app.activity,
+        in: PlayerPaths.launchers)
+    else {
+      RunLoop.main.perform { [self] in
+        MainActor.assumeIsolated {
+          let alert = NSAlert()
+          alert.messageText = "Cannot open \(app.label)"
+          alert.informativeText = LauncherText.misplaced(app: app.label)
+          NSApp.activate()
+          alert.runModal()
+          NSApp.terminate(nil)
+        }
+      }
+      return
+    }
+    if case .instance(let id) = owner, !InstanceStore().exists(id) {
+      // After this callback, for the reason given at the other alert below.
+      RunLoop.main.perform { [self] in MainActor.assumeIsolated { offerRemoval() } }
+      return
+    }
     let center = DistributedNotificationCenter.default()
     center.removeObserver(self)
     let request = RuntimeManager.WakeRequest(session: sessionID)
@@ -144,7 +191,140 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
       .first { !$0.isTerminated }
   }
 
-  private func findSession(_ request: RuntimeManager.WakeRequest) async throws -> SessionRecord {
+  private func findSession(_ first: RuntimeManager.WakeRequest) async throws -> SessionRecord {
+    var request = first
+    var reply = try await wake(request)
+    while true {
+      switch reply {
+      case .ready:
+        guard let record = SessionRecord.current(), isOwn(record),
+          record.manager == self.manager?.processIdentifier,
+          request.session == nil || request.session == record.id
+        else { throw PlayerError("The Android session ended.") }
+        return record
+      case .failed:
+        // The manager owns the startup error or configuration screen.
+        NSApp.terminate(nil)
+        throw CancellationError()
+      case .switching(let target):
+        throw PlayerError(
+          LauncherText.switching(app: app.label, to: InstanceStore().shownName(of: target)))
+      case .otherConnection:
+        switch owner {
+        case .instance(let id):
+          throw PlayerError(
+            LauncherText.usesRunningEngine(app: app.label, own: InstanceStore().shownName(of: id)))
+        case .attached: throw PlayerError(LauncherText.needsRunningEngine(app: app.label))
+        }
+      case .otherAndroid(let running, let boot):
+        guard case .instance(let id) = owner else { throw CancellationError() }
+        switch await confirmReplacing(running, boot: boot, with: id) {
+        case .declined:
+          NSApp.terminate(nil)
+          throw CancellationError()
+        case .agreed:
+          try Task.checkCancellation()
+          // From here on the manager sees to it, even if this launcher closes.
+          request = RuntimeManager.WakeRequest(session: nil, replacing: boot)
+          reply = try await wake(request)
+        case .overtaken(let news):
+          try Task.checkCancellation()
+          // Its own Android runs, or the question has to name another one.
+          request = RuntimeManager.WakeRequest(session: nil)
+          reply = news
+        }
+      }
+    }
+  }
+
+  private enum Decision {
+    case agreed, declined
+    /// What the manager says now, which the question no longer fits.
+    case overtaken(Reply)
+  }
+
+  /// Another launcher can bring this instance up, or the Android in the question
+  /// can stop or restart. So keep asking the manager meanwhile, without consent
+  /// to stop anything, and close the question once it is out of date. A sheet
+  /// leaves the event loop alone, so that news arrives as it does without one.
+  private func confirmReplacing(_ running: UUID, boot: UUID, with own: UUID) async -> Decision {
+    let store = InstanceStore()
+    let alert = Self.alert(
+      LauncherText.replace(
+        app: app.label, own: store.shownName(of: own), running: store.shownName(of: running)))
+    showWaiting()
+    guard let waiting else { return .declined }
+    // The manager can quit during the question, and then this has to quit too.
+    alert.window.preventsApplicationTerminationWhenModal = false
+    NSApp.activate()
+    let watch = Task { () -> Reply? in
+      let reply = try? await wake(
+        RuntimeManager.WakeRequest(session: nil),
+        ignoring: { reply in
+          switch reply {
+          case .otherAndroid(_, let current): current == boot
+          // That switch has not finished. Its end says what to do.
+          case .switching: true
+          default: false
+          }
+        })
+      guard let reply, !Task.isCancelled else { return nil }
+      alert.endSheet()
+      return reply
+    }
+    let response = await alert.beginSheetModal(for: waiting)
+    watch.cancel()
+    // It uses the same notifications as the next request.
+    if let reply = await watch.value { return .overtaken(reply) }
+    return response == .alertFirstButtonReturn ? .agreed : .declined
+  }
+
+  private static func alert(_ question: LauncherText.Question) -> NSAlert {
+    let alert = NSAlert()
+    alert.alertStyle = .warning
+    alert.messageText = question.title
+    alert.informativeText = question.detail
+    alert.addActions(destructive: question.proceed)
+    return alert
+  }
+
+  private static func run(_ alert: NSAlert) -> Bool {
+    NSApp.activate()
+    return alert.runModal() == .alertFirstButtonReturn
+  }
+
+  /// Its instance is gone, so no answer from the manager could open it.
+  private func offerRemoval() {
+    if Self.run(Self.alert(LauncherText.gone(app: app.label))) {
+      do {
+        // The manager still has it on its list, and tries again if this fails halfway.
+        let launcher = try AppLauncher.trash(
+          owner: owner, package: app.package, activity: app.activity, in: PlayerPaths.launchers)
+        // These preferences are this process's own, which a suite name can't open.
+        try LibraryModel.forgetPlacement(
+          appID: launcher.appID, bundleID: launcher.bundleID, defaults: .standard)
+      } catch {
+        let alert = NSAlert()
+        alert.messageText = "Couldn’t move the launcher to the Trash"
+        alert.informativeText = error.localizedDescription
+        alert.runModal()
+      }
+    }
+    NSApp.terminate(nil)
+  }
+
+  private func wake(
+    _ request: RuntimeManager.WakeRequest, ignoring isOld: (Reply) -> Bool = { _ in false }
+  ) async throws -> Reply {
+    // This also covers a manager that never finishes launching.
+    lastHeard = .now
+    let clock = Task {
+      while !Task.isCancelled {
+        updateWaitingText()
+        do { try await Task.sleep(for: .seconds(1)) } catch { return }
+      }
+    }
+    defer { clock.cancel() }
     let workspace = NSWorkspace.shared
     let id = PlayerPaths.identifier
     if let current = SessionRecord.current(),
@@ -170,9 +350,12 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     }
     try Task.checkCancellation()
     let center = DistributedNotificationCenter.default()
-    let (replies, reply) = AsyncStream<Bool>.makeStream()
+    let (replies, reply) = AsyncStream<Reply>.makeStream()
     wakeReply = reply
-    for name in [RuntimeManager.wakeReady, RuntimeManager.startFailed] {
+    for name in [
+      RuntimeManager.wakeReady, RuntimeManager.startFailed, RuntimeManager.otherAndroid,
+      RuntimeManager.switchingAndroid, RuntimeManager.wakeHeard,
+    ] {
       center.addObserver(
         self, selector: #selector(receivedWake(_:)), name: name, object: request.token.uuidString)
     }
@@ -192,25 +375,20 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
       wakeReply = nil
       center.removeObserver(self)
     }
+    // The stream stays open for as long as this asks. A question ignores the
+    // answers that it already shows.
     var iterator = replies.makeAsyncIterator()
-    let ready = await iterator.next()
+    var answer = await iterator.next()
+    while let reply = answer, isOld(reply) { answer = await iterator.next() }
     try Task.checkCancellation()
-    guard let ready else { throw PlayerError("Emulatte closed before Android was ready.") }
-    guard ready else {
-      // The manager owns the startup error or configuration screen.
-      NSApp.terminate(nil)
-      throw CancellationError()
-    }
-    guard let record = SessionRecord.current(),
-      record.manager == self.manager?.processIdentifier,
-      request.session == nil || request.session == record.id
-    else { throw PlayerError("The Android session ended.") }
-    return record
+    guard let answer else { throw PlayerError("Emulatte closed before Android was ready.") }
+    return answer
   }
 
   private func showWaiting() {
+    guard waiting == nil else { return }
     let window = NSWindow(
-      contentRect: NSRect(x: 0, y: 0, width: 350, height: 165),
+      contentRect: NSRect(x: 0, y: 0, width: 350, height: 190),
       styleMask: [.titled, .closable], backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
     window.title = app.label
@@ -219,10 +397,13 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     progress.startAnimation(nil)
     let system = NSButton(
       title: "Show Android System", target: self, action: #selector(openSystem(_:)))
-    let stack = NSStackView(views: [
-      progress, NSTextField(labelWithString: "Waiting for Emulatte…"),
-      NSTextField(labelWithString: "Open Android System if you need to unlock."), system,
-    ])
+    let cancel = NSButton(title: "Cancel", target: NSApp, action: #selector(NSApplication.terminate(_:)))
+    cancel.keyEquivalent = "\u{1b}"
+    let text = NSTextField(wrappingLabelWithString: LauncherText.waiting)
+    text.alignment = .center
+    text.isSelectable = false
+    waitingText = text
+    let stack = NSStackView(views: [progress, text, system, cancel])
     stack.orientation = .vertical
     stack.alignment = .centerX
     stack.frame = window.contentView!.bounds.insetBy(dx: 16, dy: 16)
@@ -233,7 +414,15 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     waiting = window
   }
 
+  /// Keeps asking either way. The person decides whether to go on waiting.
+  private func updateWaitingText() {
+    let isSilent = SuspendingClock.now - lastHeard >= Self.silence
+    let text = isSilent ? LauncherText.silent : LauncherText.waiting
+    if waitingText?.stringValue != text { waitingText?.stringValue = text }
+  }
+
   private func dismissWaiting() {
+    waitingText = nil
     waiting?.delegate = nil
     waiting?.close()
     waiting = nil
@@ -330,8 +519,25 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
   }
 
   @objc private func receivedWake(_ note: Notification) {
-    wakeReply?.yield(note.name == RuntimeManager.wakeReady)
-    wakeReply?.finish()
+    func id(_ key: String) -> UUID? {
+      (note.userInfo?[key] as? String).flatMap(UUID.init(uuidString:))
+    }
+    // Any answer shows that the manager is there.
+    lastHeard = .now
+    switch note.name {
+    case RuntimeManager.wakeHeard: return
+    case RuntimeManager.wakeReady: wakeReply?.yield(.ready)
+    case RuntimeManager.otherAndroid:
+      if let running = id("instance"), let boot = id("boot") {
+        wakeReply?.yield(.otherAndroid(running: running, boot: boot))
+      } else {
+        wakeReply?.yield(.otherConnection)
+      }
+    case RuntimeManager.switchingAndroid:
+      guard let target = id("instance") else { return }
+      wakeReply?.yield(.switching(to: target))
+    default: wakeReply?.yield(.failed)
+    }
   }
   @objc private func managerExited(_ note: Notification) {
     guard let manager,

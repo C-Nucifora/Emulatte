@@ -3,6 +3,7 @@
 #else
   import Glibc
 #endif
+@testable import AppLaunchers
 import Foundation
 import Testing
 
@@ -216,6 +217,60 @@ struct InstanceStoreTests {
         #expect(entry.identifier(in: entries) == entry.instance?.uuidString)
       }
     }
+  }
+
+  @Test func launcherNamesTellInstancesApart() throws {
+    try withStore { store in
+      let ids = try ["1", "2", "3"].map {
+        try #require(UUID(uuidString: $0 + "2345678-0000-0000-0000-000000000000"))
+      }
+      for (id, name) in zip(ids, ["Work", "Work", "Home"]) {
+        try PlayerPaths.privateDirectory(store.directory(id))
+        try InstanceRecord(id: id, name: name).write(in: store.directory(id))
+      }
+      #expect(ids.map(store.shownName) == ["Work · 12345678", "Work · 22345678", "Home"])
+      #expect(ids.allSatisfy(store.exists))
+      try FileManager.default.removeItem(at: store.directory(ids[0]))
+      #expect(!store.exists(ids[0]))
+      #expect(store.shownName(of: ids[1]) == "Work")
+    }
+  }
+
+  @Test func longNamesKeepWhatTellsThemApart() throws {
+    try withStore { store in
+      let ids = try ["1", "2"].map {
+        try #require(UUID(uuidString: $0 + "2345678-0000-0000-0000-000000000000"))
+      }
+      // Both differ from the other only after the part that fits.
+      let flags = String(repeating: "\u{1F1E6}\u{1F1FA}", count: 34)
+      for (id, end) in zip(ids, ["\u{1F1E9}\u{1F1EA}", "\u{1F1EB}\u{1F1F7}"]) {
+        try PlayerPaths.privateDirectory(store.directory(id))
+        try InstanceRecord(id: id, name: flags + end).write(in: store.directory(id))
+      }
+      let shown = ids.map { id in
+        var app = LauncherApp(owner: .instance(id), package: "notes", activity: ".Main", label: "Notes")
+        app.instanceName = store.shownName(of: id)
+        return app.shownName
+      }
+      #expect(Set(shown).count == 2)
+      #expect(shown[0].contains("12345678") && shown[1].contains("22345678"))
+    }
+  }
+
+  @Test func onlyAMissingFolderProvesThatAnInstanceIsGone() throws {
+    try withStore { store in
+      // A file in place of the folder can't be looked into, which isn't ENOENT.
+      try PlayerPaths.privateDirectory(store.support)
+      try Data().write(to: store.root)
+      #expect(store.exists(UUID()))
+    }
+  }
+
+  @Test func aLauncherNamesBothInstancesBeforeStoppingOne() {
+    let question = LauncherText.replace(app: "Notes", own: "Work", running: "Home")
+    #expect(question.title == "Stop “\u{2068}Home\u{2069}” and open \u{2068}Notes\u{2069}?")
+    #expect(question.detail.contains("belongs to “\u{2068}Work\u{2069}”"))
+    #expect(question.proceed == "Stop and Open")
   }
 
   @Test func failedPreparationDiscardsOnlyItsOwnUnusedFolder() throws {

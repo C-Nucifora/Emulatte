@@ -38,6 +38,9 @@
     }
   }
 
+  let owner = LauncherOwner.instance(UUID(uuidString: "6F9619FF-8B86-D011-B42D-00C04FC964FF")!)
+  let otherOwner = LauncherOwner.instance(UUID(uuidString: "0B0E3F1C-5D6A-4C4B-9A55-7C1F2E8D9A10")!)
+
   struct ToolFailure: Error { let command: String }
 
   func run(_ tool: String, _ arguments: [String]) throws {
@@ -73,11 +76,11 @@
   }
 
   func notes(
-    label: String = "Notes", package: String = "com.example.notes", category: Int = 7,
+    owner: LauncherOwner = owner, label: String = "Notes", package: String = "com.example.notes", category: Int = 7,
     versionName: String = "8.4", versionCode: Int64 = 84
   ) -> LauncherApp {
     LauncherApp(
-      package: package, activity: ".MainActivity", label: label, category: category,
+      owner: owner, package: package, activity: ".MainActivity", label: label, category: category,
       versionName: versionName, versionCode: versionCode)
   }
 

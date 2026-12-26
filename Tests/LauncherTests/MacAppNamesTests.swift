@@ -135,7 +135,8 @@
       @Test func reinstallingStartsOver() throws {
         try withFolder { root in
           _ = try make(in: root, notes().compared(with: mac))
-          try AppLauncher.remove(package: "com.example.notes", activity: ".MainActivity", in: root)
+          try AppLauncher.remove(
+            owner: owner, package: "com.example.notes", activity: ".MainActivity", in: root)
           try #expect(shown(make(in: root).url) == Array(repeating: "Notes", count: 3))
         }
       }
