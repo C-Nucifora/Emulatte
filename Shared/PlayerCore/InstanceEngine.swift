@@ -23,15 +23,18 @@ public struct InstanceEngine: Sendable {
     "vbmeta_system.img", "vbmeta_system_dlkm.img", "vbmeta_vendor_dlkm.img",
   ]
 
-  static func requireImages(in folder: URL) throws {
+  static func requireImages(in folder: URL, canDownload: Bool = false) throws {
     let missing = systemImages.filter { name in
       var info = stat()
       return lstat(folder.appending(path: name).path, &info) != 0
         || info.st_mode & S_IFMT != S_IFREG || info.st_size == 0
     }
     guard missing.isEmpty else {
+      let action = canDownload
+        ? "In \(RuntimeLabels.page), download Android again."
+        : "In \(RuntimeLabels.page), choose a folder with all eight system files."
       throw PlayerError(
-        "Emulatte can’t use \(missing.joined(separator: ", ")). In \(RuntimeLabels.page), choose a folder with all eight system files.")
+        "Android system files are missing or damaged (\(missing.joined(separator: ", "))). \(action)")
     }
   }
 
