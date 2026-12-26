@@ -514,6 +514,34 @@ final class A11yTreeTest {
             check(!ids.isSecret(view(1)));
             A11yEditor.current().finish();
         });
+        test("keyboard: a changing editor cannot starve other controls", () -> {
+            A11yIds ids = new A11yIds();
+            A11ySchedule schedule = new A11ySchedule(0);
+            int accepted = 0;
+            for (int now = 100; now <= 5000; now += 100) {
+                A11ySchedule.Work work = schedule.take(now);
+                check(work != A11ySchedule.Work.NONE);
+                A11yRead read = schedule.begin(7, now);
+                A11yEditor.start(7, now % 200 == 0 ? 1 : 0x81);
+                A11yNode field = text(1, "secret");
+                field.editable = true;
+                A11yTree.Snapshot snapshot = read.build(
+                        List.of(window(field, text(2, "Continue"))), ids, false);
+                if (snapshot == null) {
+                    schedule.rejected(now);
+                } else {
+                    check(read.accept(schedule, work, ids, now));
+                    String body = A11yJson.body(snapshot);
+                    check(!body.contains("secret") && body.contains("Continue"));
+                    check(!ids.isSecret(view(1)));
+                    accepted++;
+                }
+                schedule.finished(now);
+            }
+            equal(5, accepted);
+            A11yEditor.current().finish();
+            check(schedule.begin(7, 5100).current());
+        });
         test("keyboard: uncertain fields are masked once and controls stay readable", () -> {
             for (String focus : List.of("page", "button", "both", "no window", "unknown display")) {
                 A11yIds ids = new A11yIds();
