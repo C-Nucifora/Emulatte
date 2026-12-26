@@ -19,6 +19,45 @@ the selected URI and never opens a Mac path. The web page uses no network
 resources. WebView loads it from APK assets. The browser uses the same page
 served on loopback by the runner.
 
+## Observe installer access on first boot
+
+Start this **before the first install** on a fresh development guest. There
+is no lab APK, engine socket or accessibility connection in this case. Set
+`SOURCE` to the checkout and `SERIAL` to the adb serial of the new instance.
+When the serial is known in advance, start the command before booting.
+For a TCP serial, connect the usual adb transport as soon as it is available.
+
+```sh
+python3 -B "$SOURCE/Tests/Acceptance/lab.py" --adb "$SERIAL" cases installer-appop
+```
+
+The runner waits for that serial and checks for a debug build. It reads
+`cmd appops get --user 0 org.local.emulatte.guest REQUEST_INSTALL_PACKAGES`
+at the first opportunity and through boot completion and user 0 unlock, in
+either order. It never wakes or unlocks the guest. A locked guest must unlock
+normally for the run to finish. The waits for adb and unlock have no deadline.
+Individual reads use the usual `--timeout`. Add `--dry-run` for a preview.
+
+Keep the JSON lines. The `appop` rows preserve the shell output and describe
+what the boot script would do if it saw that output. `early-window-missed`
+means adb first observed storage available or user 0 already unlocked.
+`installer-evidence` includes the current user, script file context, filtered
+logcat and kernel evidence, and the last observed init exit status. Init uses
+a temporary `exec` service, so no persistent service status exists. A null
+exit status means the record was unavailable. A zero exit can mean the script
+skipped the write. `possible_denials` are shell or command denials without a
+matching script path or PID. They need correlation with the init timestamps.
+The runner neither clears the logs nor requests root.
+
+Check `matches` against the samples. An early read error can precede a later
+success. `still-default` after a successful exit could mean an unmatched
+earlier response or a later reset. A UID override takes precedence over a
+package entry. The probe cannot infer a person's answer from `deny`. Android
+[changes default to deny before asking](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/packages/PackageInstaller/src/com/android/packageinstaller/v2/model/InstallRepository.kt#1156).
+[Only this time](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/packages/PackageInstaller/src/com/android/packageinstaller/v2/model/InstallRepository.kt#1347)
+authorises the current session. Both that choice and **Don't allow** can
+leave the same persistent mode. Neither permits a future automatic grant.
+
 ## Run one headless session
 
 Allow **6–12 minutes** after installation and reboot on a responsive guest.
