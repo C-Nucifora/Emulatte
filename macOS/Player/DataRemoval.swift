@@ -147,6 +147,10 @@ extension LibraryDelegate {
       }.value
       left = result.remaining
       removalLock = result.lock
+      // The report is the last window. Moving or closing it must not save
+      // the library frame back into preferences after they were cleared.
+      window.setFrameAutosaveName("")
+      window.isRestorable = false
     } catch {
       window.endSheet(progress.window)
       session.endDataRemoval(quitting: false)
