@@ -318,11 +318,16 @@ class SwiftSourceTests(unittest.TestCase):
             return
         state = self.files["InstanceState"]
         parser = state.split("public init(line:")[1].split("public struct EngineRefusal")[0]
-        keys = set(re.findall(r'(?:fields\[|(?:number|date|digest)\()"([\w-]+)"', parser))
+        keys = set(re.findall(r'(?:fields\[|(?:number|date|digest|flag)\()"([\w-]+)"', parser))
         for args in re.findall(r'try disks\((.*?)\)', parser):
             keys.update(quoted(args))
-        self.assertEqual(keys, {key for key, item in CONTRACT["state"].items()
-                                if self.guarded or item["status"] != "guarded"})
+        # The app also reads the optional lock report ahead of the engine release.
+        expected = {key for key, item in CONTRACT["state"].items()
+                    if self.guarded or item["status"] != "guarded"}
+        self.assertEqual(keys, expected | {"held"})
+        self.assertIn('held = try flag("held")', parser)
+        if self.guarded:
+            self.assertIn('started = try flag("started")', parser)
         words = [word for name in ("state", "boot") for word in
                  CONTRACT["state"][name]["values"] + CONTRACT["state"][name].get("updateValues", [])]
         if self.guarded:
