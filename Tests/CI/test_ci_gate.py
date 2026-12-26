@@ -239,8 +239,8 @@ class DependencyTests(unittest.TestCase):
                 test = "run: python3 -B Tools/sample_swift_tests.py swift test -Xswiftc -warnings-as-errors"
                 self.assertIn(test, mac)
                 # Once with every thread, once with one thread for Swift tasks.
-                first, second = mac.split(test)[1:]
-                self.assertNotIn("LIBDISPATCH_COOPERATIVE_POOL_STRICT", first)
+                before, first, second = mac.split(test)
+                self.assertNotIn("LIBDISPATCH_COOPERATIVE_POOL_STRICT", before + first)
                 self.assertIn('LIBDISPATCH_COOPERATIVE_POOL_STRICT: "1"', second.split("- name:")[0])
 
     def test_ci_inputs(self):
