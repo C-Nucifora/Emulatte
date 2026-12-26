@@ -203,10 +203,13 @@ and its main mute control before boot, before the tone and every half second
 through boot, setup, playback and shutdown. It refuses an unmuted or unreadable
 device, including a device without a main mute control.
 
-An unmuted or failed read kills the disposable engine immediately. A separate
-watchdog kills it if 1.5 seconds pass without a fresh muted sample, even when
-Core Audio hangs. It checks for interrupts and the lab deadline every 100 ms.
-These are software timings. Scheduling and queued sound can delay silence.
+Run headless. To stop early, use Ctrl-C. Force Quit, `kill -9` and `Ctrl-\`
+can stop Python and its mute checks while leaving the engine playing.
+
+The watchdog sends SIGKILL to the disposable engine on an unmuted or failed
+read, or after 1.5 seconds without a fresh muted sample. It checks for
+interrupts and the lab deadline every 100 ms and retries the kill every
+100 ms until the engine exits. Scheduling and queued sound can delay silence.
 
 The runner also requires the engine to confirm `AVO_VMM_MUTE=1`. This silences
 the Mac queue downstream of the tap. A device can ignore queue volume.

@@ -97,8 +97,8 @@ class MuteGuard:
         with self.changed:
             self.child = child
             self.stage = "During guest boot and setup"
+            self.changed.notify_all()
             if self.failure is not None:
-                child.kill()
                 raise self.failure
 
     def abort(self, error):
@@ -106,9 +106,6 @@ class MuteGuard:
             if self.finished or self.failure is not None:
                 return
             self.failure = error
-            if self.child is not None:
-                # SIGTERM allows ten seconds of guest shutdown with sound still playing.
-                self.child.kill()
             self.changed.notify_all()
             self.wake.set()
 
@@ -155,12 +152,31 @@ class MuteGuard:
                     self.lab.timeout()
                 except (KeyboardInterrupt, TimeoutError) as error:
                     self.abort(error)
-                    return
+                    break
                 left = self.expires - time.monotonic()
                 if left <= 0:
                     self.abort(RuntimeError(f"{self.stage}: no fresh Mac mute reading for 1.5 seconds"))
-                    return
+                    break
                 self.changed.wait(min(left, 0.1))
+            if self.failure is None:
+                return
+            # A failure can race Popen. Wait for attach or the end of preflight.
+            self.changed.wait_for(lambda: self.child is not None or self.finished)
+            child = self.child
+
+        # SIGTERM allows ten seconds of shutdown with sound still playing.
+        # Keep trying outside the lock so the main thread can also clean up.
+        if child is not None:
+            while True:
+                try:
+                    child.kill()
+                except OSError:
+                    pass  # Only wait() confirms exit, even if the signal failed.
+                try:
+                    child.wait(timeout=0.1)
+                    return
+                except subprocess.TimeoutExpired:
+                    continue
 
     def wait(self, seconds):
         with self.changed:
