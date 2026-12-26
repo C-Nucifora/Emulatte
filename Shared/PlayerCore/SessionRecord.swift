@@ -43,12 +43,13 @@ public struct SessionRecord: Codable, Sendable {
     try PlayerPaths.privateDirectory(folder)
     let partial = folder.appending(path: ".\(url.lastPathComponent).\(UUID().uuidString)").path
     let fd = open(partial, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
-    guard fd >= 0 else { throw PlayerError("Could not save the Android session.") }
+    let failure = PlayerError("Emulatte couldn’t save the Android session. Check the free space on your Mac and try again.")
+    guard fd >= 0 else { throw failure }
     let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
     do {
       try file.write(contentsOf: data)
       guard rename(partial, url.path) == 0 else {
-        throw PlayerError("Could not save the Android session.")
+        throw failure
       }
     } catch {
       unlink(partial)
