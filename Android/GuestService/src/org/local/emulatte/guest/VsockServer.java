@@ -23,7 +23,6 @@ import java.net.InetSocketAddress;
 final class VsockServer implements Runnable {
     private static final String TAG = "EmulatteGuestService";
     private static final int BACKLOG = 128;
-    private static final long RETRY_DELAY_MS = 5_000;
     private static final long DRAIN_IDLE_MS = 5_000;
 
     private final RequestHandler mHandler;
@@ -41,17 +40,11 @@ final class VsockServer implements Runnable {
     // prompt.
     @Override
     public void run() {
-        while (true) {
-            try {
-                listen();
-            } catch (Throwable t) {
-                Log.e(TAG, "vsock listener failed, retrying", t);
-            }
-            SystemClock.sleep(RETRY_DELAY_MS);
-        }
+        new ListenerRetry().run(this::listen,
+                t -> Log.e(TAG, "vsock listener failed, retrying", t), SystemClock::sleep);
     }
 
-    private void listen() throws ErrnoException, IOException {
+    private void listen(Runnable accepted) throws ErrnoException, IOException {
         System.loadLibrary("playerguest_jni");
         FileDescriptor listener = Os.socket(
                 OsConstants.AF_VSOCK, OsConstants.SOCK_STREAM | OsConstants.SOCK_CLOEXEC, 0);
@@ -60,21 +53,23 @@ final class VsockServer implements Runnable {
             Os.listen(listener, BACKLOG);
             Log.i(TAG, "listening on vsock port " + mPort);
             while (true) {
-                accept(listener);
+                accept(listener, accepted);
             }
         } finally {
             Os.close(listener);
         }
     }
 
-    private void accept(FileDescriptor listener) throws ErrnoException, IOException {
-        FileDescriptor accepted = Os.accept(listener, (InetSocketAddress) null);
+    private void accept(FileDescriptor listener, Runnable accepted)
+            throws ErrnoException, IOException {
+        FileDescriptor connection = Os.accept(listener, (InetSocketAddress) null);
+        accepted.run();
         long started = SystemClock.elapsedRealtime();
         ParcelFileDescriptor socket;
         try {
-            socket = ParcelFileDescriptor.dup(accepted);
+            socket = ParcelFileDescriptor.dup(connection);
         } finally {
-            Os.close(accepted);
+            Os.close(connection);
         }
 
         int cid = peerCid(socket.getFd());
