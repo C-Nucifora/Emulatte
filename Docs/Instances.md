@@ -4,7 +4,7 @@ An instance is one Android with its data. The engine owns its disks. This page s
 
 ## Where an instance lives
 
-Each instance is a folder in `~/Library/Application Support/Emulatte/Instances`. Its name is a UUID. That name is the instance's identity and stays the same through every update. The saved settings name the instance that starts next. Each boot gets a fresh session UUID. Launchers use that session UUID to reach the running guest. A new boot keeps the instance UUID and its settings.
+Each instance is a folder in `~/Library/Application Support/Emulatte/Instances`. Its name is a UUID. That name is the instance's identity and stays the same through every update. The saved settings name the instance that starts next. Each boot gets a fresh session UUID. Launchers use that session UUID to reach the running guest. A new boot keeps the instance UUID and its settings. Each app launcher [belongs to one instance](#app-launchers) and opens only that one.
 
 ```text
 Instances/
@@ -102,9 +102,33 @@ try features.save(selection.id)
 
 `InstanceStore.setting(_:of:fallback:)` and `save(_:as:of:)` work by instance UUID. The `features` entry holds the image's feature words, **Return unused memory to this Mac** and the local network choice. The camera uses `camera`.
 
-Before moving the folder to the Trash, Emulatte clears the instance's preferences for Match this Mac, clipboard sharing, location, notifications and accessibility. If the move fails, those sharing choices stay off and Match this Mac returns to its defaults. Emulatte tries to restore the settings in `Instance.json` and says if it can't. After the folder moves, Emulatte moves launchers and their saved window positions to the Trash when no other instance or attached engine claims them.
+Before moving the folder to the Trash, Emulatte clears the instance's preferences for Match this Mac, clipboard sharing, location, notifications and accessibility. If the move fails, those sharing choices stay off and Match this Mac returns to its defaults. Emulatte tries to restore the settings in `Instance.json` and says if it can't. After the folder moves, Emulatte moves launchers and their saved window positions to the Trash. Other instances keep theirs.
 
 Window positions belong to launchers. Emulatte saves them in preferences and in `Window-<bundle-id>.json` under Application Support/Emulatte. Activities of the same package share a game controls file and draft across instances.
+
+## App launchers
+
+The same Android app in two instances has two launchers, with two bundle identifiers, Dock icons and window positions. The instance's UUID is in the launcher's signed `Info.plist` as `PlayerInstance`, and its folder name and bundle identifier are made from it.
+
+| When you open a launcher and | Emulatte |
+| --- | --- |
+| Its instance runs or is paused | Opens the app there |
+| Nothing runs | Selects its instance, whichever was selected before, and starts it |
+| Another instance runs | Asks before it stops that one and starts its own |
+| Its instance was removed or set aside | Offers to move the launcher to the Trash |
+| Emulatte uses a running engine, or the launcher was made for one | Says which connection to choose in **Android Runtime** |
+
+Before stopping another instance, the app checks that the launcher's own instance can start. If an installation or a file copy would be cut off, it asks about that too.
+
+With one instance, launchers have the app's plain name. If another instance already has a launcher for the same app, the later one shows its instance in brackets, as in "Notes (Work)", and has a coloured dot on its icon. It keeps both if the first launcher goes away. After a rename, the new name appears the next time Android lists its apps.
+
+When Android next lists its apps, Emulatte moves the launchers of instances that are gone to the Trash. When the app opens, it does the same with launchers from versions before launchers belonged to an instance.
+
+### What ties a launcher to its instance
+
+The app reads `PlayerInstance` only after it has checked the launcher. The process must run the exact code in that bundle, and every file must be what this copy of Emulatte would write in that folder. An edited value fails the check. The app answers only for that instance, and the launcher compares the session record with its own `PlayerInstance` before it connects.
+
+`Session.json` is no protection against another program of the same Mac user. Such a program can write any instance into it, name another folder there and send the notification that the launcher waits for. The launcher refuses engines that Emulatte didn't start, but a changed record can still lead it to the one that Emulatte did start for another instance. It could also open that engine's sockets itself.
 
 ## Locks
 
