@@ -125,7 +125,7 @@ struct ImageSetupView: View {
         .font(.callout).foregroundStyle(.secondary)
       if offer.leavesInstance {
         Text(
-          "This download sets up a new copy of Android. To return to your apps and data, choose your previous instance from the list above."
+          "This download sets up a new copy of Android. To open your existing apps and data, choose your previous instance from the list above."
         )
         .font(.callout).foregroundStyle(.secondary)
       }
