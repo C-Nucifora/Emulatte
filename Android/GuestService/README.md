@@ -342,14 +342,32 @@ guest `System.nanoTime()` in `ns`. A `sample` records the image timestamp and th
 left, marker, centre and right regions of the private test panel only. Expect green,
 blue, yellow and green, then a yellow marker and finally a black centre. A region
 with unequal pixels is `mixed`. A failure reports the last completed step, reason,
-sample count and exception class and location. The log omits app pixels, session
-tokens and exception messages. Output ends with `first_frame_sent`.
+sample count, exception type, first guest frame in `at` and the exception message.
+Newlines in messages are escaped. A missing message reads `message=null`.
+Keep the filtered log private because framework messages can include paths
+or identifiers. The probe never samples app pixels. Output ends with `first_frame_sent`.
+
+In session 8, `ClassNotFoundException` after `source_checked` came from using the
+[source name](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/hardware/display/VirtualDisplayConfig.java#19)
+of the generated flags class. Android [relocates framework classes](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/Android.bp#599).
+In the stock build 17174557 framework.jar, VirtualDisplayConfig.Builder calls
+`com.android.internal.hidden_from_bootclasspath.android.companion.virtualdevice.flags.Flags.supportSingleAppMirroring()`.
+That method returns true in this build. It is a non-SDK API accessible to the
+[platform-signed guest](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/content/pm/ApplicationInfo.java#2629).
+Look for `mirroring_flag_checked` and `config_checked` before the private probe.
+If the flag is inaccessible or false, startup still fails before creating a mirror.
 
 An empty client trace means no complete frame arrived. It says nothing about how
 many private images the guest acquired. Check `adb logcat -d -b main -v raw -s EmulatteCapture:I`
 or use the transition runner's `--cases diagnose` command. Keep the output surface
 detached until `panel_black`. A timeout after `mirror_checked` alone cannot tell
 whether the window was registered or Android needed a surface.
+
+Other engines can run on the Mac. Point the runner at the lab engine's
+private runtime directory and set `ADB_SERVER_SOCKET` and `--adb` to its
+private server and serial. The runner cannot tell if the two endpoints
+belong to different guests. Keep the lab guest's test display free and
+avoid concurrent capture runs in that guest.
 
 #### What the guest can verify
 
