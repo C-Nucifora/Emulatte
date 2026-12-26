@@ -33,6 +33,18 @@ $(call inherit-product, hardware/interfaces/audio/aidl/default/audio_effects.mk)
 
 $(call inherit-product, device/google/cuttlefish/vsoc_arm64_only/phone/aosp_cf.mk)
 
+# Replace the optional 2 GiB phone defaults with phone-xhdpi-4096-dalvik-heap.mk.
+# init selects the 6144 profile for larger instances before Zygote starts.
+PRODUCT_VENDOR_PROPERTIES += \
+    dalvik.vm.heapstartsize=8m \
+    dalvik.vm.heapgrowthlimit=192m \
+    dalvik.vm.heapsize=512m \
+    dalvik.vm.heaptargetutilization=0.6 \
+    dalvik.vm.heapminfree=8m \
+    dalvik.vm.heapmaxfree=16m
+PRODUCT_COPY_FILES += \
+    vendor/emulatte/Image/init/init.emulatte-heap.rc:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/init/init.emulatte-heap.rc
+
 # Cuttlefish has no switch for its NFC HAL. This tells apexd to skip it.
 PRODUCT_VENDOR_PROPERTIES += ro.boot.vendor.apex.com.android.hardware.nfc=none
 
