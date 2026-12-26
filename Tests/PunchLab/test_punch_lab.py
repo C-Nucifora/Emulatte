@@ -6,6 +6,8 @@ Run with: python3 -B -m unittest discover -s Tests/PunchLab
 """
 
 from concurrent.futures import ThreadPoolExecutor
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -30,8 +32,10 @@ import punch_lab as lab
 RUNS = {
     "soak": ("soak", None, ()), "kill": ("kill", None, ()), "clone": ("clone", None, ()), "full": ("full", None, ()),
     **{hurt: ("soak", hurt, ()) for hurt in
-       ("file", "fsck", "punch", "stranger", "another-guest", "port", "counter", "slow", "mac-full", "die", "phone", "daemon")},
-    **{hurt: ("soak", hurt, ("--cap-gb", "1")) for hurt in ("unplugged", "backwards", "plugged", "write-cleanup")},
+       ("file", "fsck", "punch", "stranger", "another-guest", "port", "counter", "slow", "mac-full", "die", "phone", "daemon",
+        "no-list", "empty-list")},
+    **{hurt: ("soak", hurt, ("--cap-gb", "1")) for hurt in
+       ("unplugged", "backwards", "plugged", "write-cleanup", "write-later", "unplugged-last")},
     "no-clone": ("clone", "no-clone", ()), "copy": ("clone", "copy", ()),
     "no-effect": ("full", "no-effect", ()), "swap": ("full", "swap", ("--cycles", "1")),
     "write": ("soak", "write", ("--cap-gb", "1")),
@@ -145,6 +149,20 @@ class PlanTests(unittest.TestCase):
         folder = next(run.home.glob("disks-*")) / "instance/disks-1/guest"
         self.assertFalse(list(folder.glob("*/small")), "the command after the check ran")
 
+    def test_one_last_look_is_the_verdict_and_the_log(self):
+        # The next look would find 4 GB. There is none.
+        run = self.runs["write-later"]
+        self.assertEqual(run.code, 0, run.out)
+        last = [row["gb"] for row in run.results() if row["what"] == "written to this Mac's disks"]
+        self.assertEqual(last, [0.0])
+        run = self.failed("unplugged-last", "FAILED: cannot check the limits: a disk went away")
+        self.assertEqual([row["gb"] for row in run.results() if "minutes" in row], [None])
+
+    def test_adb_has_to_say_that_it_has_no_device(self):
+        for name in ("no-list", "empty-list"):
+            run = self.failed(name, "adb does not say which devices it has")
+            self.assertFalse((run.home / "engine.log").exists(), "the engine was started")
+
     def test_adb_looks_for_nothing_else(self):
         for name in ("soak", "full"):
             run = self.runs[name]
@@ -252,7 +270,7 @@ class PlanTests(unittest.TestCase):
         self.assertTrue(run.mounts())
         code, out = run.start("cleanup", "--disks", hurt="detach")
         self.assertEqual(code, 1, out)
-        self.assertRegex(out, "STILL THERE: disks .*a process or a volume may still use it")
+        self.assertRegex(out, "STILL THERE: disks .*it waits for a process or a mount that is still there")
         self.assertTrue(list(run.home.glob("disks-*/volume.sparseimage")), "never deletes below a mount")
         code, out = run.start("cleanup", "--disks")
         self.assertEqual((code, run.left()), (0, []), out)
@@ -272,7 +290,11 @@ class RecordTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.path = Path(folder.name) / "home"
         self.home = lab.Home(self.path)
-        self.mark = f"/tmp/punchlab-{os.urandom(8).hex()}/run"  # other runs of these tests have their own
+        # Programs that are ours and somebody else's for the kernel too.
+        self.engine, self.less = (str(self.path.parent / name) for name in ("engine", "less"))
+        for program in (self.engine, self.less):
+            shutil.copy(shutil.which("bash"), program)
+        self.run_folder = f"/tmp/punchlab-{os.urandom(8).hex()}/run"  # other runs of these tests have their own
         self.addCleanup(lambda: (self.home.lock.close(), self.home.file.close()))
 
     def again(self):
@@ -315,14 +337,20 @@ class RecordTests(unittest.TestCase):
             made.append(kind)
         self.assertEqual(set(re.findall(r'will_make\("(\w+)"', source)), set(made))
 
-    def process(self, *command):
-        """A process, and a record that says its number was ours."""
-        started = subprocess.Popen(list(command))
-        self.addCleanup(lambda: (started.kill(), started.wait()))
+    def process(self, program, *arguments):
+        """A process that waits, and a record that says its number was ours."""
+        started = subprocess.Popen([program, "-c", "read line", *arguments], stdin=subprocess.PIPE)
+        self.addCleanup(lambda: (started.kill(), started.wait(), started.stdin.close()))
+        while lab.executable(started.pid) != program:
+            time.sleep(0.01)
         pidfile = self.path / f"process-{self.home.last}.pid"
         pidfile.write_text(f"{started.pid}\n")
-        self.home.will_make("process", pidfile=str(pidfile), program="/lab/engine", mark=self.mark, memory=True)
+        self.home.will_make("process", pidfile=str(pidfile), program=self.engine, arguments=f"--runtime {self.run_folder}",
+                            memory=True)
         return started, pidfile
+
+    def ours(self):
+        return self.process(self.engine, "cuttlefish", "--runtime", self.run_folder, "--cpus", "4")
 
     def memory(self, pid, *names):
         paths = [Path(f"/dev/shm/avo.{pid}.{name}") for name in names]
@@ -331,25 +359,29 @@ class RecordTests(unittest.TestCase):
             self.addCleanup(path.unlink, missing_ok=True)
         return paths
 
-    def test_somebody_elses_process_lives(self):
-        other, _ = self.process("sleep", "60")
+    def test_a_command_line_does_not_make_a_process_ours(self):
+        # Somebody looks at the very files of this run.
+        other, _ = self.process(self.less, "less", self.engine, "--runtime", self.run_folder)
         left, = self.memory(other.pid, "audio")
         self.assertTrue(self.clean()[0])
         self.assertIsNone(other.poll())
         self.assertFalse(left.exists(), "our engine had that number before, and left this")
 
-    def test_the_memory_of_another_engine_stays(self):
-        other, _ = self.process("bash", "-c", "exec -a /lab/engine sleep 60")
-        while "/lab/engine" not in lab.processes().get(other.pid, ""):
-            time.sleep(0.01)
-        theirs, = self.memory(other.pid, "audio")
-        self.assertFalse(self.clean()[0])
-        self.assertIsNone(other.poll())
-        self.assertTrue(theirs.exists())
-        self.assertEqual(len(self.home.left), 1)
+    def test_our_program_with_other_arguments_lives(self):
+        for arguments in (("--runtime", self.run_folder + "2"), ("--runtime", "/tmp/another"), (self.run_folder,)):
+            other, _ = self.process(self.engine, *arguments)
+            theirs, = self.memory(other.pid, "audio")
+            fine, said = self.clean()
+            self.assertFalse(fine)
+            self.assertIn("another engine has the number", said[0])
+            self.assertIsNone(other.poll())
+            self.assertTrue(theirs.exists())
+            other.kill()
+            other.wait()
+            self.assertTrue(self.clean()[0])
 
     def test_our_process_and_its_shared_memory_go(self):
-        ours, pidfile = self.process(sys.executable, "-c", "import time; time.sleep(60)", "/lab/engine", self.mark)
+        ours, pidfile = self.ours()
         paths = self.memory(ours.pid, "audio", "3.70000")
         # The engine said this name. No guess would come to it.
         Path(f"{pidfile}.names").write_text(f"/avo.{ours.pid}.3.70000\n")
@@ -359,31 +391,73 @@ class RecordTests(unittest.TestCase):
         self.assertEqual(list(self.path.glob("process-*")), [])
 
     def test_our_process_goes_without_its_number(self):
-        ours, pidfile = self.process(sys.executable, "-c", "import time; time.sleep(60)", "/lab/engine", self.mark)
+        ours, pidfile = self.ours()
         pidfile.unlink()
         self.assertTrue(self.clean()[0])
         self.assertEqual(ours.wait(5), -signal.SIGKILL)
 
-    def test_a_process_that_does_not_end_is_not_forgotten(self):
+    def test_a_process_that_nobody_can_name_is_neither_ended_nor_forgotten(self):
+        ours, _ = self.ours()
+        with mock.patch.object(lab, "executable", return_value=None), mock.patch.object(lab.time, "sleep"):
+            fine, said = self.clean()
+        self.assertFalse(fine)
+        self.assertIn("nobody can say what process", said[0])
+        self.assertIsNone(ours.poll())
+        self.assertEqual(len(self.home.left), 1)
+
+    def test_a_process_that_does_not_end_keeps_all_that_it_needs(self):
         disks = self.path / ("disks-" + "0" * 16)
         disks.mkdir()
         (disks / "userdata.img").touch()
         self.home.will_make("disks", path=str(disks))
-        ours, pidfile = self.process(sys.executable, "-c", "import time; time.sleep(60)", "/lab/engine", self.mark)
-        with mock.patch.object(lab, "end"), mock.patch.object(lab.time, "sleep"):
+        ours, pidfile = self.ours()
+        # Newer than the process, so the order of the record alone would not help.
+        self.home.will_make("mount", image="/lab/image", point=str(disks / "volume"))
+        self.home.will_make("filler", image="/lab/image", point=str(disks / "volume"), name="filler-1")
+        hdiutil = mock.patch.object(lab, "images", side_effect=AssertionError("asked about volumes"))
+        with mock.patch.object(lab, "end"), mock.patch.object(lab.time, "sleep"), hdiutil:
             for _ in range(2):  # and not the next time either
                 fine, said = self.clean(disks=True)
                 self.assertFalse(fine)
                 self.assertRegex(said[0], "STILL THERE: process .* does not end")
-                self.assertRegex(said[1], "STILL THERE: disks .*a process or a volume may still use it")
+                for line, kind in zip(said[1:], ("filler", "mount", "disks"), strict=True):
+                    self.assertRegex(line, f"STILL THERE: {kind} .*it waits for a process.* still there")
                 self.assertTrue(pidfile.exists() and (disks / "userdata.img").exists())
                 self.again()
-        self.assertTrue(self.clean(disks=True)[0])
+        with mock.patch.object(lab, "images", return_value=[]):
+            self.assertTrue(self.clean(disks=True)[0])
         self.assertEqual(ours.wait(5), -signal.SIGKILL)
         self.assertFalse(pidfile.exists() or disks.exists())
 
+    def test_a_parent_that_is_a_link_is_not_a_mount(self):
+        # /tmp is one on a Mac. This link and what it leads to are on two file systems.
+        link = Path("/dev/shm", "punch-lab-" + os.urandom(8).hex())
+        link.symlink_to(self.path)
+        self.addCleanup(link.unlink)
+        self.assertNotEqual(os.lstat(link).st_dev, os.stat(self.path).st_dev, "this test needs two file systems")
+        folder = self.path / "folder"
+        (folder / "inner").mkdir(parents=True)
+        lab.remove_tree(str(link / "folder"))
+        self.assertFalse(folder.exists())
+
+    def test_memory_that_nobody_announced_can_be_found(self):
+        gone = subprocess.Popen(["true"])
+        gone.wait()
+        paths = self.memory(gone.pid, "audio", "0.1", "15.16383")
+        names = [f"/{path.name}" for path in paths]
+        for remove, word in ((False, "found:"), (True, "removed:"), (False, None)):
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(lab.memory(gone.pid, remove), 0)
+            self.assertEqual(out.getvalue().splitlines(), [f"{word} {name}" for name in names] if word else [])
+        self.assertFalse(any(path.exists() for path in paths))
+        theirs, = self.memory(os.getpid(), "audio")
+        with contextlib.redirect_stderr(io.StringIO()) as error:
+            self.assertEqual(lab.memory(os.getpid(), True), 2)
+        self.assertIn("a process has the number", error.getvalue())
+        self.assertTrue(theirs.exists())
+
     def test_nothing_goes_if_ps_does_not_work(self):
-        self.process("sleep", "60")
+        self.ours()
         with mock.patch.object(lab.subprocess, "run", return_value=subprocess.CompletedProcess([], 1, "", "")):
             self.assertFalse(self.clean()[0])
         self.assertEqual(len(self.home.left), 1)

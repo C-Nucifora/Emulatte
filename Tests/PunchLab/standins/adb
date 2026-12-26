@@ -5,6 +5,7 @@ import os
 import socket
 import subprocess
 import sys
+import time
 
 arguments = sys.argv[1:]
 with open(os.environ["COMMANDS"] + ".adb", "a") as log:
@@ -12,6 +13,8 @@ with open(os.environ["COMMANDS"] + ".adb", "a") as log:
     log.write(json.dumps([arguments, pinned]) + "\n")
 assert arguments[0] == "-L", "never the owner's adb server"
 address = arguments[1].split(":", 1)[1]
+if arguments[-1] == "fork-server":
+    time.sleep(100)
 if arguments[-2:] == ["server", "nodaemon"]:
     assert arguments[2:4] == ["--one-device", "punchlab-none"]
     listener = socket.socket(socket.AF_UNIX)
@@ -22,6 +25,10 @@ if arguments[-2:] == ["server", "nodaemon"]:
 with socket.socket(socket.AF_UNIX) as server:
     server.connect(address)
 if arguments[2] == "devices":
+    if os.environ.get("HURT") == "no-list":
+        sys.exit("error: closed")
+    if os.environ.get("HURT") == "empty-list":
+        sys.exit(0)
     print("List of devices attached")
     if os.environ.get("HURT") == "phone":
         print("OWNERSPHONE\tdevice")
@@ -29,10 +36,9 @@ if arguments[2] == "devices":
 assert arguments[2] == "-s"
 host, port = arguments[3].split(":")
 if arguments[4] == "connect" and os.environ.get("HURT") == "daemon":
-    # What a real client does when it finds no server. The name in `ps` is bare.
-    subprocess.Popen(
-        ["bash", "-c", 'exec -a "adb -L $0 fork-server" sleep 100', arguments[1]], start_new_session=True,
-        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    # What a real client does when it finds no server.
+    subprocess.Popen([sys.executable, os.path.abspath(__file__), "-L", arguments[1], "fork-server"], start_new_session=True,
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 if arguments[4] in ("connect", "root"):
     sys.exit(0)
 assert arguments[4] == "shell"

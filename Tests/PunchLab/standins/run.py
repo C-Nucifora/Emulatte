@@ -14,7 +14,8 @@ import punch_lab as lab
 
 MAC, HURT = Path(os.environ["MAC"]), os.environ.get("HURT")
 OURS, OTHER = "/dev/disk7", "/dev/disk9"
-sleep, popen, real_device = time.sleep, subprocess.Popen, lab.device
+sleep, popen, real_device, real_executable = time.sleep, subprocess.Popen, lab.device, lab.executable
+cleaned = False  # everything of the run has gone, and only the verdict is left
 
 
 # ---- disks and what was written to them
@@ -35,6 +36,8 @@ def block_devices():
         raise lab.Over("ioreg does not say how much was written")
     path = MAC / "written"
     found = {1: (int(path.read_text()) if path.exists() else 0, [500 * lab.GB]), 2: (500 * lab.GB, [1000 * lab.GB])}
+    if HURT == "write-later" and cleaned:
+        (MAC / "written").write_text(str(4 * lab.GB))  # from the next look on
     if (MAC / "unplugged").exists():
         del found[2]
     if (MAC / "backwards").exists():
@@ -127,9 +130,19 @@ def start(command, *rest, **more):
     return popen(command, *rest, **more)
 
 
+def executable(pid):
+    """The stand-ins are scripts. For the kernel they are all Python."""
+    path = real_executable(pid)
+    if path and "python" in path:
+        words = Path(f"/proc/{pid}/cmdline").read_bytes().decode().split("\0")
+        return next((word for word in words[1:] if not word.startswith("-")), path)
+    return path
+
+
 real_run = subprocess.run
 subprocess.run, subprocess.Popen = run, start
 lab.block_devices, lab.device, lab.allocate, lab.free_bytes, lab.clone_file = block_devices, device, allocate, free, clone
+lab.executable = executable
 time.sleep = lambda seconds: sleep(min(seconds, 0.1))
 lab.Lab.pause = lambda self, seconds: (self.limits.check(), time.sleep(seconds))
 lab.random.Random.uniform = lambda self, low, high: 2 + self.random()
@@ -190,7 +203,11 @@ def hurt_churn(self):
 
 
 def hurt_clean(self, **more):
+    global cleaned
     done = clean(self, **more)
+    cleaned = True
+    if HURT == "unplugged-last":
+        (MAC / "unplugged").touch()
     if HURT == "write-cleanup":
         (MAC / "written").write_text(str(4 * lab.GB))
     return done

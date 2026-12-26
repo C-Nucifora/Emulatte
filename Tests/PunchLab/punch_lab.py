@@ -3,6 +3,7 @@
 
   punch_lab.py soak|kill|clone|full --engine FILE --images DIR --adb FILE
   punch_lab.py cleanup [--disks]
+  punch_lab.py memory PID [--remove]
 
 See README.md for what it writes, what it ends and what it does not cover.
 Exit status: 0 passed, 1 failed or over a limit, 2 refused to start.
@@ -32,6 +33,7 @@ DATA = ("userdata.img", "metadata.img", "misc.img", "frp.img")
 KEEP = 32  # MiB in each file that has to survive
 LATE = 1024  # MiB that `full` writes while there is no room
 LEAVE = 200 << 20  # what `full` leaves free on its volume
+START = 'echo $$ > "$0" && exec "$@"'  # writes the number of a process down before it is one of ours
 STRANGER = 97  # exit status of a guest command that did not find the token
 GB = 10 ** 9
 
@@ -104,17 +106,49 @@ def unlink_shared_memory(names):
         unlink(name.encode())
 
 
+def shared_memory(pid):
+    """The names an engine with this number can have used that exist now.
+    macOS has no list, so this tries them."""
+    libc = ctypes.CDLL(None)
+    for what in ("audio", *(f"{display}.{number}" for display in range(16) for number in range(1, 1 << 14))):
+        name = f"/avo.{pid}.{what}"
+        file = libc.shm_open(name.encode(), os.O_RDONLY)
+        if file >= 0:
+            os.close(file)
+            yield name
+
+
 def processes():
-    out = subprocess.run(["ps", "-ww", "-axo", "pid=,command="], capture_output=True, text=True, timeout=60)
-    found = {int(words[0]): words[1] for words in (line.split(None, 1) for line in out.stdout.splitlines()) if len(words) == 2}
+    """{number: command line}, without those that have ended and only wait for their parent"""
+    out = subprocess.run(["ps", "-ww", "-axo", "pid=,stat=,command="], capture_output=True, text=True, timeout=60)
+    rows = [line.split(None, 2) for line in out.stdout.splitlines()]
+    found = {int(row[0]): row[2] if len(row) > 2 else "" for row in rows if len(row) > 1 and not row[1].startswith("Z")}
     if out.returncode or os.getpid() not in found:
         raise Failed("ps does not list the processes")
     return found
 
 
-def runs(command, program):
-    """Whether a line of `ps` runs `program`. adb's own server is just `adb` there."""
-    return program in command or os.path.basename(command.split(None, 1)[0]) == os.path.basename(program)
+def executable(pid):
+    """The file that a process runs, from the kernel, or None if it does not say."""
+    if sys.platform == "darwin":
+        path = ctypes.create_string_buffer(4096)
+        return os.fsdecode(path.value) if ctypes.CDLL("/usr/lib/libproc.dylib").proc_pidpath(pid, path, 4096) > 0 else None
+    try:
+        return os.readlink(f"/proc/{pid}/exe")
+    except OSError:
+        return None
+
+
+def runs(pid, program):
+    """Whether a process runs `program`. None if nobody can say. What stands in
+    its command line proves nothing: `less` can have our paths there too."""
+    path = executable(pid)
+    if path is None or path == program:
+        return path and True
+    try:
+        return os.path.samefile(path, program)
+    except OSError:
+        return None
 
 
 def images():
@@ -137,16 +171,22 @@ def mounted_image(point):
 def remove_tree(path):
     """Removes a folder and never leaves its file system. Looks at all of it
     before anything goes, and again at each folder as it goes."""
-    top = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    # Open the parent as well. It can be a link, as /tmp is on a Mac, and a
+    # link has the device of the place where it is, not of where it leads.
+    parent = os.open(os.path.dirname(path), os.O_RDONLY | os.O_DIRECTORY)
+    top = None
     try:
+        top = os.open(os.path.basename(path), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
         here = device(top)
-        if here != device(os.path.dirname(path)):
+        if here != device(parent):
             raise Failed(f"a volume is mounted at {path}")
         for delete in (False, True):
             empty_folder(top, here, path, delete)
+        os.rmdir(os.path.basename(path), dir_fd=parent)
     finally:
-        os.close(top)
-    os.rmdir(path)
+        for folder in (top, parent):
+            if folder is not None:
+                os.close(folder)
 
 
 def empty_folder(folder, here, path, delete):
@@ -214,6 +254,11 @@ class Home:
     def remove(self, row):
         """Removes one thing if it is there and certainly ours. Raises if it stays."""
         kind = row["kind"]
+        # A volume that goes while an engine writes to it, or a folder with the
+        # number of a process that still runs, would make things worse.
+        needs = {"process": (), "filler": ("process",), "mount": ("process",)}.get(kind, ("process", "mount"))
+        if any(other["kind"] in needs for other in self.left.values()):
+            raise Failed(f"it waits for a {' or a '.join(needs)} that is still there")
         if kind == "process":
             self.end_process(row)
         elif kind == "mount":
@@ -224,8 +269,6 @@ class Home:
                     os.unlink(os.path.join(row["point"], row["name"]))
         elif kind in ("sockets", "disks"):
             path = Path(row["path"])
-            if any(other["kind"] in ("process", "mount") for other in self.left.values()):
-                raise Failed("a process or a volume may still use it")
             around = Path("/tmp") if kind == "sockets" else self.path
             # The name has a random part that only the record knows.
             if path.parent != around or not re.fullmatch(r"punchlab-[0-9a-f]{16}|disks-[0-9a-f]{16}", path.name):
@@ -243,21 +286,27 @@ class Home:
     def end_process(row):
         """Raises if the process stays. Its record and its files stay then too."""
         for _ in range(100):
-            # The program and a name that only this run has, wherever it runs.
-            # That finds one whose number was never written down as well.
-            ours = [pid for pid, command in processes().items() if row["mark"] in command and runs(command, row["program"])]
-            if not ours:
+            ours, unsure = [], []
+            for pid, command in processes().items():
+                # Between its number and its program it is a shell with just this line.
+                if command.startswith(f"/bin/sh -c {START} {row['pidfile']} "):
+                    ours.append(pid)
+                # The argument has a name that only this run has. That finds one
+                # whose number was never written down as well.
+                elif f" {row['arguments']} " in command + " ":
+                    {True: ours, None: unsure}.get(runs(pid, row["program"]), []).append(pid)
+            if not ours and not unsure:
                 break
             for pid in ours:
                 end(pid)
             time.sleep(0.1)
         else:
-            raise Failed(f"process {ours} does not end")
+            raise Failed(f"process {ours} does not end" if ours else f"nobody can say what process {unsure} runs")
         pidfile, names = Path(row["pidfile"]), Path(row["pidfile"] + ".names")
         if row.get("memory"):
             with contextlib.suppress(FileNotFoundError, ValueError):
                 pid = int(pidfile.read_text())
-                if runs(processes().get(pid, "-"), row["program"]):
+                if pid in processes() and runs(pid, row["program"]) is not False:
                     raise Failed(f"another engine has the number {pid} now, and its memory has the same names")
                 unlink_shared_memory({f"/avo.{pid}.audio", *(names.read_text().split() if names.exists() else ())})
         for path in (pidfile, names):
@@ -267,8 +316,9 @@ class Home:
     def clean(self, disks=False, say=print):
         """Everything in the record, the newest first. Disks only if asked."""
         failed = False
-        for row in sorted(self.left.values(), key=lambda row: -row["id"]):
-            what = " ".join(str(row.get(key, "")) for key in ("kind", "path", "point", "mark", "name")).strip()
+        # Processes first, because all the rest waits for them.
+        for row in sorted(self.left.values(), key=lambda row: (row["kind"] != "process", -row["id"])):
+            what = " ".join(str(row[key]) for key in ("kind", "path", "point", "program", "arguments", "name") if key in row)
             if row["kind"] == "disks" and not disks:
                 say(f"kept: {what}")
                 continue
@@ -357,8 +407,7 @@ class Limits:
     def used(self):
         return self.meter.read() / GB
 
-    def reached(self, margin):
-        used = self.used()
+    def reached(self, used, margin=0):
         if used > self.cap - margin:
             return f"{used:.1f} GB written, the cap is {self.cap:g} GB"
         if time.monotonic() - self.began > self.hours * 3600:
@@ -370,7 +419,7 @@ class Limits:
     def watch(self):
         while not self.end.wait(1):
             try:
-                self.why = self.reached(self.margin)
+                self.why = self.reached(self.used(), self.margin)
             except Exception as error:  # a limit that nobody can check is reached
                 self.why = f"cannot check the limits: {error}"
             if self.why:
@@ -382,15 +431,16 @@ class Limits:
             raise Over(self.why)
 
     def last_word(self):
-        """What was reached, now that everything of ours has ended. Nothing
-        may be written after this."""
+        """What was reached and how much was written, from one last look, now
+        that everything of ours has ended. Nothing is measured after it."""
         self.end.set()
         self.thread.join(60)
         os.sync()
         try:
-            return self.why or self.reached(0)
+            used = self.used()
+            return self.why or self.reached(used), used
         except Exception as error:
-            return f"cannot check the limits: {error}"
+            return self.why or f"cannot check the limits: {error}", None
 
 
 class Bridge:
@@ -473,6 +523,7 @@ class Volume:
         self.marker = "marker-" + lab.token
         os.close(os.open(self.marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=self.folder))
         self.check()
+        lab.note("the volume is ours", image=str(self.image), gb=round(free_bytes(self.point) / GB, 1))
 
     def check(self):
         """That the volume is still there. Without it the same path is on the Mac's own disk."""
@@ -504,6 +555,7 @@ class Volume:
         if room - left < size * 0.9 or left > 2 * LEAVE:
             self.empty((row, name))
             raise Failed(f"taking {size} bytes had no effect: {room} were free, and {left} are")
+        self.lab.note("took the room", left_mib=left >> 20)
         return row, name
 
     def empty(self, filler):
@@ -557,10 +609,10 @@ class Lab:
             ANDROID_ADB_LOG_PATH=str(self.home.path / "adb.log"),
             ADB_MDNS="0", ADB_MDNS_AUTO_CONNECT="0", ADB_USB="0", ADB_EMU="0", ADB_LOCAL_TRANSPORT_MAX_PORT="5553")
         # A client that finds no server starts one with the same address, so
-        # the name of our folder finds that one too.
+        # that argument finds that one too.
         self.adb_server, _ = self.spawn(
             [self.args.adb, "-L", self.server, "--one-device", "punchlab-none", "server", "nodaemon"],
-            "adb.log", mark=str(self.sockets), env=self.adb_environment)
+            "adb.log", f"-L {self.server}", env=self.adb_environment)
         for _ in range(100):
             if self.adb_server.poll() is not None:
                 raise Failed("adb's server did not start. This needs platform-tools with --one-device. See adb.log")
@@ -571,17 +623,21 @@ class Lab:
         else:
             raise Failed("adb's server does not answer")
         # Older versions of adb do not know every one of these settings.
-        _, listed = self.adb("devices")
-        if [line for line in listed.splitlines() if "\t" in line]:
+        code, listed = self.adb("devices")
+        lines = [line.strip() for line in listed.splitlines() if line.strip()]
+        if code or "List of devices attached" not in lines:
+            raise Failed(f"adb does not say which devices it has: {code}: {listed}")
+        if lines[lines.index("List of devices attached") + 1:]:
             raise Failed(f"adb found other devices, so it gets no commands: {listed}")
+        self.note("adb lists no device")
 
-    def spawn(self, command, log, mark, memory=False, **more):
+    def spawn(self, command, log, arguments, memory=False, **more):
         """Starts a process whose number is in a file before it does anything."""
         self.started += 1
         pidfile = self.home.path / f"process-{self.token}-{self.started}.pid"
-        row = self.home.will_make("process", pidfile=str(pidfile), program=str(command[0]), mark=mark, memory=memory)
+        row = self.home.will_make("process", pidfile=str(pidfile), program=str(command[0]), arguments=arguments, memory=memory)
         with open(self.home.path / log, "a") as output:
-            return subprocess.Popen(["/bin/sh", "-c", 'echo $$ > "$0" && exec "$@"', pidfile, *map(str, command)],
+            return subprocess.Popen(["/bin/sh", "-c", START, str(pidfile), *map(str, command)],
                                     stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT, **more), row
 
     def stop_writing(self):
@@ -661,7 +717,7 @@ class Lab:
                    "--return-free-space"]
         with self.lock:
             self.limits.check()
-            self.engine, self.engine_row = self.spawn(command, "engine.log", mark=str(run), memory=True)
+            self.engine, self.engine_row = self.spawn(command, "engine.log", f"--runtime {run}", memory=True)
         began, rooted, asked = time.monotonic(), False, False
         while time.monotonic() - began < 420:
             self.limits.check()
@@ -682,6 +738,7 @@ class Lab:
                     raise Failed("the guest does not show this run's token, so it gets no commands")
                 if lines[2].strip() == "0":
                     self.learn_names()
+                    self.note("Android is up and showed the token", engine=self.engine.pid)
                     return round(time.monotonic() - began)
                 if not rooted:
                     self.adb("-s", self.bridge.serial, "root")
@@ -805,10 +862,10 @@ class Lab:
             self.put(f"keep{i}", KEEP)
         self.sh("sync")
         self.verify()
-        self.note("baseline is clean", boot_seconds=took, seed=self.args.seed)
+        self.note("baseline is clean", boot_seconds=took, seed=self.args.seed, gb=round(self.limits.used(), 2))
 
     def cycle(self, number, what="cycle", **more):
-        self.note(what, n=number, of=self.args.cycles, gb=round(self.limits.used(), 1), **more)
+        self.note(what, n=number, of=self.args.cycles, gb=round(self.limits.used(), 2), **more)
 
     # ---- the plans
     def soak(self):
@@ -963,6 +1020,7 @@ class Lab:
                     writer = threading.Thread(target=late, daemon=True)
                     writer.start()
                     self.hear(events, b"disk full on")
+                    self.note("disk full on")
                     self.pause(15)
                     if end == "force quit":
                         self.kill()
@@ -973,6 +1031,7 @@ class Lab:
                     else:
                         self.volume.empty(filler)
                         self.hear(events, b"disk full off")
+                        self.note("disk full off")
                         writer.join(1800)
                         if wrote != [True]:
                             raise Failed(f"the write that waited did not finish: {wrote}")
@@ -1009,12 +1068,11 @@ class Lab:
         if self.limits:
             # Whatever broke because the engine had to end, the limit is the
             # reason. And it counts what was written until here.
-            reached = self.limits.last_word()
+            reached, used = self.limits.last_word()
             if reached:
                 code, why = 1, reached
-            with contextlib.suppress(Failed):
-                self.note("written to this Mac's disks", gb=round(self.limits.used(), 1),
-                          minutes=round((time.monotonic() - self.limits.began) / 60))
+            self.note("written to this Mac's disks", gb=None if used is None else round(used, 2),
+                      minutes=round((time.monotonic() - self.limits.began) / 60))
         if why is None and not clean:
             why = "something is still there. Run cleanup"
         if why is None:
@@ -1036,7 +1094,8 @@ class Lab:
             if process:
                 if process.poll() is None:
                     process.kill()
-                process.wait()
+                with contextlib.suppress(subprocess.TimeoutExpired):  # the record says if it stays
+                    process.wait(30)
         if self.bridge:
             self.bridge.close()
         if self.volume:
@@ -1072,8 +1131,11 @@ def arguments():
                                     ("image-gb", int, 24), ("vsock-port", int, 5555),
                                     ("seed", int, secrets.randbelow(1 << 31))):
             sub.add_argument("--" + name, type=kind, default=default)
+    sub = plans.add_parser("memory")
+    sub.add_argument("pid", type=int)
+    sub.add_argument("--remove", action="store_true")
     args = parser.parse_args()
-    if args.plan != "cleanup":
+    if args.plan not in ("cleanup", "memory"):
         for name in ("cycles", "churn_mib", "keep_mib", "cap_gb", "hours", "floor_gb", "image_gb"):
             if not getattr(args, name) > 0:
                 parser.error(f"--{name.replace('_', '-')} must be more than 0")
@@ -1087,8 +1149,21 @@ def arguments():
     return args
 
 
+def memory(pid, remove):
+    if pid <= 1 or pid in processes():
+        print(f"REFUSED: a process has the number {pid} now, and the memory can be its own", file=sys.stderr)
+        return 2
+    for name in shared_memory(pid):
+        if remove:
+            unlink_shared_memory([name])
+        print("removed:" if remove else "found:", name)
+    return 0
+
+
 def main():
     args = arguments()
+    if args.plan == "memory":
+        return memory(args.pid, args.remove)
 
     def interrupted(*_):
         raise KeyboardInterrupt
