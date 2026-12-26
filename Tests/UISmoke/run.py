@@ -1,6 +1,7 @@
 """Drive Emulatte and two signed launcher bundles on a disposable macOS runner."""
 
-from contextlib import closing, ExitStack
+from contextlib import closing, contextmanager, ExitStack
+import errno
 import fcntl
 import hashlib
 import json
@@ -1165,13 +1166,39 @@ def exercise(driver, output, home, stack, send_input):
     check(not mirrored, f"Accessibility requests with VoiceOver off: {mirrored}")
 
 
+@contextmanager
+def smoke_home():
+    directory = tempfile.TemporaryDirectory(prefix="ui-smoke-")
+    home = Path(directory.name).resolve()
+    try:
+        yield home
+    finally:
+        # The process stacks have waited for the managers and launchers.
+        # Something can still write between the last read and rmdir.
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                directory.cleanup()
+                break
+            except OSError as error:
+                remaining = sorted(str(p.relative_to(home)) for p in home.rglob("*"))
+                print("Late writes during smoke cleanup", remaining)
+                # Name whoever is still running, so the log shows the writer.
+                listing = subprocess.run(["ps", "-axo", "pid,etime,command"], capture_output=True, text=True)
+                print("Processes still running", [
+                    line.strip()[:240] for line in listing.stdout.splitlines()
+                    if str(home) in line or "Emulatte.app" in line or "avo-vmm" in line])
+                if error.errno != errno.ENOTEMPTY or time.monotonic() >= deadline:
+                    raise RuntimeError(f"Smoke cleanup left {remaining}") from error
+                time.sleep(0.2)
+
+
 def main():
     if sys.argv[3:] not in ([], ["--input"]):
         raise SystemExit("Usage: run.py DRIVER OUTPUT [--input]")
     driver, output = map(Path, sys.argv[1:3])
     output.mkdir(mode=0o700)
-    with tempfile.TemporaryDirectory(prefix="ui-smoke-") as folder:
-        home = Path(folder).resolve()
+    with smoke_home() as home:
         # The update walk has a home of its own, so each part finds one instance.
         second = home / "updates"
         second.mkdir()
