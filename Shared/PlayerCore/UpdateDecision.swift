@@ -120,6 +120,10 @@ public struct InstanceSnapshot: Equatable, Sendable {
 
   public var id: UUID { record.id }
 
+  package var imageIdentity: String? {
+    state.current?.label ?? state.current?.vbmeta ?? record.release?.identity
+  }
+
   /// Only a release identified by the pending disks can authorize confirmation.
   /// The engine supplies their label and the signing key, but no fingerprint.
   var pendingFingerprint: String? {
