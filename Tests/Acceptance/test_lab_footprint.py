@@ -155,7 +155,8 @@ class FootprintTests(unittest.TestCase):
         self.assertEqual(metrics.summary(samples)["threads"], dict(n=20, median=10.5, p95=19, maximum=20))
 
     def test_deadline_reserves_time_for_cleanup(self):
-        self.assertEqual(self.lab.deadline - self.lab.started, 24 * 60)
+        # Subtracting two large clock readings can lose the last bit.
+        self.assertEqual(self.lab.deadline, self.lab.started + 24 * 60)
         with patch.object(footprint.time, "monotonic", return_value=self.lab.deadline):
             with self.assertRaisesRegex(TimeoutError, "deadline"):
                 self.lab.execute()
