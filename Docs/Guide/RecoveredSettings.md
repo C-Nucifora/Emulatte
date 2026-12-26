@@ -16,12 +16,8 @@ In Finder, press Shift-Command-G and enter `~/Library/Application Support/Emulat
 
 ## Which copies stay
 
-Emulatte saves unreadable preferences before replacing them. It reuses an identical copy. For a preference larger than 64 MiB, Emulatte checks that making the first copy would leave at least 1 GiB free.
+Before replacing unreadable runtime, location, sharing, sound, window or launcher preferences, Emulatte saves a copy under `~/Library/Application Support/Emulatte/Recovered Settings`. Emulatte keeps up to four copies per setting and up to 128 files or 256 MiB overall. When space runs short, it removes as few copies as it can, so a newer large copy can go before older small ones. It removes a setting's only copy only if removing spare copies isn't enough. Locked copies can remain above these limits. If they alone keep the folder over 256 MiB, Emulatte doesn't remove other copies to free space. Personal files don't count. Emulatte manages these copies even if you edit them. Move any copy you want to keep out of Recovered Settings first. For values over 64 MiB, Emulatte moves an existing record or saves a preference once if that leaves at least 1 GiB free. These larger files count toward the file limit only. If preservation fails, the original stays in place.
 
 For files over 64 MiB, such as a damaged instance settings file, Emulatte moves the original to Recovered Settings just before replacing it. Listing your instances or collecting diagnostics won't move it. If the alert says the folders are on different volumes, move the file to a safe place on its own volume and try again.
-
-Emulatte normally keeps up to four copies per setting and 128 files in all. Files up to 64 MiB share a 256 MiB limit. Larger files count only toward the file limits.
-
-When a setting has more than four copies, Emulatte removes its oldest copies first. If the folder still exceeds either limit, Emulatte tries to keep two copies of each setting, then one. It can remove the last copy of another setting if it still needs room. Locked files can leave the folder over those limits. Editing a copy won't protect it from removal.
 
 [Get Android working again](Problems.md) · [User guide](README.md)

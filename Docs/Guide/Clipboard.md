@@ -15,6 +15,8 @@ Open **Sharing > Clipboard** in the library and turn on **Sync plain text**. If 
 
 Text copied on your Mac goes to Android when you switch to an Emulatte window or copy while one is active. Text copied before you started Android or enabled sync stays on the Mac.
 
+With sync on, the Mac app receives Android clipboard changes even while another Mac program is in front. Any other Mac program can read or keep text on the Mac clipboard.
+
 Text copied in Android can replace the Mac clipboard while an Android window is in front and for one second after you switch away. Clips marked private stay on their device. An unmarked password can still cross over. Turn off **Sync plain text** before copying secrets.
 
 [Send files](Files.md) · [User guide](README.md)
