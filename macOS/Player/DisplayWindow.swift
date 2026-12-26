@@ -634,7 +634,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     guard !closing, window.attachedSheet == nil else { return }
     let alert = NSAlert()
     alert.messageText = title
-    alert.informativeText = error.localizedDescription
+    alert.informativeText = BootFailure.connection(error, labels: .current)
     alert.beginSheetModal(for: window)
   }
 
@@ -816,7 +816,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     showingError = true
     let alert = NSAlert()
     alert.messageText = "Cannot display \(window.title)"
-    alert.informativeText = error.localizedDescription
+    alert.informativeText = BootFailure.connection(error, labels: .current)
     alert.beginSheetModal(for: window) { [weak self] response in
       if response != .abort { self?.close() }
     }

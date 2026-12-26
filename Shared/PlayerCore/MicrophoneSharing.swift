@@ -21,7 +21,7 @@ public final class MicrophoneSharing {
     "Allow microphone access for Emulatte in System Settings, then turn this on again."
   static let needsNewerBuild = "Microphone sharing needs a newer build of Emulatte."
   static let stuck =
-    "The engine did not turn the microphone off. Stop Android to be sure that it no longer records."
+    "Android did not turn the microphone off. Stop Android to be sure that it no longer records."
 
   /// The user's choice for this session. It outlasts a pause.
   public private(set) var chosen = false
@@ -31,6 +31,7 @@ public final class MicrophoneSharing {
 
   @ObservationIgnored private let access: () -> CameraAccess
   @ObservationIgnored private let requestAccess: () async -> Bool
+  @ObservationIgnored private let labels: RuntimeLabels
   @ObservationIgnored private let timeout: Duration
   @ObservationIgnored private var send: Send?
   @ObservationIgnored private var running = false
@@ -41,11 +42,12 @@ public final class MicrophoneSharing {
 
   public init(
     access: @escaping () -> CameraAccess, requestAccess: @escaping () async -> Bool,
-    timeout: Duration = EngineControl.replyTimeout
+    timeout: Duration = EngineControl.replyTimeout, development: Bool = false
   ) {
     self.access = access
     self.requestAccess = requestAccess
     self.timeout = timeout
+    self.labels = RuntimeLabels(development: development)
   }
 
   /// Every session starts with sharing off.
@@ -121,7 +123,7 @@ public final class MicrophoneSharing {
     _ = Task { [weak self, timeout] in
       try await Task.sleep(for: timeout, clock: .suspending)
       guard let self, self.generation == current, self.busy else { return }
-      self.turnOff("Could not turn on the microphone. The engine did not answer.")
+      self.turnOff("Could not turn on the microphone. Android did not answer.")
     }
     send?(true) { [weak self] result in
       Task { @MainActor in
@@ -132,7 +134,8 @@ public final class MicrophoneSharing {
           self.chosen = true
           self.status = Self.on
         case .failure(let error):
-          self.turnOff("Could not turn on the microphone. \(error.localizedDescription)")
+          let reason = BootFailure.connection(error, labels: self.labels)
+          self.turnOff("Could not turn on the microphone. \(reason)")
         }
       }
     }
