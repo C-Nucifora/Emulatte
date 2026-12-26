@@ -69,6 +69,8 @@ Unplugging or disabling the mirrored display ended the stream. Across 100 such i
 
 Android receives your Mac's clock and time zone. In **Android Runtime > Match this Mac**, appearance, text size, Reduce Motion and Increase Contrast start on. Language, region and time format are optional. Turning off a switch leaves the last setting in Android.
 
+If Emulatte can’t read these choices, it turns off Match this Mac. When you save new choices, the Mac preference `hostStateRequiresOptIn` keeps the switches off for other instances, including new ones, until you turn them on.
+
 If you configure a download server, Android setup and update checks can fetch the image list and signature automatically. You choose when to download images. **Get F-Droid** downloads an installer from `f-droid.org`. Servers can see your IP address and requested files.
 
 Place searches go to Apple Maps. Enter a valid latitude and longitude in decimal degrees, separated by a comma, to skip the search.
@@ -76,6 +78,8 @@ Place searches go to Apple Maps. Enter a valid latitude and longitude in decimal
 ## Local data and logs
 
 **Android Runtime > Show in Finder** selects the instance folder under `~/Library/Application Support/Emulatte/Instances`. Switching instances or setting one aside keeps its disks, settings and logs. Mac preferences can include paths and saved places. Emulatte saves window positions in launcher preferences and in `Window-<bundle-id>.json` files under Application Support/Emulatte. Spotlight may show app names and icons before you open the apps.
+
+Before replacing unreadable runtime, location, sharing or launcher preferences, Emulatte saves a copy under `~/Library/Application Support/Emulatte/Recovered Settings`. Copies can contain paths, places and app names. Emulatte keeps up to four different copies per setting, up to 64 MiB each and 128 files or 256 MiB in total. If a copy won’t fit, the original preference stays in place.
 
 Release images do not continuously copy Android system and app messages to the Mac. The engine can still create an empty `logcat.log`.
 
@@ -141,6 +145,7 @@ are `org.local.emulatte` and `org.local.emulatte.launcher.h<key>`.
 | `~/Applications/Emulatte/<key>` | Move generated app bundles, icons and staging files to Trash. Keep unrelated files. macOS manages Launch Services registrations and Spotlight results. They may take time to disappear. |
 | Support, `ImageStore` and `TestImageStore` | Delete downloaded Android images, manifests, chunks and unfinished downloads. Keep images, keys, renderers and engines you selected elsewhere. |
 | Support, `Controls` and `Window-<domain>.json` | Move game control layouts and drafts to the Trash. Permanently delete window positions. |
+| Support, `Recovered Settings` | Delete recovered preferences and unfinished copies. Keep unrelated files. |
 | Support, `Session.json`, its partial writes, `Displays`, `Manager.lock` and `Launchers.lock` | Delete session records, the accessibility grant and display and app lock files after shutdown. |
 | `~/Library/Preferences/<domain>.plist` and `~/Library/Saved Application State/<domain>.savedState` | Clear app and launcher defaults, including window settings, saved locations and the launcher list. Keep accessibility choices for remaining instances and marks for protected files. Delete saved window state. |
 | `~/Library/Caches/<domain>` | Delete app and launcher caches, including GPU files and GetApps installers. |

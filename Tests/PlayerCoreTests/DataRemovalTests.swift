@@ -51,6 +51,11 @@ struct DataRemovalTests {
       for kind in PlayerData.Support.allCases where kind != .manager && kind != .launchers {
         let url = kind.inFolder(paths.support)
         switch kind {
+        case .recovered:
+          let copy = try #require(RecoveredSettings.preserve(
+            Data([1]), record: "runtimeConfiguration", message: "", support: paths.support))
+          #expect(copy.deletingLastPathComponent().path == url.path)
+          try write(url.appending(component: "." + UUID().uuidString))
         case .session: try write(url)
         case .displays: try write(PlayerData.displayLock(2, in: paths.support))
         default: try write(url.appending(path: "Images/installed.json"))
@@ -85,6 +90,24 @@ struct DataRemovalTests {
       for file in untouched { #expect(try Data(contentsOf: file) == Data("keep".utf8)) }
       for file in removed { #expect(!files.fileExists(atPath: file.path)) }
       for kind in PlayerData.Support.allCases { #expect(!files.fileExists(atPath: kind.inFolder(paths.support).path)) }
+    }
+  }
+
+  @Test func onlyRecoveryCopiesEnterTheInventory() throws {
+    try home { paths, _, _ in
+      let record = "accessibilitySharing.attached." + UUID().uuidString
+      let copy = try #require(RecoveredSettings.preserve(
+        "damaged", record: record, message: "", support: paths.support))
+      let personal = copy.deletingLastPathComponent().appending(component: "my notes.json")
+      try write(personal)
+      let plan = try paths.preview()
+      #expect(plan.items.contains { $0.url.path == copy.path && $0.group == .records })
+      #expect(!plan.items.contains { $0.url.path == personal.path })
+      let left = try plan.remove(android: false) { _, _, _ in Issue.record("Removed an instance") }
+        trash: { _ in } clear: { _ in false }
+      #expect(left.isEmpty)
+      #expect(!files.fileExists(atPath: copy.path))
+      #expect(files.fileExists(atPath: personal.path))
     }
   }
 
