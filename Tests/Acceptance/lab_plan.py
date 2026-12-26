@@ -197,6 +197,7 @@ def preview(args):
             adb(*swipe_command("<guest-apk>", "state"))
             adb(*swipe_command("<guest-apk>", "state"))
             shell("wm", "dismiss-keyguard")
+            print("# On timeout also check locksettings get-disabled --user 0.")
             print("# Poll until hidden. Check the watch resumes if it paused.")
             adb(*swipe_command("<guest-apk>", "state"))
     print("# Stop the fixture, restore the trace tag and remove the panel.")
