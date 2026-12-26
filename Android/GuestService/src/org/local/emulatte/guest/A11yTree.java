@@ -2,7 +2,9 @@ package org.local.emulatte.guest;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Turns what Android reported for one display into the tree the Mac gets. Prunes, applies the
@@ -68,7 +70,31 @@ final class A11yTree {
         for (A11yNode window : windows) {
             tree.add(window, roots, 1);
         }
+        tree.resolveLabels();
         return new Snapshot(roots, tree.mItems, focus(roots), tree.mTruncated);
+    }
+
+    /** Resolve only against views that survived visibility checks and password pruning. */
+    private void resolveLabels() {
+        Map<A11yNode.Key, A11yNode> visible = new HashMap<>();
+        for (Item item : mItems) {
+            if (!item.node.isSecret()) {
+                visible.put(item.node.key, item.node);
+            }
+        }
+        for (Item item : mItems) {
+            if (item.label != null || item.node.isSecret() || item.node.labeledBy == null) {
+                continue;
+            }
+            A11yNode source = visible.get(item.node.labeledBy);
+            if (source != null && source != item.node) {
+                if (mTextBytes >= MAX_TEXT_BYTES) {
+                    mTruncated = true;
+                    break;
+                }
+                item.label = nonBlank(isBlank(source.description) ? source.text : source.description);
+            }
+        }
     }
 
     private void add(A11yNode node, List<Item> siblings, int depth) {
@@ -90,6 +116,7 @@ final class A11yTree {
         }
         Item item = new Item(mIds.of(node.key), node);
         item.role = role;
+        node.offeredLinks = 0;
         mItems.add(item);
         siblings.add(item);
         describe(item);
@@ -120,7 +147,8 @@ final class A11yTree {
                 // Android offers this one on every view.
                 && node.actions.stream().allMatch(A11yActions.A11Y_FOCUS::equals)
                 && isBlank(node.text) && isBlank(node.description) && isBlank(node.title)
-                && isBlank(node.hint) && isBlank(node.state) && isBlank(node.tooltip);
+                && isBlank(node.hint) && isBlank(node.state) && isBlank(node.tooltip)
+                && isBlank(node.error);
     }
 
     private void describe(Item item) {
@@ -164,7 +192,12 @@ final class A11yTree {
         }
         item.hint = nonBlank(isBlank(node.hint) && node.showingHint ? node.text : node.hint);
         item.state = nonBlank(node.state);
-        item.help = nonBlank(node.tooltip);
+        if (isBlank(node.error)) {
+            item.help = nonBlank(node.tooltip);
+        } else {
+            item.help = cut(isBlank(node.tooltip) || node.error.equals(node.tooltip)
+                    ? node.error : node.error + ". " + node.tooltip);
+        }
 
         for (A11yNode.CustomAction action : node.customActions) {
             if (mTextBytes >= MAX_TEXT_BYTES) {
@@ -173,6 +206,16 @@ final class A11yTree {
             }
             mTextBytes += CUSTOM_ACTION_BYTES;
             item.customActions.add(new A11yNode.CustomAction(action.id(), cut(action.label())));
+        }
+        // App custom IDs start at 0x02000000. The snapshot budget keeps link IDs below that.
+        for (A11yNode.InlineLink link : node.links) {
+            if (mTextBytes >= MAX_TEXT_BYTES) {
+                mTruncated = true;
+                break;
+            }
+            String label = node.text.substring(link.start(), link.end());
+            mTextBytes += CUSTOM_ACTION_BYTES;
+            item.customActions.add(new A11yNode.CustomAction(++node.offeredLinks, cut(label)));
         }
     }
 

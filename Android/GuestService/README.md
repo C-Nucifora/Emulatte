@@ -790,9 +790,9 @@ Only `id`, `role`, `bounds` and `children` are always there. Flags are left out 
 | `role` | `window`, `group`, `button`, `checkbox`, `switch`, `radio`, `text`, `heading`, `textField`, `textArea`, `image`, `link`, `slider`, `progress`, `popup`, `tab`, `tabs`, `list`, `grid`, `cell`, `scroll`, `dialog`, `menu`, `menuItem`, `toolbar`, `web` or `unknown` |
 | `bounds` | `[left, top, right, bottom]` in the display's current orientation. `width` and `height` in `displays` do not rotate. |
 | `children` | IDs in traversal order |
-| `label` | The content description, else the text of anything but a text role, else the window or pane title |
+| `label` | The content description, else the text of anything but a text role, else the window or pane title. An unnamed field can also take the description or text of its visible label. |
 | `value` | The text of a `text`, `heading`, `textField` or `textArea` |
-| `hint`, `state`, `help` | Hint, state description and tooltip |
+| `hint`, `state`, `help` | Hint, state description and help. Help gives the error first, then the tooltip if different. |
 | `enabled`, `focused`, `selected`, `password`, `expanded` | Booleans. `expanded` is absent if the node does not expand. |
 | `checked` | 0, 1 or 2 for mixed. Absent if not checkable. |
 | `range` | `min`, `max` and `current`. Absent if Android reports an open or indeterminate range. |
@@ -802,7 +802,9 @@ Only `id`, `role`, `bounds` and `children` are always there. Flags are left out 
 | `live` | `polite` or `assertive` |
 | `actions` | Names for `a11y.action`, and custom actions as `{id, label}` |
 
-The guest drops invisible views. It folds away layouts with no text, description, action, focus or other meaning, and moves their children up. The role tables follow Chromium's [Android mapping](https://chromium.googlesource.com/chromium/src/+/ed69ee4fb4099344f5a97223e402094946600fd2/services/accessibility/android/accessibility_node_info_data_wrapper.cc) for ChromeOS. Compose reports switches and tabs only through a localised description, so the guest recognises those two in English and otherwise falls back to `checkbox` or the node's other properties.
+The guest drops invisible views. It folds away layouts with no text, description, action, focus or other meaning, and moves their children up. The role tables follow Chromium's [Android mapping](https://chromium.googlesource.com/chromium/src/+/ed69ee4fb4099344f5a97223e402094946600fd2/services/accessibility/android/accessibility_node_info_data_wrapper.cc) for ChromeOS. [Compose](https://android.googlesource.com/platform/frameworks/support/+/81a15b38f0c76e5c8f3c242ba72e4bcda1daaa32/compose/ui/ui/src/androidMain/kotlin/androidx/compose/ui/platform/AndroidComposeViewAccessibilityDelegateCompat.android.kt#757) uses localised role descriptions for switches and tabs. The guest checks for the Compose semantics key and a role description. A switch is checkable. A tab reports selection, a click or its position in a collection. Older views can still use the English descriptions.
+
+A link that covers all the text keeps the `link` role. Links inside a paragraph appear as custom actions named after the linked words. The guest checks the text and span range again before asking [Android to click the original span](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/view/AccessibilityInteractionController.java#1431).
 
 An announcement comes from comparing snapshots. The guest sends one when the text of a live region changes, or when a new region appears in a window that was already there. It does not pass on `View.announceForAccessibility()` calls. Those can come from anywhere, including a keyboard that speaks the keys of a password.
 
@@ -837,7 +839,7 @@ Compose and web pages leave neither sign when they reveal a password. [Compose](
 
 The guest leaves out the windows of an on-screen keyboard and their popups, because key previews and suggestions show what is typed. Emulatte Keyboard has no window. If someone picks another keyboard in Android, VoiceOver cannot reach its keys, and the Mac's keyboard still types.
 
-For a recognised password field, the Mac gets the secure field role, masked value, selection and standard actions such as focus and set text. The guest omits the field's children, description, pane title, hint, state description, tooltip and custom actions. Any of these can repeat part of the password. This includes hints that Android puts in an empty field's text. Live regions skip the field and its children.
+For a recognised password field, the Mac gets the secure field role, masked value, selection and standard actions such as focus and set text. The guest omits the field's children, description, related label, pane title, hint, state description, error, tooltip and custom actions, including links. Any of these can repeat part of the password, including hints that Android puts in an empty field's text. A password or its child cannot label another field. Live regions skip the field and its children.
 
 Other controls keep their labels and actions. The guest cannot recognise a password that an app copies into a separate, ordinary label.
 

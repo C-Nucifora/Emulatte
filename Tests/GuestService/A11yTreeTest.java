@@ -67,6 +67,23 @@ final class A11yTreeTest {
                 n.clickable = true;
             }));
         });
+        test("role: Compose switches and tabs in another language", () -> {
+            A11yNode node = view(1);
+            node.compose = true;
+            node.checkable = true;
+            equal("checkbox", A11yRole.of(node));
+            node.roleDescription = "Schalter";
+            equal("switch", A11yRole.of(node));
+            node.roleDescription = "Onglet";
+            node.checkable = false;
+            node.selected = true;
+            equal("tab", A11yRole.of(node));
+            node.selected = false;
+            node.clickable = true;
+            equal("tab", A11yRole.of(node));
+            node.compose = false;
+            equal("unknown", A11yRole.of(node));
+        });
         test("role: a specific control keeps its role as a heading or an item", () -> {
             equal("button", role(n -> {
                 n.className = "android.widget.Button";
@@ -257,6 +274,8 @@ final class A11yTreeTest {
                 field.description = "Entered hunt";
                 field.state = "Ends in nt";
                 field.tooltip = "hunt";
+                field.error = "hunt";
+                field.addLink(0, 3, () -> { throw new AssertionError(); });
                 field.hint = "Starts with hu";
                 field.customActions.add(new A11yNode.CustomAction(0x7f000001, "Show hunt"));
                 field.actions.addAll(List.of("focus", "click", "setText", "setSelection"));
@@ -352,6 +371,86 @@ final class A11yTreeTest {
             label.description = "Total price";
             equal("Total price", only(label).label);
             equal("Total", only(label).value);
+        });
+        test("field: error precedes the tooltip and a related label is a fallback", () -> {
+            A11yNode field = text(1, "123");
+            field.editable = true;
+            field.error = "Too short";
+            field.tooltip = "Enter four digits";
+            A11yNode label = text(2, "Code");
+            field.labeledBy = label.key;
+            A11yTree.Item item = build(field, label).nodes().get(1);
+            equal("Code", item.label);
+            equal("123", item.value);
+            equal("Too short. Enter four digits", item.help);
+            label.description = "Postal code";
+            equal("Postal code", build(field, label).nodes().get(1).label);
+            field.description = "ZIP";
+            field.tooltip = field.error;
+            item = build(field, label).nodes().get(1);
+            equal("ZIP", item.label);
+            equal("Too short", item.help);
+        });
+        test("field: password labels and their descendants cannot label other fields", () -> {
+            A11yNode secret = text(1, "hunt");
+            secret.password = true;
+            secret.error = "hunt";
+            secret.children.add(text(2, "hunt"));
+            A11yNode field = view(3);
+            field.editable = true;
+            for (A11yNode source : List.of(secret, secret.children.get(0))) {
+                field.labeledBy = source.key;
+                A11yTree.Snapshot snapshot = build(field, secret);
+                equal(null, snapshot.nodes().get(1).label);
+                check(!A11yJson.body(snapshot).contains("hunt"));
+            }
+            field.password = true;
+            field.labeledBy = secret.key;
+            secret.password = false;
+            equal(null, build(field, secret).nodes().get(1).label);
+        });
+        test("links: two actions keep the paragraph and the app's own action", () -> {
+            A11yNode node = text(1, "Read one or two");
+            List<String> clicked = new ArrayList<>();
+            node.addLink(5, 8, () -> clicked.add("first"));
+            node.addLink(12, 15, () -> clicked.add("second"));
+            node.addLink(-1, 4, () -> { throw new AssertionError(); });
+            node.addLink(4, 4, () -> { throw new AssertionError(); });
+            node.addLink(7, 17, () -> { throw new AssertionError(); });
+            A11yNode.CustomAction copy = new A11yNode.CustomAction(0x7f000001, "Copy");
+            node.customActions.add(copy);
+            A11yTree.Item item = only(node);
+            equal("text", item.role);
+            equal(node.text, item.value);
+            equal(List.of(copy, new A11yNode.CustomAction(1, "one"),
+                    new A11yNode.CustomAction(2, "two")), item.customActions);
+            A11yNode current = text(1, node.text);
+            current.addLink(5, 8, () -> { throw new AssertionError(); });
+            current.addLink(12, 15, () -> { throw new AssertionError(); });
+            check(A11yActions.clickLink(node, current, 2));
+            current.visible = false;
+            check(!A11yActions.clickLink(node, current, 1));
+            current.visible = true;
+            check(!A11yActions.clickLink(node, current, 3));
+            check(!A11yActions.clickLink(node, current, 0x100000001L));
+            current.password = true;
+            check(!A11yActions.clickLink(node, current, 1));
+            current.password = false;
+            current.text = "Read xxx or two";
+            check(!A11yActions.clickLink(node, current, 1));
+            current.text = node.text;
+            current.links.remove(0);
+            check(!A11yActions.clickLink(node, current, 1));
+            node.password = true;
+            check(only(node).customActions.isEmpty());
+            check(!A11yActions.clickLink(node, current, 1));
+            equal(List.of("second"), clicked);
+        });
+        test("links: a whole link keeps its role without a duplicate action", () -> {
+            A11yNode node = text(1, "Help");
+            node.addLink(0, 4, () -> {});
+            equal("link", only(node).role);
+            check(only(node).customActions.isEmpty());
         });
         test("selection: sorted, and inside the value that is sent", () -> {
             A11yNode field = text(1, "abc");

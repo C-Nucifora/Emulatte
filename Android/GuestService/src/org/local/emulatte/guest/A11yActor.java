@@ -38,7 +38,7 @@ final class A11yActor {
                     || !GuestApplication.sharingAllowed(context)) {
                 throw A11yBridge.stale();
             }
-            done = node != null && perform(node, shown.isSecret(), action, request);
+            done = node != null && perform(node, shown, action, request);
         } catch (RuntimeException e) {
             // An exception from Android can contain text from an app.
             throw refused();
@@ -54,10 +54,13 @@ final class A11yActor {
         return window != null && window.getDisplayId() == display;
     }
 
-    private static boolean perform(AccessibilityNodeInfo node, boolean secret, Object action,
+    private static boolean perform(AccessibilityNodeInfo node, A11yNode shown, Object action,
             JSONObject request) throws RequestException {
         if (action instanceof JSONObject custom) {
             long id = RequestHandler.requireInteger(custom, "id");
+            if (id > 0 && id <= shown.offeredLinks) {
+                return A11yActions.clickLink(shown, A11yReader.copy(node), id);
+            }
             for (AccessibilityAction offered : node.getActionList()) {
                 if (offered.getId() == id
                         && A11yActions.isCustom(offered.getId(), offered.getLabel())) {
@@ -84,7 +87,7 @@ final class A11yActor {
                 Bundle arguments = new Bundle();
                 arguments.putCharSequence(
                         AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
-                yield A11yActions.canWrite(text, secret)
+                yield A11yActions.canWrite(text, shown.isSecret())
                         && performOffered(node, AccessibilityNodeInfo.ACTION_SET_TEXT, arguments);
             }
             case "setSelection" -> {
