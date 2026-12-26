@@ -78,7 +78,7 @@ final class WindowControls {
     // The monitor sees keys before InputView can ask for a click.
     events.isAllowed = { [weak self] in
       // Mouse-look and bound clicks must leave the pointer free for recording.
-      self?.input.isFocusedForTyping == true && self?.editor?.isRecording != true
+      self?.input.isFocusedForTyping == true && self?.editor?.recording == nil
     }
     // While an Android text editor has input, the keyboard types. See `KeyOrder`.
     events.typing = { [weak input] in
@@ -133,6 +133,7 @@ final class WindowControls {
 
   /// Call after every change of the input view's source size, zero included.
   func displaySizeChanged() {
+    editor?.recording?.displaySizeChanged()
     session?.setDisplaySize(width: input.sourceSize.width, height: input.sourceSize.height)
   }
 
