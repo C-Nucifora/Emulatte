@@ -23,7 +23,7 @@ func isObservation() -> Bool {
   case "state", "inspect", "app-grid", "buttons", "texts", "enabled-button", "bar", "status",
     "instance-state", "toggle-state", "sheets", "row-state", "button-state", "button-selection",
     "name-value", "alert-ready", "full-screen-state", "window-texts", "focused-window",
-    "library-visible": return true
+    "library-visible", "macro-fields", "macro-speed-state": return true
   case "instance": return args.count == 3
   case "hid":
     return ["focused", "focus-info", "button-point", "text-point", "selected-app",
@@ -1195,16 +1195,48 @@ case "instance-name", "name-value":
   }
   guard AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, args[3] as CFString) == .success
   else { fail("Could not change the Android instance name") }
-case "instance", "instance-state":
+case "macro-fields", "focus-count":
+  requireHostedRunner()
   let pid = pid_t(args[2])!
+  func field(_ id: String) -> AXUIElement? {
+    find(appWindows(pid)) {
+      attribute($0, kAXRoleAttribute) as? String == kAXTextFieldRole
+        && attribute($0, kAXIdentifierAttribute) as? String == id
+    }
+  }
+  guard let count = field("macro-count"),
+    attribute(count, kAXEnabledAttribute, required: true) as? Bool == true
+  else {
+    if isObservation() { unavailable() }
+    fail("No enabled repeat count")
+  }
+  if args[1] == "focus-count" {
+    let result = AXUIElementSetAttributeValue(count, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+    guard result == .success || result == .cannotComplete else { fail("Cannot focus repeat count") }
+    exit(0)
+  }
+  guard let label = field("control-label"),
+    let name = attribute(label, kAXValueAttribute, required: true) as? String,
+    let value = attribute(count, kAXValueAttribute, required: true) as? String,
+    let focused = attribute(count, kAXFocusedAttribute, required: true) as? Bool
+  else { unavailable() }
+  let selected = focused && attribute(count, kAXSelectedTextAttribute) as? String == value
+  let state: [String: Any] = ["name": name, "count": value, "focused": focused, "selected": selected]
+  print(String(decoding: try JSONSerialization.data(withJSONObject: state), as: UTF8.self))
+case "instance", "instance-state", "macro-speed", "macro-speed-state":
+  let pid = pid_t(args[2])!
+  let speed = args[1].hasPrefix("macro-speed")
+  if speed { requireHostedRunner() }
+  let identifier = speed ? "macro-speed" : "android-instance"
+  let label = speed ? "Speed" : "Android instance"
   func picker(_ element: AXUIElement, named: Bool = false) -> AXUIElement? {
     let role = attribute(element, kAXRoleAttribute) as? String
     let button = role == kAXPopUpButtonRole || role == kAXMenuButtonRole
     let candidate = button || role == kAXGroupRole || !isObservation()
     let matched = named || (candidate && (
-      attribute(element, kAXIdentifierAttribute) as? String == "android-instance"
-        || title(element) == "Android instance"
-        || attribute(element, kAXDescriptionAttribute) as? String == "Android instance"))
+      attribute(element, kAXIdentifierAttribute) as? String == identifier
+        || title(element) == label
+        || attribute(element, kAXDescriptionAttribute) as? String == label))
     if matched && button { return element }
     for child in children(element) {
       if let found = picker(child, named: matched) { return found }
@@ -1217,16 +1249,16 @@ case "instance", "instance-state":
   let control: AXUIElement
   if isObservation() {
     guard let found = locate(findPicker) else {
-      if args[1] == "instance-state" { unavailable() }
+      if args[1].hasSuffix("-state") { unavailable() }
       print("missing")
       exit(0)
     }
     control = found
   } else {
-    control = menuRead("Android instance picker", findPicker)
+    control = menuRead("\(label) picker", findPicker)
   }
   let enabled = menuEnabled(control)
-  if args[1] == "instance-state" {
+  if args[1].hasSuffix("-state") {
     guard let value = attribute(control, kAXValueAttribute, required: true) as? String else { unavailable() }
     let state: [String: Any] = ["enabled": enabled, "value": value]
     print(String(decoding: try JSONSerialization.data(withJSONObject: state), as: UTF8.self))
@@ -1236,16 +1268,16 @@ case "instance", "instance-state":
     print(enabled ? "enabled" : "disabled")
     exit(0)
   }
-  guard enabled else { fail("Android instance picker is disabled") }
+  guard enabled else { fail("\(label) picker is disabled") }
   let menu = openMenu(control)
-  let item: AXUIElement = menuRead("Android instance \(args[3])") {
+  let item: AXUIElement = menuRead("\(label) \(args[3])") {
     children(menu).first {
       title($0).hasSuffix(args[3])
         || (attribute($0, kAXDescriptionAttribute) as? String)?.hasSuffix(args[3]) == true
     }
   }
   guard menuEnabled(item), press(item) == .success else {
-    fail("Could not pick Android instance \(args[3])")
+    fail("Could not pick \(label) \(args[3])")
   }
   waitForMenuToClose(pid)
 case "dismiss-alert":

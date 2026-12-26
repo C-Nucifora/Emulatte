@@ -16,6 +16,7 @@ struct ControlsEditorMacro: View {
           .labelsHidden()
           .multilineTextAlignment(.trailing)
           .frame(width: 52)
+          .accessibilityIdentifier("macro-count")
         Stepper("Repeat count", value: count, in: ControlLimits.macroRuns)
           .labelsHidden()
       }
@@ -28,6 +29,7 @@ struct ControlsEditorMacro: View {
         Text("2×").tag(MacroSpeed.double)
         Text("4×").tag(MacroSpeed.quadruple)
       }
+      .accessibilityIdentifier("macro-speed")
       Button("Record") { model.recordMacro(control.id) }
         .accessibilityLabel("Record macro")
       Text("Recordings store where you tap. Do not record passwords or PINs.")
