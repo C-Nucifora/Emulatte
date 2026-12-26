@@ -225,7 +225,10 @@ class EngineTests(unittest.TestCase):
         # open takes vm.lock. Check the identity and marker before replacing either release.
         opened = instance.split("fn open(")[1].split("\n}")[0]
         self.assertIn("let lock = lock(instance)?", opened)
-        self.assertLess(opened.index("let lock = lock(instance)?"), opened.index("checked(instance)?"))
+        # The manifest that counts is read under the lock. From `locked` on, a look before it
+        # keeps a refused instance free of a new vm.lock.
+        self.assertLess(opened.index("let lock = lock(instance)?"), opened.index("let manifest = checked(instance)?"))
+        self.assertEqual("locked" in self.stages, "if checked(instance)?.ready.is_none()" in opened)
         revert = instance.split("pub fn revert(")[1].split("\n}")[0]
         self.assertIn('let not_unused = |why: String| Problem::Update("not-unused", why)', revert)
         self.assertIn("let (_lock, manifest, ready) = open(instance, boot).map_err", revert)
@@ -259,6 +262,18 @@ class EngineTests(unittest.TestCase):
                 self.assertRegex(confirm, r'if ready.waiting.is_none\(\) \{\s*return Ok\(\(\)\)')
                 for prefix in CONTRACT["commands"]["update-confirm"]["errors"]:
                     self.assertIn(f'format!("{prefix}', confirm)
+                for answer in CONTRACT["commands"]["update-confirm"]["lockedErrors"]:
+                    self.assertEqual("locked" in self.stages, f'return Err("{answer}".into())' in confirm)
+                if "locked" in self.stages:
+                    # Not before Android runs, and not into a folder that is no longer this engine's.
+                    begun = confirm.index("if !held.begun")
+                    self.assertLess(confirm.index("if ready.waiting.is_none()"), begun)
+                    self.assertLess(begun, confirm.index('self.in_place().map_err(|e| format!("not saved: {e}"))?'))
+                    self.assertLess(confirm.index("self.in_place()"), confirm.index("held.change("))
+                    source = files["instance.rs"]
+                    self.assertIn("let folder = File::options().read(true).custom_flags(libc::O_NOFOLLOW | O_CLOFORK).open(instance)?", source)
+                    self.assertIn('if held(instance) { " held=yes" } else { "" }', source)
+                    self.assertIn("file.try_lock_shared()", source)
                 self.assertIn("ready.waiting.take()", confirm)
                 self.assertIn("ready.rollback.entry(location)", confirm)
 

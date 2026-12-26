@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Acceptance"))
 import sim
 from sim import Simulator
 
-FEATURES = "min-rollback stats subscribe-displays verified-boot instance-state updates-in-place milestones guarded-revert local-network-guard"
+FEATURES = "min-rollback stats subscribe-displays verified-boot instance-state updates-in-place milestones guarded-revert local-network-guard instance-held"
 
 # A real engine exits while clients are still connected. The manager keeps its event
 # subscription until then, so shutdown must not wait for that connection to close.
@@ -157,8 +157,11 @@ class WindowSimulator(Simulator):
         if line.startswith("update-confirm "):
             # The driver makes this file to stand for a disk that can't take the manifest.
             unsaved = Path(self.trace.name + ".unsaved").exists()
+            # And this one for a confirm that comes before Android runs.
+            begun = not Path(self.trace.name + ".early").exists()
             try:
-                instances.confirm(self.instance, int(line.split()[1]), unsaved=unsaved)
+                instances.confirm(self.instance, int(line.split()[1]), getattr(self, "instance_lock", None), begun,
+                                  unsaved=unsaved)
             except (instances.Refusal, OSError) as error:
                 raise ValueError(f"not saved: {error}") from error
             self.log(confirmed=instances.state_line(self.instance))
@@ -332,6 +335,7 @@ def main():
         engine = WindowSimulator(args.runtime)
         engine.trace = trace
         engine.instance = args.instance
+        engine.instance_lock = held
         engine.release = release
         engine.log(pid=os.getpid(), runtime=str(args.runtime), instance=str(args.instance),
                    images=str(args.images), allowLocalNetwork=args.allow_local_network, pending=pending,
@@ -358,13 +362,13 @@ def main():
                     engine.unlock()
                 if os.getppid() == 1:
                     # The end of the parent process counts as asked, too.
-                    instances.asked_to_stop(args.instance)
+                    instances.asked_to_stop(args.instance, held)
                     raise SystemExit("Manager exited before shutdown")
             # Put the socket back under the name that the simulator removes.
             if engine.hidden_service.exists():
                 engine.hidden_service.rename(args.runtime / "vsock.sock")
         if engine.asked:
-            instances.asked_to_stop(args.instance)
+            instances.asked_to_stop(args.instance, held)
         engine.log(stopped=True, state=instances.state_line(args.instance))
 
 

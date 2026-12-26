@@ -27,6 +27,7 @@ import stat
 import struct
 import subprocess
 import sys
+import time
 
 VBMETA = ("vbmeta.img", "vbmeta_system.img", "vbmeta_system_dlkm.img", "vbmeta_vendor_dlkm.img")
 SYSTEM = ("boot.img", "init_boot.img", "vendor_boot.img", "super.img") + VBMETA
@@ -40,7 +41,7 @@ class Refusal(Exception):
     """An exit code with the last line that the engine prints for it."""
 
     def __init__(self, code, subject, word=None, reason="simulated"):
-        self.code = code
+        self.code, self.word = code, word
         self.line = "error: " + ": ".join(part for part in (subject, word, reason) if part)
         super().__init__(self.line)
 
@@ -229,8 +230,23 @@ def state_line(instance):
             line = "state=damaged reason=disks"
         after = snapshot()
         if before == after:
-            return line
+            # The last key, and only there while an engine or an update holds the instance.
+            return line + (" held=yes" if is_held(instance) else "")
         before = after
+
+
+def is_held(instance):
+    """A shared lock of a moment on vm.lock. It makes no file and takes the instance from nobody."""
+    try:
+        asking = open(instance / "vm.lock", "rb")
+    except OSError:
+        return False
+    with asking:
+        try:
+            fcntl.flock(asking, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except OSError:
+            return True
+    return False
 
 
 def describe(instance):
@@ -289,15 +305,66 @@ def check_folder(instance):
         raise SystemExit(1)
 
 
+class Held:
+    """The two locks of an instance, until it is closed: vm.lock and the folder itself.
+    A restore replaces vm.lock, and the folder's lock goes along when the folder moves."""
+
+    def __init__(self, file, folder):
+        self.file, self.folder = file, folder
+
+    def close(self):
+        self.file.close()
+        if self.folder is not None:
+            os.close(self.folder)
+            self.folder = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()
+
+    def in_place(self, instance):
+        """Whether the path still leads to the folder that is locked."""
+        try:
+            held, there = os.fstat(self.folder), os.lstat(instance)
+        except OSError:
+            return False
+        return (held.st_dev, held.st_ino) == (there.st_dev, there.st_ino)
+
+
+def moved():
+    return OSError("the instance folder was moved or replaced while the engine ran")
+
+
 def lock(instance):
-    """Held for as long as the returned file stays open."""
-    held = open(instance / "vm.lock", "a")
+    """Held for as long as the returned object stays open."""
+    busy = Refusal(81, "instance", "busy", "an engine or an update holds vm.lock")
+    folder = os.open(instance, os.O_RDONLY | os.O_NOFOLLOW)
     try:
-        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(folder, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
-        held.close()
-        raise Refusal(81, "instance", "busy", "an engine or an update holds vm.lock")
-    return held
+        os.close(folder)
+        raise busy
+    held = open(instance / "vm.lock", "a")
+    # `state` holds a shared lock for the moment of its question. That is no engine.
+    for _ in range(20):
+        try:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return Held(held, folder)
+        except OSError:
+            time.sleep(0.005)
+    held.close()
+    os.close(folder)
+    raise busy
+
+
+def refuse_unusable(instance, needs_instance=False):
+    """Before the lock, which makes vm.lock: an instance that is refused stays as it is."""
+    kind, _, _ = read(instance)
+    unusable(kind)
+    if needs_instance and kind == "none":
+        raise Refusal(81, "instance", "none")
 
 
 def unusable(kind):
@@ -346,6 +413,7 @@ def start(instance, images, key, label, size_gib, minimum=0):
     """What `cuttlefish` does before Android runs. Returns the lock, the facts of
     the release that starts and whether an update waits."""
     label = disk_label(label)
+    refuse_unusable(instance)
     held = lock(instance)
     try:
         return (held, *prepare(instance, images, key, label, size_gib, minimum))
@@ -401,8 +469,11 @@ def prepare(instance, images, key, label, size_gib, minimum):
     return release, pending
 
 
-def asked_to_stop(instance):
-    """A stop that somebody asked for is not a failed start."""
+def asked_to_stop(instance, held=None):
+    """A stop that somebody asked for is not a failed start. `held` is the engine's lock:
+    if its folder moved, whatever is at the path now is not the engine's to write."""
+    if held is not None and not held.in_place(instance):
+        return
     kind, manifest, _ = read(instance)
     if kind == "pending" and manifest["attempts"] > 0:
         manifest["attempts"] -= 1
@@ -458,14 +529,19 @@ def try_clear_retired(instance, manifest):
         pass
 
 
-def confirm(instance, number, *, unsaved=False):
-    """The answer to `update-confirm <number>`, without "ok" or "error"."""
+def confirm(instance, number, held=None, begun=True, *, unsaved=False):
+    """The answer to `update-confirm <number>`, without "ok" or "error". `held` is the
+    engine's lock, and `begun` whether Android runs from the disks yet."""
+    if held is not None and not held.in_place(instance):
+        raise moved()
     kind, manifest, _ = read(instance, confirming=number)
     unusable(kind)
     if manifest is None or manifest["current"] != number:
         raise ValueError("the current disks are %s" % (manifest["current"] if manifest else "gone"))
     if kind == "confirmed":
         return
+    if not begun:
+        raise ValueError("Android has not started from these disks yet")
     if unsaved:
         raise OSError("No space left on device")
     release = installed_release(instance, manifest, number)
@@ -478,6 +554,7 @@ def confirm(instance, number, *, unsaved=False):
 def update(instance, images, key, label, minimum=0):
     """`update IMAGES`. Prints what it does and leaves the update waiting."""
     label = disk_label(label)
+    refuse_unusable(instance, needs_instance=True)
     with lock(instance):
         make_update(instance, images, key, label, minimum)
 
@@ -528,6 +605,14 @@ def make_update(instance, images, key, label, minimum):
 
 def revert(instance, key, minimum=0, if_unstarted=None):
     """`update --revert`. The old folder is current again and the new one goes."""
+    try:
+        refuse_unusable(instance, needs_instance=True)
+    except (Refusal, OSError) as error:
+        # Disks that nobody can judge are not certainly unused.
+        damaged = isinstance(error, OSError) or error.word == "damaged"
+        if if_unstarted is None or not damaged:
+            raise
+        raise Refusal(80, "update", "not-unused", "cannot verify the pending disks") from error
     with lock(instance):
         go_back(instance, key, minimum, if_unstarted)
 

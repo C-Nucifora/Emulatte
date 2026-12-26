@@ -66,6 +66,79 @@ class InstanceLayoutTests(unittest.TestCase):
         return self.engine("update", "--revert", "--instance", self.instance, "--avb-key", self.key,
                            *options)
 
+    def test_state_says_who_holds_the_instance(self):
+        self.assertNotIn("held", self.state())
+        self.assertFalse((self.instance / "vm.lock").exists(), "asking makes no lock file")
+        held, _, _ = instances.start(self.instance, self.images(1001), self.key, "first", 1)
+        with held:
+            state = self.state()
+            self.assertEqual((state["state"], state["held"]), ("confirmed", "yes"))
+            self.assertTrue(instances.state_line(self.instance).endswith(" clone=yes held=yes"))
+            code, _, error = self.update(self.images(1002))
+            self.assertEqual((code, error), (81, "error: instance: busy: an engine or an update holds vm.lock"))
+            # A restore of the folder puts another vm.lock in its place. The folder is locked too.
+            (self.instance / "vm.lock").unlink()
+            self.assertEqual(self.update(self.images(1002))[0], 81)
+            self.assertNotIn("held", self.state(), "the question asks vm.lock alone")
+        self.assertNotIn("held", self.state())
+        self.assertEqual(self.update(self.images(1002))[0], 0)
+
+    def test_refused_instance_gets_no_lock_file(self):
+        (self.instance / "disks-1").mkdir()
+        for arguments in (("cuttlefish", self.images(1001), "--instance", self.instance, "--runtime", self.root,
+                           "--avb-key", self.key),
+                          ("update", self.images(1001), "--instance", self.instance, "--avb-key", self.key),
+                          ("update", "--revert", "--instance", self.instance, "--avb-key", self.key)):
+            code, _, error = self.engine(*arguments)
+            self.assertEqual((code, error), (81, "error: instance: damaged: simulated"), arguments[:2])
+            self.assertEqual(sorted(path.name for path in self.instance.iterdir()), ["disks-1"])
+        code, _, error = self.revert("--if-unstarted", "1")
+        self.assertEqual((code, error.split(": ")[2]), (80, "not-unused"))
+        (self.instance / "disks-1").rmdir()
+        self.assertEqual(self.update(self.images(1001))[0], 81)
+        self.assertEqual(list(self.instance.iterdir()), [], "nor does an update of no instance")
+
+    def test_confirmation_waits_for_android(self):
+        self.start(self.images(1001))
+        self.assertEqual(self.update(self.images(1002))[0], 0)
+        current = int(self.state()["current"])
+        before = instances.state_line(self.instance)
+        with self.assertRaisesRegex(ValueError, "^Android has not started from these disks yet$"):
+            instances.confirm(self.instance, current, begun=False)
+        self.assertEqual(instances.state_line(self.instance), before)
+        instances.confirm(self.instance, current)
+        self.assertEqual(self.state()["state"], "confirmed")
+        # Confirming again is fine whenever it comes.
+        instances.confirm(self.instance, current, begun=False)
+
+    def test_engine_leaves_a_moved_folder_alone(self):
+        self.start(self.images(1001))
+        self.assertEqual(self.update(self.images(1002))[0], 0)
+        current = int(self.state()["current"])
+        engine, _, pending = instances.start(self.instance, self.images(1002), self.key, "second", 1)
+        self.assertTrue(pending)
+        # The app sets the folder aside while the engine lives and puts another instance there.
+        aside, other = self.root / "aside", self.root / "other"
+        other.mkdir(mode=0o700)
+        held, _, _ = instances.start(other, self.images(1001), self.key, "other", 1)
+        held.close()
+        self.instance.rename(aside)
+        other.rename(self.instance)
+        files = lambda: {path.name: path.read_bytes() for path in self.instance.rglob("*") if path.is_file()}
+        before = files()
+        with engine:
+            instances.asked_to_stop(self.instance, engine)
+            with self.assertRaisesRegex(OSError, "moved or replaced"):
+                instances.confirm(self.instance, current, engine)
+            self.assertEqual(files(), before)
+            self.assertEqual(self.state()["label"], "other")
+            # Back in its place, it is the engine's again.
+            self.instance.rename(other)
+            aside.rename(self.instance)
+            self.assertEqual(self.state()["attempts"], "1")
+            instances.asked_to_stop(self.instance, engine)
+            self.assertEqual(self.state()["attempts"], "0")
+
     def test_first_start_makes_a_confirmed_instance(self):
         self.assertEqual(self.state(), dict(state="none", clone="yes"))
         release, pending = self.start(self.images(1001))
@@ -258,7 +331,7 @@ class InstanceLayoutTests(unittest.TestCase):
             extra = self.instance / "disks-99"
             extra.mkdir()
             self.assertEqual(instances.state_line(self.instance),
-                             "state=damaged reason=unknown-disks")
+                             "state=damaged reason=unknown-disks" + held)
             remove(extra)
             remove(folder)
             seen.append(instances.state_line(self.instance))
@@ -267,6 +340,8 @@ class InstanceLayoutTests(unittest.TestCase):
             with self.subTest(revert=revert):
                 self.assertEqual(self.update(self.images(1002))[0], 0)
                 current = int(self.state()["current"])
+                # A revert holds the instance while it works. This confirm has no engine around it.
+                held = " held=yes" if revert else ""
                 seen = []
                 with patch.object(Path, "rmdir", inspect):
                     if revert:
@@ -275,7 +350,7 @@ class InstanceLayoutTests(unittest.TestCase):
                         instances.confirm(self.instance, current)
                 final = instances.state_line(self.instance)
                 self.assertTrue(final.startswith("state=confirmed "), final)
-                self.assertEqual(seen, [final, final])
+                self.assertEqual(seen, [final + held, final + held])
 
     def test_next_update_finishes_interrupted_cleanup(self):
         for revert in (True, False):

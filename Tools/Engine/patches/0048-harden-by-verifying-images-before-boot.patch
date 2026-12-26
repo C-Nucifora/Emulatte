@@ -2928,15 +2928,15 @@ index 97a0e9e2e951a937ab3737b726aaedc7a5eb0510..7c24d2ef4db880ea3a07f3cbda7e17b4
      fn composite_disk_has_a_valid_gpt_and_routes_partitions() {
          let dir = std::env::temp_dir().join(format!("avo-disk-test-{}", std::process::id()));
 diff --git a/engine/hvf/vmm/src/features.rs b/engine/hvf/vmm/src/features.rs
-index 3f52bf22bb3ffa6a60afed33d61152bfa09a4338..05e3b7d9accfad3294dab2202c7b006020c2e576 100644
+index 4957226e666f7f15671bbc8def959e5c168d1818..555033e6019c69d400852a607a323481364ca98f 100644
 --- a/engine/hvf/vmm/src/features.rs
 +++ b/engine/hvf/vmm/src/features.rs
 @@ -5,13 +5,15 @@
  //! from before `features` answers with an error, and has none of them.
  
  /// Every word, in alphabetical order.
--pub const FEATURES: [&str; 17] = [
-+pub const FEATURES: [&str; 21] = [
+-pub const FEATURES: [&str; 18] = [
++pub const FEATURES: [&str; 22] = [
      // Cameras of `--cameras` tell Android which way they look (virtio/media.rs).
      "camera-facing",
      // A frame event means new pixels, so an idle display sends none (frames.rs).
@@ -2947,8 +2947,8 @@ index 3f52bf22bb3ffa6a60afed33d61152bfa09a4338..05e3b7d9accfad3294dab2202c7b0060
 +    "guarded-revert",
      // SIGTERM and the end of the parent ask Android's guest service to shut down.
      "guest-shutdown",
-     // One folder for each release, and `avo-vmm state` (instance.rs).
-@@ -24,6 +26,8 @@ pub const FEATURES: [&str; 17] = [
+     // `state` ends with `held=yes` while an engine or an update holds the
+@@ -27,6 +29,8 @@ pub const FEATURES: [&str; 18] = [
      "loopback-guard",
      // The `milestone` events, if the image sends them (milestones.rs).
      "milestones",
@@ -2957,7 +2957,7 @@ index 3f52bf22bb3ffa6a60afed33d61152bfa09a4338..05e3b7d9accfad3294dab2202c7b0060
      // `motion` (sensors.rs).
      "motion",
      // `--instance` and `--runtime` have to be this user's with mode 0700.
-@@ -42,6 +46,12 @@ pub const FEATURES: [&str; 17] = [
+@@ -45,6 +49,12 @@ pub const FEATURES: [&str; 18] = [
      // The `surface-…` commands (virtio/gpu/surfaces.rs). They are refused
      // without a renderer that can copy into IOSurfaces.
      "surfaces",
@@ -2971,10 +2971,10 @@ index 3f52bf22bb3ffa6a60afed33d61152bfa09a4338..05e3b7d9accfad3294dab2202c7b0060
  
  pub fn line() -> String {
 diff --git a/engine/hvf/vmm/src/instance.rs b/engine/hvf/vmm/src/instance.rs
-index ec0b02fcf60d6320738e4c6e1008bbe482f466ca..dd980c4bf28f631514ed4ee3fb1589fe5828159b 100644
+index de159a24c0601e59bf2163c03552d0140d1b58de..01eb8849fbd56818d2398a5cb665b892266a1ea0 100644
 --- a/engine/hvf/vmm/src/instance.rs
 +++ b/engine/hvf/vmm/src/instance.rs
-@@ -665,6 +665,16 @@ impl Instance {
+@@ -739,6 +739,16 @@ impl Instance {
          folder(&self.folder, self.held.lock().unwrap().ready().current.number)
      }
  

@@ -1,7 +1,7 @@
 {
   "version": 2,
-  "engineStages": ["main", "instances", "updates", "extended", "guarded"],
-  "activeEngine": "guarded",
+  "engineStages": ["main", "instances", "updates", "extended", "guarded", "locked"],
+  "activeEngine": "locked",
   "variants": {"avo-vmm": "release", "avo-vmm-dev": "developer"},
   "features": {
     "camera-facing": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"], "app": "main"},
@@ -9,6 +9,7 @@
     "data-size": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"]},
     "guarded-revert": {"status": "guarded", "variants": ["avo-vmm"], "app": "guarded", "smoke": "guarded"},
     "guest-shutdown": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"]},
+    "instance-held": {"status": "locked", "variants": ["avo-vmm", "avo-vmm-dev"], "smoke": "locked"},
     "instance-state": {"status": "instances", "variants": ["avo-vmm", "avo-vmm-dev"], "app": "held", "smoke": "held"},
     "live-microphone": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"]},
     "local-network-guard": {"status": "extended", "variants": ["avo-vmm", "avo-vmm-dev"], "app": "network", "smoke": "network"},
@@ -73,7 +74,7 @@
     "swipe": {"status": "main", "args": ["<x1> <y1> <x2> <y2> <ms>?"]},
     "tap": {"status": "main", "args": ["<x> <y>"]},
     "touch": {"status": "main", "args": ["<display> <id:x:y>*"], "app": "main", "sim": true},
-    "update-confirm": {"status": "updates", "args": ["<current>"], "app": "held", "errors": ["not saved", "the current disks are "]}
+    "update-confirm": {"status": "updates", "args": ["<current>"], "app": "held", "errors": ["not saved", "the current disks are "], "lockedErrors": ["Android has not started from these disks yet"]}
   },
   "events": {
     "audio": {"status": "main", "args": ["playback <epoch> shm:<name>"], "app": "main"},
@@ -171,6 +172,7 @@
     "previous-label": {"status": "updates", "type": "label-or-dash"},
     "previous-vbmeta": {"status": "updates", "type": "sha256"},
     "attempts": {"status": "updates", "type": "unsigned"},
-    "started": {"status": "guarded", "values": ["yes", "no"]}
+    "started": {"status": "guarded", "values": ["yes", "no"]},
+    "held": {"status": "locked", "values": ["yes"]}
   }
 }

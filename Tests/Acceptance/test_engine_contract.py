@@ -33,7 +33,7 @@ class SchemaTests(unittest.TestCase):
     def test_schema(self):
         fields = {
             "features": {"variants", "sim", "smoke", "releaseRequired", "diskCounters"},
-            "commands": {"args", "sim", "reply", "errors"},
+            "commands": {"args", "sim", "reply", "errors", "lockedErrors"},
             "events": {"args", "sim"},
             "verbs": {"args", "options", "engineOnly", "feature"},
             "flags": {"arg", "feature"},
@@ -42,7 +42,7 @@ class SchemaTests(unittest.TestCase):
         }
         metadata = {"version", "variants", "samples", "engineStages", "activeEngine"}
         self.assertEqual(set(CONTRACT), fields.keys() | metadata)
-        self.assertEqual(ENGINES, ["main", "instances", "updates", "extended", "guarded"])
+        self.assertEqual(ENGINES, ["main", "instances", "updates", "extended", "guarded", "locked"])
         self.assertEqual(CONTRACT["version"], 2)
         self.assertIn(CONTRACT["activeEngine"], ENGINES)
         self.assertEqual(set(CONTRACT["variants"]), {"avo-vmm", "avo-vmm-dev"})
@@ -52,7 +52,7 @@ class SchemaTests(unittest.TestCase):
                     self.assertLessEqual(item.keys(), allowed | {"status", "app"})
                     self.assertIn(item["status"], ENGINES)
                     self.assertIn(item.get("app"), (None, "main", "held", "network", "guarded"))
-                    self.assertIn(item.get("smoke"), (None, "main", "held", "network", "guarded", "optional"))
+                    self.assertIn(item.get("smoke"), (None, "main", "held", "network", "guarded", "locked", "optional"))
                     if "sim" in item:
                         self.assertIs(item["sim"], True)
                     if group == "features":
@@ -121,7 +121,7 @@ class SwiftSourceTests(unittest.TestCase):
                      for p in (ROOT / folder).glob("*.swift")}
         cls.held = "InstanceState" in cls.files
         cls.network = "public let localNetworkGuard: Bool" in cls.files["RuntimeGates"]
-        cls.guarded = (CONTRACT["activeEngine"] == "guarded"
+        cls.guarded = (ENGINES.index(CONTRACT["activeEngine"]) >= ENGINES.index("guarded")
                        or "guardedRevert" in cls.files.get("InstanceState", "")
                        or "ifUnstarted" in cls.files.get("InstanceEngine", ""))
 
@@ -316,8 +316,11 @@ class SwiftSourceTests(unittest.TestCase):
         keys = set(re.findall(r'(?:fields\[|(?:number|date|digest)\()"([\w-]+)"', parser))
         for args in re.findall(r'try disks\((.*?)\)', parser):
             keys.update(quoted(args))
-        self.assertEqual(keys, {key for key, item in CONTRACT["state"].items()
-                                if self.guarded or item["status"] != "guarded"})
+        # The app reads `held` once it moves folders by it. Until then it ignores the key.
+        skipped = set() if self.guarded else {"guarded"}
+        if 'fields["held"]' not in parser:
+            skipped.add("locked")
+        self.assertEqual(keys, {key for key, item in CONTRACT["state"].items() if item["status"] not in skipped})
         words = [word for name in ("state", "boot") for word in
                  CONTRACT["state"][name]["values"] + CONTRACT["state"][name].get("updateValues", [])]
         if self.guarded:
@@ -433,7 +436,9 @@ class SimulatorTests(unittest.TestCase):
         stages = {"main", "held"} if (script.parent / "instances.py").exists() else {"main"}
         if "allowLocalNetwork=" in source:
             stages.add("network")
-        if CONTRACT["activeEngine"] == "guarded" or "args.if_unstarted" in source:
+        if "held=yes" in (script.parent / "instances.py").read_text():
+            stages.add("locked")
+        if ENGINES.index(CONTRACT["activeEngine"]) >= ENGINES.index("guarded") or "args.if_unstarted" in source:
             stages.add("guarded")
             self.assertIn('parser.add_argument("--if-unstarted", type=disk_number)', source)
             self.assertIn("args.avb_min_rollback, args.if_unstarted", source)
