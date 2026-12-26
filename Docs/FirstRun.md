@@ -216,9 +216,14 @@ Try three runs at 2× with a pause between taps. Check that the Android window s
 
 Press the macro key again before the last run ends. The count should still reach zero after three runs. Set the count to 1 and press twice during playback. Only one replay should follow.
 
-Try a macro that taps a chat field. Press the key above Tab while the field has input, then repeat with an input method showing unfinished text. Playback should stop without adding a character. A fresh press should type normally.
+Try a macro that taps a chat field. Type a letter bound to a game control. Check that the letter appears in the field and the control stays idle. Press and hold the key above Tab, then release it. The macro should stop without adding a character. A fresh press should type normally. Repeat with an input method showing unfinished text. During a standalone swipe, the key should type and game controls should stay on.
 
-Start a fresh sequence for each check. Switch windows, open a sheet or menu, hide the app, put the Mac to sleep, pause Android, close the window, reopen the game controls editor or stop Android. Also check a lost Android connection. Each action should stop the macro immediately, even during a wait. Returning to the game should leave it stopped.
+Start a fresh sequence for each check below. Each action should stop the macro immediately, even during a wait. Returning to the game should leave it stopped.
+
+- Switch windows, switch apps, open a sheet or menu, or reopen the game controls editor.
+- Minimise the window, cover it completely, hide the app, switch Spaces or close the window.
+- Put the display to sleep, put the Mac to sleep or switch users.
+- Pause Android, stop Android or disconnect the Android engine.
 
 ## Check screenshots and recordings
 
