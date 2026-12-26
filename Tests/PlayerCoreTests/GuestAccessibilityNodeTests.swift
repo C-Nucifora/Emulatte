@@ -41,6 +41,26 @@ struct GuestAccessibilityNodeTests {
     #expect(text.links == [.init(start: 3, end: 7, action: 2)])
   }
 
+  @Test(arguments: ["textField", "textArea"])
+  func rejectsLabelsCopiedFromEditorsByOlderGuests(role: String) throws {
+    let json = """
+      {"seq":1,"roots":[1,2,3,4],"truncated":false,"nodes":[
+        {"id":1,"role":"textField","bounds":[0,0,80,20],"children":[],"label":"Draft",
+         "labeledBy":4,"error":"Required"},
+        {"id":2,"role":"textArea","bounds":[0,20,80,40],"children":[],"label":"Notes","labeledBy":4},
+        {"id":3,"role":"textField","bounds":[0,40,80,60],"children":[],"label":"City","labeledBy":4},
+        {"id":4,"role":"\(role)","bounds":[0,60,80,80],"children":[],"value":"Draft","label":"Notes"}]}
+      """
+    let snapshot = try JSONDecoder().decode(GuestAccessibilitySnapshot.self, from: Data(json.utf8))
+    #expect(snapshot.nodes.allSatisfy { $0.labeledBy == nil })
+    #expect(snapshot.nodes.map(\.label) == [nil, nil, "City", "Notes"])
+    #expect(snapshot.nodes.last?.value == "Draft")
+    var navigation = GuestAccessibilityNavigation()
+    for node in snapshot.nodes { navigation.append(node) }
+    #expect(navigation.search(.textField, from: nil, backwards: false, filter: "Draft") == nil)
+    #expect(navigation.search(.formError, from: nil, backwards: false, filter: "")?.label == "Required")
+  }
+
   @Test func keepsTheFullErrorAndTooltipInHelp() throws {
     let field = try node(
       #""role":"textField","roleDescription":"Code","error":"Too short","help":"Too short. Enter four digits""#)

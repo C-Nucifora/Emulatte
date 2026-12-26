@@ -76,9 +76,10 @@ public struct GuestAccessibilityNode: Decodable, Sendable {
   public let role: Role
   public let bounds: Bounds
   public internal(set) var children: [Int]
-  public let label, value, hint, state, help: String?
+  public internal(set) var label: String?
+  public let value, hint, state, help: String?
   public let error, roleDescription: String?
-  public let labeledBy: Int?
+  public internal(set) var labeledBy: Int?
   public let links: [Link]?
   package let omittedLinks: Bool
   public let heading: Bool?

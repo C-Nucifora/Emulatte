@@ -910,6 +910,24 @@ final class A11yTreeTest {
             equal("ZIP", item.label);
             equal("Too short", item.help);
         });
+        test("field: an editor cannot supply a label or a label reference", () -> {
+            for (boolean multiline : List.of(false, true)) {
+                A11yNode source = text(1, "Typed text");
+                source.editable = true;
+                source.multiLine = multiline;
+                A11yNode field = text(2, "123");
+                field.editable = true;
+                field.labeledBy = source.key;
+                A11yTree.Snapshot tree = build(field, source);
+                equal(null, tree.nodes().get(1).label);
+                equal("Typed text", tree.nodes().get(2).value);
+                check(!A11yJson.body(tree).contains("labeledBy"));
+                source.description = "Source";
+                equal(null, build(field, source).nodes().get(1).label);
+                field.description = "Postal code";
+                equal("Postal code", build(field, source).nodes().get(1).label);
+            }
+        });
         test("field: password labels and their descendants cannot label other fields", () -> {
             A11yNode secret = text(1, "hunt");
             secret.password = true;

@@ -229,6 +229,9 @@ and the error to the spoken role. Limit the error there to 200 characters,
 including an ellipsis if needed. Keep the full error and tooltip in Help.
 Resolve only the direct label in the current tree. Omit the title element
 when Android has already copied its text into the field’s label.
+Text fields and text areas cannot label another control. On older guests
+the Mac drops references to those editors and removes a field label that
+matches the referenced editor’s name, value or hint.
 
 The **Form errors** rotor lists fields with an Android error in reading order
 within the current window. Each entry uses the field label or hint followed

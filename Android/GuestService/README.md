@@ -919,7 +919,7 @@ Only `id`, `role`, `bounds` and `children` are always there. Flags are left out 
 | `value` | The text of a `text`, `heading`, `textField` or `textArea` |
 | `hint`, `state`, `help` | Hint, state description and help. Help gives the error first, then the tooltip if different. |
 | `error` | The field error from `getError()`, without the tooltip. Omitted if blank. Older readers still get the error in `help`. |
-| `labeledBy` | Snapshot ID of the single label returned by `getLabeledBy()`. A direct label still takes precedence. No ID if the label is missing, hidden, pruned, the node itself, in another window or in another embedded hierarchy. |
+| `labeledBy` | Snapshot ID of the single label returned by `getLabeledBy()`. A direct label still takes precedence. Text fields and text areas cannot supply labels. No ID if the label is missing, hidden, pruned, the node itself, in another window or in another embedded hierarchy. |
 | `links` | Inline links as `{start, end, action}`. Offsets in `value` count UTF-16 units from zero and exclude `end`. The integer `action` is the matching custom action ID. Ignore any range outside the received value. |
 | `roleDescription` | Nonblank localised `AccessibilityNodeInfo.roleDescription` extra on a node advertising `androidx.compose.ui.semantics.id`. Use `role` for the control type. |
 | `heading` | Android marks this node as a heading, even if its role is a button or another control. |
