@@ -469,7 +469,7 @@ public struct InstanceStore: Sendable {
 
   /// Also used for the whole-library check and for folders set aside by recovery.
   func withRemovalLocks<T>(_ entry: InstanceEntry, perform: () throws -> T) throws -> T {
-    guard isEntry(entry.folder) else {
+    guard isEntry(entry.folder), entry.stillPresent() else {
       throw PlayerError("This Android instance changed. Try again.")
     }
     let manager = try SessionLock(support: support, shared: true)
