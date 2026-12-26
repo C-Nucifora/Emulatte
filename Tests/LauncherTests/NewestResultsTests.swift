@@ -7,6 +7,46 @@ import Testing
 struct NewestResultsTests {
   private let results = NewestResults<String, String>()
 
+  @Test func onlyListedPackagesKeepTheirFinishedIcons() async {
+    final class Icon: Sendable {}
+    let icons = NewestResults<String, Icon>()
+    func icon(_ package: String) async -> Icon? {
+      await icons.value(for: package, version: 1, keep: { _ in }, work: { Icon() })
+    }
+    weak var removed: Icon?
+    weak var listed: Icon?
+    removed = await icon("notes")
+    listed = await icon("maps")
+    #expect(removed != nil && listed != nil)
+    icons.keep(["maps"])
+    #expect(removed == nil)
+    #expect(await icon("maps") === listed)
+    icons.removeAll()
+    #expect(listed == nil)
+  }
+
+  @Test(arguments: [false, true])
+  func aLateReplyAfterRemovalCannotReplaceANewIcon(disconnect: Bool) async {
+    let (started, start) = AsyncStream.makeStream(of: Void.self)
+    let (gate, open) = AsyncStream.makeStream(of: Void.self)
+    var kept: [String] = []
+    let old = Task {
+      await results.value(for: "app", version: 1, keep: { kept.append($0) }) {
+        start.finish()
+        // The guest can still reply after cancellation.
+        await Task { for await _ in gate {} }.value
+        #expect(Task.isCancelled)
+        return "old"
+      }
+    }
+    for await _ in started {}
+    if disconnect { results.removeAll() } else { results.keep(["maps"]) }
+    _ = await results.value(for: "app", version: 1, keep: { kept.append($0) }, work: { "new" })
+    open.finish()
+    #expect(await old.value == "old")
+    #expect(kept == ["new"])
+  }
+
   /// `forgets` is a refresh from a guest that sends no versions.
   @Test(arguments: [false, true]) func anOldResultNeverReplacesANewerOne(forgets: Bool) async {
     let (gate, open) = AsyncStream.makeStream(of: Void.self)

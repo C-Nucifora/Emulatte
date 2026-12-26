@@ -29,13 +29,15 @@ extension LibraryModel {
 
   /// A finished task keeps its icon until the app changes.
   func icon(for app: GuestApp) async -> LauncherIconCache.Rendered? {
+    guard let record = session.record else { return nil }
     let package = app.package
     return await iconResults.value(
       for: package, version: app.versionCode, keep: { icons[package] = $0.preview }
     ) { [self] in
-      guard let record = session.record, session.ready,
+      guard !Task.isCancelled, record.id == session.record?.id, session.ready,
         let icon = try? await record.guest.icon(
           package: package, size: AndroidIcon.requestedPixels),
+        !Task.isCancelled, record.id == session.record?.id,
         let rendered = try? await iconCache.render(
           AndroidIcon(png: icon.png, adaptive: icon.adaptive), package: package,
           version: app.versionCode),
@@ -143,6 +145,7 @@ extension LibraryModel {
       }
       let packages = Set(apps.map(\.package))
       icons = icons.filter { packages.contains($0.key) }
+      iconResults.keep(packages)
       await iconCache.keep(packages)
       guard case .recheck(let absent) = step else { return }
       // Give Android time to finish an update, then refresh the grid and Spotlight together.

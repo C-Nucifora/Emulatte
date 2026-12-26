@@ -63,7 +63,7 @@ final class LibraryModel: ObservableObject {
   /// Looked up again with every list of apps.
   var macNames: MacAppNames?
   var settled = SettledLaunchers()
-  let iconCache = LauncherIconCache(previewPixels: 2 * LibraryModel.iconPoints)
+  private(set) var iconCache = LauncherIconCache(previewPixels: 2 * LibraryModel.iconPoints)
 
   init(lock: LauncherLock?) {
     launcherLock = lock
@@ -135,6 +135,8 @@ final class LibraryModel: ObservableObject {
       self?.syncTask?.cancel()
       self?.syncTask = nil
       self?.iconResults.removeAll()
+      // A render already in progress can only write to the old cache.
+      self?.iconCache = LauncherIconCache(previewPixels: 2 * Self.iconPoints)
       self?.settled = SettledLaunchers()
       self?.opening.removeAll()
       self?.icons.removeAll()

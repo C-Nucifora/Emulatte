@@ -29,5 +29,17 @@ public final class NewestResults<Key: Hashable & Sendable, Value: Sendable> {
   }
 
   public func forget(_ key: Key) { entries[key] = nil }
-  public func removeAll() { entries.removeAll() }
+
+  /// Release finished results and cancel work for keys that disappeared.
+  public func keep(_ keys: Set<Key>) {
+    for (key, entry) in entries where !keys.contains(key) {
+      entry.task.cancel()
+      entries[key] = nil
+    }
+  }
+
+  public func removeAll() {
+    for entry in entries.values { entry.task.cancel() }
+    entries.removeAll()
+  }
 }
