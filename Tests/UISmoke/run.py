@@ -125,7 +125,7 @@ def check_grid(manager, labels, tool, wait):
     """Count columns from the centres of every app button, independently of SwiftUI."""
     def layout():
         window, = observations.windows(tool, manager)
-        if window["count"] != 1 or window["title"] != "Applications":
+        if window["count"] != 1 or tool("row", manager, "Applications") != "selected":
             return None
         points = json.loads(tool("app-grid", manager, *labels))
         if len(points) != len(labels) or len({tuple(point) for point in points}) != len(labels):
@@ -230,6 +230,7 @@ def exercise(driver, output, home, stack, send_input):
                 print(tool("hid", "input-state"))
                 print("Plum at timeout", texts("Plum"))
                 sample("Plum", running["Plum"].pid)
+            print("Manager at timeout", state(), inspect("manager"))
             print("Menu at timeout", tool("items", running["manager"].pid))
         except (KeyError, subprocess.SubprocessError, observations.Unavailable) as error:
             print(f"Menu unavailable: {error}")
@@ -261,9 +262,11 @@ def exercise(driver, output, home, stack, send_input):
 
     def library_title(with_system=False):
         titles, regular = state()
-        pages = {"Applications", "Installer", "Sharing", "Android Runtime"}
-        if regular and len(titles) == 1 + with_system and (system in titles) == with_system:
-            return next((title for title in titles if title in pages), None)
+        # The hosting window starts as Emulatte. The navigation title follows
+        # the selected page only after SwiftUI has updated the detail view.
+        if (regular and len(titles) == 1 + with_system and (system in titles) == with_system
+                and tool("row", manager, "Applications")):
+            return next(title for title in titles if title != system)
 
     def close_library(with_system=False):
         page = wait("Library is open", lambda: library_title(with_system))

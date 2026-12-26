@@ -80,7 +80,7 @@ def select_page(wait, tool, pid, page):
     wait(f"Library row for {page}", lambda: tool("row", pid, page))
     if not tool("select-row", pid, page):
         raise RuntimeError(f"Missing row for {page}")
-    wait(f"Showing {page}", lambda: page in json.loads(tool("state", pid))["titles"])
+    wait(f"Showing {page}", lambda: tool("row", pid, page) == "selected")
 
 
 def status(tool, pid):

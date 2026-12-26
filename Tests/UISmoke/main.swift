@@ -504,7 +504,11 @@ case "select-row", "row":
         || attribute(item, kAXValueAttribute) as? String == args[3]
     } != nil
   }) {
-    if args[1] == "row" { print("present"); exit(0) }
+    if args[1] == "row" {
+      guard let selected = attribute(row, kAXSelectedAttribute) as? Bool else { unavailable() }
+      print(selected ? "selected" : "present")
+      exit(0)
+    }
     let result = AXUIElementSetAttributeValue(row, kAXSelectedAttribute as CFString, kCFBooleanTrue)
     guard result == .success else { fail("Selecting \(args[3]) failed with \(result.rawValue)") }
     print("selected")
