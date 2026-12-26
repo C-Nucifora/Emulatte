@@ -40,16 +40,25 @@ detach by the end. Falling back to the frame ring fails the check.
 With `--input`, [accessibility_walk.py](accessibility_walk.py) first opens
 [AccessibilityWindowProbe](../AccessibilityWindowProbe/Probe.swift). It feeds
 two synthetic snapshots to the same input view and accessibility tree as the
-player. The external [driver](AndroidWindow.swift) reads cells by coordinate,
-checks header references and positions, and reads Unicode characters, a word,
-lines, an inline link and a field with an error. The second snapshot omits
+player. The external [driver](AndroidWindow.swift) checks the table’s rows,
+columns, totals, cells and headers. It checks each frame against the scaled
+picture, asks which element has focus and hits a point inside a spanning cell.
+It reads the attributed text, character count, Unicode characters, lines,
+a known word range, an inline link and a field with an error. The second snapshot omits
 the table header keys. Only the header references and added description
 should disappear. Closing the input pipe closes the window and the walk
 checks for a normal exit.
 
 This check uses no guest session and leaves the player's sharing rules alone.
-It cannot tell us how VoiceOver moves by word, orders rotors, speaks repeated
-headers or tracks the cursor, or what appears on a braille display.
+On a Mac with VoiceOver and real Android apps, check the following by hand.
+
+1. Change the screen. Does VoiceOver notice the new snapshot on its own,
+   and does its cursor stay on a control that survived the change?
+2. Navigate by word and try the link, field and error rotors. Check which
+   items VoiceOver visits and in what order.
+3. Move keyboard focus to a field and type. Check which field receives the text.
+4. Press a control and invoke a custom action. Check the result in Android.
+5. Listen for repeated headers and errors. Check what appears on a braille display.
 
 The workflow builds the release app with [Tools/build-macos.sh](../../Tools/build-macos.sh).
 The Swift helper compiles the same launcher sources with the package's debug
