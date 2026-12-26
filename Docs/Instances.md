@@ -60,11 +60,25 @@ Neither option repairs damaged disks, converts an old layout or changes the key 
 
 ## Space on this Mac
 
-Android Runtime shows how much space the selected instance uses. Expand the total to see Android data, system images, the previous version kept for going back and other files. Data disk capacity is the size Android sees. A new 64 GiB disk can take very little space on the Mac.
+Android Runtime shows how much space the selected instance uses. Expand the total to see Android data, system images, the previous version kept for going back and other files. The data disk can grow as you install apps and save files. A new instance can use much less space on the Mac than the capacity shown for that disk.
 
 [InstanceStorage.swift](../Shared/PlayerCore/InstanceStorage.swift) reads file metadata without taking the instance lock. It records both the file length and the space allocated on disk (`st_blocks` in 512-byte units). It counts hard links once. On the same volume, files with the same nonzero clone ID share a data stream. The total counts that stream once, against the current version first. After a write the versions can still share some blocks. When disks of the same name in different versions may still share blocks, Emulatte shows an upper bound. Sharing with the download store alone doesn't affect the total. These numbers measure the instance's files. They don't predict how much space removing a folder would free.
 
-While Android runs and the Runtime page is visible, the app checks space once a minute. Opening the breakdown and changes to the disk-full warning also refresh it. The picker lists the instances before the scan starts. After 10 seconds without a result, the app reports that it couldn't measure the space. You can check another instance. Until the timed-out scan finishes, another request for the same instance returns immediately without a result. The app doesn't queue a new scan. Without a current state from the engine it shows only the total. Capacity and space in use both use decimal units like the Finder. The capacity row also shows the value from setup in GiB, for example 68.72 GB (64 GiB).
+While Android runs and the Runtime page is visible, the app checks space once a minute. Opening the breakdown and changes to the disk-full warning also refresh it. The picker lists the instances before the scan starts. After 10 seconds without a result, the app reports that it couldn't measure the space. You can check another instance. Until the timed-out scan finishes, another request for the same instance returns immediately without a result. The app doesn't queue a new scan. Without a current state from the engine it shows only the total. Capacity and space in use both use decimal units like the Finder. The same units appear in **Manage Instances** and in the question before a folder moves to the Trash.
+
+### Android storage
+
+Choose 16, 32, 64, 128, 256 or 512 GB at setup. The suggested 64 GB includes Android itself. On the images tested in the lab, that leaves a data disk with a capacity of 62.28 GB. **Storage for apps and data** shows that file's capacity after the first start.
+
+Existing disks keep their size, including across updates. An older 64 GiB data disk is 68,719,476,736 bytes. Finder shows about 68.72 GB. Android continues to show 128 GB total and can report about 60 GB used even on a fresh disk. Old setup choices in GiB don't carry over to the next new instance.
+
+Android 17 adds the filesystem sizes of [`/data` and `/system`](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/os/storage/StorageManager.java#1427) and [rounds up](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/os/FileUtils.java#1406) to a standard size. [StorageStatsService](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/usage/java/com/android/server/usage/StorageStatsService.java#269) uses that total through 512 GB. [Settings](https://android.googlesource.com/platform/packages/apps/Settings/+/refs/tags/android-17.0.0_r2/src/com/android/settings/deviceinfo/StorageDashboardFragment.java#389) subtracts free space, including cache Android can reclaim, to show how much is in use.
+
+At first start Emulatte subtracts the `system` partition's `image_size` from the chosen total in bytes. This gives the filesystem room even when it fills the image. The engine takes whole GiB, so Emulatte rounds the remainder down, leaving less than one extra GiB unused. With a 64 GB choice and a 1,180,057,600-byte system image the engine gets `--data-size-gib 58` and creates a 62,277,025,792-byte file.
+
+Emulatte reads up to 64 KiB of `vbmeta_system.img`, the engine's metadata limit. It uses only the `system` entry. If the size is missing or unusable, Emulatte allows 2,000,000,000 bytes for the system and records the estimate in `engine.log`. The largest system image across twelve lab sets was 1,180,057,600 bytes. The extra room allows for larger development builds. If an image exceeds the allowance, Android can round up again. The engine still makes all its usual boot checks.
+
+To check a fresh 64 GB instance in the lab, open Android **Settings > Storage**. Expect **64 GB total** with a few GB used after setup. Compare `df -k /data /system` with the engine's `data-size` in bytes. The Mac shows the file's capacity and how much space it occupies separately. Check the same instance again after a restart.
 
 ## The app's record
 

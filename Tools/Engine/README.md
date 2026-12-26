@@ -846,7 +846,7 @@ The engine's tests punch real holes on APFS. They compare random requests with a
 
 ### Instance storage
 
-Before the first start, choose **New data disk** in GiB. The app suggests 64 GiB and passes the choice as `--data-size-gib N`. The new file is sparse. Android formats it on first boot. A direct engine invocation without this option uses the original `userdata.img` template instead.
+Before the first start, choose the [Android storage total](../../Docs/Instances.md#android-storage). The app suggests 64 GB. It allows for the system image and rounds the remaining capacity down to whole GiB for `--data-size-gib N`. The new file is sparse. Android formats it on first boot. A direct engine invocation without this option uses the original `userdata.img` template instead.
 
 Emulatte keeps one folder for each instance, named by a UUID that stays the same through every update. Beside the engine's files it keeps `Instance.json`, its own record of the instance's name, its release and its settings. It keeps no copy of the images. It passes the image folder to the engine, which reads it at the first start only, so the folder can move or go afterwards. Choosing a different image folder asks you to set up a new instance. Choosing the same folder keeps the current instance. To test a rebuilt image at the same path, choose **Set Up Another Android…** first. The app never reads the engine's files. It asks `avo-vmm state`. [Instances and updates in the app](../../Docs/Instances.md) has the details.
 
