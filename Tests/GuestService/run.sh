@@ -45,7 +45,8 @@ javac --release 17 -encoding UTF-8 -Xlint:all -cp "$work" -d "$work" \
     "$source/LinkWire.java" "$tests/LinkWireTest.java" \
     "$source/Displays.java" "$source/A11yBridge.java" "$source/A11yReader.java" \
     "$source/A11yWatch.java" "$source/A11yActor.java" "$tests/A11yPlatformTest.java" \
-    "$source/MacFolderLoops.java" "$source/MacFolderProvider.java" "$tests/MacFolderProviderTest.java"
+    "$source/MacFolderLoops.java" "$source/MacFolderProvider.java" "$source/MacFolderSession.java" \
+    "$tests/FakeMac.java" "$tests/MacFolderProviderTest.java"
 java -cp "$work" org.local.emulatte.guest.LinkWireTest
 java -cp "$work" org.local.emulatte.guest.VsockServerTest "$work"
 java -cp "$work" org.local.emulatte.guest.A11yPlatformTest

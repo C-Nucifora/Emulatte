@@ -17,7 +17,8 @@ public class StorageManager {
     public Runnable onOpen = () -> {};
     public boolean fails;
     /** An Android without the hidden call, or one that denies it to this app. */
-    public boolean hiddenCallMissing;
+    public Error hiddenCallMissing;
+    public RuntimeException hiddenCallDenied;
     public int hiddenCalls;
     private Thread loop;
     private CountDownLatch end;
@@ -25,7 +26,8 @@ public class StorageManager {
     public ParcelFileDescriptor openProxyFileDescriptor(int mode, ProxyFileDescriptorCallback callback,
             Handler handler, ThreadFactory factory) throws IOException {
         hiddenCalls++;
-        if (hiddenCallMissing) throw new NoSuchMethodError("openProxyFileDescriptor");
+        if (hiddenCallMissing != null) throw hiddenCallMissing;
+        if (hiddenCallDenied != null) throw hiddenCallDenied;
         return open(callback, factory);
     }
 

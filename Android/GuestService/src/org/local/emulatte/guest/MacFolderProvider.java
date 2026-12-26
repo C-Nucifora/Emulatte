@@ -48,7 +48,8 @@ public final class MacFolderProvider extends DocumentsProvider {
         Document.COLUMN_FLAGS, Document.COLUMN_SIZE, Document.COLUMN_LAST_MODIFIED
     };
 
-    private final MacFolderLoops mLoops = new MacFolderLoops();
+    private final MacFolderLoops mLoops = new MacFolderLoops(
+            task -> fileHandler().post(task));
     /** Android has refused the call that lets the guest follow its loops. */
     private volatile boolean mLoopsRefused;
     private Handler mHandler;
@@ -277,7 +278,7 @@ public final class MacFolderProvider extends DocumentsProvider {
             try {
                 return mLoops.open(file, loops -> storage.openProxyFileDescriptor(
                         file.mAccess, file, fileHandler(), loops));
-            } catch (LinkageError e) {
+            } catch (LinkageError | SecurityException e) {
                 mLoopsRefused = true;
                 Log.w(TAG, "Android refused the Mac folder's loop thread, using the public call: "
                         + e.getClass().getSimpleName());
@@ -329,7 +330,7 @@ public final class MacFolderProvider extends DocumentsProvider {
                         descriptor.close();
                     }
                 } finally {
-                    release();
+                    release(true);
                 }
                 throw e;
             }
@@ -406,17 +407,25 @@ public final class MacFolderProvider extends DocumentsProvider {
 
         @Override
         public void onRelease() {
-            release();
+            release(false);
         }
 
         @Override
-        public void release() {
+        public void abandon() {
+            release(true);
+        }
+
+        private void release(boolean incomplete) {
             if (!mReleased.compareAndSet(false, true)) {
                 return;
             }
             mLoops.closed(this);
             try {
-                mSession.close(mHandle);
+                if (incomplete) {
+                    mSession.abandon(mHandle);
+                } else {
+                    mSession.close(mHandle);
+                }
             } catch (IOException ignored) {
                 // The Mac also closes its handles on disconnect.
             } finally {

@@ -161,11 +161,12 @@ final class MacFolderSession {
     }
 
     private <T> T call(String op, Map<String, ?> fields, Decoder<T> decoder) throws IOException {
-        return call(op, fields, decoder, null, 0, 0, null);
+        return call(op, fields, decoder, null, 0, 0, null, op.equals("close"));
     }
 
     private <T> T call(String op, Map<String, ?> fields, Decoder<T> decoder,
-            byte[] data, int start, int count, BooleanSupplier cancelled) throws IOException {
+            byte[] data, int start, int count, BooleanSupplier cancelled, boolean closing)
+            throws IOException {
         String request;
         try {
             request = new JSONObject(fields).put("v", RequestHandler.VERSION).put("op", op)
@@ -179,7 +180,7 @@ final class MacFolderSession {
         }
         // The user may have locked Android while this request waited behind another caller.
         // Releasing a proxy still needs to close its handle on the Mac.
-        if (!op.equals("close") && !unlocked()) {
+        if (!closing && !unlocked()) {
             throw new IOException("Unlock Android to use the Mac folder.");
         }
         Pending<T> pending = new Pending<>(decoder, new CompletableFuture<>());
@@ -278,7 +279,7 @@ final class MacFolderSession {
         String handle = call(truncate ? "prepare" : "open",
                 Map.of("id", required(id), "mode", required(mode)),
                 reply -> RequestHandler.requireString(reply, "handle"));
-        if (!mUsage.opened(handle)) {
+        if (!mUsage.opened(handle, id)) {
             disconnect();
             throw new IOException("Duplicate Mac file handle.");
         }
@@ -287,7 +288,8 @@ final class MacFolderSession {
 
     synchronized void truncate(String handle, BooleanSupplier cancelled) throws IOException {
         requireHandle(handle);
-        call("truncate", Map.of("handle", handle), reply -> true, null, 0, 0, cancelled);
+        call("truncate", Map.of("handle", handle), reply -> true, null, 0, 0, cancelled, false);
+        mUsage.emptied(handle);
     }
 
     synchronized long size(String handle) throws IOException {
@@ -321,7 +323,7 @@ final class MacFolderSession {
             int actual;
             if (write) {
                 actual = call("write", fields, reply -> chunkSize(reply, count),
-                        data, total, count, null);
+                        data, total, count, null, false);
             } else {
                 // A failed send can release the caller while the reader unwinds. Only the caller
                 // may touch Android's reusable proxy buffer.
@@ -359,6 +361,31 @@ final class MacFolderSession {
         requireHandle(handle);
         mUsage.closed(handle);
         call("close", Map.of("handle", handle), reply -> true);
+    }
+
+    /**
+     * Closes a file that its app can no longer finish. When the handle that emptied a file closes,
+     * the Mac puts the new contents in place of the original, so a plain close could save half a
+     * file. Leaving the handle open is no answer either, because the Mac would put later edits
+     * into the same unsaved contents. A write that it has to refuse makes it drop them first.
+     */
+    synchronized void abandon(String handle) throws IOException {
+        requireHandle(handle);
+        if (mUsage.isReplacing(handle)) {
+            boolean accepted;
+            try {
+                // No disk can hold a file this long.
+                accepted = call("write",
+                        Map.of("handle", handle, "offset", Long.MAX_VALUE - 1, "size", 1),
+                        reply -> true, new byte[1], 0, 1, null, true);
+            } catch (IOException refused) {
+                accepted = false;
+            }
+            if (accepted) {
+                throw new IOException("The Mac would save an incomplete file.");
+            }
+        }
+        close(handle);
     }
 
     private void requireHandle(String handle) throws IOException {

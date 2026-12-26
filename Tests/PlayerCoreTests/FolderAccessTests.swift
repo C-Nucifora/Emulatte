@@ -263,6 +263,26 @@
       }
     }
 
+    /// What the guest service sends when Android stops serving a file that an app is replacing.
+    @Test func aRefusedWriteBeforeTheCloseKeepsTheOriginalAndLaterEdits() throws {
+      try withDocument { url, access, id in
+        let cut = try access.open(id, mode: "wt", prepareTruncate: true)
+        try access.truncate(cut) { false }
+        _ = try access.write(cut, offset: 0, data: Data("half".utf8))
+        #expect(throws: POSIXError(.EFBIG)) {
+          try access.write(cut, offset: Int64.max - 1, data: Data([0]))
+        }
+        #expect(throws: POSIXError(.EIO)) { try access.close(cut) }
+        #expect(try Data(contentsOf: url) == original)
+
+        // The next edit goes to the file itself, not to what was left of the last one.
+        let editor = try access.open(id, mode: "rw", prepareTruncate: false)
+        _ = try access.write(editor, offset: 0, data: Data("X".utf8))
+        try access.close(editor)
+        #expect(try Data(contentsOf: url) == Data("X".utf8) + original.dropFirst())
+      }
+    }
+
     @Test func anotherWriterCannotConfirmAnUnfinishedReplacement() throws {
       try withDocument { url, access, id in
         let owner = try access.open(id, mode: "wt", prepareTruncate: true)

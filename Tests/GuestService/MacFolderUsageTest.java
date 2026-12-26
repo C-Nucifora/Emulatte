@@ -15,10 +15,20 @@ final class MacFolderUsageTest {
         reconnect();
 
         MacFolderUsage usage = new MacFolderUsage();
-        check(usage.opened("a") && usage.isOpen("a"), "a file opens");
-        check(!usage.opened("a"), "a reused handle is noticed");
+        check(usage.opened("a", "file") && usage.isOpen("a"), "a file opens");
+        check(!usage.opened("a", "other"), "a reused handle is noticed");
         usage.closed("a");
-        check(!usage.isOpen("a") && usage.opened("a"), "a closed handle can come back");
+        check(!usage.isOpen("a") && usage.opened("a", "file"), "a closed handle can come back");
+        check(!usage.isReplacing("a"), "an ordinary writer replaces nothing");
+        usage.emptied("a");
+        check(usage.opened("b", "file") && usage.opened("c", "other"), "more handles");
+        usage.emptied("c");
+        check(usage.isReplacing("a") && !usage.isReplacing("b") && usage.isReplacing("c"),
+                "each file has its own");
+        usage.emptied("b");
+        check(!usage.isReplacing("a") && usage.isReplacing("b"), "the last one to empty it counts");
+        usage.closed("a");
+        check(usage.isReplacing("b"), "closing another handle changes nothing");
         for (int i = 0; i < GuestLimits.FOLDER_CREATES_PER_APP; i++) {
             usage.created(APP);
         }
@@ -86,10 +96,10 @@ final class MacFolderUsageTest {
         MacFolderOpens opens = new MacFolderOpens(4);
         MacFolderUsage share = new MacFolderUsage();
         List<MacFolderOpens.Room> old = open(opens, APP);
-        check(share.opened("a") && share.opened("b"), "the first share has two files");
+        check(share.opened("a", "a") && share.opened("b", "b"), "the first share has two files");
         // The Mac disconnects. The app still holds both proxies when a new share starts.
         share = new MacFolderUsage();
-        check(!share.isOpen("a") && share.opened("a"), "a new share has its own handles");
+        check(!share.isOpen("a") && share.opened("a", "a"), "a new share has its own handles");
         check(opens.reserve(APP) == null, "files from the last share still count");
         check(opens.reserve(OTHER) != null, "another app has its own part");
         old.get(0).release();

@@ -29,6 +29,6 @@ final class RequestHandler {
         return (String) request.opt(field);
     }
     static long requireInteger(JSONObject request, String field) {
-        return (Integer) request.opt(field);
+        return ((Number) request.opt(field)).longValue();
     }
 }
