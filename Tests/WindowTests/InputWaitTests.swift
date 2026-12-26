@@ -95,6 +95,16 @@ struct InputWaitTests {
     #expect(!showing(&wait, at: start + .milliseconds(90)))
   }
 
+  @Test func aClickCanPrecedeTheUncoverNotification() {
+    var wait = InputWait()
+    wait.update(
+      visible: false, active: true, inputReady: false, cause: .uncover, clicked: true, now: start)
+    #expect(wait.showing && wait.announce)
+    #expect(showing(&wait, at: start + .milliseconds(1)))
+    #expect(!wait.announce)
+    #expect(!showing(&wait, at: start + .milliseconds(2), ready: true))
+  }
+
   @Test func ordinaryResizeDoesNotFlashOrSpeak() {
     var wait = InputWait()
     #expect(!showing(&wait, at: start))
