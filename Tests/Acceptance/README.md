@@ -5,6 +5,10 @@ the standard library. Neither runner boots Android.
 
 ## Development lab
 
+For a reproducible session, use the [prebuilt test fixtures](../Lab/README.md).
+The `cases` command creates its own panel, drives the seven cases below and
+removes the panel. The individual commands here also work with other apps.
+
 Use a disposable, unlocked `userdebug` or `eng` image with a current developer
 engine. Keep Android System open for prompts. Close other display managers and
 accessibility sessions and disable automatic pause. Use a test account with
@@ -265,8 +269,8 @@ any existing Mac folder and notification mirror. Use a static fixture with a
 large accessibility tree on the test panel. On Android System, use a test
 app that can post public notifications, open an existing document in `rw`
 mode and perform unbuffered reads and writes on a worker thread while locked.
-Keep its descriptor open until the check finishes. These fixture apps and the
-PIN entry are operator supplied.
+Keep its descriptor open until the check finishes. In the manual mode below the operator
+provides the fixture app. The automatic session includes a worker.
 
 ```sh
 lab lock "$DISPLAY_ID" --bytes 16777216 --allow-accessibility | tee "$LAB_DIR/lock.jsonl"
