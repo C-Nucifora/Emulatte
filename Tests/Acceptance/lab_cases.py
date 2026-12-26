@@ -319,6 +319,9 @@ def run_cases(lab, args, emit):
             if name == "lock":
                 from lab_pin import pin_case
                 pin_case(cases)
+            elif name == "tree":
+                from lab_tree import tree
+                tree(cases)
             elif name == "install-locked":
                 from lab_install import install_locked
                 install_locked(cases)
