@@ -60,7 +60,7 @@ public struct InstanceStorage: Equatable, Sendable {
   private struct Account {
     var files: Set<Identity> = []
     var streams: Set<Identity> = []
-    var possibleSharing: [dev_t: [String: Int]] = [:]
+    var possibleSharing: [dev_t: Set<String>] = [:]
     var mayOverlap = false
     var countedSharedSpace = false
 
@@ -77,11 +77,10 @@ public struct InstanceStorage: Equatable, Sendable {
         countedSharedSpace = true
         return Size(allocated: 0, apparent: file.size.apparent)
       }
-      // At first start every image may share with the download store. Only
-      // matching names across versions can share within the instance.
-      if sharing.mayShare, let number = file.folder, let name = file.diskName,
-        let previous = possibleSharing[volume, default: [:]].updateValue(number, forKey: name),
-        previous != number
+      // Count matching disk names across the numbered folders and the root
+      // used by older layouts. A single image may share only with the store.
+      if sharing.mayShare, let name = file.diskName,
+        !possibleSharing[volume, default: []].insert(name).inserted
       {
         mayOverlap = true
       }
