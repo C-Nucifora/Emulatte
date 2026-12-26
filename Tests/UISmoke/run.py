@@ -162,6 +162,56 @@ def check_grid(manager, labels, tool, wait):
     wait("Restored library width", lambda: width() == original)
 
 
+def app_info(driver, manager, tool, wait, texts, events, state):
+    package = "local.emulatte.lime"
+    point = wait("Lime tile in Applications", lambda: tool("hid", "button-point", manager, "Lime"))
+    subprocess.run([driver, "hid", "events"], input=f"move {point}\n", text=True, check=True)
+    wait("Pointer over Lime", lambda: tool("hid", "pointer") == point)
+    subprocess.run([driver, "hid", "events"], input=f"down {point}\nup {point}\n",
+                   text=True, check=True)
+    wait("Selected Lime", lambda: tool("hid", "selected-app", manager, "Lime"))
+    wait("Get Info enabled", lambda: tool("command-state", manager, "File", "Get Info") == "enabled off")
+    tool("command", manager, "File", "Get Info")
+
+    def enabled(button):
+        return tool("enabled-button", manager, button) == "enabled"
+
+    def listed():
+        return ({"Game Data", "main.obb", "9 bytes"} <= set(texts("manager"))
+                and enabled("Remove…"))
+
+    wait("App Info lists the expansion and its size", listed)
+    question = "Remove “main.obb”?"
+    for action in ("Cancel", "Remove"):
+        tool("open-dialog", manager, "Remove…")
+        wait("Confirm game data removal", lambda: question in texts("manager")
+             and enabled("Cancel") and enabled("Remove"))
+        tool("dismiss-alert", manager, question, action)
+        if action == "Cancel":
+            wait("Cancel kept the expansion", listed)
+            check(not any("removed" in e for e in events()), "Cancel removed a file")
+
+    def refreshed():
+        calls = [e for e in events() if e.get("package") == package
+                 and ("removed" in e or "expansions" in e)]
+        return (len(calls) >= 2 and calls[-2].get("removed") == "main.obb"
+                and calls[-1].get("expansions") == [] and enabled("Language…")
+                and "Game Data" not in texts("manager") and not enabled("Remove…"))
+
+    wait("Android removed main.obb and App Info refreshed the list", refreshed)
+    tool("click", manager, "Language…")
+    expected = dict(settings="language", package=package, display=0)
+    wait("Lime language settings accepted on Android System", lambda: expected in events()
+         and "Android System" in state()[0] and "App info" not in texts("manager"))
+    tool("close", manager, "Android System")
+
+    def library_ready():
+        titles, _ = state()
+        return len(titles) == 1 and "Android System" not in titles and enabled("Refresh")
+
+    wait("Back to the library", library_ready)
+
+
 def exercise(driver, output, home, stack, send_input):
     trace = output / "engine.jsonl"
     env = dict(os.environ, HOME=str(home), CFFIXED_USER_HOME=str(home),
@@ -357,6 +407,8 @@ def exercise(driver, output, home, stack, send_input):
               and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted")
     if send_input:
         check_grid(manager, ["Lime", "Plum", *extra], tool, wait)
+        if hosted:
+            app_info(driver, manager, tool, wait, texts, events, state)
         refuse_list = Path(str(trace) + ".refuse-list")
         refuse_list.touch()
         tool("click", manager, "Refresh")

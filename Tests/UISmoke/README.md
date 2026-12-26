@@ -47,6 +47,12 @@ engine with verified boot. No VM boots and the simulator checks no image
 signatures. It lists `min-rollback` and checks that the development build passes
 its test public key and no rollback floor.
 
+On the first boot the hosted walk opens Get Info for Lime. It checks the
+name and size of a game file, cancels removal, then confirms and waits for a
+fresh empty list. It opens Language and checks that the simulator accepted
+the request for Lime on display 0 while Android System was open. Only a real
+guest can display Android's language choices.
+
 The simulated engine also keeps instances as the real one does. [instances.py](instances.py)
 has the `disks-<n>` layout, `state`, `update`, `update --revert`, `update-confirm`,
 `attempts`, the milestones and exit codes 78 to 82. The driver asks it for the
