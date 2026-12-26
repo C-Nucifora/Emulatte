@@ -217,17 +217,20 @@ public struct InstanceStore: Sendable {
       let folder = root.appending(path: name, directoryHint: .isDirectory)
       var info = stat()
       guard lstat(folder.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else { return nil }
+      var file = stat()
+      let regular = lstat(folder.appending(path: InstanceRecord.fileName).path, &file) == 0
+        && file.st_mode & S_IFMT == S_IFREG
       if let id = UUID(uuidString: name) {
         return InstanceEntry(
-          folder: folder, instance: id, record: try? InstanceRecord.read(in: folder), setAside: nil,
+          folder: folder, instance: id, record: regular ? try? InstanceRecord.read(in: folder) : nil, setAside: nil,
           device: info.st_dev, inode: info.st_ino)
       }
       guard let mark = name.range(of: Self.setAsideMark),
         UUID(uuidString: String(name[..<mark.lowerBound])) != nil
       else { return nil }
       // The record names the instance by its old folder, so read it without that check.
-      let record = (try? Data(contentsOf: folder.appending(path: InstanceRecord.fileName)))
-        .flatMap(InstanceRecord.decode)
+      let record = regular ? (try? Data(contentsOf: folder.appending(path: InstanceRecord.fileName)))
+        .flatMap(InstanceRecord.decode) : nil
       return InstanceEntry(
         folder: folder, instance: nil, record: record, setAside: String(name[mark.upperBound...]),
         device: info.st_dev, inode: info.st_ino)
@@ -368,27 +371,39 @@ public struct InstanceStore: Sendable {
     }
   }
 
+  /// Also used for the whole-library check and for folders set aside by recovery.
+  func withRemovalLocks<T>(_ entry: InstanceEntry, perform: () throws -> T) throws -> T {
+    guard isEntry(entry.folder), entry.stillPresent() else {
+      throw PlayerError("This Android instance changed. Try again.")
+    }
+    let manager = try SessionLock(support: support, shared: true)
+    let lock = try InstanceLock(folder: entry.folder)
+    defer { withExtendedLifetime((manager, lock)) {} }
+    guard entry.stillPresent() else { throw PlayerError("This Android instance changed. Try again.") }
+    try Self.requireIdleEngine(in: entry.folder)
+    return try perform()
+  }
+
   @discardableResult
   func remove(
     _ entry: InstanceEntry, state: () throws -> InstanceState, defaults: UserDefaults = .standard,
     move: (URL) throws -> URL? = Self.trash
   ) throws -> URL? {
     let id = try check(entry)
-    let manager = try SessionLock(support: support, shared: true)
-    let lock = try InstanceLock(folder: entry.folder)
-    defer { withExtendedLifetime((manager, lock)) {} }
-    try checkRemoval(entry, state: state())
-    try Self.requireIdleEngine(in: entry.folder)
-    return try InstanceRecord.moveWithoutSettings(in: entry) { folder in
-      try InstancePreferences.forget(id, defaults: defaults)
-      do {
-        // Recheck after the preference write, immediately before the move.
-        try check(entry)
-        try Self.requireIdleEngine(in: folder)
-        return try move(folder)
-      } catch {
-        throw PlayerError(
-          "\(error.localizedDescription) Clipboard sharing, notifications, location and accessibility sharing are off. Match this Mac uses its defaults.")
+    return try withRemovalLocks(entry) {
+      try checkRemoval(entry, state: state())
+      try Self.requireIdleEngine(in: entry.folder)
+      return try InstanceRecord.moveWithoutSettings(in: entry) { folder in
+        try InstancePreferences.forget(id, defaults: defaults)
+        do {
+          // Recheck after the preference write, immediately before the move.
+          try check(entry)
+          try Self.requireIdleEngine(in: folder)
+          return try move(folder)
+        } catch {
+          throw PlayerError(
+            "\(error.localizedDescription) Clipboard sharing, notifications, location and accessibility sharing are off. Match this Mac uses its defaults.")
+        }
       }
     }
   }

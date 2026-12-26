@@ -169,6 +169,10 @@ extension InstanceRecord {
   /// so nobody writes a new one over it.
   public static func read(in folder: URL) throws -> InstanceRecord? {
     let file = folder.appending(path: fileName)
+    var info = stat()
+    if lstat(file.path, &info) == 0, info.st_mode & S_IFMT != S_IFREG {
+      throw PlayerError("Check the file at \(file.path). Emulatte needs a regular file.")
+    }
     guard let data = FileManager.default.contents(atPath: file.path) else {
       if FileManager.default.fileExists(atPath: file.path) {
         throw PlayerError(
