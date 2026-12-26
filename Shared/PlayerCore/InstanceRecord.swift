@@ -214,6 +214,25 @@ extension InstanceRecord {
     return unlink(file.path) == 0
   }
 
+  /// A folder put back from the Trash must not re-enable sharing. Exclude
+  /// settings writes through the move and undo our edit if the move fails.
+  static func moveWithoutSettings(in folder: URL, move: (URL) throws -> URL?) throws -> URL? {
+    lock.lock()
+    defer { lock.unlock() }
+    guard let original = try read(in: folder), !original.settings.isEmpty else {
+      return try move(folder)
+    }
+    var cleared = original
+    cleared.settings = [:]
+    try cleared.write(in: folder)
+    do {
+      return try move(folder)
+    } catch {
+      try original.write(in: folder)
+      throw error
+    }
+  }
+
   /// Reads, changes and writes the record in one step. Two parts of the app can
   /// save their settings at the same time.
   @discardableResult

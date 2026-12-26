@@ -111,6 +111,20 @@ struct InstanceStorageTests {
     #expect(latest.usage?.kept.allocated == 0)
   }
 
+  @Test @MainActor func removalMeasuresTheFolderFromTheQuestion() async throws {
+    let support = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: support) }
+    let store = InstanceStore(support: support)
+    _ = try store.create(release: nil)
+    let entry = try #require(store.entries().first)
+    let state = InstanceState(kind: .none)
+    let measured = await InstanceStorageReader.usageForRemoval(entry, state: state)
+    #expect(measured != nil && measured == InstanceStorage.measure(entry, state: state))
+    _ = try store.setAside(entry.folder)
+    let missing = await InstanceStorageReader.usageForRemoval(entry, state: state)
+    #expect(missing == nil)
+  }
+
   @Test func capacityAlsoShowsTheSetupValueInGiB() {
     let bytes: Int64 = 64 << 30
     #expect(InstanceStorage.capacity(bytes) == "\(InstanceStorage.formatted(bytes)) (64 GiB)")

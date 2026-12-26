@@ -628,31 +628,66 @@ final class RuntimeManager: NSObject, ObservableObject {
     }
   }
 
-  /// For an instance that this version can never open, such as one from before
-  /// the current layout. Nothing is deleted without this question.
-  func removeDamagedInstance() {
-    guard canChangeInstance, damagedInstanceIsRemovable, let folder = damagedInstance else { return }
-    let alert = NSAlert()
-    alert.alertStyle = .warning
-    alert.messageText = "Move \(InstanceText.name(of: folder)) to the Trash?"
-    // The engine calls leftovers the old layout too, so say what is there.
-    alert.informativeText =
-      "\(InstanceStore.summary(of: folder)) This version of Emulatte can't open an Android in it. The folder stays in the Trash until you empty it, and its space is freed then. Start Android afterwards to set up a new one."
-    alert.addActions(primary: "Show in Finder", destructive: "Move to Trash")
-    let choice = alert.runModal()
-    if choice == .alertFirstButtonReturn { NSWorkspace.shared.activateFileViewerSelecting([folder]) }
-    guard choice == .alertSecondButtonReturn, canChangeInstance, damagedInstance == folder,
-      settings.selection?.folder == folder
-    else { return }
-    do {
-      _ = try InstanceSelection.remove(folder)
-      damagedInstance = nil
-      damagedInstanceIsRemovable = false
-      error = nil
-      settings.selection = nil
-    } catch {
-      self.error = error.localizedDescription
+  var canManageInstance: Bool {
+    canChangeInstance && settings.mode == .managed && settings.selection != nil
+  }
+
+  /// Menu commands can arrive while the Runtime page is closed. Get the
+  /// selected folder afresh and keep starts out until the change finishes.
+  func manageInstance(_ change: @escaping @MainActor (InstanceEntry, String) async throws -> Void) {
+    guard canManageInstance, let id = settings.selection?.id else { return }
+    selectingInstance = true
+    Task {
+      defer { selectingInstance = false }
+      let entries = await Task.detached(priority: .userInitiated) {
+        InstanceStore().entries().filter { $0.instance != nil }
+      }.value
+      guard let entry = entries.first(where: { $0.instance == id }), settings.selection?.id == id else {
+        error = "This Android instance changed. Choose it again from the updated list."
+        return
+      }
+      do {
+        try await change(entry, "\(entry.name) · \(entry.identifier(in: entries))")
+      } catch {
+        self.error = error.localizedDescription
+      }
     }
+  }
+
+  private(set) var removingInstance = false
+
+  func removeInstance(_ entry: InstanceEntry, tools: InstanceTools, library: LibraryModel) async throws {
+    guard let id = entry.instance, phase == .stopped, selectingInstance,
+      settings.selection?.id == id, settings.mode == .managed, imageSetup?.installing != true,
+      !updates.busy, !updates.flow.isGoingBack
+    else { return }
+    removingInstance = true
+    defer {
+      removingInstance = false
+      replyToQuit(true)
+    }
+    try await Task.detached(priority: .userInitiated) { try tools.remove(entry) }.value
+    // From here on the instance is in the Trash, even if a launcher can't move.
+    error = nil
+    var setup = settings
+    setup.images = nil
+    setup.selection = nil
+    settings = setup
+    camera.forget(id)
+    location.forget(id)
+    InstancePreferences.forget(id)
+    let source = imageSetup?.source
+    let next = await Task.detached(priority: .userInitiated) { [setup] in
+      for candidate in InstanceStore().entries() where candidate.instance != nil && candidate.instance != id {
+        // A download without disks still needs the person's agreement to start fresh.
+        if let chosen = try? setup.selecting(candidate, source: source), chosen.images == nil {
+          return chosen
+        }
+      }
+      return setup
+    }.value
+    if settings == setup { settings = next }
+    try await library.trashLaunchers(of: entry.folder)
   }
 
   private func connect(_ plan: RuntimePlan, token: UUID) async throws {

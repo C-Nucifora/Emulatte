@@ -167,7 +167,10 @@ struct InstanceStoreTests {
         defer { withExtendedLifetime(older) {} }
         let busy = #expect(throws: PlayerError.self) { try store.setAside(folder) }
         #expect(busy?.message == "Another copy of Emulatte is managing this session.")
-        let trash = #expect(throws: PlayerError.self) { try store.remove(folder) }
+        let entry = try #require(store.entries().first)
+        let trash = #expect(throws: PlayerError.self) {
+          try store.remove(entry, state: { InstanceState(kind: .none) })
+        }
         #expect(trash?.message == busy?.message)
         #expect(!FileManager.default.fileExists(atPath: folder.appending(path: "Instance.lock").path))
       }
@@ -222,7 +225,10 @@ struct InstanceStoreTests {
       var lock: InstanceLock? = try InstanceLock(folder: first)
       let busy = #expect(throws: PlayerError.self) { try store.setAside(first) }
       #expect(busy?.message.contains("in use") == true)
-      #expect(throws: PlayerError.self) { try store.remove(first) }
+      let entry = try #require(store.entries().first { $0.folder.path == first.path })
+      #expect(throws: PlayerError.self) {
+        try store.remove(entry, state: { InstanceState(kind: .none) })
+      }
       #expect(throws: PlayerError.self) { try InstanceLock(folder: first) }
       #expect(FileManager.default.fileExists(atPath: first.path))
       // Each instance has its own lock, so the other one is free.
@@ -287,10 +293,10 @@ struct InstanceStoreTests {
       let outside = store.support.appending(path: record.id.uuidString, directoryHint: .isDirectory)
       try PlayerPaths.privateDirectory(outside)
       #expect(throws: PlayerError.self) { try store.setAside(outside) }
-      #expect(throws: PlayerError.self) { try store.remove(outside) }
-      #expect(throws: PlayerError.self) { try store.remove(store.root.appending(path: "Notes")) }
+      let entry = try #require(store.entries().first)
+      let other = InstanceStore(support: outside)
       #expect(throws: PlayerError.self) {
-        try store.remove(store.root.appending(path: "../\(record.id.uuidString)"))
+        try other.remove(entry, state: { InstanceState(kind: .none) })
       }
       #expect(FileManager.default.fileExists(atPath: outside.path))
       // Other things in the folder are not instances.
@@ -300,12 +306,72 @@ struct InstanceStoreTests {
     }
   }
 
+  @Test func removalRechecksTheRecordAndFolderAfterConfirmation() throws {
+    try withStore { store in
+      let original = try store.create(release: nil)
+      let entry = try #require(store.entries().first)
+      let idle = InstanceState(kind: .none)
+      try store.checkRemoval(entry, state: idle)
+      try store.rename(entry, to: "Work")
+      #expect(throws: PlayerError.self) {
+        try store.remove(entry, state: { idle }) { _ in
+          Issue.record("Moved an instance whose name changed")
+          return nil
+        }
+      }
+      _ = try store.setAside(entry.folder)
+      try PlayerPaths.privateDirectory(entry.folder)
+      try original.write(in: entry.folder)
+      #expect(throws: PlayerError.self) {
+        try store.remove(entry, state: { idle }) { _ in
+          Issue.record("Moved a replacement folder")
+          return nil
+        }
+      }
+    }
+  }
+
+  @Test func onlyAnIdleInstanceCanGoToTheTrash() throws {
+    try withStore { store in
+      let record = try store.create(release: nil)
+      try store.save(true, as: "camera", of: record.id)
+      let entry = try #require(store.entries().first)
+      for line in ["state=none held=yes", InstanceStateTests.pending(attempts: 0), "state=future"] {
+        let state = try InstanceState(line: line)
+        #expect(throws: PlayerError.self) {
+          try store.remove(entry, state: { state }) { _ in
+            Issue.record("Moved a busy or unknown instance")
+            return nil
+          }
+        }
+      }
+      #expect(throws: CocoaError.self) {
+        try store.remove(entry, state: { try InstanceState(line: "state=none held=no") }) { _ in
+          throw CocoaError(.fileWriteNoPermission)
+        }
+      }
+      #expect(try InstanceRecord.read(in: entry.folder) == entry.record)
+      let destination = store.support.appending(path: "Trash").appending(path: record.id.uuidString)
+      try PlayerPaths.privateDirectory(destination.deletingLastPathComponent())
+      try store.remove(entry, state: {
+        #expect(throws: PlayerError.self) { try InstanceLock(folder: entry.folder) }
+        return try InstanceState(line: "state=none")
+      }) { folder in
+        try FileManager.default.moveItem(at: folder, to: destination)
+        return destination
+      }
+      #expect(try InstanceRecord.read(in: destination) == record)
+      #expect(store.entries().isEmpty)
+    }
+  }
+
   #if canImport(Darwin)
     @Test func removingMovesTheFolderToTheTrash() throws {
       try withStore { store in
         let record = try store.create(release: nil)
         let folder = store.directory(record.id)
-        guard let place = try store.remove(folder) else { return }
+        let entry = try #require(store.entries().first)
+        guard let place = try store.remove(entry, state: { InstanceState(kind: .none) }) else { return }
         defer { try? FileManager.default.removeItem(at: place) }
         #expect(!FileManager.default.fileExists(atPath: folder.path))
         #expect(FileManager.default.fileExists(atPath: place.appending(path: "Instance.json").path))

@@ -6,6 +6,20 @@ import Foundation
 public final class InstanceStorageReader {
   public static let shared = InstanceStorageReader()
 
+  // A refresh of the page can replace its pending request. A confirmation
+  // needs its own reply, even if the page closes while it waits.
+  private static let removal = InstanceStorageReader()
+
+  package static func usageForRemoval(_ entry: InstanceEntry, state: InstanceState) async -> InstanceStorage? {
+    guard let id = entry.instance, removal.waiting == nil else { return nil }
+    return await withCheckedContinuation { result in
+      let request = Request(selected: id, state: state, list: { _ in }) {
+        result.resume(returning: $0.usage)
+      }
+      removal.measure(id, entry, request)
+    }
+  }
+
   public struct Snapshot: Sendable {
     public let selected: UUID?
     public let state: InstanceState?
