@@ -25,3 +25,32 @@ class LabFixture(unittest.TestCase):
         self.assertIn("1000", page)
         self.assertNotIn("http:", page)
         self.assertNotIn("https:", page)
+
+
+class LabBundle(unittest.TestCase):
+    def test_collects_only_apks_from_this_revision(self):
+        import hashlib
+        import importlib.util
+        import tempfile
+
+        spec = importlib.util.spec_from_file_location("lab_collect", LAB / "collect.py")
+        collect = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(collect)
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            (folder / "gate").mkdir()
+            (folder / "gate/source-commit.txt").write_text("abc\n")
+            (folder / "ignored.apk").write_bytes(b"other")
+            for apk in collect.APKS:
+                (folder / apk).write_bytes(apk.encode())
+            with self.assertRaisesRegex(ValueError, "another revision"):
+                collect.collect(folder, "def")
+            bundle = collect.collect(folder, "abc")
+            self.assertEqual({p.name for p in bundle.glob("*.apk")},
+                             {Path(p).name for p in collect.APKS})
+            self.assertIn("abc", (bundle / "README.md").read_text())
+            sums = (bundle / "SHA256SUMS").read_text().splitlines()
+            self.assertEqual(len(sums), len(collect.APKS) + 2)
+            for line in sums:
+                digest, name = line.split()
+                self.assertEqual(digest, hashlib.sha256((bundle / name).read_bytes()).hexdigest())
