@@ -256,17 +256,30 @@ struct RuntimeView: View {
             Text("Changes take effect the next time Android starts.")
           }
         }
-        Section {
+      }
+      Section {
+        Toggle("Open at login", isOn: Binding(
+          get: { BackgroundLogin.enabled }, set: model.setLogin
+        )).disabled(model.changingLogin)
+        Toggle("Keep Android ready", isOn: Binding(
+          get: { session.background.keepReady }, set: model.setKeepReady
+        )).disabled(!model.canChangeKeepReady)
+        if session.settings.mode == .managed {
           Toggle("Pause Android when the last app closes", isOn: $session.pauseAfterLastApp)
-        } header: {
-          Text("Background activity")
-        } footer: {
+        }
+      } header: {
+        Text("Background activity")
+      } footer: {
+        if session.settings.mode == .managed {
+          Text("Turn on Keep Android ready to start Android when Emulatte opens.")
           Text(
             "Android pauses 10 seconds after the last app closes, once the library and Android System are closed too. Pausing keeps Android in memory and stops background work, including notifications. Opening an app resumes Android."
           )
           Text(
             "Installs, transfers and folder sharing keep Android awake. So does showing Android notifications on this Mac, for as long as it is on."
           )
+        } else {
+          Text("Keep Android ready requires a local engine.")
         }
       }
     }.formStyle(.grouped)
