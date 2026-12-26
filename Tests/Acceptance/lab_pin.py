@@ -73,11 +73,11 @@ class Worker:
         require(match, "No reply from the lab file worker")
         return match[1]
 
-    def wait(self, predicate, message):
+    def wait(self, observe, message, expected=(True,)):
         deadline = time.monotonic() + self.args.timeout
-        while not predicate():
+        while (last := observe()) not in expected:
             if time.monotonic() >= deadline:
-                raise TimeoutError(message)
+                raise TimeoutError(f"{message}. Last observation {last}")
             time.sleep(0.1)
 
     def post(self, number):
