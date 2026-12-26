@@ -49,11 +49,12 @@
       let night = try ResourceConfig(bytes: config, at: 0)
       #expect(night.night && night.density == 160 && !night.hasOtherQualifiers)
 
-      // Check a high byte, the UI mode type and the last single-byte qualifier.
-      for offset in [21, 29, 49] {
+      // Set each byte independently, including both halves of mcc, mnc and the screen sizes.
+      let offsets = [4, 5, 6, 7, 12, 13, 16, 17, 18, 20, 21, 22, 23, 28, 29, 30, 31, 32, 33, 34, 35, 48, 49]
+      for offset in offsets {
         var qualified = config
         qualified[offset] |= 1
-        #expect(try ResourceConfig(bytes: qualified, at: 0).hasOtherQualifiers)
+        #expect(try ResourceConfig(bytes: qualified, at: 0).hasOtherQualifiers, "Byte \(offset)")
       }
     }
 
