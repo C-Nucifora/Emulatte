@@ -1,0 +1,103 @@
+# Hole punching on a real Mac
+
+[punch_lab.py](punch_lab.py) starts Android with `--return-free-space`, makes it write and delete, and checks that nothing else changed. It gathers what is missing before that flag can be on by default. **It has not run on a Mac yet.** Its [tests](test_punch_lab.py) use stand-ins on Linux. They cover what the script does when something goes wrong, not hole punching.
+
+It works in a private folder in your own account. It needs no second Mac user and no root.
+
+## What you need
+
+- An Apple Silicon Mac with an APFS disk. By default a run stops when less than 20 GB are free, and `full` starts only with 44 GB free.
+- `avo-vmm-dev`, built from a patch series that has `disk.punch_max_us` in `stats`. The script stops if the counter is missing.
+- An image from [remix.py](../../Android/Image/remix/README.md). It is a `userdebug` build, and the checks need `adb root`. Never put personal data in this Android.
+- `adb` from platform-tools that know `--one-device`.
+- Python 3.9 or later, as in Xcode's command line tools.
+
+## Run it
+
+Start with the small check. It takes about 10 minutes and shows whether the method works at all.
+
+```sh
+lab() { caffeinate -is python3 -B Tests/PunchLab/punch_lab.py "$@"; }
+use="--engine build/Engine/avo-vmm-dev --images /path/to/images --adb $(command -v adb)"
+
+lab soak ${=use} --cycles 1 --churn-mib 128 --keep-mib 128 --cap-gb 5 --hours 0.5
+```
+
+`${=use}` is for zsh, the Mac's shell. In bash write `$use`. If this fails before `baseline is clean`, the method is at fault and not the punching.
+
+| Plan | Full night | Small |
+| --- | --- | --- |
+| `soak` | `--cycles 100 --cap-gb 80 --hours 5` | `--cycles 25 --churn-mib 256 --keep-mib 512 --cap-gb 15 --hours 1.5` |
+| `kill` | `--cycles 50 --cap-gb 45 --hours 3` | `--cycles 15 --keep-mib 512 --cap-gb 15 --hours 1` |
+| `clone` | `--cycles 10 --cap-gb 15 --hours 1` | `--cycles 4 --churn-mib 256 --keep-mib 512 --cap-gb 5 --hours 0.5` |
+| `full` | `--cycles 2 --cap-gb 15 --hours 1` | `--cycles 1 --churn-mib 256 --keep-mib 512 --cap-gb 8 --hours 0.5` |
+| All four together | At most 155 GB and 10 hours. About 100 GB expected | At most 43 GB and 3.5 hours. About 22 GB expected |
+
+The times are caps. Nobody has measured a cycle yet. The small plan gives up confidence about rare faults. If nothing fails, 100 cycles rule out a fault in more than about 3% of them, and 25 cycles only one in more than about 12%. For kills it is 6% with 50 and 20% with 15.
+
+| Plan | What it does |
+| --- | --- |
+| `soak` | Writes, deletes and trims, turns Android off, starts it and checks. Again and again |
+| `kill` | Kills the engine after 5 to 20 seconds of writing, deleting and trimming. Files whose `sync` had come back must be there |
+| `clone` | Clones the data disks as an update does, punches the ones in use, checks the SHA-256 of the clones, goes back to them and checks Android |
+| `full` | Fills its own small volume while Android writes. Once it frees the space, once it kills the engine first |
+
+Each check compares the SHA-256 of files that Android must keep with the sum of what was sent. Then it runs `fsck.f2fs`, which changes nothing. That tool refuses a mounted disk, so the script freezes `/data` and lets it read through a read-only loop device.
+
+Exit status 0 means passed, 1 failed or over a limit, and 2 refused to start.
+
+## What it writes
+
+Everything is in `~/punch-lab`, or the folder in `--home`. The script makes it with mode 0700 and refuses a folder that others can read.
+
+- `results.jsonl`, `engine.log`, `adb.log` and `fsck.log` stay.
+- `disks-<random>` has the images and disks of one run. It goes when the run passes and stays when it fails, for a look.
+- `record.jsonl` names each thing outside that folder, and each folder, before the script makes it.
+
+Outside there is only `/tmp/punchlab-<random>` for sockets, the mounted volume of `full`, the engine, one adb server and the engine's shared memory. All of it goes at the end of a run, also when it fails.
+
+## Limits
+
+| Limit | Default | When it is reached |
+| --- | --- | --- |
+| `--cap-gb` | 10 | The engine is killed within about a second, in the middle of a cycle. The run fails |
+| `--hours` | 1 | The same |
+| `--floor-gb`, free space on the Mac | 20 | The same |
+| `--image-gb`, the size of the volume for `full` | 24 | The volume is full. It can't grow |
+
+The cap counts what the whole Mac writes to all its disks, also other programs. Quit those that write a lot. macOS counts data only once it reaches the disk, so the script stops up to 1 GB before the cap. A fast disk can still pass the cap by what it writes in that second, and then the run fails too. A plan that has to write more than its cap doesn't start.
+
+## What it ends, and what it leaves alone
+
+- **Only processes it started.** It wrote down each process number and checks that the command line still has the random name of the run. It never uses `killall`.
+- **Only its own Android gets commands.** The engine gives Android a random token before it starts. Until the guest shows it, the script only asks three questions. Each later command checks the token again in the same shell and does nothing without it.
+- **Your adb devices stay out of reach.** The script has its own adb server on its own port, which looks for no phones or emulators. It connects through a port that it binds itself, and stops if it can't.
+- **The filler can't land on the Mac's disk.** `full` checks a marker on its volume before each start and each fill. It makes the filler through the open folder of the volume, not through its path. The filler takes room without writing it.
+
+While a run lasts, other programs on this Mac can reach the test Android through that port. It has no data of yours and no shared folder.
+
+## After a crash
+
+If the script itself was killed or the Mac restarted, the next start refuses and says what is left.
+
+```sh
+python3 -B Tests/PunchLab/punch_lab.py cleanup
+```
+
+It removes only what the record names, checks each thing first and says what it couldn't remove. It keeps disks of failed runs. Add `--disks` to delete those too. It never deletes a folder that still has a volume mounted in it.
+
+## What it does not cover
+
+- **Power cuts.** A killed engine leaves its writes with macOS. Only cutting the power shows what reaches the drive.
+- **`avo-vmm update` and `--revert`.** `clone` does the same to the disks by hand. The developer engine refuses both commands, and the release engine takes no image with adb.
+- **The Mac's own disk running full.** `full` uses a small volume of its own.
+- **Volumes that can't punch holes.** The engine's tests use exFAT.
+- **How punching feels.** The results have `punch_max_us`, the longest single request. Nobody looks at the screen.
+
+## Test the script
+
+```sh
+python3 -B -m unittest discover -s Tests/PunchLab
+```
+
+This needs Linux, Bash and no Mac. CI runs it.
