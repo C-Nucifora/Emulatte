@@ -815,6 +815,32 @@ struct AccessibilityTests {
     #expect(grid.accessibilityCell(forColumn: 4, row: 7) == nil)
   }
 
+  @Test(arguments: [(0, 1500), (50_000, 1)])
+  func createsOnlyRequestedTableAxes(start: Int, count: Int) throws {
+    let tree = makeTree()
+    tree.apply(try snapshot("""
+      {"id":1,"role":"grid","bounds":[0,0,100,80],"children":[2]},
+      {"id":2,"role":"cell","bounds":[0,0,80,40],"children":[],
+       "row":\(start),"rowSpan":\(count),"column":\(start),"columnSpan":\(count)}
+      """))
+    let grid = try #require(tree.roots.first as? AndroidElement)
+    let layout = try #require(grid.state.table)
+    let cell = try #require(grid.state.children.first)
+    let last = start + count - 1
+    #expect(grid.accessibilityRowCount() == last + 1)
+    #expect(grid.accessibilityColumnCount() == last + 1)
+    #expect(grid.accessibilityCell(forColumn: last, row: last) as? AndroidElement === cell)
+    #expect(layout.cachedRows == nil && layout.cachedColumns == nil)
+    let rows = try #require(grid.accessibilityRows() as? [NSAccessibilityElement])
+    #expect(layout.cachedColumns == nil)
+    let columns = try #require(grid.accessibilityColumns() as? [NSAccessibilityElement])
+    for axes in [rows, columns] {
+      #expect(axes.map { $0.accessibilityIndex() } == Array(start...last))
+      #expect(axes.last?.accessibilityChildren() as? [AndroidElement] == [cell])
+    }
+    #expect(grid.accessibilityVisibleRows()?.count == count)
+  }
+
   @Test func keepsOversizedSpansSearchableWithoutExpandingThem() throws {
     let tree = makeTree()
     tree.apply(try snapshot("""

@@ -12,8 +12,25 @@ final class TableLayout {
 
   weak var owner: AndroidElement?
   private(set) var cells: [Cell] = []
-  private(set) var rows: [TableAxis]? = []
-  private(set) var columns: [TableAxis]? = []
+  // Most tables are never queried. Don't expand a spanning cell into up to
+  // 3,000 AppKit objects until a client asks for the corresponding axis.
+  private(set) var cachedRows: [TableAxis]?
+  private(set) var cachedColumns: [TableAxis]?
+
+  var rows: [TableAxis]? {
+    if cachedRows == nil {
+      cachedRows = axes([], role: .row, previousCells: [], dimension: \.rows)
+    }
+    return cachedRows
+  }
+
+  var columns: [TableAxis]? {
+    if cachedColumns == nil {
+      cachedColumns = axes([], role: .column, previousCells: [], dimension: \.columns)
+    }
+    return cachedColumns
+  }
+
   private(set) var rowCount = 0
   private(set) var columnCount = 0
 
@@ -37,8 +54,13 @@ final class TableLayout {
     // Keep larger totals and cover every position we can actually address.
     rowCount = extent(table.node?.rows, dimension: \.rows)
     columnCount = extent(table.node?.columns, dimension: \.columns)
-    rows = axes(rows, role: .row, previousCells: previousCells, dimension: \.rows)
-    columns = axes(columns, role: .column, previousCells: previousCells, dimension: \.columns)
+    // Refresh axes that VoiceOver may already hold, preserving unchanged objects.
+    if let rows = cachedRows {
+      cachedRows = axes(rows, role: .row, previousCells: previousCells, dimension: \.rows)
+    }
+    if let columns = cachedColumns {
+      cachedColumns = axes(columns, role: .column, previousCells: previousCells, dimension: \.columns)
+    }
   }
 
   private func extent(_ total: Int?, dimension: KeyPath<Cell, NSRange>) -> Int {
@@ -54,7 +76,7 @@ final class TableLayout {
   }
 
   private func axes(
-    _ old: [TableAxis]?, role: NSAccessibility.Role, previousCells: [Cell],
+    _ old: [TableAxis], role: NSAccessibility.Role, previousCells: [Cell],
     dimension: KeyPath<Cell, NSRange>
   ) -> [TableAxis]? {
     func members(_ items: [Cell]) -> Set<Membership> {
@@ -76,12 +98,12 @@ final class TableLayout {
     let occupied = RangeSet(current.map(\.positions))
     let count = occupied.ranges.reduce(0) { $0 + $1.count }
     guard count <= 1_500 else {
-      for axis in old ?? [] { axis.table = nil }
+      for axis in old { axis.table = nil }
       return nil
     }
 
     let changed = RangeSet(changes.map(\.positions))
-    var previous = Dictionary(uniqueKeysWithValues: (old ?? []).map { ($0.position, $0) })
+    var previous = Dictionary(uniqueKeysWithValues: old.map { ($0.position, $0) })
     let result = occupied.ranges.joined().map { index in
       if !changed.contains(index), let axis = previous.removeValue(forKey: index) { return axis }
       return TableAxis(table: self, role: role, position: index)
