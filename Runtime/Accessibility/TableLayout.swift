@@ -17,6 +17,7 @@ final class TableLayout {
 
   func update(_ table: ElementState) {
     owner = table.proxy
+    let previousCells = cells
     cells = []
     var pending = Array(table.children.reversed())
     while let item = pending.popLast() {
@@ -35,17 +36,38 @@ final class TableLayout {
 
     // Counts and spans can be much larger than the visible snapshot. Only
     // allocate elements for indices at which an item actually starts.
-    rows = axes(rows, role: .row, ranges: cells.map(\.rows))
-    columns = axes(columns, role: .column, ranges: cells.map(\.columns))
+    rows = axes(rows, role: .row, previousCells: previousCells, dimension: \.rows)
+    columns = axes(columns, role: .column, previousCells: previousCells, dimension: \.columns)
+  }
+
+  private struct Membership: Hashable {
+    let cell: ObjectIdentifier
+    let positions: Range<Int>
   }
 
   private func axes(
-    _ old: [TableAxis], role: NSAccessibility.Role, ranges: [NSRange]
+    _ old: [TableAxis], role: NSAccessibility.Role, previousCells: [Cell],
+    dimension: KeyPath<Cell, NSRange>
   ) -> [TableAxis] {
+    func members(_ items: [Cell]) -> Set<Membership> {
+      Set(items.compactMap { item in
+        let range = item[keyPath: dimension]
+        guard range.length > 0 else { return nil }
+        return Membership(cell: ObjectIdentifier(item.element), positions: range.location..<range.upperBound)
+      })
+    }
+
+    // VoiceOver may retain an axis across snapshots. Invalidate it before
+    // another cell can take the same position, including inside a span.
+    let current = members(cells)
+    let changes = current.symmetricDifference(members(previousCells))
+    guard !changes.isEmpty else { return old }
+    let changed = RangeSet(changes.map(\.positions))
     var previous = Dictionary(uniqueKeysWithValues: old.map { ($0.position, $0) })
-    let indices = Set(ranges.filter { $0.length > 0 }.map(\.location))
+    let indices = Set(current.map(\.positions.lowerBound))
     let result = indices.sorted().map { index in
-      previous.removeValue(forKey: index) ?? TableAxis(table: self, role: role, position: index)
+      if !changed.contains(index), let axis = previous.removeValue(forKey: index) { return axis }
+      return TableAxis(table: self, role: role, position: index)
     }
     for removed in previous.values { removed.table = nil }
     return result

@@ -522,6 +522,38 @@ struct AccessibilityTests {
     #expect(text.accessibilityInsertionPointLineNumber() == 2)
   }
 
+  @Test func retainedAxesCannotFollowAReplacementCell() throws {
+    let tree = makeTree()
+    func nodes(_ id: Int) -> String {
+      """
+      {"id":1,"role":"grid","bounds":[0,0,200,400],"children":[\(id),4],"rows":9,"columns":2},
+      {"id":\(id),"role":"cell","bounds":[0,0,80,20],"children":[],"row":7,"column":0},
+      {"id":4,"role":"cell","bounds":[80,20,160,40],"children":[],"row":8,"column":1}
+      """
+    }
+    tree.apply(try snapshot(nodes(2)))
+    let grid = try #require(tree.roots.first as? AndroidElement)
+    let row = try #require(grid.accessibilityRows()?.first as? NSAccessibilityElement)
+    let column = try #require(grid.accessibilityColumns()?.first as? NSAccessibilityElement)
+    let otherRow = try #require(grid.accessibilityRows()?.last as? NSAccessibilityElement)
+    tree.apply(try snapshot(nodes(3), seq: 2))
+    for old in [row, column] {
+      #expect(!old.isAccessibilityElement())
+      #expect(old.accessibilityParent() == nil)
+      #expect(old.accessibilityChildren()?.isEmpty == true)
+      #expect(old.accessibilityFrame().isEmpty)
+    }
+    #expect(grid.accessibilityRows()?.last as? NSAccessibilityElement === otherRow)
+    let newRow = try #require(grid.accessibilityRows()?.first as? NSAccessibilityElement)
+    let newColumn = try #require(grid.accessibilityColumns()?.first as? NSAccessibilityElement)
+    #expect(newRow !== row)
+    #expect(newColumn !== column)
+    for axis in [newRow, newColumn] {
+      let cell = try #require(axis.accessibilityChildren()?.first as? AndroidElement)
+      #expect(cell.state.id == 3)
+    }
+  }
+
   @Test func mapsTablesRangesAndState() throws {
     let tree = makeTree()
     tree.apply(
