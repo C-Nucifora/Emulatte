@@ -260,6 +260,21 @@ class ProtectedContentTests(unittest.TestCase):
         self.assertIn("case MIRROR -> mCreateMirror.check()", probe)
         self.assertLess(probe.index("panel.setContentSensitivity"), probe.index("marker.setVisibility"))
 
+    def test_only_development_dispatch_can_log_the_private_probe(self):
+        guest = GUEST / "src/org/local/emulatte/guest"
+        handler = guest / "RequestHandler.java"
+        self.assertIn("null /* lab trace */", handler.read_text())
+        generated = subprocess.check_output(
+            ["sed", "-f", GUEST / "vdm/dispatch.sed", handler], text=True)
+        self.assertEqual(generated.count("CaptureLog.sink()"), 1)
+        sink = (GUEST / "vdm/src/org/local/emulatte/guest/CaptureLog.java").read_text()
+        self.assertIn('Build.IS_DEBUGGABLE ? line -> Log.i("EmulatteCapture", line) : null', sink)
+        self.assertIn(".probeFrame(", (guest / "CaptureProbe.java").read_text())
+        self.assertNotIn(".probeFrame(", (guest / "CaptureMirror.java").read_text())
+        trace = (guest / "CaptureTrace.java").read_text()
+        self.assertNotIn("getMessage()", trace)
+        self.assertNotIn(".token", trace)
+
     def test_only_the_development_guest_can_request_a_nonsecure_mirror(self):
         for manifest in GUEST.rglob("AndroidManifest.xml"):
             names = {node.get(NAME) for node in ET.parse(manifest).iter()

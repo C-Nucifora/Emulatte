@@ -21,7 +21,7 @@ javac --release 17 -encoding UTF-8 -Xlint:all -cp "$work" -d "$work" \
     "$source/NotificationMirror.java" "$source/GuestLimits.java" "$source/MacFolderUsage.java" \
     "$source/ExportStream.java" "$source/HostStateRules.java" "$source/ManageRules.java" \
     "$source/SharingState.java" "$source/WifiRetry.java" "$tests/WifiRetryTest.java" \
-    "$source/CaptureSession.java" "$tests/CaptureSessionTest.java" \
+    "$source/CaptureTrace.java" "$source/CaptureSession.java" "$tests/CaptureSessionTest.java" \
     "$source/ClipboardFilter.java" "$source/ContentOfferPlan.java" "$source/ObbFiles.java" \
     "$source/ObbRestart.java" "$tests/ObbRestartTest.java" \
     "$source/TextInputTracker.java" "$source/TextInputRules.java" "$source/TextInputOrder.java" \
