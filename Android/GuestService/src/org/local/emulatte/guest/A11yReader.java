@@ -284,6 +284,7 @@ final class A11yReader {
         node.inputType = info.getInputType();
         node.showingHint = info.isShowingHintText();
         node.heading = info.isHeading();
+        node.dataSensitive = info.isAccessibilityDataSensitive();
         node.scrollable = info.isScrollable();
         node.clickable = info.isClickable();
         node.checkable = info.isCheckable();

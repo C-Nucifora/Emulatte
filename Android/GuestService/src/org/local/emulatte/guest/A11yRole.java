@@ -151,6 +151,15 @@ final class A11yRole {
         return node.children.isEmpty() ? "unknown" : "group";
     }
 
+    /** A generic Android heading gives no axis. Keep the existing role for older Macs. */
+    static String header(A11yNode node) {
+        return switch (node.webRole) {
+            case "rowHeader" -> "row";
+            case "columnHeader" -> "column";
+            default -> null;
+        };
+    }
+
     private static boolean blank(A11yNode node) {
         return (node.text == null || node.text.isBlank())
                 && (node.description == null || node.description.isBlank());

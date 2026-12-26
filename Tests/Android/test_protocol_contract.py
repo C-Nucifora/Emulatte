@@ -104,9 +104,17 @@ class SchemaTests(unittest.TestCase):
         self.assertEqual(node["roleDescription?"], "string")
         self.assertEqual(node["labeledBy?"], "integer")
         self.assertEqual(node["links?"], [{"start": "integer", "end": "integer", "action": "integer"}])
-        self.assertEqual(set(watch["node_rules"]), {"links", "labeledBy"})
+        self.assertEqual(set(watch["node_rules"]), {"links", "labeledBy", "header"})
         self.assertIn("UTF-16", watch["node_rules"]["links"])
         self.assertIn("same window", watch["node_rules"]["labeledBy"])
+
+    def test_table_headers_are_optional_references(self):
+        watch = OPERATIONS["a11y.watch"]
+        node, = watch["events"]["snapshot"]["nodes"]
+        self.assertEqual(node["header?"], "string")
+        self.assertEqual(node["rowHeader?"], "integer")
+        self.assertEqual(node["columnHeader?"], "integer")
+        self.assertIn("same collection", watch["node_rules"]["header"])
 
     def test_import_reserves_android_storage(self):
         self.assertEqual(OPERATIONS["file.import"]["size_rule"],

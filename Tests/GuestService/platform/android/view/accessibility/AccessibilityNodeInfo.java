@@ -128,6 +128,7 @@ public class AccessibilityNodeInfo {
     public boolean isSelected() { return false; }
     public boolean isMultiLine() { return false; }
     public boolean isShowingHintText() { return false; }
+    public boolean isAccessibilityDataSensitive() { return false; }
     public boolean isHeading() { return false; }
     public boolean isScrollable() { return false; }
     public boolean isClickable() { return false; }

@@ -930,11 +930,15 @@ Only `id`, `role`, `bounds` and `children` are always there. Flags are left out 
 | `range` | `min`, `max` and `current`. Absent if Android reports an open or indeterminate range. |
 | `rows`, `columns` | On lists, grids and tab bars, if known |
 | `row`, `column`, `rowSpan`, `columnSpan` | On items, if known |
+| `header` | `row` or `column` on a collection item with that explicit Chromium header role. Ordinary headings and first positions carry no such meaning. |
+| `rowHeader`, `columnHeader` | IDs of visible headers in this collection and embedded hierarchy. A direct label takes precedence. Otherwise a single header must cover the item's full range on that axis. |
 | `selection` | `[start, end]` in UTF-16 units, on text fields. Sorted, and never past the end of `value`. |
 | `live` | `polite` or `assertive` |
 | `actions` | Names for `a11y.action`, and custom actions as `{id, label}` |
 
 The guest drops invisible views. It folds away layouts with no text, description, action, focus or other meaning, and moves their children up. The role tables follow Chromium's [Android mapping](https://chromium.googlesource.com/chromium/src/+/ed69ee4fb4099344f5a97223e402094946600fd2/services/accessibility/android/accessibility_node_info_data_wrapper.cc) for ChromeOS. [Compose](https://android.googlesource.com/platform/frameworks/support/+/81a15b38f0c76e5c8f3c242ba72e4bcda1daaa32/compose/ui/ui/src/androidMain/kotlin/androidx/compose/ui/platform/AndroidComposeViewAccessibilityDelegateCompat.android.kt#757) uses localised role descriptions for switches and tabs. The guest checks for the Compose semantics key and a role description. A switch is checkable. A tab reports selection, a click or its position in a collection. Older views can still use the English descriptions.
+
+The optional header fields use existing snapshot IDs. They add no display text or children. The guest skips passwords, editors and `accessibilityDataSensitive` items at both ends of each reference. Android's `getRowTitle()` and `getColumnTitle()` supply strings without node identities. The guest never copies those strings or matches nodes by spelling.
 
 The four additional fields `error`, `labeledBy`, `links` and `roleDescription` are optional. The guest leaves all four off password nodes and never uses a password node as a label source. The two strings each count against the 4 KiB string and 1 MiB snapshot budgets after existing labels, help and actions. If a shortened string would still exceed the remaining budget, the guest omits it and marks the node and snapshot truncated. The label ID refers to one of the existing 1,500 nodes. Each link range refers to one action already charged 40 bytes plus its label. The numeric metadata also counts toward the 16 MiB frame limit.
 

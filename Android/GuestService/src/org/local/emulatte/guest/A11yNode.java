@@ -101,6 +101,7 @@ final class A11yNode {
     int rows = UNKNOWN;
     int columns = UNKNOWN;
     boolean item;
+    boolean dataSensitive;
     int row = UNKNOWN;
     int column = UNKNOWN;
     int rowSpan = UNKNOWN;

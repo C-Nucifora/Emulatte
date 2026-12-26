@@ -24,6 +24,7 @@ final class A11yPlatformTest {
         BRIDGE.onServiceConnected();
         try {
             metadata();
+            headers();
             windows();
             restart(false);
             restart(true);
@@ -74,6 +75,36 @@ final class A11yPlatformTest {
         check(body.contains("\"error\":\"Invalid\""));
         label.host = 43;
         check(!read().contains("labeledBy"));
+    }
+
+    private static void headers() {
+        AccessibilityNodeInfo grid = new AccessibilityNodeInfo(42, 34, null) {
+            @Override public CollectionInfo getCollectionInfo() { return new CollectionInfo(2, 2); }
+        };
+        boolean[] sensitive = {false};
+        AccessibilityNodeInfo header = new AccessibilityNodeInfo(42, 35, "March") {
+            @Override public android.os.Bundle getExtras() {
+                return new android.os.Bundle() {
+                    @Override public CharSequence getCharSequence(String key) {
+                        return key.equals("AccessibilityNodeInfo.chromeRole") ? "rowHeader" : null;
+                    }
+                };
+            }
+            @Override public boolean isAccessibilityDataSensitive() { return sensitive[0]; }
+            @Override public CollectionItemInfo getCollectionItemInfo() {
+                return new CollectionItemInfo(1, 0, 1, 1);
+            }
+        };
+        AccessibilityNodeInfo value = new AccessibilityNodeInfo(42, 36, "42") {
+            @Override public CollectionItemInfo getCollectionItemInfo() {
+                return new CollectionItemInfo(1, 1, 1, 1);
+            }
+        };
+        grid.children.addAll(List.of(header, value));
+        show(grid);
+        check(read().contains("\"rowHeader\":"));
+        sensitive[0] = true;
+        check(!read().contains("\"rowHeader\":"));
     }
 
     private static void windows() {
