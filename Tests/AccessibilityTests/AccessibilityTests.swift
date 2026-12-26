@@ -667,6 +667,40 @@ struct AccessibilityTests {
     #expect(window.rotor(rotor, resultFor: search) == nil)
   }
 
+  @Test func landmarkRotorFollowsTitleChangesAndDropsRemovedTargets() throws {
+    let tree = makeTree()
+    func nodes(_ title: String) -> String {
+      """
+      {"id":1,"role":"window","bounds":[0,0,80,100],"children":[2]},
+      {"id":2,"role":"group","bounds":[0,0,80,40],"children":[],
+       "paneTitle":"Mail","containerTitle":"\(title)","label":"Messages"}
+      """
+    }
+    tree.apply(try snapshot(nodes("Inbox")))
+    let window = try #require(tree.roots.first as? AndroidElement)
+    let group = try #require(window.state.children.first)
+    let rotor = try #require(window.accessibilityCustomRotors().first)
+    #expect(rotor.type == .landmark)
+    let search = NSAccessibilityCustomRotor.SearchParameters()
+    search.searchDirection = .previous
+    search.filterString = "inbox"
+    let first = try #require(window.rotor(rotor, resultFor: search))
+    #expect(first.targetElement === group)
+    #expect(first.customLabel == "Mail, Inbox")
+    #expect(group.accessibilityLabel() == "Messages")
+
+    var changed = false
+    tree.post = { _, name in if name == .layoutChanged { changed = true } }
+    tree.apply(try snapshot(nodes("Sent"), seq: 2))
+    #expect(changed)
+    #expect(window.rotor(rotor, resultFor: search) == nil)
+    search.filterString = ""
+    #expect(window.rotor(rotor, resultFor: search)?.customLabel == "Mail, Sent")
+    tree.apply(try snapshot(#"{"id":1,"role":"window","bounds":[0,0,80,100],"children":[]}"#, seq: 3))
+    #expect(window.accessibilityCustomRotors().isEmpty)
+    #expect(window.rotor(rotor, resultFor: search) == nil)
+  }
+
   @Test func mapsTablesRangesAndState() throws {
     let tree = makeTree()
     tree.apply(
