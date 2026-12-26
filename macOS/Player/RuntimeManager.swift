@@ -1011,6 +1011,8 @@ final class RuntimeManager: NSObject, ObservableObject {
 
   private func receive(_ event: EngineEvent) {
     switch event {
+    case .replyTooLarge:
+      error = EngineError.replyTooLarge.localizedDescription
     case .layout(let layout):
       // With an external engine the same socket survives a guest reboot.
       // The first primary layout then starts the generation counter over.

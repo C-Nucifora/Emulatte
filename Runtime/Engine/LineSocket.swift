@@ -13,6 +13,7 @@ import Synchronization
 /// The owner must call `close()`. Until the connection ends, its dispatch
 /// source keeps this object alive.
 final class LineSocket: Sendable {
+  static let lineBytes = 1 << 20
   typealias LineHandler = @Sendable (String) throws(EngineError) -> Void
   typealias EndHandler = @Sendable (EngineError) -> Void
 
@@ -33,7 +34,7 @@ final class LineSocket: Sendable {
   /// Connects, then calls the handlers on a private queue. An error thrown by
   /// `onLine` ends the connection. `onEnd` is called once, after the last line.
   init(
-    path: String, keepLine: @escaping @Sendable (Int) -> Bool = { _ in true },
+    path: String, keepLine: @escaping @Sendable (Int) -> Bool = { $0 <= LineSocket.lineBytes },
     onLine: @escaping LineHandler, onEnd: @escaping EndHandler
   ) throws(EngineError) {
     descriptor = try Self.connect(to: path)

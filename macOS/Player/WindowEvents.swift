@@ -120,6 +120,9 @@ final class WindowEvents {
           guard !Task.isCancelled else { return }
           var isSurface = false
           switch event {
+          case .replyTooLarge:
+            windows.values.first?.present(EngineError.replyTooLarge)
+            continue
           case .surfacePool, .surfaceFrame: isSurface = true
           case .frame, .layout, .framesOff: break
           default: if framesOnly { continue }

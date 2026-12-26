@@ -18,6 +18,7 @@ public enum EngineError: Error, Equatable, Sendable {
   case untrustedPeer
   /// The engine understood the connection but refused this command.
   case rejected(command: String, reason: String)
+  case replyTooLarge
   /// The engine broke the protocol, so the connection was closed.
   case protocolViolation(line: String)
   /// The engine closed the connection, usually because it exited.
@@ -43,6 +44,8 @@ extension EngineError: LocalizedError {
       "Another program is answering in place of Android's engine, so Emulatte sent it nothing. Stop Android and start it again."
     case .rejected(let command, let reason):
       "The engine refused \"\(command)\": \(reason)"
+    case .replyTooLarge, .protocolViolation(line: "Reply too long"):
+      "The Android engine sent more information than Emulatte could read."
     case .protocolViolation(let line):
       "The engine sent an unexpected line: \"\(line)\""
     case .disconnected:

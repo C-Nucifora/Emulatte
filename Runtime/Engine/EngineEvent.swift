@@ -76,6 +76,8 @@ public enum EngineEvent: Equatable, Sendable {
   case paused
   /// The guest runs again after standing still for this long.
   case resumed(after: Duration)
+  /// The subscription skipped an oversized line and remains connected.
+  case replyTooLarge
   /// A line this module does not interpret, such as `gpu active <device>`.
   case other(String)
 }
