@@ -3,6 +3,7 @@ import PlayerCore
 import SwiftUI
 
 struct InstancePicker: View {
+  let model: LibraryModel
   @ObservedObject var session: RuntimeManager
   @ObservedObject var updates: InstanceUpdates
   @State private var snapshot: InstanceStorageReader.Snapshot?
@@ -70,6 +71,15 @@ struct InstancePicker: View {
         }
       } else if selected != nil && snapshot?.selected != selected {
         ProgressView("Checking disk space…").controlSize(.small)
+      }
+      if selected != nil {
+        HStack {
+          Button("Rename Instance…", action: model.renameInstance)
+            .help("Change the name in the Android instance picker")
+          Button("Remove Instance…", action: model.removeInstance)
+            .help("Move this Android instance and its data to the Trash")
+        }
+        .disabled(!session.canManageInstance)
       }
       if session.selectingInstance {
         ProgressView("Checking Android instance…").controlSize(.small)

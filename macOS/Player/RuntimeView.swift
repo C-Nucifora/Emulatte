@@ -34,7 +34,7 @@ struct RuntimeView: View {
   var body: some View {
     Form {
       if session.settings.mode == .managed {
-        InstancePicker(session: session, updates: updates)
+        InstancePicker(model: model, session: session, updates: updates)
       }
       if let setup = session.imageSetup, session.settings.mode == .managed,
         needsImage || setup.manages(session.settings.images)
@@ -81,7 +81,7 @@ struct RuntimeView: View {
             HStack {
               Button("Set Aside and Start Fresh…", action: session.setAsideAndStartFresh)
               if session.damagedInstanceIsRemovable {
-                Button("Move to Trash…", action: session.removeDamagedInstance)
+                Button("Move to Trash…", action: model.removeInstance)
               }
             }.disabled(!session.canChangeInstance)
           }

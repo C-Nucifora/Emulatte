@@ -305,23 +305,44 @@ public struct InstanceStore: Sendable {
     return target
   }
 
-  /// Moves an instance or a folder that was set aside to the Trash, where it
-  /// stays until the person empties it. Returns its place there. Fails while
-  /// Android runs from the instance.
-  public func remove(_ folder: URL) throws -> URL? {
-    guard isEntry(folder) else {
-      throw PlayerError("\(folder.lastPathComponent) is not an Android instance.")
+  /// Check twice, before asking and again under both locks after confirmation.
+  func checkRemoval(_ entry: InstanceEntry, state: InstanceState) throws {
+    try check(entry)
+    guard try InstanceRecord.read(in: entry.folder) == entry.record else {
+      throw PlayerError("This Android instance changed. Choose it again from the updated list.")
     }
+    guard state.held != true else {
+      throw PlayerError("The engine is using this Android instance. Stop Android or wait for the update to finish, then try again.")
+    }
+    if state.kind == .pending {
+      throw PlayerError("An Android update is waiting. Start Android to finish the update or go back to the previous version before removing this instance.")
+    }
+    if case .other = state.kind, let reason = InstanceText.cannotStart(state.kind) {
+      throw PlayerError(reason)
+    }
+  }
+
+  @discardableResult
+  func remove(
+    _ entry: InstanceEntry, state: () throws -> InstanceState,
+    move: (URL) throws -> URL? = Self.trash
+  ) throws -> URL? {
+    try check(entry)
     let manager = try SessionLock(support: support, shared: true)
-    let lock = try InstanceLock(folder: folder)
+    let lock = try InstanceLock(folder: entry.folder)
     defer { withExtendedLifetime((manager, lock)) {} }
+    try checkRemoval(entry, state: state())
+    return try InstanceRecord.moveWithoutSettings(in: entry.folder, move: move)
+  }
+
+  private static func trash(_ folder: URL) throws -> URL? {
     #if canImport(Darwin)
       var place: NSURL?
       do {
         try FileManager.default.trashItem(at: folder, resultingItemURL: &place)
       } catch {
         throw PlayerError(
-          "Emulatte couldn't move this instance to the Trash. Nothing was deleted. Show it in the Finder to delete it yourself.")
+          "Emulatte couldn’t move this instance to the Trash. Show it in the Finder and check the folder’s permissions.")
       }
       return place as URL?
     #else
@@ -349,9 +370,6 @@ extension InstanceStore {
 extension InstanceSelection {
   /// Renames an instance's folder and returns its new place. Nothing is deleted.
   public static func setAside(_ folder: URL) throws -> URL? { try InstanceStore().setAside(folder) }
-
-  /// Moves an instance's folder to the Trash and returns its place there.
-  public static func remove(_ folder: URL) throws -> URL? { try InstanceStore().remove(folder) }
 }
 
 extension InstanceStore {

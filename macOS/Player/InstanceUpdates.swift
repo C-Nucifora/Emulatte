@@ -214,7 +214,7 @@ final class InstanceUpdates: ObservableObject {
   /// The command that is on offer for as long as an update waits.
   func goBack() {
     guard let record = snapshot?.record, record.id == target, let current = flow.waiting?.current,
-      !previousTooOld, !flow.isGoingBack, !busy else { return }
+      !session.selectingInstance, !previousTooOld, !flow.isGoingBack, !busy else { return }
     let id = record.id
     let alert = NSAlert()
     alert.alertStyle = .warning

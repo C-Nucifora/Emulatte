@@ -66,6 +66,18 @@ public struct InstanceTools: Sendable {
     return state
   }
 
+  public func checkRemoval(_ entry: InstanceEntry) throws -> InstanceState {
+    guard features.contains(EngineWord.instanceState) else { throw PlayerError(InstanceText.engineTooOld) }
+    let state = try engine.state(of: entry.folder)
+    try store.checkRemoval(entry, state: state)
+    return state
+  }
+
+  public func remove(_ entry: InstanceEntry) throws {
+    guard features.contains(EngineWord.instanceState) else { throw PlayerError(InstanceText.engineTooOld) }
+    try store.remove(entry, state: { try engine.state(of: entry.folder) })
+  }
+
   /// Asks the engine and brings the app's record in line with its answer.
   /// A record is only written for an instance that the engine can use.
   public func snapshot(of id: UUID, known: [InstanceRecord.Release] = []) throws -> InstanceSnapshot {

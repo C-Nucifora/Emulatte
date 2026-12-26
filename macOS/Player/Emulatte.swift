@@ -161,6 +161,7 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
       item.title = session.settings.isConfigured
         ? (session.settings.mode == .managed ? "Start Android" : "Connect") : "Set Up Android…"
       return session.canChangeInstance
+    case #selector(renameInstance), #selector(removeInstance): return session.canManageInstance
     case #selector(systemWindow): return session.hasControl
     case #selector(forceStop): return session.phase == .stopping && session.ownsEngine
     case #selector(stop):
@@ -192,6 +193,14 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
   @objc func toggleLogin() { model.setLogin(!BackgroundLogin.enabled) }
   @objc func togglePause() { model.session.togglePauseByHand() }
   @objc func start() { model.start() }
+  @objc func renameInstance() {
+    model.configure()
+    model.renameInstance()
+  }
+  @objc func removeInstance() {
+    model.configure()
+    model.removeInstance()
+  }
   @objc func systemWindow() {
     model.openSystem()
     NSApp.activate()
@@ -242,6 +251,10 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
       download: download, confirmedDownload: confirmedDownload
     ) {
       guard session.confirm(.quit) else { return .terminateCancel }
+    }
+    if session.removingInstance {
+      session.onTermination = { sender.reply(toApplicationShouldTerminate: $0) }
+      return .terminateLater
     }
     if session.phase == .stopped { return .terminateNow }
     if isSystemQuit {
@@ -408,6 +421,9 @@ func installMenus(name: String, library: LibraryDelegate? = nil) {
     command("Pause Android", #selector(LibraryDelegate.togglePause))
     command("Stop Android", #selector(LibraryDelegate.stop))
     command("Force Stop Android…", #selector(LibraryDelegate.forceStop))
+    android.addItem(.separator())
+    command("Rename Instance…", #selector(LibraryDelegate.renameInstance))
+    command("Remove Instance…", #selector(LibraryDelegate.removeInstance))
     android.addItem(.separator())
     command("Show Android System", #selector(LibraryDelegate.systemWindow))
     android.addItem(library.androidSettingsMenu())
