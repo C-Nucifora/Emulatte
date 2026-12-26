@@ -55,9 +55,14 @@ final class TextInputRules {
 
     /** Includes passwords that the editor shows in clear text. */
     static boolean isPassword(int inputType) {
+        return isPasswordVariation(inputType) || (inputType & (TYPE_MASK_CLASS | TYPE_MASK_VARIATION))
+                == (TYPE_CLASS_TEXT | TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+    }
+
+    /** EditorInfo uses these three variations to withhold surrounding text. */
+    static boolean isPasswordVariation(int inputType) {
         int kind = inputType & (TYPE_MASK_CLASS | TYPE_MASK_VARIATION);
         return kind == (TYPE_CLASS_TEXT | TYPE_TEXT_VARIATION_PASSWORD)
-                || kind == (TYPE_CLASS_TEXT | TYPE_TEXT_VARIATION_VISIBLE_PASSWORD)
                 || kind == (TYPE_CLASS_TEXT | TYPE_TEXT_VARIATION_WEB_PASSWORD)
                 || kind == (TYPE_CLASS_NUMBER | TYPE_NUMBER_VARIATION_PASSWORD);
     }

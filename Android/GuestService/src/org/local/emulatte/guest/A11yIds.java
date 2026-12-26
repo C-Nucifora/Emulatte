@@ -48,15 +48,18 @@ final class A11yIds {
     }
 
     /**
-     * Compose and web pages drop every sign of a password field when they reveal the password. So
-     * remember the key for the life of the guest process. A field first seen revealed can still
-     * look like ordinary text.
+     * The node and the keyboard can both lose their password signals after a reveal. Remember
+     * the key for the life of the guest process.
      */
     synchronized boolean isSecret(A11yNode node) {
-        if (node.isSecret()) {
+        if (node.hasPasswordSignal()) {
             mSecret.add(node.key);
         }
         return mSecret.contains(node.key);
+    }
+
+    synchronized void markSecret(A11yNode.Key key) {
+        mSecret.add(key);
     }
 
     /** Records what a display shows now, and forgets old views once there are too many. */

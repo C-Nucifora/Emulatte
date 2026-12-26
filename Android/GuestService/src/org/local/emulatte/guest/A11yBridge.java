@@ -122,6 +122,22 @@ public final class A11yBridge extends AccessibilityService {
         }
     }
 
+    /** A keyboard change need not produce an accessibility event. */
+    static void editorChanged(A11yEditor previous) {
+        A11yBridge bridge;
+        synchronized (LOCK) {
+            bridge = sBridge;
+        }
+        if (bridge != null) {
+            long now = SystemClock.elapsedRealtime();
+            for (A11yWatch watch : bridge.watches) {
+                if (previous.on(watch.display) != A11yEditor.current().on(watch.display)) {
+                    watch.schedule.editorChanged(now);
+                }
+            }
+        }
+    }
+
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
         if ((event.getEventType() & IGNORED_EVENTS) != 0) {

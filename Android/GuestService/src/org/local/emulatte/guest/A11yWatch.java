@@ -102,7 +102,13 @@ final class A11yWatch {
                     mBridge.clearCache();
                 }
                 A11yReader reader = new A11yReader(mBridge);
-                send(reader.read(display));
+                A11yRead read = new A11yRead(display);
+                A11yTree.Snapshot snapshot = reader.read(display, read);
+                if (snapshot == null) {
+                    schedule.editorChanged(SystemClock.elapsedRealtime());
+                } else {
+                    send(snapshot, read, work);
+                }
                 schedule.finished(SystemClock.elapsedRealtime());
                 if (reader.anyHung()) {
                     // An app can recover without an event.
@@ -126,21 +132,24 @@ final class A11yWatch {
     private void forget() {
         mSent = null;
         mAnnouncements.reset();
+        schedule.forgetEditor();
         mBridge.nodes.remove(display);
     }
 
-    private void send(A11yTree.Snapshot snapshot) throws IOException {
+    private void send(A11yTree.Snapshot snapshot, A11yRead read, A11ySchedule.Work work)
+            throws IOException {
         String body = A11yJson.body(snapshot);
-        // Android may have locked, or the session may have ended, while this was being read.
-        if (!canSend()) {
-            schedule.request(SystemClock.elapsedRealtime());
-            return;
-        }
         Map<Integer, A11yNode> nodes = new HashMap<>();
         List<A11yNode.Key> keys = new ArrayList<>();
         for (A11yTree.Item item : snapshot.nodes()) {
             nodes.put(item.id, item.node);
             keys.add(item.node.key);
+        }
+        // A lock, a session change or a different editor can invalidate a read.
+        if (!canSend() || !read.accept(schedule, work, mBridge.ids, SystemClock.elapsedRealtime())) {
+            schedule.forgetEditor();
+            schedule.request(SystemClock.elapsedRealtime());
+            return;
         }
         // The Mac can act on an element as soon as it reads the snapshot.
         mNodes = nodes;
@@ -150,12 +159,14 @@ final class A11yWatch {
             Wire.writeReply(mOut, A11yJson.snapshot(++mSeq, body));
             mSent = body;
         }
-        for (A11yAnnouncements.Announcement announcement : mAnnouncements.update(snapshot)) {
+        mAnnouncements.send(snapshot, announcement -> {
             // A write can wait for a slow Mac for any length of time.
-            if (!canSend()) {
-                return;
+            if (!canSend() || !read.current()) {
+                schedule.request(SystemClock.elapsedRealtime());
+                return false;
             }
             Wire.writeReply(mOut, A11yJson.announce(announcement));
-        }
+            return true;
+        });
     }
 }

@@ -74,7 +74,7 @@ final class A11yReader {
         mBridge = bridge;
     }
 
-    A11yTree.Snapshot read(int display) {
+    A11yTree.Snapshot read(int display, A11yRead read) {
         List<A11yNode> windows = new ArrayList<>();
         // Android lists windows front to back.
         List<AccessibilityWindowInfo> infos = mBridge.getWindowsOnAllDisplays().get(display);
@@ -98,7 +98,7 @@ final class A11yReader {
         for (A11yNode window : windows) {
             hint(window);
         }
-        return A11yTree.build(windows, mBridge.ids, mCut);
+        return read.build(windows, mBridge.ids, mCut);
     }
 
     /**
