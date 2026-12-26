@@ -197,13 +197,59 @@ public enum InstanceText {
   static let changedFolders =
     "The Android instance or its disk folders changed. Check them in the Finder and try again."
 
+  static let stoppedForReplacement =
+    "Emulatte stopped Android. \(recovery(.replaced))"
+
+  package static let noEngine = "The engine is not configured."
+  package static let showInFinder = "Show in Finder"
+  package static let useAndroid = "Use This Android"
+  package static let useAndroidCommand = useAndroid + "…"
+
+  package static func adoptionQuestion(_ name: String) -> String {
+    "Use \(name) with these disk folders?"
+  }
+
+  static let adoptionFailed =
+    "The engine couldn’t accept these Android disks. Check the instance folder and try again."
+
   package static func recovery(_ issue: InstanceRecovery) -> String {
     switch issue {
     case .replaced:
-      "This Android instance was copied, restored or changed outside Emulatte. Check its folder in the Finder. Use it only if you recognise the instance and its disks."
+      "Emulatte can't tell whether these are the disks it last used. This can happen after a copy, a restore or an app update. Check the folder before you use it."
     case .leftover:
-      "An interrupted update left a disk folder in this Android instance. In the Finder, move the leftover folder out of the instance so Android can start. If you’re unsure which folder to move, leave the folders in place."
+      // Wait for the engine to identify the folder before suggesting any move.
+      "Emulatte can’t start this Android instance. Leave its disk folders in place and choose Help > Collect Diagnostics to report this."
     }
+  }
+
+  static func adoption(entry: InstanceEntry, state: InstanceState, folders: [String]) -> String {
+    var lines = [recovery(.replaced), "", entry.folder.path]
+    if let release = entry.record?.release {
+      lines.append("Current version · Android \(isolatedName(release.version))")
+    } else {
+      lines.append("Current Android version unknown")
+    }
+    if let waiting = entry.record?.waiting {
+      lines.append("Waiting update · Android \(isolatedName(waiting.version))")
+    } else if state.previous != nil {
+      lines.append("Waiting Android version unknown")
+    }
+    lines.append("")
+    if let current = state.current {
+      for name in folders {
+        if name == "disks-\(current.number)" {
+          lines.append("\(name) (starts next)")
+        } else if let previous = state.previous, name == "disks-\(previous.number)" {
+          lines.append("\(name) (kept for going back)")
+        } else {
+          lines.append("\(name) (not in use)")
+        }
+      }
+    } else {
+      lines.append("The engine didn’t say which disk folders it uses.")
+      lines.append(folders.joined(separator: ", "))
+    }
+    return lines.joined(separator: "\n")
   }
 
   /// Nil for a state that starts.

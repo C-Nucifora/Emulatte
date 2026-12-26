@@ -243,7 +243,8 @@ struct InstanceEngineTests {
       """)
     defer { try? FileManager.default.removeItem(at: folder) }
     let store = InstanceStore(support: folder.appending(path: "Support"))
-    let id = try store.create(release: nil).id
+    let id = try store.create(release: TestRelease.make(1)).id
+    try InstanceRecord.update(in: store.directory(id)) { $0.waiting = TestRelease.make(2) }
     let entry = try #require(store.entries().first)
     let disk = entry.folder.appending(path: "disks-1")
     try FileManager.default.createDirectory(at: disk, withIntermediateDirectories: false)
@@ -279,7 +280,14 @@ struct InstanceEngineTests {
     // Both versions and all three directories stay in place while the question is open.
     let report = "state=damaged reason=replaced-disks current=9 previous=1"
     try Data(report.utf8).write(to: state)
+    #expect(proposal.detail.contains("didn’t say which disk folders"))
     let numbered = try current.checkAdoption(entry)
+    #expect(numbered.detail.contains("an app update"))
+    #expect(numbered.detail.contains("Current version · Android \(InstanceText.isolatedName("1"))"))
+    #expect(numbered.detail.contains("Waiting update · Android \(InstanceText.isolatedName("2"))"))
+    #expect(numbered.detail.contains("disks-9 (starts next)"))
+    #expect(numbered.detail.contains("disks-1 (kept for going back)"))
+    #expect(numbered.detail.contains("disks-2 (not in use)"))
     for changed in ["current=2 previous=1", "current=9 previous=2"] {
       try Data(("state=damaged reason=replaced-disks " + changed).utf8).write(to: state)
       #expect(throws: PlayerError.self) { try current.adopt(numbered) }

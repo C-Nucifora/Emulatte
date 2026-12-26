@@ -73,7 +73,7 @@ struct RuntimeView: View {
           Text(InstanceText.recovery(issue)).fixedSize(horizontal: false, vertical: true)
           HStack {
             if updates.canAdopt {
-              Button("Use This Android…", action: model.useThisAndroid)
+              Button(InstanceText.useAndroidCommand, action: model.useThisAndroid)
             }
             Button(InstanceText.checkAgain, action: session.checkInstanceAgain)
           }.disabled(!session.canChangeInstance)
