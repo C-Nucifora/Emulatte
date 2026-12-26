@@ -342,8 +342,9 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     wait("Plum subscribed for recording", lambda: uncovered(recording))
     # Recording replaces Waiting for Android only when the input size is back.
     location = wait("Recording ready for touches", lambda: hid("text-point", pid, "Recording"))
-    require_state("Recording disables Place in Game",
-                  lambda: tool("button-state", pid, "Place in Game…"), "disabled")
+    # This SwiftUI button updates a moment after recording starts.
+    wait("Recording disables Place in Game",
+         lambda: tool("button-state", pid, "Place in Game…") == "disabled")
     require_state("Recording disables placement in the Game menu",
                   lambda: obs.command_state(tool, pid, "Game", "Place Game Controls…"), "disabled off")
     target = tuple(map(int, location.split()))
