@@ -844,6 +844,22 @@ The disk test on 26 December 2026 failed at the baseline. The file system checke
 
 The engine's tests punch real holes on APFS. They compare random requests with a model, also on a clone. They kill the process at random moments and check that every request that had its answer is there, flushed or not. That shows what a crash of the engine leaves behind. macOS keeps it in memory, so it doesn't show that a flush reaches the drive or what a power cut leaves. The tests need `TMPDIR` on APFS and fail elsewhere. One mounts a small exFAT disk image and gives each `hdiutil` call at most 60 seconds.
 
+### Hunt for foreign bytes after a kill
+
+Only this branch has [hunt-kills.sh](hunt-kills.sh). It repeats the kill test on a Mac and explains bytes that should not be there.
+
+```sh
+Tools/Engine/hunt-kills.sh plain 500 3 3
+```
+
+The numbers are the seconds, how many finds end it, and the budget in GB for everything that the Mac writes from the start of the script to its end, by any program. There is no default for the budget.
+
+- **A round of 25 kills gives macOS at most 250 MB to write.** That is a new file of 4 MiB and every write of up to 1,000 steps after each kill was due. A test computes it from the steps themselves. If a kill comes later than that, the hunt ends. A usual round is about 25 MB. APFS adds its own bookkeeping, which nobody has measured.
+- **The hunt asks before each round and stops when less than 500 MB are left**, which is two of the largest rounds. Then it prints its count.
+- **The checkout and the build have no such bound.** The guard looks once a second and ends them at the budget, so they can go over by what is written in that second and what macOS still has to write.
+- If the guard can't read the counter, a disk goes away or the guard itself ends, everything ends within about a second.
+- Three finds keep at most 25 MB in the output folder. The working files in `/tmp` go at the end.
+
 ### Instance storage
 
 Before the first start, choose **New data disk** in GiB. The app suggests 64 GiB and passes the choice as `--data-size-gib N`. The new file is sparse. Android formats it on first boot. A direct engine invocation without this option uses the original `userdata.img` template instead.

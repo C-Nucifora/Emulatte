@@ -7,8 +7,9 @@
 # process also asks where its blocks are on the device.
 # BUDGET_GB is what the whole Mac may write from the start of this script to its
 # end, with the checkout and the build. There is no default. hunt-guard.py ends
-# everything at the budget. The hunt asks before each round of 25 kills and stops
-# by itself shortly before.
+# everything at the budget. The hunt asks before each round of 25 kills. A round
+# gives macOS at most 250 MB to write, usually about 25 MB, and the hunt stops
+# by itself when less than 500 MB are left. See the engine guide.
 # Set OUT to a new folder for the log and the disks with something wrong.
 set -euo pipefail
 

@@ -5,8 +5,8 @@ Subject: [PATCH] hunt for foreign bytes after a kill
 
 ---
  .../hvf/vmm/src/virtio/block/tests/punch.rs   |   2 +
- .../vmm/src/virtio/block/tests/punch/hunt.rs  | 432 ++++++++++++++++++
- 2 files changed, 434 insertions(+)
+ .../vmm/src/virtio/block/tests/punch/hunt.rs  | 461 ++++++++++++++++++
+ 2 files changed, 463 insertions(+)
  create mode 100644 engine/hvf/vmm/src/virtio/block/tests/punch/hunt.rs
 
 diff --git a/engine/hvf/vmm/src/virtio/block/tests/punch.rs b/engine/hvf/vmm/src/virtio/block/tests/punch.rs
@@ -24,10 +24,10 @@ index 133c13303743401d6730c6bb965355f3f6cb05ce..ec4d3e69b6cf104012192155342c1a9d
  const SECTORS_PER_BLOCK: u64 = BLOCK / SECTOR;
 diff --git a/engine/hvf/vmm/src/virtio/block/tests/punch/hunt.rs b/engine/hvf/vmm/src/virtio/block/tests/punch/hunt.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..2eaca5128a89bc635ba6381fd70ce21c71ca92bc
+index 0000000000000000000000000000000000000000..fb044b38c7fafeb397f647c04d9389adaa992fa4
 --- /dev/null
 +++ b/engine/hvf/vmm/src/virtio/block/tests/punch/hunt.rs
-@@ -0,0 +1,432 @@
+@@ -0,0 +1,461 @@
 +//! Repeats the strict kill test until it finds foreign data, with the same
 +//! seeds, steps, data and kills. Not part of the engine's series: only the
 +//! loop branch has it.
@@ -139,6 +139,33 @@ index 0000000000000000000000000000000000000000..2eaca5128a89bc635ba6381fd70ce21c
 +    foreign: u32,
 +}
 +
++/// How many steps the process may do after the report that its kill was due at.
++/// The first failure on a hosted Mac did 228. More than this ends the hunt,
++/// because then a round writes more than `ROUND_MB` says.
++const MORE_STEPS: usize = 1000;
++/// The most that one round of 25 kills gives macOS to write, in 10^6 bytes: a
++/// new file, and all writes up to `MORE_STEPS` after each kill was due.
++/// hunt-guard.py stops when less than twice this is left.
++const ROUND_MB: u64 = 250;
++
++fn round_bytes() -> u64 {
++    let mut when = Random::new(99);
++    let kills = (100..125).map(|seed| {
++        let steps = 1 + when.below(150) as usize + MORE_STEPS;
++        when.below(20_000);
++        let mut random = Random::new(seed);
++        let all = std::iter::from_fn(|| Some(next(&mut random, (4 << 20) / SECTOR))).flatten();
++        all.take(steps).map(|step| if let Step::Write(_, bytes) = step { bytes.len() as u64 } else { 0 }).sum::<u64>()
++    });
++    (4 << 20) + 4096 + kills.sum::<u64>()
++}
++
++#[test]
++fn a_round_writes_no_more_than_it_says() {
++    let bytes = round_bytes();
++    assert!((ROUND_MB * 800_000..=ROUND_MB * 1_000_000).contains(&bytes), "{bytes}");
++}
++
 +/// hunt-guard.py, which knows how much the Mac may still write.
 +struct Guard {
 +    answers: BufReader<File>,
@@ -223,7 +250,8 @@ index 0000000000000000000000000000000000000000..2eaca5128a89bc635ba6381fd70ce21c
 +                }
 +            };
 +            let mut answered = 0;
-+            for _ in 0..1 + when.below(150) {
++            let due = 1 + when.below(150);
++            for _ in 0..due {
 +                answered = hear(&mut told).expect("the child goes on until it is killed");
 +            }
 +            std::thread::sleep(Duration::from_micros(when.below(20_000)));
@@ -232,6 +260,7 @@ index 0000000000000000000000000000000000000000..2eaca5128a89bc635ba6381fd70ce21c
 +                answered = done;
 +            }
 +            child.wait().unwrap();
++            assert!(answered < due + MORE_STEPS as u64, "a kill came {} steps late, so this round wrote more than it may", answered - due);
 +
 +            let found = fs::read(&path).unwrap();
 +            let disk = File::open(&path).unwrap();

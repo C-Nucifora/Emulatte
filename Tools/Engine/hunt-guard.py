@@ -7,7 +7,11 @@ all it started at the limit, or as soon as nobody can say how much was written.
 
 The command can also ask before it goes on. AVO_GUARD has two descriptors: it
 writes a line to the second and reads `go` or `stop` from the first. `stop` comes
-RESERVE before the limit, so that the command can end by itself.
+when less than two rounds of the hunt are left, so that it can end by itself.
+
+The counter is read afterwards, so by itself it enforces nothing. What bounds the
+hunt is that a round has a known size: see ROUND in hunt.rs. For the checkout and
+the build there is no such bound, only the look once a second.
 """
 import os
 import plistlib
@@ -18,7 +22,8 @@ import sys
 import time
 
 GB = 10 ** 9
-RESERVE = 0.15  # GB, for the round that begins and what macOS has not written yet
+ROUND = 0.25  # GB, the most that a round gives macOS to write: ROUND_MB in hunt.rs
+RESERVE = 2 * ROUND
 OVER = 3  # exit status
 
 
@@ -33,8 +38,10 @@ class Meter:
     @staticmethod
     def disks():
         """{disk: bytes written since it came}"""
-        out = subprocess.run(["ioreg", "-a", "-l", "-r", "-c", "IOBlockStorageDriver", "-d", "2"],
-                             capture_output=True, timeout=20).stdout
+        done = subprocess.run(["ioreg", "-a", "-l", "-r", "-c", "IOBlockStorageDriver", "-d", "2"], capture_output=True, timeout=20)
+        if done.returncode:
+            raise Unknown(f"ioreg ended with {done.returncode}")
+        out = done.stdout
         try:
             found = {row["IORegistryEntryID"]: int(row["Statistics"]["Bytes (Write)"]) for row in (plistlib.loads(out) if out else [])}
         except (KeyError, TypeError, ValueError, plistlib.InvalidFileException):
