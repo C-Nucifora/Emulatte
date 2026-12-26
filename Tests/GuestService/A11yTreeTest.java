@@ -271,15 +271,28 @@ final class A11yTreeTest {
             other.editable = true;
             check(!ids.isSecret(other));
         });
-        test("ids: overflow masks fields and current password signals only", () -> {
+        test("ids: per-window overflow preserves earlier passwords even as labels", () -> {
             A11yIds ids = new A11yIds();
             for (int i = 1; i <= A11yIds.MAX_SECRETS + 1; i++) {
                 ids.markSecret(new A11yNode.Key(1, i));
             }
-            A11yNode label = text(1, "Now a label");
-            check(!ids.isSecret(label));
-            label.password = true;
-            check(ids.isSecret(label));
+            A11yNode first = text(1, "first password");
+            A11yNode last = text(A11yIds.MAX_SECRETS, "last password");
+            A11yNode extra = text(A11yIds.MAX_SECRETS + 1, "ordinary label");
+            String body = A11yJson.body(A11yTree.build(
+                    List.of(window(first, last, extra)), ids, false));
+            check(!body.contains("first password") && !body.contains("last password"));
+            check(body.contains("ordinary label"));
+            extra.password = true;
+            check(ids.isSecret(extra));
+            // The full set is still eligible for collapse under global pressure.
+            for (int i = 1; i <= A11yIds.MAX_TOTAL_SECRETS - A11yIds.MAX_SECRETS + 1; i++) {
+                ids.markSecret(new A11yNode.Key(i + 1, 1));
+            }
+            check(!ids.isSecret(view(1)));
+            A11yNode field = view(1);
+            field.editable = true;
+            check(ids.isSecret(field));
         });
         test("ids: the largest window collapses even when it is newer", () -> {
             A11yIds ids = new A11yIds();
