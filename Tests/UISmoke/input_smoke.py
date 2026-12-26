@@ -13,11 +13,13 @@ def install_profile(folder, package):
     folder.mkdir()
     file = folder / f"{package}.json"
     tap = dict(id="tap", label="Tap", type="tap", at=dict(x=0.25, y=0.75), bindings=[dict(key=0)])
-    file.write_text(json.dumps(dict(version=1, name="Smoke", controls=[tap])))
+    macro = dict(id="combo", label="Combo", type="macro", bindings=[dict(key=15)],
+                 steps=[dict(type="tap", at=dict(x=0.5, y=0.5), duration=0.05)])
+    file.write_text(json.dumps(dict(version=1, name="Smoke", controls=[tap, macro])))
     return file
 
 
-def exercise_input(tool, wait, events, texts, running, guest, launch, window, width, height):
+def exercise_input(tool, wait, events, texts, running, guest, launch, window, width, height, profile):
     port = launch["port"]
     lift = f"touch {port}"
     driver = running["input"]
@@ -171,6 +173,66 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     wait("Plum needs another click", lambda: "Click inside this window to type" in texts("Plum"))
     click(point(0.6, 0.36))
 
+    # Record before the guest opens its text editor, while R can play a macro.
+    pid = running["Plum"].pid
+
+    def buttons():
+        return json.loads(tool("buttons", pid))
+
+    tool("command", pid, "Game", "Edit Game Controls…")
+    wait("Macro on the canvas", lambda: "Combo step 1" in buttons())
+    tool("click", pid, "Combo step 1")
+    wait("Macro inspector", lambda: "Record macro" in buttons())
+    tool("click", pid, "Record macro")
+    wait("Recording in Plum", lambda: "Stop recording" in buttons())
+    target = point(0.28, 0.42)
+    start, middle, end = point(0.7, 0.3), point(0.5, 0.5), point(0.3, 0.7)
+    click(target)
+    move(start)
+    pointer("down", start)
+    try:
+        expect("Recorded drag began", contact(start))
+        pointer("drag", middle)
+        expect("Recorded drag moved", contact(middle))
+    finally:
+        pointer("up", end)
+    expect("Recorded drag ended", contact(end), lift)
+    tool("click", pid, "Stop recording")
+    wait("Swipe in the editor", lambda: "End of Combo step 3" in buttons())
+    tool("click", pid, "Save")
+
+    def saved_steps():
+        controls = json.loads(profile.read_text())["controls"]
+        steps = next(c["steps"] for c in controls if c["id"] == "combo")
+        return steps if len(steps) == 3 else None
+
+    steps = wait("Saved macro", saved_steps)
+    if [s["type"] for s in steps] != ["tap", "wait", "swipe"] or any(
+            s["duration"] <= 0 for s in steps):
+        raise RuntimeError(f"Unexpected recorded steps {steps}")
+    for position, expected in [(steps[0]["at"], target), (steps[2]["from"], start),
+                               (steps[2]["to"], end)]:
+        if point(position["x"], position["y"]) != expected:
+            raise RuntimeError(f"Recorded {position} instead of {expected}")
+    tap(13, "command")
+    wait("Closed the macro editor", lambda: json.loads(tool("state", pid))["titles"] == ["Plum"])
+    click(center)  # Select this display for keyboard input again.
+    tap(15)
+
+    def playback():
+        sent = inputs()[cursor:]
+        return sent if sent.count(lift) >= 2 else None
+
+    # The pointer uses finger 1. The first game control finger is 2.
+    def finger(at):
+        return contact(at).replace(" 1:", " 2:")
+
+    sent = wait("Played both recorded gestures", playback)
+    if (sent[:3] != [finger(target), lift, finger(start)] or sent[-2:] != [finger(end), lift]
+            or any(not event.startswith(f"{lift} 2:") for event in sent[3:-2])):
+        raise RuntimeError(f"Wrong macro playback {sent}")
+    cursor += len(sent)
+
     def editor(password):
         guest.call("test.editor", port=port, password=password)
         state = "yes" if password else "no"
@@ -253,13 +315,9 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     tap(1)
     expect("Only S reached the editor", commit(11, "s"))
 
-    # Removing the one saved control leaves no inspector field to take Undo.
+    # Removing the selected control leaves no inspector field to take Undo.
     # Exercise AppKit's real target lookup, then leave the saved profile intact.
-    pid = running["Plum"].pid
     tool("command", pid, "Game", "Edit Game Controls…")
-
-    def buttons():
-        return json.loads(tool("buttons", pid))
 
     wait("Editor shows the saved control", lambda: "Tap" in buttons())
     tool("click", pid, "Tap")
