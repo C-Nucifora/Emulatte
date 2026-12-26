@@ -30,6 +30,44 @@ struct GuestAccessibilityNodeTests {
     #expect(snapshot.nodes.last?.truncated == nil)
   }
 
+  @Test func keepsOptionalHeaderReferencesAndUsesOnlyKnownTotals() throws {
+    let table = try node(#""role":"grid","rows":12,"columns":4"#)
+    let row = try node(#""role":"heading","header":"row","value":"March""#, id: 2)
+    let column = try node(#""role":"cell","header":"column","label":"Revenue""#, id: 3)
+    let cell = try node(
+      #""role":"cell","row":2,"column":1,"rowHeader":2,"columnHeader":3,"label":"42""#, id: 4)
+    #expect(cell.label == "42")
+    #expect(cell.tableContext(in: table, rowTitle: row, columnTitle: column)
+      == "March, Revenue, row 3 of 12, column 2 of 4")
+    let sparse = try node(#""role":"grid","columns":1"#)
+    let span = try node(
+      #""role":"cell","row":7,"rowSpan":3,"column":3,"rowHeader":2,"columnHeader":3"#, id: 4)
+    #expect(span.tableContext(in: sparse, rowTitle: row, columnTitle: column)
+      == "March, Revenue, row 8 through 10, column 4")
+    let repeated = try node(#""role":"cell","row":2,"rowHeader":2,"label":"March""#, id: 4)
+    #expect(repeated.tableContext(in: table, rowTitle: row, columnTitle: nil) == "row 3 of 12")
+    #expect(cell.tableContext(in: table, rowTitle: column, columnTitle: row) == nil)
+    #expect(cell.tableContext(in: table, rowTitle: nil, columnTitle: nil) == nil)
+  }
+
+  @Test func ignoresPrivateUnknownAndMissingHeaderMetadata() throws {
+    let table = try node(#""role":"grid","futureField":{"version":2}"#)
+    let old = try node(#""role":"cell","row":0,"column":0"#)
+    #expect(old.header == nil && old.rowHeader == nil && old.columnHeader == nil)
+    let item = try node(#""role":"cell","rowHeader":2,"row":9223372036854775807"#)
+    for fields in [
+      #""role":"textField","value":"Draft","header":"row","columnHeader":3"#,
+      #""role":"cell","label":"Secret","password":true,"header":"row","rowHeader":3"#,
+      #""role":"cell","label":"Name","header":"unknown""#,
+    ] {
+      let source = try node(fields, id: 2)
+      #expect(source.header == nil && source.rowHeader == nil && source.columnHeader == nil)
+      #expect(item.tableContext(in: table, rowTitle: source, columnTitle: nil) == nil)
+    }
+    let row = try node(#""role":"cell","header":"row","label":"March""#, id: 2)
+    #expect(item.tableContext(in: table, rowTitle: row, columnTitle: nil) == "March")
+  }
+
   @Test func decodesFieldDetailsAndInlineLinkActions() throws {
     let field = try node(#""role":"textField","error":"Too short","labeledBy":7"#)
     #expect(field.error == "Too short")

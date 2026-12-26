@@ -107,6 +107,96 @@ final class A11yTreeTest {
             equal("tabs", only(bar).role);
         });
 
+        test("headers: follow explicit axes and spans through wrappers in either order", () -> {
+            A11yNode grid = table(1);
+            A11yNode cell = cell(2, 2, 1, "cell", "42");
+            A11yNode row = cell(3, 1, 3, "rowHeader", "March");
+            row.rowSpan = 2;
+            row.heading = true;
+            A11yNode column = cell(4, 4, 1, "columnHeader", "Revenue");
+            A11yNode group = view(5);
+            group.description = "Sales";
+            group.children.addAll(List.of(row, column));
+            grid.children.addAll(List.of(cell, group));
+            A11yTree.Snapshot snapshot = build(grid);
+            A11yTree.Item value = snapshot.nodes().get(2);
+            equal(snapshot.nodes().get(4).id, value.rowHeader);
+            equal(snapshot.nodes().get(5).id, value.columnHeader);
+            equal("heading", snapshot.nodes().get(4).role);
+            String json = A11yJson.body(snapshot);
+            check(json.contains("\"header\":\"row\"") && json.contains("\"header\":\"column\""));
+            check(json.contains("\"rowHeader\":5,\"columnHeader\":6"));
+            cell.rowSpan = 2;
+            equal(A11yNode.UNKNOWN, only(grid).children.get(0).rowHeader);
+        });
+        test("headers: skip ambiguous axes unless Android supplies a direct label", () -> {
+            A11yNode grid = table(1);
+            A11yNode cell = cell(2, 0, 0, "gridCell", "42");
+            A11yNode heading = cell(3, 0, 1, "cell", "Heading");
+            heading.heading = true;
+            grid.children.addAll(List.of(cell, heading));
+            check(!A11yJson.body(build(grid)).contains("header"));
+            A11yNode one = cell(4, 0, 2, "rowHeader", "One");
+            A11yNode two = cell(5, 0, 3, "rowHeader", "Two");
+            grid.children.addAll(List.of(one, two));
+            equal(A11yNode.UNKNOWN, only(grid).children.get(0).rowHeader);
+            cell.labeledBy = one.key;
+            A11yTree.Item table = only(grid);
+            equal(table.children.get(2).id, table.children.get(0).rowHeader);
+        });
+        test("headers: no references to private, missing, nested or embedded items", () -> {
+            for (Consumer<A11yNode> hide : List.<Consumer<A11yNode>>of(
+                    n -> n.password = true, n -> n.editorMasked = true, n -> n.editable = true,
+                    n -> n.visible = false, n -> n.dataSensitive = true)) {
+                A11yNode grid = table(1);
+                A11yNode cell = cell(2, 0, 1, "cell", "42");
+                A11yNode header = cell(3, 0, 0, "rowHeader", "private");
+                hide.accept(header);
+                grid.children.addAll(List.of(cell, header));
+                String json = A11yJson.body(build(grid));
+                check(!json.contains("rowHeader") && !json.contains("\"header\""));
+                if (header.isSecret() || !header.visible) {
+                    check(!json.contains("private"));
+                }
+            }
+            A11yNode grid = table(1);
+            A11yNode cell = cell(2, 0, 1, "cell", "42");
+            A11yNode nested = table(3);
+            nested.children.add(cell(4, 0, 0, "rowHeader", "Nested"));
+            A11yNode embedded = new A11yNode(new A11yNode.Key(1, 2, 5), null);
+            embedded.item = true;
+            embedded.webRole = "columnHeader";
+            embedded.column = embedded.columnSpan = 1;
+            grid.children.addAll(List.of(cell, nested, embedded));
+            String json = A11yJson.body(build(grid));
+            check(!json.contains("rowHeader") && !json.contains("columnHeader"));
+        });
+        test("headers: a direct label can name an unindexed header until it is pruned", () -> {
+            A11yNode grid = table(1);
+            A11yNode cell = cell(2, 1, 1, "cell", "42");
+            A11yNode header = text(3, "Revenue");
+            header.webRole = "columnHeader";
+            cell.labeledBy = header.key;
+            grid.children.addAll(List.of(cell, header));
+            String json = A11yJson.body(build(grid));
+            check(json.contains("\"header\":\"column\"") && json.contains("\"columnHeader\":4"));
+            for (int i = 4; i <= A11yTree.MAX_NODES; i++) {
+                grid.children.add(1, text(i, "filler"));
+            }
+            A11yTree.Snapshot cut = build(grid);
+            check(cut.truncated() && !A11yJson.body(cut).contains("columnHeader"));
+        });
+        test("headers: no association on a masked or sensitive recipient", () -> {
+            A11yNode grid = table(1);
+            A11yNode cell = cell(2, 0, 1, "cell", "42");
+            grid.children.addAll(List.of(cell, cell(3, 0, 0, "rowHeader", "March")));
+            cell.dataSensitive = true;
+            check(!A11yJson.body(build(grid)).contains("rowHeader"));
+            cell.dataSensitive = false;
+            cell.password = true;
+            check(!A11yJson.body(build(grid)).contains("rowHeader"));
+        });
+
         test("prune: wrappers fold and their children move up in order", () -> {
             A11yNode outer = view(1);
             A11yNode inner = view(2);
@@ -1267,6 +1357,22 @@ final class A11yTreeTest {
 
     static A11yTree.Snapshot build(A11yNode... views) {
         return A11yTree.build(List.of(window(views)), new A11yIds(), false);
+    }
+
+    private static A11yNode table(long id) {
+        A11yNode table = view(id);
+        table.webRole = "table";
+        return table;
+    }
+
+    private static A11yNode cell(long id, int row, int column, String role, String value) {
+        A11yNode cell = text(id, value);
+        cell.webRole = role;
+        cell.item = true;
+        cell.row = row;
+        cell.column = column;
+        cell.rowSpan = cell.columnSpan = 1;
+        return cell;
     }
 
     private static A11yNode tab(long id) {

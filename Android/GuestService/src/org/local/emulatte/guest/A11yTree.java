@@ -40,6 +40,9 @@ final class A11yTree {
         String error;
         String roleDescription;
         int labeledBy = A11yNode.UNKNOWN;
+        String header;
+        int rowHeader = A11yNode.UNKNOWN;
+        int columnHeader = A11yNode.UNKNOWN;
         int left;
         int top;
         int right;
@@ -79,6 +82,11 @@ final class A11yTree {
             tree.add(window, roots, 1);
         }
         tree.resolveLabels();
+        for (Item item : tree.mItems) {
+            if (isTable(item)) {
+                resolveHeaders(item);
+            }
+        }
         tree.describeDetails();
         return new Snapshot(roots, tree.mItems, focus(roots), tree.mTruncated);
     }
@@ -118,6 +126,71 @@ final class A11yTree {
                         ? source.node.text : source.node.description);
             }
         }
+    }
+
+    private static boolean isTable(Item item) {
+        return item.role.equals("grid") || item.role.equals("list");
+    }
+
+    /** Use only items left in this collection after pruning, masking and assigning IDs. */
+    private static void resolveHeaders(Item table) {
+        List<Item> cells = new ArrayList<>();
+        collectCells(table, cells);
+        List<Item> headers = new ArrayList<>();
+        for (Item cell : cells) {
+            cell.header = A11yRole.header(cell.node);
+            if (cell.header != null) {
+                headers.add(cell);
+            }
+        }
+        if (headers.isEmpty()) {
+            return;
+        }
+        for (Item cell : cells) {
+            if (cell.header == null) {
+                cell.rowHeader = headerFor(cell, headers, true);
+                cell.columnHeader = headerFor(cell, headers, false);
+            }
+        }
+    }
+
+    private static void collectCells(Item parent, List<Item> cells) {
+        for (Item child : parent.children) {
+            A11yNode node = child.node;
+            if (isTable(child) || node.key.window() != parent.node.key.window()
+                    || node.key.realWindow() != parent.node.key.realWindow()) {
+                continue;
+            }
+            if ((node.item || A11yRole.header(node) != null) && !node.isSecret()
+                    && !node.dataSensitive && !A11yRole.isField(child.role)) {
+                cells.add(child);
+            }
+            collectCells(child, cells);
+        }
+    }
+
+    /** Prefer an explicit label. Otherwise require one header covering the whole cell on its axis. */
+    private static int headerFor(Item cell, List<Item> headers, boolean row) {
+        int index = row ? cell.node.row : cell.node.column;
+        int span = row ? cell.node.rowSpan : cell.node.columnSpan;
+        int match = A11yNode.UNKNOWN;
+        boolean ambiguous = false;
+        for (Item header : headers) {
+            if (!header.header.equals(row ? "row" : "column")) {
+                continue;
+            }
+            if (header.id == cell.labeledBy) {
+                return header.id;
+            }
+            int start = row ? header.node.row : header.node.column;
+            int length = row ? header.node.rowSpan : header.node.columnSpan;
+            if (start >= 0 && index >= start && span > 0
+                    && (long) index + span <= (long) start + length) {
+                ambiguous |= match != A11yNode.UNKNOWN;
+                match = header.id;
+            }
+        }
+        return ambiguous ? A11yNode.UNKNOWN : match;
     }
 
     /** Spend only the remaining text budget so older readers keep their labels and actions. */

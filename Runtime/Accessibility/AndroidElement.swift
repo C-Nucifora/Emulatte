@@ -90,6 +90,29 @@ final class ElementState {
     return availableActions.contains(action) && node.permits(action, snapshotTruncated: tree.truncated)
   }
 
+  private var containingTable: TableLayout? {
+    var ancestor = parent
+    while let current = ancestor {
+      if let table = current.state.table { return table }
+      ancestor = current.state.parent
+    }
+    return nil
+  }
+
+  func headers(on axis: GuestAccessibilityNode.Header) -> [AndroidElement]? {
+    if let table { return table.headers(on: axis) }
+    guard let node, let header = containingTable?.header(for: node, on: axis) else { return nil }
+    return [header]
+  }
+
+  var tableContext: String? {
+    guard let node, node.rowHeader != nil || node.columnHeader != nil,
+      let layout = containingTable, let table = layout.owner?.state.node else { return nil }
+    return node.tableContext(
+      in: table, rowTitle: layout.header(for: node, on: .row)?.state.node,
+      columnTitle: layout.header(for: node, on: .column)?.state.node)
+  }
+
   func updateTable() {
     guard node?.role == .grid || node?.role == .list else {
       table = nil
@@ -256,7 +279,8 @@ final class AndroidElement: NSAccessibilityElement, NSAccessibilityElementProtoc
     guard let node = cached else { return nil }
     let error = node.spokenError
     let incomplete = node.truncated == true || onMain(false) { $0.presentation.incomplete }
-    guard incomplete || error != nil || node.spokenRole != nil else {
+    let context: String? = onMain(nil) { $0.tableContext }
+    guard incomplete || error != nil || node.spokenRole != nil || context != nil else {
       return super.accessibilityRoleDescription()
     }
     // AppKit has no public invalid-state property. Keep the error in speech even
@@ -268,7 +292,7 @@ final class AndroidElement: NSAccessibilityElement, NSAccessibilityElementProtoc
     if error != nil { parts.append("invalid") }
     if let role { parts.append(role) }
     let description = parts.joined(separator: " ")
-    return error.map { description + ", " + $0 } ?? description
+    return [description, error, context].compactMap { $0 }.joined(separator: ", ")
   }
 
   override func accessibilitySubrole() -> NSAccessibility.Subrole? {
@@ -302,6 +326,12 @@ final class AndroidElement: NSAccessibilityElement, NSAccessibilityElementProtoc
         let id = node.labeledBy, id != node.id, let title = state.tree?.element(id: id),
         let source = title.state.node, source.password != true
       else { return nil }
+      // A header already named in the cell context should not be read twice.
+      if (node.rowHeader == id || node.columnHeader == id), state.tableContext != nil,
+        state.headers(on: .row)?.first === title || state.headers(on: .column)?.first === title
+      {
+        return nil
+      }
       // Android may have already copied the label's description or text into the field.
       if let label = node.label, label == source.label || label == source.value { return nil }
       return title
@@ -458,6 +488,14 @@ final class AndroidElement: NSAccessibilityElement, NSAccessibilityElementProtoc
       return NSRange(location: NSNotFound, length: 0)
     }
     return NSRange(location: index, length: count)
+  }
+
+  override func accessibilityRowHeaderUIElements() -> [Any]? {
+    onMain(nil) { $0.headers(on: .row) }
+  }
+
+  override func accessibilityColumnHeaderUIElements() -> [Any]? {
+    onMain(nil) { $0.headers(on: .column) }
   }
 
   override func accessibilityRows() -> [Any]? { onMain(nil) { $0.table?.rows } }

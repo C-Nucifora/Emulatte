@@ -79,7 +79,10 @@ final class A11yJson {
             count("rows", node.rows);
             count("columns", node.columns);
         }
+        string("header", item.header);
         if (node.item) {
+            count("rowHeader", item.rowHeader);
+            count("columnHeader", item.columnHeader);
             count("row", node.row);
             count("column", node.column);
             count("rowSpan", node.rowSpan);
