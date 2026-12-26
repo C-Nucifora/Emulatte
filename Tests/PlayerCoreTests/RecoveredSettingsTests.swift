@@ -688,6 +688,16 @@ extension RecoveryRotationTests {
     #expect(plan.needed(alreadyRemoved: []).map(\.record) == ["b"])
   }
 
+  @Test func anOldPairStaysWholeBeforeASettingKeepsFourCopies() {
+    // Two files must go, and one has to be large. The pair is older than
+    // all four copies of the other setting.
+    let sizes = Array(repeating: 1, count: 6) + Array(repeating: limit, count: 4)
+      + Array(repeating: 0, count: 119)
+    let records = ["pair", "pair", "four", "four", "four", "four"]
+      + (6..<sizes.count).map(String.init)
+    #expect(removed(copies(sizes, records: records)) == [2, 6])
+  }
+
   @Test func sparingNeverAddsADeletionOrDependsOnListingOrder() {
     var generator = Generator()
     for _ in 0..<100 {
