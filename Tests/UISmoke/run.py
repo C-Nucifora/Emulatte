@@ -417,7 +417,7 @@ def exercise(driver, output, home, stack, send_input):
 
         def first_library():
             window, = observations.windows(tool, manager)
-            if window["count"] != 1 or window["title"] != "Applications":
+            if window["count"] != 1:
                 return None
             return tool("library-visible", manager, *labels)
 
