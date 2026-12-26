@@ -43,7 +43,9 @@ final class WindowControls {
   var onError: ((any Error) -> Void)?
 
   /// The engine lists `motion`. Without it tilt and shake send nothing.
-  var engineHasMotion = false
+  var engineHasMotion = false {
+    didSet { editor?.setMotionSupport(engineHasMotion) }
+  }
   /// The Game menu's Shake was used, so the monitor runs for an empty profile too.
   private var hasShaken = false
 
@@ -196,6 +198,7 @@ final class WindowControls {
         displaySize: self.input.sourceSize == .zero ? size : self.input.sourceSize,
         availability: self.availability
       ) { [weak self] profile, placing in self?.saved(profile, placing: placing) }
+      editor.setMotionSupport(self.engineHasMotion)
       editor.placementChanged = { [weak self] in self?.placementChanged?() }
       editor.onClose = { [weak self] in self?.editor = nil }
       self.editor = editor

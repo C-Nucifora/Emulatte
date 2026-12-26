@@ -1,8 +1,10 @@
+import AppKit
 import GameControls
 import SwiftUI
 
 struct ControlsEditorView: View {
   let model: ControlsEditorModel
+  @State private var choosingLayout = false
 
   var body: some View {
     VStack(spacing: 0) {
@@ -28,6 +30,9 @@ struct ControlsEditorView: View {
     }
     .frame(minWidth: 760, minHeight: 480)
     .disabled(model.document.pending != nil || model.recording != nil)
+    .sheet(isPresented: $choosingLayout) {
+      StartingLayoutSheet(model: model)
+    }
     .onChange(of: model.document.hasUnsavedChanges, initial: true) {
       model.window?.isDocumentEdited = model.document.hasUnsavedChanges
     }
@@ -53,13 +58,13 @@ struct ControlsEditorView: View {
         .disabled(!model.document.history.canRedo)
         .help("Redo (⇧⌘Z)")
       Spacer()
-      Menu("Presets") {
-        ForEach(ControlPresets.all) { preset in
-          Button(preset.title) { model.apply(preset) }
+      Button("Starting Layout…", action: chooseLayout)
+        .focusable(true, interactions: .edit)
+        .onKeyPress(.space) {
+          chooseLayout()
+          return .handled
         }
-      }
-      .fixedSize()
-      .help("Replace the controls with a starting layout")
+        .accessibilityLabel("Starting Layout…")
       Button("Import…", action: model.importFile)
       Button("Export…", action: model.exportFile)
       Button("Revert", action: model.revert)
@@ -70,6 +75,12 @@ struct ControlsEditorView: View {
     }
     .labelStyle(.iconOnly)
     .padding(10)
+  }
+
+  private func chooseLayout() {
+    model.stopCapture()
+    model.window?.makeFirstResponder(nil)
+    choosingLayout = true
   }
 
   @ViewBuilder

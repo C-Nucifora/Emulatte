@@ -37,7 +37,7 @@ final class ControlsEditorModel {
     didSet { if selection != oldValue { stopCapture() } }
   }
   private(set) var slot: ControlsEditorSlot?
-  @ObservationIgnored private var dragOrigin: Control?
+  @ObservationIgnored private var dragOrigin: GameControls.Control?
   @ObservationIgnored private var monitor: Any?
 
   init(
@@ -53,7 +53,7 @@ final class ControlsEditorModel {
   }
 
   var draft: ControlProfile { document.history.current }
-  var selected: Control? { draft.controls.first { $0.id == selection } }
+  var selected: GameControls.Control? { draft.controls.first { $0.id == selection } }
   var warnings: [ProfileWarning] { draft.warnings(toggleKey: toggleKey) }
 
   /// The display's width divided by its height.
@@ -61,7 +61,7 @@ final class ControlsEditorModel {
 
   // MARK: - Editing
 
-  func update(_ control: Control, merging key: String? = nil) {
+  func update(_ control: GameControls.Control, merging key: String? = nil) {
     var next = draft
     guard let index = next.controls.firstIndex(where: { $0.id == control.id }) else { return }
     next.controls[index] = control
@@ -82,7 +82,7 @@ final class ControlsEditorModel {
     let offset = Double(draft.controls.count % 6) * 0.07
     var next = draft
     next.controls.append(
-      Control.make(type, id: id, at: ControlPoint(x: 0.3 + offset, y: 0.35 + offset)))
+      GameControls.Control.make(type, id: id, at: ControlPoint(x: 0.3 + offset, y: 0.35 + offset)))
     document.history.change(to: next)
     selection = id
   }
@@ -100,7 +100,9 @@ final class ControlsEditorModel {
     selection = target?.id
   }
 
-  func drag(_ id: String, _ handle: ControlHandle, by translation: CGSize, in picture: CGSize) {
+  func drag(
+    _ id: String, _ handle: GameControls.ControlHandle, by translation: CGSize, in picture: CGSize
+  ) {
     if dragOrigin?.id != id {
       if window?.isKeyWindow == true { window?.makeFirstResponder(nil) }
       selection = id
@@ -140,9 +142,23 @@ final class ControlsEditorModel {
     document.revert()
   }
 
-  func apply(_ preset: ControlPresets.Preset) {
-    document.history.change(to: preset.profile)
-    selection = nil
+  var engineHasMotion = false
+  var startingLayouts: [ControlPresets.Preset] {
+    ControlPresets.available(hasMotion: engineHasMotion)
+  }
+
+  func applyStartingLayout(_ layout: ControlPresets.Preset) {
+    guard document.pending == nil, recording == nil,
+      startingLayouts.contains(where: { $0.id == layout.id })
+    else { return }
+    stopCapture()
+    endDrag()
+    // A covered game can retain its last picture while sourceSize is zero.
+    if let size = input?.pictureSize, size.width > 0, size.height > 0 {
+      canvas = ControlCanvas(displaySize: size)
+    }
+    document.history.change(to: layout.profile(aspect: aspect))
+    select(nil)
   }
 
   private func dropStaleSelection() {
