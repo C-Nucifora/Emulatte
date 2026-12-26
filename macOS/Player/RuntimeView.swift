@@ -250,8 +250,12 @@ struct RuntimeView: View {
       }.disabled(!session.canChangeInstance)
       if session.settings.mode == .managed {
         Section {
-          numeric(.cpus, value: $session.settings.cpus, unit: "CPUs")
-          numeric(.memory, value: $session.settings.memoryMiB, unit: RuntimeLabels.memoryUnit)
+          numeric(
+            .cpus, value: $session.settings.cpus, unit: "CPUs",
+            note: RuntimeLabels.origin(followsMac: session.settings.cpusFollowMac))
+          numeric(
+            .memory, value: $session.settings.memoryMiB, unit: RuntimeLabels.memoryUnit,
+            note: RuntimeLabels.origin(followsMac: session.settings.memoryFollowsMac))
           systemDisplaySize
           numeric(.refreshRate, value: $session.settings.refreshRate, unit: "Hz")
         } header: {
@@ -525,13 +529,16 @@ struct RuntimeView: View {
   }
 
   private func numeric(
-    _ field: RuntimeLabels.Field, value: Binding<Int>, unit: String
+    _ field: RuntimeLabels.Field, value: Binding<Int>, unit: String, note: String? = nil
   ) -> some View {
     let label = RuntimeLabels.current.label(field)
     let text = Binding(
       get: { session.invalidNumbers[field] ?? RuntimeLabels.number(value.wrappedValue) },
       set: { input in
         guard session.phase == .stopped else { return }
+        // A field can write its own text back, which is not a person setting the number.
+        guard input != session.invalidNumbers[field] ?? RuntimeLabels.number(value.wrappedValue)
+        else { return }
         guard let number = Int(input), number > 0 else {
           session.invalidNumbers[field] = input
           return
@@ -543,9 +550,13 @@ struct RuntimeView: View {
       TextField(label, text: text)
         .labelsHidden().multilineTextAlignment(.trailing).textFieldStyle(.roundedBorder)
         .frame(width: 88)
+        .accessibilityHint(note ?? "")
       Text(unit).foregroundStyle(.secondary).frame(width: 35, alignment: .leading)
     } label: {
       Text(label)
+      if let note {
+        Text(note)
+      }
     }
   }
 }

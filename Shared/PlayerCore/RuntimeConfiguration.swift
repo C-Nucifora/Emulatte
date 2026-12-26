@@ -6,6 +6,19 @@ import RecordIO
 
 private let instanceStore = InstanceStore(support: PlayerPaths.support)
 
+extension MachineDefaults {
+  static let current = MachineDefaults(
+    performanceCores: performanceCores, maximumCPUs: RuntimeConfiguration.maximumCPUs,
+    memoryBytes: ProcessInfo.processInfo.physicalMemory)
+
+  /// Zero where macOS does not say, which keeps the old number.
+  private static var performanceCores: Int {
+    var count: Int32 = 0
+    var size = MemoryLayout<Int32>.size
+    return sysctlbyname("hw.perflevel0.physicalcpu", &count, &size, nil, 0) == 0 ? Int(count) : 0
+  }
+}
+
 public struct RuntimeConfiguration: Codable, Equatable, Sendable {
   public enum Mode: String, Codable, Sendable { case managed, attach }
   public static let standardEngineName = "avo-vmm"
@@ -48,14 +61,39 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
     }
   }
   public var activeRuntime: URL?
+  /// Follows this Mac until a person sets it. Saved as a number either way, so an older build
+  /// still opens the record.
+  public var cpus = MachineDefaults.current.cpus {
+    didSet { cpusChosen = true }
+  }
+  public var memoryMiB = MachineDefaults.current.memoryMiB {
+    didSet { memoryChosen = true }
+  }
+  /// Nil in a record saved before these marks.
+  private var cpusChosen: Bool?
+  private var memoryChosen: Bool?
+  public var cpusFollowMac: Bool { cpusChosen == false }
+  public var memoryFollowsMac: Bool { memoryChosen == false }
   // The pinned engine's defaults. Every value is editable in the library.
-  public var cpus = 4
-  public var memoryMiB = 4096
   public var displayWidth = 720
   public var displayHeight = 1280
   public var refreshRate = 60
 
-  public init() {}
+  public init() {
+    cpusChosen = false
+    memoryChosen = false
+  }
+
+  /// Gives a saved record this Mac's numbers where nobody chose one.
+  mutating func follow(_ mac: MachineDefaults) {
+    let cpu = MachineDefaults.saved(
+      cpus, chosen: cpusChosen, old: MachineDefaults.oldCPUs, mac: mac.cpus)
+    let memory = MachineDefaults.saved(
+      memoryMiB, chosen: memoryChosen, old: MachineDefaults.oldMemoryMiB, mac: mac.memoryMiB)
+    (cpus, memoryMiB) = (cpu.value, memory.value)
+    // After the numbers, which mark themselves chosen.
+    (cpusChosen, memoryChosen) = (cpu.chosen, memory.chosen)
+  }
 
   /// A test image source keeps its own settings, or the next ordinary launch would
   /// start the images it installed.
@@ -71,11 +109,14 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
 
   public static func saved(testing: Bool = false, in defaults: UserDefaults = .standard) -> Self? {
     switch read(key(testing: testing), in: defaults) {
-    case .valid(let saved): return saved
+    case .valid(var saved):
+      saved.follow(.current)
+      return saved
     case .damaged: return Self()
     case .missing: break
     }
     guard testing, case .valid(var settings) = read(key(testing: false), in: defaults) else { return nil }
+    settings.follow(.current)
     settings.images = nil
     settings.selection = nil
     return settings

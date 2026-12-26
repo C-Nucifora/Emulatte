@@ -27,6 +27,8 @@ START = ("shell", "am", "start", "-W", "--user", "0", "-n", APP + "/.LabActivity
 STOP = ("shell", "am", "force-stop", "--user", "0", APP)
 
 
+# 4 CPUs and 4096 MiB are the app's old defaults, kept so that lab runs stay comparable. The app
+# now follows the Mac. Don't change these to match it.
 def boot(args, root, returning):
     return [args.engine, "cuttlefish", args.images, "--instance", root / "instance",
             "--runtime", root / "r", "--support-dir", root / "support", "--data-size-gib", "64",

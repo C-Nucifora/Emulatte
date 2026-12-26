@@ -76,10 +76,11 @@ struct SettingsConformanceTests {
 
   #if os(macOS)
     @Test func savedRuntime() throws {
-      let settings = try checkRequiredFields(RuntimeConfiguration.self, [
+      var settings = try checkRequiredFields(RuntimeConfiguration.self, [
         "mode": "managed", "cpus": 4, "memoryMiB": 4096,
         "displayWidth": 720, "displayHeight": 1280, "refreshRate": 60,
       ])
+      settings.follow(.current)
       #expect(settings == RuntimeConfiguration())
       let session = try checkRequiredFields(SessionRecord.self, [
         "id": id, "manager": 123, "runtime": "file:///tmp/instance/",

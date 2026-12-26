@@ -1023,7 +1023,7 @@ If the disks changed, may have been used or cannot be checked, the engine return
 
 ## Defaults and limits
 
-The app starts with 4 virtual CPUs, 4096 MiB of memory, a 720 × 1280 display and software rendering. A new configuration uses the highest reported refresh rate among the Mac's screens, within the supported range. If no screen reports a rate, it starts at 60 Hz. The saved setting applies to all guest displays. The app passes `--no-microphone` to the engine.
+Until a person sets them, the app gives Android one virtual CPU for each of the Mac's performance cores, at least 4 and at most the hypervisor's maximum, and a quarter of the Mac's memory in whole GiB, at least 4096 MiB and at most 16384 MiB. A saved value of 4 CPUs or 4096 MiB with no record of who chose it follows the Mac too. The app starts with a 720 × 1280 display and software rendering. A new configuration uses the highest reported refresh rate among the Mac's screens, within the supported range. If no screen reports a rate, it starts at 60 Hz. The saved setting applies to all guest displays. The app passes `--no-microphone` to the engine.
 
 | Setting | Accepted |
 | --- | --- |
