@@ -469,8 +469,10 @@ sequence 1, even if the following sample is masked. On a toggle timeout,
 
 The `unknown-display` rows in `fields` and `revealed` count password editor
 reports while the authorised watch is open. Compare `unknown` with `reports`.
-Zero reports give no evidence. Use just one watch. A keyboard callback with
-no display cannot identify which panel it belongs to.
+Each case fails if it receives no reports. Check that the matching lab guest
+is installed, tracing is enabled and Emulatte Keyboard is active. Use just
+one watch. A keyboard callback with no display cannot identify which panel
+it belongs to.
 
 Before the browser, `revealed` runs a synthetic sign-in twice. No account
 or network sign-in is involved. Each run starts in a separate task. The
