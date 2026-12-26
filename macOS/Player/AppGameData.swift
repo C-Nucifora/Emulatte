@@ -14,11 +14,14 @@ final class AppGameData: ObservableObject {
   @Published private(set) var files: [GuestObbFile] = []
   @Published private(set) var message: String?
 
-  static func confirmation(name: String, app: String) -> NSAlert {
+  static func confirmation(name: String) -> NSAlert {
     let alert = NSAlert()
-    alert.messageText = "Remove “\(name)”?"
-    alert.informativeText =
-      "\(app) may download this data again or stop working until you reinstall the game."
+    alert.messageText = "Remove this game data?"
+    alert.informativeText = """
+      Close the game on your Mac and in Android System before removing “\(InstanceText.isolatedFileName(name))”.
+
+      This cannot be undone. The game may download the data again or stop working until you reinstall it.
+      """
     alert.addActions(destructive: "Remove")
     return alert
   }
@@ -35,7 +38,7 @@ final class AppGameData: ObservableObject {
   }
 
   func canRemove(running: Bool) -> Bool {
-    if running { message = "Quit the game, then try removing the file again." }
+    if running { message = "Quit the game on your Mac and close it in Android System, then try again." }
     return !running
   }
 

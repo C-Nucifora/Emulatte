@@ -178,11 +178,12 @@ def app_info(driver, manager, tool, wait, texts, events, state):
         return tool("enabled-button", manager, button) == "enabled"
 
     def listed():
-        return ({"Game Data", "main.obb", "9 bytes"} <= set(texts("manager"))
+        labels = {t.strip("\u2068\u2069") for t in texts("manager")}
+        return ({"Game Data", "main.obb", "9 bytes"} <= labels
                 and enabled("Remove…"))
 
     wait("App Info lists the expansion and its size", listed)
-    question = "Remove “main.obb”?"
+    question = "Remove this game data?"
     for action in ("Cancel", "Remove"):
         tool("open-dialog", manager, "Remove…")
         wait("Confirm game data removal", lambda: question in texts("manager")
@@ -195,7 +196,8 @@ def app_info(driver, manager, tool, wait, texts, events, state):
     def refreshed():
         calls = [e for e in events() if e.get("package") == package
                  and ("removed" in e or "expansions" in e)]
-        return (len(calls) >= 2 and calls[-2].get("removed") == "main.obb"
+        return (len(calls) >= 4 and calls[-3].get("expansions") == [dict(name="main.obb", size=9)]
+                and calls[-2].get("removed") == "main.obb"
                 and calls[-1].get("expansions") == [] and enabled("Language…")
                 and "Game Data" not in texts("manager") and not enabled("Remove…"))
 

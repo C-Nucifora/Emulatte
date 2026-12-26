@@ -91,7 +91,7 @@ struct AppInfoSheet: View {
             Text("Game Data").font(.headline)
             ForEach(gameData.files, id: \.name) { file in
               HStack {
-                Text(file.name).textSelection(.enabled)
+                Text(InstanceText.isolatedFileName(file.name)).textSelection(.enabled)
                 Spacer()
                 Text(bytes(Int64(file.size))).foregroundStyle(.secondary)
                 Button("Remove…", role: .destructive) { remove(file) }
@@ -198,7 +198,7 @@ struct AppInfoSheet: View {
 
   private func remove(_ file: GuestObbFile) {
     guard removal == nil, gameData.canRemove(running: gameRunning) else { return }
-    let alert = AppGameData.confirmation(name: file.name, app: label)
+    let alert = AppGameData.confirmation(name: file.name)
     guard alert.runModal() == .alertFirstButtonReturn else { return }
     removal = Task {
       defer { removal = nil }

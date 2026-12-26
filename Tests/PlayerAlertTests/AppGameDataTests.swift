@@ -42,13 +42,29 @@ struct AppGameDataTests {
 
   @Test func confirmsOnlyTheNamedFileAndLeavesReturnUnassigned() {
     _ = NSApplication.shared
-    let alert = AppGameData.confirmation(name: "patch.obb", app: "Lime")
-    #expect(alert.messageText.contains("patch.obb"))
+    let alert = AppGameData.confirmation(name: "patch.obb")
+    #expect(alert.informativeText.contains("patch.obb"))
+    #expect(alert.informativeText.contains("Android System"))
+    #expect(alert.informativeText.contains("cannot be undone"))
     #expect(alert.informativeText.contains("reinstall"))
     #expect(alert.buttons.map(\.title) == ["Remove", "Cancel"])
     #expect(alert.buttons[0].hasDestructiveAction)
     #expect(alert.window.defaultButtonCell == nil)
     #expect(alert.window.initialFirstResponder === alert.buttons[1])
+  }
+
+  @Test func cleansOnlyTheDisplayedFileName() async throws {
+    _ = NSApplication.shared
+    let guest = try Guest()
+    try await guest.replaceFiles(#"[{"name":"one\n\u202etwo\u2069.obb","size":23}]"#)
+    let data = AppGameData()
+    await data.refresh(package: "com.game", guest: guest)
+    let file = try #require(data.files.first)
+    let alert = AppGameData.confirmation(name: file.name)
+    #expect(alert.informativeText.contains("“\u{2068}one two.obb\u{2069}”"))
+    #expect(!alert.informativeText.contains("\u{202e}"))
+    await data.remove(file, package: "com.game", guest: guest, running: false)
+    #expect(await guest.requests.contains("remove com.game one\n\u{202e}two\u{2069}.obb"))
   }
 
   @Test func waitsForQuitAndRefreshesAfterRemoval() async throws {

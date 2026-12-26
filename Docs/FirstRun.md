@@ -95,7 +95,7 @@ Select an app in **Applications**. Choose **File > Get Info** (Cmd-I) to check i
 
 If the app offers a choice of languages, **Language…** opens its language settings in Android System. The language of other apps stays the same.
 
-If the app has expansion files, **Game Data** lists their names and sizes. Quit the game before using **Remove…** next to a file. The game may download it again or stop working until you reinstall the game.
+If the app has expansion files, **Game Data** lists their names and sizes. Close the game on your Mac and in Android System before using **Remove…** next to a file. Removal cannot be undone. The game may download the data again or stop working until you reinstall it.
 
 If a refresh fails and Emulatte offers **Show Android System**, choose **Not Now** to dismiss the alert without opening the window.
 
