@@ -28,7 +28,7 @@ final class SharedFolder: ObservableObject {
   func choose(session: RuntimeManager) {
     guard !active else { return }
     guard let record = session.record, session.ready, session.ownsEngine else {
-      status = "Start or resume the local engine before sharing a folder."
+      status = "Start or resume Android before sharing a folder."
       return
     }
     let run = UUID()
@@ -91,9 +91,9 @@ final class SharedFolder: ObservableObject {
     } catch {
       if !Task.isCancelled, !(error is CancellationError) {
         if case .connecting = state {
-          return "Could not share “\(name)”. \(error.localizedDescription)"
+          return "Could not share “\(name)”. \(session.connectionFailure(error))"
         }
-        return "“\(name)” is no longer shared. \(error.localizedDescription)"
+        return "“\(name)” is no longer shared. \(session.connectionFailure(error))"
       }
     }
     if disconnected { return "Android disconnected. “\(name)” is no longer shared." }

@@ -90,6 +90,7 @@ struct MicrophoneSharingTests {
     await engine.answer(0, .failure(refusal))
     #expect(!microphone.chosen && !engine.recording)
     #expect(microphone.status.hasPrefix("Could not turn on the microphone."))
+    #expect(!microphone.status.contains("engine") && !microphone.status.contains("busy"))
     microphone.set(true)
     await engine.answer(2)
     microphone.set(false)

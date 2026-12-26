@@ -16,6 +16,9 @@ struct BootFailureTests {
       let text = BootFailure.connection(failure, labels: .packaged)
       #expect(!text.contains("engine") && !text.contains("detail"))
       #expect(text.contains("start") || text.contains(RuntimeLabels.report))
+      let shutdown = BootFailure.connection(failure, labels: .packaged, stopping: true)
+      #expect(!shutdown.contains("engine") && !shutdown.contains("detail"))
+      #expect(!shutdown.localizedCaseInsensitiveContains("start"))
       let development = RuntimeLabels(development: true)
       #expect(BootFailure.connection(failure, labels: development) == failure.localizedDescription)
     }

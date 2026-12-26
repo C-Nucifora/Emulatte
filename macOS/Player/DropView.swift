@@ -65,10 +65,8 @@ final class DropView: NSView {
           failure = "Unlock Android System and try again."
           if total > 0 { failure = "Unlock Android System. The files are in Android Downloads." }
         } catch {
-          failure = error.localizedDescription
-          if total > 0 {
-            failure = error.localizedDescription + " Check Android Downloads before trying again."
-          }
+          let reason = BootFailure.connection(error, labels: .current)
+          failure = total > 0 ? reason + " Check Android Downloads before trying again." : reason
         }
         endProgress()
         if !Task.isCancelled, let failure { showError(failure, in: window) }
