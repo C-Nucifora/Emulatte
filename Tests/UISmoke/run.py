@@ -134,6 +134,8 @@ def check_grid(manager, labels, tool, wait):
 
     tool("hid", "focus", manager)
     wait("Applications page before resize", lambda: tool("select-row", manager, "Applications"))
+    wait("Get apps guide, sidebar and all tiles inside the library",
+         lambda: tool("library-visible", manager, *labels))
     original = width()
     try:
         wait("Library columns before resize", columns)
@@ -326,11 +328,11 @@ def exercise(driver, output, home, stack, send_input):
     manager = start("manager", PROGRAM, "--wake", "-runtimeConfiguration", configuration(home),
                     "-pauseAfterLastApp", "YES")
     wait("Manager status item", lambda: inspect("manager") and tool("status", manager))
-    # Fill the first row even at the wider size. All eight apps are in Other.
-    extra = dict.fromkeys(("Apple", "Berry", "Date", "Kiwi", "Lemon", "Peach"), -1)
+    # A fresh Android has only system apps, so the guide stays above the grid.
+    extra = dict.fromkeys(("Apple", "Berry", "Date", "Kiwi", "Lemon", "Peach", "Pear", "Quince", "Starfruit"), -1)
     grid = Path(str(trace) + ".grid")
     if send_input:
-        grid.write_text(json.dumps(extra))
+        grid.write_text(json.dumps(dict(extra, system=True)))
     tool("menu", manager, "Start Android")
     wait("Session published", session.exists)
     if send_input:
