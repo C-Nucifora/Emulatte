@@ -122,6 +122,12 @@ public enum InstanceText {
     usage.map { $0.summary + "." } ?? "Emulatte couldn't measure the space this Android instance uses."
   }
 
+  /// A running engine has a guest identity but no local instance record.
+  package static func accessibilityQuestion(folder: URL?, guest: UUID) -> String {
+    let instance = folder.map { name(of: $0) } ?? "Running engine · \(guest.uuidString.prefix(8))"
+    return "Share Android text and controls from \(instance) with macOS?"
+  }
+
   /// Even when a disk cannot be measured, the person can still decide
   /// whether to keep it or move it to the Trash.
   package static func removal(
