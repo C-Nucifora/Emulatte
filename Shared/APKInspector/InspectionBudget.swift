@@ -23,11 +23,11 @@ final class InspectionBudget: Sendable {
   }
 
   private let state = Mutex(State())
-  private let freeSpace: @Sendable () -> UInt64
+  private let freeSpace: @Sendable () -> UInt64?
 
   init(
-    freeSpace: @escaping @Sendable () -> UInt64 = {
-      FreeSpace.bytes(at: FileManager.default.temporaryDirectory) ?? 0
+    freeSpace: @escaping @Sendable () -> UInt64? = {
+      FreeSpace.bytes(at: FileManager.default.temporaryDirectory)
     }
   ) {
     self.freeSpace = freeSpace
@@ -61,11 +61,14 @@ final class InspectionBudget: Sendable {
       "It holds more than \(PackageLimits.nestedArchives) APKs.")
   }
 
-  /// Reserves disk space before anything is written. All the compressed APKs in a bundle share
+  /// Checks the limit before anything is written. This reserves no space on the disk, so the
+  /// writes can still find it full. All the compressed APKs in a bundle share
   /// one file, so their number does not affect how many descriptors the app has open.
   func extract(_ bytes: UInt64) throws -> SpoolFile {
-    let limit =
-      state.withLock { $0.extractionLimit } ?? PackageLimits.extractionBytes(free: freeSpace())
+    guard
+      let limit = state.withLock({ $0.extractionLimit })
+        ?? freeSpace().map(PackageLimits.extractionBytes)
+    else { throw PackageError.freeSpaceUnknown }
     state.withLock { $0.extractionLimit = limit }
     try add(
       bytes, to: \.extracted, limit: limit,
@@ -97,11 +100,15 @@ final class SpoolFile: ZipSource {
 
   init() throws {
     // tmpfile unlinks the file before returning it. Archive paths never reach the filesystem.
-    guard let file = tmpfile() else { throw PackageError.io(String(cString: strerror(errno))) }
+    guard let file = tmpfile() else { throw PackageError.system(errno) }
     defer { fclose(file) }
-    descriptor = fcntl(fileno(file), F_DUPFD_CLOEXEC, 0)
-    guard descriptor >= 0 else { throw PackageError.io(String(cString: strerror(errno))) }
+    let descriptor = fcntl(fileno(file), F_DUPFD_CLOEXEC, 0)
+    guard descriptor >= 0 else { throw PackageError.system(errno) }
+    self.descriptor = descriptor
   }
+
+  /// Takes ownership of `descriptor`.
+  init(descriptor: Int32) { self.descriptor = descriptor }
 
   deinit { close(descriptor) }
 
@@ -113,7 +120,7 @@ final class SpoolFile: ZipSource {
           let count = pwrite(
             descriptor, bytes.baseAddress! + written, bytes.count - written, off_t(end))
           if count < 0, errno == EINTR { continue }
-          guard count > 0 else { throw PackageError.io(String(cString: strerror(errno))) }
+          guard count > 0 else { throw PackageError.system(count < 0 ? errno : EIO) }
           written += count
           end += UInt64(count)
         }
@@ -131,8 +138,9 @@ final class SpoolFile: ZipSource {
 }
 
 package enum FreeSpace {
-  /// Space a new file can use, including what macOS would clear to make room. Some volumes
-  /// report zero for the second figure.
+  /// Space that macOS reports for a new file, including what it would clear to make room. Some
+  /// volumes report zero for the second figure. Nil if the volume doesn't say. Use it for a limit
+  /// or a warning only. A write within it can still fail because the disk is full.
   package static func bytes(at folder: URL) -> UInt64? {
     #if canImport(Darwin)
       var folder = folder
@@ -144,7 +152,11 @@ package enum FreeSpace {
         values?.volumeAvailableCapacity.map(Int64.init),
         values?.volumeAvailableCapacityForImportantUsage,
       ]
-      return sizes.compactMap { $0 }.max().map { UInt64(max($0, 0)) }
+      if let known = sizes.compactMap({ $0 }).max() { return UInt64(max(known, 0)) }
+      var info = statfs()
+      guard statfs(folder.path, &info) == 0, info.f_blocks > 0 else { return nil }
+      let (free, overflow) = info.f_bavail.multipliedReportingOverflow(by: UInt64(info.f_bsize))
+      return overflow ? .max : free
     #else
       var info = statvfs()
       guard statvfs(folder.path, &info) == 0 else { return nil }

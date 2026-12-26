@@ -2,6 +2,7 @@
 // Modified for APKInspector. See ThirdParty/AvoPackages for source and changes.
 
 import Foundation
+import RecordIO
 
 public enum PackageError: Error, Equatable, Sendable, LocalizedError {
   case notAZipArchive
@@ -16,6 +17,14 @@ public enum PackageError: Error, Equatable, Sendable, LocalizedError {
   case noBaseAPK
   case unselectedPart
   case io(String)
+  /// Unpacking the APKs of a bundle ran out of room.
+  case diskFull
+  case freeSpaceUnknown
+
+  /// A failed system call. `code` is its `errno`.
+  static func system(_ code: Int32) -> PackageError {
+    FullDisk.isCause(code) ? .diskFull : .io(String(cString: strerror(code)))
+  }
 
   public var errorDescription: String? {
     switch self {
@@ -43,6 +52,10 @@ public enum PackageError: Error, Equatable, Sendable, LocalizedError {
       "This APK is outside the selected install set."
     case .io(let detail):
       "Could not read the package. \(detail)"
+    case .diskFull:
+      "This Mac’s disk is full, so there is no room to unpack the package. Free up space and try again."
+    case .freeSpaceUnknown:
+      "The free space on this Mac could not be read, so the package was not unpacked. Try again."
     }
   }
 }

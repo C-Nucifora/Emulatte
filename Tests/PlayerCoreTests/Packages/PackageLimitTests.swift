@@ -151,6 +151,37 @@
       expectTooLarge { try outer.nestedArchive(outer.entries[1]) }
     }
 
+    @Test func unknownFreeSpaceIsRefusedForWhatItIs() throws {
+      let bundle = try zip([ZipFile("base.apk", try makeAPK(), deflated: true)])
+      let budget = InspectionBudget(freeSpace: { nil })
+      let outer = try ZipArchive(source: MemorySource(bytes: [UInt8](bundle)), budget: budget)
+      #expect(throws: PackageError.freeSpaceUnknown) { try outer.nestedArchive(outer.entries[0]) }
+      let text = try #require(PackageError.freeSpaceUnknown.errorDescription)
+      #expect(text.contains("could not be read") && !text.contains("half"))
+      #expect(FreeSpace.bytes(at: URL(filePath: "/missing/folder")) == nil)
+      #expect(FreeSpace.bytes(at: FileManager.default.temporaryDirectory) != nil)
+    }
+
+    @Test func aFullDiskHasItsOwnMessage() throws {
+      for code in [ENOSPC, EDQUOT] {
+        let error = PackageError.system(code)
+        #expect(error == .diskFull)
+        #expect(!error.localizedDescription.contains(String(cString: strerror(code))))
+      }
+      #expect(PackageError.system(EIO) == .io(String(cString: strerror(EIO))))
+    }
+
+    #if os(Linux)
+      /// The limit passes first. Every write to this device fails with ENOSPC.
+      @Test func aWriteWithinTheLimitCanStillFindTheDiskFull() throws {
+        let budget = InspectionBudget(freeSpace: { 1 << 30 })
+        _ = try budget.extract(1)
+        let spool = SpoolFile(descriptor: open("/dev/full", O_RDWR | O_CLOEXEC))
+        #expect(throws: PackageError.diskFull) { try spool.append(Data([1])) }
+        #expect(spool.size == 0)
+      }
+    #endif
+
     @Test func overlappingEntriesAreRejected() throws {
       // Both directory records name the same local header, so the data would count twice.
       var archive = try zip([
