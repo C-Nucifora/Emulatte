@@ -8,9 +8,10 @@ In Finder, press Shift-Command-G and enter `~/Library/Application Support/Emulat
 
 - If Emulatte reset the connection or startup settings, open **Android Runtime**. Select your instance again and check the settings before starting Android.
 - If **Match this Mac** is off for existing and new Android instances, open **Android Runtime**. Under **Match this Mac**, turn on the settings you want.
-- If Emulatte couldn't read the launcher list, start each available Android instance to rebuild it. Stop each one before starting the next.
+- If Emulatte couldn't read the launcher list, start an Android instance to rebuild its list. Older launchers may remain in `~/Applications/Emulatte/`.
 - If Emulatte reset sharing, open **Sharing** and turn on only the features you want. If it lost your accessibility choice, [allow access again](VoiceOver.md).
-- If Emulatte moved an oversized instance settings file, the instance can appear as **Android**. Check its ID. Its other settings and version details reset. Your Android apps and data stay in place.
+- If Emulatte moved an oversized instance settings file or says it saved the new `Instance.json`, look for **Android** and check the instance ID. Emulatte reset the other settings and version details. Your Android apps and data stay in place.
+- If Emulatte says it couldn't restore `Instance.json`, check Recovered Settings before trying again. In Finder, choose **Go > Go to Folder…** and paste the path shown on its own line in the alert.
 - If Emulatte couldn't save a copy, it leaves the original in place. Follow the alert, then try saving again. If the alert asks for more space, [free space on your Mac](Storage.md).
 
 ## Which copies stay
@@ -21,6 +22,6 @@ For files over 64 MiB, such as a damaged instance settings file, Emulatte moves 
 
 Emulatte normally keeps up to four copies per setting and 128 files in all. Files up to 64 MiB share a 256 MiB limit. Larger files count only toward the file limits.
 
-After saving a new copy, Emulatte removes older copies of that setting first, then older copies of other settings if needed. Locked files can leave the folder over those limits. Editing a copy won't protect it from removal.
+When a setting has more than four copies, Emulatte removes its oldest copies first. If the folder still exceeds either limit, Emulatte tries to keep two copies of each setting, then one. It can remove the last copy of another setting if it still needs room. Locked files can leave the folder over those limits. Editing a copy won't protect it from removal.
 
 [Get Android working again](Problems.md) · [User guide](README.md)
