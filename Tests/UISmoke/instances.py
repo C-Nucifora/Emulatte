@@ -28,8 +28,8 @@ import struct
 import subprocess
 import sys
 
-SYSTEM = ("boot.img", "init_boot.img", "vendor_boot.img", "super.img", "vbmeta.img",
-          "vbmeta_system.img", "vbmeta_system_dlkm.img", "vbmeta_vendor_dlkm.img")
+VBMETA = ("vbmeta.img", "vbmeta_system.img", "vbmeta_system_dlkm.img", "vbmeta_vendor_dlkm.img")
+SYSTEM = ("boot.img", "init_boot.img", "vendor_boot.img", "super.img") + VBMETA
 DATA = ("userdata.img", "metadata.img", "misc.img", "frp.img")
 MANIFEST = "instance.manifest"
 # What Tests/Fixtures/image_fixture.py puts in every facts file.
@@ -57,11 +57,27 @@ def facts(folder):
         fingerprint="emulatte/aosp_player_cf_arm64/player_arm64:17/TEST/%d:user/release-keys" % index)
 
 
+def vbmeta_digest(folder):
+    """The fixture has a fixed chain of four vbmeta images."""
+    digest = hashlib.sha256()
+    for name in VBMETA:
+        digest.update((folder / name).read_bytes())
+    return digest.hexdigest()
+
+
 def verified_release(folder, minimum):
     release = facts(folder)
     if release["rollback"] < minimum:
         raise Refusal(78, "verified boot: vbmeta", "rollback")
     if release["behaviour"] in ("refuse", "unsigned"):
+        raise Refusal(78, "verified boot: vbmeta", "hash")
+    return release
+
+
+def installed_release(instance, manifest, number, minimum=0):
+    folder = disks(instance, number)
+    release = verified_release(folder, max(minimum, manifest["rollback"]))
+    if vbmeta_digest(folder) != manifest["vbmeta"][str(number)]:
         raise Refusal(78, "verified boot: vbmeta", "hash")
     return release
 
@@ -121,6 +137,11 @@ def valid_manifest(manifest):
     if not isinstance(labels, dict) or set(labels) != {str(n) for n in (current, previous) if n}:
         return False
     if not all(valid_label(label) for label in labels.values()):
+        return False
+    vbmeta = manifest["vbmeta"]
+    if not isinstance(vbmeta, dict) or vbmeta.keys() != labels.keys():
+        return False
+    if not all(isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) for value in vbmeta.values()):
         return False
     for field in ("attempts", "rollback"):
         if type(manifest[field]) is not int or manifest[field] < 0:
@@ -223,14 +244,15 @@ def describe(instance):
         fields.append("attempts=%d" % manifest["attempts"])
         used = started(disks(instance, current), manifest["attempts"])
         fields.append("started=" + ("yes" if used else "no"))
-    fields += ["current=%d" % current, "label=" + labels[str(current)], "vbmeta=" + "5b" * 32]
+    vbmeta = manifest["vbmeta"]
+    fields += ["current=%d" % current, "label=" + labels[str(current)], "vbmeta=" + vbmeta[str(current)]]
     release = facts(disks(instance, current))
     if manifest["boot"] == "green":
         fields += ["android=" + release["android"]]
         fields += ["patch-%s=%s" % item for item in release["patch"].items()]
     if previous:
         fields += ["previous=%d" % previous, "previous-label=" + labels[str(previous)],
-                   "previous-vbmeta=" + "77" * 32]
+                   "previous-vbmeta=" + vbmeta[str(previous)]]
     if manifest["boot"] == "green":
         fields += ["rollback=%d" % manifest["rollback"], "boot=green", "key=" + manifest["key"]]
     else:
@@ -348,6 +370,7 @@ def prepare(instance, images, key, label, size_gib, minimum):
         for name in DATA:
             data_disk(partial / name, size if name == "userdata.img" else 1 << 20)
         manifest.update(current=number, attempts=0, labels={str(number): label},
+                        vbmeta={str(number): vbmeta_digest(partial)},
                         boot="green" if key else "orange", key=digest(key) if key else None,
                         rollback=release["rollback"], data_size=size)
         # The manifest names the folder before the folder has its name.
@@ -355,7 +378,7 @@ def prepare(instance, images, key, label, size_gib, minimum):
         os.replace(partial, disks(instance, number))
     key_matches(instance, manifest, key)
     folder = disks(instance, manifest["current"])
-    release = verified_release(folder, max(minimum, manifest["rollback"]))
+    release = installed_release(instance, manifest, manifest["current"], minimum)
     clear_retired(instance, manifest)
     pending = bool(manifest["previous"])
     if pending:
@@ -419,6 +442,7 @@ def publish_retirement(instance, manifest, number, *, guarded=False):
     """Check before publishing which folder may be removed."""
     retirement_files(disks(instance, number), guarded=guarded)
     del manifest["labels"][str(number)]
+    del manifest["vbmeta"][str(number)]
     manifest["dropping"] = number
     save(instance, manifest)
 
@@ -439,7 +463,7 @@ def confirm(instance, number):
         raise ValueError("the current disks are %s" % (manifest["current"] if manifest else "gone"))
     if kind != "pending" and manifest.get("dropping") is None:
         return
-    release = verified_release(disks(instance, number), manifest["rollback"])
+    release = installed_release(instance, manifest, number)
     if kind == "pending":
         old = manifest["previous"]
         manifest.update(previous=None, attempts=0, rollback=release["rollback"])
@@ -467,7 +491,7 @@ def make_update(instance, images, key, label, minimum):
         raise Refusal(80, "update", "no-clone", "the volume can't clone files")
     key_matches(instance, manifest, key)
     current = manifest["current"]
-    old = verified_release(disks(instance, current), manifest["rollback"])
+    old = installed_release(instance, manifest, current)
     clear_retired(instance, manifest)
     number = reserve(instance, manifest)
     partial = instance / ("disks-%d.partial" % number)
@@ -493,6 +517,7 @@ def make_update(instance, images, key, label, minimum):
         raise
     manifest.update(current=number, previous=current, attempts=0)
     manifest["labels"][str(number)] = label
+    manifest["vbmeta"][str(number)] = vbmeta_digest(partial)
     save(instance, manifest)
     os.replace(partial, disks(instance, number))
 
@@ -523,7 +548,7 @@ def go_back(instance, key, minimum, if_unstarted):
                                      or started(disks(instance, new), manifest["attempts"])):
         raise Refusal(80, "update", "not-unused", "the current disks changed or may have been used")
     print("checking the previous images")
-    verified_release(disks(instance, old), max(minimum, manifest["rollback"]))
+    installed_release(instance, manifest, old, minimum)
     manifest.update(current=old, previous=None, attempts=0)
     publish_retirement(instance, manifest, new, guarded=if_unstarted is not None)
     try_clear_retired(instance, manifest)

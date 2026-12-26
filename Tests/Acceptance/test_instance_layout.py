@@ -498,6 +498,7 @@ class InstanceLayoutTests(unittest.TestCase):
 
         original = contents()
         for change in (dict(previous=current), dict(current=str(current)), dict(previous=True),
+                       dict(vbmeta={}), dict(vbmeta={str(previous): None, str(current): "a" * 64}),
                        dict(labels={str(previous): "first", str(current): "x" * 129}),
                        dict(labels={str(previous): "first", str(current): 2}), dict(attempts=False)):
             with self.subTest(change=change):
@@ -658,6 +659,31 @@ class InstanceLayoutTests(unittest.TestCase):
         for bad in ["0", "-1", "+1", "1.0", "4294967296"]:
             self.assertIn("expected a positive disk number", self.revert("--if-unstarted", bad)[2])
         self.assertEqual(self.state(), before)
+
+    def test_revert_requires_the_original_vbmeta_even_above_the_rollback_floor(self):
+        self.start(self.images(1001))
+        first = self.state()
+        self.assertEqual(self.update(self.images(1002))[0], 0)
+        pending = self.state()
+        old = instances.disks(self.instance, int(pending["previous"]))
+        new = instances.disks(self.instance, int(pending["current"]))
+        manifest = self.instance / instances.MANIFEST
+        before = manifest.read_bytes()
+        for name in image_fixture.VBMETA:
+            with self.subTest(name=name):
+                disk = old / name
+                original = disk.read_bytes()
+                disk.write_bytes((self.images(1003) / name).read_bytes())
+                for options in (("--if-unstarted", pending["current"]), ()):
+                    code, _, error = self.revert(*options)
+                    self.assertEqual((code, error), (78, "error: verified boot: vbmeta: hash: simulated"))
+                    self.assertEqual(manifest.read_bytes(), before)
+                    self.assertTrue(old.is_dir() and new.is_dir())
+                disk.write_bytes(original)
+        self.assertEqual(pending["previous-vbmeta"], first["vbmeta"])
+        self.assertNotEqual(pending["vbmeta"], first["vbmeta"])
+        self.assertEqual(self.revert("--if-unstarted", pending["current"])[0], 0)
+        self.assertEqual(self.state(), first)
 
     def test_going_back_restores_the_old_release_and_its_data(self):
         self.start(self.images(1001))
