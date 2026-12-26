@@ -383,8 +383,8 @@ struct LauncherNotice {
       try names.map { name in
         let url = folder.appending(path: name)
         guard try FileStatus(url)?.kind == S_IFREG else { throw NoticeError.invalid(url) }
-        let data = try Data(contentsOf: url)
-        guard !data.isEmpty else { throw NoticeError.invalid(url) }
+        guard let data = try? LauncherReader.read(url, limit: LauncherReader.resource), !data.isEmpty
+        else { throw NoticeError.invalid(url) }
         return LauncherNotice(path: prefix + name, data: data)
       }
     }
@@ -475,7 +475,7 @@ private struct LockedFolder {
     let owned = try names.filter { name in
       try name.hasSuffix(".app") && !name.hasPrefix(".")
         && LauncherBundle.owns(
-          url.appending(path: name), identity: bundle.identity)
+          url.appending(path: name), identity: bundle.identity, executableLimit: bundle.program.limit)
     }
     let previous = owned.first(where: { $0 == bundle.fileName }) ?? owned.first
     let name = previous ?? bundle.fileName
@@ -485,7 +485,7 @@ private struct LockedFolder {
     }
     if previous != nil {
       try bundle.keepIconAndSuffix(of: destination)
-      if (try? bundle.verify(destination)) != nil {
+      if try bundle.verify(destination) != nil {
         return AppLauncher.Launcher(url: destination, changed: false)
       }
     }
@@ -514,7 +514,7 @@ private struct LockedFolder {
     try? Self.move(
       built.appending(path: contents), to: destination.appending(path: contents),
       flags: RENAME_SWAP)
-    if (try? bundle.verify(destination)) == nil {
+    if try bundle.verify(destination) == nil {
       // Something other than `Contents` is wrong, so replace the whole bundle.
       let whole = staging.appending(path: "Whole/\(name)", directoryHint: .isDirectory)
       try files.createDirectory(
@@ -534,7 +534,7 @@ private struct LockedFolder {
     let files = FileManager.default
     guard
       try opened.move(
-        belongs: { try LauncherBundle.owns(opened.url, identity: identity) }, isCurrent: isCurrent,
+        belongs: { try owns(opened.url, identity: identity) }, isCurrent: isCurrent,
         trash: { try files.trashItem(at: $0, resultingItemURL: nil) })
     else { return nil }
     // The bundle is in the Trash by now, so this is no reason to report an error.
@@ -553,8 +553,14 @@ private struct LockedFolder {
 
   private func owns(_ item: URL, identity: LauncherIdentity) throws -> Bool {
     let name = item.lastPathComponent
-    return try LauncherApp.isStaging(name)
-      || name.hasSuffix(".app") && LauncherBundle.owns(item, identity: identity)
+    if LauncherApp.isStaging(name) { return true }
+    guard name.hasSuffix(".app") else { return false }
+    let program = try AppLauncher.program
+    guard let manager = try FileStatus(program), manager.kind == S_IFREG else {
+      throw AppLauncherError.invalidExecutable(program)
+    }
+    return try LauncherBundle.owns(
+      item, identity: identity, executableLimit: LauncherReader.executableLimit(sourceBytes: manager.size))
   }
 
   func removeLauncher(of identity: LauncherIdentity, isCurrent: () -> Bool) throws {

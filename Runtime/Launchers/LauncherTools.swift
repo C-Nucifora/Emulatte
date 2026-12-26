@@ -103,6 +103,15 @@ enum CodeSignature {
 struct LauncherProgram {
   let data: Data
   let code: Data
+  private let sizes: [Range<Int>]
+  private let signatureSize: Int
+
+  var limit: Int { LauncherReader.executableLimit(sourceBytes: data.count) }
+
+  func matches(_ url: URL) throws -> Bool {
+    try LauncherReader.matches(url, limit: limit, code: code, sizes: sizes, signatureSize: signatureSize)
+  }
+
   /// What the manager has to be, for the launchers it makes. Nil if the program
   /// didn't come from a file.
   var manager: String?
@@ -124,6 +133,8 @@ struct LauncherProgram {
 
     var code = data
     var signature: Range<Int>?
+    var sizes: [Range<Int>] = []
+    var signatureSize: Int?
     var command = MemoryLayout<mach_header_64>.size
     for _ in 0..<count {
       guard let kind = value(UInt32.self, at: command),
@@ -134,19 +145,23 @@ struct LauncherProgram {
         data[(command + 8)..<(command + 24)].prefix(while: { $0 != 0 }) == Data("__LINKEDIT".utf8)
       {
         // vmsize, then filesize after the eight bytes of fileoff.
-        code.resetBytes(in: (command + 32)..<(command + 40))
-        code.resetBytes(in: (command + 48)..<(command + 56))
+        sizes.append((command + 32)..<(command + 40))
+        sizes.append((command + 48)..<(command + 56))
       } else if kind == LC_CODE_SIGNATURE {
         guard signature == nil, size >= 16, let start = value(UInt32.self, at: command + 8),
           let length = value(UInt32.self, at: command + 12),
           Int(start) + Int(length) == data.count
         else { return nil }
+        signatureSize = command + 12
         signature = Int(start)..<data.count
         code.resetBytes(in: (command + 12)..<(command + 16))
       }
       command += Int(size)
     }
-    guard let signature, signature.lowerBound >= command else { return nil }
+    guard let signature, let signatureSize, signature.lowerBound >= command else { return nil }
+    self.sizes = sizes
+    self.signatureSize = signatureSize
+    for range in sizes { code.resetBytes(in: range) }
     self.data = data
     self.code = code.prefix(signature.lowerBound)
   }

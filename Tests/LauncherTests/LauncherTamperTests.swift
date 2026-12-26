@@ -38,12 +38,30 @@
         }
       }
 
-      @Test func aDamagedPlistIsRebuilt() throws {
+      @Test func aDamagedPlistPreventsRebuildingAndRemoval() throws {
         try withFolder { root in
           let app = try make(in: root).url
           try Data("junk".utf8).write(to: app.appending(path: "Contents/Info.plist"))
-          try #expect(make(in: root).changed)
-          try #expect(propertyList(app)["PlayerPackage"] as? String == "com.example.notes")
+          #expect(throws: LauncherReader.Unreadable.self) { try make(in: root) }
+          #expect(throws: LauncherReader.Unreadable.self) {
+            try AppLauncher.remove(owner: owner, package: "com.example.notes", activity: ".MainActivity", in: root)
+          }
+          let data = try Data(contentsOf: app.appending(path: "Contents/Info.plist"))
+          #expect(data == Data("junk".utf8))
+        }
+      }
+
+      @Test(arguments: ["Contents/Resources/LICENSE", "Contents/Resources/AppIcon.icns",
+                        "Contents/MacOS/PlayerLauncher"])
+      func oversizedFilesAreLeftInPlace(path: String) throws {
+        try withFolder { root in
+          let app = try make(in: root, icns: Data([1])).url
+          let file = app.appending(path: path)
+          let handle = try FileHandle(forWritingTo: file)
+          try handle.truncate(atOffset: (16 << 20) + 1)
+          try handle.close()
+          #expect(throws: LauncherReader.Unreadable.self) { try make(in: root) }
+          #expect(FileManager.default.fileExists(atPath: file.path))
         }
       }
 

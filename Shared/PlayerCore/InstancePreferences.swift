@@ -6,19 +6,37 @@ package enum InstancePreferences {
   package static let clipboard = "clipboardSyncInstances"
   package static let notifications = "notificationInstances"
 
+  package static func sharing(
+    _ key: String, defaults: UserDefaults = .standard, support: URL = PlayerPaths.support
+  ) -> SavedRecord<Set<String>> {
+    .read(key, defaults: defaults,
+          message: "Emulatte couldn’t read your sharing choices. Turn sharing on again if you want to use it.",
+          support: support) { raw in
+      guard let ids = raw as? [String], ids.allSatisfy({ UUID(uuidString: $0) != nil }) else {
+        return nil
+      }
+      return Set(ids)
+    }
+  }
+
   @discardableResult
   static func forget(
     _ id: UUID, defaults: UserDefaults, output: OutputPreferences? = nil,
+    support: URL = PlayerPaths.support,
     stillPresent: () -> Bool = { true }
   ) throws -> () -> Void {
     for key in [clipboard, notifications] {
-      guard let saved = defaults.stringArray(forKey: key), saved.contains(id.uuidString) else { continue }
-      defaults.set(saved.filter { $0 != id.uuidString }, forKey: key)
+      guard let saved = sharing(key, defaults: defaults, support: support).value, saved.contains(id.uuidString) else { continue }
+      defaults.set(saved.subtracting([id.uuidString]).sorted(), forKey: key)
     }
     // Leave other instances' choices intact, including keys from newer builds.
-    for key in [LocationChoiceStore.key, HostStateStore.key] {
+    let location = LocationChoiceStore(defaults: defaults, support: support)
+    let host = HostStateStore(defaults: defaults, support: support)
+    for (key, readable) in [(LocationChoiceStore.key, location.readable), (HostStateStore.key, host.readable)] {
+      guard readable else { continue }
+      let values = key == LocationChoiceStore.key ? 32_768 : 65_536
       guard let data = defaults.data(forKey: key),
-        var saved = try? CheckedJSON(data, bytes: data.count).object(),
+        var saved = try? CheckedJSON(data, bytes: 4 << 20, values: values, maxKeys: 4_096).object(),
         saved.removeValue(forKey: id.uuidString) != nil,
         let remaining = try? JSONSerialization.data(withJSONObject: saved)
       else { continue }
