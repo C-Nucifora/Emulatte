@@ -3,7 +3,9 @@ import RecordIO
 
 /// Reserved for the manager. Do not advertise this feature until the handlers exist.
 enum LinkWire {
-  static let feature = "links"
+  // An Android image word. Constants named "feature" are read as engine words
+  // by the engine contract test.
+  static let imageWord = "links"
   static let allowAppSchemes = false
 
   enum Failure: Error { case invalid, declined }

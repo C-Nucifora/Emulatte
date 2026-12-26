@@ -17,7 +17,7 @@ struct LinkWireTests {
   }
 
   @Test func messagesAndRedaction() throws {
-    #expect(LinkWire.feature == "links")
+    #expect(LinkWire.imageWord == "links")
     #expect(watch.description == "links.watch")
     for event in ["ready", "disconnected"] {
       let reply = try watch.reply(Data(#"{"v":1,"ok":true,"event":"\#(event)"}"#.utf8))
