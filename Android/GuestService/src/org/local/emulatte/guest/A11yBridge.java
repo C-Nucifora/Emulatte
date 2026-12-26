@@ -131,8 +131,13 @@ public final class A11yBridge extends AccessibilityService {
         if (bridge != null) {
             long now = SystemClock.elapsedRealtime();
             for (A11yWatch watch : bridge.watches) {
-                if (previous.on(watch.display) != A11yEditor.current().on(watch.display)) {
+                A11yEditor.State state = A11yEditor.current().on(watch.display);
+                if (previous.on(watch.display) != state) {
                     watch.schedule.editorChanged(now);
+                } else if (state != A11yEditor.State.NONE) {
+                    // A restart can be the same password or the next one. Match it before
+                    // another field takes focus, without discarding an agreeing read.
+                    watch.schedule.request(now);
                 }
             }
         }
