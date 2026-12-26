@@ -211,8 +211,19 @@ struct ManagerLinkTests {
     post()
     while held.withLock({ $0.isEmpty }) { try await Task.sleep(for: .milliseconds(1)) }
     #expect(held.withLock { $0.count } == 1)
-    let text = EngineError.connectionRefused(result: LinkRefusal.tooMany.rawValue)
-    #expect(text.localizedDescription == LinkRefusal.tooManyText)
+  }
+
+  @Test func everyRefusalSaysWhatToDo() {
+    func text(_ result: UInt8) -> String {
+      EngineError.connectionRefused(result: result).localizedDescription
+    }
+    #expect(text(LinkRefusal.tooMany.rawValue).contains("earlier requests"))
+    #expect(text(4).contains("Too many connections"))
+    // The engine and the manager can each be the first to see a lost panel.
+    #expect(text(5) == text(LinkRefusal.noPanel.rawValue))
+    for result in UInt8(1)...22 where result != LinkRefusal.locked.rawValue {
+      #expect(text(result).contains("again") && !text(result).contains("\(result)"))
+    }
   }
 
   /// Otherwise its unread answers would pile up in the manager.
