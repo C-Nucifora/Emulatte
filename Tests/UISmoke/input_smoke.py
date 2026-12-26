@@ -199,7 +199,8 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     wait("Macro inspector", lambda: "Record macro" in buttons())
     tool("click", pid, "Record macro")
     wait("Recording in Plum", lambda: "Stop recording" in buttons())
-    location = wait("Recording label", lambda: hid("text-point", pid, "Recording"))
+    # Stop is available before the newly uncovered picture accepts touches.
+    location = wait("Recording ready for touches", lambda: hid("text-point", pid, "Recording"))
     target = tuple(map(int, location.split()))
     # Move two backing pixels before releasing. Android sees the drift, but
     # the macro should store a single tap at the original press.
@@ -242,6 +243,10 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
             raise RuntimeError(f"Recorded {position} instead of {expected}")
     tap(13, "command")
     wait("Closed the macro editor", lambda: json.loads(tool("state", pid))["titles"] == ["Plum"])
+    # Closing the editor can uncover Plum a second time. This command
+    # becomes available once the first frame restores the input size.
+    wait("Plum ready for playback",
+         lambda: tool("command-state", pid, "Game", "Edit Game Controls…") == "enabled off")
     click(center)  # Select this display for keyboard input again.
     tap(15)
 
