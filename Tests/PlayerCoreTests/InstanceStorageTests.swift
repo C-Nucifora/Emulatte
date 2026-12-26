@@ -164,7 +164,7 @@ struct InstanceStorageTests {
     let reader = readerForFixtures(store)
     let state = try pending
     let result = try await bounded { @MainActor in
-      await withCheckedContinuation { continuation in
+      await withCheckedContinuation { continuation in // test-wait-ok The enclosing bounded call ends this.
         let started = reader.refresh(selected: first, state: nil) { _ in Issue.record("Stale selection") }
         let repeated = reader.refresh(selected: first, state: nil) { _ in Issue.record("Duplicate scan") }
         let switched = reader.refresh(selected: second, state: state) { continuation.resume(returning: $0) }
@@ -177,7 +177,7 @@ struct InstanceStorageTests {
     try FileManager.default.removeItem(at: previous)
     try Data(repeating: 5, count: 8192).write(to: disk)
     let unknown = try await bounded { @MainActor in
-      await withCheckedContinuation { continuation in
+      await withCheckedContinuation { continuation in // test-wait-ok The enclosing bounded call ends this.
         reader.refresh(selected: second, state: nil) { continuation.resume(returning: $0) }
       }
     }
@@ -185,7 +185,7 @@ struct InstanceStorageTests {
     #expect(!unknown.canShowBreakdown)
     let confirmed = try InstanceState(line: "state=confirmed current=7 boot=orange")
     let latest = try await bounded { @MainActor in
-      await withCheckedContinuation { continuation in
+      await withCheckedContinuation { continuation in // test-wait-ok The enclosing bounded call ends this.
         reader.refresh(selected: second, state: confirmed) { continuation.resume(returning: $0) }
       }
     }
@@ -232,7 +232,7 @@ struct InstanceStorageTests {
     var entries: [InstanceEntry] = []
     let reader = readerForFixtures(store)
     let selected = try await bounded { @MainActor in
-      await withCheckedContinuation { continuation in
+      await withCheckedContinuation { continuation in // test-wait-ok The enclosing bounded call ends this.
         reader.refresh(selected: record.id, state: nil, list: { entries = $0 }) {
           continuation.resume(returning: $0)
         }
