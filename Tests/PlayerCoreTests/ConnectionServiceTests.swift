@@ -76,14 +76,17 @@
     }
 
     @Test func aManagerThatStallsEndsTheWait() async throws {
-      let held = Mutex<[ConnectionService.Request]>([])
-      let service = try ConnectionService { request in held.withLock { $0.append(request) } }
+      // Holds the first request and refuses the next.
+      let held = Mutex<ConnectionService.Request?>(nil)
+      let service = try ConnectionService { request in
+        held.withLock { if $0 == nil { $0 = request } }
+      }
       await #expect(throws: TransferError.timedOut) {
         _ = try await connect(service.name, within: .milliseconds(100))
       }
       // The service still answers whoever asks next.
-      held.withLock { $0 = [] }
       await #expect(throws: EngineError.disconnected) { _ = try await connect(service.name) }
+      #expect(held.withLock { $0 != nil })
     }
 
     @Test func aStrangerCannotStandInForTheManager() async throws {
