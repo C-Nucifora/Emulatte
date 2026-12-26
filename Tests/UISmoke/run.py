@@ -1263,6 +1263,11 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
         instances.mkdir(mode=0o700)
         instance = instances / identifier
         instance.mkdir(mode=0o700)
+        recovered = support / "Recovered Settings"
+        recovered.mkdir(mode=0o700)
+        backup = recovered / ("runtimeConfiguration-" + "a" * 64 + ".json")
+        backup.write_bytes(b"{")
+        backup.chmod(0o600)
         record = dict(format=1, id=identifier, name="Removal test",
                       created="2026-01-01T00:00:00Z", settings={})
         (instance / "Instance.json").write_text(json.dumps(record))
@@ -1292,7 +1297,7 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
             with removal_check(failures, "Runner preferences after quit"):
                 verify_marker()
                 print("Runner preferences marker gone after quit")
-        for path in (instance, preferences, runtime):
+        for path in (instance, preferences, runtime, backup, recovered):
             if path is not None:
                 with removal_check(failures, "Removal"):
                     check(not path.exists() and not path.is_symlink(), f"Removal left {path}")

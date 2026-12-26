@@ -25,6 +25,7 @@ package struct PlayerData: Sendable {
     case images = "ImageStore"
     case testImages = "TestImageStore"
     case displays = "Displays"
+    case recovered = "Recovered Settings"
     case session = "Session.json"
     case manager = "Manager.lock"
     case launchers = "Launchers.lock"
