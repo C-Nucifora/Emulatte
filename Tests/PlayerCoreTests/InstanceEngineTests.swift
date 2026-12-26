@@ -267,11 +267,13 @@ struct InstanceEngineTests {
     #expect(ContinuousClock.now - started < .seconds(10))
   }
 
-  @Test func aCancelledTaskEndsTheCommand() async throws {
+  // On a starved runner the task that cancels can wait more than 30 seconds for
+  // its turn. The command must outlast that, or it ends by itself with status 0.
+  @Test(.timeLimit(.minutes(3))) func aCancelledTaskEndsTheCommand() async throws {
     let (engine, folder) = try engine("""
       trap '' TERM
       printf '%s' "$$" > "$0.pid" && mv "$0.pid" "$0.started" || exit 1
-      exec sleep 30
+      exec sleep 600
       """)
     defer { try? FileManager.default.removeItem(at: folder) }
     let marker = engine.binary.appendingPathExtension("started")
