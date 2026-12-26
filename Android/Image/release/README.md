@@ -79,6 +79,8 @@ The [audit](audit.py) reads the finished images. A release fails if it has the s
 
 ### Lab permissions
 
+The audit checks every DEX file in the guest APK for the lab-only `SwipeLock` helper and the `EmulatteLab` trace marker. Either one fails the audit, even when the log option is set.
+
 The log option never allows [virtual windows](../../GuestService/vdm/README.md#permissions). The audit rejects the word `vdm` in `ro.emulatte.features`. Even without that word, it rejects any of the five permissions in the [lab manifest](../../GuestService/vdm/AndroidManifest.xml) if the guest APK requests it or a privileged permission list grants it to the guest. It also rejects explicit rules that give `player_guest_app` access to `gpu_device` in the system_ext policy.
 
 ## Compiled app code in system_other
