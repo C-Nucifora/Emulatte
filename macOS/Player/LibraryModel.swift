@@ -59,6 +59,7 @@ final class LibraryModel: ObservableObject {
   @Published private(set) var gameDataBytes: UInt64?
   @Published private(set) var installWait: InstallWait?
   private var installPresentation: UUID?
+  private var installActivation: AnyCancellable?
   @Published private(set) var opening: Set<String> = []
   @Published var icons: [String: CGImage] = [:]
   @Published private(set) var changingLogin = false
@@ -305,10 +306,16 @@ final class LibraryModel: ObservableObject {
     }
     let controller = try DisplayWindow(
       runtime: runtime, managed: session.ownsEngine, title: "Android System")
+    controller.onVisibilityChange = { [weak self, weak controller] state in
+      guard let self, self.systemDisplay === controller, let wait = self.installWait,
+        wait.window != state
+      else { return }
+      self.installWait?.window = state
+    }
     controller.onClose = { [weak self, weak controller] in
       guard let self, self.systemDisplay === controller else { return }
       self.systemDisplay = nil
-      self.installWait?.windowVisible(false)
+      self.installWait?.window = .closed
       // This is where people uninstall apps, so look for changes.
       if self.session.ready, self.installing == nil { self.refresh(reportsFailure: false) }
       self.session.pauseIfIdle()
@@ -318,15 +325,10 @@ final class LibraryModel: ObservableObject {
     session.wakeSystemWindow()
     controller.setPaused(session.phase == .paused)
     controller.show()
-    installWait?.windowVisible(true)
   }
 
   func openSystem() {
-    do {
-      try showSystem()
-      NSApp.unhide(nil)
-      NSApp.activate()
-    } catch {
+    do { try showSystem() } catch {
       self.error = LibraryFailure(
         "Couldn’t open Android System", error.localizedDescription, recovery: .page(.runtime))
       bringForward?()
@@ -347,12 +349,23 @@ final class LibraryModel: ObservableObject {
     let prompt = GuestClient.InstallPrompt(supported: supported) { [weak self] in
       Task { @MainActor in
         guard let self, self.installWait?.id == attempt.id, self.gameDataBytes == nil,
-          self.session.record?.id == record.id, self.installTask?.isCancelled == false,
-          self.installWait?.begin(confirmedPrompt: supported) == true
+          self.session.record?.id == record.id, self.installTask?.isCancelled == false
         else { return }
-        let alreadyOpen = self.systemDisplay?.isClosing == false
-        self.openSystem()
-        if !alreadyOpen { self.installPresentation = self.systemPresentation }
+        switch self.installWait?.begin(confirmedPrompt: supported, active: NSApp.isActive) {
+        case .raise: self.raiseInstallWindow()
+        case .notify:
+          self.installActivation = NotificationCenter.default
+            .publisher(for: NSApplication.didBecomeActiveNotification, object: NSApp)
+            .sink { [weak self] _ in
+              guard let self, NSApp.isActive, self.installWait?.id == attempt.id,
+                self.installTask?.isCancelled == false, self.gameDataBytes == nil,
+                self.session.record?.id == record.id, self.installWait?.becameActive() == .raise
+              else { return }
+              self.raiseInstallWindow()
+            }
+          _ = NSApp.requestUserAttention(.informationalRequest)
+        default: break
+        }
       }
     }
     installTask = Task {
@@ -413,7 +426,15 @@ final class LibraryModel: ObservableObject {
     }
   }
 
+  private func raiseInstallWindow() {
+    installActivation = nil
+    let alreadyOpen = systemDisplay?.isClosing == false
+    openSystem()
+    if !alreadyOpen { installPresentation = systemPresentation }
+  }
+
   private func closeInstallWindow() {
+    installActivation = nil
     // Leave a window the person opened or reused for another purpose alone.
     if installPresentation == systemPresentation { systemDisplay?.close() }
     installPresentation = nil
