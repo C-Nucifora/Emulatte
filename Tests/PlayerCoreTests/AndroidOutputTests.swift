@@ -34,6 +34,37 @@ struct AndroidOutputTests {
     #expect(arguments(["output-gain"]) == ["--output-gain", "0.0"])
   }
 
+  @Test func aDamagedFieldDoesNotDiscardTheOtherChoice() {
+    let id = UUID()
+    let key = AndroidOutput.key(id)
+    defer { UserDefaults.standard.removeObject(forKey: key) }
+    for json in [#"{"muted":true}"#, #"{"gain":2,"muted":true}"#, #"{"gain":"bad","muted":true}"#] {
+      UserDefaults.standard.set(Data(json.utf8), forKey: key)
+      #expect(AndroidOutput.load(id).arguments.contains("--output-muted"))
+    }
+    UserDefaults.standard.set(Data(#"{"gain":0.25,"muted":4}"#.utf8), forKey: key)
+    #expect(AndroidOutput.load(id) == OutputLevel(gain: 0.25))
+  }
+
+  @Test func onlyAnExplicitRefusalRollsBackTheSavedChoice() {
+    let id = UUID()
+    defer { UserDefaults.standard.removeObject(forKey: AndroidOutput.key(id)) }
+    var output = AndroidOutput(OutputLevel())
+    output.select(.mute(!output.wanted.muted), for: id)
+    #expect(AndroidOutput.load(id).muted)
+    output.select(.mute(!output.wanted.muted), for: id)
+    #expect(!AndroidOutput.load(id).muted)
+    output.finish(.accepted, for: id)
+    #expect(!AndroidOutput.load(id).muted)
+    output.finish(.refused, for: id)
+    #expect(AndroidOutput.load(id).muted)
+    output.select(.volume(0.3), for: id)
+    output.finish(.unknown, for: id)
+    #expect(AndroidOutput.load(id) == OutputLevel(gain: 0.3, muted: true))
+    output.refresh(OutputLevel(gain: 0.3, muted: true))
+    #expect(output.selected == AndroidOutput.load(id))
+  }
+
   @Test func readsEngineAnswers() {
     #expect(OutputLevel(reply: "gain=0.5 mute=on") == OutputLevel(gain: 0.5, muted: true))
     #expect(OutputLevel(reply: "gain=1 mute=off") == OutputLevel())
@@ -54,9 +85,9 @@ struct AndroidOutputTests {
     output.select(.volume(0.4))
     output.select(.volume(0.1))
     #expect(output.selected.gain == 0.1)
-    output.finish(succeeded: true)
+    output.finish(.accepted)
     #expect(output.acknowledged.gain == 0.8)
-    output.finish(succeeded: true)
+    output.finish(.accepted)
     #expect(output.acknowledged.gain == 0.1)
     #expect(output.next == nil)
   }
@@ -65,13 +96,13 @@ struct AndroidOutputTests {
     var output = AndroidOutput(OutputLevel())
     output.select(.volume(0.5))
     output.select(.volume(0.2))
-    output.finish(succeeded: true)
+    output.finish(.accepted)
     #expect(output.selected.gain == 0.2)
-    output.finish(succeeded: false)
+    output.finish(.refused)
     #expect(output.selected.gain == 0.5)
     output.select(.mute(true))
     #expect(!output.selected.muted)
-    output.finish(succeeded: false)
+    output.finish(.refused)
     #expect(output.selected == OutputLevel(gain: 0.5))
   }
 }

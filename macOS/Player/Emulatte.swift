@@ -1,5 +1,6 @@
 import AppKit
 import Carbon
+import Combine
 import Lifecycle
 import PlayerCore
 import PlayerInput
@@ -56,6 +57,17 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
   private var libraryIsOpen = false
   private static let systemQuitLimit = Duration.seconds(60)
   private var status: MenuBar?
+  private var muteWatch: AnyCancellable?
+
+  func muteCommand() -> NSMenuItem {
+    let item = NSMenuItem(title: "", action: #selector(toggleMute), keyEquivalent: "")
+    item.target = self
+    muteWatch = model.session.$output.sink { [weak item] output in
+      item?.isHidden = output == nil
+      item?.title = output?.acknowledged.muted == true ? "Unmute Android" : "Mute Android"
+    }
+    return item
+  }
   private var confirmedDownload: Int?
 
   init(lock: LauncherLock?) { model = LibraryModel(lock: lock) }
@@ -191,6 +203,7 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
   @objc func settings() { model.configure() }
   @objc func toggleReady() { model.setKeepReady(!model.session.background.keepReady) }
   @objc func toggleLogin() { model.setLogin(!BackgroundLogin.enabled) }
+  @objc func toggleMute() { model.session.toggleMute() }
   @objc func togglePause() { model.session.togglePauseByHand() }
   @objc func start() { model.start() }
   @objc func renameInstance() {
@@ -420,6 +433,7 @@ func installMenus(name: String, library: LibraryDelegate? = nil) {
     }
     command("Start Android", #selector(LibraryDelegate.start))
     command("Pause Android", #selector(LibraryDelegate.togglePause))
+    android.addItem(library.muteCommand())
     command("Stop Android", #selector(LibraryDelegate.stop))
     command("Force Stop Android…", #selector(LibraryDelegate.forceStop))
     android.addItem(.separator())
