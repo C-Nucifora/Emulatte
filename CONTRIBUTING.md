@@ -194,3 +194,25 @@ No workflow boots Android. For a change that affects the guest, say in your desc
 ## Security problems
 
 Do not open a public issue for a vulnerability. Follow [SECURITY.md](SECURITY.md).
+
+## Keep Swift tests from getting stuck
+
+One hosted run stalled for 303 seconds and hit 299 time limits. A test blocked a worker for what should have been 30 seconds. The work that would release it needed a worker from the same busy pool.
+
+1. Never block a test thread if another test thread or a shared dispatch queue must release it. Use `Thread.detachNewThread` for the work that releases the wait.
+2. Fix the cause. Do not lengthen a sleep, deadline or retry window to make a test pass.
+3. Never await the feature under test directly. Give the test a way to fail before the suite times out, even if the feature never finishes.
+4. Only assert elapsed time when both bounds hold under load. Otherwise control the clock or wait for an event you can observe.
+5. Say what each helper cannot do. Explain what can still block or keep running after the test ends.
+
+The `bounded` helper in Tests/TestSupport/Bounded.swift uses a timer on its own queue. It can fail the wait and request cancellation. It cannot force the work to stop or free a blocked Swift worker.
+
+On a Mac, run `LIBDISPATCH_COOPERATIVE_POOL_STRICT=1 swift test` to give Swift tasks one worker. This exposes tests that need a second worker to make progress.
+
+Run `python3 -B -m unittest discover -s Tests/CI` to check for new uses of shared queues, blocking waits, sleeps and checked continuations. The check flags calls for review. It cannot tell which thread will release a wait. For a deliberate use, explain why it is safe on the call's line, for example `// test-wait-ok A dedicated thread signals this semaphore.` Keep the reason when you move the call.
+
+Only refresh the recorded list when assembling a batch after reviewers have checked each branch against these rules. A refresh admits every new occurrence at once and drops entries that have gone. Review the diff in Tests/CI/swift_waits.json before committing it. Never refresh the list to quiet a failure on your own branch. Use the marker with a reason instead.
+
+```sh
+python3 -B Tests/CI/test_swift_waits.py --refresh
+```
