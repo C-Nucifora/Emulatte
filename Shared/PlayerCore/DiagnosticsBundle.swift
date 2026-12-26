@@ -663,27 +663,26 @@ extension DiagnosticsBundle {
 
     public enum Problem: String, Error {
       case noAnswer = "no answer"
+      case tooSlow = "reply took too long"
       case tooLarge = "reply too large"
       case tooDeep = "reply nested too deeply"
       case unreadable = "reply not readable"
     }
 
-    /// Reads until the app closes its end. Stops early at a report that is too long.
-    public init(reading file: FileHandle) throws(Problem) {
-      var data = Data()
-      do {
-        while data.count <= Self.maximumBytes,
-          let part = try file.read(upToCount: 1 << 16), !part.isEmpty
-        {
-          data += part
-        }
+    /// Reads until the app closes its end, or the time is over.
+    public init(
+      from app: OwnedDescriptor, within time: Duration = LinkLimits.reportTransfer
+    ) throws(Problem) {
+      let bytes: [UInt8]
+      do throws(TransferError) {
+        bytes = try app.readToEnd(limit: Self.maximumBytes, within: time)
       } catch {
-        throw .noAnswer
+        throw error == .timedOut ? .tooSlow : .noAnswer
       }
-      guard !data.isEmpty else { throw .noAnswer }
-      guard data.count <= Self.maximumBytes else { throw .tooLarge }
+      guard !bytes.isEmpty else { throw .noAnswer }
+      guard bytes.count <= Self.maximumBytes else { throw .tooLarge }
       do {
-        self = try CheckedJSON(data, bytes: Self.maximumBytes).decode(Self.self)
+        self = try CheckedJSON(Data(bytes), bytes: Self.maximumBytes).decode(Self.self)
       } catch JSONScan.Failure.tooLarge {
         // The size has passed, so this is what is left of the guard's limits.
         throw .tooDeep

@@ -16,6 +16,7 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
   private var controller: DisplayWindow?
   /// The only way to the engine, unless that has named sockets.
   private var link: ManagerLink?
+  private var sessionRoute: SessionRoutes.Registration?
   private var pending: Task<Void, Never>?
   private var waiting: NSWindow?
   private var terminating = false
@@ -217,7 +218,14 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
       (continuation: CheckedContinuation<OwnedDescriptor, any Error>) in
       DispatchQueue.global(qos: .userInitiated).async {
         continuation.resume(
-          with: Result { try ConnectionService.connect(to: service, isManager: isManager) })
+          with: Result {
+            do {
+              return try ConnectionService.connect(
+                to: service, within: LinkLimits.handshake, isManager: isManager)
+            } catch TransferError.timedOut {
+              throw PlayerError(LauncherText.noAnswer)
+            }
+          })
       }
     }
     try Task.checkCancellation()
@@ -231,7 +239,7 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
       }
     }
     self.link = link
-    SessionRecord.setRoute(.passed(link), for: session)
+    sessionRoute = SessionRoutes.Registration(.passed(link), for: session.uuidString)
     return link
   }
 
@@ -239,7 +247,7 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     let old = link
     link = nil
     old?.close()
-    if let sessionID { SessionRecord.setRoute(nil, for: sessionID) }
+    sessionRoute = nil
   }
 
   private static func openManager() -> NSRunningApplication? {

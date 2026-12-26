@@ -72,12 +72,16 @@ enum Diagnostics {
       DispatchQueue.global(qos: .userInitiated).async {
         continuation.resume(
           with: Result {
-            let answer = try ConnectionService.connect(to: service, for: .report) {
-              $0.process == manager && EngineTrust.isSameProgram($0)
+            typealias Problem = DiagnosticsBundle.EngineReport.Problem
+            let answer: OwnedDescriptor
+            do {
+              answer = try ConnectionService.connect(
+                to: service, for: .report, within: LinkLimits.reportHandshake
+              ) { $0.process == manager && EngineTrust.isSameProgram($0) }
+            } catch TransferError.timedOut {
+              throw Problem.tooSlow
             }
-            defer { withExtendedLifetime(answer) {} }
-            return try DiagnosticsBundle.EngineReport(
-              reading: FileHandle(fileDescriptor: answer.descriptor, closeOnDealloc: false))
+            return try DiagnosticsBundle.EngineReport(from: answer)
           })
       }
     }

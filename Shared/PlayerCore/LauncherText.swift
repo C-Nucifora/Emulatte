@@ -31,6 +31,10 @@ public enum LauncherText {
   public static let leftover =
     "The Android instance is in the Trash. Emulatte couldn’t move all its app launchers or window positions to the Trash. Any launchers that are left are in Applications > Emulatte in your home folder. Emulatte tries again when you open or quit it."
 
+  /// Emulatte runs but one of its answers is overdue.
+  public static let noAnswer =
+    "Emulatte didn’t answer in time. Try again. If that doesn’t help, quit this app and open it again."
+
   public static let waiting =
     "Waiting for Emulatte…\nOpen Android System if you need to unlock."
 

@@ -11,13 +11,14 @@
   @Suite("Connection service")
   struct ConnectionServiceTests {
     private func connect(
-      _ name: String, isManager: @escaping @Sendable (audit_token_t) -> Bool = { _ in true }
+      _ name: String, within limit: Duration = .seconds(30),
+      isManager: @escaping @Sendable (audit_token_t) -> Bool = { _ in true }
     ) async throws -> OwnedDescriptor {
       // Blocks until the service answers, so not on Swift's own threads.
       try await withCheckedThrowingContinuation { continuation in
         DispatchQueue.global().async {
           continuation.resume(
-            with: Result { try ConnectionService.connect(to: name, isManager: isManager) })
+            with: Result { try ConnectionService.connect(to: name, within: limit, isManager: isManager) })
         }
       }
     }
@@ -50,7 +51,8 @@
             DispatchQueue.global().async {
               continuation.resume(
                 with: Result {
-                  _ = try ConnectionService.connect(to: service.name, for: kind) { _ in true }
+                  _ = try ConnectionService.connect(
+                    to: service.name, for: kind, within: .seconds(30)) { _ in true }
                 })
             }
           }
@@ -71,6 +73,17 @@
       while held.withLock({ $0 == nil }) { try await Task.sleep(for: .milliseconds(1)) }
       held.withLock { $0 = nil }
       await #expect(throws: EngineError.disconnected) { _ = try await waiting.value }
+    }
+
+    @Test func aManagerThatStallsEndsTheWait() async throws {
+      let held = Mutex<[ConnectionService.Request]>([])
+      let service = try ConnectionService { request in held.withLock { $0.append(request) } }
+      await #expect(throws: TransferError.timedOut) {
+        _ = try await connect(service.name, within: .milliseconds(100))
+      }
+      // The service still answers whoever asks next.
+      held.withLock { $0 = [] }
+      await #expect(throws: EngineError.disconnected) { _ = try await connect(service.name) }
     }
 
     @Test func aStrangerCannotStandInForTheManager() async throws {

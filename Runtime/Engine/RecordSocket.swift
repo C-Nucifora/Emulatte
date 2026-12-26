@@ -27,7 +27,7 @@ public final class OwnedDescriptor: Sendable {
 
   deinit { close() }
 
-  func close() {
+  public func close() {
     guard let descriptor = take() else { return }
     #if canImport(Darwin)
       Darwin.close(descriptor)
