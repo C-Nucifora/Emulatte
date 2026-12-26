@@ -9,6 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
+import plistlib
 import re
 import shutil
 import signal
@@ -18,6 +19,8 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
+import warnings
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -27,7 +30,10 @@ import punch_lab as lab
 RUNS = {
     "soak": ("soak", None, ()), "kill": ("kill", None, ()), "clone": ("clone", None, ()), "full": ("full", None, ()),
     **{hurt: ("soak", hurt, ()) for hurt in
-       ("file", "fsck", "punch", "stranger", "another-guest", "port", "counter", "slow", "mac-full", "die")},
+       ("file", "fsck", "punch", "stranger", "another-guest", "port", "counter", "slow", "mac-full", "die", "phone", "daemon")},
+    **{hurt: ("soak", hurt, ("--cap-gb", "1")) for hurt in ("unplugged", "backwards", "plugged", "write-cleanup")},
+    "no-clone": ("clone", "no-clone", ()), "copy": ("clone", "copy", ()),
+    "no-effect": ("full", "no-effect", ()), "swap": ("full", "swap", ("--cycles", "1")),
     "write": ("soak", "write", ("--cap-gb", "1")),
     "write-last": ("soak", "write-last", ("--cap-gb", "1", "--cycles", "1")),
     "too-much": ("soak", None, ("--cap-gb", "1", "--cycles", "100", "--hours", "0.001")),
@@ -65,14 +71,16 @@ class Run:
         return path.read_text().splitlines() if path.exists() else []
 
     def results(self):
-        return [json.loads(line) for line in (self.home / "results.jsonl").read_text().splitlines()]
+        path = self.home / "results.jsonl"
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
     def token(self):
-        return self.results()[0]["run"]
+        return self.results()[0]["run"] if self.results() else "none"
 
     def processes(self):
         found = subprocess.run(["ps", "-ww", "-axo", "command="], capture_output=True, text=True).stdout
-        return [line for line in found.splitlines() if str(self.home) in line and "defunct" not in line]
+        return [line for line in found.splitlines() if "defunct" not in line
+                and (str(self.home) in line or f"punchlab-{self.token()}" in line)]
 
     def mounts(self):
         path = self.folder / "mounts"
@@ -80,7 +88,7 @@ class Run:
 
     def left(self):
         """Everything outside the private folder, and what still runs."""
-        return [*self.processes(), *([self.mounts()] if self.mounts() else []),
+        return [*self.processes(), *map(str, self.home.glob("process-*")), *([self.mounts()] if self.mounts() else []),
                 *map(str, Path("/tmp").glob(f"punchlab-{self.token()}"))]
 
 
@@ -137,6 +145,23 @@ class PlanTests(unittest.TestCase):
         folder = next(run.home.glob("disks-*")) / "instance/disks-1/guest"
         self.assertFalse(list(folder.glob("*/small")), "the command after the check ran")
 
+    def test_adb_looks_for_nothing_else(self):
+        for name in ("soak", "full"):
+            run = self.runs[name]
+            calls = [json.loads(line) for line in (run.folder / "commands.adb").read_text().splitlines()]
+            for arguments, environment in calls:
+                self.assertEqual(arguments[:2], ["-L", f"localfilesystem:/tmp/punchlab-{run.token()}/adb.sock"])
+                self.assertEqual({key: environment[key] for key in ("ADB_MDNS", "ADB_MDNS_AUTO_CONNECT", "ADB_USB", "ADB_EMU")},
+                                 dict.fromkeys(("ADB_MDNS", "ADB_MDNS_AUTO_CONNECT", "ADB_USB", "ADB_EMU"), "0"))
+                self.assertEqual(environment["ANDROID_ADB_LOG_PATH"], str(run.home / "adb.log"))
+                self.assertTrue(environment["HOME"].startswith(str(run.home)))
+        run = self.failed("phone", "adb found other devices")
+        self.assertEqual(run.commands(), [])
+
+    def test_an_adb_server_that_a_client_started_goes_too(self):
+        run = self.runs["daemon"]
+        self.assertEqual((run.code, run.left()), (0, []), run.out)
+
     def test_nothing_is_sent_without_a_port(self):
         run = self.failed("port", "Address already in use")
         self.assertEqual(run.commands(), [])
@@ -149,6 +174,17 @@ class PlanTests(unittest.TestCase):
             self.assertLess(run.seconds, 45, "it waited for the command")
             self.assertEqual(run.left(), [])
         self.failed("counter", "ioreg does not say", code=2)
+
+    def test_each_disk_counts_on_its_own(self):
+        for name, why in (("unplugged", "a disk went away"), ("backwards", "the counter of a disk went backwards"),
+                          ("plugged", "4.0 GB written, the cap is 1 GB")):
+            run = self.failed(name, "FAILED: .*" + why)
+            self.assertLess(run.seconds, 45, "it waited for the command")
+
+    def test_what_is_written_during_the_cleanup_counts(self):
+        run = self.failed("write-cleanup", "FAILED: 4.0 GB written, the cap is 1 GB")
+        self.assertEqual(run.results()[-1]["what"], "FAILED: 4.0 GB written, the cap is 1 GB", "nothing comes after the verdict")
+        self.assertEqual(len([row for row in run.results() if row["what"] == "cycle"]), 2, "every cycle had passed")
 
     def test_an_overrun_at_the_very_end_fails(self):
         run = self.failed("write-last", "FAILED: 4.0 GB written, the cap is 1 GB")
@@ -165,6 +201,25 @@ class PlanTests(unittest.TestCase):
             run = self.failed(name, "THE TEST VOLUME IS GONE|No such file")
             self.assertFalse((run.folder / "fillers").exists(), "room was taken")
             self.assertEqual(list(run.home.glob("disks-*/volume/*")), [], "something is on this Mac's disk")
+
+    def test_room_that_was_not_taken_fails(self):
+        run = self.failed("no-effect", "taking 4790284800 bytes had no effect")
+        self.assertEqual(run.left(), [])
+
+    def test_a_copy_is_not_a_clone(self):
+        self.failed("no-clone", "userdata.img cannot be cloned, and a copy proves nothing")
+        self.failed("copy", "took the room of a copy, so it is no clone")
+        self.assertNotIn('"cp"', (HERE / "punch_lab.py").read_text())
+
+    def test_another_volume_in_the_same_place_is_left_alone(self):
+        run = self.failed("swap", "STILL THERE: disks|FAILED: something is still there")
+        detached = [line for line in (run.folder / "hdiutil").read_text().splitlines() if line.startswith("detach")]
+        self.assertEqual(detached, ["detach -quiet /dev/disk7"])
+        self.assertIn("/dev/disk9", run.mounts())
+        code, out = run.start("cleanup", "--disks", hurt="swap")
+        self.assertEqual(code, 1, out)
+        self.assertRegex(out, "STILL THERE: disks .*a volume is mounted at .*/volume")
+        self.assertTrue(list(run.home.glob("disks-*/volume.sparseimage")), "something was deleted")
 
     def test_the_image_has_a_fixed_size_that_fits(self):
         self.assertEqual((self.runs["full"].folder / "size").read_text(), f"{24 * lab.GB // 512}b")
@@ -197,7 +252,7 @@ class PlanTests(unittest.TestCase):
         self.assertTrue(run.mounts())
         code, out = run.start("cleanup", "--disks", hurt="detach")
         self.assertEqual(code, 1, out)
-        self.assertRegex(out, "STILL THERE: disks .*a volume is still mounted")
+        self.assertRegex(out, "STILL THERE: disks .*a process or a volume may still use it")
         self.assertTrue(list(run.home.glob("disks-*/volume.sparseimage")), "never deletes below a mount")
         code, out = run.start("cleanup", "--disks")
         self.assertEqual((code, run.left()), (0, []), out)
@@ -217,6 +272,7 @@ class RecordTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.path = Path(folder.name) / "home"
         self.home = lab.Home(self.path)
+        self.mark = f"/tmp/punchlab-{os.urandom(8).hex()}/run"  # other runs of these tests have their own
         self.addCleanup(lambda: (self.home.lock.close(), self.home.file.close()))
 
     def again(self):
@@ -230,8 +286,9 @@ class RecordTests(unittest.TestCase):
         return self.home.clean(say=said.append, **more), said
 
     def test_the_folder_is_private_and_used_once(self):
-        with self.assertRaisesRegex(lab.Refused, "another punch_lab.py"):
-            lab.Home(self.path)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", ResourceWarning)
+            self.assertRaisesRegex(lab.Refused, "another punch_lab.py", lab.Home, self.path)
         self.path.chmod(0o755)
         with self.assertRaisesRegex(lab.Refused, "mode 0700"):
             lab.Home(self.path)
@@ -258,29 +315,113 @@ class RecordTests(unittest.TestCase):
             made.append(kind)
         self.assertEqual(set(re.findall(r'will_make\("(\w+)"', source)), set(made))
 
-    def test_a_process_that_is_not_ours_lives(self):
-        other = subprocess.Popen(["sleep", "60"])
-        self.addCleanup(lambda: (other.kill(), other.wait()))
-        pidfile = self.path / "pid"
-        pidfile.write_text(f"{other.pid}\n")
-        self.home.will_make("process", pidfile=str(pidfile), mark="/tmp/punchlab-0/run", memory=True)
-        with open(f"/dev/shm/avo.{other.pid}.audio", "w") as memory:
-            self.addCleanup(os.unlink, memory.name)
+    def process(self, *command):
+        """A process, and a record that says its number was ours."""
+        started = subprocess.Popen(list(command))
+        self.addCleanup(lambda: (started.kill(), started.wait()))
+        pidfile = self.path / f"process-{self.home.last}.pid"
+        pidfile.write_text(f"{started.pid}\n")
+        self.home.will_make("process", pidfile=str(pidfile), program="/lab/engine", mark=self.mark, memory=True)
+        return started, pidfile
+
+    def memory(self, pid, *names):
+        paths = [Path(f"/dev/shm/avo.{pid}.{name}") for name in names]
+        for path in paths:
+            path.touch()
+            self.addCleanup(path.unlink, missing_ok=True)
+        return paths
+
+    def test_somebody_elses_process_lives(self):
+        other, _ = self.process("sleep", "60")
+        left, = self.memory(other.pid, "audio")
         self.assertTrue(self.clean()[0])
         self.assertIsNone(other.poll())
-        self.assertTrue(os.path.exists(memory.name), "its shared memory stays too")
+        self.assertFalse(left.exists(), "our engine had that number before, and left this")
+
+    def test_the_memory_of_another_engine_stays(self):
+        other, _ = self.process("bash", "-c", "exec -a /lab/engine sleep 60")
+        while "/lab/engine" not in lab.processes().get(other.pid, ""):
+            time.sleep(0.01)
+        theirs, = self.memory(other.pid, "audio")
+        self.assertFalse(self.clean()[0])
+        self.assertIsNone(other.poll())
+        self.assertTrue(theirs.exists())
+        self.assertEqual(len(self.home.left), 1)
 
     def test_our_process_and_its_shared_memory_go(self):
-        ours = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "mark-of-this-run"])
-        self.addCleanup(lambda: (ours.kill(), ours.wait()))
-        names = [f"/dev/shm/avo.{ours.pid}.{what}" for what in ("audio", "0.1", "15.255")]
-        for name in names:
-            Path(name).touch()
-        (self.path / "pid").write_text(str(ours.pid))
-        self.home.will_make("process", pidfile=str(self.path / "pid"), mark="mark-of-this-run", memory=True)
+        ours, pidfile = self.process(sys.executable, "-c", "import time; time.sleep(60)", "/lab/engine", self.mark)
+        paths = self.memory(ours.pid, "audio", "3.70000")
+        # The engine said this name. No guess would come to it.
+        Path(f"{pidfile}.names").write_text(f"/avo.{ours.pid}.3.70000\n")
         self.assertTrue(self.clean()[0])
         self.assertEqual(ours.wait(5), -signal.SIGKILL)
-        self.assertEqual([name for name in names if os.path.exists(name)], [])
+        self.assertEqual([path for path in paths if path.exists()], [])
+        self.assertEqual(list(self.path.glob("process-*")), [])
+
+    def test_our_process_goes_without_its_number(self):
+        ours, pidfile = self.process(sys.executable, "-c", "import time; time.sleep(60)", "/lab/engine", self.mark)
+        pidfile.unlink()
+        self.assertTrue(self.clean()[0])
+        self.assertEqual(ours.wait(5), -signal.SIGKILL)
+
+    def test_a_process_that_does_not_end_is_not_forgotten(self):
+        disks = self.path / ("disks-" + "0" * 16)
+        disks.mkdir()
+        (disks / "userdata.img").touch()
+        self.home.will_make("disks", path=str(disks))
+        ours, pidfile = self.process(sys.executable, "-c", "import time; time.sleep(60)", "/lab/engine", self.mark)
+        with mock.patch.object(lab, "end"), mock.patch.object(lab.time, "sleep"):
+            for _ in range(2):  # and not the next time either
+                fine, said = self.clean(disks=True)
+                self.assertFalse(fine)
+                self.assertRegex(said[0], "STILL THERE: process .* does not end")
+                self.assertRegex(said[1], "STILL THERE: disks .*a process or a volume may still use it")
+                self.assertTrue(pidfile.exists() and (disks / "userdata.img").exists())
+                self.again()
+        self.assertTrue(self.clean(disks=True)[0])
+        self.assertEqual(ours.wait(5), -signal.SIGKILL)
+        self.assertFalse(pidfile.exists() or disks.exists())
+
+    def test_nothing_goes_if_ps_does_not_work(self):
+        self.process("sleep", "60")
+        with mock.patch.object(lab.subprocess, "run", return_value=subprocess.CompletedProcess([], 1, "", "")):
+            self.assertFalse(self.clean()[0])
+        self.assertEqual(len(self.home.left), 1)
+
+    def test_a_removal_stops_at_any_mount(self):
+        disks = self.path / ("disks-" + "0" * 16)
+        for mount in ("", "volume", "instance/disks-1/deep"):
+            (disks / "instance/disks-1/deep").mkdir(parents=True, exist_ok=True)
+            (disks / "volume").mkdir(exist_ok=True)
+            for folder in ("", "volume", "instance/disks-1/deep"):
+                (disks / folder / "file").touch()
+            self.home.will_make("disks", path=str(disks))
+            there, real = str(disks / mount).rstrip("/"), lab.device
+
+            def device(place):
+                path = os.readlink(f"/proc/self/fd/{place}") if isinstance(place, int) else str(place)
+                return 88 if path == there or path.startswith(there + "/") else real(place)
+            # hdiutil knows nothing of this one.
+            with self.subTest(mount=mount), mock.patch.object(lab, "device", device):
+                fine, said = self.clean(disks=True)
+                self.assertFalse(fine)
+                self.assertIn(f"a volume is mounted at {there}", said[0])
+                self.assertEqual(len(list(disks.rglob("file"))), 3, "nothing goes, also not beside it")
+            self.assertTrue(self.clean(disks=True)[0])
+            self.assertFalse(disks.exists())
+
+    def test_every_detach_asks_again_what_it_detaches(self):
+        ours, other = ("/lab/volume.sparseimage", "/dev/disk7", ["/lab/volume"]), ("/their.dmg", "/dev/disk9", ["/lab/volume"])
+        row = {"image": ours[0], "point": "/lab/volume"}
+        for reports, tried, fine in (([[ours], []], ["/dev/disk7"], True), ([[ours], [other]], ["/dev/disk7"], True),
+                                     ([[other]], [], True), ([[ours], [ours], [ours]], ["/dev/disk7"] * 2, False)):
+            with self.subTest(reports=reports), mock.patch.object(lab, "images", side_effect=reports), \
+                    mock.patch.object(lab.subprocess, "run") as run:
+                if fine:
+                    lab.detach(row)
+                else:
+                    self.assertRaisesRegex(lab.Failed, "still attached", lab.detach, row)
+                self.assertEqual([call.args[0][-1] for call in run.call_args_list], tried)
 
     def test_only_folders_with_our_names_go(self):
         for kind, path in (("disks", self.path.parent / ("disks-" + "0" * 16)), ("disks", self.path / "photos"),
@@ -302,6 +443,58 @@ class RecordTests(unittest.TestCase):
         self.home.will_make("disks", path=str(link))
         self.assertFalse(self.clean(disks=True)[0])
         self.assertTrue((photos / "one").exists())
+
+
+class MeterTests(unittest.TestCase):
+    def meter(self, *reports):
+        """What it reads for each report, in GB. Each is {disk: GB written}."""
+        with mock.patch.object(lab, "block_devices", side_effect=[
+                {disk: (written * lab.GB, [size * lab.GB]) for disk, (written, size) in report.items()} for report in reports]):
+            meter = lab.Meter()
+            yield meter
+            for _ in reports[1:]:
+                try:
+                    yield meter.read() / lab.GB
+                except lab.Over as why:
+                    yield str(why)
+
+    def test_a_disk_that_goes_hides_nothing(self):
+        _, first, second = self.meter({1: (0, 500), 2: (500, 1000)}, {1: (4, 500)}, {1: (4, 500), 2: (500, 1000)})
+        self.assertRegex(first, "a disk went away")
+        self.assertEqual(second, first, "it cannot be sure again")
+
+    def test_a_counter_that_falls_hides_nothing(self):
+        _, first, second = self.meter({1: (0, 500), 2: (9, 1000)}, {1: (4, 500), 2: (1, 1000)}, {1: (4, 500), 2: (9, 1000)})
+        self.assertRegex(first, "the counter of a disk went backwards")
+        self.assertEqual(second, first)
+
+    def test_a_disk_that_comes_counts_in_full(self):
+        _, *read = self.meter({1: (7, 500)}, {1: (8, 500), 2: (4, 64)}, {1: (8, 500), 2: (5, 64)})
+        self.assertEqual(read, [5, 6])
+
+    def test_only_our_image_may_go_and_only_at_the_end(self):
+        before, there, gone = {1: (0, 500)}, {1: (2, 500), 7: (2, 24)}, {1: (3, 500)}
+        for leaving, last in ((True, 3), (False, "a disk went away, so nobody knows what was written to it")):
+            steps = self.meter(before, there, there, gone)
+            meter = next(steps)
+            with mock.patch.object(lab, "block_devices", return_value={7: (0, [24 * lab.GB]), 1: (0, [500 * lab.GB])}):
+                meter.adopt({1}, 24 * lab.GB)
+                self.assertRaisesRegex(lab.Failed, "0 fit", meter.adopt, {1, 7}, 24 * lab.GB)
+                self.assertRaisesRegex(lab.Failed, "0 fit", meter.adopt, {1}, 12 * lab.GB)
+            self.assertEqual([next(steps), next(steps)], [2, 2], "counted once, on the disk below")
+            meter.leaving = leaving
+            self.assertEqual(next(steps), last)
+
+    def test_the_mac_reports_each_disk(self):
+        row = {"IORegistryEntryID": 9, "Statistics": {"Bytes (Write)": 5}, "IORegistryEntryChildren": [{"Size": 24}]}
+        for reply, found in (([row, {**row, "IORegistryEntryID": 10}], {9: (5, [24]), 10: (5, [24])}), ([], None),
+                             ([{"IORegistryEntryID": 9}], None), ([row, {"Statistics": {}}], None)):
+            done = subprocess.CompletedProcess([], 0, plistlib.dumps(reply))
+            with self.subTest(reply=reply), mock.patch.object(lab.subprocess, "run", return_value=done):
+                if found:
+                    self.assertEqual(lab.block_devices(), found)
+                else:
+                    self.assertRaises(lab.Over, lab.block_devices)
 
 
 class BridgeTests(unittest.TestCase):

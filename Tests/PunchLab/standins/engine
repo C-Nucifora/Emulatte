@@ -29,8 +29,10 @@ files.mkdir(parents=True, exist_ok=True)
 for name in ("userdata.img", "metadata.img", "misc.img", "frp.img"):
     with open(disks / name, "a") as disk:
         disk.write("boot\n")
-with open(f"/dev/shm/avo.{os.getpid()}.0.1", "w"), open(f"/dev/shm/avo.{os.getpid()}.audio", "w"):
-    pass
+# The second is one that only the engine can know, with a number past any guess.
+memory = [f"avo.{os.getpid()}.audio", f"avo.{os.getpid()}.3.70000"]
+for name in memory:
+    Path("/dev/shm", name).touch()
 with open(os.environ["COMMANDS"] + ".engines", "a") as log:
     log.write(f"{os.getpid()}\n")
 environment = {**os.environ, "PATH": f"{HERE}/guest:{os.environ['PATH']}", "TOKEN": token, "ENGINE": str(os.getpid())}
@@ -88,7 +90,9 @@ def control(connection):
             stream.write("ok cpu0.mmio=1 disk.flushes=2 disk.discards=5 disk.punched_bytes=4096 "
                          f"disk.punch_errors={errors} disk.punch_unsupported=0 disk.punch_us=9 disk.punch_max_us=3\n")
             return
-        stream.write("ok\n")
+        assert line == "subscribe none", "nobody may watch a display"
+        stream.write(f"ok\naudio playback 1 shm:/{memory[0]}\n")
+        stream.write(f"frames 3 70000 64 64 256 0 shm:/{memory[1]}\n")
         full = False
         while True:
             now = any(instance.parent.glob("filler-*"))
