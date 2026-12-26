@@ -106,7 +106,7 @@ final class ControlsEditorWindow: NSObject, NSWindowDelegate, NSMenuItemValidati
   }
 
   var document: ProfileDocument { model.document }
-  var isRecording: Bool { model.recording != nil }
+  var recording: MacroRecording? { model.recording }
 
   private var canEdit: Bool {
     window.isKeyWindow && model.recording == nil && document.pending == nil
