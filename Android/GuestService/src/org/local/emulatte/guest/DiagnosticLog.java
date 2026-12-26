@@ -3,12 +3,14 @@ package org.local.emulatte.guest;
 import android.app.ActivityOptions;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.os.Binder;
 import android.os.Bundle;
 import android.os.Parcel;
 import android.os.RemoteException;
 import android.os.SystemClock;
+import android.provider.Settings;
 import android.system.ErrnoException;
 import android.system.Os;
 import android.system.OsConstants;
@@ -26,6 +28,7 @@ final class DiagnosticLog extends Binder {
     private static final int LIMIT = 512 * 1024;
     private static final int CHUNK = 32 * 1024;
     private static final String OK = "{\"v\":1,\"ok\":true}";
+    private static final LogRequests REQUESTS = new LogRequests();
     private final long mDeadline = SystemClock.elapsedRealtime() + 60_000;
     private final Context mContext;
     private final FileInputStream mIn;
@@ -41,6 +44,29 @@ final class DiagnosticLog extends Binder {
 
     static void send(Context context, FileInputStream in) throws RequestException {
         requireUnlocked(context);
+        SharedPreferences prefs = context.createDeviceProtectedStorageContext()
+                .getSharedPreferences("diagnostics", Context.MODE_PRIVATE);
+        int boot = Settings.Global.getInt(context.getContentResolver(), Settings.Global.BOOT_COUNT, -1);
+        if (boot < 0) {
+            throw unavailable();
+        }
+        REQUESTS.run(new LogRequests.Record() {
+            @Override
+            public long read() {
+                return prefs.getInt("boot", -1) == boot ? prefs.getLong("next", 0) : 0;
+            }
+
+            @Override
+            public boolean save(long uptime) {
+                return prefs.edit().putInt("boot", boot).putLong("next", uptime).commit();
+            }
+        }, SystemClock::uptimeMillis, android.os.Process.getStartUptimeMillis(),
+                readerFinished -> collect(context, in, readerFinished));
+    }
+
+    private static void collect(Context context, FileInputStream in, Runnable readerFinished)
+            throws RequestException {
+        requireUnlocked(context);
         PackageManager pm = context.getPackageManager();
         try {
             int uid = pm.getPackageUid(READER, 0);
@@ -55,7 +81,7 @@ final class DiagnosticLog extends Binder {
                     .putExtras(extras);
             context.startActivity(intent, ActivityOptions.makeBasic()
                     .setLaunchDisplayId(Display.DEFAULT_DISPLAY).toBundle());
-            byte[] log = request.await();
+            byte[] log = request.await(readerFinished);
             request.stream(log);
         } catch (PackageManager.NameNotFoundException | RuntimeException e) {
             throw unavailable();
@@ -119,13 +145,18 @@ final class DiagnosticLog extends Binder {
         return true;
     }
 
-    private synchronized byte[] await() throws RequestException {
+    private synchronized byte[] await(Runnable readerFinished) throws RequestException {
         try {
             while (!mDone) {
                 wait(Math.min(remaining(), 500));
             }
+            if (mLog == null) {
+                throw unavailable();
+            }
+            // Only a valid final size confirms that the reader finished, even for an empty log.
+            readerFinished.run();
             remaining();
-            if (mLog == null || mLog.size() == 0) {
+            if (mLog.size() == 0) {
                 throw unavailable();
             }
             return mLog.toByteArray();

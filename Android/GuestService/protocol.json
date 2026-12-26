@@ -135,7 +135,7 @@
     },
     "diagnostics.log": {
       "reply_bytes": true,
-      "codes": ["locked"],
+      "codes": ["locked", "log_cooldown"],
       "lock": "unlocked"
     },
     "file.export": {
