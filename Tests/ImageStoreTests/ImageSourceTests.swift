@@ -130,7 +130,7 @@ struct ImageSourceTests {
     let refused = await #expect(throws: ImageStoreError.self) { try await store.install(from: base) }
     #expect(refused == .insufficientSpace(required: offer.spaceBytes, available: 0))
     var settings = RuntimeConfiguration()
-    settings.dataSizeGiB = 32
+    settings.storageGB = 32
     let task = model.install(settings: settings) { images, selection, updated in
       settings.images = images
       settings.selection = selection
@@ -311,7 +311,7 @@ struct ImageSourceTests {
     }
     #expect(stale == nil)
     var invalid = settings
-    invalid.dataSizeGiB = Int.max
+    invalid.storageGB = Int.max
     var refreshed = false
     await notice.install(settings: invalid, onFailure: {
       #expect(!notice.installing && notice.offer == nil)
@@ -386,7 +386,7 @@ struct ImageSourceTests {
     let offer = try #require(try await next.check(instance: before).offer)
     #expect(offer.isUpdate)
     let (events, sink) = AsyncStream.makeStream(of: ImageProgress.self)
-    let updated = try await next.install(offer, dataSizeGiB: 1, tools: tools, progress: sink)
+    let updated = try await next.install(offer, storageGB: 1, tools: tools, progress: sink)
     for await _ in events {}
     #expect(updated == selection)
     #expect(await !changed.requests.chunks.isEmpty)
@@ -425,7 +425,7 @@ struct ImageSourceTests {
     let next = try source(fixture, server)
     let offer = try #require(try await next.check(instance: before).offer)
     let (_, progress) = AsyncStream.makeStream(of: ImageProgress.self)
-    _ = try await next.install(offer, dataSizeGiB: 1, tools: tools, progress: progress)
+    _ = try await next.install(offer, storageGB: 1, tools: tools, progress: progress)
     try FileManager.default.removeItem(at: next.images)
     try InstanceRecord.update(in: before.folder) { $0.waiting = nil }
     let missing = try tools.snapshot(of: selected.id, known: next.knownReleases)
@@ -616,7 +616,7 @@ struct ImageSourceTests {
     let tools = try simulated(fixture, original, selection)
     let (_, sink) = AsyncStream.makeStream(of: ImageProgress.self)
     let error = await #expect(throws: PlayerError.self) {
-      try await next.install(offer, dataSizeGiB: 1, tools: tools, progress: sink)
+      try await next.install(offer, storageGB: 1, tools: tools, progress: sink)
     }
     #expect(error?.message.contains("Check for updates again") == true)
     #expect(try InstanceRecord.read(in: first.folder) == first.record)
@@ -645,9 +645,9 @@ struct ImageSourceTests {
     let model = ImageSourceModel(source: source)
     await model.check(instance: nil)
     var settings = RuntimeConfiguration()
-    settings.dataSizeGiB = Int.max
+    settings.storageGB = Int.max
     await model.install(settings: settings) { _, _, _ in Issue.record("Accepted the disk") }?.value
-    #expect(model.message?.contains("whole number of GiB") == true)
+    #expect(model.message?.contains("64, 128, 256 or 512 GB") == true)
 
     let lock = try SessionLock(support: source.support)
     var refreshed = false

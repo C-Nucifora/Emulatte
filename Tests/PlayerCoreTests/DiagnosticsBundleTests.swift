@@ -89,6 +89,32 @@ struct DiagnosticsBundleTests {
     }
   }
 
+  @Test func onlyTheSelectedInstancesReportedDiskSizeGoesIntoDiagnostics() async throws {
+    try await withTemporaryFolder { root in
+      let record = InstanceRecord(name: "Old disk")
+      let snapshot = InstanceSnapshot(
+        folder: InstanceStore(support: root).directory(record.id), record: record,
+        state: try InstanceState(line: InstanceStateTests.confirmed()), engine: [], developerEngine: false)
+      var settings = RuntimeConfiguration()
+      settings.storageGB = 32
+      for (index, id) in [record.id, UUID(), record.id].enumerated() {
+        settings.selection = InstanceSelection(id: id)
+        var bundle = DiagnosticsBundle(settings: settings, snapshot: index == 2 ? nil : snapshot)
+        bundle.support = root
+        let folder = root.appending(path: "report-\(index)")
+        try await bundle.collect(in: folder)
+        let data = try Data(contentsOf: folder.appending(path: "engine.json"))
+        let engine = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        if index == 0 {
+          #expect(engine["data-size"] as? Int64 == 68_719_476_736)
+        } else {
+          #expect(engine["data-size"] == nil)
+        }
+        #expect(try !contents(folder, "runtime.json").contains("storageGB"))
+      }
+    }
+  }
+
   @Test func engineExitSurvivesAnotherStart() async throws {
     try await withTemporaryFolder { root in
       var settings = RuntimeConfiguration()

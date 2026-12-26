@@ -7,7 +7,6 @@ private let instanceStore = InstanceStore(support: PlayerPaths.support)
 
 public struct RuntimeConfiguration: Codable, Equatable, Sendable {
   public enum Mode: String, Codable, Sendable { case managed, attach }
-  public static let suggestedDataSizeGiB = 64
   public static let standardEngineName = "avo-vmm"
   public static let developerEngineName = "avo-vmm-dev"
   public static let acceptedEngineNames: Set<String> = [standardEngineName, developerEngineName]
@@ -29,12 +28,12 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
   }
   /// The instance that starts. Nil makes a new one.
   public var selection: InstanceSelection?
-  private var requestedSizeGiB: Int?
-  /// For an instance that has yet to start. The engine reads it at the first
-  /// start only, and says how large the disk of an existing instance is.
-  public var dataSizeGiB: Int {
-    get { requestedSizeGiB ?? Self.suggestedDataSizeGiB }
-    set { requestedSizeGiB = newValue }
+  private var requestedStorageGB: Int?
+  /// Android's total for a new instance. Older saved GiB choices described
+  /// the data disk alone. Existing disks always keep the engine's size.
+  public var storageGB: Int {
+    get { requestedStorageGB ?? AndroidStorage.suggestedGB }
+    set { requestedStorageGB = newValue }
   }
   public var renderer: URL?
   private var software: Bool?
@@ -80,7 +79,7 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
     }
   }
 
-  public static var availableInstanceSpaceGiB: Int? { instanceStore.availableSpaceGiB }
+  public static var availableInstanceSpaceBytes: Int64? { instanceStore.availableSpaceBytes }
 
   public static var maximumCPUs: Int? {
     #if arch(arm64)
@@ -157,7 +156,7 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
       throw PlayerError("Choose the folder containing the Android images.")
     }
     if let images, !images.isFileURL { throw PlayerError("Choose an image folder on this Mac.") }
-    try InstanceStore.validateDataSize(dataSizeGiB)
+    try AndroidStorage.validate(storageGB)
     let renderer = rendererFolder(with: bundled)
     var code = [engine]
     var layers: URL?
@@ -244,7 +243,7 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
         selection, images: images, files: files, tools: tools, source: source,
         cameraAuthorized: cameraAuthorized)
     }
-    try InstanceStore.validateDataSize(dataSizeGiB)
+    try AndroidStorage.validate(storageGB)
     var made = try instanceStore.create(release: nil)
     do {
       return try plan(
@@ -285,6 +284,7 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
       throw PlayerError(message, damagedInstance: instance)
     }
     var first: [String] = []
+    var disk: AndroidStorage?
     if snapshot.state.kind == .none {
       // Only a first start reads the images, the label and the size.
       guard let images, FileManager.default.fileExists(atPath: images.path) else {
@@ -297,6 +297,7 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
         throw PlayerError(
           "The downloaded Android release changed before its first start. Check for updates and choose the release to install.")
       }
+      disk = try AndroidStorage(totalGB: storageGB, systemBytes: SystemImageSize.read(in: images))
       snapshot = try tools.willInstall(release.map { InstanceRecord.Release($0) }, in: snapshot)
       recorded(snapshot.record.release)
       if let label = InstanceEngine.label(release?.identity) { first = ["--label", label] }
@@ -330,6 +331,9 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
     }
     // The command still takes IMAGES for an installed instance but ignores it.
     let images = images ?? instance
+    // The command also takes a positive GiB count on restarts. The engine
+    // ignores it then, even for an old disk with no reported length.
+    let dataSizeGiB = disk?.dataGiB ?? max(1, (snapshot.state.dataSize ?? 0) >> 30)
     var arguments = [
       "cuttlefish", images.path, "--runtime", runtime.path, "--instance", instance.path,
       "--data-size-gib", String(dataSizeGiB),
@@ -346,6 +350,9 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
       arguments += try files.boot.arguments(in: runtime)
       log = try EngineLog(folder: instance)
       let output = try log.handle()
+      if let diagnostic = disk?.diagnostic {
+        try? output.write(contentsOf: Data((diagnostic + "\n").utf8))
+      }
       process.standardOutput = output
       process.standardError = output
     } catch {

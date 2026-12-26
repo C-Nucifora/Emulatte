@@ -174,9 +174,13 @@ An image set says in `init_boot.img` how it behaves, such as `behaviour=refuse`.
   A launcher that stays is sampled, and the sample is in the artifact.
   The driver captures only the named simulator windows, even on timeout.
 * **A first install.** Download Android makes a folder with `Instance.json` and
-  no disks. The first start makes one `disks-<n>` folder of 64 GiB. The engine's
-  label and the app's record both name release 1. The app keeps no copy of the
-  images in the instance.
+  no disks. The default is 64 GB in Android. These simulated images have no
+  system size in their metadata, so the app allows 2,000,000,000 bytes for
+  it and 1,000,000,000 bytes for updates. The app asks for a 56 GiB data
+  disk. The test checks the file size and one line in `engine.log` before
+  and after the update. The engine's label and
+  the app's record both name release 1. The app keeps no copy of the images
+  in the instance.
 * **An update that is confirmed.** Check for Updates and Install Update download
   release 2, run `update` and start Android. The guest answers `image.info` with
   the new fingerprint, the app sends one `update-confirm`, and the old folder goes.

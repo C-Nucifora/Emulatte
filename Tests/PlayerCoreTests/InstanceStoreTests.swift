@@ -891,7 +891,7 @@ struct InstanceStoreTests {
 
   @Test func freeSpaceIsKnownBeforeTheFirstInstance() throws {
     try withStore { store in
-      let free = try #require(store.availableSpaceGiB)
+      let free = try #require(store.availableSpaceBytes)
       #expect(free >= 0)
       #expect(!FileManager.default.fileExists(atPath: store.support.path))
     }
@@ -928,30 +928,25 @@ struct InstanceStoreTests {
     @Test func settingsNameAnInstanceAndChoosingImagesAsksForANewOne() throws {
       var settings = RuntimeConfiguration()
       #expect(settings.mode == .managed && settings.images == nil && settings.selection == nil)
-      #expect(settings.dataSizeGiB == 64 && !settings.isConfigured)
-      settings.dataSizeGiB = 96
+      #expect(settings.storageGB == 64 && !settings.isConfigured)
+      settings.storageGB = 128
       settings.selection = InstanceSelection(id: UUID())
       let restored = try JSONDecoder().decode(
         RuntimeConfiguration.self, from: try JSONEncoder().encode(settings))
-      #expect(restored.selection == settings.selection && restored.dataSizeGiB == 96)
+      #expect(restored.selection == settings.selection && restored.storageGB == 128)
       settings.images = URL(filePath: "/tmp/images")
-      #expect(settings.selection == nil && settings.dataSizeGiB == 96)
+      #expect(settings.selection == nil && settings.storageGB == 128)
     }
 
     @Test func settingsFromBeforeThisLayoutStillOpen() throws {
       let id = UUID()
       let saved = """
         {"mode":"managed","cpus":6,"memoryMiB":4096,"displayWidth":720,"displayHeight":1280,
-         "refreshRate":60,"selection":{"id":"\(id.uuidString)","dataSizeGiB":32,"digest":"abc"}}
+         "refreshRate":60,"requestedSizeGiB":96,"selection":{"id":"\(id.uuidString)","dataSizeGiB":32,"digest":"abc"}}
         """
       let settings = try JSONDecoder().decode(RuntimeConfiguration.self, from: Data(saved.utf8))
       #expect(settings.selection == InstanceSelection(id: id) && settings.cpus == 6)
+      #expect(settings.storageGB == 64)
     }
   #endif
-
-  @Test func dataSizesMustFitAFile() {
-    #expect(throws: PlayerError.self) { try InstanceStore.validateDataSize(0) }
-    #expect(throws: PlayerError.self) { try InstanceStore.validateDataSize(Int.max) }
-    #expect(throws: Never.self) { try InstanceStore.validateDataSize(64) }
-  }
 }

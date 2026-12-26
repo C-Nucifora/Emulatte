@@ -118,9 +118,9 @@
         var badDataSize = RuntimeConfiguration()
         badDataSize.executable = developer
         badDataSize.images = images
-        badDataSize.dataSizeGiB = 0
+        badDataSize.storageGB = 0
         expectRejection(
-          "Choose a positive whole number of GiB that fits a 64-bit file size."
+          "Choose 16, 32, 64, 128, 256 or 512 GB for Android."
         ) { try badDataSize.validate() }
       }
     }
