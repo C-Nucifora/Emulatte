@@ -5,6 +5,7 @@ import EngineClient
 @MainActor
 public protocol InputAccessibility: AnyObject {
   var roots: [NSAccessibilityElement] { get }
+  var truncated: Bool { get }
   var focusedElement: NSAccessibilityElement? { get }
   func hitTest(_ point: NSPoint) -> NSAccessibilityElement?
   func inputFocusLost()
@@ -99,6 +100,16 @@ public final class InputView: NSView, NSMenuItemValidation {
 
   public override func accessibilityRole() -> NSAccessibility.Role? {
     guestAccessibility == nil ? super.accessibilityRole() : .group
+  }
+
+  public override func accessibilityRoleDescription() -> String? {
+    // The only root may have fallen beyond the snapshot limit. In that
+    // case the host is the only reachable element that can carry the warning.
+    guard let tree = guestAccessibility, tree.truncated, tree.roots.isEmpty else {
+      return super.accessibilityRoleDescription()
+    }
+    let role = NSAccessibility.Role.group.description(with: nil)
+    return role.map { "incomplete " + $0 } ?? "incomplete"
   }
 
   public override func accessibilityChildren() -> [Any]? {

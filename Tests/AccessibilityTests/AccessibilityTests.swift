@@ -30,6 +30,18 @@ struct AccessibilityTests {
     return try JSONDecoder().decode(GuestAccessibilitySnapshot.self, from: Data(json.utf8))
   }
 
+  @Test func anOmittedRootLeavesOnlyTheHostToReportTruncation() throws {
+    let tree = makeTree()
+    let nodes = (1...6001).map {
+      #"{"id":\#($0),"role":"group","bounds":[0,0,8,8],"children":[]}"#
+    }.joined(separator: ",")
+    tree.apply(try snapshot(nodes, roots: [6001], focus: 6001))
+    #expect(tree.truncated && tree.roots.isEmpty)
+    #expect(tree.focusedElement == nil)
+    tree.apply(try snapshot("", roots: [], seq: 2))
+    #expect(!tree.truncated)
+  }
+
   @Test(arguments: ["textField", "textArea"])
   func protectsPartialValuesWhileKeepingSelection(role: String) throws {
     let tree = makeTree()
