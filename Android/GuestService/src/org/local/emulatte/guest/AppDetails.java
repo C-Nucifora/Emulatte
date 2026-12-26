@@ -1,6 +1,7 @@
 package org.local.emulatte.guest;
 
 import android.Manifest;
+import android.app.LocaleConfig;
 import android.app.usage.StorageStats;
 import android.app.usage.StorageStatsManager;
 import android.content.Context;
@@ -8,7 +9,9 @@ import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.os.LocaleList;
 import android.os.Process;
+import android.util.FeatureFlagUtils;
 import android.util.JsonWriter;
 
 import java.io.IOException;
@@ -41,8 +44,10 @@ final class AppDetails {
                 .name("system").value(AppPackages.isSystem(app))
                 .name("enabled").value(app.enabled);
 
+        var activities = apps.launcherActivities(packageName);
+        json.name("languageSettings").value(!activities.isEmpty() && offersLanguages(context, app));
         json.name("activities").beginArray();
-        for (ResolveInfo activity : apps.launcherActivities(packageName)) {
+        for (ResolveInfo activity : activities) {
             json.beginObject()
                     .name("activity").value(activity.activityInfo.name)
                     .name("label").value(activity.loadLabel(packages).toString())
@@ -63,6 +68,34 @@ final class AppDetails {
         }
         json.endArray();
         storage(context, app, json);
+    }
+
+    // Follow Android 17 Settings' AppLocaleUtil. The stock image has no disallowed packages.
+    private static boolean offersLanguages(Context context, ApplicationInfo app) {
+        if (app.isSignedWithPlatformKey()) {
+            return false;
+        }
+        try {
+            Context target = context.createPackageContext(app.packageName, 0);
+            LocaleConfig config;
+            try {
+                config = new LocaleConfig(target);
+            } catch (SecurityException denied) {
+                // Other installers' runtime overrides can require READ_APP_SPECIFIC_LOCALES.
+                config = LocaleConfig.fromContextIgnoringOverride(target);
+            }
+            LocaleList locales = config.getStatus() == LocaleConfig.STATUS_SUCCESS
+                    ? config.getSupportedLocales() : null;
+            if (locales != null) {
+                return !locales.isEmpty();
+            }
+            return !FeatureFlagUtils.isEnabled(context,
+                    FeatureFlagUtils.SETTINGS_APP_LOCALE_OPT_IN_ENABLED)
+                    && target.getAssets().getNonSystemLocales().length > 0;
+        } catch (PackageManager.NameNotFoundException | RuntimeException e) {
+            // Missing or malformed resources must not hide the rest of App Info.
+            return false;
+        }
     }
 
     private static void storage(Context context, ApplicationInfo app, JsonWriter json)

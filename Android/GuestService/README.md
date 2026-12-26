@@ -154,7 +154,7 @@ Do not half-close a connection during an operation. The guest treats it as a dis
 | `uninstall` | `package` | none |
 | `app.info` | `package` | see [App details](#app-details) |
 | `app.stop` | `package` | none |
-| `app.settings` | `package`, `display` | none |
+| `app.settings` | `package`, `display`, optional `page` | none |
 | `app.clear.request` | `package`, `display` | none. A person finishes it in Android. |
 | `settings.open` | `page`, `display` | none |
 | `obb.list` | `package` | `files` as `{name, size}`, `free` |
@@ -301,6 +301,7 @@ These checks cannot rule out a race. The connection can close just after a check
 | `targetSdk`, `minSdk` | Integers. |
 | `system` | True if the app came with Android, updated or not. `uninstall` refuses these. |
 | `enabled` | False if the whole app is disabled. |
+| `languageSettings` | Whether the app offers a language choice. Optional. Older guests omit it. |
 | `activities` | Launcher activities as `{activity, label}`, the same set that `list` reports. It can be empty. |
 | `permissions` | Requested permissions as `{name, granted}`. `granted` is Android's permission grant. It does not show the separate on or off switches that some special access has. |
 | `storage` | `{appBytes, dataBytes, cacheBytes}`. `dataBytes` includes `cacheBytes`. Android keeps these figures with some delay. Optional. |
@@ -344,6 +345,10 @@ Android finishes foreground activities and stops the app's processes. The packag
 ```
 
 `display` takes the same IDs as `launch`. Each request opens a new task, so an earlier page stays where it is. The reply comes once Android accepts `startActivity()`. The guest does not learn what the user does on the page. Opening it needs no permission beyond the one for background starts.
+
+With `"page":"language"`, `app.settings` opens [Android's language picker](https://android.googlesource.com/platform/packages/apps/Settings/+/refs/tags/android-17.0.0_r2/AndroidManifest.xml) for the app. It sends `android.settings.APP_LOCALE_SETTINGS` with a `package:` URI. The guest refuses other page names.
+
+App Info shows Language only when `languageSettings` is true. The guest follows [Android 17's checks](https://android.googlesource.com/platform/packages/apps/Settings/+/refs/tags/android-17.0.0_r2/src/com/android/settings/applications/AppLocaleUtil.java) for launcher entries, the platform signature and supported locales. The stock image has an empty exclusion list. If Android denies access to a runtime locale override, the guest checks the app's packaged configuration instead.
 
 `settings.open` does the same for one of these general pages. Any other `page` is refused.
 

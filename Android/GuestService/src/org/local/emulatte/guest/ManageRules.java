@@ -37,6 +37,17 @@ final class ManageRules {
         }
     }
 
+    /** Only app pages take a package URI. */
+    static String appSettingsAction(Object page) throws RequestException {
+        if (page == null) {
+            return "android.settings.APPLICATION_DETAILS_SETTINGS";
+        }
+        if ("language".equals(page)) {
+            return "android.settings.APP_LOCALE_SETTINGS";
+        }
+        throw new RequestException("unknown app settings page");
+    }
+
     /** The settings pages the Mac may open, as the Android actions that Settings declares. */
     static String settingsAction(String page) throws RequestException {
         return switch (page) {
