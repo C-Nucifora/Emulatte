@@ -115,6 +115,19 @@ Nobody should need Android's own screen before opening an app. The product sets 
 - **USB.** The same absent-hardware file withdraws USB host mode, since the engine has no USB controller. Cuttlefish declares no USB accessory feature either, so Android does not start its USB service and apps get `null` for `UsbManager`.
 - **Keyboard.** [Two files](keyboard/README.md) make Emulatte Keyboard, the guest service's input method, the only one Android finds and put it on whichever display has the editor. `emulatte-keyboard.xml` turns off the input method in AOSP's keyboard package. `display_settings.xml` gives every app display a local IME policy, which is how the service learns which Mac window an editor belongs to. Typing then follows the Mac's layout and input methods. Without them Android keeps its own keyboard and the Mac sends raw keys.
 
+### Java heap by guest memory
+
+The [engine](https://github.com/nizwar/avo/blob/8758854f168bcc1f13e9988e3177d2f03407994a/engine/hvf/vmm/src/cuttlefish.rs#L234) reports the guest's memory in MiB with an `MB` suffix. The [init rules](init/init.emulatte-heap.rc) match each whole GiB from 6 through 16, including `8192MB` and `9216MB`. Every other value, including `4096MB`, fractional GiB, sizes above 16 GiB and a missing property, keeps the [product defaults](aosp_player_cf_arm64.mk).
+
+| AOSP phone profile | Start | Ordinary app limit | Large heap limit | Target utilisation | Minimum free | Maximum free |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| [4096](https://android.googlesource.com/platform/frameworks/native/+/refs/tags/android-17.0.0_r2/build/phone-xhdpi-4096-dalvik-heap.mk) | 8 MiB | 192 MiB | 512 MiB | 0.6 | 8 MiB | 16 MiB |
+| [6144](https://android.googlesource.com/platform/frameworks/native/+/refs/tags/android-17.0.0_r2/build/phone-xhdpi-6144-dalvik-heap.mk) | 16 MiB | 256 MiB | 512 MiB | 0.5 | 8 MiB | 32 MiB |
+
+Android [imports boot properties](https://android.googlesource.com/platform/system/core/+/refs/tags/android-17.0.0_r2/init/property_service.cpp#1404) before `early-init`. That event queues the heap change before [late-init queues Zygote](https://android.googlesource.com/platform/system/core/+/refs/tags/android-17.0.0_r2/rootdir/init.rc#484). The free space values guide garbage collection. Android does not reserve the full limit for every app.
+
+After a cold boot, check `adb shell getprop ro.boot.ddr_size` and `adb shell getprop | grep dalvik.vm.heap`. Compare an app's `ActivityManager.getMemoryClass()` and `getLargeMemoryClass()` with the table.
+
 ### Bluetooth
 
 The engine gives Android no Bluetooth controller. Android gets an adapter that is always off.

@@ -1,0 +1,41 @@
+# Avo writes the MiB count with an MB suffix. Match whole GiB only.
+# early-init queues the profile before late-init queues zygote-start.
+on early-init && property:ro.boot.ddr_size=6144MB
+    trigger emulatte-heap-6144
+
+on early-init && property:ro.boot.ddr_size=7168MB
+    trigger emulatte-heap-6144
+
+on early-init && property:ro.boot.ddr_size=8192MB
+    trigger emulatte-heap-6144
+
+on early-init && property:ro.boot.ddr_size=9216MB
+    trigger emulatte-heap-6144
+
+on early-init && property:ro.boot.ddr_size=10240MB
+    trigger emulatte-heap-6144
+
+on early-init && property:ro.boot.ddr_size=11264MB
+    trigger emulatte-heap-6144
+
+on early-init && property:ro.boot.ddr_size=12288MB
+    trigger emulatte-heap-6144
+
+on early-init && property:ro.boot.ddr_size=13312MB
+    trigger emulatte-heap-6144
+
+on early-init && property:ro.boot.ddr_size=14336MB
+    trigger emulatte-heap-6144
+
+on early-init && property:ro.boot.ddr_size=15360MB
+    trigger emulatte-heap-6144
+
+on early-init && property:ro.boot.ddr_size=16384MB
+    trigger emulatte-heap-6144
+
+# phone-xhdpi-6144-dalvik-heap.mk keeps heapsize and heapminfree unchanged.
+on emulatte-heap-6144
+    setprop dalvik.vm.heapstartsize 16m
+    setprop dalvik.vm.heapgrowthlimit 256m
+    setprop dalvik.vm.heaptargetutilization 0.5
+    setprop dalvik.vm.heapmaxfree 32m
