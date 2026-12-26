@@ -49,9 +49,9 @@ struct Storage {
   static let maxRecord = 24 << 20
 
   let root: URL
-  var stage: URL { root.appending(path: "Staging") }
-  var current: URL { root.appending(path: "Images") }
-  var cache: URL { root.appending(path: "Chunks") }
+  var stage: URL { ImageFiles.Folder.stage.url(in: root) }
+  var current: URL { ImageFiles.Folder.current.url(in: root) }
+  var cache: URL { ImageFiles.Folder.cache.url(in: root) }
 
   func chunkURL(_ chunk: Manifest.Chunk) -> URL {
     cache.appending(path: chunk.digest + ".xz")
@@ -113,7 +113,7 @@ struct Storage {
       throw ImageStoreError.storage
     }
     guard info.st_mode & S_IFMT == S_IFDIR else { throw ImageStoreError.untrustedRecord }
-    let url = current.appending(path: "installed.json")
+    let url = current.appending(path: ImageFiles.record)
     guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
       info.st_size <= Self.maxRecord
     else { throw ImageStoreError.untrustedRecord }
@@ -367,7 +367,7 @@ struct Storage {
   }
 
   func save(_ record: Data) throws {
-    let file = try openPartial(stage.appending(path: "installed.json"))
+    let file = try openPartial(stage.appending(path: ImageFiles.record))
     defer { try? file.close() }
     try file.write(contentsOf: record)
     try file.synchronize()
