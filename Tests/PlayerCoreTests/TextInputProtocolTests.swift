@@ -423,9 +423,12 @@
 
     // Write on behalf of the fake guest while its own thread reads the next operation.
     private func reply(_ guest: GuestConnection, _ body: String) async throws {
-      try await withCheckedThrowingContinuation { continuation in
-        DispatchQueue.global().async {
-          continuation.resume(with: Result { try guest.reply(body) })
+      // On timeout withGuest shuts down the socket, releasing a blocked send.
+      try await bounded {
+        try await withCheckedThrowingContinuation { continuation in
+          Thread.detachNewThread {
+            continuation.resume(with: Result { try guest.reply(body) })
+          }
         }
       }
     }
