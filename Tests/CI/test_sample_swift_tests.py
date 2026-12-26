@@ -1,13 +1,19 @@
 """Exercise the Mac test observer without requiring Swift or sample."""
 
+from contextlib import redirect_stderr
+import io
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import MagicMock, patch
 
 TOOLS = Path(__file__).resolve().parents[2] / "Tools"
+sys.path.insert(0, str(TOOLS))
+import sample_swift_tests as observer
 
 
 class SampleSwiftTests(unittest.TestCase):
@@ -30,7 +36,7 @@ class SampleSwiftTests(unittest.TestCase):
         return subprocess.run(
             [sys.executable, "-B", "-c", driver, sys.executable, "-c", script],
             cwd=TOOLS, capture_output=True, text=True,
-            env=dict(os.environ, PATH=f"{self.tools}:{os.environ['PATH']}"),
+            env=dict(os.environ, PATH=str(self.tools)),
         )
 
     def test_quiet_failure_samples_each_helper_once(self):
@@ -56,7 +62,7 @@ class SampleSwiftTests(unittest.TestCase):
 
     def test_sampler_failure_does_not_fail_tests_or_repeat_forever(self):
         self.tool("sample", 'echo "unavailable $1" >&2\n'
-                  'python3 -c "import time; print(time.monotonic())"\nexit 1')
+                  f'{shlex.quote(sys.executable)} -c "import time; print(time.monotonic())"\nexit 1')
         result = self.observe("import time; time.sleep(1.3)", interval=0.2)
         self.assertEqual(result.returncode, 0, result.stderr)
         for pid in (123, 456):
@@ -67,13 +73,40 @@ class SampleSwiftTests(unittest.TestCase):
     def test_stuck_diagnostics_time_out_without_stopping_tests(self):
         for tool in ("sample", "pgrep"):
             with self.subTest(tool=tool):
-                self.tool(tool, "exec sleep 4")
-                result = self.observe("import time; time.sleep(0.9); print('done'); raise SystemExit(19)",
-                                      setup="observer.TOOL_TIMEOUT = 0.1")
-                self.assertEqual(result.returncode, 19)
-                self.assertEqual(result.stdout, "done\n")
-                self.assertIn("timed out", result.stderr)
-                self.assertIn(tool, result.stderr)
+                # Neither tool starts a process. Only the stuck tool advances
+                # the clock, by exactly the timeout passed to communicate.
+                processes = {name: MagicMock() for name in ("tests", "pgrep", "sample")}
+                for process in processes.values():
+                    process.__enter__.return_value = process
+                processes["tests"].poll.return_value = None
+                processes["tests"].wait.return_value = 19
+                processes["tests"].stdout.read1.return_value = b""
+                processes["pgrep"].communicate.return_value = (b"123\n", b"")
+                clock = MagicMock()
+                clock.monotonic.return_value = 0
+
+                def stall(timeout):
+                    clock.monotonic.return_value += timeout
+                    processes["tests"].poll.return_value = 19
+                    raise subprocess.TimeoutExpired(tool, timeout)
+
+                # Finish the observer before the test command reports EOF.
+                def inline_thread(target, daemon):
+                    return MagicMock(start=target)
+
+                processes[tool].communicate.side_effect = stall
+                errors = io.StringIO()
+                with patch.object(observer, "time", clock), patch.object(observer, "TOOL_TIMEOUT", 0.1), \
+                     patch.object(subprocess, "Popen", side_effect=lambda cmd, **kw: processes[cmd[0]]), \
+                     patch.object(observer.threading, "Thread", inline_thread), \
+                     patch.object(observer.select, "select", return_value=([1], [], [])), redirect_stderr(errors):
+                    status = observer.run(["tests"], quiet=0, interval=0)
+                self.assertEqual(status, 19)
+                processes["tests"].kill.assert_not_called()
+                processes[tool].kill.assert_called_once()
+                processes[tool].communicate.assert_called_once_with(timeout=0.1)
+                self.assertIn("timed out", errors.getvalue())
+                self.assertIn(tool, errors.getvalue())
 
     def test_drain_ends_even_if_a_child_inherits_the_pipe(self):
         result = self.observe(
