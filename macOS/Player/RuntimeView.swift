@@ -596,14 +596,14 @@ private struct AndroidImageSetup: View {
     Section {
       VStack(alignment: .leading, spacing: 10) {
         Text("Choose Android system files").font(.title2.weight(.semibold))
-        Text("This copy of Emulatte can’t download Android.")
+        Text("This build of Emulatte can’t download Android yet.")
         Text(
-          "Choose the folder that contains the Android system files. The guide explains how to prepare them."
+          "Choose the folder that contains the Android system files. The guide shows developers how to prepare these files."
         ).font(.callout).foregroundStyle(.secondary)
         HStack(spacing: 14) {
           Button("Choose Android Folder…", action: chooseFolder)
           .buttonStyle(.borderedProminent).controlSize(.large)
-          Link("Setup guide", destination: Self.guide)
+          Link("Developer guide", destination: Self.guide)
         }
       }
       .fixedSize(horizontal: false, vertical: true)
