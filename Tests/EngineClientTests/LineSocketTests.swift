@@ -66,29 +66,19 @@ struct LineSocketTests {
   }
 
   @Test func aMalformedFeatureReplyFailsTheQuery() async throws {
-    let listener = try openControlSocket(at: path)
-    defer {
-      close(listener)
-      unlink(path)
-    }
-    let control = try EngineControl(socketPath: path)
-    defer { control.close() }
-    let peer = try acceptPeer(listener)
-    defer { close(peer) }
-
-    let query = Task.detached { try await control.features() }
-    defer { query.cancel() }
-    // Don't block a worker that the query or the socket's write queue needs.
-    let command: String = try await withCheckedThrowingContinuation { continuation in
-      Thread.detachNewThread {
-        continuation.resume(with: Result { try readLine(from: peer) })
-      }
-    }
+    let command = try await withControlPeer(
+      at: path,
+      script: { peer in
+        let command = try readLine(from: peer)
+        try writeAll(Data("bad reply\n".utf8), to: peer)
+        return command
+      },
+      test: { control in
+        try await #require(throws: EngineError.protocolViolation(line: "bad reply")) {
+          try await control.features()
+        }
+      })
     #expect(command == "features")
-    try writeAll(Data("bad reply\n".utf8), to: peer)
-    await #expect(throws: EngineError.protocolViolation(line: "bad reply")) {
-      try await query.value
-    }
   }
 
   @Test func aSocketPathNeedsRoomForTheTerminator() {
