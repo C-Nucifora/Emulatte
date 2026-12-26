@@ -1,8 +1,9 @@
 # Emulatte lab tests
 
-This standalone debug APK (`org.local.emulatte.lab`) runs only on development
-images. It is never an image input. The release audit rejects the package even
-if someone renames or signs the APK again.
+The lab app and pacing game are standalone debug APKs for development
+guests. Neither is an image input. The release audit rejects
+`org.local.emulatte.lab` and all packages under `org.local.emulatte.lab.`
+even if someone renames or signs the APKs again.
 
 | Fixture | Purpose |
 | --- | --- |

@@ -144,7 +144,7 @@ def signers(fs, keys):
         for label, file in members:
             if file.suffix == ".apk":
                 package = check_output(["aapt2", "dump", "packagename", file], text=True).strip()
-                if package == "org.local.emulatte.lab":
+                if package == "org.local.emulatte.lab" or package.startswith("org.local.emulatte.lab."):
                     raise ValueError(f"{label} contains the standalone lab fixture")
             signer = packages.certificate(file)
             if signer not in ours:
