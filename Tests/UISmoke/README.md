@@ -340,10 +340,17 @@ from one trace, including input on the wrong display.
   second contact arrives, the key above Tab stops playback. The badge goes
   away and the touch count stays fixed while the engine answers S. The
   driver restores mapping and presses 3. Pace has two taps with a six-second
-  wait. The simulated engine timestamps incoming touches. At 4× the taps
-  should be about 1.5 seconds apart. A gap over one second and under four
-  rules out a skipped wait and normal speed while allowing late display ticks.
-  The game controls unit tests check exact speed factors with a controlled clock.
+  wait. The simulated engine timestamps each touch on receipt. A delayed
+  first tap shortens the measured gap and a delayed second tap lengthens it.
+  The walk requires a gap over 0.25 seconds and under 4 seconds. This checks
+  for faster than normal playback. Both 2× (about 3 seconds) and 4× (about
+  1.5 seconds) pass. The saved file and reopened editor confirm the 4×
+  selection. Unit tests check exact speed factors with a controlled clock.
+* The walk covers typing a repeat count, choosing 4×, saving and reloading,
+  counting the exact runs and stopping with the key above Tab. On a Mac,
+  check how 0.5× and 2× feel, try the repeat stepper, and check how the
+  badge looks and reads with VoiceOver. Also try stopping by switching
+  windows or opening a menu, and check how real games respond.
 * A now taps the profile target. With an editor open, the same key types.
   The simulator identifies the live text connection and display for each editor change.
   The driver puts a `q` in the event for A. The password editor enables secure
