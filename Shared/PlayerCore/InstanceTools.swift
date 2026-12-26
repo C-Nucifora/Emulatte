@@ -75,10 +75,6 @@ public struct InstanceTools: Sendable {
     }
   }
 
-  package func rename(_ entry: InstanceEntry, to name: String) throws {
-    try store.rename(entry, to: name) { try requireIdle(entry.folder) }
-  }
-
   package func setAside(_ folder: URL) throws {
     _ = try store.setAside(folder) { try requireIdle(folder) }
   }
