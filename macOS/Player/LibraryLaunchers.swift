@@ -270,13 +270,17 @@ extension LibraryModel {
   private func saveLedger(_ ledger: LauncherLedger) -> Bool {
     guard Self.launcherLedger.canReplace else { return false }
     guard let data = try? SavedRecord<LauncherLedger>.ledgerData(ledger) else {
-      error = LibraryFailure(
-        "Couldn’t save the launcher list",
-        "The launcher list was too large. Emulatte left your launchers in place. In Finder, choose Go > Go to Folder… and enter ~/Applications/Emulatte to review them.")
+      reportLargeLedger()
       return false
     }
     UserDefaults.standard.set(data, forKey: Self.ledgerKey)
     return true
+  }
+
+  private func reportLargeLedger() {
+    error = LibraryFailure(
+      "Couldn’t save the launcher list",
+      "The launcher list was too large. Emulatte left your launchers in place. In Finder, choose Go > Go to Folder… and enter ~/Applications/Emulatte to review them.")
   }
 
   /// Nil if there is none or it is damaged. Unlike `launcherLedger` this never saves
@@ -373,12 +377,18 @@ extension LibraryModel {
           })
         },
         keep: { [weak self] gone, updated, snapshot in
-          guard var latest = Self.readableLedger else { return }
-          // One that runs again has its claims from Android.
-          for instance in gone where instance != self?.session.instance?.path {
-            latest.adopt(instance, from: updated, since: snapshot)
+          do {
+            // Not `saveLedger`, which can copy a damaged one to the disk first. This
+            // also runs while the app quits.
+            try SavedRecord<LauncherLedger>.updateReadableLedger(Self.ledgerKey) { latest in
+              // One that runs again has its claims from Android.
+              for instance in gone where instance != self?.session.instance?.path {
+                latest.adopt(instance, from: updated, since: snapshot)
+              }
+            }
+          } catch {
+            self?.reportLargeLedger()
           }
-          self?.saveLedger(latest)
         }))
   }
 
