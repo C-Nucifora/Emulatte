@@ -694,9 +694,41 @@ class TestFetcherOffline(unittest.TestCase):
         with self.assertRaises(fetch.VerificationError):
             fetch.fetch_app(tampered, self.cache_dir)
 
-        # Unsafe OBB filename is rejected.
+        # Unsafe OBB filenames (traversal, control chars/newline, lone surrogate) are rejected.
+        for bad_name in ("../escape.obb", "main.1.pkg\n.obb", "main.1.pkg\r.obb", "main.1.pkg\x7f.obb", "\ud800.obb"):
+            with self.subTest(bad_name=bad_name):
+                with self.assertRaises(fetch.FetchError):
+                    fetch.validate_obb_name(bad_name)
+
+    def test_missing_or_invalid_size_raises_fetch_error_cleanly(self):
+        base = self._entry("nosize", "/good.apk", self.files["/good.apk"])
+        for bad_size in (None, False, True, 0, -5, "123"):
+            entry = dict(base, size=bad_size)
+            with self.subTest(bad_size=bad_size):
+                with self.assertRaises(fetch.FetchError):
+                    fetch.fetch_app(entry, self.cache_dir)
+
+        missing = dict(base)
+        del missing["size"]
         with self.assertRaises(fetch.FetchError):
-            fetch.validate_obb_name("../escape.obb")
+            fetch.fetch_app(missing, self.cache_dir)
+
+        manifest_file = Path(self.tmpdir.name) / "missing_size.json"
+        manifest_file.write_text(json.dumps({"schema_version": 1, "apps": [missing]}), encoding="utf-8")
+        self.assertEqual(fetch.main(["--manifest", str(manifest_file), "--list"]), 1)
+
+        obb_missing_size = self._entry(
+            "obb-nosize",
+            "/good.apk",
+            self.files["/good.apk"],
+            obb={
+                "name": "main.1.org.example.obb_nosize.obb",
+                "url": f"http://127.0.0.1:{self.port}/good.obb",
+                "sha256": hashlib.sha256(self.files["/good.obb"]).hexdigest(),
+            },
+        )
+        with self.assertRaises(fetch.FetchError):
+            fetch.fetch_app(obb_missing_size, self.cache_dir)
 
     def test_stops_a_download_that_passes_its_declared_size(self):
         payload = self.files["/good.apk"]

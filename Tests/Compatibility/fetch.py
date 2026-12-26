@@ -113,10 +113,32 @@ def verify_file(path: Path, expected_size: int, expected_sha256: str) -> None:
         )
 
 
+def _require_nonempty_str(obj: Dict, key: str, label: str) -> str:
+    if not isinstance(obj, dict):
+        raise FetchError(f"Invalid manifest record for {label}")
+    val = obj.get(key)
+    if not isinstance(val, str) or not val.strip():
+        raise FetchError(f"Missing or invalid {key!r} for {label}")
+    return val
+
+
+def _require_positive_int(obj: Dict, key: str, label: str) -> int:
+    if not isinstance(obj, dict):
+        raise FetchError(f"Invalid manifest record for {label}")
+    val = obj.get(key)
+    if not isinstance(val, int) or isinstance(val, bool) or val <= 0:
+        raise FetchError(f"Missing or invalid {key!r} for {label}")
+    return val
+
+
 def target_filename(entry: Dict) -> str:
     """Return the cache filename for a manifest entry."""
-    fmt = entry.get("format", "apk").lstrip(".")
-    return f"{entry['id']}.{fmt}"
+    app_id = _require_nonempty_str(entry, "id", "<entry>")
+    fmt_raw = entry.get("format", "apk")
+    if not isinstance(fmt_raw, str) or not fmt_raw.lstrip("."):
+        raise FetchError(f"Invalid 'format' for {app_id}")
+    fmt = fmt_raw.lstrip(".")
+    return f"{app_id}.{fmt}"
 
 
 def validate_obb_name(name: str) -> str:
@@ -127,16 +149,23 @@ def validate_obb_name(name: str) -> str:
         or not name.endswith(".obb")
         or "/" in name
         or "\\" in name
-        or "\x00" in name
+        or any(ord(ch) < 32 or ord(ch) == 127 for ch in name)
         or name in (".", "..")
-        or len(name.encode("utf-8")) > 255
     ):
+        raise FetchError(f"Invalid OBB filename: {name!r}")
+    try:
+        encoded = name.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise FetchError(f"Invalid OBB filename: {name!r}") from exc
+    if len(encoded) > 255:
         raise FetchError(f"Invalid OBB filename: {name!r}")
     return name
 
 
 def target_obb_filename(entry: Dict) -> Optional[str]:
     """Return the cache filename for an entry's companion OBB, or None."""
+    if not isinstance(entry, dict):
+        raise FetchError("Invalid manifest entry")
     obb = entry.get("obb")
     if obb is None:
         return None
@@ -238,22 +267,28 @@ def fetch_app(
     resolved_cache = ensure_outside_repo(cache_dir, repo_root=repo_root)
     resolved_cache.mkdir(parents=True, exist_ok=True)
 
+    app_id = _require_nonempty_str(entry, "id", "<entry>")
+    url = _require_nonempty_str(entry, "url", app_id)
+    size = _require_positive_int(entry, "size", app_id)
+    sha256 = _require_nonempty_str(entry, "sha256", app_id).lower()
+
     final_path = _fetch_verified_file(
-        entry["url"],
+        url,
         resolved_cache / target_filename(entry),
-        int(entry["size"]),
-        str(entry["sha256"]).lower(),
+        size,
+        sha256,
         timeout=timeout,
     )
 
     obb_name = target_obb_filename(entry)
     if obb_name is not None:
         obb = entry["obb"]
+        obb_label = f"{app_id} obb"
         _fetch_verified_file(
-            obb["url"],
+            _require_nonempty_str(obb, "url", obb_label),
             resolved_cache / obb_name,
-            int(obb["size"]),
-            str(obb["sha256"]).lower(),
+            _require_positive_int(obb, "size", obb_label),
+            _require_nonempty_str(obb, "sha256", obb_label).lower(),
             timeout=timeout,
         )
 
@@ -336,10 +371,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
         if args.list:
             for entry in selected:
-                total_size = int(entry["size"]) + (
-                    int(entry["obb"]["size"]) if isinstance(entry.get("obb"), dict) else 0
-                )
-                print(f"{entry['id']}\t{entry['package_name']}\t{entry['version']}\t{total_size}")
+                app_id = _require_nonempty_str(entry, "id", "<entry>")
+                total_size = _require_positive_int(entry, "size", app_id)
+                if entry.get("obb") is not None:
+                    total_size += _require_positive_int(entry["obb"], "size", f"{app_id} obb")
+                pkg = _require_nonempty_str(entry, "package_name", app_id)
+                ver = _require_nonempty_str(entry, "version", app_id)
+                print(f"{app_id}\t{pkg}\t{ver}\t{total_size}")
             return 0
 
         if not args.cache_dir:
