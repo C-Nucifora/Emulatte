@@ -127,16 +127,16 @@ or keyboard cancels permission. A mouse click still works independently.
 | Android | AppKit |
 | --- | --- |
 | window, group, unknown | AXGroup inside the real Mac window. Window nodes have no actions. |
-| dialog | AXGroup with AXApplicationDialog |
-| button, popup | AXButton, AXPopUpButton |
+| dialog | Modal AXGroup with AXApplicationDialog |
+| button, popup | AXButton, AXPopUpButton with the guest label as its title |
 | checkbox, switch | AXCheckBox, with AXSwitch for a switch |
-| radio, tab, tabs | AXRadioButton, AXRadioButton with AXTabButton, AXTabGroup |
+| radio, tab, tabs | AXRadioButton, AXRadioButton with AXTabButton, AXTabGroup with its tab children in AXTabs |
 | text, heading | AXStaticText with text in AXValue, AXHeading with text in AXTitle and no level |
 | textField, textArea | AXTextField, AXTextArea with AXSecureTextField for passwords |
 | image, link, web | AXImage, AXLink, AXWebArea |
 | slider, progress | AXSlider, AXProgressIndicator with min, max and current value |
 | list, grid, cell | AXList, AXTable, AXCell with rows, columns, index ranges and cell lookup |
-| scroll, toolbar | AXScrollArea, AXToolbar |
+| scroll, toolbar | AXScrollArea with its children in AXContents, AXToolbar |
 | menu, menuItem | AXMenu, AXMenuItem |
 | label | AXTitle on named controls, AXDescription on containers |
 | hint, help, state | Placeholder, help and value description |

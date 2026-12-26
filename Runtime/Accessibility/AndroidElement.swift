@@ -123,6 +123,19 @@ final class AndroidElement: NSAccessibilityElement {
     onMain(nil) { state in state.children.filter { $0.state.node?.selected == true } }
   }
 
+  override func accessibilityTabs() -> [Any]? {
+    onMain(nil) { state in
+      guard state.node?.role == .tabs else { return nil }
+      return state.children.filter { $0.state.node?.role == .tab }
+    }
+  }
+
+  override func accessibilityContents() -> [Any]? {
+    cached?.role == .scroll ? accessibilityChildren() : nil
+  }
+
+  override func isAccessibilityModal() -> Bool { cached?.role == .dialog }
+
   override func accessibilityRole() -> NSAccessibility.Role? { cached?.role.macRole }
 
   override func accessibilitySubrole() -> NSAccessibility.Subrole? {
@@ -152,7 +165,7 @@ final class AndroidElement: NSAccessibilityElement {
   override func accessibilityTitle() -> String? {
     switch cached?.role {
     case .heading: cached?.value ?? cached?.label
-    case .button, .checkbox, .switch, .radio, .link, .menuItem, .tab: cached?.label
+    case .button, .checkbox, .switch, .radio, .link, .menuItem, .tab, .popup: cached?.label
     default: nil
     }
   }
@@ -168,6 +181,7 @@ final class AndroidElement: NSAccessibilityElement {
     guard let node = cached else { return nil }
     // AXHeading reserves its value for the level, which Android doesn't send.
     if node.role == .heading { return nil }
+    if node.role == .popup { return node.value }
     if let checked = node.checked { return checked }
     if let range = node.range { return range.current }
     if node.role == .tab { return node.selected == true ? 1 : 0 }

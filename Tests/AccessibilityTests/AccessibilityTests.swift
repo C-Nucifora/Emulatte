@@ -469,6 +469,40 @@ struct AccessibilityTests {
     #expect(text.accessibilityVisibleCharacterRange().location == NSNotFound)
   }
 
+  @Test func exposesOnlyTheContentsAndStateOfEachRole() throws {
+    let tree = makeTree()
+    tree.apply(try snapshot("""
+      {"id":1,"role":"dialog","bounds":[0,0,200,400],"children":[2]},
+      {"id":2,"role":"scroll","bounds":[0,0,200,400],"children":[3,6,7]},
+      {"id":3,"role":"tabs","bounds":[0,0,100,20],"children":[4,5]},
+      {"id":4,"role":"tab","bounds":[0,0,40,20],"children":[],"label":"Home","selected":true},
+      {"id":5,"role":"group","bounds":[40,0,100,20],"children":[]},
+      {"id":6,"role":"popup","bounds":[0,20,100,40],"children":[],"label":"English"},
+      {"id":7,"role":"popup","bounds":[0,40,100,60],"children":[],"label":"Size","value":"Large"}
+      """))
+    let dialog = try #require(tree.roots.first as? AndroidElement)
+    #expect(dialog.isAccessibilityModal())
+    #expect(dialog.accessibilityContents() == nil)
+    let scroll = try #require(dialog.state.children.first)
+    #expect(!scroll.isAccessibilityModal())
+    #expect(scroll.accessibilityTabs() == nil)
+    let contents = try #require(scroll.accessibilityContents() as? [AndroidElement])
+    #expect(contents == scroll.state.children)
+    try #require(contents.count == 3)
+    let tabs = contents[0]
+    #expect(tabs.accessibilityTabs()?.count == 1)
+    #expect(tabs.accessibilityTabs()?.first as? AndroidElement === tabs.state.children.first)
+    #expect(contents[1].accessibilityTitle() == "English")
+    #expect(contents[1].accessibilityLabel() == nil)
+    #expect(contents[1].accessibilityValue() == nil)
+    #expect(contents[2].accessibilityTitle() == "Size")
+    #expect(contents[2].accessibilityValue() as? String == "Large")
+    tree.clear()
+    #expect(!dialog.isAccessibilityModal())
+    #expect(scroll.accessibilityContents() == nil)
+    #expect(tabs.accessibilityTabs() == nil)
+  }
+
   @Test func mapsTablesRangesAndState() throws {
     let tree = makeTree()
     tree.apply(
