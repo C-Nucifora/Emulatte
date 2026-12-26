@@ -170,7 +170,7 @@ Follow the checks at the end of the [accessibility guide](../Runtime/Accessibili
 
 ## Check a local instance after restart
 
-Click **Stop**. If an app is open, an install is in progress or a file is being copied, Emulatte asks before stopping. Quitting asks the same question about work you could lose. With **Running engine**, **Disconnect** closes this Mac's app windows and leaves Android running. Return never confirms a destructive action in these alerts. Escape cancels it. If Android takes too long to stop, choose **Keep Waiting** or click **Force Stop**.
+Click **Stop**. If an app is open, an install is in progress or a file is being copied, Emulatte asks before stopping. Quitting asks the same question about work you could lose. With **Running engine**, **Disconnect** closes this Mac's app windows and leaves Android running. Return never confirms a destructive action in these alerts. Escape cancels it. If a local engine takes too long to stop, click **Force Stop…**. Then choose **Keep Waiting** or **Force Stop**.
 
 For a local engine, confirm with **Stop Android** if asked and wait for **Offline**. Click **Start Android** without reselecting the images. The instance starts from its own disks even if the original folder has changed or gone. Unlock Android and check that Markor still has your note.
 
