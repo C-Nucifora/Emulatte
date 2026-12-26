@@ -1,8 +1,9 @@
 package org.local.emulatte.guest;
 
+import android.net.InetAddresses;
+
 import java.net.IDN;
 import java.net.InetAddress;
-import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.text.Normalizer;
 import java.util.Locale;
@@ -51,10 +52,14 @@ final class GuestLink {
         if (!web && (!allowApps || BLOCKED.contains(scheme))) throw invalid();
         String host = asciiHost(parts.group(2));
         String port = parts.group(3) == null ? "" : parts.group(3);
+        String display = host;
         if (!port.isEmpty()) {
             try {
                 int number = Integer.parseInt(port.substring(1));
                 if (number < 1 || number > 65535) throw invalid();
+                boolean standard = (scheme.equals("https") && number == 443)
+                        || (scheme.equals("http") && number == 80);
+                if (!standard) display += port;
             } catch (NumberFormatException e) {
                 throw invalid();
             }
@@ -69,7 +74,7 @@ final class GuestLink {
         }
         String address = scheme + "://" + host + port + tail;
         if (address.getBytes(StandardCharsets.UTF_8).length > BYTE_LIMIT) throw invalid();
-        return new GuestLink(address, host, web);
+        return new GuestLink(address, display, web);
     }
 
     private static RequestException invalid() {
@@ -78,34 +83,24 @@ final class GuestLink {
 
     private static String asciiHost(String host) throws RequestException {
         if (host.startsWith("[")) {
-            // The pattern permits only numeric literals here. Never do a host lookup.
+            // Malformed literals must never fall back to a DNS lookup.
             if (!host.endsWith("]") || !host.contains(":")) throw invalid();
             try {
-                InetAddress.getByName(host.substring(1, host.length() - 1));
-            } catch (UnknownHostException e) {
+                InetAddress ip = InetAddresses.parseNumericAddress(host.substring(1, host.length() - 1));
+                if (ip.isLoopbackAddress() || ip.isAnyLocalAddress()) throw invalid();
+            } catch (IllegalArgumentException e) {
                 throw invalid();
             }
             return host;
         }
         String name = Normalizer.normalize(host.toLowerCase(Locale.ROOT), Normalizer.Form.NFC);
         if (!validName(name)) throw invalid();
-        String ascii;
-        try {
-            ascii = IDN.toASCII(name, IDN.USE_STD3_ASCII_RULES);
-        } catch (IllegalArgumentException e) {
-            throw invalid();
-        }
-        if (ascii.length() > 253) throw invalid();
+        String ascii = idn(name);
+        if (ascii.length() > 253 || ascii.equals("localhost") || ascii.endsWith(".localhost")
+                || ascii.equals("0.0.0.0")) throw invalid();
         String[] labels = ascii.split("\\.", -1);
-        for (String label : labels) {
-            if (label.isEmpty() || label.length() > 63) throw invalid();
-            if (label.startsWith("xn--")) {
-                String decoded = IDN.toUnicode(label);
-                if (decoded.equals(label) || !validName(decoded)) throw invalid();
-            }
-        }
         if (labels[labels.length - 1].matches("[0-9]+|0x[0-9a-f]*")) {
-            if (labels.length != 4) throw invalid();
+            if (labels.length != 4 || labels[0].equals("127")) throw invalid();
             for (String label : labels) {
                 if (!label.matches("0|[1-9][0-9]{0,2}") || Integer.parseInt(label) > 255) {
                     throw invalid();
@@ -115,7 +110,25 @@ final class GuestLink {
         return ascii;
     }
 
+    private static String idn(String name) throws RequestException {
+        try {
+            String ascii = IDN.toASCII(name, IDN.USE_STD3_ASCII_RULES);
+            for (String label : ascii.split("\\.", -1)) {
+                if (label.isEmpty() || label.length() > 63) throw invalid();
+                if (label.startsWith("xn--")) {
+                    String decoded = IDN.toUnicode(label);
+                    if (decoded.equals(label) || !validName(decoded)) throw invalid();
+                }
+            }
+            return ascii;
+        } catch (RuntimeException e) {
+            // ICU can throw while decoding an invalid ACE label. Never expose its input.
+            throw invalid();
+        }
+    }
+
     private static boolean validName(String name) {
-        return !name.contains("ß") && !name.contains("ς") && HOST.matcher(name).matches();
+        return HOST.matcher(name).matches() && name.chars().noneMatch(c ->
+                "ßς\u115f\u1160\u17b4\u17b5\u3164\uffa0".indexOf(c) >= 0);
     }
 }

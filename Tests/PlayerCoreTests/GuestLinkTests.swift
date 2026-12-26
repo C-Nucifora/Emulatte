@@ -11,10 +11,11 @@ struct GuestLinkTests {
     for (index, row) in rows.enumerated() where !row.hasPrefix("#") {
       let fields = row.split(separator: "\t").map(String.init)
       try #require(fields.count == 3)
+      let expected = fields[0] == "java" ? "-" : fields[1]
       let web = GuestLink(fields[2])
       let app = GuestLink(fields[2], allowApps: true)
-      #expect((web != nil) == (fields[0] == "web"), "Row \(index + 1)")
-      #expect((app?.host ?? "-") == fields[1], "Row \(index + 1)")
+      #expect((web?.host ?? "-") == (fields[0] == "app" ? "-" : expected), "Row \(index + 1)")
+      #expect((app?.host ?? "-") == expected, "Row \(index + 1)")
     }
   }
 
