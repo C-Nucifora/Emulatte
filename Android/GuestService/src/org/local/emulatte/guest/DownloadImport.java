@@ -11,6 +11,7 @@ import android.os.Environment;
 import android.os.ParcelFileDescriptor;
 import android.os.RemoteException;
 import android.os.SystemClock;
+import android.os.storage.StorageManager;
 import android.provider.MediaStore;
 import android.provider.MediaStore.Downloads;
 import android.system.ErrnoException;
@@ -23,6 +24,7 @@ import android.webkit.MimeTypeMap;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -133,8 +135,17 @@ final class DownloadImport {
             if (!OsConstants.S_ISREG(stat.st_mode) || stat.st_size != 0) {
                 throw new RequestException("Android did not provide a new regular file.");
             }
-            Wire.copyExactly(in, out, size, () -> requireUnlocked(context));
-            Os.fsync(out.getFD());
+            // Wait for the actual primary volume to mount before checking its free space.
+            File root = Environment.getExternalStorageDirectory();
+            long reserve = context.getSystemService(StorageManager.class).getStorageLowBytes(root);
+            try (DownloadSpace space = DownloadSpace.claim(size, root::getUsableSpace, reserve)) {
+                Wire.copyExactly(in, out, size, () -> {
+                    requireUnlocked(context);
+                    space.check();
+                }, space::written);
+                Os.fsync(out.getFD());
+                space.check();
+            }
         }
     }
 

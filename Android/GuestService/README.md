@@ -592,6 +592,13 @@ Only one `clipboard.watch` can run at a time. A second request gets an error rep
 
 `file.import` streams one file into Downloads. Send exactly `size` bytes after the frame. `size` may be zero.
 
+Only the manager can import files. The declared size must fit in the primary
+volume's usable space after subtracting Android's low-storage threshold
+and the unwritten bytes of other Downloads imports. Android [defaults to
+5% of the volume, capped at 500 MiB](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/os/storage/StorageManager.java#1570).
+There is no additional fixed size cap. The guest checks the reserve while
+copying and after syncing. Other apps can still consume space during a write.
+
 ```json
 {"v":1,"op":"file.import","name":"notes.pdf","size":1234}
 ```
