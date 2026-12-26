@@ -48,6 +48,7 @@ public class AccessibilityNodeInfo {
             int getColumnSpan) {}
 
     public int host, window;
+    public int outer = -1;
     public long id, parent;
     public String text;
     public boolean focused, editable, password;
@@ -66,12 +67,14 @@ public class AccessibilityNodeInfo {
     public AccessibilityNodeInfo(AccessibilityNodeInfo source) {
         this(source.window, source.id, source.text);
         host = source.host;
+        outer = source.outer;
         refreshed = source.refreshed;
     }
 
     public boolean refresh() {
         if (refreshed != null) {
             host = refreshed.host;
+            outer = refreshed.outer;
             window = refreshed.window;
             id = refreshed.id;
             text = refreshed.text;
@@ -81,7 +84,9 @@ public class AccessibilityNodeInfo {
 
     public boolean performAction(int action) { return performAction(action, null); }
     public boolean performAction(int action, Bundle args) { performed++; return true; }
-    public AccessibilityWindowInfo getWindow() { return new AccessibilityWindowInfo(host, 7, this); }
+    public AccessibilityWindowInfo getWindow() {
+        return new AccessibilityWindowInfo(outer == -1 ? host : outer, 7, this);
+    }
     public int getWindowId() { return host; }
     public int getRealWindowId() { return window; }
     public long getSourceNodeId() { return id; }
