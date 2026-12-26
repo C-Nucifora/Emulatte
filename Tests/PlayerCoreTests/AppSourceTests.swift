@@ -115,6 +115,8 @@
 
   /// Answers for app.test so that the URLSession transport runs offline.
   private final class StubProtocol: URLProtocol {
+    static let starts = Mutex<[URL: AsyncStream<Void>.Continuation]>([:])
+
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {}
@@ -125,11 +127,9 @@
       case "/offline":
         client.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
       case "/hang":
-        // Report progress for this request, then leave its body unfinished.
-        let response = HTTPURLResponse(
-          url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!
-        client.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client.urlProtocol(self, didLoad: Data([1]))
+        // Signal entry without sending a response. URLSession can buffer a partial body.
+        let started = Self.starts.withLock { $0.removeValue(forKey: url) }
+        started?.yield()
       case "/announced", "/endless":
         // Neither body ever ends, so only the limit can stop these.
         let announced = url.path == "/announced"
@@ -410,17 +410,19 @@
     @Test func cancelsAURLSessionDownload() async throws {
       try await withTemporaryFolder { folder in
         let downloader = AppSourceDownloader(transport: stubbedTransport())
-        for waitForProgress in [false, true] {
+        for waitForStart in [false, true] {
+          // A late start from the immediately cancelled request must not wake the next one.
+          let request = source("https://app.test/hang?\(UUID().uuidString)")
           let (started, signal) = AsyncStream<Void>.makeStream()
+          StubProtocol.starts.withLock { $0[request.url] = signal }
+          defer { StubProtocol.starts.withLock { $0[request.url] = nil } }
           let download = Task {
             defer { signal.finish() }
-            return try await downloader.fetch(source("https://app.test/hang"), into: folder) { _ in
-              signal.yield()
-            }
+            return try await downloader.fetch(request, into: folder) { _ in }
           }
-          if waitForProgress {
+          if waitForStart {
             var entries = started.makeAsyncIterator()
-            try #require(await entries.next() != nil)
+            #expect(await entries.next() != nil)
           }
           download.cancel()
           await #expect(throws: CancellationError.self) { _ = try await download.value }
