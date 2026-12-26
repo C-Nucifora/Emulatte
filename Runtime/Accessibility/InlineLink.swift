@@ -39,7 +39,9 @@ final class InlineLink: NSAccessibilityElement {
   override func accessibilityParent() -> Any? { onMain(nil) { owner, _ in owner.proxy } }
   override func accessibilityWindow() -> Any? { onMain(nil) { owner, _ in owner.tree?.host?.window } }
   override func accessibilityTopLevelUIElement() -> Any? { accessibilityWindow() }
-  override func accessibilityFrame() -> NSRect { .zero }
+  override func accessibilityFrame() -> NSRect {
+    onMain(.zero) { owner, _ in owner.proxy?.accessibilityFrame() ?? .zero }
+  }
 
   override func isAccessibilityEnabled() -> Bool {
     onMain(false) { owner, link in owner.offers(link.span.action, link: link) }

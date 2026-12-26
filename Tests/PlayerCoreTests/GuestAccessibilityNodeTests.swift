@@ -78,6 +78,7 @@ struct GuestAccessibilityNodeTests {
     #expect(actions.links.map(\.text) == ["A👋🏽"])
     #expect(actions.links.first?.range == NSRange(location: 3, length: 5))
     #expect(actions.menu.map(\.name) == ["Pin"])
+    #expect(actions.menuLinks == actions.links)
     #expect(!actions.incomplete)
     let old = try node(#""role":"text","actions":[{"id":1,"label":"Open"}]"#)
     #expect(GuestAccessibilityActions(old).menu.map(\.name) == ["Open"])
@@ -87,6 +88,7 @@ struct GuestAccessibilityNodeTests {
       """)
     #expect(GuestAccessibilityActions(secret).links.isEmpty)
     #expect(GuestAccessibilityActions(secret).menu.isEmpty)
+    #expect(GuestAccessibilityActions(secret).menuLinks.isEmpty)
   }
 
   @Test(arguments: [64, 65, 25_171])
@@ -104,7 +106,19 @@ struct GuestAccessibilityNodeTests {
     let offered = GuestAccessibilityActions(text)
     #expect(offered.links.map(\.range.location) == Array(0..<64))
     #expect(offered.incomplete == (count > 64))
-    #expect(offered.menu.isEmpty && text.value == value)
+    #expect(offered.menuLinks.count == 64 && text.value == value)
+    let first = count == 64 ? 1 : count
+    #expect(offered.menuLinks.first?.action == .custom(id: first, label: "x"))
+  }
+
+  @Test func aSingleFullTextSpanStaysInTheMenuWithoutAChild() throws {
+    let text = try node("""
+      "role":"text","value":"Help","links":[{"start":0,"end":4,"action":1}],
+      "actions":[{"id":1,"label":"Help"}]
+      """)
+    let result = GuestAccessibilityActions(text)
+    #expect(result.links.isEmpty && !result.incomplete)
+    #expect(result.menuLinks.map(\.text) == ["Help"])
   }
 
   @Test func skipsOversizedSpansBeforeCopyingText() throws {
@@ -116,7 +130,23 @@ struct GuestAccessibilityNodeTests {
       """)
     let offered = GuestAccessibilityActions(text)
     #expect(offered.incomplete && offered.links.map(\.text) == [emoji])
-    #expect(offered.menu.allSatisfy { $0.name != "Long" })
+    #expect(offered.menuLinks == offered.links)
+    #expect(offered.menu.isEmpty)
+  }
+
+  @Test func sharesMenuSlotsBetweenCommandsAndOverflowLinks() throws {
+    let links = (1...66).map { #"{"start":0,"end":1,"action":\#($0)}"# }.joined(separator: ",")
+    let actions = (1...66).map { #"{"id":\#($0),"label":"x"}"# }.joined(separator: ",")
+    let node = try node("""
+      "role":"text","value":"xy","links":[\(links)],
+      "actions":[\(actions),{"id":90,"label":"Save"},"expand"]
+      """)
+    let result = GuestAccessibilityActions(node)
+    #expect(result.menu.map(\.name) == ["Expand", "Save"])
+    #expect(result.menuLinks.count == 62)
+    #expect(result.menuLinks.prefix(3).map(\.action) == [
+      .custom(id: 65, label: "x"), .custom(id: 66, label: "x"), .custom(id: 1, label: "x"),
+    ])
   }
 
   @Test func reservesStandardCommandsBeforeCappingTheMenu() throws {

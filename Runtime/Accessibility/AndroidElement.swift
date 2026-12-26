@@ -46,6 +46,7 @@ final class ElementState {
   var children: [AndroidElement] = []
   private(set) var presentation = GuestAccessibilityActions()
   private(set) var links: [InlineLink] = []
+  private(set) var menuLinks: [InlineLinkTarget] = []
   var node: GuestAccessibilityNode? {
     didSet {
       let next = GuestAccessibilityActions(node)
@@ -54,6 +55,10 @@ final class ElementState {
         // must never activate the replacement at its old position.
         for link in links { link.target.owner = nil }
         links = next.links.map { InlineLink(owner: self, span: $0) }
+      }
+      if next.menuLinks != presentation.menuLinks || oldValue?.role != node?.role {
+        for target in menuLinks { target.owner = nil }
+        menuLinks = next.menuLinks.map { InlineLinkTarget(owner: self, span: $0) }
       }
       presentation = next
     }
@@ -531,13 +536,22 @@ final class AndroidElement: NSAccessibilityElement, NSAccessibilityElementProtoc
   }
 
   override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
-    let menu: [GuestAccessibilityActions.MenuItem]? = onMain(nil) { state in
-      state.availableActions == nil ? nil : state.presentation.menu
+    let entries: ([GuestAccessibilityActions.MenuItem], [InlineLinkTarget])? = onMain(nil) { state in
+      guard state.availableActions != nil else { return nil }
+      return (state.presentation.menu, state.menuLinks)
     }
-    return menu?.map { item in
+    guard let (menu, links) = entries else { return nil }
+    var actions = menu.map { item in
       NSAccessibilityCustomAction(name: item.name) { [weak self] in
         self?.perform(item.action) ?? false
       }
     }
+    for target in links {
+      let span = target.span
+      actions.append(NSAccessibilityCustomAction(name: span.text) { [weak self] in
+        self?.perform(span.action, link: target) ?? false
+      })
+    }
+    return actions
   }
 }
