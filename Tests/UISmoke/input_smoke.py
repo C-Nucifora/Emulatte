@@ -263,6 +263,11 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
 
     wait("Editor shows the saved control", lambda: "Tap" in buttons())
     tool("click", pid, "Tap")
+    wait("Caret after Ta", lambda: hid("label-caret", pid) == "Tap")
+    tap(51, "command")
+    wait("Command-Delete kept the suffix", lambda: hid("label-text", pid) == "p")
+    tap(6, "command")
+    wait("Field Undo restored Tap", lambda: hid("label-text", pid) == "Tap")
     tool("click", pid, "Delete")
     wait("Deleted the control", lambda: "Tap" not in buttons() and "Save" in buttons())
     tool("command", pid, "Edit", "Undo")
