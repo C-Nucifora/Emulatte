@@ -215,6 +215,8 @@ class WindowSimulator(Simulator):
                             inputType=129 if password else 1, imeOptions=0, password=password))
             return {}
         if op == "list":
+            if Path(self.trace.name + ".refuse-list").exists():
+                return dict(ok=False, error="Could not list applications")
             self.log(apps=self.apps)
             return dict(sdk=37, apps=self.apps)
         if op == "displays":

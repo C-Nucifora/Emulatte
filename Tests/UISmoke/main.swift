@@ -62,7 +62,7 @@ func buttonNames(_ element: AXUIElement) -> [String] {
 
 /// AppKit can dismiss the alert before replying to AXPress. Only a fresh
 /// reading of the windows can confirm that the press reached the right alert.
-func dismissAlert(_ pid: pid_t, message: String) {
+func dismissAlert(_ pid: pid_t, message: String, dismiss: String) {
   let app = AXUIElementCreateApplication(pid)
   let deadline = Date(timeIntervalSinceNow: 10)
   var pressed = false
@@ -81,11 +81,11 @@ func dismissAlert(_ pid: pid_t, message: String) {
     let windows = read(app, kAXWindowsAttribute) as? [AXUIElement] ?? []
     var hasContent = false
     var hasMessage = false
-    var hasOK = false
+    var hasDismiss = false
     var button: AXUIElement?
     for window in windows {
       var found = false
-      var ok: AXUIElement?
+      var candidate: AXUIElement?
       func visit(_ element: AXUIElement) {
         guard let role = read(element, kAXRoleAttribute) as? String else {
           complete = false
@@ -94,10 +94,10 @@ func dismissAlert(_ pid: pid_t, message: String) {
         if role == kAXStaticTextRole, read(element, kAXValueAttribute) as? String == message {
           found = true
         } else if role == kAXButtonRole,
-          read(element, kAXTitleAttribute) as? String == "OK"
-            || read(element, kAXDescriptionAttribute) as? String == "OK"
+          read(element, kAXTitleAttribute) as? String == dismiss
+            || read(element, kAXDescriptionAttribute) as? String == dismiss
         {
-          ok = element
+          candidate = element
         }
         for child in read(element, kAXChildrenAttribute) as? [AXUIElement] ?? [] { visit(child) }
       }
@@ -105,24 +105,27 @@ func dismissAlert(_ pid: pid_t, message: String) {
       if !contents.isEmpty { hasContent = true }
       contents.forEach(visit)
       hasMessage = hasMessage || found
-      hasOK = hasOK || ok != nil
-      if found, let ok, read(window, kAXMinimizedAttribute) as? Bool != true { button = ok }
+      hasDismiss = hasDismiss || candidate != nil
+      if found, let candidate, read(window, kAXMinimizedAttribute) as? Bool != true {
+        button = candidate
+      }
     }
     guard Date() < deadline else { break }
     if pressed {
-      if complete, hasContent, !hasMessage, !hasOK { return }
+      if complete, hasContent, !hasMessage, !hasDismiss { return }
     } else if complete {
       guard let button else {
-        fail("Alert missing before AXPress. Expected ‘\(message)’. Message \(hasMessage), OK \(hasOK)")
+        fail("Expected ‘\(message)’ before AXPress. Message \(hasMessage), \(dismiss) \(hasDismiss)")
       }
       if read(button, kAXEnabledAttribute) as? Bool == true, Date() < deadline {
         let result = press(button)
-        // AppKit can return attributeUnsupported (-25205) as OK dismisses this
+        // AppKit can return attributeUnsupported (-25205) while dismissing an
         // alert. Check the windows again before accepting either result.
         if result == .cannotComplete || result == .attributeUnsupported {
           var value: CFTypeRef?
           let query = AXUIElementCopyAttributeValue(button, kAXEnabledAttribute as CFString, &value)
-          let detail = "OK after AXPress returned \(query.rawValue), enabled \(String(describing: value))\n"
+          let detail =
+            "\(dismiss) after AXPress returned \(query.rawValue), enabled \(String(describing: value))\n"
           FileHandle.standardError.write(Data(detail.utf8))
         } else if result != .success {
           fail("Could not dismiss ‘\(message)’")
@@ -133,7 +136,8 @@ func dismissAlert(_ pid: pid_t, message: String) {
     }
     Thread.sleep(forTimeInterval: 0.1)
   } while Date() < deadline
-  fail(pressed ? "Alert or OK still present after AXPress" : "No enabled OK for ‘\(message)’")
+  fail(pressed
+    ? "Alert or \(dismiss) still present after AXPress" : "No enabled \(dismiss) for ‘\(message)’")
 }
 
 /// One look, without waiting, for callers that poll.
@@ -598,7 +602,7 @@ case "instance":
   }
   waitForMenuToClose(pid)
 case "dismiss-alert":
-  dismissAlert(pid_t(args[2])!, message: args[3])
+  dismissAlert(pid_t(args[2])!, message: args[3], dismiss: args[4])
 case "click", "open-dialog":
   // A button anywhere in a window, such as one in a form. It has to be enabled.
   let pid = pid_t(args[2])!
