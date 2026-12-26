@@ -9,14 +9,14 @@ This library turns keyboard, mouse, trackpad and controller input into touch con
 | `ControlEngine` | `ControlEngine.swift`, `ControlMotion.swift` | Inputs to contacts |
 | `ControlProfile` | `ControlProfile.swift`, `ProfileFile.swift` | The controls of one app and their file format |
 | `ProfileStore` | `ProfileStore.swift` | One profile per Android package, in a folder you pass |
-| `ControlPresets` | `ControlPresets.swift` | Four generic starting layouts |
+| `ControlPresets` | `ControlPresets.swift` | Five starting layouts plus Tilt Steering on engines with motion support |
 | `ControlsSession` | `ControlsSession.swift` | What one display window owns |
 | `ProfileHistory` and editing helpers | `ProfileEditing.swift` | Undo, dragging and warnings for the editor |
 | `ControlsEvents` | `macOS/Player/ControlsEvents.swift` | `NSEvent` in, cursor capture, ticks |
 | `ControlsEditorWindow` | `macOS/Player/ControlsEditor*.swift` | The editor |
 | `WindowControls` | `macOS/Player/WindowControls.swift` | Joins the pieces above to one window |
 
-`ProfileStore.profile(for:)` returns the user's profile, then a bundled profile for that package, then nil. No profile is bundled for any package. The presets are only offered in the editor.
+`ProfileStore.profile(for:)` returns the user's profile, then a bundled profile for that package, then nil. No profile is bundled for any package. The editor offers the same starting layouts for all apps.
 
 Package names are case sensitive. The store uses `<package>.json` and adds
 leading tildes when another package already uses that spelling with different
@@ -29,7 +29,7 @@ at a time access to the folder while it chooses and updates the file.
 | --- | --- |
 | Backtick (key code 50) | Switches the controls off and on. Off, every other input behaves as without controls. ISO keyboards use the key above Tab (key code 10). |
 | Esc | Frees a captured pointer. Otherwise it is an ordinary key. |
-| Tab | Captures the pointer in the mouse-look preset and in a new mouse-look control. This is a binding, so the user can change it. |
+| Tab | Captures the pointer in Movement and Mouse Look and in a new mouse-look control. This is a binding, so the user can change it. |
 
 The backtick key does nothing special while the profile has no controls, so it can still be typed. Command shortcuts always go to the Mac.
 
@@ -85,7 +85,7 @@ A Mac has no motion sensor that Android could read, so motion comes from the con
 
 | What moves the phone | How |
 | --- | --- |
-| Keys, mouse buttons and controller buttons | A tilt control binds them to lean left, lean right, push the top away and pull it closer. The preset uses A, D and the arrow keys |
+| Keys, mouse buttons and controller buttons | A tilt control binds them to lean left, lean right, push the top away and pull it closer. Tilt Steering uses A, D and the arrow keys |
 | The pointer | A tilt control's mouse binding, held, steers with the pointer. 200 points are full tilt |
 | A shake | A shake control's binding, or Game > Shake, which needs no control |
 
@@ -99,7 +99,7 @@ Game > Shake is enabled while the app shows a frame, the mapping is on and the e
 
 ### Steering and shake
 
-Choose **Tilt with A, D and the arrow keys** to steer. A and left lean left.
+Choose **Tilt Steering** in **Starting Layout…** to steer. A and left lean left.
 D and right lean right. Up pushes the top away. Down pulls it closer.
 In the editor, select Tilt or Shake in the Control picker. Neither has a touch
 point. Version 2 adds both kinds. Version 1 files keep their bindings and
@@ -149,6 +149,14 @@ Use Edit > Undo (Cmd-Z) and Edit > Redo (Shift-Cmd-Z) to step through changes. E
 When Android stops, the window keeps unsaved changes in `Controls/Drafts/<package>.json` without asking. Reopening the editor restores the changes and leaves the draft on disk. Save removes it after writing the profile. Revert and Discard remove it without changing the saved profile.
 
 Activities of one package share one draft. The editor checks the open file and its contents under the folder lock before removing or replacing it. If another launcher has written a newer draft, that file stays. An unreadable draft stays too, and the editor reports the problem. File operations run off the main thread. A close or quit during a save waits for the result.
+
+### Starting layouts
+
+[Starting Layout…](../../Docs/Guide/Controls.md#choose-a-starting-layout) shows the controls and keys for each layout. Applying one replaces the draft in one undo step. The editor asks before replacing any controls. Only Save writes the new profile.
+
+[ControlPresets](ControlPresets.swift) builds a profile from the current picture's width divided by its height. It ignores the bars around the picture. Offsets from the bottom corners use the shorter side, so the four directions stay equally spaced. Joystick radii use 12% of that side and swipes travel 20%. The existing profile minimum for either distance is 1% of picture height. On a picture narrower than 1/50 of its height, even the smallest joystick extends past the sides.
+
+Afterward, positions scale with the picture like any other controls. Rotating or resizing never reapplies a layout. To add another choice, define its controls and key summary in `ControlPresets.swift` and add it to `all`. Saved profiles contain the actual controls and have no dependency on the catalog.
 
 ### Place controls over a game
 

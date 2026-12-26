@@ -2,6 +2,23 @@
 
 Open the game and wait for its picture. Choose **Game > Edit Game Controls…**. The editor shows a blank canvas. You can move the controls over the live game to line them up.
 
+## Choose a starting layout
+
+Click **Starting Layout…** or press Tab to reach the button and Space to open it. Use the arrow keys to choose a layout. Each row shows the keys for your keyboard. The examples below use a US keyboard.
+
+| Layout | Controls |
+| --- | --- |
+| Movement and Mouse Look | Move with W, A, S and D. Press Tab to capture the pointer, move the mouse to look around and left-click to fire. Press Escape to release the pointer. |
+| Direction Pad and Two Buttons | The arrow keys press four directions on the pad. Z and X press two buttons on the right. |
+| Movement and Skills | W, A, S and D move a joystick. J, K and L press three skill buttons. |
+| Two Tap Targets | A or Left Arrow taps the left side. D or Right Arrow taps the right side. |
+| Four-Way Swipes | Each arrow key swipes from the center in that direction. |
+| Tilt Steering | A and D lean left and right. The arrow keys tilt in four directions. This layout appears only when the engine supports motion. |
+
+Click **Use Layout**. If you already have controls, click **Replace Controls** to replace them or press Return to cancel. **Edit > Undo** restores your previous controls, including unsaved edits.
+
+The layout fits the Android picture when you choose it. Rotate or resize the game first if you plan to play that way. Use **Place in Game…** to line up the markers with your game. Tilt Steering has no markers. Click **Save** when you're ready.
+
 ## Make a key tap the screen
 
 1. Choose **Add > Tap**.
