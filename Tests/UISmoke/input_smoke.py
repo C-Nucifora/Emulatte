@@ -285,11 +285,25 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
                                (steps[2]["to"], end)]:
         if point(position["x"], position["y"]) != expected:
             raise RuntimeError(f"Recorded {position} instead of {expected}")
+    guest.call("test.hold", port=port, subscription=True)
     closing = len(events())
     obs.delivered_tap(driver, pid, 13, "command")
     wait("Closed the macro editor", lambda: json.loads(tool("state", pid))["titles"] == ["Plum"])
     wait("Plum subscribed after closing the editor", lambda: uncovered(closing))
     wait("Plum is key after closing the editor", lambda: hid("focused", pid) == "yes")
+    message = "Waiting for Android…"
+    held = obs.observe(wait, "Editor closed and Plum is waiting for input",
+                       lambda: texts("Plum"), lambda labels: message in labels)
+    # The following playback check counts every touch, including any queued
+    # click that might leak through when the layout arrives.
+    ignored = point(0.7, 0.3)
+    move(ignored)
+    pointer("down", ignored)
+    pointer("up", ignored)
+    obs.delivered_tap(driver, pid, 0)
+    guest.call("test.release", port=port)
+    obs.observe(wait, "Plum cleared the message after the editor closed",
+                lambda: texts("Plum"), lambda labels: message not in labels, before=held)
     # The subscription precedes layout delivery. The command needs a nonzero
     # input size, which the window restores on the first presented frame.
     wait("Plum ready for playback",
