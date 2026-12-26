@@ -2,6 +2,7 @@ package org.local.emulatte.guest;
 
 import android.content.Context;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction;
 import android.view.accessibility.AccessibilityWindowInfo;
@@ -45,6 +46,14 @@ final class A11yActor {
         }
         if (!done) {
             throw refused();
+        }
+        if ("click".equals(action) || action instanceof JSONObject) {
+            long now = SystemClock.elapsedRealtime();
+            for (A11yWatch watch : bridge.watches) {
+                if (watch.display == display) {
+                    watch.schedule.clicked(now);
+                }
+            }
         }
     }
 
