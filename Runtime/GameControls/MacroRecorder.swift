@@ -40,10 +40,16 @@ package struct MacroRecorder {
     let held = ((time - press.time) * 100).rounded() / 100
     if held > range.upperBound { shortenedHold = true }
     let duration = min(range.upperBound, max(range.lowerBound, held))
-    let dx = (end.x - press.point.x) * displaySize.width
-    let dy = (end.y - press.point.y) * displaySize.height
+    let isTap: Bool
+    if displaySize.width > 0 && displaySize.height > 0 {
+      let dx = (end.x - press.point.x) * displaySize.width
+      let dy = (end.y - press.point.y) * displaySize.height
+      isTap = hypot(dx, dy) < tapThreshold
+    } else {
+      isTap = press.point == end
+    }
     steps.append(
-      hypot(dx, dy) < tapThreshold
+      isTap
         ? .tap(at: press.point, duration: duration)
         : .swipe(from: press.point, to: end, duration: duration))
     lastRelease = time

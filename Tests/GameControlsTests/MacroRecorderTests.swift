@@ -47,6 +47,17 @@ struct MacroRecorderTests {
     #expect(recorder.stop() == [expected])
   }
 
+  @Test(arguments: [CGSize.zero, CGSize(width: 0, height: 500), CGSize(width: 1000, height: -1)])
+  func missingDisplaySizeRequiresAnExactTap(_ size: CGSize) {
+    var recorder = MacroRecorder(tapThreshold: 4)
+    let near = point(a.x + 0.001, a.y + 0.001)
+    recorder.begin(at: a, time: 0)
+    recorder.end(at: a, time: 1, displaySize: size)
+    recorder.begin(at: a, time: 1)
+    recorder.end(at: near, time: 2, displaySize: size)
+    #expect(recorder.stop() == [.tap(at: a, duration: 1), .swipe(from: a, to: near, duration: 1)])
+  }
+
   @Test func dragOutsideEndsAtTheDisplayEdge() {
     var recorder = MacroRecorder(tapThreshold: 4)
     recorder.begin(at: a, time: 0)
