@@ -60,15 +60,16 @@ final class GuestAccessTest {
                 return super.read(bytes, offset, Math.min(1, count));
             }
         };
+        // Six reads finish in time. Only the last payload byte crosses the deadline.
         WindowRequest slow = new WindowRequest(fragments, () -> now[0],
-                left -> { timeout[0] = left; now[0] += 900; }, 100);
+                left -> { timeout[0] = left; now[0] += 800; }, 100);
         GuestAccess.read(5702, slow);
         check(timeout[0] == 5_000);
         try {
             Wire.readRequest(slow);
             throw new AssertionError("partial reads renewed the deadline");
         } catch (SocketTimeoutException expected) {
-            check(timeout[0] == 500);
+            check(timeout[0] == 200);
         }
         WindowRequest quick = new WindowRequest(new ByteArrayInputStream(request), () -> now[0],
                 left -> timeout[0] = left, now[0]);

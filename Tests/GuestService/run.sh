@@ -37,8 +37,10 @@ javac --release 17 -encoding UTF-8 -Xlint:all -cp "$work" -d "$work" \
     "$tests/TextInputTest.java" "$tests/TextInputOrderTest.java"
 # Only the Android-facing tests use the small framework doubles in platform.
 javac --release 17 -encoding UTF-8 -Xlint:all -cp "$work" -d "$work" \
-    -sourcepath "$tests/platform" "$source/Displays.java" "$source/A11yBridge.java" "$source/A11yReader.java" \
+    -sourcepath "$tests/platform" "$source/VsockServer.java" "$tests/VsockServerTest.java" \
+    "$source/Displays.java" "$source/A11yBridge.java" "$source/A11yReader.java" \
     "$source/A11yWatch.java" "$source/A11yActor.java" "$tests/A11yPlatformTest.java"
+java -cp "$work" org.local.emulatte.guest.VsockServerTest "$work"
 java -cp "$work" org.local.emulatte.guest.A11yPlatformTest
 # Replace the watch tests' session double with the real session for the status test.
 javac --release 17 -encoding UTF-8 -Xlint:all -cp "$work" -d "$work" \

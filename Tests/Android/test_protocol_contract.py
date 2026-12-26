@@ -226,6 +226,23 @@ class GuestServiceTests(unittest.TestCase):
         self.assertIn("mDisplays.forAccess(access)", handler)
         self.assertIn("TextInputSession.attach(mContext, displays,", handler)
 
+    def test_window_lease_checked_before_clipboard_dispatch(self):
+        handler = self.java.files["RequestHandler"].split("boolean handle(", 1)[1]
+        guard = handler.index("if (!displays.active())")
+        self.assertLess(guard, handler.index("access.authorize(op,"))
+        self.assertIn("throw GuestAccess.denied();", handler[guard:handler.index("switch (op)")])
+        self.assertLess(handler.index("switch (op)"), handler.index("mClipboard.read()"))
+
+    def test_window_lease_checked_before_queueing_input_and_caret_events(self):
+        service = self.java.files["TextInputService"]
+        submit = service.split("static void submit(", 1)[1].split("static void reportBusy(", 1)[0]
+        self.assertLess(submit.index("!session.active()"), submit.index("sPending.addLast("))
+        self.assertIn("send(mPort, caret);", service)
+        self.assertIn("session.port() == mPort && session.accepts(mEditorDisplay)", service.split("void moved(", 1)[1])
+        send = service.split("static void send(int port,", 1)[1]
+        self.assertLess(send.index("session.accepts(service.mEditorDisplay)"),
+                        send.index("session.send(frame)"))
+
     def test_recheck_display_after_lookup_and_before_typing(self):
         launch = self.java.files["Apps"].split("void launch(", 1)[1].split("void icon(", 1)[0]
         check = launch.index("if (!displays.stillAllowed(displayId))")
