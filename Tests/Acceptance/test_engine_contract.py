@@ -150,7 +150,8 @@ class SwiftSourceTests(unittest.TestCase):
             words.update(quoted(match[1]))
         if self.held:
             words.update(quoted(self.files["InstanceState"].split("public struct InstanceState")[0]))
-        self.assertEqual(words, self.expected("features"))
+        # The Mac app recognises these optional words ahead of the engine release.
+        self.assertEqual(words, self.expected("features") | {"instance-held"})
 
     def test_local_network_consent(self):
         if not self.network:

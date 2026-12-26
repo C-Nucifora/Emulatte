@@ -257,7 +257,7 @@ public struct InstanceStore: Sendable {
   }
 
   /// Only the display name changes. Reread the other settings under the record lock.
-  public func rename(_ entry: InstanceEntry, to name: String) throws {
+  func rename(_ entry: InstanceEntry, to name: String, requireIdle: () throws -> Void = {}) throws {
     let trimmed = InstanceText.cleanedName(name)
     guard !trimmed.isEmpty else { throw PlayerError("Enter a name with visible characters.") }
     guard trimmed.count <= InstanceText.maximumNameLength else {
@@ -271,6 +271,7 @@ public struct InstanceStore: Sendable {
     let manager = try SessionLock(support: support, shared: true)
     let lock = try InstanceLock(folder: entry.folder)
     defer { withExtendedLifetime((manager, lock)) {} }
+    try requireIdle()
     try check(entry)
     let updated = try InstanceRecord.update(in: entry.folder) { record in
       guard record.name == entry.record?.name else {
@@ -283,7 +284,7 @@ public struct InstanceStore: Sendable {
     }
   }
 
-  private static let engineBusy = PlayerError(
+  static let engineBusy = PlayerError(
     "The engine is using this Android instance. Stop Android or wait for the update to finish, then try again.")
 
   /// A previous manager may have quit while its engine is still shutting down.
@@ -322,7 +323,7 @@ public struct InstanceStore: Sendable {
   /// Renames an instance's folder, which takes it out of use. Nothing is deleted.
   /// Returns its new place, or nil if the folder is already gone. Fails while
   /// Android runs from the instance.
-  public func setAside(_ folder: URL, now: Date = .now) throws -> URL? {
+  func setAside(_ folder: URL, now: Date = .now, requireIdle: () throws -> Void = {}) throws -> URL? {
     let name = folder.lastPathComponent
     guard UUID(uuidString: name) != nil, isEntry(folder) else {
       throw PlayerError("\(name) is not an Android instance.")
@@ -337,6 +338,7 @@ public struct InstanceStore: Sendable {
     let manager = try SessionLock(support: support, shared: true)
     let lock = try InstanceLock(folder: folder)
     defer { withExtendedLifetime((manager, lock)) {} }
+    try requireIdle()
     try Self.requireIdleEngine(in: folder)
     #if canImport(Darwin)
       // RENAME_EXCL protects a folder that has the new name anyway.
@@ -423,11 +425,6 @@ extension InstanceStore {
       throw PlayerError("Emulatte couldn't find Instance.json to save this setting. Check the instance folder and try again.")
     }
   }
-}
-
-extension InstanceSelection {
-  /// Renames an instance's folder and returns its new place. Nothing is deleted.
-  public static func setAside(_ folder: URL) throws -> URL? { try InstanceStore().setAside(folder) }
 }
 
 extension InstanceStore {

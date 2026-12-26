@@ -91,7 +91,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
       add(state.local ? "Stop Android" : "Disconnect", #selector(LibraryDelegate.stop))
     }
 
-    if session.updates.isWaiting {
+    if session.updates.isWaiting && !session.updates.inUse {
       menu.addItem(.separator())
       note("An Android update is waiting")
       add(UpdateText.goBackCommand, #selector(goBack), target: self).isEnabled =

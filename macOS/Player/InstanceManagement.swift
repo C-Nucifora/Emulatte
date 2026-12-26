@@ -6,8 +6,10 @@ extension LibraryModel {
     session.manageInstance { [self] entry, name in
       guard let proposed = Self.proposedName(for: entry, named: name),
         session.settings.selection?.id == entry.instance else { return }
+      let requested = session.settings
       try await Task.detached(priority: .userInitiated) {
-        try InstanceStore().rename(entry, to: proposed)
+        guard let tools = try requested.instanceTools() else { throw PlayerError("The engine is not configured.") }
+        try tools.rename(entry, to: proposed)
       }.value
       session.error = nil
       session.updates.refresh()

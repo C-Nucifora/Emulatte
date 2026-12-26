@@ -194,7 +194,12 @@ struct UpdateSection: View {
   @ObservedObject var updates: InstanceUpdates
 
   var body: some View {
-    if updates.isWaiting || updates.notice != nil {
+    if updates.inUse {
+      Section {
+        Text(UpdateDecision.Refusal.inUse.explanation)
+        Button("Check Again", action: updates.refresh)
+      }
+    } else if updates.isWaiting || updates.notice != nil {
       Section {
         VStack(alignment: .leading, spacing: 8) {
           if updates.isWaiting {

@@ -495,11 +495,19 @@ def walk(driver, program, output, home, stack):
           and choices.get(revoked) == "revoked", "The manager lost the separate sharing decisions")
 
     # Use the same disposable defaults domain and the two stopped instances.
+    fixture = Path(f"{offline_trace}.instance")
+    fixture.write_text("held")
     process = launch(executable)
     manager = process.pid
     wait("Status item", lambda: tool("status", manager))
     tool("menu", manager, "Open Library")
     wait("Android Runtime page", lambda: tool("select-row", manager, "Android Runtime"))
+    wait("The selected instance is in use",
+         lambda: any("The engine is using this Android instance" in text for text in texts()))
+    for action in ("Rename Instance…", "Remove Instance…"):
+        check(not tool("enabled-button", manager, action), f"{action} available while held")
+    fixture.unlink()
+    click("Check Again")
     wait("Rename is available", lambda: tool("enabled-button", manager, "Rename Instance…"))
     folder = sharing_session.parent / "Instances" / first
     before = record(folder)

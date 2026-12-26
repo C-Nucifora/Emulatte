@@ -30,6 +30,8 @@ Choosing an installed instance saves its UUID and clears the old image path. The
 
 ## Rename or remove an instance
 
+When the engine reports that another process is using the instance, Emulatte waits to change its name, move its folder, install an update or go back. Choose **Check Again** after the other process finishes.
+
 Stop Android and choose an instance in **Android Runtime**. Both commands also appear in the **Android** menu.
 
 - **Rename Instance…** changes the display name. Enter a different name. Adding or removing spaces alone doesn't count. A name can have up to 100 characters. Emulatte keeps the first 1,024 UTF-8 bytes that fit without splitting a character. This bounds the space a single emoji sequence can take. Older names are shortened for display and editing. Opening an instance leaves its saved name alone. Emulatte keeps up to 16 combining marks per character so a stack of accents can’t make a label impractically large. Line breaks become spaces. Emulatte keeps the joiners and emoji tags used in names and flags. It removes other formatting characters and control characters. A name needs at least one visible character. The picker and alerts shorten names longer than 40 characters with an ellipsis to leave room for the ID and buttons. Rename shows the full saved name. Two instances can share a name. The picker shows the first eight characters of each UUID, or the full UUID if those characters match.

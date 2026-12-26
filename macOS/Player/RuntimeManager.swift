@@ -603,7 +603,7 @@ final class RuntimeManager: NSObject, ObservableObject {
   }
 
   func setAsideAndStartFresh() {
-    guard canChangeInstance, let folder = damagedInstance, settings.selection?.folder == folder
+    guard canChangeInstance, !updates.inUse, let folder = damagedInstance, settings.selection?.folder == folder
     else { return }
     // The new instance comes from this folder, not from the damaged snapshot.
     guard let images = settings.images, FileManager.default.fileExists(atPath: images.path) else {
@@ -619,17 +619,30 @@ final class RuntimeManager: NSObject, ObservableObject {
     guard alert.runModal() == .alertFirstButtonReturn, canChangeInstance,
       damagedInstance == folder, settings.selection?.folder == folder, settings.images == images
     else { return }
-    do {
-      _ = try InstanceSelection.setAside(folder)
-      settings.selection = nil
-      start()
-    } catch {
-      self.error = error.localizedDescription
+    let requested = settings
+    selectingInstance = true
+    Task {
+      let result = await Task.detached(priority: .userInitiated) {
+        Result {
+          guard let tools = try requested.instanceTools() else { throw PlayerError("The engine is not configured.") }
+          try tools.setAside(folder)
+        }
+      }.value
+      selectingInstance = false
+      guard settings == requested else { return }
+      switch result {
+      case .success:
+        settings.selection = nil
+        start()
+      case .failure(let error):
+        self.error = error.localizedDescription
+        updates.refresh()
+      }
     }
   }
 
   var canManageInstance: Bool {
-    canChangeInstance && settings.mode == .managed && settings.selection != nil
+    canChangeInstance && !updates.inUse && settings.mode == .managed && settings.selection != nil
   }
 
   /// Menu commands can arrive while the Runtime page is closed. Get the
@@ -650,6 +663,7 @@ final class RuntimeManager: NSObject, ObservableObject {
         try await change(entry, "\(entry.isolatedName) · \(entry.identifier(in: entries))")
       } catch {
         self.error = error.localizedDescription
+        updates.refresh()
       }
     }
   }

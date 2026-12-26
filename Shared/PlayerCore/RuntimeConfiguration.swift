@@ -271,6 +271,7 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
     var snapshot = try tools.snapshot(
       of: selected.id, known: source?.knownReleases(for: selected.id) ?? [], holding: lock,
       requiresDisks: images == nil)
+    guard !snapshot.inUse else { throw InstanceStore.engineBusy }
     if let message = InstanceText.cannotStart(snapshot.state.kind) {
       throw PlayerError(
         message, damagedInstance: instance,

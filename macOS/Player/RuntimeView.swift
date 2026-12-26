@@ -68,7 +68,7 @@ struct RuntimeView: View {
           Spacer()
           controls
         }.padding(.vertical, 4)
-        if session.damagedInstance != nil {
+        if session.damagedInstance != nil && !updates.inUse {
           VStack(alignment: .leading, spacing: 8) {
             Label("This Android instance can't start", systemImage: "exclamationmark.triangle.fill")
               .font(.callout.weight(.semibold)).foregroundStyle(.orange)
