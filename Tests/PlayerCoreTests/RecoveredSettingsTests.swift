@@ -126,12 +126,53 @@ struct RecoveryNoticeTests {
     #expect(messages.count == 1)
     #expect(messages.first?.contains("date or permissions") == true)
   }
+
+  @Test func fullDiskAfterCapacityCheckLeavesOriginalAndReportsWhy() throws {
+    let files = FileManager.default
+    let root = files.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
+    defer { try? files.removeItem(at: root) }
+    let notices = Mutex<[String]>([])
+    RecoveredSettings.onNotice { message, file in
+      if file.pathComponents.contains(root.lastPathComponent) { notices.withLock { $0.append(message) } }
+    }
+    defer { RecoveredSettings.onNotice(nil) }
+    let data = Data(count: RecoveredSettings.valueBytes + 1)
+    var checked = false
+    var attempted = false
+    let copy = RecoveredSettings.preserve(
+      data, record: "runtimeConfiguration", message: "", support: root,
+      available: { _ in
+        checked = true
+        return data.count + RecoveredSettings.reserve
+      },
+      write: { file, bytes in
+        #expect(checked)
+        attempted = true
+        try file.write(contentsOf: bytes.prefix(1))
+        throw POSIXError(.ENOSPC)
+      })
+    #expect(attempted)
+    #expect(copy == nil)
+    let folder = RecoveredSettings.folder(in: root)
+    #expect(try files.contentsOfDirectory(atPath: folder.path).isEmpty)
+    let messages = notices.withLock { $0 }
+    #expect(messages.count == 1)
+    #expect(messages.first?.contains("Your original settings are still there. The disk is full.") == true)
+  }
 }
 
 struct RecoveredSettingsTests {
   @Test func recoveryMessagesExplainWhatToDo() {
-    for (bytes, rounded) in [(1, "1 MB"), (1_000_001, "2 MB"), (1_000_000_001, "2 GB")] {
+    for (bytes, rounded) in [
+      (1, "1 MB"), (1_000_001, "2 MB"), (999_000_000, "999 MB"),
+      (999_000_001, "1 GB"), (1_000_000_000, "1 GB"), (1_000_000_001, "2 GB"),
+    ] {
       #expect(RecoveredSettings.RecoveryError.space(bytes).localizedDescription.contains(rounded))
+    }
+    let wrapped = NSError(domain: NSCocoaErrorDomain, code: NSFileWriteUnknownError,
+                          userInfo: [NSUnderlyingErrorKey: POSIXError(.ENOSPC) as NSError])
+    for error in [wrapped, CocoaError(.fileWriteOutOfSpace) as NSError] {
+      #expect(RecoveredSettings.copyFailure(error).contains("The disk is full."))
     }
     let reason = RecoveredSettings.moveReason(POSIXError(.EXDEV))
     #expect(reason.contains("different volumes"))
@@ -262,7 +303,7 @@ extension RecoveredSettingsTests {
     defer { try? FileManager.default.removeItem(at: root) }
     let data = Data(count: RecoveredSettings.valueBytes + 1)
     func save(_ free: Int) -> URL? {
-      RecoveredSettings.preserve(data, record: "runtimeConfiguration", message: "", support: root) { _ in free }
+      RecoveredSettings.preserve(data, record: "runtimeConfiguration", message: "", support: root, available: { _ in free })
     }
     let needed = data.count + RecoveredSettings.reserve
     #expect(save(needed - 1) == nil)

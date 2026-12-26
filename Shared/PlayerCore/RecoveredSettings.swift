@@ -92,7 +92,7 @@ package enum RecoveredSettings {
     var errorDescription: String? {
       switch self {
       case .space(let missing):
-        let gb = missing >= 1_000_000_000
+        let gb = missing > 999_000_000
         let unit = gb ? 1_000_000_000 : 1_000_000
         let amount = (missing - 1) / unit + 1
         return "Free at least \(amount.formatted()) \(gb ? "GB" : "MB") more to save this setting and leave 1 GiB available."
@@ -139,7 +139,8 @@ package enum RecoveredSettings {
       let values = try folder.resourceValues(forKeys: [.volumeAvailableCapacityKey])
       guard let bytes = values.volumeAvailableCapacity else { throw CocoaError(.fileReadUnknown) }
       return bytes
-    }
+    },
+    write: (FileHandle, Data) throws -> Void = { try $0.write(contentsOf: $1) }
   ) -> URL? {
     do {
       let data: Data
@@ -152,7 +153,7 @@ package enum RecoveredSettings {
         suffix = "plist"
       }
       let (file, created) = try withFolder(in: support) { directory in
-        try save(data, in: directory, record: record, suffix: suffix, available: available)
+        try save(data, in: directory, record: record, suffix: suffix, available: available, write: write)
       }
       if created {
         report(message + " Your previous settings are in Recovered Settings." + keepCopy,
@@ -166,10 +167,23 @@ package enum RecoveredSettings {
     } catch {
       let folder = Self.folder(in: support)
       report(message + " Emulatte couldn’t save a copy. Your original settings are still there. "
-             + error.localizedDescription, at: FileManager.default.fileExists(atPath: folder.path) ? folder : support,
+             + copyFailure(error), at: FileManager.default.fileExists(atPath: folder.path) ? folder : support,
              record: record, support: support, error: error)
       return nil
     }
+  }
+
+  static func copyFailure(_ error: any Error) -> String {
+    var cause: NSError? = error as NSError
+    while let current = cause {
+      if (current.domain == NSPOSIXErrorDomain && current.code == Int(ENOSPC))
+        || (current.domain == NSCocoaErrorDomain && current.code == NSFileWriteOutOfSpaceError)
+      {
+        return "The disk is full. Free up space on this Mac and try again."
+      }
+      cause = current.userInfo[NSUnderlyingErrorKey] as? NSError
+    }
+    return error.localizedDescription
   }
 
   static func owns(_ name: String) -> Bool {
@@ -365,7 +379,8 @@ package enum RecoveredSettings {
   }
 
   private static func save(
-    _ data: Data, in directory: URL, record: String, suffix: String, available: (URL) throws -> Int
+    _ data: Data, in directory: URL, record: String, suffix: String, available: (URL) throws -> Int,
+    write: (FileHandle, Data) throws -> Void
   ) throws -> (URL, Bool) {
     let url = destination(directory, record: record, suffix: suffix)
     guard !record.contains("/"), !record.utf8.contains(0), owns(url.lastPathComponent) else {
@@ -386,7 +401,7 @@ package enum RecoveredSettings {
     guard fd >= 0 else { throw fileError() }
     defer { _ = unlink(temporary.path) }
     let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-    try handle.write(contentsOf: data)
+    try write(handle, data)
     try handle.synchronize()
     try handle.close()
     guard try matches(temporary, data: data) else { throw RecoveryError.verification }
