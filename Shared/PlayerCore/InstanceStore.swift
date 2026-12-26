@@ -449,7 +449,7 @@ public struct InstanceStore: Sendable {
     try check(entry)
     try entry.checkRemovalRecord()
     guard state.held != true else { throw Self.engineBusy }
-    if state.kind == .pending {
+    if state.hasPendingUpdateForRemoval {
       throw PlayerError("An Android update is waiting. Start Android to finish the update or go back to the previous version before removing this instance.")
     }
     if case .other = state.kind, let reason = InstanceText.cannotStart(state.kind) {

@@ -234,29 +234,26 @@ public enum InstanceText {
       "", entry.folder.path,
     ]
     if let release = entry.record?.release {
-      lines.append("Current version · Android \(isolatedName(release.version))")
+      lines.append("Last saved version · Android \(isolatedName(release.version))")
     } else {
-      lines.append("Current Android version unknown")
+      lines.append("No saved Android version")
     }
-    if let waiting = entry.record?.waiting {
-      lines.append("Waiting update · Android \(isolatedName(waiting.version))")
-    } else if state.previous != nil {
-      lines.append("Waiting Android version unknown")
+    if state.previous != nil {
+      if let waiting = entry.record?.waiting {
+        lines.append("Last saved update · Android \(isolatedName(waiting.version))")
+      } else {
+        lines.append("Waiting Android version unknown")
+      }
     }
     lines.append("")
-    if let current = state.current {
-      for name in folders {
-        if name == "disks-\(current.number)" {
-          lines.append("\(name) (starts next)")
-        } else if let previous = state.previous, name == "disks-\(previous.number)" {
-          lines.append("\(name) (kept for going back)")
-        } else {
-          lines.append("\(name) (not in use)")
-        }
+    for name in folders {
+      if let current = state.current, name == "disks-\(current.number)" {
+        lines.append("\(name) (starts next)")
+      } else if let previous = state.previous, name == "disks-\(previous.number)" {
+        lines.append("\(name) (kept for going back)")
+      } else {
+        lines.append(name)
       }
-    } else {
-      lines.append("The engine didn’t say which disk folders it uses.")
-      lines.append(folders.joined(separator: ", "))
     }
     return lines.joined(separator: "\n")
   }

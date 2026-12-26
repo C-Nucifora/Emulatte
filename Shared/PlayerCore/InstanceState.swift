@@ -306,6 +306,9 @@ public struct EngineRefusal: Equatable, Sendable {
 }
 
 extension InstanceState {
+  /// A restored pair still needs both versions protected, even while it cannot start.
+  package var hasPendingUpdateForRemoval: Bool { kind == .pending || previous != nil }
+
   /// Only a classified reply can reach the independent vm.lock check.
   /// Never treat a launch failure, mixed output or an unknown exit as damage.
   static func forRemoval(_ result: InstanceEngine.Output, features: Set<String>) throws -> Self {

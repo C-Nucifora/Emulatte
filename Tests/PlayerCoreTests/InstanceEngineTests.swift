@@ -226,6 +226,19 @@ struct InstanceEngineTests {
     }
     let current = try tools("instance-held instance-adopt")
     #expect(try current.checkRemoval(entry).kind == .damaged(reason: reason))
+    if reason == "replaced-disks" {
+      try Data((line + " current=3").utf8).write(to: state)
+      let single = try current.checkRemoval(entry)
+      #expect(single.current?.number == 3)
+      try Data((line + " current=3 previous=1").utf8).write(to: state)
+      #expect(throws: PlayerError.self) { try current.checkRemoval(entry) }
+      #expect(throws: PlayerError.self) {
+        try store.remove(entry, state: { try engine.state(of: entry.folder) }) { _ in
+          Issue.record("Moved both versions of a replaced instance")
+          return nil
+        }
+      }
+    }
     try Data((line + " held=yes").utf8).write(to: state)
     let busy = #expect(throws: PlayerError.self) { try current.remove(entry) }
     #expect(busy?.message == InstanceStore.engineBusy.message)
@@ -283,7 +296,7 @@ struct InstanceEngineTests {
         state) cat "$folder/state" ;;
         adopt)
           [ "$(cat "$5")" = "public key" ] || exit 79
-          echo 'state=damaged reason=leftover-disks' > "$folder/state" ;;
+          echo 'state=damaged reason=leftover-disks leftover=disks-2' > "$folder/state" ;;
       esac
       """)
     defer { try? FileManager.default.removeItem(at: folder) }
@@ -300,7 +313,7 @@ struct InstanceEngineTests {
         at: entry.folder.appending(path: name), withIntermediateDirectories: false)
     }
     let state = folder.appending(path: "state")
-    let replaced = Data("state=damaged reason=replaced-disks".utf8)
+    let replaced = Data("state=damaged reason=replaced-disks current=1".utf8)
     try replaced.write(to: state)
     func tools(_ words: String) throws -> InstanceTools {
       try Data(words.utf8).write(to: folder.appending(path: "words"))
@@ -310,6 +323,10 @@ struct InstanceEngineTests {
     let old = try tools("")
     #expect(throws: PlayerError.self) { try old.checkAdoption(entry) }
     let current = try tools("instance-adopt")
+    let unnumbered = Data("state=damaged reason=replaced-disks".utf8)
+    try unnumbered.write(to: state)
+    #expect(throws: PlayerError.self) { try current.checkAdoption(entry) }
+    try replaced.write(to: state)
     let proposal = try current.checkAdoption(entry)
     #expect(proposal.detail.contains(entry.folder.path) && proposal.detail.contains("disks-1"))
     #expect(throws: PlayerError.self) { try old.adopt(proposal) }
@@ -325,14 +342,15 @@ struct InstanceEngineTests {
     // Both versions and all three directories stay in place while the question is open.
     let report = "state=damaged reason=replaced-disks current=9 previous=1"
     try Data(report.utf8).write(to: state)
-    #expect(proposal.detail.contains("didn’t say which disk folders"))
+    #expect(proposal.detail.contains("disks-1 (starts next)"))
+    #expect(!proposal.detail.contains("Last saved update"))
     let numbered = try current.checkAdoption(entry)
     #expect(numbered.detail.contains("an app update"))
-    #expect(numbered.detail.contains("Current version · Android \(InstanceText.isolatedName("1"))"))
-    #expect(numbered.detail.contains("Waiting update · Android \(InstanceText.isolatedName("2"))"))
+    #expect(numbered.detail.contains("Last saved version · Android \(InstanceText.isolatedName("1"))"))
+    #expect(numbered.detail.contains("Last saved update · Android \(InstanceText.isolatedName("2"))"))
     #expect(numbered.detail.contains("disks-9 (starts next)"))
     #expect(numbered.detail.contains("disks-1 (kept for going back)"))
-    #expect(numbered.detail.contains("disks-2 (not in use)"))
+    #expect(numbered.detail.split(separator: "\n").contains("disks-2"))
     for changed in ["current=2 previous=1", "current=9 previous=2"] {
       try Data(("state=damaged reason=replaced-disks " + changed).utf8).write(to: state)
       #expect(throws: PlayerError.self) { try current.adopt(numbered) }
@@ -347,7 +365,14 @@ struct InstanceEngineTests {
     defer { defaults.removePersistentDomain(forName: suite) }
     let permission = "accessibilitySharing.\(id).\(UUID())"
     defaults.set(UUID().uuidString, forKey: permission)
+    let last = try current.checkAdoption(entry)
+    let saved = defaults.string(forKey: permission)
+    try unnumbered.write(to: state)
+    #expect(throws: PlayerError.self) { try current.adopt(last, defaults: defaults) }
+    #expect(defaults.string(forKey: permission) == saved)
+    try Data(report.utf8).write(to: state)
     try current.adopt(current.checkAdoption(entry), defaults: defaults)
+    #expect(try engine.state(of: entry.folder).leftover == "disks-2")
     #expect(defaults.string(forKey: permission) == "denied")
     let commands = try calls(folder).filter { $0.hasPrefix("adopt ") }
     #expect(commands.count == 1)

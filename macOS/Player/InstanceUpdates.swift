@@ -54,7 +54,7 @@ final class InstanceUpdates: ObservableObject {
   }
 
   var canAdopt: Bool {
-    guard let state = recoveryState else { return false }
+    guard let state = recoveryState, state.current != nil else { return false }
     return InstanceRecovery(state.kind) == .replaced && snapshot?.engine.contains(EngineWord.instanceAdopt) == true
   }
 

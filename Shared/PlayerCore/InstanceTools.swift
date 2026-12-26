@@ -206,7 +206,7 @@ public struct InstanceTools: Sendable {
     let manifest = try entry.manifestStamp()
     let state = try engine.state(of: entry.folder)
     guard state.held != true else { throw InstanceStore.engineBusy }
-    guard InstanceRecovery(state.kind) == .replaced, entry.stillPresent(),
+    guard InstanceRecovery(state.kind) == .replaced, state.current != nil, entry.stillPresent(),
       try InstanceRecord.read(in: entry.folder) == entry.record
     else { throw PlayerError(InstanceText.changedFolders) }
     let folders = try entry.diskFolders()
