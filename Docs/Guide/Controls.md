@@ -17,7 +17,7 @@ A warning triangle can mean that two controls use the same key. The first in the
 
 To adjust an existing layout, choose **Game > Place Game Controls…**. The game keeps running while you move the markers. Your clicks and drags move the controls without touching the game.
 
-Press Tab or Shift-Tab to select a handle, then move it with the arrow keys. If the toolbar gets in the way, click the arrow beside **Done**.
+Press Tab or Shift-Tab to select a handle, then move it with the arrow keys. If the editing bar gets in the way, click the arrow beside **Done**.
 
 Press Command-S to save in place. If game controls were off, they stay off. Click **Done** or press Escape to finish. Unsaved changes stay in the editor. Click inside the game before you play again.
 
