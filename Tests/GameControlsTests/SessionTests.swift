@@ -77,6 +77,73 @@ struct SessionTests {
     #expect(sink.sent == [[2: Spot(0, 0)], [2: Spot(1, 1)], [:]])
   }
 
+  private func repeatedTap() throws -> ControlsSession {
+    let body = MacroControl(
+      bindings: [.key(Keys.r)], steps: [.tap(at: point(0, 0), duration: 0.1)], repeatCount: 2)
+    return try makeSession([Control(id: "a", label: "Tap", kind: .macro(body))])
+  }
+
+  @Test func countsQueuedRunsAndClearsProgressAfterTheLastLift() throws {
+    let session = try repeatedTap()
+    for _ in 0..<3 {
+      #expect(press(session, Keys.r))
+      #expect(lift(session, Keys.r))
+    }
+    for left in (0...3).reversed() {
+      #expect(session.repeatingMacros == [.init(label: "Tap", repeatsLeft: left)])
+      session.tick(at: Double(4 - left) / 10)
+    }
+    #expect(session.repeatingMacros.isEmpty)
+    #expect(!session.needsTicks)
+    #expect(sink.sent.count == 8)
+  }
+
+  enum Stop: CaseIterable { case toggleKey, lostFocus, editor, appClosed, androidStopped }
+
+  @Test(arguments: Stop.allCases)
+  func stopsCurrentAndQueuedRuns(_ reason: Stop) throws {
+    let session = try repeatedTap()
+    #expect(press(session, Keys.r))
+    #expect(lift(session, Keys.r))
+    #expect(press(session, Keys.r))
+    session.tick(at: 0.1)
+    #expect(session.repeatingMacros.first?.repeatsLeft == 2)
+    switch reason {
+    case .toggleKey: #expect(press(session, session.toggleKey))
+    case .lostFocus, .editor: session.focusLost()
+    case .appClosed, .androidStopped: session.close()
+    }
+    #expect(session.repeatingMacros.isEmpty)
+    #expect(!session.needsTicks)
+    #expect(sink.down.isEmpty)
+    session.setEnabled(true)
+    session.tick(at: 100)
+    #expect(sink.sent.count == 4)
+  }
+
+  @Test func fastestGesturesKeepSeparateFramesAndShortWaitsScale() throws {
+    let body = MacroControl(
+      bindings: [.key(Keys.r)],
+      steps: [
+        .tap(at: point(0, 0), duration: 0.02), .wait(duration: 0.02),
+        .swipe(from: point(0, 0), to: point(1, 1), duration: 0.01),
+      ], speed: .quadruple)
+    let session = try makeSession([Control(id: "a", label: "Fast", kind: .macro(body))])
+    #expect(press(session, Keys.r))
+    session.tick(at: 0.009)
+    #expect(sink.sent.count == 1)
+    session.tick(at: 0.010)
+    session.tick(at: 0.014)
+    #expect(sink.sent.count == 2)
+    session.tick(at: 0.015)
+    #expect(sink.sent.count == 3)
+    session.tick(at: 0.024)
+    #expect(!sink.down.isEmpty)
+    session.tick(at: 0.025)
+    #expect(sink.sent.suffix(2) == [[2: Spot(1, 1)], [:]])
+    #expect(!session.needsTicks)
+  }
+
   @Test func sendsFractionsOfTheDisplay() throws {
     let session = try makeSession()
     #expect(press(session, Keys.space))
