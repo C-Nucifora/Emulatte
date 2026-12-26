@@ -13,7 +13,7 @@ Open `build/Emulatte.app` and choose a connection in **Android Runtime**.
 1. Choose **Local engine**. For a repacked development image, set **Engine** to `build/Engine/avo-vmm-dev`. Check that **Development setup** appears. Leave **Android public key** empty.
 2. Set **Android images** to the [checked image folder](../Android/Image/verify-images.md). If the download page appears, click **Choose Image Folder…**. Select `build/Renderer` for **GPU renderer** or leave it empty for software rendering.
 3. In **New data disk**, keep the suggested 64 GiB or enter another positive whole number of GiB that fits a 64-bit file size. The sparse disk takes up space on the Mac as Android writes to it.
-4. Click **Start Android**. Once the app list appears, check that **Data disk** shows the capacity as read-only. Continue with [unlocking Android](#unlock-android).
+4. Click **Start Android**. Once the app list appears, check that **Data disk capacity** is read-only. Continue with [unlocking Android](#unlock-android).
 
 If Emulatte asks for a public key for a development image, check the engine filename. Build `avo-vmm-dev` with `Tools/Engine/build-avo-vmm.sh --dev`. A Developer ID build of the app accepts only verified images. Use the local development app for this check.
 
