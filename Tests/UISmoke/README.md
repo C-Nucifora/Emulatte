@@ -245,6 +245,12 @@ from one trace, including input on the wrong display.
   the sheet. With it off, the driver also sends Escape. The simulator records
   any attempt to stop or uninstall the app, even if Android would refuse it.
 
+Accessibility lists the commands in a closed main menu. To check a command's
+state or choose it, the driver waits for any keyboard shortcut highlight
+to clear, opens the menu and checks that AppKit selected it. After a choice
+or cancellation it waits for the selection to clear and the menu windows
+to disappear.
+
 One driver posts the keys, mouse events and scrolls through the same HID
 source across focus changes. It acknowledges each pointer command after
 posting it. The trace must show the middle of the drag before the driver
