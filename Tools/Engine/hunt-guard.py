@@ -16,6 +16,7 @@ the build there is no such bound, only the look once a second.
 import os
 import plistlib
 import select
+import shutil
 import signal
 import subprocess
 import sys
@@ -24,6 +25,7 @@ import time
 GB = 10 ** 9
 ROUND = 0.25  # GB, the most that a round gives macOS to write: ROUND_MB in hunt.rs
 RESERVE = 2 * ROUND
+FLOOR = 20  # GB that have to be free on the disk of /tmp, at the start and all the time
 OVER = 3  # exit status
 
 
@@ -34,11 +36,18 @@ class Unknown(Exception):
 class Meter:
     def __init__(self):
         self.total, self.last = 0, self.disks()
+        self.room()
+
+    @staticmethod
+    def room():
+        free = shutil.disk_usage("/tmp").free / GB
+        if free < FLOOR:
+            raise Unknown(f"only {free:.0f} GB are free, and {FLOOR} are the least")
 
     @staticmethod
     def disks():
         """{disk: bytes written since it came}"""
-        done = subprocess.run(["ioreg", "-a", "-l", "-r", "-c", "IOBlockStorageDriver", "-d", "2"], capture_output=True, timeout=20)
+        done = subprocess.run(["ioreg", "-a", "-l", "-r", "-c", "IOBlockStorageDriver", "-d", "2"], capture_output=True, timeout=5)
         if done.returncode:
             raise Unknown(f"ioreg ended with {done.returncode}")
         out = done.stdout
@@ -51,6 +60,8 @@ class Meter:
         return found
 
     def used(self):
+        """Since the start. A disk that comes counts with all it has written."""
+        self.room()
         now = self.disks()
         for disk, before in self.last.items():
             if disk not in now:
@@ -122,11 +133,13 @@ def main():
         os.sync()
         try:
             used = meter.used()
+            if used > budget:
+                why = f"{used:.2f} GB written by the end, the budget is {budget:g} GB"
         except (Unknown, OSError, subprocess.SubprocessError) as error:
             why = f"cannot check the budget: {error}"
     print(f"hunt-guard: {used:.2f} of {budget:g} GB written by the whole Mac", flush=True)
     if why:
-        print(f"hunt-guard: ENDED IT: {why}", file=sys.stderr)
+        print(f"hunt-guard: NOT WITHIN ITS LIMITS: {why}", file=sys.stderr)
         return OVER
     return child.returncode
 
