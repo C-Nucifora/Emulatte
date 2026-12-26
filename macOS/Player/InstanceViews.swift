@@ -9,6 +9,7 @@ struct InstancePicker: View {
   @State private var expanded = false
   @State private var visible = false
   @State private var reload = UUID()
+  @State private var counterRefresh = UUID()
   @State private var entries: [InstanceEntry] = []
 
   private struct ListKey: Equatable {
@@ -62,7 +63,7 @@ struct InstancePicker: View {
           StorageRow(
             entry: entry, storage: usage,
             state: snapshot.canShowBreakdown && snapshot.state == listKey.state ? snapshot.state : nil,
-            session: session, expanded: $expanded
+            session: session, expanded: $expanded, counterRefresh: counterRefresh
           ).id(entry.id)
         } else {
           Text("Emulatte couldn’t measure the space this Android instance uses.")
@@ -88,6 +89,8 @@ struct InstancePicker: View {
           running: key.phase == .running, visible: key.visible)
         else { return }
         do { try await Task.sleep(for: interval) } catch { return }
+        // Refresh the counters on the same tick, independently of disk I/O.
+        counterRefresh = UUID()
       } while !Task.isCancelled
     }
     .onChange(of: expanded) { if expanded { reload = UUID() } }
@@ -112,6 +115,7 @@ private struct StorageRow: View {
   let state: InstanceState?
   @ObservedObject var session: RuntimeManager
   @Binding var expanded: Bool
+  let counterRefresh: UUID
 
   private var checksSpaceReturn: Bool {
     expanded && session.runningInstanceID == entry.instance && session.gates.spaceReturn
@@ -140,7 +144,7 @@ private struct StorageRow: View {
       } label: {
         summary
       }
-      .task(id: checksSpaceReturn ? session.enginePID : nil) {
+      .task(id: checksSpaceReturn ? counterRefresh : nil) {
         guard checksSpaceReturn, session.spaceReturnNotice == nil else { return }
         _ = try? await session.engineStats()
       }

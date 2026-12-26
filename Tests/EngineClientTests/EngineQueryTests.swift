@@ -76,6 +76,20 @@ struct EngineQueryTests {
     #expect(stats.udp == 1)
   }
 
+  @Test func olderEnginesCanReportPunchesWithoutSupportOrTimingKeys() throws {
+    let stats = try EngineStats(body: body + """
+       disk.discards=2 disk.discard_bytes=8192 disk.discard_rejected=0 disk.discard_errors=0 \
+      disk.punched_bytes=8192 disk.punch_errors=0
+      """)
+    #expect(stats.punchUnsupported == nil)
+    let data = try JSONEncoder().encode(stats)
+    let saved = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    #expect(saved["disk.punched_bytes"] as? Int == 8192)
+    #expect(saved["disk.punch_unsupported"] == nil)
+    #expect(saved["disk.punch_us"] == nil)
+    #expect(saved["disk.punch_max_us"] == nil)
+  }
+
   @Test func diagnosticsIncludeOnlyReportedPunchCounters() throws {
     func encoded(_ reply: String) throws -> [String: Any] {
       let data = try JSONEncoder().encode(EngineStats(body: reply))
