@@ -4,6 +4,7 @@ import shlex
 
 from lab_cases import CASES, PACKAGE, form_cases, launch_command
 from lab_pin import LISTENER, broadcast, pin_command, start_worker
+from lab_sharing import SERVICE, SERVICES, swipe_command
 
 DISPLAY = "<panel>"
 PAGE = ("<browser>", "http://127.0.0.1:<guest-port>/<random-path>")
@@ -87,7 +88,7 @@ def preview(args):
     shell("pm", "path", PACKAGE)
     print("# Refuse revoked accessibility consent.")
     shell("am", "get-current-user")
-    if "lock" in selected:
+    if "lock" in selected or "swipe" in selected:
         print("# Stop if user 0 already has a credential.")
         shell("locksettings", "verify", "--user", "0")
     shell("input", "keyevent", "KEYCODE_WAKEUP")
@@ -138,6 +139,26 @@ def preview(args):
             inspect("nested")
         elif name == "lock":
             lock()
+        elif name == "service-off":
+            print("# Check the idle switch and require an empty accessibility list.")
+            shell("settings", "get", "secure", SERVICES)
+            print("# Connect and check Android lists only the active bridge.")
+            shell("settings", "get", "secure", SERVICES)
+            shell("settings", "delete", "secure", SERVICES)
+            print("# Require revocation, a new revision, a disabled watch and a refused stale grant.")
+            shell("settings", "get", "secure", SERVICES)
+        elif name == "swipe":
+            shell("pm", "path", SERVICE)
+            launch("blank")
+            print("# Connect and poll the helper for a hidden, nonsecure keyguard.")
+            adb(*swipe_command("<guest-apk>", "state"))
+            adb(*swipe_command("<guest-apk>", "show"))
+            print("# Poll until showing. Compare a new watch and an action on a missing node.")
+            adb(*swipe_command("<guest-apk>", "state"))
+            adb(*swipe_command("<guest-apk>", "state"))
+            shell("wm", "dismiss-keyguard")
+            print("# Poll until hidden. Check the watch resumes if it paused.")
+            adb(*swipe_command("<guest-apk>", "state"))
     print("# Stop the fixture, restore the trace tag and remove the panel.")
     shell("am", "force-stop", PACKAGE)
     shell("setprop", "log.tag.EmulatteLab", "<previous>")

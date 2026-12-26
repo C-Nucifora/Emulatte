@@ -256,6 +256,34 @@ Android 17 source at `android-17.0.0_r2`
 - [WindowManagerShellCommand.java, lines 444–446](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/wm/WindowManagerShellCommand.java#444) requests dismissal through the window manager.
 - [adb client, lines 548–556](https://android.googlesource.com/platform/packages/modules/adb/+/refs/tags/android-17.0.0_r2/client/commandline.cpp#548) sends stdin closure. [adbd, lines 580–595 and 702–708](https://android.googlesource.com/platform/packages/modules/adb/+/refs/tags/android-17.0.0_r2/daemon/shell_service.cpp#580) closes raw input on EOF and signals the shell on disconnect.
 
+## Sharing checks
+
+These two headless checks run separately from the seven cases. Use the same
+disposable development guest and run `service-off` last. It deliberately
+revokes accessibility consent. Preview either command by adding `--dry-run`.
+
+```sh
+python3 -B "$SOURCE/Tests/Acceptance/lab.py" --runtime "$RUNTIME" --adb "$SERIAL" \
+  cases swipe --allow-accessibility
+python3 -B "$SOURCE/Tests/Acceptance/lab.py" --runtime "$RUNTIME" --adb "$SERIAL" \
+  cases service-off --allow-accessibility
+```
+
+- **swipe** requires user 0 with no credential or SIM lock. The stock image
+  normally disables swipe. The test guest alone includes `SwipeLock`, run
+  by adb shell with its existing [power permission](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/packages/Shell/AndroidManifest.xml#215).
+  The helper asks Android to [force a nonsecure keyguard](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/packages/SystemUI/src/com/android/systemui/keyguard/KeyguardViewMediator.java#2713).
+  It checks the keyguard before and after a new watch and a harmless action
+  on a nonexistent node. Expect `sharing: paused` on swipe-enabled images
+  and `sharing: allowed` on the stock image because of the documented
+  first-boot exception. The runner dismisses the screen even on failure.
+- **service-off** requires an empty Android accessibility service list. The
+  runner checks the idle and active switch, removes the sole bridge entry
+  from Android Settings and checks the revoked event, changed revision and
+  disabled grant. A stale connection must fail and leave the switch off.
+  Expect `enabled: false`, `revoked: true` and `stale_refused: true`.
+  The test does not restore consent. Discard the guest afterwards.
+
 ## Collect binaries on a builder
 
 Use a clean checkout of the desired commit on Linux x86-64 with JDK 21,

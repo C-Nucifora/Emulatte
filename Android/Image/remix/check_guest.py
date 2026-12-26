@@ -81,6 +81,8 @@ def build_lab_guest(output):
     shutil.copytree(app["source"], lab)
     app["source"] = lab
     tests = remix.ROOT / "Tests/Acceptance"
+    shutil.copyfile(remix.ROOT / "Tests/Lab/SwipeLock.java",
+                    lab / "src/org/local/emulatte/guest/SwipeLock.java")
     for patch in (tests / "lab-trace.patch", tests / "lab-marks.patch"):
         subprocess.run(["git", "apply", "--no-index", "-p3", patch], cwd=lab, check=True)
     Path(packages.GUEST).rename("previous-guest")

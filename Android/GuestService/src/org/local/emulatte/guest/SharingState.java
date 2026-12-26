@@ -22,7 +22,9 @@ enum SharingState {
             if (!keyguardShowing.get()) {
                 return ALLOWED;
             }
-            // Ignore a stale report only on images where a swipe screen is impossible.
+            // Some first boots report a keyguard until the next sleep and wake, with no
+            // screen to dismiss. TrustManager cannot confirm a nonsecure keyguard. On an
+            // image that disables swipe, even a shell-forced one can look like that stale bit.
             return swipeDisabled.get() && !keyguardSecure.get() ? ALLOWED : LOCKED;
         } catch (Exception ignored) {
             return UNAVAILABLE;

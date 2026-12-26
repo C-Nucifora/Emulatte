@@ -294,6 +294,7 @@ def run_cases(lab, args, emit):
     require(adb(args, "shell", "am", "get-current-user") == "0", "Use Android user 0")
     if args.case in ("all", "lock"):
         require(args.allow_temporary_pin, "The lock fixture needs --allow-temporary-pin")
+    if args.case in ("all", "lock", "swipe"):
         require(adb(args, "shell", "locksettings", "verify", "--user", "0")
                 == "Lock credential verified successfully", "Start with no lock credential")
     adb(args, "shell", "input", "keyevent", "KEYCODE_WAKEUP")
@@ -318,6 +319,12 @@ def run_cases(lab, args, emit):
             if name == "lock":
                 from lab_pin import pin_case
                 pin_case(cases)
+            elif name in ("swipe", "service-off"):
+                from lab_sharing import service_off, swipe
+                if name == "swipe":
+                    swipe(cases)
+                else:
+                    service_off(cases)
             else:
                 cases.run(name)
             emit(event="complete", case=name)

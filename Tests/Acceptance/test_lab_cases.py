@@ -7,11 +7,13 @@ from pathlib import Path
 import shlex
 import tempfile
 import unittest
+import uuid
 from unittest.mock import Mock, patch
 from urllib.request import build_opener, ProxyHandler
 
 import lab
 import lab_cases
+import lab_sharing
 from sim import Simulator, Service
 
 
@@ -29,9 +31,12 @@ class CasesTest(unittest.TestCase):
         self.original = self.sim.operation
         self.status = "ready"
         self.picker = False
+        self.swipe = False
+        self.swipe_disabled = True
+        self.other_service = False
         self.commands = []
         self.invocations = []
-        for module in ("lab", "lab_cases", "lab_pin", "lab_timing", "lab_watch"):
+        for module in ("lab", "lab_cases", "lab_pin", "lab_sharing", "lab_timing", "lab_watch"):
             stack.enter_context(patch(module + ".adb", self.adb))
         for module in ("lab_cases", "lab_timing"):
             stack.enter_context(patch(module + ".time"))
@@ -82,7 +87,7 @@ class CasesTest(unittest.TestCase):
                         truncated=False, nodes=[root, *nodes]))
 
     def operation(self, op, request):
-        if op != "a11y.action" or self.sim.locked:
+        if op != "a11y.action" or self.sim.locked or request["node"] == 0:
             return self.original(op, request)
         if request["display"] == 0:
             self.status = "open"
@@ -102,6 +107,25 @@ class CasesTest(unittest.TestCase):
     def adb(self, args, command, *parts):
         self.invocations.append(["adb", "-s", args.adb, command, *parts])
         self.commands.append(parts)
+        if parts[:2] == ("settings", "get"):
+            if self.other_service:
+                return "example/.Other"
+            return lab_sharing.BRIDGE if self.sim.watchers.get("a11y.connect") else "null"
+        if parts[:2] == ("settings", "delete"):
+            with self.sim.lock:
+                self.sim.accessibility_revision = str(uuid.uuid4())
+                self.sim.faults.add("revoked")
+                self.sim.emit("a11y.connect", event="revoked")
+                self.sim.watchers["a11y.connect"].clear()
+            return "Deleted 1 rows"
+        if parts[:2] == ("wm", "dismiss-keyguard"):
+            self.swipe = self.sim.locked = False
+            return ""
+        if parts[0].startswith("CLASSPATH="):
+            if parts[-1] == "show":
+                self.swipe = True
+                self.sim.locked = not self.swipe_disabled
+            return "swipe" if self.swipe else "hidden"
         if parts[:2] == ("am", "get-current-user"):
             return "0"
         if parts[:2] == ("locksettings", "verify"):
@@ -109,7 +133,7 @@ class CasesTest(unittest.TestCase):
         if parts[0] == "getprop":
             return self.props[parts[1]]
         if parts[:2] == ("pm", "path"):
-            return "package:fixture.apk"
+            return "package:/data/app/fixture/base.apk"
         if parts[:2] == ("am", "start"):
             if "case" in parts:
                 self.kind = parts[parts.index("case") + 1]
@@ -205,6 +229,34 @@ class CasesTest(unittest.TestCase):
         self.assertEqual([r["fields"] for r in rows if r.get("event") == "forms"], [75, 75])
         rows = self.run_cases("lists")
         self.assertEqual([r["new"] for r in rows if r.get("event") == "marks"], [0, 1000] * 2)
+
+    def test_android_switch_revokes_until_explicit_approval(self):
+        self.assertIn("settings delete secure enabled_accessibility_services", self.preview("service-off"))
+        rows = self.run_cases("service-off")
+        result, = [r for r in rows if r.get("event") == "service-off"]
+        self.assertFalse(result["enabled"])
+        self.assertTrue(result["revoked"] and result["stale_refused"])
+        with self.assertRaisesRegex(ValueError, "Sharing was revoked"):
+            self.run_cases("fields")
+
+    def test_android_switch_never_removes_another_service(self):
+        self.other_service = True
+        with self.assertRaisesRegex(ValueError, "Start with no Android"):
+            self.run_cases("service-off")
+        self.assertFalse(any(parts[:2] == ("settings", "delete") for parts in self.commands))
+
+    def test_swipe_reports_the_stock_exception_and_the_swipe_policy(self):
+        self.assertIn("SwipeLock show", self.preview("swipe"))
+        for self.swipe_disabled, expected in ((True, "allowed"), (False, "paused")):
+            rows = self.run_cases("swipe")
+            self.assertEqual([r["sharing"] for r in rows if r.get("event") == "swipe"], [expected])
+            self.assertFalse(self.swipe or self.sim.locked)
+
+    def test_swipe_dismisses_on_failure(self):
+        with patch("lab_sharing.watch", side_effect=ValueError("lost watch")):
+            with self.assertRaisesRegex(ValueError, "lost watch"):
+                self.run_cases("swipe")
+        self.assertFalse(self.swipe or self.sim.locked)
 
     def test_pin_and_picker(self):
         original = Service.stream
