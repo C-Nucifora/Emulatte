@@ -20,7 +20,7 @@ import uuid
 from accessibility import AccessibilityChecks, accessibility_option, check_text
 from frames import Unavailable, save_png
 from launch import LaunchLog, app_picture, baseline, check_pause, oriented_size
-from protocol import (Engine, Guest, Rejected, Unsupported, command, connect, read_exact, receive,
+from protocol import (Engine, Guest, Rejected, Unsupported, command, connect, receive,
                       require)
 from device_state import StateChecks
 from device_common import HUMAN, RESTORE, ROOT, SAFE, SERVICE, STOP, checked_reply, fields, need, refused
@@ -606,19 +606,7 @@ class Suite(StateChecks, AccessibilityChecks):
             self.check("obb.remove", RESTORE, "original listing", remove)
 
     def simulated_log(self):
-        with self.guest.request("diagnostics.log") as (_, stream):
-            receive(stream)
-            total = 0
-            while True:
-                size, = struct.unpack(">I", read_exact(stream, 4))
-                if not size:
-                    break
-                total += size
-                require(size <= 32 * 1024 and total <= 512 * 1024, "Log too large")
-                read_exact(stream, size)
-            receive(stream)
-            require(total > 0, "Empty log")
-            return total
+        return self.guest.drain_log()
 
     def file_checks(self):
         names = []

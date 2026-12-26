@@ -33,6 +33,33 @@ for the form checks. Normal RPCs use the device suite's 10 second timeout,
 adjustable with `--timeout` before the command. A display stays attached
 until you remove it. If creation times out, run `lab displays` to check.
 
+### Log request and retry checks
+
+Keep both machines awake and unlocked. Start each case outside the previous
+cooldown. Every successful collection, including the last probe in a check,
+starts another 60 second cooldown.
+
+```sh
+lab log
+# After at least 60 seconds of guest uptime
+lab log --check completed
+# After at least another 60 seconds of guest uptime
+lab log --check interrupted
+```
+
+Approve in Android System when asked. For the interrupted case leave its
+first prompt alone until the guest times out. On development images the
+dialog and guest both allow a minute. If the dialog returns an empty result
+first, Android counts that as completed. The 359 second check will then fail.
+Repeat with a fresh interruption. A locked device or an existing cooldown
+cannot start this test.
+
+The tool drains each chunk, checks the final reply and prints only byte counts.
+It requires `log_cooldown` immediately and one second before expiry, then a
+complete fresh read one second after expiry. Allow 60 seconds for Android
+plus the normal RPC timeout for each read. The one-second margin accommodates
+delivery of the final reply. A suspended VM invalidates the timing.
+
 At the end, remove only the panel you created. Both port and ID must match.
 
 ```sh

@@ -76,6 +76,43 @@ class Lab:
         emit(display=args.display, package=args.package, activity=matches[0])
 
 
+def log_check(guest, check):
+    if check == "interrupted":
+        print("Leave the log request unanswered until the guest ends it.", file=sys.stderr)
+        try:
+            guest.drain_log()
+        except Rejected as error:
+            if error.code or str(error) != "Android log unavailable.":
+                raise
+        else:
+            raise ValueError("The reader completed. Wait for cooldown and try again.")
+        seconds = 360
+    else:
+        print("Approve the log request in Android System.", file=sys.stderr)
+        emit(bytes=guest.drain_log())
+        if not check:
+            return
+        seconds = 60
+
+    start = time.monotonic()
+    for offset in (0, seconds - 1, seconds + 1):
+        time.sleep(max(0, start + offset - time.monotonic()))
+        elapsed = time.monotonic() - start
+        if offset < seconds:
+            require(elapsed < seconds, "Missed the pre-expiry check. Keep the lab awake.")
+            try:
+                guest.drain_log()
+            except Rejected as error:
+                if error.code != "log_cooldown":
+                    raise
+                emit(elapsed=elapsed, code=error.code)
+            else:
+                raise ValueError("The guest allowed another request during cooldown")
+        else:
+            print("Approve the new request in Android System.", file=sys.stderr)
+            emit(elapsed=elapsed, bytes=guest.drain_log(), checked=seconds)
+
+
 def parse_args(argv):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--runtime", required=True, type=Path)
@@ -94,6 +131,8 @@ def parse_args(argv):
     launch.add_argument("display", type=int)
     launch.add_argument("package")
     launch.add_argument("activity", nargs="?")
+    log = commands.add_parser("log")
+    log.add_argument("--check", choices=("completed", "interrupted"))
     args = parser.parse_args(argv)
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         parser.error("Use a positive finite timeout")
@@ -110,6 +149,8 @@ def main(argv=None):
             lab.change(args)
         elif args.command == "launch":
             lab.launch(args)
+        elif args.command == "log":
+            log_check(lab.guest, args.check)
 
 
 if __name__ == "__main__":

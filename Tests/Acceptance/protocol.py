@@ -120,6 +120,24 @@ class Guest:
             sock.settimeout(None)
             receive(stream)
 
+    def drain_log(self):
+        """Discard all bytes and require final success before reporting a size."""
+        with self.request("diagnostics.log") as (sock, stream):
+            # The service waits up to a minute for the user to respond.
+            sock.settimeout(None if self.timeout is None else 60 + self.timeout)
+            receive(stream)
+            total = 0
+            while True:
+                size, = struct.unpack(">I", read_exact(stream, 4))
+                if not size:
+                    break
+                total += size
+                require(size <= 32 * 1024 and total <= 512 * 1024, "Log too large")
+                read_exact(stream, size)
+            receive(stream)
+            require(total > 0, "Empty log")
+            return total
+
     def export(self, expected_name, digest):
         with self.request("file.export") as (sock, stream):
             sock.settimeout(None)

@@ -227,10 +227,22 @@ class Service(socketserver.StreamRequestHandler):
                     reply = dict(name=req["name"], size=len(data),
                                  sha256=hashlib.sha256(data).hexdigest())
             elif op == "diagnostics.log":
+                if sim.log_clock() < sim.next_log:
+                    self.reply(dict(ok=False, code="log_cooldown", error="Wait for the reader"))
+                    return
+                if "log_interrupted" in sim.faults:
+                    sim.faults.remove("log_interrupted")
+                    sim.next_log = sim.log_clock() + 360
+                    self.reply(dict(ok=False, error="Android log unavailable."))
+                    return
                 self.reply({})
                 self.send(b"2026-01-01T00:00:00Z system 42 42 I Test: ready\n")
                 self.send(b"2026-01-01T00:00:01Z main 43 43 W Test: simulated warning\n")
                 self.send(b"")
+                if "log_no_final" in sim.faults:
+                    return
+                if "log_cooldown" in sim.faults:
+                    sim.next_log = sim.log_clock() + 60
                 reply = {}
             elif op == "file.export":
                 name, data = sim.imported
@@ -280,6 +292,8 @@ class Simulator(Android):
         self.commands = []
         self.clipboard = None
         self.launches = []
+        self.log_clock = time.monotonic
+        self.next_log = 0
         self.behaviours = {}
         self.vdm = VirtualWindows() if vdm else None
         self.installed = dict.fromkeys(PACKAGES, b"") if vdm else {}
