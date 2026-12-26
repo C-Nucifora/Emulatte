@@ -133,6 +133,9 @@ struct InstancePicker: View {
     let name = "\(entry.isolatedName) · \(entry.identifier(in: entries))"
     return VStack(alignment: .leading, spacing: 6) {
       Text(title(entry)).font(.headline)
+      if let date = entry.folderCreated {
+        Text("Created \(date.formatted(date: .abbreviated, time: .shortened))").foregroundStyle(.secondary)
+      }
       if let advice = entry.recoveryAdvice { Text(advice) }
       Text(sizes[entry.id] ?? "Checking disk space…").foregroundStyle(.secondary)
       HStack {
@@ -146,9 +149,7 @@ struct InstancePicker: View {
   }
 
   private func title(_ entry: InstanceEntry) -> String {
-    let version = entry.record?.waiting?.version ?? entry.record?.release?.version
-    let detail = entry.record == nil ? "No readable record" : version
-    let name = detail.map { "\(entry.isolatedName) · \($0)" } ?? entry.isolatedName
+    let name = entry.detail.map { "\(entry.isolatedName) · \($0)" } ?? entry.isolatedName
     return "\(name) · \(entry.identifier(in: entries))"
   }
 }

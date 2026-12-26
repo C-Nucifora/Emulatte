@@ -88,6 +88,14 @@ public struct InstanceEntry: Equatable, Sendable, Identifiable {
   }
   let contents: InstanceRecord.Contents?
   let recordFile: InstanceRecord.FileState
+  package let folderCreated: Date?
+
+  package var detail: String? {
+    if let record { return record.waiting?.version ?? record.release?.version }
+    if contents == .newer { return "Needs a newer Emulatte" }
+    if recordFile == .setAside { return "Settings set aside" }
+    return "Details unavailable"
+  }
 
   package var recoveryAdvice: String? {
     recordFile == .setAside ? InstanceText.recordSetAside : nil
@@ -235,8 +243,12 @@ public struct InstanceStore: Sendable {
     } catch let error as PlayerError {
       throw PlayerError(error.message, damagedInstance: folder)
     }
-    let made = (try? FileManager.default.attributesOfItem(atPath: folder.path))?[.creationDate] as? Date
+    let made = Self.creationDate(of: folder)
     return (InstanceRecord(id: id, name: "Android", created: made ?? .now), false)
+  }
+
+  private static func creationDate(of folder: URL) -> Date? {
+    (try? FileManager.default.attributesOfItem(atPath: folder.path))?[.creationDate] as? Date
   }
 
   /// Every folder that is an instance or was set aside, the ones in use first.
@@ -250,7 +262,7 @@ public struct InstanceStore: Sendable {
         let state = InstanceRecord.FileState.inspect(folder)
         return InstanceEntry(
           folder: folder, instance: id, contents: try? InstanceRecord.contents(in: folder, state: state),
-          recordFile: state, setAside: nil,
+          recordFile: state, folderCreated: Self.creationDate(of: folder), setAside: nil,
           device: info.st_dev, inode: info.st_ino)
       }
       guard let mark = name.range(of: Self.setAsideMark),
@@ -260,7 +272,8 @@ public struct InstanceStore: Sendable {
       let record = (try? Data(contentsOf: folder.appending(path: InstanceRecord.fileName)))
         .flatMap(InstanceRecord.decode)
       return InstanceEntry(
-        folder: folder, instance: nil, contents: record.map(InstanceRecord.Contents.record), recordFile: .inspect(folder),
+        folder: folder, instance: nil, contents: record.map(InstanceRecord.Contents.record),
+        recordFile: .inspect(folder), folderCreated: Self.creationDate(of: folder),
         setAside: String(name[mark.upperBound...]),
         device: info.st_dev, inode: info.st_ino)
     }.sorted {

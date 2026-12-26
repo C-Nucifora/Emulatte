@@ -30,7 +30,7 @@ Choosing an installed instance saves its UUID and clears the old image path. The
 
 ## Rename or remove an instance
 
-In **Android Runtime**, click **Manage Instances** to see each folder and the space it uses. **Show in Finder** and **Move to Trash…** work from the row, even when Emulatte can’t open an older or damaged instance. Stop Android before removing a folder. Removing a different instance leaves your selection and its settings alone.
+In **Android Runtime**, click **Manage Instances** to see when each folder was created and how much space it uses. **Show in Finder** and **Move to Trash…** work from the row, even when Emulatte can’t open an older or damaged instance. Stop Android before removing a folder. Removing a different instance leaves your selection and its settings alone.
 
 To rename or remove the selected instance, use the buttons below the picker or the **Android** menu.
 
