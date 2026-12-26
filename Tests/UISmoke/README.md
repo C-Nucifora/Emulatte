@@ -185,8 +185,13 @@ An image set says in `init_boot.img` how it behaves, such as `behaviour=refuse`.
   allowance. Settings records `revoked` and shows no sharing buttons or
   permission sheet. The manager publishes no grant. The only accessibility
   operation the guest sees is `a11y.status`. The driver checks that both
-  local decisions survived and removes the temporary domain. This walk
+  local decisions survived. This walk
   leaves VoiceOver and Switch Control off, so it cannot test the first prompt.
+* **Managing instances.** The running Android has a disabled Remove Instance
+  button. With Android stopped, the driver renames an instance and checks the
+  rest of its record. It cancels removal, then confirms it. The other instance
+  stays selected with its own consent. Removing the last one returns to setup.
+  The driver then removes the temporary preferences domain.
 * The manager, launchers and simulator exit normally. The driver checks the
   system and user log folders for new player, engine, Python and WindowServer
   crash reports.

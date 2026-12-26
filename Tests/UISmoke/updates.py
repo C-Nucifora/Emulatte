@@ -316,6 +316,8 @@ def walk(driver, program, output, home, stack):
     check(state(second)["label"] == releases.identities[5], state(second))
     check(state(instance)["label"] == releases.identities[2], state(instance))
     wait("Picker disabled while running", lambda: tool("instance", manager) == "disabled")
+    check("Remove Instance…" in buttons() and not tool("enabled-button", manager, "Remove Instance…"),
+          "The running Android can be removed")
     stop(second)
 
     wait("Picker enabled after stopping", lambda: tool("instance", manager) == "enabled")
@@ -487,3 +489,45 @@ def walk(driver, program, output, home, stack):
     choices = saved()
     check(choices.get(attached) == "revoked" and choices.get(permission) == "denied"
           and choices.get(revoked) == "revoked", "The manager lost the separate sharing decisions")
+
+    # Use the same disposable defaults domain and the two stopped instances.
+    process = launch(executable)
+    manager = process.pid
+    wait("Status item", lambda: tool("status", manager))
+    tool("menu", manager, "Open Library")
+    wait("Android Runtime page", lambda: tool("select-row", manager, "Android Runtime"))
+    wait("Rename is available", lambda: tool("enabled-button", manager, "Rename Instance…"))
+    folder = sharing_session.parent / "Instances" / first
+    before = record(folder)
+    tool("open-dialog", manager, "Rename Instance…")
+    rename = f"Rename {before['name']} · {first[:8]}?"
+    wait("Rename names the selected instance", lambda: rename in texts())
+    tool("instance-name", manager, "Reading")
+    tool("dismiss-alert", manager, rename, "Rename")
+    renamed = dict(before, name="Reading")
+    wait("Only the name changed", lambda: record(folder) == renamed)
+
+    def remove_question(name, identifier):
+        title = f"Move {name} · {identifier[:8]} to the Trash?"
+        wait("Remove is available", lambda: tool("enabled-button", manager, "Remove Instance…"))
+        tool("open-dialog", manager, "Remove Instance…")
+        wait("Removal names the instance and shows space",
+             lambda: title in texts() and any("on this Mac." in text for text in texts()))
+        return title
+
+    question = remove_question("Reading", first)
+    tool("dismiss-alert", manager, question, "Cancel")
+    wait("Cancelled removal", lambda: tool("instance", manager) == "enabled")
+    check(record(folder) == renamed and saved().get(permission) == "denied",
+          "Cancel changed the instance or its consent")
+    tool("dismiss-alert", manager, remove_question("Reading", first), "Move to Trash")
+    wait("Removed only the first instance and selected the other",
+         lambda: not folder.exists() and permission not in saved() and saved().get(revoked) == "revoked"
+         and json.loads(saved()["testRuntimeConfiguration"]).get("selection") == {"id": other})
+    remaining = folder.parent / other
+    tool("dismiss-alert", manager, remove_question(record(remaining)["name"], other), "Move to Trash")
+    wait("Removing the last instance returns to setup",
+         lambda: not remaining.exists() and revoked not in saved()
+         and not json.loads(saved()["testRuntimeConfiguration"]).get("selection")
+         and "Remove Instance…" not in buttons())
+    quit_manager()

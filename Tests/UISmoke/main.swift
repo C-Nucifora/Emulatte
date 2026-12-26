@@ -612,6 +612,14 @@ case "press":
   } while Date() < deadline
   let found = appWindows(pid).map { "\(title($0)): \(children($0).map(title))" }
   fail("No button \(args[3]) in \(found)")
+case "instance-name":
+  guard let field = find(appWindows(pid_t(args[2])!), matching: {
+    attribute($0, kAXRoleAttribute) as? String == kAXTextFieldRole
+      && attribute($0, kAXIdentifierAttribute) as? String == "android-instance-name"
+  }) else { fail("No Android instance name field") }
+  guard AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, args[3] as CFString) == .success,
+    attribute(field, kAXValueAttribute) as? String == args[3]
+  else { fail("Could not change the Android instance name") }
 case "instance":
   let pid = pid_t(args[2])!
   func picker(_ element: AXUIElement, named: Bool = false) -> AXUIElement? {
