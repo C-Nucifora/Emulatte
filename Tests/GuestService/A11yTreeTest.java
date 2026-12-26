@@ -314,6 +314,73 @@ final class A11yTreeTest {
                 check(body.contains("\"password\":true"));
             }
         });
+        test("keyboard: the input in the focused window stays secret across a reveal", () -> {
+            for (int type : new int[] {0x81, 0x800e1, 0x2012}) {
+                A11yIds ids = new A11yIds();
+                A11yNode web = view(1);
+                web.className = "android.webkit.WebView";
+                web.focused = true;
+                A11yNode field = text(2, "hunt");
+                field.focused = field.editable = true;
+                field.error = field.description = "hunt";
+                field.children.add(text(3, "hunt"));
+                field.live = 2;
+                web.children.add(field);
+                A11yNode front = window(web, text(4, "Continue"));
+                front.focused = true;
+                A11yNode back = new A11yNode(new A11yNode.Key(2, A11yNode.WINDOW), null);
+                A11yNode other = new A11yNode(new A11yNode.Key(2, 2), null);
+                other.focused = other.editable = true;
+                other.text = "notes";
+                back.children.add(other);
+                A11yEditor editor = A11yEditor.start(7, type);
+                List<A11yNode> windows = List.of(front, back);
+                editor.mark(6, windows, ids);
+                check(!field.isSecret());
+                editor.mark(7, windows, ids);
+                check(field.isSecret() && !web.isSecret() && !other.isSecret());
+                String body = A11yJson.body(A11yTree.build(windows, ids, false));
+                check(!body.contains("hunt") && body.contains(BULLETS));
+                check(body.contains("notes") && body.contains("Continue"));
+                A11yEditor next = A11yEditor.start(7, 0x91);
+                check(!editor.finish() && A11yEditor.current() == next);
+                check(next.finish());
+                check(ids.isSecret(text(2, "hunt")));
+            }
+        });
+        test("keyboard: visible password alone is not evidence and finishes cannot race restarts", () -> {
+            A11yEditor idle = A11yEditor.current();
+            A11yIds ids = new A11yIds();
+            A11yNode field = text(8, "search");
+            field.focused = field.editable = true;
+            A11yEditor old = A11yEditor.start(1, 0x80091);
+            old.mark(1, List.of(window(field)), ids);
+            check(!ids.isSecret(field));
+            A11yEditor next = A11yEditor.start(1, 0x81);
+            check(!old.finish() && A11yEditor.current() == next);
+            next.mark(1, List.of(window(field)), ids);
+            check(ids.isSecret(field) && next.finish());
+            check(A11yEditor.current() != idle);
+            A11yNode later = text(9, "plain");
+            later.focused = later.editable = true;
+            A11yEditor.current().mark(1, List.of(window(later)), ids);
+            check(!ids.isSecret(later));
+        });
+        test("keyboard: missing or ambiguous focus protects every candidate", () -> {
+            for (boolean focused : List.of(false, true)) {
+                A11yIds ids = new A11yIds();
+                A11yNode a = text(1, "secret");
+                A11yNode b = text(2, "secret");
+                a.editable = b.editable = true;
+                a.focused = b.focused = focused;
+                A11yNode root = window(a, b);
+                root.focused = focused;
+                A11yEditor editor = A11yEditor.start(-1, 0xe1);
+                editor.mark(5, List.of(root), ids);
+                check(ids.isSecret(a) && ids.isSecret(b));
+                check(editor.finish());
+            }
+        });
         test("password: a revealed password in a plain role is hidden too", () -> {
             A11yNode button = view(1);
             button.className = "android.widget.Button";

@@ -16,6 +16,7 @@ import android.text.Spanned;
 import android.text.style.BackgroundColorSpan;
 import android.text.style.UnderlineSpan;
 import android.util.Log;
+import android.view.Display;
 import android.view.DisplayAddress;
 import android.view.InputDevice;
 import android.view.KeyCharacterMap;
@@ -134,6 +135,7 @@ public final class TextInputService extends InputMethodService {
     /** What a session that attaches now needs to hear about the editor and its caret. */
     private String mEditor;
     private String mCaret;
+    private A11yEditor mAccessibilityEditor;
     /** The session whose composing text the editor holds, or null. */
     private TextInputSession mComposer;
     /** The editor's connection, or null while no editor has input. */
@@ -374,6 +376,7 @@ public final class TextInputService extends InputMethodService {
 
     @Override
     public void onDestroy() {
+        finishAccessibilityEditor();
         unregisterReceiver(mUnlocked);
         leave();
         credential(NONE);
@@ -437,6 +440,15 @@ public final class TextInputService extends InputMethodService {
 
     @Override
     public void onStartInput(EditorInfo info, boolean restarting) {
+        int display;
+        try {
+            display = getDisplayId();
+        } catch (RuntimeException e) {
+            display = Display.INVALID_DISPLAY;
+        }
+        mAccessibilityEditor = A11yEditor.start(display,
+                info == null ? InputType.TYPE_NULL : info.inputType);
+        A11yBridge.editorChanged();
         super.onStartInput(info, restarting);
         try {
             enter(info, restarting);
@@ -449,6 +461,7 @@ public final class TextInputService extends InputMethodService {
 
     @Override
     public void onFinishInput() {
+        finishAccessibilityEditor();
         // Turns the composing text into ordinary text.
         super.onFinishInput();
         credential(NONE);
@@ -457,9 +470,23 @@ public final class TextInputService extends InputMethodService {
 
     @Override
     public void onUnbindInput() {
+        finishAccessibilityEditor();
         super.onUnbindInput();
         credential(NONE);
         leave();
+    }
+
+    private void finishAccessibilityEditor() {
+        A11yEditor ending = mAccessibilityEditor;
+        mAccessibilityEditor = null;
+        if (ending != null) {
+            // Android can finish one editor and start the next in the same main-thread call.
+            mMain.post(() -> {
+                if (ending.finish()) {
+                    A11yBridge.editorChanged();
+                }
+            });
+        }
     }
 
     @Override

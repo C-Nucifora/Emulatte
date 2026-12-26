@@ -102,7 +102,8 @@ final class A11yWatch {
                     mBridge.clearCache();
                 }
                 A11yReader reader = new A11yReader(mBridge);
-                send(reader.read(display));
+                A11yEditor editor = A11yEditor.current();
+                send(reader.read(display, editor), editor);
                 schedule.finished(SystemClock.elapsedRealtime());
                 if (reader.anyHung()) {
                     // An app can recover without an event.
@@ -129,18 +130,18 @@ final class A11yWatch {
         mBridge.nodes.remove(display);
     }
 
-    private void send(A11yTree.Snapshot snapshot) throws IOException {
+    private void send(A11yTree.Snapshot snapshot, A11yEditor editor) throws IOException {
         String body = A11yJson.body(snapshot);
-        // Android may have locked, or the session may have ended, while this was being read.
-        if (!canSend()) {
-            schedule.request(SystemClock.elapsedRealtime());
-            return;
-        }
         Map<Integer, A11yNode> nodes = new HashMap<>();
         List<A11yNode.Key> keys = new ArrayList<>();
         for (A11yTree.Item item : snapshot.nodes()) {
             nodes.put(item.id, item.node);
             keys.add(item.node.key);
+        }
+        // A lock, a session change or a different editor can invalidate a read.
+        if (!canSend() || editor != A11yEditor.current()) {
+            schedule.request(SystemClock.elapsedRealtime());
+            return;
         }
         // The Mac can act on an element as soon as it reads the snapshot.
         mNodes = nodes;
@@ -152,7 +153,7 @@ final class A11yWatch {
         }
         for (A11yAnnouncements.Announcement announcement : mAnnouncements.update(snapshot)) {
             // A write can wait for a slow Mac for any length of time.
-            if (!canSend()) {
+            if (!canSend() || editor != A11yEditor.current()) {
                 return;
             }
             Wire.writeReply(mOut, A11yJson.announce(announcement));

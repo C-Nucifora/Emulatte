@@ -74,7 +74,7 @@ final class A11yReader {
         mBridge = bridge;
     }
 
-    A11yTree.Snapshot read(int display) {
+    A11yTree.Snapshot read(int display, A11yEditor editor) {
         List<A11yNode> windows = new ArrayList<>();
         // Android lists windows front to back.
         List<AccessibilityWindowInfo> infos = mBridge.getWindowsOnAllDisplays().get(display);
@@ -93,6 +93,9 @@ final class A11yReader {
             windows.add(window);
             readViews(window, info);
         }
+        // Keep the mark even if the editor finishes during this read. The watch drops the
+        // snapshot itself if the input has changed.
+        editor.mark(display, windows, mBridge.ids);
         // Hints only refine the order. Leave them out if an app has stopped answering.
         mHung = mAnyHung;
         for (A11yNode window : windows) {
