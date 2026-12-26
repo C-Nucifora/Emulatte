@@ -312,7 +312,9 @@ struct DataDiskRow<NewDisk: View>: View {
 
   var body: some View {
     if let bytes = updates.snapshot?.state.dataSize {
-      LabeledContent("Storage for apps and data", value: InstanceStorage.capacity(bytes))
+      LabeledContent("Storage for apps and data", value: InstanceStorage.formatted(bytes))
+      Text("The total in Android includes system files. Android may round the total up to a larger size.")
+        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     } else {
       newDisk()
     }

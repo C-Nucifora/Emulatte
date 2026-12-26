@@ -206,13 +206,8 @@ struct InstanceStorageTests {
     }
   }
 
-  @Test func capacityAlsoShowsTheSetupValueInGiB() {
-    let bytes: Int64 = 64 << 30
-    #expect(InstanceStorage.capacity(bytes) == "\(InstanceStorage.formatted(bytes)) (64 GiB)")
-  }
-
-  @Test func capacityAndUsageUseTheSameDecimalUnits() {
-    let bytes: Int64 = 64 << 30
+  @Test(arguments: [Int64(64) << 30, 64_000_000_000, Int64(57) << 30])
+  func capacityAndUsageUseTheSameDecimalUnits(bytes: Int64) {
     let size = InstanceStorage.Size(allocated: bytes, apparent: bytes)
     #expect(size.onDisk == InstanceStorage.formatted(size.apparent))
     #expect(size.onDisk == bytes.formatted(.byteCount(style: .file)))

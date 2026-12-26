@@ -545,8 +545,7 @@ public enum UpdateText {
       .filter { !$0.contains("/") }.flatMap { $0.split(whereSeparator: { !$0.isNumber }) }.suffix(2)
     guard numbers.count == 2, let needed = numbers.first.flatMap({ Int64($0) }),
       let free = numbers.last.flatMap({ Int64($0) }), needed > free else { return "" }
-    func gib(_ bytes: Int64) -> String { String(format: "%.1f GiB", Double(bytes) / Double(1 << 30)) }
-    return " It needs \(gib(needed)), and \(gib(free)) is free."
+    return " It needs \(InstanceStorage.formatted(needed)), and \(InstanceStorage.formatted(free)) is free."
   }
 
   /// The engine's word for a failed check, for a report to the developers.

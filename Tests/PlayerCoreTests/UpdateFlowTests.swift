@@ -788,16 +788,19 @@ struct UpdateFlowTests {
     let full = EngineRefusal(
       status: 80, subject: "update", word: "no-space", reason: "No space left on device at /Users/91/48")
     #expect(UpdateText.explain(update: full).contains("Free up space"))
-    #expect(!UpdateText.explain(update: full).contains("GiB"))
+    #expect(!UpdateText.explain(update: full).contains("It needs"))
     #expect(!UpdateText.stage(.notSaved(reason: reason)).contains("pat"))
     #expect(!UpdateText.notice(.wentBack(automatic: true, word: path)).contains("pat"))
     #expect(InstanceText.cannotStart(.other(path))?.contains("pat") == false)
-    // The two numbers of no-space are shown, in GiB.
+    // Show both byte counts in the same units as Finder.
     let space = UpdateText.explain(
       update: EngineRefusal(status: 80, subject: "update", word: "no-space", reason: reason))
-    #expect(space.contains("It needs 5.0 GiB, and 1.0 GiB is free."))
+    let needed = InstanceStorage.formatted(5 << 30)
+    #expect(space.contains("It needs \(needed), and \(InstanceStorage.formatted(1 << 30)) is free."))
     #expect(UpdateText.space("no numbers here") == "" && UpdateText.space(nil) == "")
-    #expect(UpdateText.space("needs 3221225472 bytes, 0 free") == " It needs 3.0 GiB, and 0.0 GiB is free.")
-    #expect(UpdateText.space("needs 3221225472 bytes, 4096 free") == " It needs 3.0 GiB, and 0.0 GiB is free.")
+    for free: Int64 in [0, 4096] {
+      let result = UpdateText.space("needs 3221225472 bytes, \(free) free")
+      #expect(result == " It needs \(InstanceStorage.formatted(3 << 30)), and \(InstanceStorage.formatted(free)) is free.")
+    }
   }
 }
