@@ -260,8 +260,8 @@ final class LauncherHost: Sendable {
   private func keepsWindowsApart() async throws -> Bool {
     if let known = isolatesWindows { return known }
     // An error is no answer. Never take it for an older image.
-    guard let features = await guest.imageFeatures() else { throw LinkRefusal.notReady }
-    let isolates = features.contains("window-port")
+    guard let image = await guest.imageFeatures() else { throw LinkRefusal.notReady }
+    let isolates = image.contains("window-port")
     windowPort.withLock { $0 = isolates }
     return isolates
   }
