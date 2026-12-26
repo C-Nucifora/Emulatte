@@ -150,13 +150,13 @@ Activities of one package share one draft. The editor checks the open file and i
 
 ### Recording a macro
 
-Select a macro or choose Add > Macro, then click Record. The editor warns, “Recordings store where you tap. Do not record passwords or PINs.” [MacroRecording](../../macOS/Player/MacroRecording.swift) brings the Android window forward. A red dot and the word Recording appear above the game once the display is ready. Mapped keys and mouse controls are off during recording. Click Stop in the Android window or press Escape in the editor.
+Select a macro or choose Add > Macro, then click Record. The editor warns, "Recordings store where you tap. Do not record passwords or PINs." [MacroRecording](../../macOS/Player/MacroRecording.swift) brings the Android window forward. A red dot and the word Recording appear above the game once the display is ready. Mapped keys and mouse controls are off during recording. Click Stop in the Android window or press Escape in the editor.
 
 [MacroRecorder](MacroRecorder.swift) gets the press and release positions and times from `InputView` as you play. If the two points are less than 4 Android display pixels apart, it records a tap at the press position. Otherwise the recorder draws a straight swipe between the two points. It drops unfinished gestures.
 
 The recorder rounds times to hundredths of a second. It keeps each hold between 0.01 and 60 seconds. It splits longer pauses into waits of at most 60 seconds. If the waits and the next gesture together would exceed 1,000 steps, it drops both and stops. It also stops when the macro fills up.
 
-A nonempty recording replaces the macro’s steps in one edit. Undo restores the previous steps. An empty recording leaves the macro alone.
+A nonempty recording replaces the macro's steps in one edit. Undo restores the previous steps. An empty recording leaves the macro alone.
 
 ## Layouts from the earlier editor
 
