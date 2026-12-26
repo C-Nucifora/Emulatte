@@ -17,7 +17,7 @@ struct ReleaseFloors: Equatable, Sendable {
     if !isRelease, info[sequenceKey] == nil, info[rollbackKey] == nil { return nil }
     guard let sequence = number(info[sequenceKey]), let index = number(info[rollbackKey]) else {
       throw PlayerError(
-        "This copy of Emulatte doesn't say which Android images are too old for it. Reinstall Emulatte.")
+        "Emulatte can’t check which Android versions are too old. Reinstall Emulatte.")
     }
     return Self(imageSequence: sequence, rollbackIndex: index)
   }

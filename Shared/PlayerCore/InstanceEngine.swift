@@ -12,7 +12,7 @@ public struct InstanceEngine: Sendable {
   static func checkRuntime(_ runtime: URL, outside instance: URL) throws {
     let folder = instance.resolvingSymlinksInPath().standardizedFileURL.pathComponents
     guard !runtime.resolvingSymlinksInPath().standardizedFileURL.pathComponents.starts(with: folder) else {
-      throw PlayerError("The temporary folder is inside this Android instance. Choose a temporary folder outside the instance and try again.")
+      throw PlayerError("Emulatte can’t use a temporary folder inside this Android instance. \(RuntimeLabels.report)")
     }
   }
 
@@ -30,7 +30,7 @@ public struct InstanceEngine: Sendable {
     }
     guard missing.isEmpty else {
       throw PlayerError(
-        "The Android image folder is incomplete. Missing or invalid files: \(missing.joined(separator: ", ")). Choose a folder with all eight system images or download Android again.")
+        "Emulatte can’t use \(missing.joined(separator: ", ")). In \(RuntimeLabels.page), choose a folder with all eight system files.")
     }
   }
 
@@ -72,7 +72,7 @@ public struct InstanceEngine: Sendable {
       return try InstanceState(line: line)
     } catch {
       throw PlayerError(
-        "This version of Emulatte doesn't understand what the engine says about the Android instance. Update Emulatte, or use its built-in engine.")
+        "Emulatte couldn’t read the status of this Android instance. Update Emulatte or reinstall it.")
     }
   }
 
@@ -138,7 +138,7 @@ public struct InstanceEngine: Sendable {
     let (output, errors) = (scratch.appending(path: "out"), scratch.appending(path: "err"))
     for file in [output, errors] {
       guard files.createFile(atPath: file.path, contents: nil, attributes: [.posixPermissions: 0o600])
-      else { throw PlayerError("Emulatte couldn't make a temporary file for the engine's answer.") }
+      else { throw PlayerError("Emulatte couldn’t create a temporary file. Check the free space on your Mac and try again.") }
     }
     let process = Process()
     let exited = DispatchSemaphore(value: 0)
@@ -164,7 +164,7 @@ public struct InstanceEngine: Sendable {
         // Only the read-only state query has a deadline. It holds no disks.
         send?(SIGKILL)
         throw PlayerError(
-          "The engine didn't answer within \(timeout?.components.seconds ?? 0) seconds. Try again, or restart the Mac if it stays this way.")
+          "Emulatte couldn’t check this Android instance within \(timeout?.components.seconds ?? 0) seconds. Try again, or restart your Mac if this keeps happening.")
       }
       if Task.isCancelled, !cancelled {
         cancelled = true
