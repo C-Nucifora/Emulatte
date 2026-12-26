@@ -1,4 +1,5 @@
 import AppKit
+import Lifecycle
 import PlayerCore
 import UserNotifications
 
@@ -77,20 +78,32 @@ extension LibraryDelegate {
     Task {
       defer {
         removingData = false
-        // Whatever stopped for this and is still wanted.
-        if !model.session.removingAllData { model.claimLaunchers() }
+        // Whatever stopped for this is wanted again, unless the app quits now.
+        if !model.session.removingAllData { model.launcherUpkeep.resume() }
       }
       do {
-        guard await launcherWorkStops(in: window) else { return }
+        // Removing everything must not depend on a tidy-up.
+        let stopping = pausingLauncherWork()
+        guard try await progress(
+          "Waiting for Emulatte to stop tidying up app launchers…",
+          "You can choose what to remove as soon as it has stopped. If this takes long, check whether your disk responds.",
+          in: window, { await stopping.value }) != nil
+        else { return }
         var changed = false
         var changedFile: URL?
         var keep = false
         var blocked: String?
         var updates: [URL: InstanceState] = [:]
         while true {
-          let plan = try await Task.detached(priority: .userInitiated) {
-            try PlayerData.current.removalPreview()
-          }.value
+          guard let plan = try await progress(
+            "Checking what Emulatte has stored…",
+            "Nothing has been removed yet. If this takes long, check whether your disk responds.",
+            in: window, {
+              try await Task.detached(priority: .userInitiated) {
+                try PlayerData.current.removalPreview()
+              }.value
+            })
+          else { return }
           guard window.isVisible, window.attachedSheet == nil else { return }
           let session = model.session
           let running = session.phase != .stopped
@@ -108,8 +121,8 @@ extension LibraryDelegate {
             if session.phase != .stopping { session.requestStop() }
             return
           }
-          guard model.launcherLock != nil, !model.repairingLaunchers,
-            !model.launcherCleanup.isRunning, model.syncTask == nil,
+          guard model.launcherLock != nil, !model.hasLauncherWork,
+            model.syncTask == nil,
             !model.changingLogin, model.opening.isEmpty,
             !model.sharedFolder.active, !model.transfers.busy, GetApps.shared.downloadID == nil,
             session.beginDataRemoval()
@@ -138,28 +151,67 @@ extension LibraryDelegate {
     }
   }
 
-  /// Removing everything must not depend on a tidy-up, so that stops first. It ends
-  /// at the next launcher, normally at once. False if the person cancelled.
-  private func launcherWorkStops(in window: NSWindow) async -> Bool {
-    let work = Task { await model.stopLauncherWork() }
-    for _ in 0..<30 where model.hasLauncherWork {
-      do { try await Task.sleep(for: .milliseconds(10)) } catch { return false }
+  /// The pause itself takes effect at once, before anything waits for it.
+  private func pausingLauncherWork() -> Task<Void, Never> {
+    model.launcherUpkeep.pause()
+    return Task {
+      await model.launcherCleanup.stop()
+      await model.launcherUpkeep.waitUntilStopped()
     }
-    guard model.hasLauncherWork else { return true }
-    // Something on the disk stalls. Say what this waits for.
+  }
+
+  /// Shows a sheet if the work takes noticeably long. Nil if the person cancelled.
+  /// The work may still go on then, but nobody waits for it.
+  private func progress<Value: Sendable>(
+    _ title: String, _ detail: String, in window: NSWindow,
+    _ work: @escaping @Sendable () async throws -> Value
+  ) async throws -> Value? {
+    let (values, value) = AsyncThrowingStream.makeStream(of: Value?.self)
+    let task = Task {
+      do {
+        value.yield(try await work())
+        value.finish()
+      } catch {
+        value.finish(throwing: error)
+      }
+    }
     let alert = NSAlert()
-    alert.messageText = "Waiting for Emulatte to stop tidying up app launchers…"
-    alert.informativeText =
-      "You can choose what to remove as soon as it has stopped. If this takes long, check whether your disk responds."
+    alert.messageText = title
+    alert.informativeText = detail
     alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
-    let news = Task {
-      await work.value
-      while alert.window.sheetParent == nil, !Task.isCancelled { await Task.yield() }
-      alert.endSheet()
-    }
-    let response = await alert.beginSheetModal(for: window)
-    news.cancel()
-    return response == .abort
+    let state = ProgressState()
+    let result = try await DelayedProgress.run(
+      {
+        for try await value in values { return value }
+        return nil
+      },
+      show: {
+        Task {
+          guard await alert.beginSheetModal(for: window) == .alertFirstButtonReturn else { return }
+          state.isCancelled = true
+          task.cancel()
+          value.yield(nil)
+          value.finish()
+        }
+      },
+      isDismissed: { state.isCancelled },
+      hide: {
+        // It may still wait for another sheet to close.
+        while !state.isCancelled, window.isVisible, alert.window.sheetParent == nil {
+          try? await Task.sleep(for: .milliseconds(10))
+        }
+        alert.endSheet()
+        // The next step shows a sheet of its own, or nothing if one is there.
+        while window.isVisible, window.attachedSheet === alert.window {
+          try? await Task.sleep(for: .milliseconds(10))
+        }
+      })
+    // Cancel also counts when the work ended while the sheet was still there.
+    return state.isCancelled ? nil : result
+  }
+
+  private final class ProgressState {
+    var isCancelled = false
   }
 
   private func finishRemoval(

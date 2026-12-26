@@ -18,40 +18,30 @@ extension LibraryModel {
   /// ones pinned to the Dock, so look at them all once. Only one open copy of
   /// Emulatte may do this. Another build would replace them with its own.
   func claimLaunchers() {
-    guard !repairedLaunchers, session.phase != .stopped || !SessionLock.isTaken else { return }
+    guard session.phase != .stopped || !SessionLock.isTaken else { return }
     if launcherLock == nil, case .mine(let lock) = LauncherLock.claim() { launcherLock = lock }
     guard launcherLock != nil else { return }
-    repairedLaunchers = true
-    repairingLaunchers = true
-    launcherRepair = Task {
-      defer {
-        repairingLaunchers = false
-        launcherRepair = nil
-      }
-      // Before the repair, which would rebuild them.
-      await retryLauncherCleanup()
-      guard !stopsLauncherWork else {
-        // The next start of Android asks again.
-        repairedLaunchers = false
-        return
-      }
-      try? await Self.offPool { Self.repairLaunchers() }
-    }
+    launcherUpkeep.begin()
   }
 
-  private nonisolated static func repairLaunchers() {
+  private nonisolated static func repairLaunchers(_ permit: LauncherUpkeep.Permit) {
     guard let program = try? AppLauncher.program else { return }
     // These could open any instance, so none of them is worth repairing.
-    let sweep = AppLauncher.trashUnbound(in: PlayerPaths.launchers) { bundleID, appID in
-      try Self.forgetPlacement(appID: appID, bundleID: bundleID)
+    let sweep = AppLauncher.trashUnbound(
+      in: PlayerPaths.launchers, isWanted: { permit.isValid }
+    ) { bundleID, appID in
+      try Self.forgetPlacement(
+        appID: appID, bundleID: bundleID, isCurrent: { permit.isValid })
     }
     if !sweep.left.isEmpty {
       let names = sweep.left.map(\.lastPathComponent).sorted().joined(separator: ", ")
       Logger(subsystem: PlayerPaths.identifier, category: "launchers")
         .notice("Left alone in the launcher folder: \(names, privacy: .public)")
     }
+    guard permit.isValid else { return }
     let mac = MacAppNames.installed(launchers: PlayerPaths.launchers)
-    AppLauncher.repairAll(in: PlayerPaths.launchers, executable: program, mac: mac)
+    AppLauncher.repairAll(
+      in: PlayerPaths.launchers, executable: program, mac: mac, isWanted: { permit.isValid })
       .forEach(AppLauncher.announce)
   }
 
@@ -253,13 +243,15 @@ extension LibraryModel {
   }
 
   nonisolated static func forgetPlacement(
-    appID: String, bundleID: String, defaults own: UserDefaults? = nil
+    appID: String, bundleID: String, defaults own: UserDefaults? = nil,
+    isCurrent: () -> Bool = { true }
   ) throws {
     guard let defaults = own ?? UserDefaults(suiteName: bundleID) else {
       throw CocoaError(.fileReadUnknown)
     }
     try WindowPlacementStore.forget(
-      appID: appID, bundleID: bundleID, support: PlayerPaths.support, defaults: defaults
+      appID: appID, bundleID: bundleID, support: PlayerPaths.support, defaults: defaults,
+      isCurrent: isCurrent
     ) { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
   }
 
@@ -305,7 +297,8 @@ extension LibraryModel {
     let launcher = try AppLauncher.trash(
       owner: owner, package: parts[0], activity: parts[1], in: PlayerPaths.launchers,
       isCurrent: isCurrent)
-    try forgetPlacement(appID: launcher.appID, bundleID: launcher.bundleID)
+    try forgetPlacement(
+      appID: launcher.appID, bundleID: launcher.bundleID, isCurrent: isCurrent)
   }
 
   /// Only the copy that looks after the launchers may touch them. This doesn't
@@ -323,7 +316,9 @@ extension LibraryModel {
       LauncherCleanup.Work(
         isDeleted: { Self.isGone($0) },
         remove: { folder, id, isWanted in
-          try Self.trashLauncher(id, of: folder, isCurrent: { Self.isGone(folder) && isWanted() })
+          try Self.trashLauncher(id, of: folder, isCurrent: {
+            isWanted() && Self.isGone(folder) && isWanted()
+          })
         },
         keep: { [weak self] gone, updated, snapshot in
           var latest = Self.launcherLedger
@@ -335,15 +330,14 @@ extension LibraryModel {
         }))
   }
 
-  var hasLauncherWork: Bool { repairingLaunchers || launcherCleanup.isRunning }
+  var hasLauncherWork: Bool { launcherUpkeep.isRunning || launcherCleanup.isRunning }
 
-  /// Before all data goes. Tidying up is pointless then, so it stops at the next
-  /// launcher, and the repair is left for another time.
-  func stopLauncherWork() async {
-    stopsLauncherWork = true
-    defer { stopsLauncherWork = false }
-    await launcherCleanup.stop()
-    await launcherRepair?.value
+  /// One run after the app opened. The clean-up goes first, because the repair
+  /// would rebuild what it is about to move.
+  func maintainLaunchers(_ permit: LauncherUpkeep.Permit) async {
+    await retryLauncherCleanup()
+    guard permit.isValid else { return }
+    try? await Self.offPool { Self.repairLaunchers(permit) }
   }
 
   private func removeUninstalled(

@@ -83,11 +83,10 @@ final class LibraryModel: ObservableObject {
   /// Launchers rebuilt after a failed check, until one there passes.
   var rebuilt: Set<String> = []
   var launcherLock: LauncherLock?
-  var repairedLaunchers = false
-  var repairingLaunchers = false
+  private(set) lazy var launcherUpkeep = LauncherUpkeep { [weak self] permit in
+    await self?.maintainLaunchers(permit)
+  }
   let launcherCleanup = LauncherCleanup()
-  var launcherRepair: Task<Void, Never>?
-  var stopsLauncherWork = false
   /// Looked up again with every list of apps.
   var macNames: MacAppNames?
   /// Read with the Mac names, with the name of the instance that runs.
