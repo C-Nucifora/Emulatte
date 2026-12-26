@@ -36,6 +36,24 @@ struct UpdateFlowTests {
     #expect(app.reverts == 1 && app.engine.deleted == [2])
   }
 
+  @Test(arguments: [78, 79, 81, 82] as [Int32])
+  func aConnectionFailureCannotHideAnEngineRefusal(status: Int32) {
+    var app = Harness()
+    _ = app.update(to: second, .hangs)
+    app.start()
+    _ = app.engine.stop()
+    let refusal = status == 78
+      ? EngineRefusal(status: status, subject: "verified boot", word: "hash")
+      : EngineRefusal(status: status, lastError: nil)
+    app.send(.exited(refusal, stop: .failure("Bad reply"), androidRan: true, state: app.engine.state))
+    #expect(app.starts == 1 && app.reverts == 0 && app.engine.deleted.isEmpty)
+    switch status {
+    case 78: #expect(app.asked == [.verification] && app.told.isEmpty)
+    case 82: #expect(app.asked == [.erase] && app.told.isEmpty)
+    default: #expect(app.asked.isEmpty && app.told == [.ownMistake(refusal)])
+    }
+  }
+
   @Test func theServiceAnswerConfirmsTheUpdate() {
     var app = Harness()
     #expect(app.update(to: second) == nil)

@@ -232,18 +232,12 @@ public struct UpdateFlow: Equatable, Sendable {
       }
       // Go Back can be chosen while a connection failure is already stopping Android.
       if case .byHand = goingBack { return [.revert(automatic: false)] }
-      if case .failure(let message) = stop {
-        // The engine can exit cleanly in response to our shutdown request.
-        return failedStart(update, message: message)
+      switch stop {
+      case .requested, .quit, .goBack: return []
+      case .failure, nil: break
       }
-      if stop != nil {
-        // A stop that somebody asked for is not a failure. The update goes on waiting.
-        return []
-      }
+      // A lost connection may be the first sign of an engine refusal.
       switch refusal.status {
-      case 0:
-        // Android powered itself off.
-        return []
       case 78 where refusal.word(of: "verified boot") != "no-key":
         guard let word = refusal.imageFailure else { return [.tell(.unknownFailure)] }
         guard !androidRan, !update.previousTooOld, update.supportsGuardedRevert,
@@ -257,13 +251,15 @@ public struct UpdateFlow: Equatable, Sendable {
         return [.revert(automatic: true)]
       case 78, 79, 81:
         return [.tell(.ownMistake(refusal))]
-      case 75 where !androidRan:
-        // The renderer failed before Android ran, and `attempts` did not go up.
-        return []
       case 82:
         question = .erase
         return [.ask(.erase)]
-      default: return failedStart(update)
+      default:
+        // The engine can exit cleanly in response to our shutdown request.
+        if case .failure(let message) = stop { return failedStart(update, message: message) }
+        // Android powered itself off, or the renderer failed before it ran.
+        if refusal.status == 0 || (refusal.status == 75 && !androidRan) { return [] }
+        return failedStart(update)
       }
 
     case .goBack:

@@ -1181,7 +1181,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     // Hold the message back. The flow may go back or start again without it.
     let usual: String?
     switch stop {
-    case .failure(let message): usual = message
+    case .failure(let message): usual = error ?? message
     case nil: usual = error
     default: usual = nil
     }
