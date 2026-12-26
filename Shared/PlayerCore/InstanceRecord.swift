@@ -148,12 +148,12 @@ public struct InstanceRecord: Codable, Equatable, Sendable {
 extension InstanceRecord {
   public func setting<Value: Decodable>(_ key: String, as type: Value.Type = Value.self) -> Value? {
     guard let value = settings[key], let data = try? JSONEncoder().encode(value) else { return nil }
-    return try? JSONDecoder().decode(type, from: data)
+    return try? CheckedJSON(data, bytes: data.count).decode(type)
   }
 
   public mutating func set<Value: Encodable>(_ value: Value, for key: String) throws {
     let data = try JSONEncoder().encode(value)
-    settings[key] = try JSONDecoder().decode(JSONValue.self, from: data)
+    settings[key] = try CheckedJSON(data, bytes: data.count).decode(JSONValue.self)
   }
 
   private static let lock = NSLock()
@@ -163,12 +163,6 @@ extension InstanceRecord {
     encoder.dateEncodingStrategy = .iso8601
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
     return encoder
-  }
-
-  private static var decoder: JSONDecoder {
-    let decoder = JSONDecoder()
-    decoder.dateDecodingStrategy = .iso8601
-    return decoder
   }
 
   // A failed decode alone can't distinguish two different unreadable files,
@@ -226,10 +220,10 @@ extension InstanceRecord {
       throw PlayerError(
         "Emulatte can’t read this Android’s settings file, \(fileName). Check the file’s permissions in the Finder.")
     }
-    guard let record = try? decoder.decode(InstanceRecord.self, from: data) else {
+    guard let record = try? CheckedJSON(data, bytes: data.count).decode(InstanceRecord.self, dates: .iso8601) else {
       // A future format may also change fields required by this version.
       struct Header: Decodable { let format: Int }
-      if let header = try? decoder.decode(Header.self, from: data), header.format > currentFormat {
+      if let header = try? CheckedJSON(data, bytes: data.count).decode(Header.self), header.format > currentFormat {
         return .newer
       }
       throw PlayerError(

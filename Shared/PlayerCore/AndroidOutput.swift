@@ -93,7 +93,7 @@ package struct OutputPreferences {
 
   private func persisted(_ id: UUID) -> OutputLevel {
     guard let data = defaults.data(forKey: Self.key(id)),
-      let saved = try? JSONDecoder().decode(Saved.self, from: data)
+      let saved = try? CheckedJSON(data, bytes: data.count).decode(Saved.self)
     else { return OutputLevel() }
     var level = OutputLevel(muted: saved.muted ?? false)
     if let gain = saved.gain, (0...1).contains(gain) { level.gain = gain }

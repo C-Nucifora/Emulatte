@@ -68,7 +68,7 @@ public struct LocationChoiceStore {
 
   private var all: [String: LocationChoice] {
     defaults.data(forKey: Self.key).flatMap {
-      try? JSONDecoder().decode([String: LocationChoice].self, from: $0)
+      try? CheckedJSON($0, bytes: $0.count).decode([String: LocationChoice].self)
     } ?? [:]
   }
 }

@@ -219,7 +219,7 @@ public struct HostStateStore {
 
   private var all: [String: Saved] {
     defaults.data(forKey: Self.key).flatMap {
-      try? JSONDecoder().decode([String: Saved].self, from: $0)
+      try? CheckedJSON($0, bytes: $0.count).decode([String: Saved].self)
     } ?? [:]
   }
 }
@@ -278,7 +278,7 @@ extension GuestClient {
     let count = try socket.read(4).reduce(0) { ($0 << 8) | Int($1) }
     guard (1...16 << 20).contains(count) else { throw GuestError.invalidReply }
     let body = try socket.read(count)
-    guard let reply = try? JSONDecoder().decode(HostStateReply.self, from: body), reply.v == 1
+    guard let reply = try? CheckedJSON(body, bytes: 16 << 20).decode(HostStateReply.self), reply.v == 1
     else { throw GuestError.invalidReply }
     if reply.ok {
       guard let names = reply.following else { throw GuestError.invalidReply }

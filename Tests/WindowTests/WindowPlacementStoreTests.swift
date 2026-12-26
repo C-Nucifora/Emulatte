@@ -34,6 +34,10 @@ struct WindowPlacementStoreTests {
     let old = """
       {"frame":[[490,117],[399,487]],"screen":{"id":"main","visible":[[0,0],[1080,674]]}}
       """
+    for opening in ["[", #"{"a":"#] {
+      try Data(String(repeating: opening, count: 513).utf8).write(to: file)
+      #expect(first.load() == nil)
+    }
     try Data(old.utf8).write(to: file)
     #expect(first.load() == original)
 

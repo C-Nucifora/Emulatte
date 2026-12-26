@@ -2,6 +2,7 @@
 // Modified for APKInspector. See ThirdParty/AvoPackages for source and changes.
 
 import Foundation
+import RecordIO
 
 public enum PackageFormat: String, Sendable, Codable {
   /// A standalone APK or loose APKs selected together.
@@ -483,7 +484,9 @@ public final class PackageArchive: Sendable {
     if let entry = outer.entry("manifest.json") {
       format = .xapk
       let data = try outer.data(of: entry, limit: PackageLimits.metadataBytes)
-      guard let manifest = try? JSONDecoder().decode(XAPKManifest.self, from: data) else {
+      guard let manifest = try? CheckedJSON(data, bytes: Int(PackageLimits.metadataBytes))
+        .decode(XAPKManifest.self)
+      else {
         throw PackageError.malformed("Invalid XAPK manifest.")
       }
       xapk = manifest

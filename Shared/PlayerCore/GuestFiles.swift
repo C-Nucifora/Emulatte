@@ -322,7 +322,7 @@ public struct GuestFiles: Sendable {
     let body = try socket.read(count)
     // JSONDecoder also accepts UTF-16 and UTF-32. The wire format is UTF-8 only.
     guard !body.contains(0), String(validating: body, as: UTF8.self) != nil,
-      let frame = try? JSONDecoder().decode(Frame.self, from: body), frame.v == 1
+      let frame = try? CheckedJSON(body, bytes: 16 << 20).decode(Frame.self), frame.v == 1
     else { throw GuestError.invalidReply }
     switch (frame.ok, frame.error, frame.name, frame.cancelled) {
     case (false, let error?, nil, nil) where !error.isEmpty:

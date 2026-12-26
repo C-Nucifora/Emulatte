@@ -1,4 +1,5 @@
 import Foundation
+import RecordIO
 
 // The format saved by the app before profiles, as read from the code.
 //
@@ -53,7 +54,9 @@ extension ControlProfile {
   public init(name: String, legacyData: Data) throws(ProfileError) {
     let entries: [LegacyTouchBinding]
     do {
-      entries = try JSONDecoder().decode([LegacyTouchBinding].self, from: legacyData)
+      let document = try CheckedJSON(legacyData, bytes: 4 << 20, values: 8_192, maxArray: 1_024)
+      guard document.scan.arrayLength != nil else { throw JSONScan.Failure.malformed }
+      entries = try document.decode([LegacyTouchBinding].self)
     } catch {
       throw .unreadable(error.localizedDescription)
     }

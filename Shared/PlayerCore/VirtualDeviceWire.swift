@@ -98,7 +98,7 @@ enum VirtualDeviceReply: Decodable, Equatable, Sendable {
       hasOnlyIntegerNumbers(body)
     else { throw VirtualDeviceError.invalidReply }
     do {
-      return try JSONDecoder().decode(Self.self, from: body)
+      return try CheckedJSON(body, bytes: 16 << 20).decode(Self.self)
     } catch let error as VirtualDeviceError {
       throw error
     } catch {

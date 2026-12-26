@@ -112,7 +112,7 @@ enum TextInputEvent: Equatable, Sendable {
 
   /// Reads the body of a frame. Returns nil for an event this version does not know.
   static func read(_ body: Data) throws -> TextInputEvent? {
-    guard let frame = try? JSONDecoder().decode(Frame.self, from: body), frame.v == 1 else {
+    guard let frame = try? CheckedJSON(body, bytes: 1 << 20).decode(Frame.self), frame.v == 1 else {
       throw GuestError.invalidReply
     }
     guard frame.ok else {
