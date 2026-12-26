@@ -601,7 +601,7 @@ final class RuntimeManager: NSObject, ObservableObject {
           guard let self, self.identifier == token, !Task.isCancelled else { return }
           // Let the termination handler report the engine's exit status.
           if let process = plan.process, !process.isRunning { return }
-          self.stop(.failure(BootFailure.connection(error, labels: .current)))
+          self.stop(.failure(self.connectionFailure(error)))
         }
       }
     } catch {
@@ -727,6 +727,11 @@ final class RuntimeManager: NSObject, ObservableObject {
     if settings == setup { settings = next }
   }
 
+  private func connectionFailure(_ error: any Error) -> String {
+    plan?.log?.recordConnectionFailure(error)
+    return BootFailure.connection(error, labels: .current)
+  }
+
   private func connect(_ plan: RuntimePlan, token: UUID) async throws {
     while true {
       try Task.checkCancellation()
@@ -787,7 +792,7 @@ final class RuntimeManager: NSObject, ObservableObject {
       } catch {
         guard let self, self.identifier == token, !Task.isCancelled else { return }
         if let process = plan.process, !process.isRunning || self.phase == .stopping { return }
-        self.stop(.failure(BootFailure.connection(error, labels: .current)))
+        self.stop(.failure(self.connectionFailure(error)))
       }
     }
     phase = .waitingForAndroid
@@ -1132,7 +1137,7 @@ final class RuntimeManager: NSObject, ObservableObject {
           location.resume()
         }
       }
-      error = BootFailure.connection(failure, labels: .current)
+      error = connectionFailure(failure)
       // The request can come from the menu bar while the library is closed.
       onShowLibrary?()
       if resuming { failWaitingLaunchers() }

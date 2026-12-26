@@ -220,7 +220,10 @@ struct RuntimeGatesTests {
       let error = #expect(throws: PlayerError.self) {
         try EngineBinary.features(from: binary)
       }
-      #expect(error?.message.contains("64 KiB") == true)
+      #expect(error?.message.contains("reply it couldn’t use") == true)
+      #expect(error?.message.contains("KiB") == false)
+      let snapshot = try JSONEncoder().encode(SetupDiagnostics.snapshot)
+      #expect(String(decoding: snapshot, as: UTF8.self).contains("--features reply exceeded 65536 bytes"))
     }
   }
 

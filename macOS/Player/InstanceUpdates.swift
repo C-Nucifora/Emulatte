@@ -167,7 +167,11 @@ final class InstanceUpdates: ObservableObject {
       while !Task.isCancelled {
         if let info = try? await guest.imageInfo() {
           guard let self, !Task.isCancelled else { return }
-          self.perform(self.flow.handle(.answered(fingerprint: info.fingerprint, attempt: attempt)))
+          let actions = self.flow.handle(.answered(fingerprint: info.fingerprint, attempt: attempt))
+          if self.flow.attempt == attempt, self.flow.waiting?.otherAnswer != nil {
+            self.boot?.plan.log?.recordUpdateMismatch()
+          }
+          self.perform(actions)
           return
         }
         try? await Task.sleep(for: .seconds(2))
