@@ -61,7 +61,7 @@ struct InstancePicker: View {
       {
         if let usage = snapshot.usage {
           StorageRow(
-            entry: entry, storage: usage,
+            entry: entry, identifier: entry.identifier(in: entries), storage: usage,
             state: snapshot.canShowBreakdown && snapshot.state == listKey.state ? snapshot.state : nil,
             session: session, expanded: $expanded, counterRefresh: counterRefresh
           ).id(entry.id)
@@ -105,12 +105,13 @@ struct InstancePicker: View {
     let version = entry.record?.waiting?.version ?? entry.record?.release?.version
     let detail = entry.record == nil ? "No readable record" : version
     let name = detail.map { "\(entry.name) · \($0)" } ?? entry.name
-    return "\(name) · \(entry.folder.lastPathComponent.prefix(8))"
+    return "\(name) · \(entry.identifier(in: entries))"
   }
 }
 
 private struct StorageRow: View {
   let entry: InstanceEntry
+  let identifier: String
   let storage: InstanceStorage
   let state: InstanceState?
   @ObservedObject var session: RuntimeManager
@@ -124,7 +125,7 @@ private struct StorageRow: View {
 
   private var summary: some View {
     Text(storage.summary)
-      .accessibilityLabel("\(entry.name), \(entry.folder.lastPathComponent.prefix(8)). \(storage.summary)")
+      .accessibilityLabel("\(entry.name), \(identifier). \(storage.summary)")
   }
 
   var body: some View {

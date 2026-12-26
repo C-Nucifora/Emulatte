@@ -91,6 +91,14 @@ public struct InstanceEntry: Equatable, Sendable, Identifiable {
   public var id: String { folder.path }
   public var name: String { record?.name ?? "Android" }
 
+  /// Use the whole UUID if two folders have the same short ID.
+  public func identifier(in entries: [InstanceEntry]) -> String {
+    let id = folder.lastPathComponent
+    let short = id.prefix(8)
+    return entries.contains { $0.id != self.id && $0.folder.lastPathComponent.hasPrefix(short) }
+      ? id : String(short)
+  }
+
   /// The menu can stay open while someone restores or replaces a folder.
   func stillPresent() -> Bool {
     var info = stat()
@@ -236,6 +244,34 @@ public struct InstanceStore: Sendable {
       && folder.standardizedFileURL.path == root.appending(path: name).standardizedFileURL.path
   }
 
+  private func check(_ entry: InstanceEntry) throws {
+    guard let id = entry.instance, directory(id).path == entry.id, entry.stillPresent() else {
+      throw PlayerError("This Android instance changed. Choose it again from the updated list.")
+    }
+  }
+
+  /// Only the display name changes. Reread the other settings under the record lock.
+  public func rename(_ entry: InstanceEntry, to name: String) throws {
+    let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty,
+      trimmed.filter({ !$0.isWhitespace }) != entry.name.filter({ !$0.isWhitespace })
+    else { throw PlayerError("Enter a different name. Changing only spaces keeps the same name.") }
+    try check(entry)
+    let manager = try SessionLock(support: support, shared: true)
+    let lock = try InstanceLock(folder: entry.folder)
+    defer { withExtendedLifetime((manager, lock)) {} }
+    try check(entry)
+    let updated = try InstanceRecord.update(in: entry.folder) { record in
+      guard record.name == entry.name else {
+        throw PlayerError("This Android instance changed. Choose it again from the updated list.")
+      }
+      record.name = trimmed
+    }
+    guard updated != nil else {
+      throw PlayerError("Emulatte couldn’t find Instance.json. Check the instance folder and try again.")
+    }
+  }
+
   /// Renames an instance's folder, which takes it out of use. Nothing is deleted.
   /// Returns its new place, or nil if the folder is already gone. Fails while
   /// Android runs from the instance.
@@ -259,7 +295,7 @@ public struct InstanceStore: Sendable {
       let renamed = renamex_np(folder.path, target.path, UInt32(RENAME_EXCL)) == 0
     #else
       let renamed = !FileManager.default.fileExists(atPath: target.path)
-        && rename(folder.path, target.path) == 0
+        && Glibc.rename(folder.path, target.path) == 0
     #endif
     guard renamed else {
       if errno == ENOENT { return nil }
