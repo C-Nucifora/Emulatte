@@ -338,11 +338,29 @@ are 50 per UID and 100 total. Other virtual windows count too. Exhaustion return
 The probe demonstrates Android's [global sensitive-window block](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/SensitiveContentProtectionManagerService.java#637)
 at that instant. Another protected mirror or projection can also activate it. It cannot certify
 per-display registration, every future composition or whether Android [classified a code notification](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/SensitiveContentProtectionManagerService.java#531).
+
+**One-time codes can remain visible.** Android blacks out secure windows, protected video buffers
+and windows with recognised password fields. A code in an ordinary app or notification gets no
+general protection. Both [current](https://android.googlesource.com/platform/packages/modules/ExtServices/+/refs/tags/android-17.0.0_r2/java/src/android/ext/services/notification/Assistant.java#199)
+and [legacy](https://android.googlesource.com/platform/packages/modules/ExtServices/+/refs/tags/android-17.0.0_r2/java/src/android/ext/services/notification/Assistant.java#237)
+ExtServices classifiers check only the [cached default SMS package](https://android.googlesource.com/platform/packages/modules/ExtServices/+/refs/tags/android-17.0.0_r2/java/src/android/ext/services/notification/SmsHelper.java#46).
+Without a resolved default, no sender matches. Even a matching notification can escape detection.
+A phone without service can still have an SMS role. [Android checks both capability and role
+availability](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/telephony/common/com/android/internal/telephony/SmsApplication.java#487)
+and applies [additional checks to a self-query](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/telephony/common/com/android/internal/telephony/SmsApplication.java#512).
+
+Separately, [SystemUI tracks protected displays](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/packages/SystemUI/src/com/android/systemui/statusbar/policy/SensitiveNotificationProtectionControllerImpl.java#414)
+and can [replace private notifications](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/packages/SystemUI/src/com/android/systemui/statusbar/policy/SensitiveNotificationProtectionControllerImpl.java#499)
+in the live shade with [their public versions](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/app/Notification.java#8089).
+This asynchronous change neither detects codes nor guarantees their removal from public text.
+The guest operation excludes display 0.
+
 The separate lab mirror blacked out secure windows, secure surfaces and passwords from the first
-delivered frame. Its code fixture remained visible. Before enabling capture, repeat those checks on
-this stream, including overlapping sessions, stopping the first while the second runs, and disabling
-screen-share protections. A failed probe must return an error before `ready`. Test lock, hot unplug,
-a stalled reader and a stale stop token as well.
+delivered frame. The original code fixture exited before it posted, so it gave no classification
+result. Protected decoder buffers still need a device test. Before enabling capture, repeat the
+lab checks on this stream. Test overlapping sessions, stopping one while the other runs and
+disabling screen-share protections. A failed probe must return an error before `ready`. Test lock,
+hot unplug, a stalled reader and a stale stop token as well.
 
 ### Image identity
 
