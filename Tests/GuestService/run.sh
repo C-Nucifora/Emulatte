@@ -30,6 +30,7 @@ javac --release 17 -encoding UTF-8 -Xlint:all -cp "$work" -d "$work" \
     "$source/A11yRole.java" "$source/A11ySchedule.java" "$source/A11yServiceList.java" \
     "$source/A11yTree.java" "$source/A11yEditor.java" "$source/A11yRead.java" "$tests/A11yTreeTest.java" "$tests/A11yStreamTest.java" \
     "$source/StorageWait.java" "$source/DownloadSpace.java" "$tests/DownloadSpaceTest.java" \
+    "$source/DownloadTime.java" "$tests/DownloadTimeTest.java" \
     "$tests/WireTest.java" "$tests/ArgumentsTest.java" "$tests/NotificationMirrorTest.java" \
     "$tests/MacFolderUsageTest.java" "$tests/ExportStreamTest.java" \
     "$tests/ClipboardFilterTest.java" "$tests/ContentOfferPlanTest.java" \
@@ -59,6 +60,7 @@ java -cp "$work" org.local.emulatte.guest.ArgumentsTest
 java -cp "$work" org.local.emulatte.guest.NotificationMirrorTest
 java -cp "$work" org.local.emulatte.guest.MacFolderUsageTest
 java -cp "$work" org.local.emulatte.guest.DownloadSpaceTest
+java -cp "$work" org.local.emulatte.guest.DownloadTimeTest "$work"
 java -cp "$work" org.local.emulatte.guest.ExportStreamTest
 java -cp "$work" org.local.emulatte.guest.ClipboardFilterTest
 java -cp "$work" org.local.emulatte.guest.ContentOfferPlanTest

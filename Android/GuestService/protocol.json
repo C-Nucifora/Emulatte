@@ -142,7 +142,7 @@
     },
     "file.import": {
       "size_rule": "usable_minus_storage_low_bytes_and_pending_imports",
-      "request": {"name": "string", "size": "integer"},
+      "request": {"name": "string", "size": "integer", "modified?": "integer"},
       "bytes": true,
       "reply": {"name": "string"},
       "codes": ["locked"],

@@ -305,6 +305,59 @@ Use a normal run with the queue test switch unset and a safe listening level.
 6. Play different sounds in two instances. Change one instance's volume and
    mute and check the other remains independent.
 
+## Check import dates
+
+Use a fresh, unlocked development guest running this revision. Set `SOURCE`
+to this checkout, `RUNTIME` to the engine's private socket directory and
+`SERIAL` to its adb serial. Use two small synthetic images in the current
+directory. Give `capture.jpg` EXIF `DateTimeOriginal` of `2020:01:02 03:04:05`
+and `OffsetTimeOriginal` of `+00:00`, with no subseconds. Use a plain PNG
+without metadata for `plain.png`. The lab client supplies the optional
+timestamp directly until the Mac sender includes it.
+
+```sh
+PYTHONPATH="$SOURCE/Tests/Acceptance" python3 -B - "$RUNTIME" "$SERIAL" <<'PY'
+from argparse import Namespace
+from contextlib import ExitStack
+from pathlib import Path
+import sys
+from lab import Lab
+from protocol import receive
+
+args = Namespace(runtime=Path(sys.argv[1]), adb=sys.argv[2], timeout=10)
+with ExitStack() as stack:
+    guest = Lab(stack, args).guest
+    for name, data, modified in [
+        ("capture.jpg", Path("capture.jpg").read_bytes(), 1609556645000),
+        ("plain.png", Path("plain.png").read_bytes(), 1609556645000),
+        ("text.jpg", b"plain text", -1),
+    ]:
+        with guest.request("file.import", name="EmulatteDate-" + name, size=len(data),
+                           modified=modified) as (sock, stream):
+            sock.sendall(data)
+            print(receive(stream)["name"])
+PY
+adb -s "$SERIAL" shell "content query --uri content://media/external_primary/file --projection _id:_display_name:relative_path:owner_package_name:is_download:is_pending:is_trashed:media_type:mime_type:date_modified:datetaken --where \"_display_name LIKE 'EmulatteDate-%'\""
+```
+
+Expect three rows owned by `org.local.emulatte.guest` in `Download/`, each
+with `is_download=1`, `is_pending=0` and `is_trashed=0`. Compare the names
+with the replies. MediaStore reports modification times in seconds and
+capture times in milliseconds.
+
+| Name | Expected type | `date_modified` | `datetaken` |
+| --- | --- | ---: | ---: |
+| EmulatteDate-capture.jpg | 1, image/jpeg | 1609556645 | 1577934245000 |
+| EmulatteDate-plain.png | 1, image/png | 1609556645 | null |
+| EmulatteDate-text.jpg | Android may infer 1, image/jpeg from the suffix | Import time | null |
+
+Check the real images in the picker and a gallery with access to Downloads.
+The JPEG should sort by capture time and the PNG by the supplied file time.
+The text must keep its name and bytes. A broken or absent thumbnail is
+expected. Trash the PNG in Files and check it disappears from both views.
+Restore it, then delete the test files and empty the trash. Repeat the
+query and check that no rows remain.
+
 ## Measure frame pacing
 
 Use a disposable, awake development guest with its stock service, user 0
