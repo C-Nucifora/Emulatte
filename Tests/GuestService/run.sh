@@ -22,6 +22,7 @@ javac --release 17 -encoding UTF-8 -Xlint:all -cp "$work" -d "$work" \
     "$source/NotificationMirror.java" "$source/GuestLimits.java" "$source/MacFolderUsage.java" "$source/MacFolderOpens.java" \
     "$source/ExportStream.java" "$source/HostStateRules.java" "$source/ManageRules.java" \
     "$source/SharingState.java" "$source/WifiRetry.java" "$tests/WifiRetryTest.java" \
+    "$source/ListenerRetry.java" "$tests/ListenerRetryTest.java" \
     "$source/ClipboardFilter.java" "$source/ContentOfferPlan.java" "$source/ObbFiles.java" \
     "$source/ObbRestart.java" "$tests/ObbRestartTest.java" \
     "$source/TextInputTracker.java" "$source/TextInputRules.java" "$source/TextInputOrder.java" \
@@ -56,6 +57,7 @@ java -cp "$work" org.local.emulatte.guest.WireTest
 java -cp "$work" org.local.emulatte.guest.GuestLinkTest "$tests/../Fixtures/links.tsv"
 java -cp "$work" org.local.emulatte.guest.GuestAccessTest
 java -cp "$work" org.local.emulatte.guest.WifiRetryTest
+java -cp "$work" org.local.emulatte.guest.ListenerRetryTest
 java -cp "$work" org.local.emulatte.guest.ArgumentsTest
 java -cp "$work" org.local.emulatte.guest.NotificationMirrorTest
 java -cp "$work" org.local.emulatte.guest.MacFolderUsageTest
