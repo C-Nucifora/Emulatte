@@ -887,9 +887,10 @@ final class RuntimeManager: NSObject, ObservableObject {
   }
 
   private func reportSoundFailure(_ failure: Error) {
+    let reason = connectionFailure(failure)
     guard !reportedOutputFailure else { return }
     reportedOutputFailure = true
-    error = "Couldn’t update Android sound. \(connectionFailure(failure))"
+    error = "Couldn’t update Android sound. \(reason)"
     onShowLibrary?()
   }
 
