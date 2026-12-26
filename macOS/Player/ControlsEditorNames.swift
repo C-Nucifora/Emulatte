@@ -5,7 +5,9 @@ import GameControls
 /// The words the editor uses for inputs, kinds and warnings.
 @MainActor
 enum ControlsEditorNames {
-  static func handle(_ handle: ControlHandle, of control: Control) -> String {
+  static func handle(_ handle: GameControls.ControlHandle, of control: GameControls.Control)
+    -> String
+  {
     let name = control.label.isEmpty ? ControlsEditorNames.type(control.type) : control.label
     return switch handle {
     case .body: name

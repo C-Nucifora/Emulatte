@@ -226,7 +226,7 @@ final class ControlsPlacementView: NSView, NSMenuItemValidation {
       let alert = NSAlert()
       alert.messageText = "Couldn’t finish saving game controls"
       alert.informativeText = message
-      alert.beginSheetModal(for: window)
+      _ = await alert.beginSheetModal(for: window)
     }
   }
 
