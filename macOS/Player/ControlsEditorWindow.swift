@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import GameControls
 import SwiftUI
 
@@ -7,6 +8,19 @@ import SwiftUI
 @MainActor
 final class ControlsProfileWindow: NSWindow {
   weak var editor: ControlsEditorModel?
+
+  // Edit > Delete uses delete:, which needs a selection in a text view.
+  // Give the field its line-editing command before the menu sees the key.
+  override func performKeyEquivalent(with event: NSEvent) -> Bool {
+    if event.type == .keyDown, Int(event.keyCode) == kVK_Delete,
+      event.modifierFlags.intersection([.command, .shift, .control, .option, .function]) == .command,
+      let text = firstResponder as? NSTextView, text.isEditable, text.selectedRange().length == 0
+    {
+      text.doCommand(by: #selector(NSStandardKeyBindingResponding.deleteToBeginningOfLine(_:)))
+      return true
+    }
+    return super.performKeyEquivalent(with: event)
+  }
 
   override func validateMenuItem(_ item: NSMenuItem) -> Bool {
     switch item.action {
