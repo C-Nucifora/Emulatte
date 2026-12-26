@@ -274,6 +274,13 @@
           // The instance came back while the question was open.
           #expect(throws: AppLauncherError.changed) { try trash(original, isCurrent: false) }
           #expect(files.fileExists(atPath: app.path))
+          // The same for the clean-up that nobody asked for.
+          #expect(throws: CancellationError.self) {
+            _ = try AppLauncher.trash(
+              owner: owner, package: "com.example.notes", activity: ".MainActivity", in: root,
+              isCurrent: { false })
+          }
+          #expect(files.fileExists(atPath: app.path))
           let second = try trash(original)
           #expect(second.isLast)
           #expect(!files.fileExists(atPath: app.deletingLastPathComponent().path))

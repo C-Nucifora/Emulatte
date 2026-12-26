@@ -184,7 +184,10 @@ extension LibraryModel {
       pendingLauncherRemoval = nil
       // Nothing will ever list the apps of an instance that is gone.
       for folder in deleted {
-        try? await trashLaunchers(of: URL(filePath: folder, directoryHint: .isDirectory))
+        try? await trashLaunchers(
+          of: URL(filePath: folder, directoryHint: .isDirectory),
+          // It can be put back while this waits its turn.
+          isCurrent: { Self.isGone(folder) })
         guard !Task.isCancelled, record.id == session.record?.id else { return }
       }
       // A Mac app may have arrived since the last list.
@@ -261,7 +264,9 @@ extension LibraryModel {
 
   /// The manager holds Launchers.lock and lets nothing start from this instance
   /// until the ledger and window placements are settled.
-  func trashLaunchers(of folder: URL) async throws {
+  func trashLaunchers(
+    of folder: URL, isCurrent: @escaping @Sendable () -> Bool = { true }
+  ) async throws {
     let ledger = Self.launcherLedger
     let (updated, complete) = try await Self.offPool {
       var updated = ledger
@@ -269,7 +274,8 @@ extension LibraryModel {
         let parts = id.split(separator: "/", maxSplits: 1).map(String.init)
         guard parts.count == 2, let owner = Self.owner(of: folder.path) else { return }
         let launcher = try AppLauncher.trash(
-          owner: owner, package: parts[0], activity: parts[1], in: PlayerPaths.launchers)
+          owner: owner, package: parts[0], activity: parts[1], in: PlayerPaths.launchers,
+          isCurrent: isCurrent)
         try Self.forgetPlacement(appID: launcher.appID, bundleID: launcher.bundleID)
       }
       return (updated, complete)
