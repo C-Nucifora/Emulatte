@@ -9,7 +9,7 @@ import Testing
 
 @testable import EngineClient
 
-@Suite("Engine channel")
+@Suite("Engine channel", .timeLimit(.minutes(1)))
 struct EngineChannelTests {
   private let window = WindowLease(display: 3, number: 0x0102)!
 
