@@ -179,11 +179,20 @@ final class AndroidElement: NSAccessibilityElement, NSAccessibilityElementProtoc
 
   override func accessibilityRoleDescription() -> String? {
     guard let node = cached else { return nil }
-    guard node.truncated == true else { return super.accessibilityRoleDescription() }
-    // VoiceOver can omit help when hints are off. Keep the warning out of editable text.
-    let role = node.role.macRole.description(with: accessibilitySubrole())
+    let error = node.fieldError
+    guard node.truncated == true || error != nil || node.spokenRole != nil else {
+      return super.accessibilityRoleDescription()
+    }
+    // AppKit has no public invalid-state property. Keep the error in speech even
+    // with hints disabled, without replacing the field's editable value.
+    let role = node.spokenRole ?? node.role.macRole.description(with: accessibilitySubrole())
       ?? super.accessibilityRoleDescription()
-    return role.map { "incomplete " + $0 } ?? "incomplete"
+    var parts: [String] = []
+    if node.truncated == true { parts.append("incomplete") }
+    if error != nil { parts.append("invalid") }
+    if let role { parts.append(role) }
+    let description = parts.joined(separator: " ")
+    return error.map { description + ", " + $0 } ?? description
   }
 
   override func accessibilitySubrole() -> NSAccessibility.Subrole? {

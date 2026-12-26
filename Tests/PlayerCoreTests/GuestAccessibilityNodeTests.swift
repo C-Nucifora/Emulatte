@@ -41,6 +41,20 @@ struct GuestAccessibilityNodeTests {
     #expect(text.links == [.init(start: 3, end: 7, action: 2)])
   }
 
+  @Test func separatesTheErrorFromTheTooltipAndKeepsTheRealRole() throws {
+    let field = try node(
+      #""role":"textField","roleDescription":"Code","error":"Too short","help":"Too short. Enter four digits""#)
+    #expect(field.spokenRole == "Code" && field.role == .textField)
+    #expect(field.fieldError == "Too short" && field.accessibilityHelp == "Enter four digits")
+    let repeated = try node(#""role":"textArea","error":"Required","help":"Required""#)
+    #expect(repeated.accessibilityHelp == nil)
+    let other = try node(#""role":"textField","error":"Bad","help":"Badger","roleDescription":" ""#)
+    #expect(other.spokenRole == nil && other.accessibilityHelp == "Badger")
+    let secret = try node(
+      #""role":"textField","password":true,"error":"secret","roleDescription":"private""#)
+    #expect(secret.fieldError == nil && secret.spokenRole == nil)
+  }
+
   @Test func acceptsOlderGuestsWithoutNodeMetadata() throws {
     let old = try node(#""role":"heading","value":"Inbox""#)
     #expect(old.role == .heading)
