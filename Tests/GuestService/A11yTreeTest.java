@@ -1391,16 +1391,53 @@ final class A11yTreeTest {
             equal(0f, A11yActions.step(0, 100, 2, true, false));
         });
         test("actions: refreshed text has to fit in a snapshot", () -> {
+            A11yNode field = text(1, "short");
+            A11yNode secret = text(2, "short");
+            secret.password = true;
             String full = "é".repeat(A11yTree.MAX_STRING_BYTES / 2);
-            check(A11yActions.canWrite("new", false, full));
-            check(!A11yActions.canWrite("new", false, full + "x"));
-            check(!A11yActions.canWrite("new", true, "x".repeat(4097)));
-            check(A11yActions.canWrite("new", false, null));
+            check(A11yActions.canWrite("new", field, full));
+            check(!A11yActions.canWrite("new", field, full + "x"));
+            check(!A11yActions.canWrite("new", secret, "x".repeat(A11yTree.MAX_STRING_BYTES + 1)));
+            check(A11yActions.canWrite("new", field, null));
+        });
+        test("actions: text that was sent only in part cannot be replaced", () -> {
+            A11yNode[] nodes = new A11yNode[A11yTree.MAX_TEXT_BYTES / A11yTree.MAX_STRING_BYTES + 1];
+            int last = nodes.length - 1;
+            for (int i = 0; i < last; i++) {
+                nodes[i] = text(i + 1, "x".repeat(A11yTree.MAX_STRING_BYTES - (i == 0 ? 6 : 0)));
+            }
+            for (boolean password : new boolean[] {false, true}) {
+                // The refreshed text is short, so only the snapshot can tell. Bullets take three
+                // bytes each.
+                for (String text : List.of(password ? "ab" : "abcdef", password ? "abc" : "abcdefg")) {
+                    A11yNode field = nodes[last] = text(last + 1, text);
+                    field.editable = true;
+                    field.password = password;
+                    A11yTree.Snapshot tree = build(nodes);
+                    boolean whole = text.length() == (password ? 2 : 6);
+                    equal(password ? 2 : 6, tree.nodes().get(last + 1).value.length());
+                    equal(!whole, tree.nodes().get(last + 1).truncated);
+                    equal(whole, A11yActions.canWrite("new", field, field.text));
+                }
+            }
+            // A description takes the space first, so the field looks empty.
+            A11yNode field = nodes[last] = text(last + 1, "draft");
+            field.editable = true;
+            field.description = "Notes!";
+            equal(null, build(nodes).nodes().get(last + 1).value);
+            check(!A11yActions.canWrite("new", field, field.text));
+            // Leaving out something else does not stop an edit.
+            field.description = null;
+            field.hint = "Type here";
+            check(build(nodes).nodes().get(last + 1).truncated);
+            check(A11yActions.canWrite("new", field, field.text));
         });
         test("actions: bullets never go back into a password field", () -> {
-            check(!A11yActions.canWrite(BULLETS + "x", true, null));
-            check(A11yActions.canWrite("hunter2", true, BULLETS));
-            check(A11yActions.canWrite(BULLETS, false, "text"));
+            A11yNode field = text(1, "text");
+            check(A11yActions.canWrite(BULLETS, field, "text"));
+            field.password = true;
+            check(!A11yActions.canWrite(BULLETS + "x", field, null));
+            check(A11yActions.canWrite("hunter2", field, BULLETS));
         });
         test("actions: only labelled actions from apps are custom", () -> {
             check(A11yActions.isCustom(0x7f0a0001, "Archive"));

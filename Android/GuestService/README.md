@@ -1049,7 +1049,7 @@ The code logs no text, description or value from any app. It logs the class name
 | Numbered views | 100,000 | About 10 MB. Past this, only views in the last snapshot of some display keep their numbers. This does not prune password marks. |
 | Password records across windows | 65,536 | Each exact mark or whole-window rule costs one record. If every record already belongs to a different window, the next untracked password makes the guest mask fields in all untracked windows. Buttons and other controls remain readable. |
 
-The snapshot field `truncated` is true if any of the first seven cut something. A node can also carry its own `truncated` flag. A cut elsewhere in the tree does not set this flag. Do not write a cut `value` back with `setText`. That would lose the rest. The guest also refuses `setText` if the refreshed text exceeds 4 KiB in UTF-8, even if it fit in the last snapshot. It refuses `setText` on a password field if the text has a bullet in it, because that text started from the masked value.
+The snapshot field `truncated` is true if any of the first seven cut something. A node can also carry its own `truncated` flag. A cut elsewhere in the tree does not set this flag. Do not write a cut `value` back with `setText`. That would lose the rest. The guest refuses `setText` if the last snapshot had only part of the node's text or none of it for lack of space, or if the refreshed text exceeds 4 KiB in UTF-8. It refuses `setText` on a password field if the text has a bullet in it, because that text started from the masked value.
 
 #### Android 17 sources
 

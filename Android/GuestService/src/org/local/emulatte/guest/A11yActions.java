@@ -40,16 +40,20 @@ final class A11yActions {
     }
 
     /**
-     * False for text with a bullet in it on its way into a password field. The Mac only ever saw
+     * False for a node whose text the Mac got only in part, because replacing it would lose the
+     * rest. False for text with a bullet in it on its way into a password field. The Mac only ever saw
      * bullets there, so a Mac app that edits what it read would replace the password with them.
      */
-    static boolean canWrite(String text, boolean secret, CharSequence current) {
+    static boolean canWrite(String text, A11yNode shown, CharSequence current) {
+        if (shown.partial) {
+            return false;
+        }
         // A queued edit may race an appending writer. Never replace a value we could not send.
         if (current != null && (current.length() > A11yTree.MAX_STRING_BYTES
                 || A11yTree.prefix(current.toString(), A11yTree.MAX_STRING_BYTES).length() != current.length())) {
             return false;
         }
-        return !secret || text.indexOf('\u2022') < 0;
+        return !shown.isSecret() || text.indexOf('\u2022') < 0;
     }
 
     /** One twentieth of the range, which is the step Android's own SeekBar takes. */
