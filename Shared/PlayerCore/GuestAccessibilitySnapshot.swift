@@ -1,0 +1,68 @@
+import Foundation
+
+/// One budget for a reply, spent in wire order before the tree reaches AppKit.
+struct AccessibilityBudget {
+  static let nodeLimit = 6_000
+  static let levels = 128
+  private var references = 6_000
+  var truncated = false
+
+  mutating func readIDs(_ values: inout any UnkeyedDecodingContainer, cut: inout Bool) throws -> [Int] {
+    var ids: [Int] = []
+    while references > 0 && !values.isAtEnd {
+      ids.append(try values.decode(Int.self))
+      references -= 1
+    }
+    if !values.isAtEnd { cut = true }
+    return ids
+  }
+}
+
+public struct GuestAccessibilitySnapshot: Decodable, Sendable {
+  public let seq: Int
+  public let roots: [Int]
+  public let focus: Int?
+  public let truncated: Bool
+  public let nodes: [GuestAccessibilityNode]
+
+  private enum Key: CodingKey { case seq, roots, focus, truncated, nodes }
+
+  public init(from decoder: any Decoder) throws {
+    let fields = try decoder.container(keyedBy: Key.self)
+    seq = try fields.decode(Int.self, forKey: .seq)
+    focus = try fields.decodeIfPresent(Int.self, forKey: .focus)
+    let flag = try fields.decode(Bool.self, forKey: .truncated)
+    var budget = AccessibilityBudget()
+    var omitted = false
+    var ids = try fields.nestedUnkeyedContainer(forKey: .roots)
+    roots = try budget.readIDs(&ids, cut: &omitted)
+    var items = try fields.nestedUnkeyedContainer(forKey: .nodes)
+    var kept: [GuestAccessibilityNode] = []
+    while !items.isAtEnd && kept.count < AccessibilityBudget.nodeLimit {
+      kept.append(try GuestAccessibilityNode(from: items.superDecoder(), budget: &budget))
+    }
+    if !items.isAtEnd { omitted = true }
+    if kept.count >= AccessibilityBudget.levels || omitted {
+      // Match AccessibilityTree's first visit in reading order, even for repeated IDs.
+      var indices = Dictionary(kept.indices.map { (kept[$0].id, $0) }, uniquingKeysWith: { first, _ in first })
+      var pending = roots.reversed().map { ($0, 1) }
+      var warnRoot = omitted
+      while let (id, level) = pending.popLast() {
+        guard id > 0, let index = indices.removeValue(forKey: id) else { continue }
+        if warnRoot {
+          kept[index].truncated = true
+          warnRoot = false
+        }
+        if level == AccessibilityBudget.levels && !kept[index].children.isEmpty {
+          kept[index].children = []
+          kept[index].truncated = true
+          omitted = true
+        } else {
+          for child in kept[index].children.reversed() { pending.append((child, level + 1)) }
+        }
+      }
+    }
+    nodes = kept
+    truncated = flag || omitted || budget.truncated
+  }
+}

@@ -67,12 +67,13 @@ public struct GuestAccessibilityNode: Decodable, Sendable {
   public let id: Int
   public let role: Role
   public let bounds: Bounds
-  public let children: [Int]
+  public internal(set) var children: [Int]
   public let label, value, hint, state, help: String?
   public let error, roleDescription: String?
   public let labeledBy: Int?
   public let links: [Link]?
-  public let heading, truncated: Bool?
+  public let heading: Bool?
+  public internal(set) var truncated: Bool?
   public let paneTitle, containerTitle: String?
   public let focused, selected, password, expanded: Bool?
   public let checked: Int?
@@ -146,10 +147,67 @@ public struct GuestAccessibilityNode: Decodable, Sendable {
   }
 }
 
-public struct GuestAccessibilitySnapshot: Decodable, Sendable {
-  public let seq: Int
-  public let roots: [Int]
-  public let focus: Int?
-  public let truncated: Bool
-  public let nodes: [GuestAccessibilityNode]
+extension GuestAccessibilityNode {
+  private enum Key: CodingKey {
+    case id, role, bounds, children, label, value, hint, state, help, error, roleDescription
+    case labeledBy, links, heading, truncated, paneTitle, containerTitle, focused, selected
+    case password, expanded, checked, range, rows, columns, row, column, rowSpan, columnSpan
+    case selection, live, actions, enabled
+  }
+
+  public init(from decoder: any Decoder) throws {
+    var budget = AccessibilityBudget()
+    try self.init(from: decoder, budget: &budget)
+  }
+
+  init(from decoder: any Decoder, budget: inout AccessibilityBudget) throws {
+    let fields = try decoder.container(keyedBy: Key.self)
+    var cut = false
+    id = try fields.decode(Int.self, forKey: .id)
+    role = try fields.decode(Role.self, forKey: .role)
+    bounds = try fields.decode(Bounds.self, forKey: .bounds)
+    var ids = try fields.nestedUnkeyedContainer(forKey: .children)
+    children = try budget.readIDs(&ids, cut: &cut)
+    label = try fields.decodeIfPresent(String.self, forKey: .label)
+    value = try fields.decodeIfPresent(String.self, forKey: .value)
+    hint = try fields.decodeIfPresent(String.self, forKey: .hint)
+    state = try fields.decodeIfPresent(String.self, forKey: .state)
+    help = try fields.decodeIfPresent(String.self, forKey: .help)
+    error = try fields.decodeIfPresent(String.self, forKey: .error)
+    roleDescription = try fields.decodeIfPresent(String.self, forKey: .roleDescription)
+    paneTitle = try fields.decodeIfPresent(String.self, forKey: .paneTitle)
+    containerTitle = try fields.decodeIfPresent(String.self, forKey: .containerTitle)
+    live = try fields.decodeIfPresent(String.self, forKey: .live)
+    labeledBy = try fields.decodeIfPresent(Int.self, forKey: .labeledBy)
+    checked = try fields.decodeIfPresent(Int.self, forKey: .checked)
+    rows = try fields.decodeIfPresent(Int.self, forKey: .rows)
+    columns = try fields.decodeIfPresent(Int.self, forKey: .columns)
+    row = try fields.decodeIfPresent(Int.self, forKey: .row)
+    column = try fields.decodeIfPresent(Int.self, forKey: .column)
+    rowSpan = try fields.decodeIfPresent(Int.self, forKey: .rowSpan)
+    columnSpan = try fields.decodeIfPresent(Int.self, forKey: .columnSpan)
+    heading = try fields.decodeIfPresent(Bool.self, forKey: .heading)
+    focused = try fields.decodeIfPresent(Bool.self, forKey: .focused)
+    selected = try fields.decodeIfPresent(Bool.self, forKey: .selected)
+    password = try fields.decodeIfPresent(Bool.self, forKey: .password)
+    expanded = try fields.decodeIfPresent(Bool.self, forKey: .expanded)
+    enabled = try fields.decodeIfPresent(Bool.self, forKey: .enabled)
+    range = try fields.decodeIfPresent(Range.self, forKey: .range)
+    links = try fields.decodeIfPresent([Link].self, forKey: .links)
+    actions = try fields.decodeIfPresent([GuestAccessibilityAction].self, forKey: .actions)
+
+    if fields.contains(.selection), try !fields.decodeNil(forKey: .selection) {
+      var values = try fields.nestedUnkeyedContainer(forKey: .selection)
+      var ends: [Int] = []
+      while !values.isAtEnd && ends.count < 8 { ends.append(try values.decode(Int.self)) }
+      // Never turn an oversized array into a valid selection.
+      selection = values.isAtEnd ? ends : nil
+      if !values.isAtEnd { cut = true }
+    } else {
+      selection = nil
+    }
+    let flag = try fields.decodeIfPresent(Bool.self, forKey: .truncated)
+    truncated = cut ? true : flag
+    if cut { budget.truncated = true }
+  }
 }
