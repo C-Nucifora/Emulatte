@@ -115,14 +115,29 @@ The same Android app in two instances has two launchers, with two bundle identif
 | Its instance runs or is paused | Opens the app there |
 | Nothing runs | Selects its instance, whichever was selected before, and starts it |
 | Another instance runs | Asks before it stops that one and starts its own |
+| Emulatte is already switching to another instance | Says so. Open the launcher again afterwards |
 | Its instance was removed or set aside | Offers to move the launcher to the Trash |
-| Emulatte uses a running engine, or the launcher was made for one | Says which connection to choose in **Android Runtime** |
+| Emulatte is set to use the other kind of engine | Says which connection to choose in **Android Runtime**. A launcher made for a running engine opens normally while Emulatte is connected to one |
 
-Before stopping another instance, the app checks that the launcher's own instance can start. If an installation or a file copy would be cut off, it asks about that too.
+### Switching to another instance
 
-With one instance, launchers have the app's plain name. If another instance already has a launcher for the same app, the later one shows its instance in brackets, as in "Notes (Work)", and has a coloured dot on its icon. It keeps both if the first launcher goes away. After a rename, the new name appears the next time Android lists its apps.
+The app carries out one switch at a time, and it goes on if the launcher closes. Before the other Android stops, the app takes the lock of the launcher's instance, checks everything that a start checks and asks its questions. It asks if the instance needs an empty data disk, or if stopping would cut off an installation or a file copy. If a check fails, the other Android goes on running.
 
-When Android next lists its apps, Emulatte moves the launchers of instances that are gone to the Trash. When the app opens, it does the same with launchers from versions before launchers belonged to an instance.
+This can't show that Android will boot. If the engine then fails, the app says that it stopped the one and couldn't start the other. It doesn't start the first one again.
+
+Agreeing to stop an Android counts for that boot only. If it has restarted since, the launcher asks again.
+
+A launcher that hears nothing from Emulatte for 10 seconds says so in its waiting window. It goes on asking until Emulatte answers or you click **Cancel**. Emulatte confirms each request at once, so a slow start of Android doesn't count.
+
+### Names
+
+With one instance, launchers have the app's plain name. If another instance already has a launcher for the same app, the later one shows its instance in brackets, as in "Notes (Work)", and has a coloured dot on its icon. It keeps both if the first launcher goes away. After a rename, the new name appears the next time Android lists its apps. Two instances whose names look the same also show the first characters of their IDs.
+
+### Clean-up
+
+When Android next lists its apps, Emulatte moves the launchers of instances that are gone to the Trash. An instance folder that can't be read is not gone.
+
+When the app opens, it also moves launchers from versions before launchers belonged to an instance. It only takes a bundle whose own package and activity give the name of the folder it is in, directly in `~/Applications/Emulatte` and not through a link. It leaves everything else there alone and names it in the system log, under the subsystem `org.local.emulatte` and the category `launchers`. If it can't clear the saved window position, it keeps the launcher and tries again the next time.
 
 ### What ties a launcher to its instance
 
