@@ -7,33 +7,48 @@ public enum DelayedProgress {
   /// Whatever appeared stays at least this long.
   public static let minimum = Duration.seconds(1)
 
-  /// `hide` is called only after `show`, and not if the person closed the progress
-  /// themselves, which `isDismissed` tells.
+  /// Nil if the person closed the progress, which `isDismissed` tells. What the work
+  /// did doesn't matter then, not even a failure.
+  ///
+  /// While `canShow` is false, something else is in the way. If the work ends
+  /// first, nothing appears. `show` returns once the progress is on the screen,
+  /// because the minimum starts there. `hide` is called only after that.
+  @discardableResult
   public static func run<Value: Sendable>(
     delay: Duration = delay, minimum: Duration = minimum,
-    _ work: () async throws -> Value, show: @escaping @MainActor () -> Void,
+    _ work: () async throws -> Value, canShow: @escaping @MainActor () -> Bool = { true },
+    show: @escaping @MainActor () async -> Void,
     isDismissed: () -> Bool = { false }, hide: () async -> Void
-  ) async throws -> Value {
-    let shown = Shown()
-    let timer = Task {
-      do { try await Task.sleep(for: delay) } catch { return }
-      shown.time = .now
-      show()
+  ) async throws -> Value? {
+    let state = State()
+    let presenting = Task {
+      do {
+        try await Task.sleep(for: delay)
+        while !canShow() { try await Task.sleep(for: .milliseconds(10)) }
+        // The work can have ended while this got its turn.
+        try Task.checkCancellation()
+      } catch { return }
+      state.hasBegun = true
+      await show()
+      state.shown = .now
     }
     let result: Result<Value, any Error>
     do { result = .success(try await work()) } catch { result = .failure(error) }
-    timer.cancel()
-    if let time = shown.time, !isDismissed() {
+    if state.hasBegun {
+      await presenting.value
       // Looks again and again, so that closing it ends this at once.
-      while !isDismissed(), .now < time + minimum {
+      while !isDismissed(), let shown = state.shown, .now < shown + minimum {
         do { try await Task.sleep(for: .milliseconds(10)) } catch { break }
       }
       if !isDismissed() { await hide() }
+    } else {
+      presenting.cancel()
     }
-    return try result.get()
+    return isDismissed() ? nil : try result.get()
   }
 
-  @MainActor private final class Shown {
-    var time: SuspendingClock.Instant?
+  @MainActor private final class State {
+    var hasBegun = false
+    var shown: SuspendingClock.Instant?
   }
 }
