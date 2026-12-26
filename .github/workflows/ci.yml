@@ -81,6 +81,7 @@ jobs:
           GOPROXY: off
         run: go vet ./...
 
+      # Let CI finish on main after a key change so branches can restore the new build.
       - name: Save Swift build
         if: github.ref == 'refs/heads/main' && steps.swift_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -98,8 +99,9 @@ jobs:
         id: host
         run: echo "image=$ImageOS" >> "$GITHUB_OUTPUT"
 
-      - name: Cache Swift toolchain
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore Swift toolchain
+        id: toolchain_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.local/share/emulatte/swift
           key: swift-toolchain-${{ steps.host.outputs.image }}-${{ runner.arch }}-${{ hashFiles('Tools/linux-swift.sh') }}
@@ -114,6 +116,14 @@ jobs:
 
       - name: Test portable targets
         run: swift test -Xswiftc -warnings-as-errors
+
+      # Let CI finish on main after a key change so branches can restore the new toolchain.
+      - name: Save Swift toolchain
+        if: github.ref == 'refs/heads/main' && steps.toolchain_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.local/share/emulatte/swift
+          key: ${{ steps.toolchain_cache.outputs.cache-primary-key }}
 
   linux:
     name: Linux
