@@ -117,6 +117,8 @@ final class ControlsEditorWindow: NSObject, NSWindowDelegate, NSMenuItemValidati
 
   var canPlace: Bool { model.canPlace }
 
+  func setMotionSupport(_ supported: Bool) { model.engineHasMotion = supported }
+
   func place() {
     guard canPlace, let input = model.input, let display = input.window,
       let content = display.contentView

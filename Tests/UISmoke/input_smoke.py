@@ -614,6 +614,66 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     check_history("Shift-Command-Z removed the control", False)
     obs.delivered_tap(driver, pid, 6, "command")
     check_history("Restored the saved profile", True)
+
+    # Start from a known tab stop. Keyboard navigation changes which other
+    # controls are in the loop. Observe each move before posting another Tab.
+    tool("click", pid, "Tap")
+    wait("Label ready for layout traversal", lambda: hid("label-ready", pid) == "ready")
+    hid("label-focus", pid)
+    wait("Tab traversal starts in Tap", lambda: hid("label-text", pid) == "Tap")
+    starter = "Starting Layout…"
+
+    def editor_stop():
+        item = responder(pid)
+        if item and item[0] not in ("AXWindow", "AXApplication", "AXGroup"):
+            return item
+
+    def previous_stop(current):
+        post("press", 56)
+        try:
+            obs.delivered_tap(driver, pid, 48)
+        finally:
+            acknowledged("release-ack", 56)
+        return obs.observe(wait, "Shift-Tab moved editor focus", editor_stop, bool, before=current)
+
+    current = wait("Control label has focus", editor_stop)
+    visited = set()
+    while starter not in current:
+        if tuple(current) in visited:
+            raise RuntimeError(f"Tab skipped {starter}: {current}")
+        visited.add(tuple(current))
+        current = previous_stop(current)
+    previous = previous_stop(current)
+    obs.delivered_tap(driver, pid, 48)
+    obs.observe(wait, "Tab reached the named Starting Layout button", editor_stop,
+                lambda item: item[0] == "AXButton" and starter in item, before=previous)
+
+    def chooser():
+        return ({"Cancel", "Replace Controls"} <= set(buttons(presence=True))
+                and tool("row-state", pid, "Movement and Mouse Look") == "selected")
+
+    saved = profile.read_bytes()
+    obs.delivered_tap(driver, pid, 49)  # Space
+    wait("Space opened the layout chooser", chooser)
+    obs.delivered_tap(driver, pid, 36)  # Return defaults to Cancel.
+    wait("Cancel kept the draft", lambda: "Replace Controls" not in buttons() and canvas())
+    tool("click", pid, starter)
+    wait("Reopened the layout chooser", chooser)
+    obs.delivered_tap(driver, pid, 125)
+    wait("Down selected the pad",
+         lambda: tool("row-state", pid, "Direction Pad and Two Buttons") == "selected")
+    tool("click", pid, "Replace Controls")
+
+    def pad_on_canvas():
+        names = set(buttons())
+        return ({"Up", "Down", "Left", "Right", "Button 1", "Button 2"} <= names
+                and names.isdisjoint({"Replace Controls", "Tap", "Combo step 1"}))
+
+    wait("The pad replaced the old controls", pad_on_canvas)
+    if profile.read_bytes() != saved:
+        raise RuntimeError("Choosing a layout changed the saved profile")
+    obs.delivered_tap(driver, pid, 6, "command")
+    check_history("One undo restored the tap and recorded macro", True)
     obs.delivered_tap(driver, pid, 13, "command")
     wait("Closed the editor", lambda: json.loads(tool("state", pid))["titles"] == ["Plum"])
 
