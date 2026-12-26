@@ -151,12 +151,13 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         guard apps.contains(where: { $0.id == app.id }) else {
           throw PlayerError("\(app.label) is no longer installed in this Android image.")
         }
-        let ports = Set(try await record.guest.displays().map(\.port))
-        try Task.checkCancellation()
-        guard SessionRecord.current()?.id == record.id else {
-          throw PlayerError("The Android session ended.")
+        let lease = try await DisplayLease.take(session: record.id) {
+          let ports = Set(try await record.guest.displays().map(\.port))
+          guard SessionRecord.current()?.id == record.id else {
+            throw PlayerError("The Android session ended.")
+          }
+          return ports
         }
-        let lease = try DisplayLease(session: record.id, occupiedPorts: ports)
         let display = try DisplayWindow(
           runtime: record.runtime, managed: record.refreshRate != nil, title: app.label,
           lease: lease, refreshRate: record.refreshRate)

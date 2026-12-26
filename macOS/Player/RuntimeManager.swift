@@ -154,6 +154,10 @@ final class RuntimeManager: NSObject, ObservableObject {
   private var outputWorker: Task<Void, Never>?
   private var readOutput = false
   private var outputControl: EngineControl?
+  /// Only for an engine of our own. Another one's displays can belong to anybody.
+  private var unheldPanels: UnheldPanels?
+  /// What `error` says about them, to take back only that.
+  private var panelWarning: String?
   private var reportedOutputFailure = false
   private var connection: Task<Void, Never>?
   private var subscription: Task<Void, Never>?
@@ -323,12 +327,45 @@ final class RuntimeManager: NSObject, ObservableObject {
     // Android may already be booting a new session after a guest reboot.
     guard session == nil || session == record?.id else { return }
     background.handle(.appClosed, session: self, excluding: pid)
+    checkPanels()
     guard let record, let control else { return }
     Task { [weak self] in
       let leases = await DisplayLease.abandoned(session: record.id, pid: pid)
       guard let self, self.record?.id == record.id else { return }
       for lease in leases { unplug(lease, of: record, control: control) }
     }
+  }
+
+  /// Looks for displays that stayed on without a window.
+  private func checkPanels() {
+    guard let unheldPanels else { return }
+    Task { await unheldPanels.look() }
+  }
+
+  private func watchPanels(of session: SessionRecord, control: EngineControl) {
+    let id = session.id
+    unheldPanels = UnheldPanels(
+      listed: { Set(try await session.guest.displays().map(\.port)) },
+      claim: { DisplayLease.claim($0, session: id) },
+      unplug: { await control.unplugAndWait($0) }
+    ) { [weak self] lost in
+      Task { @MainActor in
+        guard let self, self.record?.id == id else { return }
+        self.warn(UnheldPanels.warning(for: lost))
+      }
+    }
+  }
+
+  private func warn(_ text: String?) {
+    let isShown = panelWarning != nil && error == panelWarning
+    panelWarning = text
+    if let text { error = text } else if isShown { error = nil }
+  }
+
+  private func forgetPanels() {
+    warn(nil)
+    if let unheldPanels { Task { await unheldPanels.stop() } }
+    unheldPanels = nil
   }
 
   private func unplug(_ lease: DisplayLease, of record: SessionRecord, control: EngineControl) {
@@ -724,6 +761,7 @@ final class RuntimeManager: NSObject, ObservableObject {
 
   private func answerWaitingLaunchers() {
     guard ready, !pauseRequested, !waiting.isEmpty else { return }
+    checkPanels()
     if needsClockSyncBeforeLaunch, clockSession != nil {
       if clockSyncTask == nil { syncClock(forWaitingLaunchers: true) }
       return
@@ -1138,6 +1176,7 @@ final class RuntimeManager: NSObject, ObservableObject {
         syncClock()
         hostState.connect(session.guest)
         if ownsEngine {
+          watchPanels(of: session, control: control)
           microphone.connect { [log = plan.log] on, answered in
             control.post(.microphone(on)) { result in
               if case .failure(let error) = result { log?.recordConnectionFailure(error) }
@@ -1630,6 +1669,7 @@ final class RuntimeManager: NSObject, ObservableObject {
   /// Leaves the event subscription running. Android can still fill the disk while it
   /// shuts down, so `finish` ends that once the engine has gone.
   private func disconnect() {
+    forgetPanels()
     outputWorker?.cancel()
     outputControl = nil
     reportedOutputFailure = false
@@ -1662,6 +1702,8 @@ final class RuntimeManager: NSObject, ObservableObject {
 
   private func engineExited(token: UUID, status: Int32) {
     guard identifier == token else { return }
+    // Before the reason for the exit is chosen, which can be an earlier error.
+    forgetPanels()
     let lastError = plan?.log?.lastError
     plan?.recordEngineExit(status: status, lastError: lastError)
     let refusal = EngineRefusal(status: status, lastError: lastError)
