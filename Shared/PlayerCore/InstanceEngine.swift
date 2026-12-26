@@ -33,6 +33,10 @@ public struct InstanceEngine: Sendable {
       let action = canDownload
         ? "In \(RuntimeLabels.page), download Android again."
         : "In \(RuntimeLabels.page), choose a folder with all eight system files."
+      var directory: ObjCBool = false
+      guard FileManager.default.fileExists(atPath: folder.path, isDirectory: &directory), directory.boolValue else {
+        throw PlayerError("Emulatte can’t find the folder with the Android system files. \(action)")
+      }
       throw PlayerError(
         "Android system files are missing or damaged (\(missing.joined(separator: ", "))). \(action)")
     }
