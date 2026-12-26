@@ -13,7 +13,7 @@ Open `build/Emulatte.app` and choose a connection in **Android Runtime**.
 1. Choose **Local engine**. For a repacked development image, set **Engine** to `build/Engine/avo-vmm-dev`. Check that **Development setup** appears. Leave **Android public key** empty.
 2. Set **Android images** to the [checked image folder](../Android/Image/verify-images.md). If the download page appears, click **Choose Image Folder…**. Select `build/Renderer` for **GPU renderer** or leave it empty for software rendering.
 3. In **New data disk**, keep the suggested 64 GiB or enter another positive whole number of GiB that fits a 64-bit file size. The sparse disk takes up space on the Mac as Android writes to it.
-4. Click **Start Android**. Once the app list appears, check that **Data disk** shows the capacity as read-only. Continue with [unlocking Android](#unlock-android).
+4. Click **Start Android**. Once the app list appears, check that **Data disk capacity** is read-only. Continue with [unlocking Android](#unlock-android).
 
 If Emulatte asks for a public key for a development image, check the engine filename. Build `avo-vmm-dev` with `Tools/Engine/build-avo-vmm.sh --dev`. A Developer ID build of the app accepts only verified images. Use the local development app for this check.
 
@@ -93,6 +93,10 @@ Start installing another new app. Click **Cancel** in **Installer** while Androi
 
 Select an app in **Applications**. Choose **File > Get Info** (Cmd-I) to check its permissions or **File > Show in Android Settings** to open its settings. You can also right-click the app for these commands. In **Get Info**, **Clear Data…** opens Android's storage settings. **Force Stop…** can lose unsaved work. **Uninstall…** asks you to confirm in Android System.
 
+If the app offers a choice of languages, **Language…** opens its language settings in Android System. The language of other apps stays the same.
+
+If the app has expansion files, **Game Data** lists their names and sizes. Close the game on your Mac and in Android System before using **Remove…** next to a file. Removal cannot be undone. The game may download the data again or stop working until you reinstall it.
+
 If a refresh fails and Emulatte offers **Show Android System**, choose **Not Now** to dismiss the alert without opening the window.
 
 ## Check two windows
@@ -117,6 +121,15 @@ Choose **Settings…** from the app menu or Emulatte’s menu bar icon. Check th
 Return to an app window. Choose **Window > Always on Top** to keep it above ordinary windows.
 The launcher remembers the choice for that app. Full screen and Split View
 suspend it until the window returns to the desktop. **Android System** has no such command.
+
+Choose **View > Size** to resize the app in Mac points. Phone and foldable
+sizes follow the window's orientation. Tablet sizes always use landscape.
+A checkmark shows an exact match. Sizes that don't fit the screen or the
+locked aspect ratio are dimmed. You can still drag a window edge to resize it.
+
+For **Android System**, stop Android and choose **System display size** under
+**Android Runtime > Virtual machine**. You can also type the width and height
+in pixels. If they don't match a preset, the menu shows **Custom**.
 
 Choose **Window > Rotate** to switch between portrait and landscape. The app
 lays out its content for the new size. Android can turn the window back if
@@ -180,6 +193,16 @@ Change a control and close the editor. Check that **Discard** appears as a destr
 Change a control in the editor without saving, then click **Stop** in **Android Runtime**. Check that Emulatte warns you about closing apps. Click **Cancel** and check that the editor stays open. Click **Stop** again and confirm with **Stop Android**. Start Android, open the app and the editor again. The change should be back as an unsaved change, with a line that says so. **Revert** drops it and **Save** keeps it.
 
 In a game that steers by tilting, open the editor and choose **Presets > Tilt with A, D and the arrow keys**, then **Save**. Hold A and D and check that the game leans left and right, and that it returns upright when you let go. Choose **Game > Shake** and check that the game notices one shake. Both need an engine that lists `motion`. Without it **Shake** stays disabled.
+
+### Record a macro
+
+The editor warns, "Recordings store where you tap. Do not record passwords or PINs."
+
+1. Choose **Game > Edit Game Controls…**. Select a macro or choose **Add > Macro**, then click **Record**.
+2. Look for a red dot and **Recording** at the top of the Android window. Click and drag as you play. Mapped keys and mouse controls are off while you record.
+3. Click **Stop** in the Android window or press Escape in the editor. Check the taps, straight swipes and waits between them. If you completed at least one gesture, the recording replaces the macro's steps. Choose **Edit > Undo** to restore them.
+
+A gesture counts as a tap if it ends less than 4 Android display pixels from where it started. Otherwise the macro swipes straight from start to finish. The recorder shortens holds over 60 seconds and splits longer pauses into waits of up to 60 seconds each. A macro holds up to 1,000 steps, including waits.
 
 ## Check screenshots and recordings
 

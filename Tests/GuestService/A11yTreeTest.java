@@ -846,6 +846,96 @@ final class A11yTreeTest {
             check(!A11yActions.clickLink(node, current, 1));
             equal(List.of("second", "first"), clicked);
         });
+        test("metadata: preserve the label relation even when the field has a name", () -> {
+            A11yNode label = text(2, "Number");
+            A11yNode field = text(1, "123");
+            field.editable = true;
+            field.description = "Code";
+            field.labeledBy = label.key;
+            field.error = "Too short";
+            field.tooltip = "Enter four digits";
+            A11yTree.Snapshot tree = build(field, label);
+            String body = A11yJson.body(tree);
+            check(body.contains("\"labeledBy\":" + tree.nodes().get(2).id));
+            check(body.contains("\"error\":\"Too short\""));
+            check(body.contains("\"help\":\"Too short. Enter four digits\""));
+            equal("Code", tree.nodes().get(1).label);
+            check(!A11yJson.body(build(field)).contains("labeledBy"));
+            label.visible = false;
+            check(!A11yJson.body(build(field, label)).contains("labeledBy"));
+            label.visible = true;
+            label.password = true;
+            check(!A11yJson.body(build(field, label)).contains("labeledBy"));
+            for (A11yNode.Key key : List.of(new A11yNode.Key(2, 2), new A11yNode.Key(1, 2, 2))) {
+                A11yNode other = new A11yNode(key, null);
+                other.text = "Other";
+                field.labeledBy = key;
+                field.description = null;
+                tree = build(field, other);
+                equal(null, tree.nodes().get(1).label);
+                check(!A11yJson.body(tree).contains("labeledBy"));
+            }
+        });
+        test("metadata: omit ranges outside the transmitted UTF-16 value but keep actions", () -> {
+            A11yNode node = text(1, "😀 " + "x".repeat(4095));
+            node.addLink(4096, 4098, () -> true);
+            node.addLink(3, 5, () -> true);
+            node.addLink(4094, 4096, () -> true);
+            String body = A11yJson.body(build(node));
+            check(body.contains("\"links\":[{\"start\":3,\"end\":5,\"action\":2}]"));
+            equal(3, node.offeredLinks);
+            node.editable = node.showingHint = true;
+            check(!A11yJson.body(build(node)).contains("\"links\""));
+        });
+        test("links: omit either split surrogate boundary without changing action IDs", () -> {
+            A11yNode node = text(1, "a😀b");
+            node.addLink(2, 4, () -> true);
+            node.addLink(0, 2, () -> true);
+            node.addLink(1, 3, () -> true);
+            A11yTree.Snapshot tree = build(node);
+            check(A11yJson.body(tree).contains("\"links\":[{\"start\":1,\"end\":3,\"action\":3}]"));
+            equal(3, tree.nodes().get(1).customActions.size());
+            for (int id = 1; id <= 3; id++) {
+                check(A11yActions.clickLink(node, node, id));
+            }
+        });
+        test("metadata: limit Compose descriptions and errors and mask every new field", () -> {
+            A11yNode node = text(1, "secret");
+            node.compose = node.checkable = true;
+            node.roleDescription = "Schalter";
+            String body = A11yJson.body(build(node));
+            check(body.contains("\"role\":\"switch\"") && body.contains("\"roleDescription\":\"Schalter\""));
+            node.compose = false;
+            check(!A11yJson.body(build(node)).contains("roleDescription"));
+            node.compose = true;
+            node.error = node.roleDescription = "😀".repeat(1025);
+            body = A11yJson.body(build(node));
+            check(body.contains("\"error\":\"" + "😀".repeat(1024) + "\""));
+            check(body.contains("\"roleDescription\":\"" + "😀".repeat(1024) + "\""));
+            check(body.contains("\"truncated\":true"));
+            node.error = node.roleDescription = node.text;
+            node.addLink(0, 2, () -> true);
+            A11yNode label = text(2, "Label");
+            node.labeledBy = label.key;
+            node.password = true;
+            body = A11yJson.body(build(node, label));
+            check(body.contains("••••••"));
+            for (String omitted : List.of("secret", "roleDescription", "labeledBy", "links", "error")) {
+                check(!body.contains(omitted));
+            }
+        });
+        test("metadata: new text uses only the remaining snapshot budget", () -> {
+            A11yNode[] nodes = new A11yNode[A11yTree.MAX_TEXT_BYTES / A11yTree.MAX_STRING_BYTES];
+            for (int i = 0; i < nodes.length; i++) {
+                nodes[i] = text(i + 1, "x".repeat(A11yTree.MAX_STRING_BYTES));
+                nodes[i].compose = true;
+                nodes[i].roleDescription = "Onglet";
+            }
+            A11yTree.Snapshot snapshot = build(nodes);
+            equal(nodes.length + 1, snapshot.nodes().size());
+            check(snapshot.truncated() && snapshot.nodes().get(1).truncated);
+            check(!A11yJson.body(snapshot).contains("roleDescription"));
+        });
         test("links: a whole link keeps its role without a duplicate action", () -> {
             A11yNode node = text(1, "Help");
             node.addLink(0, 4, () -> true);

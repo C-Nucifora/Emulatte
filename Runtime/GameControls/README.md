@@ -148,6 +148,16 @@ When Android stops, the window keeps unsaved changes in `Controls/Drafts/<packag
 
 Activities of one package share one draft. The editor checks the open file and its contents under the folder lock before removing or replacing it. If another launcher has written a newer draft, that file stays. An unreadable draft stays too, and the editor reports the problem. File operations run off the main thread. A close or quit during a save waits for the result.
 
+### Recording a macro
+
+Select a macro or choose Add > Macro, then click Record. The editor warns, "Recordings store where you tap. Do not record passwords or PINs." [MacroRecording](../../macOS/Player/MacroRecording.swift) brings the Android window forward. A red dot and the word Recording appear above the game once the display is ready. Mapped keys and mouse controls are off during recording. Click Stop in the Android window or press Escape in the editor.
+
+[MacroRecorder](MacroRecorder.swift) gets the press and release positions and times from `InputView` as you play. If the two points are less than 4 Android display pixels apart, it records a tap at the press position. Otherwise the recorder draws a straight swipe between the two points. It drops unfinished gestures.
+
+The recorder rounds times to hundredths of a second. It keeps each hold between 0.01 and 60 seconds. It splits longer pauses into waits of at most 60 seconds. If the waits and the next gesture together would exceed 1,000 steps, it drops both and stops. It also stops when the macro fills up.
+
+A nonempty recording replaces the macro's steps in one edit. Undo restores the previous steps. An empty recording leaves the macro alone.
+
 ## Layouts from the earlier editor
 
 The earlier editor saved a JSON array under `touchBindings` in each launcher's defaults. On the first launch for a package without a profile file, `ProfileFiles` converts each entry into a tap button on the same key and spot. If another launcher saves first, both load that profile. The defaults entry stays in place. `LegacyLayoutTests` checks the old format against `TouchBinding.swift`.

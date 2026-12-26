@@ -5,11 +5,29 @@ public enum InstanceText {
   // Count extended grapheme clusters. Keep room for the ID in menus
   // and for the actions in alerts, even with records from older versions.
   static let maximumNameLength = 100
+  // Joiners and emoji tags can make one character arbitrarily large.
+  private static let maximumNameBytes = 1024
   private static let shownNameLength = 40
   // A single character can contain an arbitrary number of stacked accents.
   private static let maximumMarksPerCharacter = 16
 
-  static func cleanedName(_ name: String) -> String {
+  /// Never turn a proposed rename into a shorter name without asking.
+  static func proposedName(_ name: String) throws -> String {
+    let result = boundedName(name)
+    guard !result.overflow else {
+      throw PlayerError("Choose a shorter name. This name takes more than 1,024 bytes.")
+    }
+    guard !result.name.isEmpty else { throw PlayerError("Enter a name with visible characters.") }
+    guard result.name.count <= maximumNameLength else {
+      throw PlayerError("Choose a name with at most \(maximumNameLength) characters.")
+    }
+    return result.name
+  }
+
+  /// An older record may already exceed the limit. Leave it alone on disk.
+  static func cleanedName(_ name: String) -> String { boundedName(name).name }
+
+  private static func boundedName(_ name: String) -> (name: String, overflow: Bool) {
     var scalars = String.UnicodeScalarView()
     var previous: Unicode.Scalar?
     for scalar in name.unicodeScalars {
@@ -29,15 +47,10 @@ public enum InstanceText {
       default: scalars.append(scalar)
       }
     }
-    // Combining marks and invisible selectors alone are not a name.
-    guard scalars.contains(where: { scalar in
-      switch scalar.properties.generalCategory {
-      case .format, .spaceSeparator, .nonspacingMark, .spacingMark, .enclosingMark, .unassigned: return false
-      default: return !scalar.properties.isDefaultIgnorableCodePoint
-      }
-    }) else { return "" }
     var result = String.UnicodeScalarView()
-    for character in String(scalars).trimmingCharacters(in: .whitespacesAndNewlines) {
+    var bytes = 0
+    characters: for character in String(scalars).trimmingCharacters(in: .whitespacesAndNewlines) {
+      let start = result.endIndex
       var marks = 0
       for scalar in character.unicodeScalars {
         switch scalar.properties.generalCategory {
@@ -47,22 +60,45 @@ public enum InstanceText {
         default: break
         }
         result.append(scalar)
+        bytes += scalar.utf8.count
+        if bytes > maximumNameBytes {
+          result.removeSubrange(start...)
+          break characters
+        }
       }
     }
-    return String(result)
+    // Combining marks and invisible selectors alone are not a name.
+    guard result.contains(where: { scalar in
+      switch scalar.properties.generalCategory {
+      case .format, .spaceSeparator, .nonspacingMark, .spacingMark, .enclosingMark, .unassigned: return false
+      default: return !scalar.properties.isDefaultIgnorableCodePoint
+      }
+    }) else { return ("", bytes > maximumNameBytes) }
+    return (String(result).trimmingCharacters(in: .whitespacesAndNewlines), bytes > maximumNameBytes)
   }
 
   static func shortName(_ name: String) -> String {
     let clean = cleanedName(name)
     guard !clean.isEmpty else { return "Android" }
     guard clean.count > shownNameLength else { return clean }
-    return String(clean.prefix(shownNameLength - 1)) + "…"
+    var prefix = clean.prefix(shownNameLength - 1)
+    while prefix.utf8.count + "…".utf8.count > maximumNameBytes { prefix.removeLast() }
+    return prefix + "…"
   }
 
   /// Let the name choose its own direction without reordering the ID,
   /// version or surrounding question. Only labels get the isolates.
   static func isolatedName(_ name: String) -> String {
-    "\u{2068}\(shortName(name))\u{2069}"
+    isolated(shortName(name))
+  }
+
+  /// Keep the full filename visible, including its extension.
+  package static func isolatedFileName(_ name: String) -> String {
+    isolated(cleanedName(name))
+  }
+
+  private static func isolated(_ text: String) -> String {
+    "\u{2068}\(text)\u{2069}"
   }
 
   /// Use the picker's fallback when a damaged folder has no readable record.

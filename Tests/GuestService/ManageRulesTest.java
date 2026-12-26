@@ -80,6 +80,17 @@ final class ManageRulesTest {
                     () -> ManageRules.refuseOwnPackage(OWN, OWN, "stopped"));
         });
 
+        test("app settings: details by default or the app language picker", () -> {
+            equal("android.settings.APPLICATION_DETAILS_SETTINGS",
+                    ManageRules.appSettingsAction(null));
+            equal("android.settings.APP_LOCALE_SETTINGS", ManageRules.appSettingsAction("language"));
+            for (Object page : List.of("languages", "android.settings.APP_LOCALE_SETTINGS", "", 1)) {
+                rejected("unknown app settings page", null,
+                        () -> ManageRules.appSettingsAction(page));
+            }
+            rejected("unknown settings page", null, () -> ManageRules.settingsAction("language"));
+        });
+
         test("settings: each allowed page maps to its action", () -> {
             String[][] pages = {
                 {"wifi", "WIFI_SETTINGS"}, {"apps", "APPLICATION_SETTINGS"},

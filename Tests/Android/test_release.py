@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from zipfile import ZIP_DEFLATED, ZipFile
 
 ROOT = Path(__file__).resolve().parents[2]
 IMAGE = ROOT / "Android/Image"
@@ -423,6 +424,9 @@ class LabFeatures(Scratch):
         self.write("fs/system_ext/etc/permissions/guest.xml",
                    (IMAGE.parent / "GuestService/privapp-permissions-org.local.emulatte.guest.xml").read_text())
         apk = self.write("fs/system_ext/priv-app/EmulatteGuestService/EmulatteGuestService.apk")
+        self.apk = apk
+        with ZipFile(apk, "w") as guest:
+            guest.writestr("classes.dex", b"Lorg/local/emulatte/guest/GuestApplication;")
         self.badging = "uses-permission: name='android.permission.REBOOT'\n"
 
         def dump(command, text):
@@ -485,6 +489,12 @@ class LabFeatures(Scratch):
                 self.badging = f"uses-permission: name='android.permission.{name}'\n"
                 with self.assertRaisesRegex(ValueError, "vdm permissions.*" + name):
                     self.check()
+
+    def test_swipe_lock_in_secondary_dex_without_lab_permissions(self):
+        with ZipFile(self.apk, "a", ZIP_DEFLATED) as guest:
+            guest.writestr("classes2.dex", b"\x00Lorg/local/emulatte/guest/SwipeLock;\x00")
+        with self.assertRaisesRegex(ValueError, "SwipeLock"):
+            self.check()
 
     def test_vdm_gpu_rule_without_feature(self):
         self.policy.write_text("(allow player_guest_app gpu_device (chr_file (open read write ioctl)))\n")

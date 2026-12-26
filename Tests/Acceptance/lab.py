@@ -152,7 +152,10 @@ def parse_args(argv):
     cases = commands.add_parser("cases", help="run the installed Emulatte test fixtures")
     cases.add_argument("--dry-run", action="store_true",
                        help="print the steps and adb commands without contacting an engine or device")
-    cases.add_argument("case", choices=("all", *CASES), nargs="?", default="all")
+    cases.add_argument("case", choices=("all", *CASES, "swipe", "service-off", "install-locked",
+                                        "tree", "installer-appop"),
+                       nargs="?", default="all")
+    cases.add_argument("--probe", type=Path, help="bundled EmulatteProbe.apk for install-locked")
     accessibility_option(cases)
     cases.add_argument("--allow-temporary-pin", action="store_true",
                        help="set and clear a temporary PIN on an empty disposable guest")
@@ -165,7 +168,8 @@ def parse_args(argv):
     log = commands.add_parser("log")
     log.add_argument("--check", choices=("completed", "interrupted"))
     args = parser.parse_args(argv)
-    if not args.runtime and not getattr(args, "dry_run", False):
+    needs_engine = not getattr(args, "dry_run", False) and getattr(args, "case", None) != "installer-appop"
+    if needs_engine and not args.runtime:
         parser.error("Specify --runtime for a live session")
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         parser.error("Use a positive finite timeout")
@@ -174,6 +178,9 @@ def parse_args(argv):
 
 def main(argv=None):
     args = parse_args(argv)
+    if getattr(args, "case", None) == "installer-appop":
+        import lab_appop
+        return lab_appop.preview(args) if args.dry_run else lab_appop.run(args, emit)
     if getattr(args, "dry_run", False):
         from lab_plan import preview
         return preview(args)

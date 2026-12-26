@@ -380,6 +380,7 @@ func installMenus(name: String, library: LibraryDelegate? = nil) {
   view.addItem(
     withTitle: "Fit to Screen", action: #selector(WindowHost.fitToScreen(_:)), keyEquivalent: "")
   if library == nil {
+    view.addItem(WindowHost.sizeMenu)
     view.addItem(WindowHost.interfaceMenu)
     view.addItem(
       withTitle: "Show Frame Rates", action: #selector(LauncherDelegate.toggleMetrics(_:)),

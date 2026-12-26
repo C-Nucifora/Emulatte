@@ -78,7 +78,8 @@ final class RequestHandler {
             }
             case "app.stop" -> AppControl.stop(mContext, requireString(request, "package"));
             case "app.settings" -> mSettingsPages.openApp(
-                    requireString(request, "package"), requireInteger(request, "display"));
+                    requireString(request, "package"), requireInteger(request, "display"),
+                    request.opt("page"));
             case "app.clear.request" -> mSettingsPages.openStorage(
                     requireString(request, "package"), requireInteger(request, "display"));
             case "settings.open" -> mSettingsPages.openPage(
@@ -124,7 +125,7 @@ final class RequestHandler {
                 TextInputSession.attach(mContext, request, in, out);
                 return true;
             }
-            case "a11y.status" -> A11ySession.status(reply);
+            case "a11y.status" -> A11ySession.status(mContext, reply);
             case "a11y.connect" -> {
                 A11ySession.open(mContext, requireString(request, "revision"),
                         requireString(request, "grant"), in, out);

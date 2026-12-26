@@ -340,6 +340,7 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
     }
     let log: EngineLog
     do {
+      try InstanceEngine.checkRuntime(runtime, outside: instance)
       arguments += try files.boot.arguments(in: runtime)
       log = try EngineLog(folder: instance)
       let output = try log.handle()

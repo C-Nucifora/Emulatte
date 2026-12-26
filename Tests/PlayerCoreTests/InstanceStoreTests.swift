@@ -131,6 +131,38 @@ struct InstanceStoreTests {
     }
   }
 
+  @Test func theByteLimitNeverSplitsACharacterOrRewritesAnOldRecord() throws {
+    try withStore { store in
+      let record = try store.create(release: nil)
+      let folder = store.directory(record.id)
+      let entry = try #require(store.entries().first)
+      let full = "🏴" + String(repeating: "\u{E0067}", count: 255)
+      #expect(full.utf8.count == 1024 && full.count == 1)
+      let family = String(repeating: "👨‍👩‍👧", count: 90)
+      #expect(family.count == 90 && family.utf8.count > 1024)
+      for name in [family, full + "x"] {
+        let error = #expect(throws: PlayerError.self) { try store.rename(entry, to: name) }
+        #expect(error?.message.contains("1,024 bytes") == true)
+        #expect(try InstanceRecord.read(in: folder) == record)
+      }
+      try store.rename(entry, to: full)
+      let saved = try #require(store.entries().first)
+      #expect(saved.record?.name == full && saved.name == full)
+      let huge = "a" + String(repeating: "\u{200D}", count: 100_000)
+      #expect(throws: PlayerError.self) { try store.rename(saved, to: huge) }
+      let old = "Books" + huge
+      try InstanceRecord.update(in: folder) { $0.name = old }
+      let legacy = try #require(store.entries().first)
+      #expect(legacy.editableName == "Books" && legacy.name == "Books")
+      #expect(legacy.record?.displayName == "\u{2068}Books\u{2069} · \(record.id.uuidString.prefix(8))")
+      #expect(try InstanceRecord.read(in: folder)?.name == old)
+      // Even the ellipsis must fit when the first 39 characters nearly fill the byte limit.
+      let long = "漢" + String(repeating: "\u{200D}", count: 327) + String(repeating: "b", count: 40)
+      #expect(long.count == 41 && long.utf8.count == 1024)
+      #expect(InstanceText.shortName(long).utf8.count <= 1024)
+    }
+  }
+
   @Test func theNameLimitCountsCharactersAndLabelsLeaveRoomForTheID() throws {
     try withStore { store in
       let record = try store.create(release: nil)

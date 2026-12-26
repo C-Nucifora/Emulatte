@@ -48,7 +48,7 @@
     },
     "app.info": {
       "request": {"package": "string"},
-      "reply": {"label": "string", "versionName": "string", "versionCode": "integer", "installed": "integer", "updated": "integer", "targetSdk": "integer", "minSdk": "integer", "system": "boolean", "enabled": "boolean", "activities": [{"activity": "string", "label": "string"}], "permissions": [{"name": "string", "granted": "boolean"}], "storage?": {"appBytes": "integer", "dataBytes": "integer", "cacheBytes": "integer"}},
+      "reply": {"label": "string", "versionName": "string", "versionCode": "integer", "installed": "integer", "updated": "integer", "targetSdk": "integer", "minSdk": "integer", "system": "boolean", "enabled": "boolean", "languageSettings?": "boolean", "activities": [{"activity": "string", "label": "string"}], "permissions": [{"name": "string", "granted": "boolean"}], "storage?": {"appBytes": "integer", "dataBytes": "integer", "cacheBytes": "integer"}},
       "codes": ["not_installed"],
       "lock": "any"
     },
@@ -58,7 +58,7 @@
       "lock": "unlocked"
     },
     "app.settings": {
-      "request": {"package": "string", "display": "integer"},
+      "request": {"package": "string", "display": "integer", "page?": "string"},
       "codes": ["locked", "not_installed"],
       "lock": "unlocked"
     },
@@ -194,7 +194,7 @@
       "lock": "content"
     },
     "a11y.status": {
-      "reply": {"instance": "string", "revision": "string", "revoked": "boolean"},
+      "reply": {"instance": "string", "revision": "string", "revoked": "boolean", "enabled?": "boolean"},
       "codes": ["unavailable"],
       "lock": "any"
     },
@@ -206,7 +206,11 @@
     },
     "a11y.watch": {
       "request": {"grant": "string", "display": "integer"},
-      "events": {"ready": {}, "locked": {}, "disconnected": {}, "announce": {"text": "string", "priority": "string"}, "snapshot": {"seq": "integer", "roots": ["integer"], "focus": "any", "truncated": "boolean", "nodes": [{"id": "integer", "role": "string", "bounds": ["integer"], "children": ["integer"], "label?": "string", "value?": "string", "hint?": "string", "state?": "string", "help?": "string", "heading?": "boolean", "paneTitle?": "string", "containerTitle?": "string", "truncated?": "boolean", "enabled?": "boolean", "focused?": "boolean", "selected?": "boolean", "password?": "boolean", "expanded?": "boolean", "checked?": "integer", "range?": {"min": "number", "max": "number", "current": "number"}, "rows?": "integer", "columns?": "integer", "row?": "integer", "column?": "integer", "rowSpan?": "integer", "columnSpan?": "integer", "selection?": ["integer"], "live?": "string", "actions?": ["any"]}]}},
+      "events": {"ready": {}, "locked": {}, "disconnected": {}, "announce": {"text": "string", "priority": "string"}, "snapshot": {"seq": "integer", "roots": ["integer"], "focus": "any", "truncated": "boolean", "nodes": [{"id": "integer", "role": "string", "bounds": ["integer"], "children": ["integer"], "label?": "string", "value?": "string", "hint?": "string", "state?": "string", "help?": "string", "error?": "string", "roleDescription?": "string", "labeledBy?": "integer", "links?": [{"start": "integer", "end": "integer", "action": "integer"}], "heading?": "boolean", "paneTitle?": "string", "containerTitle?": "string", "truncated?": "boolean", "enabled?": "boolean", "focused?": "boolean", "selected?": "boolean", "password?": "boolean", "expanded?": "boolean", "checked?": "integer", "range?": {"min": "number", "max": "number", "current": "number"}, "rows?": "integer", "columns?": "integer", "row?": "integer", "column?": "integer", "rowSpan?": "integer", "columnSpan?": "integer", "selection?": ["integer"], "live?": "string", "actions?": ["any"]}]}},
+      "node_rules": {
+        "links": "Each action is an existing custom action ID. Use half-open UTF-16 ranges in value. Omit ranges outside the transmitted value or with either endpoint inside a surrogate pair. Keep the custom actions.",
+        "labeledBy": "The ID of a visible nonsecret label in the same window and embedded hierarchy. Omitted when the label is missing from this snapshot or either node is secret."
+      },
       "codes": ["disabled", "unavailable"],
       "lock": "content"
     },

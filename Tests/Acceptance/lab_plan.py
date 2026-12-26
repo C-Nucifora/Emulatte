@@ -4,6 +4,7 @@ import shlex
 
 from lab_cases import CASES, PACKAGE, form_cases, launch_command
 from lab_pin import LISTENER, broadcast, pin_command, start_worker
+from lab_sharing import SERVICE, SERVICES, swipe_command
 
 DISPLAY = "<panel>"
 PAGE = ("<browser>", "http://127.0.0.1:<guest-port>/<random-path>")
@@ -87,7 +88,7 @@ def preview(args):
     shell("pm", "path", PACKAGE)
     print("# Refuse revoked accessibility consent.")
     shell("am", "get-current-user")
-    if "lock" in selected:
+    if set(selected) & {"lock", "swipe", "install-locked"}:
         print("# Stop if user 0 already has a credential.")
         shell("locksettings", "verify", "--user", "0")
     shell("input", "keyevent", "KEYCODE_WAKEUP")
@@ -138,6 +139,58 @@ def preview(args):
             inspect("nested")
         elif name == "lock":
             lock()
+        elif name == "tree":
+            from lab_tree import LABEL_MODE
+            launch("tree")
+            print("# Check the heading, pane and container, cut text, field error and label ID,")
+            print("# French Compose roles, masked password and both link ranges. Activate terms.")
+            print("# Time first snapshots of the same panel on two fresh watches.")
+            shell("getprop", LABEL_MODE)
+            for mode in ("without", "with"):
+                shell("setprop", LABEL_MODE, mode)
+                trace()
+                print("# Check the label relation and the fresh timing for this mode.")
+                trace()
+            shell("setprop", LABEL_MODE, "<previous>")
+        elif name == "install-locked":
+            from lab_install import INSTALLER, PROBE
+            print("# Check the probe and installer are absent before setting the temporary PIN.")
+            shell("pm", "list", "packages", "-u", "--user", "0")
+            shell("dumpsys", "package", "installs")
+            shell("dumpsys", "activity", "activities")
+            print(shlex.join(pin_command(args)))
+            shell("input", "keyevent", "KEYCODE_SLEEP")
+            print("# Wait for lock, wake, check the lock again and stream EmulatteProbe.apk.")
+            shell("input", "keyevent", "KEYCODE_WAKEUP")
+            print("# Poll for a pending session and display 0 prompt. Require a quiet socket,")
+            print("# absent package and locked clipboard. Close the socket and verify abandonment.")
+            shell("dumpsys", "package", "installs")
+            shell("dumpsys", "activity", "activities")
+            shell("pm", "list", "packages", "-u", "--user", "0")
+            print("# Only if a prompt or a newly installed probe remains, clean it up.")
+            shell("am", "force-stop", "--user", "0", INSTALLER)
+            shell("pm", "uninstall", PROBE)
+            print("# Close PIN shell stdin to clear, verify and wake.")
+        elif name == "service-off":
+            print("# Check the idle switch and require an empty accessibility list.")
+            shell("settings", "get", "secure", SERVICES)
+            print("# Connect and check Android lists only the active bridge.")
+            shell("settings", "get", "secure", SERVICES)
+            shell("settings", "delete", "secure", SERVICES)
+            print("# Require revocation, a new revision, a disabled watch and a refused stale grant.")
+            shell("settings", "get", "secure", SERVICES)
+        elif name == "swipe":
+            shell("pm", "path", SERVICE)
+            launch("blank")
+            print("# Connect and poll the helper for a hidden, nonsecure keyguard.")
+            adb(*swipe_command("<guest-apk>", "state"))
+            adb(*swipe_command("<guest-apk>", "show"))
+            print("# Poll until showing. Compare a new watch and an action on a missing node.")
+            adb(*swipe_command("<guest-apk>", "state"))
+            adb(*swipe_command("<guest-apk>", "state"))
+            shell("wm", "dismiss-keyguard")
+            print("# Poll until hidden. Check the watch resumes if it paused.")
+            adb(*swipe_command("<guest-apk>", "state"))
     print("# Stop the fixture, restore the trace tag and remove the panel.")
     shell("am", "force-stop", PACKAGE)
     shell("setprop", "log.tag.EmulatteLab", "<previous>")

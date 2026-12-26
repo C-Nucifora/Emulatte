@@ -39,6 +39,10 @@ javac --release 17 -encoding UTF-8 -Xlint:all -cp "$work" -d "$work" \
     -sourcepath "$tests/platform" "$source/A11yBridge.java" "$source/A11yReader.java" \
     "$source/A11yWatch.java" "$source/A11yActor.java" "$tests/A11yPlatformTest.java"
 java -cp "$work" org.local.emulatte.guest.A11yPlatformTest
+# Replace the watch tests' session double with the real session for the status test.
+javac --release 17 -encoding UTF-8 -Xlint:all -cp "$work" -d "$work" \
+    -sourcepath "$tests/platform" "$source/A11ySession.java" "$tests/A11yStatusTest.java"
+java -cp "$work" org.local.emulatte.guest.A11yStatusTest
 java -cp "$work" org.local.emulatte.logreader.LogSliceTest
 java -cp "$work" org.local.emulatte.guest.LogRequestsTest
 java -cp "$work" org.local.emulatte.guest.WireTest

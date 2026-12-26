@@ -393,6 +393,10 @@ def walk(driver, program, output, home, stack):
 
     quit_manager()
     starts = [event for event in events() if "pid" in event]
+    for event in starts:
+        runtime = Path(event["runtime"]).resolve()
+        check(not runtime.is_relative_to(Path(event["instance"]).resolve()),
+              f"The app passed --runtime inside --instance: {event}")
     # Only the automatic revert names a disk. The simulator checked its number under vm.lock.
     guards = [event["ifUnstarted"] for event in events() if "ifUnstarted" in event]
     check(len(guards) == 2 and guards[0] is not None and guards[1] is None, guards)
@@ -507,6 +511,14 @@ def walk(driver, program, output, home, stack):
     rename = f"Rename \u2068{before['name']}\u2069 · {first[:8]}?"
     wait("Rename names the selected instance", lambda: rename in texts())
     reading = "کتاب\u200cها"
+    tool("instance-name", manager, "👨‍👩‍👧" * 90)
+    tool("dismiss-alert", manager, rename, "Rename")
+    message = "Choose a shorter name. This name takes more than 1,024 bytes."
+    wait("Rename explains the byte limit", lambda: message in texts())
+    tool("dismiss-alert", manager, message, "OK")
+    check(record(folder) == before, "Rename saved only part of the name")
+    tool("open-dialog", manager, "Rename Instance…")
+    wait("Rename kept the original name", lambda: rename in texts())
     tool("instance-name", manager, reading)
     tool("dismiss-alert", manager, rename, "Rename")
     renamed = dict(before, name=reading)

@@ -52,6 +52,10 @@ final class A11yJson {
         string("hint", item.hint);
         string("state", item.state);
         string("help", item.help);
+        string("error", item.error);
+        string("roleDescription", item.roleDescription);
+        count("labeledBy", item.labeledBy);
+        links(item);
         flag("heading", node.heading && !node.isSecret());
         string("paneTitle", item.paneTitle);
         string("containerTitle", item.containerTitle);
@@ -92,6 +96,36 @@ final class A11yJson {
             actions(item);
         }
         mOut.append('}');
+    }
+
+    /** Spans index Android's UTF-16 text. Never move a partial link onto different words. */
+    private void links(A11yTree.Item item) {
+        if (item.value == null || item.node.isSecret()) {
+            return;
+        }
+        boolean started = false;
+        for (int i = 0; i < item.node.offeredLinks; i++) {
+            A11yNode.InlineLink link = item.node.links.get(i);
+            if (link.end() > item.value.length() || splitsPair(item.value, link.start())
+                    || splitsPair(item.value, link.end())) {
+                continue;
+            }
+            if (!started) {
+                mOut.append(",\"links\":[");
+                started = true;
+            }
+            separate();
+            mOut.append("{\"start\":").append(link.start()).append(",\"end\":").append(link.end())
+                    .append(",\"action\":").append(i + 1).append('}');
+        }
+        if (started) {
+            mOut.append(']');
+        }
+    }
+
+    private static boolean splitsPair(String text, int offset) {
+        return offset > 0 && offset < text.length()
+                && Character.isSurrogatePair(text.charAt(offset - 1), text.charAt(offset));
     }
 
     private void actions(A11yTree.Item item) {

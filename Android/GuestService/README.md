@@ -121,6 +121,8 @@ The service blocks sharing in three cases.
 
 Android reported a keyguard with nothing on screen on 2 of 14 first boots. The report lasted until the display slept and woke. The [Emulatte image](../Image/README.md) disables swipe, so a nonsecure keyguard report alone can be ignored there. Even choosing **Swipe** in Settings cannot override the [framework rule](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/core/java/com/android/internal/widget/LockPatternUtils.java#742). A PIN, pattern or password still works.
 
+The guest cannot distinguish a forced nonsecure keyguard from that false report. [Window policy](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/services/core/java/com/android/server/policy/PhoneWindowManager.java#3303) combines keyguard and restricted-input state. TrustManager requires a secure lock. The guest keeps sharing available on this image so that a false first-boot report does not silently break clipboard and file transfers. A shell that forces a nonsecure screen can therefore leave sharing active. When Android requires a SIM, a [missing or permanently disabled SIM](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/packages/SystemUI/src/com/android/systemui/keyguard/KeyguardViewMediator.java#2696) can also show a nonsecure lock screen with sharing still active. The [headless swipe check](../../Tests/Lab/README.md#sharing-checks) measures that case.
+
 The service does not dismiss the keyguard or put the display to sleep. The first needs `CONTROL_KEYGUARD` and did not clear the false report. The second needs `DEVICE_POWER`. With this rule, neither is worth a new permission.
 
 The guest asks these services directly, because the public wrappers report an unlocked device on some Binder failures. A failed query denies access. An operation that the lock refuses replies with `"code":"locked"`. A failed query or another user in the foreground gives an error without that code, except in `a11y.action`. Android's own prompts and pickers still need interaction in the guest.
@@ -154,7 +156,7 @@ Do not half-close a connection during an operation. The guest treats it as a dis
 | `uninstall` | `package` | none |
 | `app.info` | `package` | see [App details](#app-details) |
 | `app.stop` | `package` | none |
-| `app.settings` | `package`, `display` | none |
+| `app.settings` | `package`, `display`, optional `page` | none |
 | `app.clear.request` | `package`, `display` | none. A person finishes it in Android. |
 | `settings.open` | `page`, `display` | none |
 | `obb.list` | `package` | `files` as `{name, size}`, `free` |
@@ -174,7 +176,7 @@ Do not half-close a connection during an operation. The guest treats it as a dis
 | `notifications.dismiss` | `id` | none |
 | `folder.attach` | `root` | reverse RPC stream |
 | `text.attach` | `port` | event stream, with operations from the Mac |
-| `a11y.status` | none | `instance`, `revision`, `revoked` |
+| `a11y.status` | none | `instance`, `revision`, `revoked`, optional `enabled` |
 | `a11y.connect` | `revision`, `grant` | event stream |
 | `a11y.watch` | `grant`, `display` | event stream |
 | `a11y.action` | `grant`, `display`, `node`, `action`, with `text` for `setText` and `selection` for `setSelection` | none |
@@ -301,6 +303,7 @@ These checks cannot rule out a race. The connection can close just after a check
 | `targetSdk`, `minSdk` | Integers. |
 | `system` | True if the app came with Android, updated or not. `uninstall` refuses these. |
 | `enabled` | False if the whole app is disabled. |
+| `languageSettings` | Whether the app offers a language choice. Optional. Older guests omit it. |
 | `activities` | Launcher activities as `{activity, label}`, the same set that `list` reports. It can be empty. |
 | `permissions` | Requested permissions as `{name, granted}`. `granted` is Android's permission grant. It does not show the separate on or off switches that some special access has. |
 | `storage` | `{appBytes, dataBytes, cacheBytes}`. `dataBytes` includes `cacheBytes`. Android keeps these figures with some delay. Optional. |
@@ -344,6 +347,10 @@ Android finishes foreground activities and stops the app's processes. The packag
 ```
 
 `display` takes the same IDs as `launch`. Each request opens a new task, so an earlier page stays where it is. The reply comes once Android accepts `startActivity()`. The guest does not learn what the user does on the page. Opening it needs no permission beyond the one for background starts.
+
+With `"page":"language"`, `app.settings` opens [Android's language picker](https://android.googlesource.com/platform/packages/apps/Settings/+/refs/tags/android-17.0.0_r2/AndroidManifest.xml) for the app. It sends `android.settings.APP_LOCALE_SETTINGS` with a `package:` URI. The guest refuses other page names.
+
+App Info shows Language only when `languageSettings` is true. The guest follows [Android 17's checks](https://android.googlesource.com/platform/packages/apps/Settings/+/refs/tags/android-17.0.0_r2/src/com/android/settings/applications/AppLocaleUtil.java) for launcher entries, the platform signature and supported locales. The stock image has an empty exclusion list. If Android denies access to a runtime locale override, the guest checks the app's packaged configuration instead.
 
 `settings.open` does the same for one of these general pages. Any other `page` is refused.
 
@@ -761,7 +768,9 @@ None of this has run on Android. Use a development build, a Mac layout other tha
 
 VoiceOver and Switch Control use these operations to read Android windows and act on controls. Some banking apps and games refuse to run while an accessibility service is on.
 
-**`a11y.status`** reads no window data and leaves the service off. It returns an Android data disk's `instance` UUID, a permission `revision` UUID and a `revoked` flag. The manager asks once for this instance while VoiceOver or Switch Control is running. It remembers a refusal or the revision the user allowed. Only an explicit choice in Emulatte Settings can replace a refusal or an outdated revision.
+**`a11y.status`** reads no window data and never turns on the service. It returns an Android data disk's `instance` UUID, a permission `revision` UUID, a `revoked` flag and an optional boolean `enabled`. Older guests omit `enabled`. A successful reply means the guest could read the status. `enabled` says whether Android lists this component in `ENABLED_ACCESSIBILITY_SERVICES`. Other services can keep the global accessibility flag on.
+
+An idle bridge normally has `enabled: false` and `revoked: false`. Only the Mac knows whether it has asked yet. If the entry disappears during a live grant, a status read saves the revocation and changes the revision before replying. `revoked: true` blocks automatic reconnection even if a later write puts the entry back. A provider or storage failure gives `unavailable`. The manager asks once for this instance while VoiceOver or Switch Control is running. It remembers a refusal or the revision the user allowed. Only an explicit choice in Emulatte Settings can replace a refusal or an outdated revision.
 
 **`a11y.connect`** requires that revision and a fresh `grant` UUID for this connection. It sends `ready` and can end with `disconnected` or `revoked`. The old session operation is gone. An older guest does not know these operations, so the Mac leaves sharing off. A stale revision fails with code `revoked`. A second session gets `busy`. A request during cleanup waits for it to finish. A storage failure or failure to connect within 10 seconds gives `unavailable`.
 
@@ -798,6 +807,10 @@ Only `id`, `role`, `bounds` and `children` are always there. Flags are left out 
 | `label` | The content description, else the text of anything but a text role, else the window or pane title. An unnamed field can also take the description or text of its visible label. |
 | `value` | The text of a `text`, `heading`, `textField` or `textArea` |
 | `hint`, `state`, `help` | Hint, state description and help. Help gives the error first, then the tooltip if different. |
+| `error` | The field error from `getError()`, without the tooltip. Omitted if blank. Older readers still get the error in `help`. |
+| `labeledBy` | Snapshot ID of the single label returned by `getLabeledBy()`. A direct label still takes precedence. No ID if the label is missing, hidden, pruned, the node itself, in another window or in another embedded hierarchy. |
+| `links` | Inline links as `{start, end, action}`. Offsets in `value` count UTF-16 units from zero and exclude `end`. The integer `action` is the matching custom action ID. Ignore any range outside the received value. |
+| `roleDescription` | Nonblank localised `AccessibilityNodeInfo.roleDescription` extra on a node advertising `androidx.compose.ui.semantics.id`. Use `role` for the control type. |
 | `heading` | Android marks this node as a heading, even if its role is a button or another control. |
 | `paneTitle`, `containerTitle` | Android's names for the pane and container, independent of the label. A window title remains a window label. |
 | `truncated` | True if the guest shortened a string on this node or omitted a label or action for lack of space. Absent on older guests. |
@@ -812,7 +825,9 @@ Only `id`, `role`, `bounds` and `children` are always there. Flags are left out 
 
 The guest drops invisible views. It folds away layouts with no text, description, action, focus or other meaning, and moves their children up. The role tables follow Chromium's [Android mapping](https://chromium.googlesource.com/chromium/src/+/ed69ee4fb4099344f5a97223e402094946600fd2/services/accessibility/android/accessibility_node_info_data_wrapper.cc) for ChromeOS. [Compose](https://android.googlesource.com/platform/frameworks/support/+/81a15b38f0c76e5c8f3c242ba72e4bcda1daaa32/compose/ui/ui/src/androidMain/kotlin/androidx/compose/ui/platform/AndroidComposeViewAccessibilityDelegateCompat.android.kt#757) uses localised role descriptions for switches and tabs. The guest checks for the Compose semantics key and a role description. A switch is checkable. A tab reports selection, a click or its position in a collection. Older views can still use the English descriptions.
 
-A link that covers all the text keeps the `link` role. Links inside a paragraph appear as custom actions named after the linked words. The guest checks the text and span range again, then asks [Android to click the refreshed span](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/view/AccessibilityInteractionController.java#1431). If Android cannot find the link, the request fails.
+The four additional fields `error`, `labeledBy`, `links` and `roleDescription` are optional. The guest leaves all four off password nodes and never uses a password node as a label source. The two strings each count against the 4 KiB string and 1 MiB snapshot budgets after existing labels, help and actions. If a shortened string would still exceed the remaining budget, the guest omits it and marks the node and snapshot truncated. The label ID refers to one of the existing 1,500 nodes. Each link range refers to one action already charged 40 bytes plus its label. The numeric metadata also counts toward the 16 MiB frame limit.
+
+A link that covers all the text keeps the `link` role. Links inside a paragraph appear as custom actions named after the linked words. When a range extends beyond the transmitted `value` or either end splits a UTF-16 surrogate pair, the guest omits the range and keeps the action. If no complete ranges remain it omits `links`. The guest checks the text and span range again, then asks [Android to click the refreshed span](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/view/AccessibilityInteractionController.java#1431). If Android cannot find the link, the request fails.
 
 An announcement comes from comparing snapshots. The guest sends one when the text of a live region changes, or when a new region appears in a window that was already there. It does not pass on `View.announceForAccessibility()` calls. Those can come from anywhere, including a keyboard that speaks the keys of a password.
 
@@ -1074,7 +1089,7 @@ To add an operation, add its entry to `protocol.json`, add rows to the operation
 },
 ```
 
-A type is `string`, `integer`, `number`, `boolean`, `any` for a value with more than one type, a one item array or an object. `?` after a field name makes it optional. `lock` is `any`, `unlocked`, or `content` for a stream that connects at any time and sends personal data only while unlocked. The other keys are `reply`, `events`, `bytes` and `reply_bytes` for raw bytes, `one_of`, `followups` for later messages from the Mac, `guest_ops` for requests from the guest and `matched_text` for error text that a client matches on.
+A type is `string`, `integer`, `number`, `boolean`, `any` for a value with more than one type, a one item array or an object. `?` after a field name makes it optional. `lock` is `any`, `unlocked`, or `content` for a stream that connects at any time and sends personal data only while unlocked. The `node_rules` on `a11y.watch` describe how to interpret node references and ranges. The other keys are `reply`, `events`, `bytes` and `reply_bytes` for raw bytes, `one_of`, `followups` for later messages from the Mac, `guest_ops` for requests from the guest and `matched_text` for error text that a client matches on.
 
 A known mismatch is an expected failure in the tests. Once it is fixed, the run fails with an unexpected success until you delete that finding.
 

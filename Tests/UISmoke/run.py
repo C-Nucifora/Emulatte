@@ -163,6 +163,58 @@ def check_grid(manager, labels, tool, wait):
     wait("Restored library width", lambda: width() == original)
 
 
+def app_info(driver, manager, tool, wait, texts, events, state):
+    package = "local.emulatte.lime"
+    point = wait("Lime tile in Applications", lambda: tool("hid", "button-point", manager, "Lime"))
+    subprocess.run([driver, "hid", "events"], input=f"move {point}\n", text=True, check=True)
+    wait("Pointer over Lime", lambda: tool("hid", "pointer") == point)
+    subprocess.run([driver, "hid", "events"], input=f"down {point}\nup {point}\n",
+                   text=True, check=True)
+    wait("Selected Lime", lambda: tool("hid", "selected-app", manager, "Lime"))
+    wait("Get Info enabled", lambda: tool("command-state", manager, "File", "Get Info") == "enabled off")
+    tool("command", manager, "File", "Get Info")
+
+    def enabled(button):
+        return tool("enabled-button", manager, button) == "enabled"
+
+    def listed():
+        labels = {t.strip("\u2068\u2069") for t in texts("manager")}
+        return ({"Game Data", "main.obb", "9 bytes"} <= labels
+                and enabled("Remove…"))
+
+    wait("App Info lists the expansion and its size", listed)
+    question = "Remove this game data?"
+    for action in ("Cancel", "Remove"):
+        tool("open-dialog", manager, "Remove…")
+        wait("Confirm game data removal", lambda: question in texts("manager")
+             and enabled("Cancel") and enabled("Remove"))
+        tool("dismiss-alert", manager, question, action)
+        if action == "Cancel":
+            wait("Cancel kept the expansion", listed)
+            check(not any("removed" in e for e in events()), "Cancel removed a file")
+
+    def refreshed():
+        calls = [e for e in events() if e.get("package") == package
+                 and ("removed" in e or "expansions" in e)]
+        return (len(calls) >= 4 and calls[-3].get("expansions") == [dict(name="main.obb", size=9)]
+                and calls[-2].get("removed") == "main.obb"
+                and calls[-1].get("expansions") == [] and enabled("Language…")
+                and "Game Data" not in texts("manager") and not enabled("Remove…"))
+
+    wait("Android removed main.obb and App Info refreshed the list", refreshed)
+    tool("click", manager, "Language…")
+    expected = dict(settings="language", package=package, display=0)
+    wait("Lime language settings accepted on Android System", lambda: expected in events()
+         and "Android System" in state()[0] and "App info" not in texts("manager"))
+    tool("close", manager, "Android System")
+
+    def library_ready():
+        titles, _ = state()
+        return len(titles) == 1 and "Android System" not in titles and enabled("Refresh")
+
+    wait("Back to the library", library_ready)
+
+
 def exercise(driver, output, home, stack, send_input):
     trace = output / "engine.jsonl"
     env = dict(os.environ, HOME=str(home), CFFIXED_USER_HOME=str(home),
@@ -361,6 +413,8 @@ def exercise(driver, output, home, stack, send_input):
               and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted")
     if send_input:
         check_grid(manager, ["Lime", "Plum", *extra], tool, wait)
+        if hosted:
+            app_info(driver, manager, tool, wait, texts, events, state)
         refuse_list = Path(str(trace) + ".refuse-list")
         refuse_list.touch()
         tool("click", manager, "Refresh")
@@ -465,7 +519,7 @@ def exercise(driver, output, home, stack, send_input):
         wait(f"{label} application menu",
              lambda: {"Settings…", "Services"} <= menu_titles("application"))
         wait(f"{label} Android menu", lambda: "Back" in menu_titles("Android"))
-        wait(f"{label} View menu", lambda: "Show Frame Rates" in menu_titles("View"))
+        wait(f"{label} View menu", lambda: {"Show Frame Rates", "Size"} <= menu_titles("View"))
         wait(f"{label} Window menu",
              lambda: {"Bring All to Front", "Rotate", "Always on Top"} <= menu_titles("Window"))
         wait(f"{label} Help menu", lambda: "Get Apps" in menu_titles("Help"))
@@ -698,6 +752,8 @@ def exercise(driver, output, home, stack, send_input):
     wait("Android System opened alone", lambda: state() == ([system], True))
     system_menu = json.loads(tool("bar", manager, "Window"))
     check({"Always on Top", "Rotate"}.isdisjoint(system_menu), system_menu)
+    system_view = json.loads(tool("bar", manager, "View"))
+    check("Actual Size" in system_view and "Size" not in system_view, system_view)
     # The manager's own window shows display 0 and asks like any other.
     wait("Android System asked for surface frames",
          lambda: f"surface-enable 1 0 {record['id']}" in commands())
@@ -735,6 +791,19 @@ def exercise(driver, output, home, stack, send_input):
         pid = running["Plum"].pid
         check(pid != resized["pid"], "Plum did not relaunch")
         check_on_top(True)
+        preset = ["swift", HERE / "preset.swift", str(pid)]
+        hint = "Dimmed sizes don't fit this screen or the locked aspect ratio."
+
+        def sizes():
+            states = json.loads(subprocess.check_output(preset, env=env))
+            print("View > Size", states)
+            return states
+
+        def full_screen_sizes():
+            states = sizes()
+            return (len(states) == 7 and hint in states
+                    and all(value.startswith("disabled ") for value in states.values()))
+
         # The launcher sends the new display size only once the Space transition ends.
         prefix = f"display {plum['port']} "
         windowed = f"{prefix}{width} {height} 60"
@@ -747,12 +816,41 @@ def exercise(driver, output, home, stack, send_input):
              lambda: tool("command-state", pid, "Window", "Always on Top") == "disabled on")
         wait("Rotate disabled in full screen",
              lambda: tool("command-state", pid, "Window", "Rotate") == "disabled off")
+        wait("Size opens with its presets disabled in full screen", full_screen_sizes)
         start_mode = len(commands())
         tool("full-screen", pid, "off")
         wait("Plum left full screen", lambda: windowed in commands()[start_mode:])
         check_on_top(True)
         tool("command", pid, "Window", "Always on Top")
         check_on_top(False)
+
+        # The hosted desktop fits Small Tablet but not the wider Tablet.
+        phone = "Small Phone (360 × 640)"
+        small_tablet = "Small Tablet (960 × 600)"
+        scale = windows["Plum"]["scale"]
+        w, h = round(360 * scale), round(640 * scale)
+        title_pixels = windows["Plum"]["frame"][1] - plum["height"]
+        start_mode = len(commands())
+        subprocess.run([*preset, phone], check=True, env=env)
+
+        def preset_applied():
+            row, = inspect("Plum")
+            latest = next((line for line in reversed(commands()[start_mode:])
+                           if line.startswith(prefix)), None)
+            return row.get("frame") == [w, h + title_pixels] and latest == f"{prefix}{w} {h} 60"
+
+        def checked_size(locked):
+            states = sizes()
+            return (states.get(hint) == "disabled off" and states.get(phone) == "enabled on"
+                    and states.get("Tablet (1280 × 800)") == "disabled off"
+                    and states.get(small_tablet) == ("disabled off" if locked else "enabled off"))
+
+        wait("Plum's frame and latest mode match Small Phone", preset_applied)
+        wait("Small Phone checked and oversized Tablet dimmed", lambda: checked_size(False))
+        tool("command", pid, "Window", "Lock Aspect Ratio")
+        wait("Phone aspect lock dims Small Tablet", lambda: checked_size(True))
+        tool("command", pid, "Window", "Lock Aspect Ratio")
+        wait("Small Tablet available again", lambda: checked_size(False))
 
     # Cover Lime with Android System, which is opaque and made larger than it.
     def look(name):

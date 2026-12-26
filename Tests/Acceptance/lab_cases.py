@@ -292,8 +292,9 @@ def run_cases(lab, args, emit):
             "Install the standalone EmulatteLab APK first")
     require(lab.guest.call("a11y.status")["revoked"] is False, "Sharing was revoked")
     require(adb(args, "shell", "am", "get-current-user") == "0", "Use Android user 0")
-    if args.case in ("all", "lock"):
+    if args.case in ("all", "lock", "install-locked"):
         require(args.allow_temporary_pin, "The lock fixture needs --allow-temporary-pin")
+    if args.case in ("all", "lock", "swipe", "install-locked"):
         require(adb(args, "shell", "locksettings", "verify", "--user", "0")
                 == "Lock credential verified successfully", "Start with no lock credential")
     adb(args, "shell", "input", "keyevent", "KEYCODE_WAKEUP")
@@ -318,6 +319,18 @@ def run_cases(lab, args, emit):
             if name == "lock":
                 from lab_pin import pin_case
                 pin_case(cases)
+            elif name == "tree":
+                from lab_tree import tree
+                tree(cases)
+            elif name == "install-locked":
+                from lab_install import install_locked
+                install_locked(cases)
+            elif name in ("swipe", "service-off"):
+                from lab_sharing import service_off, swipe
+                if name == "swipe":
+                    swipe(cases)
+                else:
+                    service_off(cases)
             else:
                 cases.run(name)
             emit(event="complete", case=name)

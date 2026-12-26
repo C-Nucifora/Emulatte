@@ -204,15 +204,20 @@ def check_lab_features(fs, apex, *, lab_log_stream=False):
     elif marked:
         raise ValueError("ro.emulatte.features marks this image as lab-log-stream")
 
-    check_vdm_permissions(fs)
+    apk = fs / "system_ext/priv-app" / packages.GUEST / f"{packages.GUEST}.apk"
+    with ZipFile(apk) as guest:
+        for entry in guest.infolist():
+            if entry.filename.endswith(".dex") and b"Lorg/local/emulatte/guest/SwipeLock;" in guest.read(entry):
+                raise ValueError(f"{apk} contains the lab-only SwipeLock helper in {entry.filename}")
+
+    check_vdm_permissions(fs, apk)
 
 
-def check_vdm_permissions(fs):
+def check_vdm_permissions(fs, apk):
     """Look for the lab grants even if the image does not advertise vdm."""
     supplement = Path(__file__).resolve().parents[2] / "GuestService/vdm/AndroidManifest.xml"
     denied = {item.attrib["{http://schemas.android.com/apk/res/android}name"]
               for item in ET.parse(supplement).findall("uses-permission")}
-    apk = fs / "system_ext/priv-app" / packages.GUEST / f"{packages.GUEST}.apk"
     report = check_output(["aapt2", "dump", "badging", apk], text=True)
     requested = set(re.findall(r"uses-permission(?:-sdk-\d+)?: name='([^']+)'", report))
     if not requested:

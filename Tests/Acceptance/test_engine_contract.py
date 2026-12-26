@@ -34,7 +34,7 @@ class SchemaTests(unittest.TestCase):
         fields = {
             "features": {"variants", "sim", "smoke", "releaseRequired", "diskCounters",
                          "measuredDiskCounters"},
-            "commands": {"args", "sim", "reply", "errors"},
+            "commands": {"args", "sim", "reply", "errors", "errorPrefix", "errorExamples"},
             "events": {"args", "sim"},
             "verbs": {"args", "options", "engineOnly", "feature"},
             "flags": {"arg", "feature"},
@@ -43,7 +43,7 @@ class SchemaTests(unittest.TestCase):
         }
         metadata = {"version", "variants", "samples", "engineStages", "activeEngine"}
         self.assertEqual(set(CONTRACT), fields.keys() | metadata)
-        self.assertEqual(ENGINES, ["main", "instances", "updates", "extended", "guarded", "measured"])
+        self.assertEqual(ENGINES, ["main", "instances", "updates", "extended", "guarded", "measured", "audio"])
         self.assertEqual(CONTRACT["version"], 2)
         self.assertIn(CONTRACT["activeEngine"], ENGINES)
         self.assertEqual(set(CONTRACT["variants"]), {"avo-vmm", "avo-vmm-dev"})
@@ -102,6 +102,21 @@ class SchemaTests(unittest.TestCase):
                 else:
                     forms.append(line + " --if-unstarted <current>")
         self.assertCountEqual(forms, CONTRACT["verbs"]["update"]["args"])
+
+    def test_output_gain(self):
+        self.assertCountEqual(CONTRACT["features"]["output-gain"]["variants"], CONTRACT["variants"])
+        for flag in ("--output-gain", "--output-muted"):
+            self.assertEqual(CONTRACT["flags"][flag]["feature"], "output-gain")
+        commands = CONTRACT["commands"]
+        self.assertEqual(commands["output-gain"]["args"], ["<gain>"])
+        self.assertEqual(commands["output-mute"]["args"], ["on|off"])
+        self.assertEqual(commands["output-level"]["args"], [""])
+        self.assertEqual(commands["output-level"]["reply"], "gain=<gain> mute=on|off")
+        for name in ("output-gain", "output-level", "output-mute"):
+            self.assertEqual(commands[name]["errorPrefix"], "error ")
+            self.assertTrue(commands[name]["errorExamples"])
+            for example in commands[name]["errorExamples"]:
+                self.assertTrue(example.startswith(commands[name]["errorPrefix"]))
 
     def test_guarded_revert(self):
         guard = CONTRACT["flags"]["--if-unstarted"]

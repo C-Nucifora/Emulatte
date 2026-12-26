@@ -1,3 +1,4 @@
+import AppKit
 import PlayerCore
 import SwiftUI
 
@@ -5,6 +6,8 @@ struct AppInfoSheet: View {
   @State var selection: AppManagement.Selection
   @ObservedObject var model: LibraryModel
   @ObservedObject var session: RuntimeManager
+  @StateObject private var gameData = AppGameData()
+  @State private var removal: Task<Void, Never>?
   @State private var info: GuestAppInfo?
   @State private var failure: String?
   @FocusState private var cancelFocused: Bool
@@ -46,12 +49,18 @@ struct AppInfoSheet: View {
     }
     .frame(width: 520)
     .padding(20)
-    .interactiveDismissDisabled(pending != nil)
-    .onDisappear { pending?.cancel() }
+    .disabled(removal != nil)
+    .interactiveDismissDisabled(pending != nil || removal != nil)
+    .onDisappear {
+      pending?.cancel()
+      removal?.cancel()
+    }
     .task {
       guard selection.action == .info else { return }
       do {
         info = try await selection.record.guest.appInfo(package: app.package)
+        guard !Task.isCancelled, selection.record.id == session.record?.id else { return }
+        await gameData.refresh(package: app.package, guest: selection.record.guest)
       } catch {
         guard !Task.isCancelled, selection.record.id == session.record?.id else { return }
         if case GuestAppError.unsupported = error {
@@ -78,6 +87,20 @@ struct AppInfoSheet: View {
             LabeledContent("Cache", value: bytes(storage.cacheBytes))
           }
           Divider()
+          if !gameData.files.isEmpty || gameData.message != nil {
+            Text("Game Data").font(.headline)
+            ForEach(gameData.files, id: \.name) { file in
+              HStack {
+                Text(InstanceText.isolatedFileName(file.name)).textSelection(.enabled)
+                Spacer()
+                Text(bytes(Int64(file.size))).foregroundStyle(.secondary)
+                Button("Remove…", role: .destructive) { remove(file) }
+                  .disabled(!session.ready)
+              }
+            }
+            if let message = gameData.message { Text(message).font(.callout) }
+            Divider()
+          }
           Text("Granted permissions").font(.headline)
           let granted = info.permissions.filter(\.granted)
           if granted.isEmpty {
@@ -93,6 +116,9 @@ struct AppInfoSheet: View {
       Divider()
       HStack {
         Button("Android App Settings") { show(.app(app.package)) }
+        if info.languageSettings == true {
+          Button("Language…") { show(.language(app.package)) }
+        }
         Button("Clear Data…") { show(.storage(app.package)) }
       }
       .disabled(!session.ready)
@@ -159,6 +185,27 @@ struct AppInfoSheet: View {
         Spacer()
         Button("Stop Waiting") { task.cancel() }.keyboardShortcut(.cancelAction)
       }
+    }
+  }
+
+  private var gameRunning: Bool {
+    model.opening.contains { $0.hasPrefix(app.package + "/") }
+      || session.runningApps.contains { process in
+        guard let url = process.bundleURL else { return false }
+        return Bundle(url: url)?.infoDictionary?["PlayerPackage"] as? String == app.package
+      }
+  }
+
+  private func remove(_ file: GuestObbFile) {
+    guard removal == nil, gameData.canRemove(running: gameRunning) else { return }
+    let alert = AppGameData.confirmation(name: file.name)
+    guard alert.runModal() == .alertFirstButtonReturn else { return }
+    removal = Task {
+      defer { removal = nil }
+      guard session.ready, session.record?.id == selection.record.id,
+        model.appManagement.sheet?.id == selection.id else { return }
+      await gameData.remove(
+        file, package: app.package, guest: selection.record.guest, running: gameRunning)
     }
   }
 

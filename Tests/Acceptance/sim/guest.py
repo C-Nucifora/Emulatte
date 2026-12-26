@@ -311,7 +311,8 @@ class Android:
         package = req.get("package")
         if op == "a11y.status":
             return dict(instance=self.accessibility_instance, revision=self.accessibility_revision,
-                        revoked="revoked" in self.faults)
+                        revoked="revoked" in self.faults,
+                        enabled=bool(self.watchers.get("a11y.connect")))
         if op == "a11y.action":
             if not any(p.grant == req.get("grant") for p in self.watchers.get("a11y.connect", ())):
                 return error("Bridge off", "disabled")
@@ -336,7 +337,7 @@ class Android:
                           for a in self.launcher_entries() if a["package"] == package]
             return dict(label=package, versionName="1", versionCode=1, installed=1, updated=1,
                         targetSdk=37, minSdk=26, system=package not in self.installed, enabled=True,
-                        activities=activities, permissions=[])
+                        activities=activities, permissions=[], languageSettings=package == self.app["package"])
         if op == "uninstall":
             if self.cancel:
                 return error("Cancelled", "cancelled")
@@ -347,6 +348,8 @@ class Android:
         elif op in ("settings.open", "app.settings", "app.clear.request", "content.offer"):
             if req["display"] not in [d["id"] for d in self.displays()]:
                 raise ValueError("No display")
+            if op == "app.settings" and "page" in req and req["page"] != "language":
+                raise ValueError("unknown app settings page")
             if op == "settings.open" and req["page"] not in (
                     "wifi", "apps", "notifications", "display", "languages",
                     "datetime", "storage", "accessibility", "about"):

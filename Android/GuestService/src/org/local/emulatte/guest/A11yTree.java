@@ -37,6 +37,9 @@ final class A11yTree {
         String hint;
         String state;
         String help;
+        String error;
+        String roleDescription;
+        int labeledBy = A11yNode.UNKNOWN;
         int left;
         int top;
         int right;
@@ -76,6 +79,7 @@ final class A11yTree {
             tree.add(window, roots, 1);
         }
         tree.resolveLabels();
+        tree.describeDetails();
         return new Snapshot(roots, tree.mItems, focus(roots), tree.mTruncated);
     }
 
@@ -90,26 +94,58 @@ final class A11yTree {
 
     /** Resolve only against views that survived visibility checks and password pruning. */
     private void resolveLabels() {
-        Map<A11yNode.Key, A11yNode> visible = new HashMap<>();
+        Map<A11yNode.Key, Item> visible = new HashMap<>();
         for (Item item : mItems) {
-            if (!item.node.isSecret()) {
-                visible.put(item.node.key, item.node);
+            if (!item.node.isSecret() && !item.node.isWindow()) {
+                visible.put(item.node.key, item);
             }
         }
         for (Item item : mItems) {
-            if (item.label != null || item.node.isSecret() || item.node.labeledBy == null) {
+            A11yNode node = item.node;
+            Item source = visible.get(node.labeledBy);
+            if (node.isSecret() || source == null || source == item
+                    || source.node.key.window() != node.key.window()
+                    || source.node.key.realWindow() != node.key.realWindow()) {
                 continue;
             }
-            A11yNode source = visible.get(item.node.labeledBy);
-            if (source != null && source != item.node) {
+            item.labeledBy = source.id;
+            if (item.label == null && A11yRole.isField(item.role)) {
                 if (mTextBytes >= MAX_TEXT_BYTES) {
                     mTruncated = item.truncated = true;
                     continue;
                 }
-                item.label = nonBlank(item,
-                        isBlank(source.description) ? source.text : source.description);
+                item.label = nonBlank(item, isBlank(source.node.description)
+                        ? source.node.text : source.node.description);
             }
         }
+    }
+
+    /** Spend only the remaining text budget so older readers keep their labels and actions. */
+    private void describeDetails() {
+        for (Item item : mItems) {
+            if (!item.node.isSecret()) {
+                item.error = detail(item, item.node.error);
+                if (item.node.compose) {
+                    item.roleDescription = detail(item, item.node.roleDescription);
+                }
+            }
+        }
+    }
+
+    private String detail(Item item, String value) {
+        if (isBlank(value)) {
+            return null;
+        }
+        String kept = prefix(value);
+        int bytes = kept.getBytes(StandardCharsets.UTF_8).length;
+        if (kept.length() < value.length() || mTextBytes + bytes > MAX_TEXT_BYTES) {
+            mTruncated = item.truncated = true;
+        }
+        if (mTextBytes + bytes > MAX_TEXT_BYTES) {
+            return null;
+        }
+        mTextBytes += bytes;
+        return kept;
     }
 
     private void add(A11yNode node, List<Item> siblings, int depth) {

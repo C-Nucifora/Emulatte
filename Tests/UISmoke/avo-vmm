@@ -73,7 +73,8 @@ class WindowSimulator(Simulator):
     dropped = False
 
     def __init__(self, runtime):
-        super().__init__(runtime)
+        super().__init__(runtime, primary=True)
+        self.obb[self.app["package"]] = {"main.obb": b"game data"}
         # The simulator keeps its own guest watchers by operation. These are this engine's.
         self.window_watchers = set()
         self.densities = {}
@@ -83,6 +84,7 @@ class WindowSimulator(Simulator):
         self.pending_mode = None
         self.milestones = []
         self.asked = False
+        self.text_connection = 0
 
     def reach(self, *milestones):
         """Android got this far. Every stream hears it, also one that opens later."""
@@ -207,7 +209,9 @@ class WindowSimulator(Simulator):
     def watch(self, req, peer):
         result = super().watch(req, peer)
         if req["op"] == "text.attach" and not result:
-            self.log(attached=peer.port)
+            self.text_connection += 1
+            peer.connection_id = self.text_connection
+            self.log(attached=peer.port, connection=peer.connection_id)
         return result
 
     def type_operation(self, peer, req):
@@ -240,13 +244,20 @@ class WindowSimulator(Simulator):
             self.event(screen.paint())
             self.changed.set()
             return {}
-        if op == "test.editor":
+        if op in ("test.text-session", "test.editor"):
             screen = self.screens[req["port"]]
-            peer, = (p for p in self.watchers["text.attach"] if p.port == screen.port)
+            peers = [p for p in self.watchers.get("text.attach", ()) if p.port == screen.port]
+            if op == "test.text-session":
+                return dict(display=screen.display,
+                            connection=peers[0].connection_id if len(peers) == 1 else None)
+            peer, = peers
+            if (screen.display, peer.connection_id) != (req["display"], req["connection"]):
+                raise ValueError("The text connection changed before opening the editor")
             screen.editor = True
             password = req["password"]
             peer.reply(dict(event="editor", display=screen.display, package=screen.package,
                             inputType=129 if password else 1, imeOptions=0, password=password))
+            self.log(editor=screen.display, connection=peer.connection_id, password=password)
             return {}
         if op == "list":
             if Path(self.trace.name + ".refuse-list").exists():
@@ -279,7 +290,14 @@ class WindowSimulator(Simulator):
             screen = next(s for s in self.screens.values() if s.display == req["display"])
             self.log(launched=self.app["label"], paused=self.paused is not None, **screen.describe())
             return reply
-        return super().request(op, req)
+        reply = super().request(op, req)
+        if op == "obb.list":
+            self.log(expansions=reply["files"], package=req["package"])
+        elif op == "obb.remove":
+            self.log(removed=req["name"], package=req["package"])
+        elif op == "app.settings":
+            self.log(settings=req.get("page"), package=req["package"], display=req["display"])
+        return reply
 
 
 def fail(refusal):
