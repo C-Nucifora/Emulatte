@@ -1,3 +1,4 @@
+import CoreGraphics
 import EngineClient
 import Foundation
 import IOSurface

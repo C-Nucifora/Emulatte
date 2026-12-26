@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CoreGraphics)
+  import CoreGraphics
+#endif
 
 /// One synthetic finger per virtual window. Android supplies the fling on lift.
 package struct VirtualScroll {

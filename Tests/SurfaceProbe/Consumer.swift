@@ -1,3 +1,4 @@
+import CoreGraphics
 import EngineClient
 import FileLocks
 import FrameDisplay

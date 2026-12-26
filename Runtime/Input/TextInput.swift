@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CoreGraphics)
+  import CoreGraphics
+#endif
 
 /// The way to Android's input method for one display. `InputView` types through it while an
 /// Android editor has input there.

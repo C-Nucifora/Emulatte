@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CoreGraphics)
+  import CoreGraphics
+#endif
 
 /// Puts key presses and text operations in one order, and lets each go to Android only when
 /// what came before it has been dealt with.

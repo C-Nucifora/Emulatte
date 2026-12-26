@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CoreGraphics)
+  import CoreGraphics
+#endif
 
 extension VirtualWindowGeometry {
   /// Pass the point and the current frame's drawn rectangle in bottom-left window points.

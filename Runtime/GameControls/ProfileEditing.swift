@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CoreGraphics)
+  import CoreGraphics
+#endif
 
 // What an editor does to a profile, kept apart from its views so that it can be
 // tested.
