@@ -18,6 +18,8 @@ final class ControlsEvents: NSObject {
   }
 
   private let session: ControlsSession
+  private let center: NotificationCenter
+  private let workspaceCenter: NotificationCenter
   private weak var view: NSView?
   private var monitor: Any?
   private var link: CADisplayLink?
@@ -43,7 +45,12 @@ final class ControlsEvents: NSObject {
   private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
   /// `view` is the one that shows the picture and has the keyboard.
-  init(session: ControlsSession, view: NSView) {
+  init(
+    session: ControlsSession, view: NSView, center: NotificationCenter = .default,
+    workspaceCenter: NotificationCenter = NSWorkspace.shared.notificationCenter
+  ) {
+    self.center = center
+    self.workspaceCenter = workspaceCenter
     self.session = session
     self.view = view
     super.init()
@@ -60,7 +67,6 @@ final class ControlsEvents: NSObject {
       guard let self else { return event }
       return self.filter(event)
     }
-    let center = NotificationCenter.default
     for name in [
       NSWindow.didResignKeyNotification, NSWindow.willBeginSheetNotification,
       NSWindow.willMiniaturizeNotification,
@@ -85,7 +91,7 @@ final class ControlsEvents: NSObject {
       NSWorkspace.activeSpaceDidChangeNotification, NSWorkspace.sessionDidResignActiveNotification,
       NSWorkspace.screensDidSleepNotification, NSWorkspace.willSleepNotification,
     ] {
-      NSWorkspace.shared.notificationCenter.addObserver(
+      workspaceCenter.addObserver(
         self, selector: #selector(appTookOver(_:)), name: name, object: nil)
     }
     // AppKit drops key ups while a menu is open.
@@ -103,8 +109,8 @@ final class ControlsEvents: NSObject {
   func stop() {
     if let monitor { NSEvent.removeMonitor(monitor) }
     self.monitor = nil
-    NotificationCenter.default.removeObserver(self)
-    NSWorkspace.shared.notificationCenter.removeObserver(self)
+    center.removeObserver(self)
+    workspaceCenter.removeObserver(self)
     trackingMenus = []
     watchedKeys = []
     order.reset()
