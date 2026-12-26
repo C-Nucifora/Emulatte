@@ -41,6 +41,18 @@ final class WindowHost: NSWindow, NSWindowRestoration {
     return item
   }()
 
+  static let sizeMenu: NSMenuItem = {
+    let item = NSMenuItem(title: "Size", action: nil, keyEquivalent: "")
+    let menu = NSMenu(title: item.title)
+    for preset in DisplayPreset.all {
+      menu.addItem(
+        withTitle: preset.title, action: #selector(WindowHost.chooseSize(_:)), keyEquivalent: ""
+      ).representedObject = preset
+    }
+    item.submenu = menu
+    return item
+  }()
+
   var guestPixels = CGSize.zero
   var resizeState = DisplayResize()
   var rotation = DisplayRotation()
@@ -197,6 +209,31 @@ final class WindowHost: NSWindow, NSWindowRestoration {
     onInterfaceSizeChange()
   }
 
+  func setDisplayPhase(_ phase: DisplayResize.Phase) {
+    resizeState.phase = phase
+    if !hasFixedDisplay { Self.sizeMenu.isEnabled = phase == .windowed }
+  }
+
+  private func presetFrame(for item: NSMenuItem) -> CGRect? {
+    guard let preset = item.representedObject as? DisplayPreset, !hasFixedDisplay, let screen
+    else { return nil }
+    let content = contentRect(forFrameRect: frame).size
+    let size = preset.oriented(landscape: content.width > content.height)
+    item.title = size.title
+    item.state = size.matches(content, scale: backingScaleFactor) ? .on : .off
+    guard resizeState.canSaveFrame, !styleMask.contains(.fullScreen), !isMiniaturized
+    else { return nil }
+    return size.frame(
+      from: frame, in: screen.visibleFrame, scale: backingScaleFactor, titleHeight: titleHeight,
+      lockedAspect: lockedAspect, minimum: minSize, maximum: maxSize)
+  }
+
+  @objc private func chooseSize(_ sender: NSMenuItem) {
+    updateLiveResize()
+    guard let target = presetFrame(for: sender), sender.state != .on else { return }
+    setFrame(target, display: true)
+  }
+
   private func turnedFrame() -> CGRect? {
     guard let screen else { return nil }
     return WindowGeometry.turnedFrame(
@@ -274,6 +311,9 @@ final class WindowHost: NSWindow, NSWindowRestoration {
   override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
     updateLiveResize()
     switch item.action {
+    case #selector(chooseSize(_:)):
+      guard let menuItem = item as? NSMenuItem else { return false }
+      return presetFrame(for: menuItem) != nil
     case #selector(chooseInterfaceSize(_:)):
       guard let menuItem = item as? NSMenuItem else { return false }
       menuItem.state = (menuItem.representedObject as? InterfaceSize) == interfaceSize ? .on : .off
