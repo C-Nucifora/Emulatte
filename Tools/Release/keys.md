@@ -11,8 +11,8 @@ Allow extra time for Apple enrolment, key generation, builds and the rehearsal.
 5. When adding Sparkle, make its update key and save the public value.
 6. Back up all private keys offline and test that you can restore them.
 7. Give the Linux signer the Android folder and download key over encrypted storage.
-8. Record the Android key digest and pass the manifest URL, signed manifest and public keys to packaging.
-9. Verify the signed download and app, then check for stray copies and eject the volume.
+8. Record the Android digest, manifest URL and every download key digest. Check them when packaging.
+9. Verify the published copy with both minimums and the AVB key, check the app, remove stray copies and eject the volumes.
 
 A private key lets you sign. Anyone with its public half can check the signature. Keep each private key for as long as anyone depends on it. Making another one cannot recover a lost key.
 
@@ -22,7 +22,21 @@ Run these commands yourself from the checkout on a Mac you control. Use a separa
 
 ### Android and its download
 
-Save a fresh passphrase in your password manager. Put just that line in a file readable only by you on separate encrypted storage. Set `pass` to its path for both key generation and signing. OpenSSL encrypts the download key before it reaches disk. Keep the passphrase separate from the key when you back it up.
+The rehearsal used OpenSSL 3.0.2 on Linux. Check with `openssl version`. The Mac's built-in LibreSSL is untested. For encrypted keys use OpenSSL 3 with `pkcs8 -iter`. If needed, run `brew install openssl@3`, then `export PATH="$(brew --prefix openssl@3)/bin:$PATH"` and check again.
+
+Mount a separate encrypted volume named EmulattePass. Use a new file so an existing passphrase cannot be overwritten.
+
+```sh
+umask 077
+pass=/Volumes/EmulattePass/download-pass
+(
+  set -eC
+  mount | grep -F ' on /Volumes/EmulattePass ('
+  openssl rand -base64 32 > "$pass"
+)
+```
+
+Save that one line in your password manager using its secure import or paste feature. Never type it into a shell command. Keep it separate from the key and its backup. Use the file for key generation and signing. The generator requires at least 20 characters and Unix line endings. It encrypts the key in memory with AES-256-CBC and 600,000 PBKDF2 iterations before writing it.
 
 ```sh
 umask 077
@@ -41,6 +55,14 @@ keys="$vault/release"
 
 - **Android Verified Boot (AVB).** `android/avb.pem` signs the boot metadata that authenticates the images with RSA-4096 and SHA-256. Keep the whole folder. [keys.py](../../Android/Image/release/keys.py) also creates 60 RSA-4096 certificate pairs for APKs and APEX containers and 42 RSA-4096 APEX payload keys. Android checks those inside the guest.
 - **Download.** `image-key.pem` signs the exact bytes of `manifest.json` with ECDSA P-256 (256 bits) and SHA-256. The manifest names the hashes of the chunks and images. Use [the packaging command](README.md#from-a-clean-checkout-to-a-disk-image) with `--manifest-url` and `--public-key`. It writes the HTTPS URL and trusted public keys into the app after checking the manifest signature. Repeat `--public-key` on `package.sh` and `image-package.py verify` during rotation. `verify.sh --newest-release` reads the keys from the signed app.
+
+Record the intended HTTPS manifest URL and the SHA-256 of each public key in DER SubjectPublicKeyInfo form. Do this when you create the key, independently of the packaging inputs.
+
+```sh
+(set -o pipefail && openssl ec -pubin -in "$keys/image-key.pub.pem" -pubout -outform DER | shasum -a 256)
+```
+
+Pass the recorded URL as `--expected-manifest-url` and each digest as `--public-key-digest` to both packaging and final verification. Both scripts print the address and key digests. A Developer ID build must match the whole list, including during rotation.
 
 Run [release.py](../../Android/Image/release/README.md#build) and [build and verify the download](image-package.md#make-and-check-one) on your own x86-64 Linux signer. Give it a private copy on encrypted storage that preserves Unix permissions. Keep the Android folder at 0700 and files at 0600.
 
@@ -77,9 +99,19 @@ The first command stores the key in the login keychain. Pass the public value fr
 
 Keep the files in an encrypted password manager that accepts attachments and a separate encrypted offline backup. Store the unlock password separately. Test a restore on encrypted storage and compare the files with the originals. Keep the Apple and Sparkle keychain entries on the signing Mac. Never put real private keys in CI, a scratch folder, the repository, a web server or unencrypted cloud storage.
 
+Unlock the restored download key at the OpenSSL prompt with the line retrieved from the password manager. Compare its public half with your original. Stop if either command fails.
+
+```sh
+restored=/Volumes/Restore/image-key.pem
+openssl pkey -in "$restored" -pubout -out /Volumes/Restore/check.pub.pem
+cmp /Volumes/Restore/check.pub.pem /Volumes/EmulatteKeys/release/image-key.pub.pem
+```
+
 Eject each mounted volume on the Mac where you used it. Check the checkout and your home folder for unexpected exports, including ignored files.
 
 ```sh
+diskutil eject /Volumes/Restore
+diskutil eject /Volumes/EmulattePass
 diskutil eject /Volumes/EmulatteKeys
 diskutil eject /Volumes/MacSigning
 git status --short --ignored
@@ -110,13 +142,14 @@ Use a disposable [Linux build machine](../../Android/Image/remix/README.md#build
   python3 "$tool" build "$images" "$lab/package" --facts "$images.facts.json" \
     --avb-key "$1" --key "$lab/test.pem" --passphrase-file "$lab/pass" \
     --version rehearsal --sequence 1 --replaces-from 1
-  python3 "$tool" verify "$lab/package" --public-key "$lab/test.pub.pem" --avb-key "$1"
+  python3 "$tool" verify "$lab/package" --public-key "$lab/test.pub.pem" --avb-key "$1" \
+    --app-version 0.1.0 --minimum-sequence 1 --minimum-rollback-index 1796428801 --extract "$lab/unpacked"
 )
 ```
 
 The image builder signs and audits the nine images. The last step checks the manifest signature and image contents. Destroy the disposable machine afterwards. This does not boot Android.
 
-The Package workflow checks the Mac half with a synthetic Android public key and a manifest signed with a disposable P-256 key, an ad hoc app and an unsigned disk image. It never signs Android. A second x86-64 Linux job could run the rehearsal with disposable keys on a runner with enough disk space. To test both halves together, send the Mac job only the two public keys, recorded digest, manifest and signature.
+The Package workflow checks the Mac half with a synthetic Android public key and a manifest signed with a disposable P-256 key, an ad hoc app and an unsigned disk image. It checks the app again on the mounted image. It never signs Android. A second x86-64 Linux job could run the rehearsal with disposable keys on a runner with enough disk space. To test both halves together, send the Mac job only the two public keys, recorded digests and URL, manifest and signature.
 
 <details>
 <summary>Linux rehearsal results, 26 December 2026</summary>
@@ -125,20 +158,22 @@ The commands above used build 17174557.1 on x86-64 Linux with six CPUs, 12 GiB o
 
 | Step | Seconds | Result |
 | --- | ---: | --- |
-| `keys.py` | 124.70 | 163 files, 395,050 bytes |
-| `release.py --version 1` | 640.85 | Includes 251.8 seconds signing. The AVB public key was 1,032 bytes |
-| `verify-images.sh` with avbtool | 0.28 | Metadata passed. The earlier release audit also checked the target-files archive |
-| `image-package.py keygen --passphrase-file` | 0.04 per key | 399-byte encrypted private key and 178-byte public PEM |
-| `image-package.py build` | 165.76 | 38 chunks, 1,093,194,280 bytes. Manifest 13,463 bytes, signature 72 bytes |
-| `image-package.py fits` | 0.05 each | Set the URL and two keys in a staged plist, then checked the saved settings |
-| `package.sh` including `verify.sh` | 0.90 | Real manifest and keys with test stand-ins for macOS tools |
-| Python `verify()` | 36.37 | One trusted key, all images checked |
-| `image-package.py verify --extract` | 38.62 | Both public keys, signer second. All nine images matched |
+| `keys.py` | 126.96 | 163 files, 395,053 bytes |
+| `release.py --version 1` | 604.36 | Includes 238.7 seconds signing. The AVB public key was 1,032 bytes |
+| `verify-images.sh` with avbtool | 0.28 | Metadata passed. The build had already audited and removed the target-files archive |
+| `image-package.py keygen --passphrase-file` | 0.25 and 0.24 | 399-byte encrypted private key and 178-byte public PEM |
+| `image-package.py build` | 149.79 | 38 chunks, 1,093,201,716 bytes. Manifest 13,463 bytes, signature 70 bytes |
+| `image-package.py fits` | 0.04 each | Set the URL and key in a staged plist, then checked both against the record |
+| `package.sh` including `verify.sh` | 0.81 | Real manifest and keys with test stand-ins for macOS tools |
+| `verify.sh --notarized` | 0.57 | Same test stand-ins with the recorded URL, digests and minimums |
+| Engine `verify()` | 0.15 | Verified the raw images against the AVB key |
+| Python `verify()` | 36.61 | One trusted key, all images checked |
+| `image-package.py verify --extract` | 38.12 | Both public keys, signer second. All nine images matched |
 | Swift checks | 5.00 | Verified the manifest, both floors, AVB digest, compressed chunks and extracted files |
 
-The checks used app version 0.1.0, sequence 1 and rollback index 1796428801. A temporary Swift 6.4.4 program used [Manifest](../../Runtime/ImageStore/Manifest.swift), the app's release checks and [file hash check](../../Runtime/ImageStore/Storage.swift) with Swift Crypto 4.5.2 in place of CryptoKit. Python unpacked the images. The Linux package excludes the Mac downloader and Apple's Compression framework.
+A restored copy of the encrypted key unlocked with the saved passphrase and produced the original public key. The checks used app version 0.1.0, sequence 1 and rollback index 1796428801. A temporary Swift 6.4.4 program used [Manifest](../../Runtime/ImageStore/Manifest.swift), the app's release checks and [file hash check](../../Runtime/ImageStore/Storage.swift) with Swift Crypto 4.5.2 in place of CryptoKit. Python unpacked the images. The Linux package excludes the Mac downloader and Apple's Compression framework.
 
-Both verifiers refused each change below. The messages omit file names and digests. The packaging check also refused all three manifest errors before writing the plist. It does not read chunks.
+Both verifiers refused each change below. The messages omit file names and digests. The packaging check also refused the four manifest and key errors. It does not read chunks.
 
 | Change | Python verifier | Swift verifier |
 | --- | --- | --- |
@@ -147,6 +182,11 @@ Both verifiers refused each change below. The messages omit file names and diges
 | Remove its last byte | Chunk is damaged or incomplete. | A downloaded part is incomplete or damaged. |
 | Lower the index to 1796428800 and sign again with the trusted key | The engine would start only 1796428801 or later. | This release is too old for the app, which needs rollback index 1796428801 or later. |
 | Check the signed images against a different AVB key | The engine would refuse them. | These Android images are for another version of the app. Update the app and try again. |
+| Give the same chunk two compressed sizes and sign again | The same chunk has different sizes. | This image package is invalid or unsupported. |
+
+With the macOS test stand-ins, final verification refused a Developer ID app without `--newest-release` or without the download record. Packaging refused a different host and an extra trusted key. Both mismatches printed the actual URL and every key digest.
+
+Swift Crypto rejected a public key with extra bytes inside its base64 (`CryptoKitASN1Error`). Packaging wrote the clean OpenSSL public key. Verification refused the malformed key when inserted directly into the plist. The Mac workflow also tests the bundled and malformed keys with CryptoKit.
 
 The [engine checks](../../Android/Image/release/engine.py) also refused the raw images with the other key (`vbmeta: key: another key signed it`). No Android instance was started.
 
@@ -159,7 +199,7 @@ Stop signing. Restore a lost key from a trusted backup. If someone else may have
 | Key | What users see and what you can change |
 | --- | --- |
 | Android | Losing the key stops new releases for existing instances. Old instances still work with the old app and images. A different boot key blocks startup and cannot unlock their data. The app takes one AVB key. Before publishing, [decide whether to keep the old app available or build support for separate old instances](README.md#if-the-android-key-changes). A second key would still require fresh instances for new images. Changing individual APK or APEX signers can also prevent updates. |
-| Download | An unknown signature stops the download. Ship an app with both public PEMs before switching signers. [The verifier](../../Runtime/ImageStore/Manifest.swift) accepts either. Once the old key is removed, old signed installation records may need a fresh download. For exposure, remove the compromised key promptly and tell users to update the app. |
+| Download | An unknown signature stops the download. Ship an app with both public PEMs before switching signers. [The verifier](../../Runtime/ImageStore/Manifest.swift) accepts either. When you remove a key, the app can no longer verify installation records it signed. It skips the installed-sequence comparison, leaving only the two minimums to prevent downgrades. Review the minimum sequence before removing a key. For exposure, remove the compromised key promptly and tell users to update the app. |
 | Sparkle | No automatic updates today. The planned app has one update key. A different signature can block the feed. [Sparkle rotation](https://sparkle-project.org/documentation/#rotating-signing-keys) lets you change either the update key or the Apple identity in one release. Keep the other unchanged. With our settings, changing the update key needs a Developer ID signed, notarised and stapled disk image. Signed feed recovery can be delayed. Offer a verified manual download. |
 | Apple | Request another Developer ID Application certificate under the same team. The app has no list of pinned Apple certificates. Losing the private key alone leaves existing copies signed. For exposure, contact Apple about revocation immediately. Revocation can stop already installed apps launching. Supply a newly signed and notarised build. |
 
