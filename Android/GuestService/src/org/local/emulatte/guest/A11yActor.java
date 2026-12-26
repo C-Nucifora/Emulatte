@@ -30,8 +30,7 @@ final class A11yActor {
             // Windows have no actions. A copy leaves the snapshot's own node as it was sent.
             AccessibilityNodeInfo node = shown.handle instanceof AccessibilityNodeInfo info
                     ? new AccessibilityNodeInfo(info) : null;
-            if (node != null && (!node.refresh() || !shown.key.equals(A11yReader.key(node))
-                    || !isOn(node, display))) {
+            if (node != null && (!node.refresh() || !isOn(node, shown, display))) {
                 throw A11yBridge.stale();
             }
             // Refresh can wait for an app while the original session closes.
@@ -50,9 +49,10 @@ final class A11yActor {
     }
 
     /** An app can move to another display, with its views, before the next snapshot of this one. */
-    private static boolean isOn(AccessibilityNodeInfo node, long display) {
+    private static boolean isOn(AccessibilityNodeInfo node, A11yNode shown, long display) {
         AccessibilityWindowInfo window = node.getWindow();
-        return window != null && window.getDisplayId() == display;
+        return window != null && window.getDisplayId() == display
+                && shown.key.equals(A11yReader.key(node, window.getId()));
     }
 
     private static boolean perform(AccessibilityNodeInfo node, A11yNode shown, Object action,

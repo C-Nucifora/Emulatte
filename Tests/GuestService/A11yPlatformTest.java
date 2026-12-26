@@ -79,6 +79,27 @@ final class A11yPlatformTest {
         nested.parent = 9;
         foreign.children.add(nested);
         check(read().contains("nested"));
+        // SurfaceView supplies its own window ID, even when it too is embedded.
+        nested.host = 43;
+        nested.outer = 42;
+        AccessibilityNodeInfo field = new AccessibilityNodeInfo(44, 11, "inner field");
+        field.host = 43;
+        field.outer = 42;
+        field.editable = true;
+        nested.children.add(field);
+        check(read().contains("inner field"));
+        nested.outer = 45;
+        check(!read().contains("inner field"));
+        nested.outer = 42;
+        nested.parent = 8;
+        check(!read().contains("inner field"));
+        nested.parent = 9;
+        field.window = 45;
+        check(!read().contains("inner field"));
+        field.window = 44;
+        // With accessibility initially off the host ID can be undefined.
+        nested.host = field.host = 44;
+        check(read().contains("inner field"));
         nested.password = true;
         check(!read().contains("nested") && BRIDGE.ids.markedWindows() == 1);
         BRIDGE.onAccessibilityEvent(new AccessibilityEvent(7, 42,
@@ -94,6 +115,7 @@ final class A11yPlatformTest {
             check(!BRIDGE.ids.isSecret(other));
         }
         check(BRIDGE.ids.markedWindows() == 2);
+        nested.host = field.host = 43;
         nested.password = false;
         check(!read().contains("nested"));
     }
@@ -111,6 +133,14 @@ final class A11yPlatformTest {
         info.refreshed.text = "é".repeat(2048);
         A11yActor.act(BRIDGE, REQUEST);
         check(AccessibilityNodeInfo.performed == 1);
+        AccessibilityNodeInfo inner = new AccessibilityNodeInfo(44, 11, "nested");
+        inner.host = 43;
+        inner.outer = 42;
+        BRIDGE.nodes.put(7, Map.of(1, new A11yNode(new A11yNode.Key(42, 44, 11), inner)));
+        A11yActor.act(BRIDGE, REQUEST);
+        check(AccessibilityNodeInfo.performed == 2);
+        inner.outer = 45;
+        refused("stale");
     }
 
     private static void refused(String code) throws Exception {
