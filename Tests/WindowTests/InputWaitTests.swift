@@ -9,7 +9,26 @@ struct InputWaitTests {
     _ wait: inout InputWait, at time: ContinuousClock.Instant,
     visible: Bool = true, picture: Bool = true, ready: Bool = false
   ) -> Bool {
-    wait.update(visible: visible, hasPicture: picture, inputReady: ready, now: time)
+    wait.update(visible: visible, active: picture, inputReady: ready, cause: .resize, now: time)
+    return wait.showing
+  }
+
+  @Test(arguments: InputWait.Reason.allCases)
+  func oneAnnouncementAndOneMeasurementPerGap(reason: InputWait.Reason) {
+    var wait = InputWait()
+    wait.update(visible: true, active: true, inputReady: false, cause: reason, now: start)
+    #expect(!wait.enabled && !wait.announce)
+    let deadline = start + InputWait.delay
+    #expect(showing(&wait, at: deadline))
+    #expect(wait.announce)
+    #expect(showing(&wait, at: deadline + .milliseconds(5)))
+    #expect(!wait.announce && !wait.enabled)
+    let gap = wait.update(
+      visible: true, active: true, inputReady: true, cause: .resize, now: start + .seconds(1))
+    #expect(gap?.reason == reason)
+    #expect(gap?.duration == .seconds(1))
+    #expect(wait.enabled && !wait.showing && !wait.announce)
+    #expect(wait.reason == nil)
   }
 
   @Test func uncoverStartsTheDelayBeforeTheLayoutArrives() {
