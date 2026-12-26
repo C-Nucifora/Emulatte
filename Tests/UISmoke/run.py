@@ -485,9 +485,9 @@ def exercise(driver, output, home, stack, send_input):
     check(surface_commands() == [enable], surface_commands())
     wait("Second idle pause", lambda: commands().count("pause") == 3)
     # With the library open, Android must outlast the ten second grace period.
-    tool("menu", manager, "Keep Android ready")
+    tool("menu", manager, "Keep Android Ready")
     menu = json.loads(tool("items", manager))
-    check("✓ Keep Android ready" in menu, menu)
+    check({"✓ Keep Android Ready", "Open at Login", "Settings…", "About Emulatte"} <= set(menu), menu)
     # A second copy hands over to the first. For a launcher it only gets out of the way.
     start("second", PROGRAM, "--wake")
     gone("second", 20)
