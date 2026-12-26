@@ -222,11 +222,33 @@ struct ImageSourceTests {
 
   /// A server that neither answers nor hangs up, behind a transport that ignores
   /// cancellation.
-  private struct Stalled: ImageTransport {
-    func get(
+  @MainActor
+  private final class Stalled: ImageTransport {
+    typealias Release = CheckedContinuation<Void, Never>
+    private var entered: CheckedContinuation<Release?, Never>?
+
+    func start(_ model: ImageSourceModel) async throws -> (Task<Void, Never>, Release) {
+      let check = Task {
+        await model.check(instance: nil)
+        // End the wait even if the check failed before reaching the server.
+        entered?.resume(returning: nil)
+        entered = nil
+      }
+      let release = await withCheckedContinuation { entered = $0 }
+      return (check, try #require(release))
+    }
+
+    private func waitForRelease() async {
+      guard let entered else { return }
+      self.entered = nil
+      await withCheckedContinuation { entered.resume(returning: $0) }
+    }
+
+    nonisolated func get(
       _ request: URLRequest, response: (HTTPURLResponse) throws -> Int, body: (Data) throws -> Void
     ) async throws {
-      await Task.detached { try? await Task.sleep(for: .seconds(3)) }.value
+      await waitForRelease()
+      #expect(Task.isCancelled)
       throw URLError(.timedOut)
     }
   }
@@ -238,25 +260,28 @@ struct ImageSourceTests {
       "EmulatteImageManifestURL": base.appending(path: "manifest.json").absoluteString,
       "EmulatteImagePublicKeys": [fixture.key.publicKey.pemRepresentation],
     ]
+    let server = Stalled()
     let source = try #require(ImageSource(
       info: info, environment: [:], support: fixture.root.appending(path: "Support"),
-      transport: Stalled()))
+      transport: server))
     let model = ImageSourceModel(source: source)
-    let check = Task { await model.check(instance: nil) }
-    while !model.checking { await Task.yield() }
+    let (check, release) = try await server.start(model)
+    #expect(model.checking)
     model.cancel()
     #expect(!model.checking)
-    let message = try #require(model.message)
-    #expect(message.contains("Check again"))
+    let message = model.message
+    #expect(message?.contains("Check again") == true)
     // The late answer changes nothing.
+    release.resume()
     await check.value
     #expect(model.message == message)
     #expect(model.offer == nil && !model.checking)
 
     // Closing the page says nothing, and doesn't leave the next visit waiting.
-    let closed = Task { await model.check(instance: nil) }
-    while !model.checking { await Task.yield() }
+    let (closed, answer) = try await server.start(model)
+    #expect(model.checking)
     closed.cancel()
+    answer.resume()
     await closed.value
     #expect(!model.checking && model.message == nil)
   }
