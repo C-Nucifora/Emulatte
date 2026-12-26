@@ -43,9 +43,7 @@ def parser_flags(body):
 class EngineTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        commits = git("log", "--reverse", "--format=%H %s", "upstream..series").splitlines()
-        first = next(line.split()[0] for line in commits if line.split()[1] == "harden")
-        cls.builds = {"avo-vmm": sources("series"), "avo-vmm-dev": sources(first + "^")}
+        cls.builds = {"avo-vmm": sources("release"), "avo-vmm-dev": sources("developer")}
         cls.stages = ENGINES[:ENGINES.index(ENGINE) + 1]
 
     def entries(self, group):
