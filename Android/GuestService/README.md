@@ -65,7 +65,6 @@ File export and folder access use Android's file picker.
 | `WRITE_SETTINGS` | Write the time format and font scale settings, and set the system languages, for `host.state`. The platform signature grants it. |
 | `REQUEST_INSTALL_PACKAGES` | Request a user-confirmed install. The app does not ask for `INSTALL_PACKAGES`. The allowed app-op gives the service its OBB mount at startup. See [expansion file access](#expansion-file-access). |
 | `REQUEST_DELETE_PACKAGES` | Request a user-confirmed uninstall. The app does not ask for `DELETE_PACKAGES`. |
-| `CAPTURE_VIDEO_OUTPUT` | [Platform signature permission](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/res/AndroidManifest.xml#7871) for the non-secure mirror used by `capture.frames`. |
 | `READ_CLIPBOARD_IN_BACKGROUND` | Platform signature permission for `clipboard.get` and background `clipboard.watch`. |
 | `ACCESS_WIFI_STATE`, `CHANGE_WIFI_STATE` | Turn Wi-Fi on and see whether it has joined. Any app can hold these. |
 
@@ -254,7 +253,9 @@ Neither exists here. Today any program running as the same Mac user can reach th
 This permission gives no Android recording prompt. It covers the whole display, including
 other windows that open there. Permission approval and device tests are still outstanding.
 
-Only on an isolated, disposable userdebug guest, use
+Only the [development manifest](vdm/AndroidManifest.xml) requests `CAPTURE_VIDEO_OUTPUT`.
+The release audit rejects this permission. On an isolated, disposable userdebug VM
+with that development APK, use
 `adb shell settings put global emulatte_lab_capture 1` to exercise this draft.
 Run `adb shell settings delete global emulatte_lab_capture` immediately afterwards.
 This persistent lab switch defaults off and has no effect on a non-debuggable image.
@@ -357,7 +358,11 @@ are 50 per UID and 100 total. Other virtual windows count too. Exhaustion return
    The probe and stream never share a buffer. The guest has no fallback capture path.
 
 The probe demonstrates Android's [global sensitive-window block](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/SensitiveContentProtectionManagerService.java#637)
-at that instant. Another projection starting between observations can still race this test.
+at that instant. Android [submits known sensitive windows together](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/SensitiveContentProtectionManagerService.java#260).
+WindowManager [refreshes every window](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/wm/RootWindowContainer.java#646)
+and [merges display transactions](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/wm/WindowAnimator.java#188).
+A black panel should therefore cover password windows already registered on the source.
+Another projection starting between observations can still race this test.
 Android queues window changes asynchronously. A newly sensitive window might be visible
 for one or more frames. The probe cannot certify per-display registration, every future composition or whether Android [classified a code notification](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/SensitiveContentProtectionManagerService.java#531).
 
@@ -377,10 +382,13 @@ in the live shade with [their public versions](https://android.googlesource.com/
 This asynchronous change neither detects codes nor guarantees their removal from public text.
 The guest operation excludes display 0.
 
-The separate lab mirror blacked out secure windows, secure surfaces and passwords from the first
-delivered frame. The original code fixture exited before it posted, so it gave no classification
-result. Protected decoder buffers still need a device test. Before enabling capture, repeat the
-lab checks on this stream. Test overlapping sessions, stopping one while the other runs and
+The separate lab mirror hid secure windows and secure surfaces from the first delivered frame.
+On display 0 it delivered one yellow password frame before black. That helper attached its
+surface at creation, so composition could beat the display listener on any source. This draft
+waits for the private panel to turn black before attaching the reader. The lab also saw an
+unclassified SMS notification and a visible code panel. Protected decoder buffers still
+need a device test. Before enabling capture, repeat the lab checks on this stream.
+Test overlapping sessions, stopping one while the other runs and
 disabling screen-share protections. A failed probe must return an error before `ready`. Test lock,
 hot unplug, a stalled reader and a stale stop token as well.
 
@@ -1149,7 +1157,7 @@ The reply does not wait for provider updates. When a provider [observes the chan
 | `not_installed` | The package is not installed, or Android hides it from the service. It mainly hides apps without a launcher activity that the service did not install. |
 | `refused` | The guest or Android refused the operation. |
 | `cancelled` | The user cancelled the uninstall in Android. |
-| `busy` | Another clipboard watch, accessibility session or capture of that display is already open. |
+| `busy` | Another clipboard watch or accessibility session is open, or a capture is active on any display. |
 | `unsupported` | No activity in the app accepts the offered content. |
 | `unavailable` | Android could not verify protected capture, did not start the accessibility bridge or must restart before the service can reach expansion files. |
 | `disabled` | No accessibility session is open with that grant. |

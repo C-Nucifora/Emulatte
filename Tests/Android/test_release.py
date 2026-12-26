@@ -475,6 +475,20 @@ class LabFeatures(Scratch):
                 with self.assertRaisesRegex(ValueError, "vdm permissions.*" + name):
                     self.check()
 
+    def test_capture_permission_without_vdm_marker(self):
+        for tag in ("uses-permission", "uses-permission-sdk-23"):
+            with self.subTest(tag=tag):
+                self.badging = f"{tag}: name='android.permission.CAPTURE_VIDEO_OUTPUT'\n"
+                with self.assertRaisesRegex(ValueError, "CAPTURE_VIDEO_OUTPUT"):
+                    self.check()
+        self.badging = "uses-permission: name='android.permission.REBOOT'\n"
+        self.write("fs/product/etc/permissions/capture.xml", """
+            <permissions><privapp-permissions package="org.local.emulatte.guest">
+                <permission name="android.permission.CAPTURE_VIDEO_OUTPUT"/>
+            </privapp-permissions></permissions>""")
+        with self.assertRaisesRegex(ValueError, "CAPTURE_VIDEO_OUTPUT"):
+            self.check()
+
     def test_vdm_gpu_rule_without_feature(self):
         self.policy.write_text("(allow player_guest_app gpu_device (chr_file (open read write ioctl)))\n")
         with self.assertRaisesRegex(ValueError, "vdm.*gpu_device"):
