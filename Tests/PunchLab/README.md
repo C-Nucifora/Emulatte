@@ -37,6 +37,14 @@ If it fails before `baseline is clean`, the method is at fault and not the punch
 
 **Don't run `full` for now.** It takes room on its volume with `F_PREALLOCATE`. On 26 December 2026 one such call wrote about 16 GB to the Mac's disk, because the volume is a disk image. The plan gets another way to fill its volume first.
 
+**The new way must not go by the free space that macOS reports.** The number can't show that a volume is full. On a hosted Mac with macOS 27.0.1, a 250 MB APFS volume still reported 5.5 MB when no 4 KiB write fitted any more, and a 4 GB volume reported 33.6 MB. Even an empty file couldn't be created then. A block that was there already could still be written. So a plan has to:
+
+- write until a 4 KiB write fails with `ENOSPC`, and take that as full,
+- create every file it needs before the volume is full,
+- count the volume as free again once a write that needs new space succeeds.
+
+`full` doesn't do that yet. It works out the size of its filler from the reported number and checks that number afterwards. `F_PREALLOCATE` also needs spare room. It failed with 32 MB left on a volume of 262 MB and worked with 64 MB. On one of 4 GB it failed with 512 MB left and worked with 1,024 MB.
+
 The second run needs at least 44 GB free. It uses the default volume of 24 GB.
 
 ```sh
