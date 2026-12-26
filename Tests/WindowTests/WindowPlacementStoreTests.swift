@@ -3,6 +3,7 @@
 #endif
 import Foundation
 import Testing
+import TestSupport
 
 @testable import PlayerWindows
 
@@ -47,7 +48,8 @@ struct WindowPlacementStoreTests {
     let changed = WindowPlacement(
       frame: frame, screen: screen, lockedAspect: nil, alwaysOnTop: enabled)
     first.save(changed)
-    await first.finish().value
+    let finished = first.finish()
+    try await bounded { await finished.value }
     let snapshot = try Data(contentsOf: file)
     #expect(try JSONDecoder().decode(WindowPlacement.self, from: snapshot) == changed)
     var padded = Data(old.utf8)
@@ -82,7 +84,8 @@ struct WindowPlacementStoreTests {
     placement.interfaceSize = InterfaceSize(dpi: "287")
     let first = launcher("org.launcher.plum")
     first.save(placement)
-    await first.finish().value
+    let finished = first.finish()
+    try await bounded { await finished.value }
     #expect(launcher("org.launcher.lime").load() == nil)
     let saved = try #require(launcher("org.launcher.plum").load())
     #expect(saved.interfaceSize?.density(scale: 2) == 287)
@@ -164,7 +167,8 @@ struct WindowPlacementStoreTests {
     #expect(original.load() == first)
     original.save(first)
     original.save(resized)
-    await original.finish().value
+    let finished = original.finish()
+    try await bounded { await finished.value }
 
     let file = WindowStateKeys.placementFile(for: "org.launcher.plum", in: folder)
     let snapshot = try Data(contentsOf: file)

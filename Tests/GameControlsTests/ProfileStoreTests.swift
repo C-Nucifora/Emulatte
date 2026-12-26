@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import TestSupport
 
 @testable import GameControls
 
@@ -290,16 +291,29 @@ struct ProfileStoreTests {
     #expect(try store.userProfile(for: package) == profile("Mine"))
   }
 
-  /// Reading a pipe would wait for a writer on the main thread, for ever.
-  @Test(.timeLimit(.minutes(1))) func refusesWhatIsNotAPlainSmallFile() throws {
+  /// Both reading and saving inspect the pipe. If either opens it in blocking
+  /// mode the test can give up, though it cannot interrupt the open syscall.
+  @Test(.timeLimit(.minutes(1))) func refusesWhatIsNotAPlainSmallFile() async throws {
     defer { remove() }
     let store = makeStore()
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     let file = folder.appending(path: "\(package).json")
-    #expect(mkfifo(file.path, 0o600) == 0)
-    #expect(throws: ProfileError.tooLarge) { try store.userProfile(for: package) }
-    // Saving puts a good file in its place, as for any damaged one.
-    try store.save(profile("Mine"), for: package)
+    try #require(mkfifo(file.path, 0o600) == 0)
+    let mine = profile("Mine")
+    let package = self.package
+    let read = try await bounded {
+      try await withCheckedThrowingContinuation { done in
+        Thread.detachNewThread {
+          let read = Result { try store.userProfile(for: package) }
+          // Saving puts a good file in its place, as for any damaged one.
+          done.resume(with: Result {
+            try store.save(mine, for: package)
+            return read
+          })
+        }
+      }
+    }
+    #expect(throws: ProfileError.tooLarge) { try read.get() }
     #expect(try store.userProfile(for: package) == profile("Mine"))
 
     try FileManager.default.removeItem(at: file)
