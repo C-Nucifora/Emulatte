@@ -41,6 +41,8 @@ public final class TextInputSession {
   /// the app, is taken to be stuck.
   var patience = Duration.seconds(5)
   var retryDelay = Duration.seconds(2)
+  // Tests advance the watchdog after the guest has read or answered a frame.
+  var waitForWatchdog: @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
 
   private let guest: GuestClient
   private let port: Int
@@ -208,12 +210,12 @@ public final class TextInputSession {
   /// keys and the session connects again.
   private func watch() {
     guard watchdog == nil else { return }
-    watchdog = Task { [weak self] in
+    watchdog = Task { [weak self, waitForWatchdog] in
       while !Task.isCancelled {
         guard let newest = self?.sequence, let patience = self?.patience,
           let reports = self?.busyReports
         else { return }
-        do { try await Task.sleep(for: patience) } catch { return }
+        do { try await waitForWatchdog(patience) } catch { return }
         guard let self, !Task.isCancelled else { return }
         if self.applied >= self.sequence {
           self.watchdog = nil
@@ -270,8 +272,12 @@ final class TextInputConnection: Sendable {
   }
 
   /// The next event. Nil stands for one that this version does not know.
-  func next() async throws -> TextInputEvent? {
-    try await io { try Self.receive(from: $0) }
+  // Tests can cancel once the read queue has entered the operation.
+  func next(onRead: @escaping @Sendable () -> Void = {}) async throws -> TextInputEvent? {
+    try await io { socket in
+      onRead()
+      return try Self.receive(from: socket)
+    }
   }
 
   func close() {
