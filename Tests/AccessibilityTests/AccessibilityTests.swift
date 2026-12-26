@@ -114,6 +114,82 @@ struct AccessibilityTests {
     #expect(editor.accessibilityTitleUIElement() == nil)
   }
 
+  @Test func inlineLinksUseTheLabRangesAndActivateTheMatchingAction() throws {
+    let tree = makeTree()
+    let paragraph = """
+      {"id":1,"role":"text","bounds":[0,0,80,20],"children":[],
+       "value":"📖 Read help or terms",
+       "links":[{"start":8,"end":12,"action":1},{"start":16,"end":21,"action":2}],
+       "actions":[{"id":1,"label":"help"},{"id":2,"label":"terms"},{"id":42,"label":"Save"}]}
+      """
+    tree.apply(try snapshot(paragraph))
+    let text = try #require(tree.element(id: 1))
+    let links = try #require(text.accessibilityChildren() as? [InlineLink])
+    try #require(links.count == 2)
+    let terms = links[1]
+    #expect(terms.accessibilityParent() as? AndroidElement === text)
+    #expect(terms.accessibilityRole() == .link && terms.accessibilityTitle() == "terms")
+    #expect(text.accessibilityCustomActions()?.map(\.name) == ["Save"])
+    let part = try #require(text.accessibilityAttributedString(for: NSRange(location: 10, length: 9)))
+    #expect(part.string == "lp or ter")
+    let key = NSAttributedString.Key("AXLink")
+    #expect(part.attribute(key, at: 0, effectiveRange: nil) as? InlineLink === links[0])
+    #expect(part.attribute(key, at: 3, effectiveRange: nil) == nil)
+    #expect(part.attribute(key, at: 8, effectiveRange: nil) as? InlineLink === terms)
+    var pending: ElementAction?
+    tree.send = { pending = $0 }
+    tree.canAct = { _ in false }
+    #expect(!terms.accessibilityPerformPress())
+    tree.canAct = { $0 }
+    #expect(terms.accessibilityPerformPress())
+    let queued = try #require(pending)
+    #expect(queued.element === text.state && queued.action == .custom(id: 2, label: "terms"))
+    #expect(queued.canSend)
+    tree.apply(try snapshot(paragraph, seq: 2))
+    #expect(queued.canSend && text.state.links.last === terms)
+    // Android can reuse the action id at a different range with the same label.
+    tree.apply(try snapshot(paragraph.replacingOccurrences(of: #""start":16"#, with: #""start":15"#), seq: 3))
+    #expect(!terms.isAccessibilityElement() && !terms.accessibilityPerformPress())
+    #expect(!queued.canSend)
+    let replacement = try #require(text.state.links.last)
+    #expect(replacement !== terms)
+    tree.clear()
+    #expect(replacement.accessibilityTitle() == nil && !replacement.accessibilityPerformPress())
+  }
+
+  @Test(arguments: [64, 65, 25_171])
+  func capsLinkElementsAndAnnouncesOmissions(count: Int) throws {
+    let tree = makeTree()
+    let links = (1...count).map { #"{"start":0,"end":1,"action":\#($0)}"# }.joined(separator: ",")
+    let actions = (1...count).map { #"{"id":\#($0),"label":"x"}"# }.joined(separator: ",")
+    tree.apply(try snapshot("""
+      {"id":1,"role":"text","bounds":[0,0,80,20],"children":[],"value":"x",
+       "links":[\(links)],"actions":[\(actions)]}
+      """))
+    let text = try #require(tree.element(id: 1))
+    #expect(text.accessibilityChildren()?.count == 64)
+    #expect(text.accessibilityCustomActions()?.isEmpty == true)
+    let announced = text.accessibilityRoleDescription()?.hasPrefix("incomplete ") == true
+    #expect(announced == (count > 64))
+    #expect(text.accessibilityValue() as? String == "x")
+  }
+
+  @Test func aFloodOfCustomActionsCannotDisplaceStandardCommands() throws {
+    let tree = makeTree()
+    let apps = (1...200).map { #"{"id":\#($0),"label":"Action \#($0)"}"# }.joined(separator: ",")
+    tree.apply(try snapshot("""
+      {"id":1,"role":"button","bounds":[0,0,80,20],"children":[],
+       "actions":["expand",\(apps),"click","collapse","increment","decrement","scrollUp","dismiss"]}
+      """))
+    let control = try #require(tree.element(id: 1))
+    let menu = try #require(control.accessibilityCustomActions())
+    #expect(menu.count == 64)
+    #expect(menu.prefix(4).map(\.name) == ["Expand", "Collapse", "Scroll up", "Dismiss"])
+    #expect(control.accessibilityRoleDescription()?.hasPrefix("incomplete ") == true)
+    #expect(control.accessibilityPerformPress())
+    #expect(control.accessibilityPerformIncrement() && control.accessibilityPerformDecrement())
+  }
+
   @Test func windowActionsAreUnavailableAndRevealDoesNotSetInputFocus() throws {
     let tree = makeTree()
     tree.apply(

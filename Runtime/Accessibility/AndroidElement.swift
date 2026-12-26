@@ -44,7 +44,20 @@ final class ElementState {
   weak var tree: AccessibilityTree?
   weak var parent: AndroidElement?
   var children: [AndroidElement] = []
-  var node: GuestAccessibilityNode?
+  private(set) var presentation = GuestAccessibilityActions()
+  private(set) var links: [InlineLink] = []
+  var node: GuestAccessibilityNode? {
+    didSet {
+      let next = GuestAccessibilityActions(node)
+      if next.links != presentation.links || oldValue?.role != node?.role {
+        // Android assigns link action IDs by position. A retained or queued link
+        // must never activate the replacement at its old position.
+        for link in links { link.target.owner = nil }
+        links = next.links.map { InlineLink(owner: self, span: $0) }
+      }
+      presentation = next
+    }
+  }
   var table: TableLayout?
 
   init(id: Int, tree: AccessibilityTree) {
@@ -65,9 +78,11 @@ final class ElementState {
     return node.actions
   }
 
-  func offers(_ action: GuestAccessibilityAction) -> Bool {
-    guard let tree, let node, availableActions?.contains(action) == true else { return false }
-    return node.permits(action, snapshotTruncated: tree.truncated)
+  func offers(_ action: GuestAccessibilityAction, link: InlineLinkTarget? = nil) -> Bool {
+    guard let tree, let node, let availableActions else { return false }
+    if let link { return link.owner === self && link.span.action == action }
+    if case .custom = action { return presentation.menu.contains { $0.action == action } }
+    return availableActions.contains(action) && node.permits(action, snapshotTruncated: tree.truncated)
   }
 
   func updateTable() {
@@ -118,7 +133,13 @@ final class AndroidElement: NSAccessibilityElement, NSAccessibilityElementProtoc
 
   override func accessibilityWindow() -> Any? { onMain(nil) { $0.tree?.host?.window } }
   override func accessibilityTopLevelUIElement() -> Any? { accessibilityWindow() }
-  override func accessibilityChildren() -> [Any]? { onMain(nil) { $0.children } }
+  override func accessibilityChildren() -> [Any]? {
+    onMain(nil) { state in
+      var children: [Any] = state.children
+      children.append(contentsOf: state.links)
+      return children
+    }
+  }
 
   override func accessibilitySelectedChildren() -> [Any]? {
     onMain(nil) { state in state.children.filter { $0.state.node?.selected == true } }
@@ -180,7 +201,8 @@ final class AndroidElement: NSAccessibilityElement, NSAccessibilityElementProtoc
   override func accessibilityRoleDescription() -> String? {
     guard let node = cached else { return nil }
     let error = node.fieldError
-    guard node.truncated == true || error != nil || node.spokenRole != nil else {
+    let incomplete = node.truncated == true || onMain(false) { $0.presentation.incomplete }
+    guard incomplete || error != nil || node.spokenRole != nil else {
       return super.accessibilityRoleDescription()
     }
     // AppKit has no public invalid-state property. Keep the error in speech even
@@ -188,7 +210,7 @@ final class AndroidElement: NSAccessibilityElement, NSAccessibilityElementProtoc
     let role = node.spokenRole ?? node.role.macRole.description(with: accessibilitySubrole())
       ?? super.accessibilityRoleDescription()
     var parts: [String] = []
-    if node.truncated == true { parts.append("incomplete") }
+    if incomplete { parts.append("incomplete") }
     if error != nil { parts.append("invalid") }
     if let role { parts.append(role) }
     let description = parts.joined(separator: " ")
@@ -339,6 +361,22 @@ final class AndroidElement: NSAccessibilityElement, NSAccessibilityElementProtoc
     return (value as NSString).substring(with: range)
   }
 
+  override func accessibilityAttributedString(for range: NSRange) -> NSAttributedString? {
+    guard let text = accessibilityString(for: range) else { return nil }
+    return onMain(nil) { state in
+      let result = NSMutableAttributedString(string: text)
+      for link in state.links {
+        let part = NSIntersectionRange(range, link.target.span.range)
+        guard part.length > 0 else { continue }
+        // NSAccessibilityLinkTextAttribute refers to the same element as AXChildren.
+        result.addAttribute(
+          NSAttributedString.Key("AXLink"), value: link,
+          range: NSRange(location: part.location - range.location, length: part.length))
+      }
+      return result
+    }
+  }
+
   private func valid(_ range: NSRange) -> Bool {
     let count = accessibilityNumberOfCharacters()
     return range.location >= 0 && range.location <= count && range.length >= 0
@@ -413,12 +451,13 @@ final class AndroidElement: NSAccessibilityElement, NSAccessibilityElementProtoc
   private var focus: GuestAccessibilityAction? { firstAction("focus") }
 
   @discardableResult
-  private func perform(
+  func perform(
     _ action: GuestAccessibilityAction?, text: String? = nil, selection: [Int]? = nil,
-    pressed: Bool = false
+    pressed: Bool = false, link: InlineLinkTarget? = nil
   ) -> Bool {
-    guard let action, offers(action) else { return false }
+    guard let action else { return false }
     return onMain(false) { state in
+      guard state.offers(action, link: link) else { return false }
       // A field can offer focus as its only way to activate. The AX method
       // tells us whether the person pressed it or VoiceOver moved its cursor.
       guard let tree = state.tree, tree.canAct(pressed || !action.followsCursor) else {
@@ -426,7 +465,8 @@ final class AndroidElement: NSAccessibilityElement, NSAccessibilityElementProtoc
       }
       tree.send(
         ElementAction(
-          element: state, action: action, text: text, selection: selection, pressed: pressed))
+          element: state, action: action, text: text, selection: selection, pressed: pressed,
+          link: link))
       return true
     }
   }
@@ -489,24 +529,12 @@ final class AndroidElement: NSAccessibilityElement, NSAccessibilityElementProtoc
   }
 
   override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
-    guard let available = onMain(nil, { $0.availableActions }) else { return nil }
-    return available.compactMap { action in
-      let name: String
-      switch action {
-      case .custom(_, let label) where !label.isEmpty: name = label
-      case .named("expand"): name = "Expand"
-      case .named("collapse"): name = "Collapse"
-      case .named("dismiss"): name = "Dismiss"
-      case .named("scrollForward"): name = "Scroll forward"
-      case .named("scrollBackward"): name = "Scroll backward"
-      case .named("scrollUp"): name = "Scroll up"
-      case .named("scrollDown"): name = "Scroll down"
-      case .named("scrollLeft"): name = "Scroll left"
-      case .named("scrollRight"): name = "Scroll right"
-      default: return nil
-      }
-      return NSAccessibilityCustomAction(name: name) { [weak self] in
-        self?.perform(action) ?? false
+    let menu: [GuestAccessibilityActions.MenuItem]? = onMain(nil) { state in
+      state.availableActions == nil ? nil : state.presentation.menu
+    }
+    return menu?.map { item in
+      NSAccessibilityCustomAction(name: item.name) { [weak self] in
+        self?.perform(item.action) ?? false
       }
     }
   }

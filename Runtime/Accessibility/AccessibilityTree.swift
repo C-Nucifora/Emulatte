@@ -42,16 +42,18 @@ final class ElementAction {
   let pressed: Bool
   private let role: GuestAccessibilityNode.Role?
   private let password: Bool
+  private let link: InlineLinkTarget?
 
   init(
     element: ElementState, action: GuestAccessibilityAction, text: String? = nil,
-    selection: [Int]? = nil, pressed: Bool = false
+    selection: [Int]? = nil, pressed: Bool = false, link: InlineLinkTarget? = nil
   ) {
     self.element = element
     self.action = action
     self.text = text
     self.selection = selection
     self.pressed = pressed
+    self.link = link
     role = element.node?.role
     password = element.node?.password == true
   }
@@ -62,7 +64,7 @@ final class ElementAction {
   }
 
   var canSend: Bool {
-    guard hasSameTarget, element.offers(action) else { return false }
+    guard hasSameTarget, element.offers(action, link: link) else { return false }
     if let selection {
       return selection.count == 2 && selection[0] >= 0 && selection[0] <= selection[1]
         && selection[1] <= (element.node?.value?.utf16.count ?? 0)
@@ -149,7 +151,8 @@ final class AccessibilityTree: InputAccessibility {
         if old.role != node.role || old.bounds != node.bounds || old.children != node.children
           || old.rows != node.rows || old.columns != node.columns || old.row != node.row
           || old.column != node.column || old.rowSpan != node.rowSpan || old.columnSpan != node.columnSpan
-          || old.actions != node.actions || old.password != node.password
+          || old.actions != node.actions || old.links != node.links || old.password != node.password
+          || (node.links != nil && old.value != node.value)
           || old.truncated != node.truncated || old.spokenRole != node.spokenRole
           || old.fieldError != node.fieldError || old.labeledBy != node.labeledBy
           || element.state.parent !== parent
