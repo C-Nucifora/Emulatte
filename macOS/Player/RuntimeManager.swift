@@ -642,20 +642,20 @@ final class RuntimeManager: NSObject, ObservableObject {
   ) {
     let requested = settings
     guard canChangeInstance, settings.mode == .managed,
-      let id = row == nil ? settings.selection?.id : row?.instance else { return }
+      let path = row?.id ?? settings.selection?.folder.path else { return }
     selectingInstance = true
     Task {
       defer { selectingInstance = false }
       let entries = await Task.detached(priority: .userInitiated) {
-        InstanceStore().entries().filter { $0.instance != nil }
+        InstanceStore().entries()
       }.value
-      guard settings == requested, let entry = entries.first(where: { $0.instance == id }),
-        row == nil || row == entry else {
+      guard settings == requested, let entry = entries.first(where: { $0.id == path }),
+        entry.canRemove, row == nil || row == entry else {
         error = InstanceText.changedInstance
         return
       }
       do {
-        try await change(entry, "\(entry.isolatedName) · \(entry.identifier(in: entries))")
+        try await change(entry, entry.managementName(in: entries))
       } catch {
         self.error = error.localizedDescription
       }
@@ -664,23 +664,27 @@ final class RuntimeManager: NSObject, ObservableObject {
 
   private(set) var removingInstance = false
 
-  func removeInstance(_ entry: InstanceEntry, tools: InstanceTools, library: LibraryModel) async throws {
-    guard let id = entry.instance, phase == .stopped, selectingInstance,
+  func removeInstance(
+    _ entry: InstanceEntry, tools: InstanceTools, confirmed: InstanceState, library: LibraryModel
+  ) async throws {
+    guard phase == .stopped, selectingInstance,
       settings.mode == .managed, imageSetup?.installing != true,
       !updates.busy, !updates.flow.isGoingBack
     else { return }
     removingInstance = true
     // Keep the Match this Mac switches from writing the old choices back.
-    let selected = settings.selection?.id == id
+    let selected = entry.instance != nil && settings.selection?.id == entry.instance
     if selected { hostState.select(nil) }
     defer {
       if selected { selectHostState() }
       removingInstance = false
       replyToQuit(true)
     }
-    try await Task.detached(priority: .userInitiated) { try tools.remove(entry) }.value
+    try await Task.detached(priority: .userInitiated) { try tools.remove(entry, confirmed: confirmed) }.value
     // From here on the instance is in the Trash, even if a launcher can't move.
     error = nil
+    // Launchers and in-memory sharing choices belong to the live path.
+    guard let id = entry.instance else { return }
     camera.forget(id)
     location.forget(id)
     if settings.selection?.id == id { await selectAfterRemoval(of: id) }

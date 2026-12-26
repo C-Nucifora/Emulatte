@@ -36,19 +36,15 @@ extension LibraryModel {
 
   func removeInstanceFromList(_ row: InstanceEntry?) {
     session.manageInstance(row: row) { [self] entry, name in
-      claimLaunchers()
-      guard launcherLock != nil else {
-        throw PlayerError("Emulatte couldn’t lock the app launchers. Close any other copy of Emulatte and try again.")
+      if entry.instance != nil {
+        claimLaunchers()
+        guard launcherLock != nil else {
+          throw PlayerError("Emulatte couldn’t lock the app launchers. Close any other copy of Emulatte and try again.")
+        }
       }
       let requested = session.settings
       let (tools, state) = try await Task.detached(priority: .userInitiated) {
-        // The picker may still be on New Android, without an image folder.
-        // Validate the engine for this row without changing the saved selection.
-        guard let id = entry.instance else { throw PlayerError(InstanceText.changedInstance) }
-        var checking = requested
-        checking.images = nil
-        checking.selection = InstanceSelection(id: id)
-        guard let tools = try? checking.instanceTools() else {
+        guard let tools = try? requested.removalTools() else {
           throw PlayerError(InstanceText.cannotCheckRemoval)
         }
         return (tools, try tools.checkRemoval(entry))
@@ -65,7 +61,7 @@ extension LibraryModel {
         Self.confirmRemoval(entry, named: name, detail: detail),
         session.settings == requested
       else { return }
-      try await session.removeInstance(entry, tools: tools, library: self)
+      try await session.removeInstance(entry, tools: tools, confirmed: state, library: self)
     }
   }
 
