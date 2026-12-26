@@ -17,6 +17,7 @@ final class GetApps: ObservableObject {
   @Published var reopened = false
   @Published private(set) var download = Download.idle
   private var task: Task<Void, Never>?
+  var downloadID: Int? { task == nil ? nil : attempt }
   /// Tells the current download's reports from those of a cancelled one.
   private var attempt = 0
 
