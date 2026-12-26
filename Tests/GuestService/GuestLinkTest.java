@@ -1,5 +1,7 @@
 package org.local.emulatte.guest;
 
+import android.net.InetAddresses;
+
 import java.nio.file.Files;
 import java.nio.file.Path;
 
@@ -17,6 +19,8 @@ final class GuestLinkTest {
     }
 
     public static void main(String[] args) throws Exception {
+        // A stricter double would hide a missing check in GuestLink.
+        InetAddresses.parseNumericAddress("1::01.2.3.4");
         int line = 0;
         for (String row : Files.readAllLines(Path.of(args[0]))) {
             line++;
