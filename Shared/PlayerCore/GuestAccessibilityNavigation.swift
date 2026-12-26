@@ -30,7 +30,7 @@ package struct GuestAccessibilityNavigation: Equatable, Sendable {
     if isHeading {
       // Keep the control's own name. Never use an editor's contents as a heading.
       let text = node.role == .text || node.role == .heading ? node.value : nil
-      heading = [text, node.label].compactMap { $0 }.first { !$0.allSatisfy(\.isWhitespace) }
+      heading = [text, node.displayLabel].compactMap { $0 }.first { !$0.allSatisfy(\.isWhitespace) }
       // Legacy headings already use AXHeading. Only add the custom rotor
       // when the guest supplies a heading flag, then include both kinds.
       if node.heading == true { hasHeadings = true }

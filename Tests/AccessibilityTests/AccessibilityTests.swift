@@ -707,6 +707,23 @@ struct AccessibilityTests {
     #expect(window.rotor(rotor, resultFor: search) == nil)
   }
 
+  @Test func readsTheContainerTitleWhenAnUnnamedGroupChanges() throws {
+    let tree = makeTree()
+    func group(_ title: String) -> String {
+      """
+      {"id":1,"role":"group","bounds":[0,0,80,20],"children":[],"containerTitle":"\(title)"}
+      """
+    }
+    tree.apply(try snapshot(group("Inbox")))
+    let item = try #require(tree.roots.first as? AndroidElement)
+    #expect(item.accessibilityLabel() == "Inbox")
+    var changed = false
+    tree.post = { _, name in if name == .titleChanged { changed = true } }
+    tree.apply(try snapshot(group("Sent"), seq: 2))
+    #expect(changed)
+    #expect(item.accessibilityLabel() == "Sent")
+  }
+
   @Test func mapsTablesRangesAndState() throws {
     let tree = makeTree()
     tree.apply(
