@@ -121,6 +121,21 @@ class DeviceTests(unittest.TestCase):
                 guest.call("notifications.dismiss", id=token)
             self.assertEqual(expired.exception.code, "stale")
 
+    def test_language_page_belongs_to_one_app(self):
+        self.start()
+        guest = Guest(self.root, timeout=1)
+        package = self.sim.app["package"]
+        self.assertTrue(guest.call("app.info", package=package)["languageSettings"])
+        guest.call("app.settings", package=package, page="language", display=0)
+        with self.assertRaises(Rejected):
+            guest.call("app.settings", package=package, page="languages", display=0)
+        with self.assertRaises(Rejected):
+            guest.call("settings.open", page="language", display=0)
+        self.sim.locked = True
+        with self.assertRaises(Rejected) as locked:
+            guest.call("app.settings", package=package, page="language", display=0)
+        self.assertEqual(locked.exception.code, "locked")
+
     def test_every_operation_and_lock_rule(self):
         self.start()
         apk = self.root / "test.apk"

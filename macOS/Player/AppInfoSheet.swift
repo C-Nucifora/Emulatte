@@ -116,6 +116,9 @@ struct AppInfoSheet: View {
       Divider()
       HStack {
         Button("Android App Settings") { show(.app(app.package)) }
+        if info.languageSettings == true {
+          Button("Language…") { show(.language(app.package)) }
+        }
         Button("Clear Data…") { show(.storage(app.package)) }
       }
       .disabled(!session.ready)

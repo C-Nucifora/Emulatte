@@ -78,7 +78,8 @@ final class RequestHandler {
             }
             case "app.stop" -> AppControl.stop(mContext, requireString(request, "package"));
             case "app.settings" -> mSettingsPages.openApp(
-                    requireString(request, "package"), requireInteger(request, "display"));
+                    requireString(request, "package"), requireInteger(request, "display"),
+                    request.opt("page"));
             case "app.clear.request" -> mSettingsPages.openStorage(
                     requireString(request, "package"), requireInteger(request, "display"));
             case "settings.open" -> mSettingsPages.openPage(

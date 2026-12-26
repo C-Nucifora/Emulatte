@@ -50,6 +50,7 @@ extension LibraryModel {
   enum AndroidPage {
     case settings(GuestSettingsPage)
     case app(String)
+    case language(String)
     case storage(String)
   }
 
@@ -72,6 +73,8 @@ extension LibraryModel {
           try await record.guest.openSettings(page, display: 0)
         case .app(let package):
           try await record.guest.openAppSettings(package: package, display: 0)
+        case .language(let package):
+          try await record.guest.openAppLanguage(package: package, display: 0)
         case .storage(let package):
           try await record.guest.requestClearData(package: package, display: 0)
         }
@@ -80,6 +83,7 @@ extension LibraryModel {
         let title = switch page {
         case .settings: "Couldn’t open Android Settings"
         case .app: "Couldn’t open app settings"
+        case .language: "Couldn’t open language settings"
         case .storage: "Couldn’t open storage settings"
         }
         reportAppError(error, title: title)

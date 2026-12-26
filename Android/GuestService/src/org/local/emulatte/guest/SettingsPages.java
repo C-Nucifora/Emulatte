@@ -5,7 +5,6 @@ import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
-import android.provider.Settings;
 
 /**
  * Opens pages of Android's settings app on a display, for the user to act in. A reply only means that
@@ -24,9 +23,8 @@ final class SettingsPages {
         mDisplays = displays;
     }
 
-    /** Android's own details page for one app. */
-    void openApp(String name, long display) throws RequestException {
-        open(appPage(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, name), display);
+    void openApp(String name, long display, Object page) throws RequestException {
+        open(appPage(ManageRules.appSettingsAction(page), name), display);
     }
 
     /**

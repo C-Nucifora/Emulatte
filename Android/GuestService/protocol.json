@@ -48,7 +48,7 @@
     },
     "app.info": {
       "request": {"package": "string"},
-      "reply": {"label": "string", "versionName": "string", "versionCode": "integer", "installed": "integer", "updated": "integer", "targetSdk": "integer", "minSdk": "integer", "system": "boolean", "enabled": "boolean", "activities": [{"activity": "string", "label": "string"}], "permissions": [{"name": "string", "granted": "boolean"}], "storage?": {"appBytes": "integer", "dataBytes": "integer", "cacheBytes": "integer"}},
+      "reply": {"label": "string", "versionName": "string", "versionCode": "integer", "installed": "integer", "updated": "integer", "targetSdk": "integer", "minSdk": "integer", "system": "boolean", "enabled": "boolean", "languageSettings?": "boolean", "activities": [{"activity": "string", "label": "string"}], "permissions": [{"name": "string", "granted": "boolean"}], "storage?": {"appBytes": "integer", "dataBytes": "integer", "cacheBytes": "integer"}},
       "codes": ["not_installed"],
       "lock": "any"
     },
@@ -58,7 +58,7 @@
       "lock": "unlocked"
     },
     "app.settings": {
-      "request": {"package": "string", "display": "integer"},
+      "request": {"package": "string", "display": "integer", "page?": "string"},
       "codes": ["locked", "not_installed"],
       "lock": "unlocked"
     },
