@@ -91,7 +91,7 @@ Right-click an app in **Applications** and choose **Get Info** to check its perm
 
 ## Check two windows
 
-1. Launch [Markor](https://github.com/gsantner/markor/releases) (`net.gsantner.markor`) and [Cromite](https://github.com/uazo/cromite/releases) (`org.cromite.cromite`) from **Applications**. Expect separate Dock icons and windows. Resize one and check click accuracy in both.
+1. Double-click [Markor](https://github.com/gsantner/markor/releases) (`net.gsantner.markor`) and [Cromite](https://github.com/uazo/cromite/releases) (`org.cromite.cromite`) from **Applications**. Expect separate Dock icons and windows. Resize one and check click accuracy in both.
 2. Save `https://example.org/` in Markor. Open it in Cromite from the note preview. Record which window shows the URL. Markor's window keeps its Dock icon even if it shows Cromite.
 3. Switch away and back with Cmd-Tab. Click inside before typing because Android shares one keyboard. Copy the URL with Cmd-C, choose **File > Back** and record where you land. Paste in Markor with Cmd-V. Verify that the URL appears in the note. While clipboard sync is off, the Mac clipboard stays unchanged.
 4. Copy plain text in Markor. Choose **Edit > Copy Android Text to Mac Clipboard** and paste on the Mac. Copy different text on the Mac, click inside Markor, choose **Edit > Copy Mac Text to Android Clipboard** and paste. Then turn on **Sync plain text** in **Sharing**. Copy text in another Mac app, click inside Markor and paste without using the menu. Copy text in Markor and paste it on the Mac. Switch to a Mac app and wait a second. Check that new Android clips leave the Mac clipboard unchanged.
