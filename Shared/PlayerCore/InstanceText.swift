@@ -108,10 +108,14 @@ public enum InstanceText {
   }
 
   static let oldFolder =
-    "Emulatte can’t use this folder. It has an older layout or contains damaged files."
+    "Emulatte can’t use this folder. It has an older layout."
 
-  package static func selectionFailure(_ reason: String, usage: InstanceStorage?) -> String {
-    "\(reason) \(spaceUsed(usage)) In Android Runtime, click Manage Instances to show this folder in the Finder. When Android has stopped, you can move the folder to the Trash there."
+  package static func selectionFailure(_ failure: Error, usage: InstanceStorage?) -> String {
+    let action = (failure as? PlayerError)?.offersRemoval == true
+      ? "Once Android has stopped, you can also choose Move to Trash."
+      : nil
+    let finder = "In Android Runtime, click Manage Instances, then Show in Finder."
+    return [failure.localizedDescription, spaceUsed(usage), finder, action].compactMap { $0 }.joined(separator: " ")
   }
 
   private static func spaceUsed(_ usage: InstanceStorage?) -> String {

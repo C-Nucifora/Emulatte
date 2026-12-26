@@ -148,9 +148,17 @@ struct InstanceStorageTests {
     let measured = await InstanceStorageReader.usageForRow(entry)
     let usage = try #require(measured)
     #expect(usage.total.apparent >= 65536)
-    let explanation = InstanceText.selectionFailure(InstanceText.oldFolder, usage: usage)
+    let old = PlayerError(InstanceText.oldFolder, offersRemoval: true)
+    let explanation = InstanceText.selectionFailure(old, usage: usage)
     #expect(explanation.contains(usage.summary) && explanation.contains("Manage Instances"))
     #expect(explanation.contains("Finder") && explanation.contains("Trash"))
+    for reason in [InstanceText.engineTooOld, InstanceText.cannotStart(.newLayout),
+                   InstanceText.cannotStart(.damaged(reason: "disks")), "The engine is not configured."] {
+      let message = try #require(reason)
+      let text = InstanceText.selectionFailure(PlayerError(message), usage: usage)
+      #expect(text.contains(message) && text.contains("Show in Finder"))
+      #expect(!text.contains("Trash"))
+    }
     let question = InstanceText.removal(kind: .oldLayout, usage: usage, entry: entry)
     #expect(question.contains(usage.summary) && question.contains("older layout"))
     #expect(question.contains(InstanceRecord.setAsideName))
