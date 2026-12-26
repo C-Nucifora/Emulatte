@@ -243,7 +243,7 @@ Choosing the same image folder again keeps the selected instance. To try a fresh
 
 ## Results from 26 December 2026
 
-An agent used the packaged app's windows on an M3 Pro with 36 GB of memory and macOS 27.0.1. It chose the developer engine, renderer and development image folder through the app's file panels and created a 64 GiB instance. See the [six faults from this run](../README.md#26-december-2026-on-a-mac).
+An agent used the packaged app's windows on an M3 Pro with 36 GB of memory and macOS 27.0.1. It chose the developer engine, renderer and development image folder through the app's file panels and created a 64 GiB instance. See the [five faults from this run](../README.md#26-december-2026-on-a-mac).
 
 The owner was using the Mac throughout. Load averages ranged from 5 to 82, so these timings are rough.
 
