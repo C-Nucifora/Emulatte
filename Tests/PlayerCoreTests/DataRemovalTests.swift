@@ -208,7 +208,7 @@ struct DataRemovalTests {
       let rewrites = [
         PlayerData.Domain.preferences.url(id, in: paths.library),
         PlayerData.Domain.state.url(id, in: paths.library).appending(component: "windows.plist"),
-        paths.gpu.appending(component: "pipeline"),
+        paths.cache.appending(component: "system.db"),
         paths.placement(id),
       ]
       for file in rewrites { try write(file) }
@@ -231,6 +231,7 @@ struct DataRemovalTests {
       try write(app.appending(component: "Info.plist"), data: PropertyListSerialization.data(
         fromPropertyList: ["CFBundleIdentifier": id], format: .binary, options: 0))
       for file in [app.appending(component: "icon.icns"), paths.controls.appending(component: "com.app.json"),
+        paths.gpu.appending(component: "pipeline"), paths.installers.appending(path: "app/part"),
         store.directory(record.id).appending(component: "userdata.img")] {
         try write(file)
         let plan = try paths.preview()
@@ -274,8 +275,11 @@ struct DataRemovalTests {
       }
       let photo = paths.gpu.appending(component: "new.png")
       try write(photo, data: Data())
-      #expect(throws: PlayerData.Removal.Review.self) {
-        try plan.confirm { try paths.preview() }
+      do {
+        _ = try plan.confirm { try paths.preview() }
+        Issue.record("Accepted a new file")
+      } catch PlayerData.Removal.Review.changed(let changed) {
+        #expect(changed?.path == photo.path)
       }
       #expect(files.fileExists(atPath: photo.path))
     }
