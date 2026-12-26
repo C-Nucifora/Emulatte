@@ -240,7 +240,12 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     obs.delivered_tap(driver, plum, 6, "command")
     wait("Placement undo restored the draft",
          lambda: obs.command_state(tool, plum, "Edit", "Redo") == "enabled off")
-    tool("click", plum, "Tap")
+    before = wait("Tap selection before the click", lambda: tool("button-selection", plum, "Tap"))
+    with obs.pressed(tool, "click", plum, "Tap") as uncertain:
+        if uncertain and before != "unselected":
+            raise RuntimeError(f"Cannot prove a new Tap selection from {before}")
+        if before != "unsupported":
+            wait("Tap selected before Command-Delete", lambda: tool("button-selection", plum, "Tap") == "selected")
     obs.delivered_tap(driver, plum, 51, "command")
     wait("Command-Delete removed Tap", lambda: placing(with_tap=False))
     obs.delivered_tap(driver, plum, 6, "command")
@@ -289,8 +294,8 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     obs.delivered_tap(driver, plum, 1, "command")
     wait("Command-S restored the original target", lambda: saved_tap() == original
          and obs.command_state(tool, plum, "Edit", "Redo") == "enabled off")
-    tool("click", plum, "Done editing game controls")
-    wait("Done closed placement", lambda: display_focus("Plum") and "Combo step 1" not in buttons())
+    with obs.pressed(tool, "click", plum, "Done editing game controls"):
+        wait("Done closed placement", lambda: display_focus("Plum") and "Combo step 1" not in buttons())
     require_state("Placement saves kept mapping off",
                   lambda: obs.command_state(tool, plum, "Game", "Enable Game Controls"), "enabled off")
     tool("command", plum, "Game", "Enable Game Controls")
@@ -333,13 +338,16 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     wait("Macro on the canvas", lambda: "Combo step 1" in buttons(presence=True))
     wait("Place in Game available before recording",
          lambda: tool("button-state", pid, "Place in Game…") == "enabled")
-    tool("click", pid, "Combo step 1")
-    wait("Macro inspector", lambda: "Record macro" in buttons(presence=True))
+    inspector = wait("Inspector before selecting Combo", buttons)
+    with obs.pressed(tool, "click", pid, "Combo step 1") as uncertain:
+        if uncertain and "Record macro" in inspector:
+            raise RuntimeError("The macro inspector was already open")
+        wait("Macro inspector", lambda: "Record macro" in buttons(presence=True))
     wait("Editor covered Plum", lambda: covered(opening))
     recording = len(events())
-    tool("click", pid, "Record macro")
-    wait("Recording in Plum", lambda: "Stop recording" in buttons(presence=True))
-    wait("Plum subscribed for recording", lambda: uncovered(recording))
+    with obs.pressed(tool, "click", pid, "Record macro"):
+        wait("Recording in Plum", lambda: "Stop recording" in buttons(presence=True))
+        wait("Plum subscribed for recording", lambda: uncovered(recording))
     # Recording replaces Waiting for Android only when the input size is back.
     location = wait("Recording ready for touches", lambda: hid("text-point", pid, "Recording"))
     # This SwiftUI button updates a moment after recording starts.
@@ -371,17 +379,19 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
         pointer("up", end)
     expect("Recorded drag ended", contact(end), lift)
     stopping = len(events())
-    tool("click", pid, "Stop recording")
-    wait("Swipe in the editor", lambda: "End of Combo step 3" in buttons(presence=True))
-    wait("Editor covered Plum after recording", lambda: covered(stopping))
-    tool("click", pid, "Save")
+    with obs.pressed(tool, "click", pid, "Stop recording"):
+        wait("Swipe in the editor", lambda: "End of Combo step 3" in buttons(presence=True))
+        wait("Editor covered Plum after recording", lambda: covered(stopping))
 
     def saved_steps():
         controls = json.loads(profile.read_text())["controls"]
         steps = next(c["steps"] for c in controls if c["id"] == "combo")
         return steps if len(steps) == 3 else None
 
-    steps = wait("Saved macro", saved_steps)
+    if saved_steps():
+        raise RuntimeError("Macro saved before Save")
+    with obs.pressed(tool, "click", pid, "Save"):
+        steps = wait("Saved macro", saved_steps)
     if [s["type"] for s in steps] != ["tap", "wait", "swipe"] or any(
             s["duration"] <= 0 for s in steps):
         raise RuntimeError(f"Unexpected recorded steps {steps}")
@@ -555,8 +565,14 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
              lambda: obs.command_state(tool, pid, "Edit", command) == "enabled off")
 
     obs.observe(wait, "Editor shows the saved control", canvas, bool)
-    tool("click", pid, "Tap")
-    wait("Label is enabled", lambda: hid("label-ready", pid) == "ready")
+    # Only live placement marks a selected handle. In the editor a selection
+    # enables Delete and puts the control's label in the inspector.
+    before = wait("Delete before selecting Tap", lambda: tool("button-state", pid, "Delete"))
+    with obs.pressed(tool, "click", pid, "Tap") as uncertain:
+        if uncertain and before != "disabled":
+            raise RuntimeError("A control was already selected")
+        wait("Label is enabled", lambda: hid("label-ready", pid) == "ready"
+             and tool("button-state", pid, "Delete") == "enabled")
     hid("label-focus", pid)
     wait("Label has focus", lambda: hid("label-text", pid) == "Tap")
     hid("label-caret", pid)
@@ -572,8 +588,8 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
         wait("Command-Delete kept both sides", lambda: hid("label-text", pid) == "Tp")
         obs.delivered_tap(driver, pid, 6, "command")
         wait("Field Undo restored the selection text", lambda: hid("label-text", pid) == "Tap")
-    tool("click", pid, "Delete")
-    check_history("Deleted the control", False)
+    with obs.pressed(tool, "click", pid, "Delete"):
+        check_history("Deleted the control", False)
     tool("command", pid, "Edit", "Undo")
     check_history("Edit > Undo restored the control", True)
     tool("command", pid, "Edit", "Redo")

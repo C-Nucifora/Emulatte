@@ -21,8 +21,9 @@ func isObservation() -> Bool {
   let args = CommandLine.arguments
   switch args[1] {
   case "state", "inspect", "app-grid", "buttons", "texts", "enabled-button", "bar", "status",
-    "instance-state", "toggle-state", "sheets", "row-state", "button-state", "name-value",
-    "full-screen-state", "window-texts", "focused-window", "library-visible": return true
+    "instance-state", "toggle-state", "sheets", "row-state", "button-state", "button-selection",
+    "name-value", "alert-ready", "full-screen-state", "window-texts", "focused-window",
+    "library-visible": return true
   case "instance": return args.count == 3
   case "hid":
     return ["focused", "focus-info", "button-point", "text-point", "selected-app",
@@ -99,7 +100,7 @@ func attribute(_ element: AXUIElement, _ key: String, required: Bool = false) ->
       unavailable([error])
     }
   }
-  return result
+  return status == .success ? result : nil
 }
 
 func appWindows(_ pid: pid_t) -> [AXUIElement] {
@@ -164,6 +165,56 @@ func find(_ elements: [AXUIElement], matching test: (AXUIElement) -> Bool) -> AX
 func isSearchField(_ element: AXUIElement, role: String?) -> Bool {
   role == "AXSearchField" || (role == kAXTextFieldRole
     && attribute(element, kAXSubroleAttribute) as? String == "AXSearchField")
+}
+
+func buttonTarget(_ pid: pid_t, title: String, direct: Bool, message: String?) -> AXUIElement? {
+  func enabled(_ element: AXUIElement) -> Bool {
+    buttonLabels(element)?.contains(title) == true
+      && attribute(element, kAXEnabledAttribute) as? Bool == true
+  }
+
+  for window in appWindows(pid) {
+    // A confirmation must belong to the window with the question.
+    if let message, find([window], matching: {
+      attribute($0, kAXRoleAttribute) as? String == kAXStaticTextRole
+        && attribute($0, kAXValueAttribute) as? String == message
+    }) == nil { continue }
+    if direct {
+      if let button = children(window).first(where: enabled) { return button }
+    } else if let button = find([window], matching: enabled) {
+      return button
+    }
+  }
+  return nil
+}
+
+func waitForButton(_ command: String, pid: pid_t, title: String, message: String?) -> AXUIElement {
+  let deadline = Date(timeIntervalSinceNow: 10)
+  repeat {
+    if let button = buttonTarget(pid, title: title, direct: command == "press", message: message) {
+      return button
+    }
+    Thread.sleep(forTimeInterval: 0.1)
+  } while Date() < deadline
+  let found = appWindows(pid).flatMap { buttonNames($0) }
+  fail("No enabled button \(title) for \(command) in pid \(pid): \(found)")
+}
+
+// AppKit can handle a press before returning an error. Never dispatch it in a lookup loop.
+func pressButton(_ command: String, pid: pid_t, title: String, message: String?) {
+  let button = waitForButton(command, pid: pid, title: title, message: message)
+  if command == "open-dialog" { AXUIElementSetMessagingTimeout(button, 0.5) }
+  let result = AXUIElementPerformAction(button, kAXPressAction as CFString)
+  let detail = "AXPress \(command) pid \(pid) \(String(reflecting: title)) returned \(result.rawValue)"
+  FileHandle.standardError.write(Data((detail + "\n").utf8))
+  switch result {
+  case .success: return
+  case .cannotComplete, .attributeUnsupported:
+    // Only a caller that observes the effect can accept this result.
+    print(detail)
+    exit(2)
+  default: exit(1)
+  }
 }
 
 func buttonNames(_ element: AXUIElement, skipSearch: Bool = false) -> [String] {
@@ -810,12 +861,20 @@ case "buttons":
   let windows = appWindows(pid_t(args[2])!)
   let library = args.count == 4 && args[3] == "library"
   try printList { windows.flatMap { buttonNames($0, skipSearch: library) } }
-case "enabled-button", "button-state":
+case "enabled-button", "button-state", "button-selection":
   if let button = find(
     appWindows(pid_t(args[2])!),
     matching: {
       buttonLabels($0)?.contains(args[3]) == true
     }) {
+    if args[1] == "button-selection" {
+      if let selected = attribute(button, kAXSelectedAttribute) as? Bool {
+        print(selected ? "selected" : "unselected")
+      } else {
+        print("unsupported")
+      }
+      exit(0)
+    }
     guard let enabled = attribute(button, kAXEnabledAttribute, required: true) as? Bool else { unavailable() }
     if args[1] == "button-state" || enabled { print(enabled ? "enabled" : "disabled") }
   }
@@ -1112,21 +1171,12 @@ case "open":
   }
   RunLoop.main.run(until: Date(timeIntervalSinceNow: 20))
   fail("Launch Services did not answer in 20 seconds")
-case "press":
-  let pid = pid_t(args[2])!
-  let deadline = Date(timeIntervalSinceNow: 10)
-  repeat {
-    for window in appWindows(pid) {
-      if let button = children(window).first(where: { buttonLabels($0)?.contains(args[3]) == true }),
-        press(button) == .success
-      {
-        exit(0)
-      }
-    }
-    Thread.sleep(forTimeInterval: 0.1)
-  } while Date() < deadline
-  let found = appWindows(pid).map { "\(title($0)): \(children($0).map(title))" }
-  fail("No button \(args[3]) in \(found)")
+case "alert-ready":
+  if buttonTarget(pid_t(args[2])!, title: args[3], direct: true, message: args[4]) != nil {
+    print("ready")
+  }
+case "press", "click", "open-dialog":
+  pressButton(args[1], pid: pid_t(args[2])!, title: args[3], message: args.count > 4 ? args[4] : nil)
 case "frontmost":
   print(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "")
 case "instance-name", "name-value":
@@ -1199,35 +1249,6 @@ case "instance", "instance-state":
   waitForMenuToClose(pid)
 case "dismiss-alert":
   dismissAlert(pid_t(args[2])!, message: args[3], dismiss: args[4])
-case "click", "open-dialog":
-  // A button anywhere in a window, such as one in a form. It has to be enabled.
-  let pid = pid_t(args[2])!
-  func find(_ element: AXUIElement) -> AXUIElement? {
-    if buttonLabels(element)?.contains(args[3]) == true,
-      attribute(element, kAXEnabledAttribute) as? Bool != false
-    {
-      return element
-    }
-    for child in children(element) {
-      if let found = find(child) { return found }
-    }
-    return nil
-  }
-  let deadline = Date(timeIntervalSinceNow: 10)
-  repeat {
-    for window in appWindows(pid) {
-      if let button = find(window) {
-        if args[1] == "open-dialog" { AXUIElementSetMessagingTimeout(button, 0.5) }
-        let result = press(button)
-        // AppKit can leave the press pending until the modal alert closes.
-        if result == .success || (args[1] == "open-dialog" && result == .cannotComplete) {
-          exit(0)
-        }
-      }
-    }
-    Thread.sleep(forTimeInterval: 0.1)
-  } while Date() < deadline
-  fail("No enabled button \(args[3]) in \(appWindows(pid).flatMap { buttonNames($0) })")
 case "colour":
   // The middle of a captured window. Black means that it has no picture.
   guard let image = NSImage(contentsOfFile: args[2]), let data = image.tiffRepresentation,

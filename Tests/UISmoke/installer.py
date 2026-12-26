@@ -3,7 +3,7 @@
 import json
 from pathlib import Path
 
-from observations import observe
+from observations import observe, pressed
 
 FIXTURES = Path(__file__).resolve().parents[1] / "Fixtures/bundletool-1.18.3"
 PACKAGE = "org.example.emulatte.fixture"
@@ -45,29 +45,30 @@ def review(manager, tool, wait, texts, simulator):
              and "Show Android System" in buttons(presence=True))
 
     def install():
-        wait("Android System closed before install", closed)
+        wait("Android System closed before install", lambda: closed()
+             and not any("The transfer will start over." in t for t in texts("manager")))
         simulator.call("test.installLock", locked=True)
-        tool("click", manager, "Install…")
-        wait("Locked install refused before a question",
-             lambda: closed() and ready(False)
-             and any("The transfer will start over." in t for t in texts("manager", presence=True)))
+        with pressed(tool, "click", manager, "Install…"):
+            wait("Locked install refused before a question",
+                 lambda: closed() and ready(False)
+                 and any("The transfer will start over." in t for t in texts("manager", presence=True)))
         simulator.call("test.installLock", locked=False)
 
-        tool("click", manager, "Install…")
-        pending()
+        with pressed(tool, "click", manager, "Install…"):
+            pending()
         simulator.call("test.confirmInstall", confirm=False)
         wait("Android declined and the installer released the window",
              lambda: closed() and ready(False)
              and "Installation was cancelled in Android." in texts("manager", presence=True))
 
-        tool("click", manager, "Install…")
-        pending()
+        with pressed(tool, "click", manager, "Install…"):
+            pending()
         tool("close", manager, "Android System")
         wait("Installer offers to reopen the pending question",
              lambda: closed() and "Show Android System" in buttons(presence=True)
              and any(t.startswith("Reopen Android System") for t in texts("manager", presence=True)))
-        tool("click", manager, "Show Android System")
-        pending()
+        with pressed(tool, "click", manager, "Show Android System"):
+            pending()
         simulator.call("test.confirmInstall", confirm=True)
         wait("Installed", lambda: "Installed" in texts("manager", presence=True) and not closed())
         # A window reopened by hand belongs to the person after installation.
@@ -79,5 +80,5 @@ def review(manager, tool, wait, texts, simulator):
         wait(f"Installer reviewed {name}", lambda: ready(blocked))
         if not blocked:
             install()
-        tool("click", manager, "Remove")
-        wait(f"Installer removed {name}", empty)
+        with pressed(tool, "click", manager, "Remove"):
+            wait(f"Installer removed {name}", empty)

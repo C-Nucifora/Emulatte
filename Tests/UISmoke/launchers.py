@@ -192,8 +192,8 @@ def walk(driver, program, output, home, stack):
     launch("other", first, LIME)
     ask_to_replace("other", "Android 2", before, "Lime")
     # The question is a sheet of the waiting window.
-    tool("click", running["first"].pid, "Stop and Open")
-    observe("The second instance stops", active, lambda name: name != second)
+    with obs.pressed(tool, "click", running["first"].pid, "Stop and Open"):
+        observe("The second instance stops", active, lambda name: name != second)
     running["first"].kill()
     ended("first", killed=True)
     observe("The switch finishes without its launcher", active, lambda name: name == first)
@@ -210,8 +210,8 @@ def walk(driver, program, output, home, stack):
     observe("Its window is on screen", lambda: obs.windows(tool, running["again"].pid),
             lambda rows: rows[0]["count"] == 1 and rows[0]["title"] == "Plum")
     tool("menu", manager, "Stop Android")
-    tool("press", manager, "Stop Android")
-    observe("Android stopped again", active, lambda name: name == "")
+    with obs.pressed(tool, "press", manager, "Stop Android"):
+        observe("Android stopped again", active, lambda name: name == "")
     ended("again")
     ended("other")
     shutil.rmtree(support / "Instances" / second)
@@ -223,15 +223,15 @@ def walk(driver, program, output, home, stack):
     start("copy", copy / "Contents/MacOS/PlayerLauncher")
     observe("A copied launcher says so", lambda: texts("copy"),
             lambda shown: any("was copied or moved" in text for text in shown))
-    tool("press", running["copy"].pid, "OK")
-    ended("copy")
+    with obs.pressed(tool, "press", running["copy"].pid, "OK"):
+        ended("copy")
     observe("The original launcher is still there", leftover.exists, bool)
     launch("removed", second)
     observe("A removed instance's launcher says so", lambda: texts("removed"),
             lambda shown: any("was removed or set aside" in text for text in shown))
-    tool("press", running["removed"].pid, "Move to Trash")
-    observe("It removed itself", leftover.exists, lambda there: there is False)
-    ended("removed")
+    with obs.pressed(tool, "press", running["removed"].pid, "Move to Trash"):
+        observe("It removed itself", leftover.exists, lambda there: there is False)
+        ended("removed")
     observe("The other instance keeps its launchers", lambda: launchers(first),
             lambda found: {"Lime", "Plum"} <= found.keys())
     observe("Nothing else started", starts, lambda names: names == [first, second, first])
