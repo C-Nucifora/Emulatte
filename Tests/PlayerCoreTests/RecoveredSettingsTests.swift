@@ -159,13 +159,16 @@ struct RecoveryNoticeTests {
     if conflict {
       let message = try #require((failure as? PlayerError)?.message)
       #expect(message.contains("Go > Go to Folder…"))
-      #expect(message.contains(RecoveredSettings.folder(in: root).path))
+      #expect(message.hasSuffix("\n" + RecoveredSettings.folder(in: root).path))
       if replacement == .saved {
         #expect(message.contains("saved the new Instance.json"))
+        #expect(message.contains("renamed this instance “Android” and reset its other settings and release details."))
+        #expect(message.contains("Your Android apps and data are still there."))
         #expect(!message.contains("couldn’t restore"))
         #expect(store.setting("camera", of: id, fallback: false))
       } else {
         #expect(message.contains("couldn’t restore Instance.json"))
+        #expect(!message.contains("renamed this instance"))
         #expect(try Data(contentsOf: file) == Data([7]))
       }
       #expect(copies.count == 1)

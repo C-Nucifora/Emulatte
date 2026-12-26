@@ -298,10 +298,10 @@ package enum RecoveredSettings {
             current.st_nlink == 1, InstanceRecord.renameExclusively(target, file)
           else {
             let result = sameFolder && replacementMatches()
-              ? "Emulatte saved the new Instance.json. The previous file is in Recovered Settings."
+              ? "Emulatte saved the new Instance.json. " + instanceReset + " The previous file is in Recovered Settings."
               : "Emulatte couldn’t restore Instance.json. Check Recovered Settings before trying again."
             throw ReplacementFailure(cause: PlayerError(
-              result + " In Finder, choose Go > Go to Folder… and enter \(directory.path)."))
+              result + " In Finder, choose Go > Go to Folder… and enter this path.\n\n\(directory.path)"))
           }
           throw ReplacementFailure(cause: error)
         }
@@ -326,10 +326,13 @@ package enum RecoveredSettings {
     }
   }
 
+  private static let instanceReset =
+    "Emulatte renamed this instance “Android” and reset its other settings and release details. Your Android apps and data are still there."
+
   static func moveMessage(for file: URL) -> String {
     var message = "Emulatte moved \(file.lastPathComponent) to Recovered Settings because it was too large to read."
     if file.lastPathComponent == InstanceRecord.fileName {
-      message += " Emulatte renamed this instance “Android” and reset its other settings and release details. Your Android apps and data are still there."
+      message += " " + instanceReset
     }
     return message
   }
