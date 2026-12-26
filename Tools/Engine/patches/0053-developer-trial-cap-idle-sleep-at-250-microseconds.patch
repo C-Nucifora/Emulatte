@@ -1,0 +1,22 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Sat, 26 Dec 2026 20:07:52 +0000
+Subject: [PATCH] developer trial cap idle sleep at 250 microseconds
+
+---
+ engine/hvf/vmm/src/machine.rs | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/engine/hvf/vmm/src/machine.rs b/engine/hvf/vmm/src/machine.rs
+index 45865e2b0e5e59aa4f2561fb16022bdde4d6ed77..369e987c48586f38a227992fca7068ba98a96641 100644
+--- a/engine/hvf/vmm/src/machine.rs
++++ b/engine/hvf/vmm/src/machine.rs
+@@ -670,7 +670,7 @@ impl Running {
+     /// device interrupt arrives, or 1 ms passes (IPIs are delivered in-kernel).
+     fn wait_for_interrupt(&self, vcpu: &Vcpu) -> Result<(), String> {
+         let control = vcpu.sys_reg(hvf::HV_SYS_REG_CNTV_CTL_EL0).map_err(|e| e.to_string())?;
+-        let mut timeout = Duration::from_millis(1);
++        let mut timeout = Duration::from_micros(250);
+         if control & 1 != 0 && control & 2 == 0 {
+             let compare = vcpu.sys_reg(hvf::HV_SYS_REG_CNTV_CVAL_EL0).map_err(|e| e.to_string())?;
+             let offset = vcpu.vtimer_offset().map_err(|e| e.to_string())?;
