@@ -28,6 +28,15 @@ While Android is stopped, **Android instance** lists the folders that haven't be
 
 Choosing an installed instance saves its UUID and clears the old image path. The engine still takes a positional `IMAGES` argument, so the app passes the instance folder there. If the disks disappear, the app refuses to initialize new ones. A download that has yet to start needs its matching signed package and a separate confirmation to start empty.
 
+## Rename or remove an instance
+
+Stop Android and choose an instance in **Android Runtime**. Both commands also appear in the **Android** menu.
+
+- **Rename Instance…** changes the display name. Enter a different name. Adding or removing spaces alone doesn't count. Two instances can share a name. The picker shows the first eight characters of each UUID, or the full UUID if those characters match.
+- **Remove Instance…** shows the name, ID and space used on this Mac. Return shows the folder in the Finder. Escape cancels. Click **Move to Trash** to move the folder, its apps and its data. If an update is waiting, finish it or go back first. Emulatte selects another compatible instance with disks, or shows setup.
+
+To restore an instance before emptying the Trash, stop Android. In the Finder, open the Trash, select the UUID folder and choose **File > Put Back**. If Put Back isn't available, move the folder back to `~/Library/Application Support/Emulatte/Instances` with its original UUID. Keep any folder already there. Choose the restored instance in **Android Runtime**. Its Mac settings and sharing permissions are gone. Putting back the folder doesn't bring back app launchers or their saved window positions. Emulatte can make launchers again when Android lists its apps.
+
 ## Space on this Mac
 
 Android Runtime shows how much space the selected instance uses. Expand the total to see Android data, system images, the previous version kept for going back and other files. Data disk capacity is the size Android sees. A new 64 GiB disk can take very little space on the Mac.
@@ -93,7 +102,7 @@ try features.save(selection.id)
 
 `InstanceStore.setting(_:of:fallback:)` and `save(_:as:of:)` work by instance UUID. The `features` entry holds the image's feature words, **Return unused memory to this Mac** and the local network choice. The camera uses `camera`.
 
-"Match this Mac", clipboard sharing and location still use app preferences keyed by the instance UUID. These preferences stay behind when an instance is removed.
+After the folder moves to the Trash, Emulatte clears the instance's preferences for Match this Mac, clipboard sharing, location, notifications and accessibility. It also moves launchers and their saved window positions to the Trash when no other instance or attached engine claims them.
 
 Window positions belong to launchers. Emulatte saves them in preferences and in `Window-<bundle-id>.json` under Application Support/Emulatte. Activities of the same package share a game controls file and draft across instances.
 
@@ -102,10 +111,12 @@ Window positions belong to launchers. Emulatte saves them in preferences and in 
 | Lock | Scope | Held |
 | --- | --- | --- |
 | `Manager.lock` in the support folder | The whole Mac account | By the one copy of Emulatte that runs Android, during a download into the shared image store, and in shared mode when moving an instance folder |
-| `Instance.lock` in the instance's folder | One instance | While Android runs from the instance, and during `update`, `update --revert`, setting aside and removal |
+| `Instance.lock` in the instance's folder | One instance | While Android runs from the instance, and during `update`, `update --revert`, renaming, setting aside and removal |
 | `vm.lock` | One instance | By the engine. The app never touches it |
 
-A managed start takes `Manager.lock` and then `Instance.lock` before it asks which disks to start. It releases both when the engine exits. The app still runs one guest at a time. Updates and reverts on a stopped instance take only its own instance lock. Setting aside or trashing a folder also takes a shared hold on `Manager.lock` because earlier versions run Android without `Instance.lock`. The shared store has a separate folder lock while a package is installed or handed to the engine.
+A managed start takes `Manager.lock` and then `Instance.lock` before it asks which disks to start. It releases both when the engine exits. The app still runs one guest at a time. Updates and reverts on a stopped instance take only its own instance lock. Renaming, setting aside or trashing an instance also takes a shared hold on `Manager.lock` because earlier versions run Android without `Instance.lock`. The shared store has a separate folder lock while a package is installed or handed to the engine.
+
+Before removal, the app asks the engine for the state again under both app locks. It refuses to move the folder if the engine reports `held=yes`. With older engines that omit `held`, the app locks cannot detect an engine still running after its manager quit.
 
 State queries name the instance UUID. A passive read can see an update in progress, but only a lock holder may reconcile the record. An install offer names its instance, and a request to go back also names the pending disk number. If the selection changes, an action either finishes on its original target or stops. A late confirmation from a previous boot cannot reach the new one.
 
