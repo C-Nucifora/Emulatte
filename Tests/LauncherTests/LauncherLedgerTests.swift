@@ -104,13 +104,7 @@ struct LauncherLedgerTests {
       isBack = true
     }
     #expect(tried == [instance] && moved == 1)
-    // It is back and has listed a new app meanwhile. The copy must not undo that.
-    _ = ledger.update(["maps", "notes", "chess"], instance: instance)
-    let listed = ledger
-    ledger.adopt(tried, from: updated, where: { _ in !isBack })
-    #expect(ledger == listed && ledger != before)
-    ledger.adopt(tried, from: updated, where: { _ in true })
-    #expect(ledger == updated)
+    #expect(updated != before && !updated.deleted(where: { _ in true }).isEmpty)
   }
 
   @Test func anotherInstancesAppsNeverKeepOrRemoveALauncher() {

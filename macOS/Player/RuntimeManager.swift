@@ -136,6 +136,9 @@ final class RuntimeManager: NSObject, ObservableObject {
   var installing: (() -> AndroidLifecycle.Install?)?
   var transferring: (() -> Bool)?
   var onTermination: ((Bool) -> Void)?
+  /// The person has confirmed a quit and Android has stopped. Only a clean-up is
+  /// left, and nothing may start or change an instance during that.
+  var quitPending = false
   var onPause: ((Bool) -> Void)?
   var onRejectedLauncher: ((NSRunningApplication, URL) -> Void)?
   var onAcceptedLauncher: ((URL) -> Void)?
@@ -454,6 +457,10 @@ final class RuntimeManager: NSObject, ObservableObject {
       return
     }
     guard let owner = owners[request.pid] else { return }
+    guard !quitPending else {
+      answer(request, success: false)
+      return
+    }
     if held.name == Self.requestSystem {
       showSystem(for: owner, pid: request.pid)
       return
@@ -642,7 +649,7 @@ final class RuntimeManager: NSObject, ObservableObject {
 
   /// The second half. It needs nothing from a launcher.
   private func startSwitched() {
-    guard let (plan, chosen) = prepared, phase == .stopped,
+    guard let (plan, chosen) = prepared, phase == .stopped, !quitPending,
       switcher.active?.stage == .starting
     else { return }
     prepared = nil
@@ -727,7 +734,7 @@ final class RuntimeManager: NSObject, ObservableObject {
   }
 
   var canChangeInstance: Bool {
-    phase == .stopped && switcher.active == nil && !selectingInstance
+    phase == .stopped && switcher.active == nil && !selectingInstance && !quitPending
       && imageSetup?.installing != true
       && !updates.busy && !updates.flow.isGoingBack
   }
@@ -785,7 +792,7 @@ final class RuntimeManager: NSObject, ObservableObject {
 
   func start() {
     // A switch starts its own target.
-    guard phase == .stopped, switcher.active == nil else { return }
+    guard phase == .stopped, switcher.active == nil, !quitPending else { return }
     guard !selectingInstance, imageSetup?.installing != true, !updates.busy else {
       onShowLibrary?()
       failWaitingLaunchers()
