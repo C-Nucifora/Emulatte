@@ -277,26 +277,6 @@ extension InstanceTools {
 }
 
 extension RuntimeConfiguration {
-  /// Probe only owners that have not already supplied a list. An engine
-  /// failure postpones cleanup until the next inventory.
-  package func launcherOwners(listed: Set<String>) throws -> Set<String> {
-    var tools: InstanceTools?
-    return try InstanceStore().launcherOwners(listed: listed) { folder in
-      if tools == nil {
-        var checking = self
-        checking.mode = .managed
-        tools = try checking.removalTools()
-      }
-      guard let tools, tools.features.contains(EngineWord.instanceState) else {
-        throw PlayerError(InstanceText.engineTooOld)
-      }
-      guard let state = try tools.engine.launcherState(of: folder),
-        state.kind != .none, InstanceText.cannotStart(state.kind) == nil else { return false }
-      guard let made = state.boot else { return true }
-      return InstanceText.otherBoot(made: made, now: tools.boot.state, canChooseKey: false) == nil
-    }
-  }
-
   /// Check the configured engine even when no instance or image is selected.
   /// The caller passes the row's actual path to the engine.
   package func removalTools() throws -> InstanceTools? {

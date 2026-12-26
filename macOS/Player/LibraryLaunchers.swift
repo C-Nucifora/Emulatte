@@ -192,10 +192,6 @@ extension LibraryModel {
         }
       }
       guard !Task.isCancelled, record.id == session.record?.id, session.ready else { return }
-      if saved && ledger.needsInventory {
-        _ = await finishRecovery(ledger)
-        guard !Task.isCancelled, record.id == session.record?.id else { return }
-      }
       if case .remove(let removed, let instance) = step, installing == nil,
         refreshState != .refreshing
       {
@@ -251,19 +247,7 @@ extension LibraryModel {
   }
 
   private static var launcherLedger: SavedRecord<LauncherLedger> {
-    .launcherLedger(ledgerKey, requiresAttached: RuntimeLabels.current.development)
-  }
-
-  private func finishRecovery(_ ledger: LauncherLedger) async -> LauncherLedger? {
-    guard ledger.needsInventory else { return ledger }
-    let settings = session.settings
-    guard let owners = try? await Self.offPool({
-      try settings.launcherOwners(listed: ledger.listedOwners)
-    }), !Task.isCancelled, Self.launcherLedger.value == ledger else { return nil }
-    var updated = ledger
-    updated.finishRecovery(managed: owners, requiresAttached: RuntimeLabels.current.development)
-    guard !updated.needsInventory, saveLedger(updated) else { return nil }
-    return updated
+    .launcherLedger(ledgerKey)
   }
 
   @discardableResult
@@ -323,9 +307,7 @@ extension LibraryModel {
   ) async throws {
     let saved = Self.launcherLedger
     if case .missing = saved { return }
-    guard let original = saved.value, let ledger = await finishRecovery(original),
-      !original.needsInventory || ledger.listedOwners.contains(folder.path)
-    else {
+    guard let ledger = saved.value, ledger.canCleanUp(folder.path) else {
       throw PlayerError(
         "The Android instance is in the Trash. Emulatte couldn’t tell which launchers to remove. Review them in ~/Applications/Emulatte.")
     }
@@ -338,7 +320,7 @@ extension LibraryModel {
     }
     // Another list can have arrived for the instance that runs, or for this one
     // if it is back.
-    guard var latest = Self.launcherLedger.value, !latest.needsInventory else { return }
+    guard var latest = Self.launcherLedger.value else { return }
     if isGone { latest.adopt(folder.path, from: updated, since: ledger) }
     saveLedger(latest)
     if !complete { throw PlayerError(LauncherText.leftover) }
@@ -420,7 +402,7 @@ extension LibraryModel {
     }
     // A new list may have named these apps again while removal was in flight.
     guard let updated, !Task.isCancelled, record.id == session.record?.id else { return }
-    guard var latest = Self.launcherLedger.value, !latest.needsInventory else { return }
+    guard var latest = Self.launcherLedger.value else { return }
     latest.adopt(instance, from: updated, since: ledger)
     saveLedger(latest)
   }

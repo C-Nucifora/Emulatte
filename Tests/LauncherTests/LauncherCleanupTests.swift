@@ -295,38 +295,41 @@ struct LauncherCleanupTests {
     #expect(!cleanup.isRunning)
   }
 
-  /// The saved ledger was damaged, and some instances have listed their apps since.
-  /// Clean-up waits until all of them have.
-  @Test func aLedgerThatIsRebuiltPausesTheCleanUp() async throws {
+  @Test func aRebuiltLedgerRetriesOnlyListedOwners() async throws {
     var rebuilt = LauncherLedger(rebuilding: true)
     _ = rebuilt.record(["a/A"], instance: "/gone")
     _ = rebuilt.record(["c/C"], instance: "/kept")
-    let before = rebuilt
-    let left = rebuilt.retryCleanup(where: { $0 == "/gone" }) { _, _ in
-      Issue.record("Moved a launcher during a rebuild")
+    var moved: [String] = []
+    let left = rebuilt.retryCleanup(where: { $0 != "/kept" }) { owner, app in
+      moved.append(owner + " " + app)
     }
-    #expect(left.isEmpty && rebuilt == before)
+    #expect(left == ["/gone"])
+    #expect(moved == ["/gone a/a.A"])
+    #expect(rebuilt.deleted { _ in true } == ["/kept"])
+    #expect(!rebuilt.canCleanUp("/unknown"))
   }
 
-  /// It is damaged while an attempt works from an older copy.
-  @Test func anAttemptNeverWritesIntoARebuiltLedger() async throws {
+  @Test func anAttemptUpdatesOnlyMatchingClaimsAfterDamage() async throws {
     let cleanup = LauncherCleanup()
     let gate = Gate()
-    let saved = Saved(ledger(["a/A"]))
+    var original = ledger(["a/A"])
+    _ = original.record(["b/B"], instance: "/unknown")
+    let saved = Saved(original)
     let running = Task {
       await cleanup.run(
         latest: { saved.ledger },
-        .init(
-          isDeleted: { $0 == "/gone" }, remove: { _, _, _ in gate.pass() }, keep: saved.keep))
+        .init(isDeleted: { _ in true }, remove: { _, _, _ in gate.pass() }, keep: saved.keep))
     }
     try await waitUntil { gate.isReached }
     var rebuilt = LauncherLedger(rebuilding: true)
-    // The same claim as before, so only the rebuild speaks against the result.
     _ = rebuilt.record(["a/A"], instance: "/gone")
-    _ = rebuilt.record(["c/C"], instance: "/kept")
+    _ = rebuilt.record(["c/C", "d/D"], instance: "/kept")
     saved.ledger = rebuilt
     gate.open()
     await running.value
-    #expect(saved.saves == 1 && saved.ledger == rebuilt)
+    var expected = LauncherLedger(rebuilding: true)
+    _ = expected.record(["c/C", "d/D"], instance: "/kept")
+    #expect(saved.saves == 1 && saved.ledger == expected)
+    #expect(!saved.ledger.canCleanUp("/unknown"))
   }
 }
