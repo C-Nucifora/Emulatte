@@ -161,12 +161,14 @@ enum RuntimeChecks {
   static let layerManifest = "avo-layer/VkLayer_avo_native_astc.json"
   static let layerLibrary = "avo-layer/libVkLayer_avo_native_astc.dylib"
 
-  static func engine(_ engine: URL, bundled: BundledRuntime?) throws {
+  static func engine(_ engine: URL, bundled: BundledRuntime?, isRelease: Bool) throws {
     let builtIn = bundled.map { samePath(engine, $0.engine) || samePath(engine, $0.developerEngine) } ?? false
     let failure = PlayerError(
       builtIn
-        ? "The built-in engine is damaged. Reinstall Emulatte."
-        : "Choose a trusted, executable copy of avo-vmm or avo-vmm-dev.")
+        ? "The software that starts Android is damaged. Reinstall Emulatte."
+        : isRelease
+          ? RuntimeLabels.packaged.restore(RuntimeLabels.packaged.support)
+          : "Choose a trusted, executable copy of avo-vmm or avo-vmm-dev.")
     guard engine.isFileURL,
       RuntimeConfiguration.acceptedEngineNames.contains(engine.lastPathComponent),
       FileManager.default.isExecutableFile(atPath: engine.path),
@@ -179,15 +181,19 @@ enum RuntimeChecks {
   }
 
   static func publicKey(_ key: URL, bundled: BundledRuntime?) throws -> Data {
-    if let bundled, let resource = bundled.avbKey, samePath(key, resource) {
+    let builtIn = bundled?.avbKey.map { samePath(key, $0) } == true
+    if builtIn, let bundled {
       guard let path = realPath(key), isInside(path, [bundled.app]) else {
-        throw PlayerError("The built-in Android public key is damaged. Reinstall Emulatte.")
+        throw PlayerError(RuntimeLabels.cannotVerify)
       }
     }
     var info = stat()
     guard key.isFileURL, lstat(key.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
       let data = try? Data(contentsOf: key), !data.isEmpty
-    else { throw PlayerError("Choose a readable Android public key file in Runtime.") }
+    else {
+      throw PlayerError(
+        builtIn ? RuntimeLabels.cannotVerify : "Choose a readable Android public key file in Android Runtime.")
+    }
     return data
   }
 
@@ -221,7 +227,7 @@ enum RuntimeChecks {
     guard let team = try signing.appTeam() else { return }
     for file in files where !signing.isSigned(file, byTeam: team) {
       throw PlayerError(
-        "\(file.lastPathComponent) isn't signed by team \(team), which signed Emulatte. Use the built-in engine and renderer. To use your own, run a development build of Emulatte."
+        "\(file.lastPathComponent) isn’t signed by the developer who signed Emulatte (team \(team)). Reinstall Emulatte."
       )
     }
   }
@@ -248,7 +254,7 @@ enum RuntimeChecks {
       // The loader splits this list at colons. Finder shows one as a slash.
       guard !layers.path.contains(":") else {
         throw PlayerError(
-          "Move Emulatte out of the folder with a slash in its name. The Vulkan loader can't read that path."
+          "Move Emulatte out of the folder with a slash in its name. Android graphics can’t start from that location."
         )
       }
       // The engine adds its own layer folder after these and the loader takes the
@@ -265,13 +271,13 @@ enum RuntimeChecks {
   ) throws -> URL {
     let missing = PlayerError(
       builtIn
-        ? "The built-in renderer is missing \(name). Reinstall Emulatte."
+        ? "Emulatte can’t load the graphics file \(name). Reinstall Emulatte."
         : "The renderer folder is missing \(name).")
     guard let path = realPath(folder.appending(path: name)) else { throw missing }
     guard isInside(path, roots.compactMap { $0 }) else {
       throw PlayerError(
         builtIn
-          ? "The built-in renderer's \(name) links outside Emulatte. Reinstall Emulatte."
+          ? "The graphics file \(name) links outside Emulatte. Reinstall Emulatte."
           : "\(name) in the renderer folder links to a file outside that folder and Emulatte.")
     }
     var info = stat()

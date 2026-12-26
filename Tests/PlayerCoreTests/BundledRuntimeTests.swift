@@ -53,6 +53,27 @@
       }
     }
 
+    @Test func aDamagedPackageDoesNotOfferDeveloperControls() throws {
+      try withFakeApp { fake in
+        let release = FakeSignatures(team: "TEAM123456")
+        var settings = RuntimeConfiguration()
+        settings.images = fake.images
+        let missing = #expect(throws: PlayerError.self) {
+          try settings.validate(bundled: nil, signing: release)
+        }
+        #expect(missing?.message == RuntimeLabels.incomplete)
+
+        try Data().write(to: fake.key)
+        let emptyKey = #expect(throws: PlayerError.self) { try fake.validate(release) }
+        #expect(emptyKey?.message == RuntimeLabels.cannotVerify)
+
+        // No override was saved, so there is no Use Built-in button.
+        try files.moveItem(at: fake.engine, to: fake.engine.deletingLastPathComponent().appending(path: "avo-vmm-dev"))
+        let missingRelease = #expect(throws: PlayerError.self) { try fake.validate(release) }
+        #expect(missingRelease?.message == RuntimeLabels.incomplete)
+      }
+    }
+
     @Test func aDeveloperIDBuildKeepsItsImageChecksAndItsKey() throws {
       try withFakeApp { fake in
         let bundled = try #require(BundledRuntime(app: fake.app))
