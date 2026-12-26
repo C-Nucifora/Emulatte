@@ -86,6 +86,7 @@ final class RuntimeManager: NSObject, ObservableObject {
   @Published private(set) var selectingInstance = false
   @Published private(set) var library: [GuestApp] = []
   @Published private(set) var sdk = 37
+  private(set) var supportsInstallPrompt = false
   @Published private(set) var graphics: String?
   @Published private(set) var gpuHasFrame = false
   @Published private(set) var gpuStallMilliseconds: Int?
@@ -961,8 +962,8 @@ final class RuntimeManager: NSObject, ObservableObject {
 
   /// A guest can restart while vsock is connecting. Only repeat the
   /// read-only startup call, never a user operation such as an install.
-  private func initialLibrary(_ guest: GuestClient) async throws -> (sdk: Int, apps: [GuestApp]) {
-    try await withThrowingTaskGroup(of: (Int, [GuestApp]).self) { group in
+  private func initialLibrary(_ guest: GuestClient) async throws -> GuestClient.Library {
+    try await withThrowingTaskGroup(of: GuestClient.Library.self) { group in
       group.addTask { try await guest.list() }
       group.addTask {
         try await Task.sleep(for: .seconds(10))
@@ -974,8 +975,9 @@ final class RuntimeManager: NSObject, ObservableObject {
     }
   }
 
-  private func replaceLibrary(_ result: (sdk: Int, apps: [GuestApp])) {
+  private func replaceLibrary(_ result: GuestClient.Library) {
     sdk = result.sdk
+    supportsInstallPrompt = result.installPrompt
     var seen = Set<String>()
     library = result.apps.filter { seen.insert($0.id).inserted }
       .sorted { $0.label.localizedStandardCompare($1.label) == .orderedAscending }
@@ -993,7 +995,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     // An install and a manual refresh can request the list at the same time.
     let request = UUID()
     latestRefresh = request
-    let result: Result<(sdk: Int, apps: [GuestApp]), Error>
+    let result: Result<GuestClient.Library, Error>
     do { result = .success(try await record.guest.list()) } catch { result = .failure(error) }
     try Task.checkCancellation()
     guard record.id == self.record?.id, request == latestRefresh else { throw CancellationError() }

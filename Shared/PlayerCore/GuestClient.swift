@@ -12,6 +12,7 @@ public enum GuestError: LocalizedError, Sendable {
   case gameDataRefused
   /// The guest service is allowed, but started before it was.
   case gameDataNeedsRestart
+  case installAborted
   case logCooldown
   case rejected(String)
 
@@ -25,6 +26,7 @@ public enum GuestError: LocalizedError, Sendable {
     case .gameDataRefused:
       "Allow Emulatte Guest Service to install unknown apps, then restart Android."
     case .gameDataNeedsRestart: "Restart Android so that it can copy game data."
+    case .installAborted: "Installation was cancelled in Android."
     case .logCooldown:
       "If the last Android log request finished, wait one minute before trying again. If it was interrupted, wait six minutes."
     case .rejected(let reason): AndroidMessage.quoted(reason)
@@ -36,6 +38,7 @@ public enum GuestError: LocalizedError, Sendable {
     switch code {
     case "refused": .gameDataRefused
     case "unavailable": .gameDataNeedsRestart
+    case "aborted": .installAborted
     case "log_cooldown": .logCooldown
     default: .rejected(reason)
     }
@@ -119,10 +122,12 @@ public struct GuestClient: Sendable {
     socketPath = runtime.appending(path: "vsock.sock").path
   }
 
-  public func list() async throws -> (sdk: Int, apps: [GuestApp]) {
+  public typealias Library = (sdk: Int, apps: [GuestApp], installPrompt: Bool)
+
+  public func list() async throws -> Library {
     let reply = try await call(Request(op: "list"))
     guard let sdk = reply.sdk, sdk > 0, let apps = reply.apps else { throw GuestError.invalidReply }
-    return (sdk, apps)
+    return (sdk, apps, reply.installPrompt == true)
   }
 
   public func imageInfo() async throws -> GuestImageInfo {
@@ -200,11 +205,22 @@ public struct GuestClient: Sendable {
     return GuestIcon(png: png, adaptive: reply.adaptive ?? false)
   }
 
+  public struct InstallPrompt: Sendable {
+    let supported: Bool
+    let show: @Sendable () -> Void
+
+    public init(supported: Bool, show: @escaping @Sendable () -> Void) {
+      self.supported = supported
+      self.show = show
+    }
+  }
+
   /// Game data progress starts after Android confirms the APKs. Pass the failure of an earlier try
   /// with this archive to skip the files it copied. Progress includes them.
   public func install(
     _ archive: PackageArchive, guestSDK: Int = PackageArchive.guestSDK,
     resuming earlier: GameDataFailure? = nil,
+    prompt: InstallPrompt? = nil,
     gameDataProgress: @escaping @Sendable (UInt64) -> Void = { _ in }
   ) async throws {
     let summary = archive.summary
@@ -220,7 +236,10 @@ public struct GuestClient: Sendable {
     else { throw PlayerError("This archive contains invalid or duplicate APK parts.") }
     try Task.checkCancellation()
     _ = try await call(
-      Request(op: "install", package: summary.packageName, parts: parts), archive: archive)
+      Request(
+        op: "install", package: summary.packageName, parts: parts,
+        installPrompt: prompt?.supported == true ? true : nil),
+      archive: archive, prompt: prompt)
     if !summary.obbFiles.isEmpty {
       try await installGameData(archive, resuming: earlier, progress: gameDataProgress)
     }
@@ -240,6 +259,7 @@ public struct GuestClient: Sendable {
     var activity: String?
     var display: Int?
     var parts: [Part]?
+    var installPrompt: Bool?
     var text: String?
   }
 
@@ -249,6 +269,8 @@ public struct GuestClient: Sendable {
     let error: String?
     let code: String?
     let sdk: Int?
+    let installPrompt: Bool?
+    let event: String?
     let apps: [GuestApp]?
     let image: GuestImageInfo?
     let files: [GuestObbFile]?
@@ -259,17 +281,22 @@ public struct GuestClient: Sendable {
     let text: String?
   }
 
-  func call(_ request: Request, archive: PackageArchive? = nil) async throws -> Reply {
+  func call(
+    _ request: Request, archive: PackageArchive? = nil, prompt: InstallPrompt? = nil
+  ) async throws -> Reply {
     let body = try await exchange(
-      JSONEncoder().encode(request), archive: archive, timeout: archive == nil ? replyTimeout : nil)
-    return try Self.decodeReply(body, reportsLock: request.op == "launch" || request.op.hasPrefix("obb."))
+      JSONEncoder().encode(request), archive: archive, prompt: prompt,
+      timeout: archive == nil ? replyTimeout : nil)
+    let reportsLock = request.op == "launch" || request.op == "install" || request.op.hasPrefix("obb.")
+    return try Self.decodeReply(body, reportsLock: reportsLock)
   }
 
   /// Keep blocking I/O off Swift's cooperative pool. Pass no timeout for a request
   /// that shows a prompt. Cancelling the task closes the connection Android is
   /// waiting on.
   func exchange(
-    _ payload: Data, archive: PackageArchive? = nil, timeout: Duration?
+    _ payload: Data, archive: PackageArchive? = nil, prompt: InstallPrompt? = nil,
+    timeout: Duration?
   ) async throws -> Data {
     guard payload.count <= 1 << 20 else {
       throw PlayerError("The request exceeds the guest's 1 MiB limit.")
@@ -293,7 +320,7 @@ public struct GuestClient: Sendable {
                     throw PlayerError("An APK changed during installation.")
                   }
                   if socket.replyAvailable {
-                    _ = try Self.decodeReply(Self.readFrame(socket))
+                    _ = try Self.decodeReply(Self.readFrame(socket), reportsLock: true)
                     throw GuestError.invalidReply
                   }
                   do {
@@ -301,7 +328,7 @@ public struct GuestClient: Sendable {
                   } catch {
                     // A rejection can arrive between the peek and a blocked write.
                     if !socket.isCancelled && socket.replyAvailable {
-                      _ = try Self.decodeReply(Self.readFrame(socket))
+                      _ = try Self.decodeReply(Self.readFrame(socket), reportsLock: true)
                       throw GuestError.invalidReply
                     }
                     throw error
@@ -313,7 +340,20 @@ public struct GuestClient: Sendable {
                 }
               }
             }
-            continuation.resume(returning: try Self.readFrame(socket))
+            // Older guests send only a final reply. The last write is the closest
+            // observable point to Android committing the session on those images.
+            if let prompt, !prompt.supported, !socket.replyAvailable { prompt.show() }
+            var frame = try Self.readFrame(socket)
+            if let prompt, prompt.supported {
+              var shown = false
+              while let event = try Self.decodeReply(frame, reportsLock: true).event {
+                guard event == "installPrompt" else { throw GuestError.invalidReply }
+                if !shown { prompt.show() }
+                shown = true
+                frame = try Self.readFrame(socket)
+              }
+            }
+            continuation.resume(returning: frame)
           } catch {
             continuation.resume(throwing: socket.isCancelled ? CancellationError() : error)
           }
