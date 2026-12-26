@@ -57,7 +57,7 @@ final class Apps {
                     .put("versionName", Objects.toString(version.versionName, ""))
                     .put("versionCode", version.getLongVersionCode()));
         }
-        reply.put("sdk", Build.VERSION.SDK_INT).put("apps", apps);
+        reply.put("sdk", Build.VERSION.SDK_INT).put("apps", apps).put("installPrompt", true);
     }
 
     void launch(String packageName, String activity, long display) throws RequestException {
