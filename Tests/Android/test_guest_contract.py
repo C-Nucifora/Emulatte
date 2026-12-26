@@ -217,5 +217,28 @@ class TouchPortTests(unittest.TestCase):
             self.assertEqual(self.verdict(root), "FAIL")
 
 
+class ProtectedContentTests(unittest.TestCase):
+    """Android blanks protected windows on a virtual display that is not marked secure.
+
+    The streaming role grants CAPTURE_SECURE_VIDEO_OUTPUT to a holder whose manifest asks for it.
+    So neither the display flag nor the permission may appear.
+    """
+
+    def test_virtual_displays_only_get_redacted_content(self):
+        window = (GUEST / "vdm/src/org/local/emulatte/guest/vdm/AppWindow.java").read_text()
+        flags = re.search(r"int FLAGS = (.*?);", window, re.S).group(1)
+        self.assertEqual(set(re.findall(r"VIRTUAL_DISPLAY_FLAG_(\w+)", flags)),
+                         {"TRUSTED", "PUBLIC", "OWN_CONTENT_ONLY"})
+        for source in GUEST.rglob("*.java"):
+            text = source.read_text()
+            for word in ("VIRTUAL_DISPLAY_FLAG_SECURE", "LOCK_STATE_ALWAYS_UNLOCKED"):
+                self.assertNotIn(word, text, source.name)
+
+    def test_no_app_asks_to_capture_protected_video(self):
+        for manifest in GUEST.rglob("AndroidManifest.xml"):
+            names = {node.get(NAME) for node in ET.parse(manifest).iter("uses-permission")}
+            self.assertEqual([name for name in names if "CAPTURE" in name], [], str(manifest))
+
+
 if __name__ == "__main__":
     unittest.main()
