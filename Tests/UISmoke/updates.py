@@ -93,6 +93,23 @@ def sharing_instances(home, releases):
     return first, second
 
 
+def set_aside_instances(root, identifier, releases):
+    """Two dated folders share a live instance's ID. The first has a pending update."""
+    folders = []
+    for date in ("2026-12-24 10.30.00", "2026-12-25 10.30.00"):
+        folder = root / f"{identifier} set aside {date}"
+        folder.mkdir(mode=0o700)
+        record = dict(format=1, id=identifier, name="Games", created="2026-01-01T00:00:00Z",
+                      settings={"features": {"image": [], "returnFreeMemory": False, "allowLocalNetwork": True}})
+        (folder / "Instance.json").write_text(json.dumps(record))
+        folders.append(folder)
+    held, _, _ = instances.start(folders[0], releases.folder / "images-1", releases.android,
+                                 label=None, size_gib=64)
+    held.close()
+    instances.update(folders[0], releases.folder / "images-2", releases.android, label=None)
+    return folders
+
+
 def sharing_manager(program, home, env, stack, choices):
     """Give the disposable manager its own writable UserDefaults domain."""
     # CFFIXED_USER_HOME moves the instance folders. A plist written there
@@ -503,6 +520,9 @@ def walk(driver, program, output, home, stack):
     legacy.mkdir(mode=0o700)
     marker = legacy / "userdata.img"
     marker.write_bytes(b"old disk")
+    dated, sibling = set_aside_instances(legacy.parent, first, releases)
+    dated_record = record(dated)
+    sibling_record = record(sibling)
     process = launch(executable)
     manager = process.pid
     wait("Status item", lambda: tool("status", manager))
@@ -541,6 +561,28 @@ def walk(driver, program, output, home, stack):
                  and tool("enabled-button", manager, remove) and marker.read_bytes() == b"old disk")
     wait("Only the unselected older folder left the list",
          lambda: not legacy.exists() and still_selected() and remove not in buttons()
+         and record(folder) == before and saved().get(permission) == "denied")
+    dated_name = f"\u2068Games\u2069 · {first[:8]} · Set aside 2026-12-24 10:30:00"
+    sibling_name = dated_name.replace("12-24", "12-25")
+    move_dated = f"Move {dated_name} to Trash…"
+    move_sibling = f"Move {sibling_name} to Trash…"
+    observations.observe(wait, "Dates distinguish both copies from the selected instance", buttons,
+                         lambda labels: {f"Show {dated_name} in Finder", move_dated, move_sibling} <= set(labels))
+    question = f"Move {dated_name} to the Trash?"
+    for choice in ("Cancel", "Move to Trash"):
+        wait("The dated folder is available", lambda: tool("enabled-button", manager, move_dated))
+        tool("open-dialog", manager, move_dated)
+        observations.observe(wait, "The date, size and both versions appear in the question", texts,
+                             lambda labels: question in labels and any(
+                                 "Both Android versions" in text and "on this Mac." in text for text in labels))
+        tool("dismiss-alert", manager, question, choice)
+        if choice == "Cancel":
+            wait("Cancel kept the dated folder and its waiting update",
+                 lambda: question not in texts() and still_selected() and record(dated) == dated_record
+                 and state(dated)["state"] == "pending")
+    wait("Only the named dated folder moved to the Trash",
+         lambda: not dated.exists() and still_selected() and move_dated not in buttons()
+         and move_sibling in buttons() and record(sibling) == sibling_record
          and record(folder) == before and saved().get(permission) == "denied")
     click("Hide Instance List")
     wait("Back to selected instance actions",

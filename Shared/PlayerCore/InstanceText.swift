@@ -139,12 +139,18 @@ public enum InstanceText {
         ? newerRecord
         : "Emulatte can’t use this Android’s settings file, Instance.json."
       record = "\(reason) Emulatte will rename the file to \(InstanceRecord.setAsideName) before moving the folder."
-    } else if entry?.recordFile == .setAside {
+    } else if entry?.recordFile == .setAside, entry?.setAside == nil {
       record = recordSetAside
     } else {
       record = nil
     }
-    let effects = "The folder and its data stay in the Trash until you empty it. Putting the folder back won’t restore settings, sharing permissions or app launchers."
+    let effects: String
+    if entry?.setAside != nil {
+      let versions = kind == .pending ? "Both Android versions, including the waiting update, will go to the Trash. " : ""
+      effects = versions + "Putting the folder back leaves it set aside and won’t restore its settings. Emulatte keeps Mac preferences shared with another copy. App launchers stay in place."
+    } else {
+      effects = "The folder and its data stay in the Trash until you empty it. Putting the folder back won’t restore settings, sharing permissions or app launchers."
+    }
     return [advice, record, contents, spaceUsed(usage), usage?.sharingNote, effects].compactMap { $0 }.joined(separator: " ")
   }
 

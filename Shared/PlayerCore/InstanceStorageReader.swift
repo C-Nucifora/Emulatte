@@ -20,13 +20,13 @@ public final class InstanceStorageReader {
     await rows.usage(entry, state: nil)
   }
 
-  private func usage(_ entry: InstanceEntry, state: InstanceState?) async -> InstanceStorage? {
-    guard let id = entry.instance, waiting == nil else { return nil }
+  func usage(_ entry: InstanceEntry, state: InstanceState?) async -> InstanceStorage? {
+    guard waiting == nil else { return nil }
     return await withCheckedContinuation { result in
-      let request = Request(selected: id, state: state, list: { _ in }) {
+      let request = Request(selected: entry.instance, state: state, list: { _ in }) {
         result.resume(returning: $0.usage)
       }
-      measure(id, entry, request)
+      measure(entry, request)
     }
   }
 
@@ -77,7 +77,8 @@ public final class InstanceStorageReader {
   private let startScan: StartScan
   private var listing: Request?
   private var waiting: (entry: InstanceEntry, request: Request)?
-  private var scans: [UUID: Scan] = [:]
+  // A live folder and several dated copies can share one UUID.
+  private var scans: [String: Scan] = [:]
 
   init(store: InstanceStore = InstanceStore(), startScan: @escaping StartScan = { entry, state, done in
     DispatchQueue(label: "org.local.emulatte.instance-storage", qos: .utility).async {
@@ -101,7 +102,7 @@ public final class InstanceStorageReader {
     listing = Request(selected: selected, state: state, list: list, deliver: deliver)
     guard !busy else { return false }
     queue.async { [store] in
-      let entries = store.entries().filter { $0.instance != nil }
+      let entries = store.entries()
       DispatchQueue.main.async { self.listed(entries) }
     }
     return true
@@ -115,10 +116,11 @@ public final class InstanceStorageReader {
       request.finish(nil)
       return
     }
-    measure(id, entry, request)
+    measure(entry, request)
   }
 
-  private func measure(_ id: UUID, _ entry: InstanceEntry, _ request: Request) {
+  private func measure(_ entry: InstanceEntry, _ request: Request) {
+    let id = entry.id
     if let scan = scans[id], scan.deadline == nil {
       request.finish(nil)
       return
@@ -130,7 +132,7 @@ public final class InstanceStorageReader {
       // this wait, so only its completion releases the slot.
       do { try await Task.sleep(for: .seconds(10)) } catch { return }
       self.scans[id]?.deadline = nil
-      if let next = self.waiting, next.request.selected == id {
+      if let next = self.waiting, next.entry.id == id {
         self.waiting = nil
         next.request.finish(nil)
       }
@@ -141,15 +143,15 @@ public final class InstanceStorageReader {
     }
   }
 
-  private func finished(_ id: UUID, _ usage: InstanceStorage?) {
+  private func finished(_ id: String, _ usage: InstanceStorage?) {
     guard let scan = scans.removeValue(forKey: id) else { return }
     scan.deadline?.cancel()
-    guard let next = waiting, next.request.selected == id else { return }
+    guard let next = waiting, next.entry.id == id else { return }
     waiting = nil
     if next.entry == scan.entry, next.request.state == scan.state {
       next.request.finish(usage)
     } else {
-      measure(id, next.entry, next.request)
+      measure(next.entry, next.request)
     }
   }
 }

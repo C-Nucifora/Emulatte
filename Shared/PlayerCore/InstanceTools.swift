@@ -72,9 +72,10 @@ public struct InstanceTools: Sendable {
     return state
   }
 
-  public func remove(_ entry: InstanceEntry) throws {
+  public func remove(_ entry: InstanceEntry, confirmed: InstanceState? = nil) throws {
     guard features.contains(EngineWord.instanceState) else { throw PlayerError(InstanceText.cannotCheckRemoval) }
-    try store.remove(entry, state: { try engine.removalState(of: entry.folder, features: features) })
+    try store.remove(
+      entry, state: { try engine.removalState(of: entry.folder, features: features) }, confirmed: confirmed)
   }
 
   /// Asks the engine and brings the app's record in line with its answer.
@@ -271,6 +272,16 @@ extension InstanceTools {
 }
 
 extension RuntimeConfiguration {
+  /// Check the configured engine even when no instance or image is selected.
+  /// The caller passes the row's actual path to the engine.
+  package func removalTools() throws -> InstanceTools? {
+    var checking = self
+    checking.images = nil
+    return try checking.checkedFiles(
+      bundled: BundledRuntime.current, signing: SystemSignatures(), forRemoval: true
+    ).map { try InstanceTools(files: $0) }
+  }
+
   /// Nil in attach mode, where the app manages no instance.
   public func instanceTools(
     bundled: BundledRuntime? = BundledRuntime.current,

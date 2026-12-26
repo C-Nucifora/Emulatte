@@ -90,7 +90,7 @@ extension SignatureChecking {
         return
           "This copy of Emulatte isn't signed with Developer ID, so it skips the team check on the engine and renderer."
       }
-      return "Before each start, Emulatte checks that team \(team) signed the engine and renderer."
+      return "Before Android starts, Emulatte checks that its developer (team \(team)) signed the software that runs Android and displays its graphics."
     } catch {
       return error.localizedDescription
     }

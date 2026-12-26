@@ -163,6 +163,72 @@ def check_grid(manager, labels, tool, wait):
     wait("Restored library width", lambda: width() == original)
 
 
+def runtime_footers(home, manager, tool, wait):
+    probe = home / "runtime-footer"
+    subprocess.run(["swiftc", HERE / "runtime_footer.swift", "-o", probe], check=True)
+    check(tool("select-row", manager, "Android Runtime"), "Missing Android Runtime")
+    observations.observe(wait, "Android Runtime controls", lambda: tool("buttons", manager),
+                         lambda buttons: "Rename Instance…" in json.loads(buttons))
+
+    def read():
+        return json.loads(observations.invoke(probe, os.environ, manager))
+
+    def inside(box, rect):
+        return box[0] <= rect[0] < rect[2] <= box[2] and box[1] <= rect[1] < rect[3] <= box[3]
+
+    def width(row):
+        return round(row["window"][2] - row["window"][0])
+
+    def measure(layout):
+        # Scroll between observations. A grouped form can create its rows lazily.
+        pending = [["region", "motion", "language"], ["setup", "data"],
+                   ["mac", "display"], ["ready", "pause", "awake"]]
+        leading = None
+        for step in range(11):
+            if step:
+                position = step / 10
+                observations.invoke(probe, os.environ, manager, position)
+                layout = observations.observe(wait, f"Runtime scroll to {position}", read,
+                                              lambda row: abs(row["scroll"][0] - position) < 0.01)
+            for group in pending.copy():
+                names = group
+                if group[0] == "mac":
+                    names = group + [name for name in ("cpus", "memory") if name in layout]
+                if not all(name in layout and inside(layout["pane"], layout[name]) for name in names):
+                    continue
+                frames = [layout[name] for name in names]
+                if leading is None:
+                    leading = frames[0][0]
+                check(all(inside(layout["window"], r) and abs(r[0] - leading) <= 1 for r in frames),
+                      (names, layout))
+                check(all(a[3] <= b[1] for a, b in zip(frames, frames[1:])), (names, layout))
+                print("Runtime footer", width(layout), names, frames)
+                pending.remove(group)
+            if not pending:
+                return
+        raise RuntimeError(f"Runtime paragraphs never visible together: {pending}, {layout}")
+
+    original = observations.observe(wait, "Runtime scroll area", read, bool)
+    measure(original)
+    tool("resize", manager, 720 - width(original), 0)
+    # AppKit can constrain a resize. Wait for the detail pane to reflow too.
+    def narrower(row):
+        pane = row["pane"]
+        return (width(row) < width(original)
+                and pane[2] - pane[0] < original["pane"][2] - original["pane"][0])
+
+    narrow = observations.observe(wait, "Narrow Runtime page", read, narrower)
+    observations.invoke(probe, os.environ, manager, 0)
+    top = observations.observe(wait, "Top of narrow Runtime page", read,
+                               lambda row: row["scroll"][0] == 0 and width(row) == width(narrow))
+    measure(top)
+    tool("resize", manager, width(original) - width(narrow), 0)
+    observations.observe(wait, "Restored Runtime page", read, lambda row: width(row) == width(original))
+    check(tool("select-row", manager, "Applications"), "Missing Applications")
+    observations.observe(wait, "Back to Applications", lambda: tool("enabled-button", manager, "Refresh"),
+                         lambda state: state == "enabled")
+
+
 def app_info(driver, manager, tool, wait, texts, events, state):
     package = "local.emulatte.lime"
     point = wait("Lime tile in Applications", lambda: tool("hid", "button-point", manager, "Lime"))
@@ -365,7 +431,7 @@ def exercise(driver, output, home, stack, send_input):
         manager = start("manager", app / "Contents/MacOS/Emulatte", "--wake")
         wait("Setup status item", lambda: inspect("manager") and tool("status", manager))
         tool("menu", manager, "Set Up Android…")
-        wait("Image setup", lambda: "Choose Image Folder…" in json.loads(tool("buttons", manager)))
+        wait("Image setup", lambda: "Choose Android Folder…" in json.loads(tool("buttons", manager)))
         buttons = json.loads(tool("buttons", manager))
         check(("Download Android" in buttons) == configured, buttons)
         print("Image setup buttons", buttons)
@@ -415,6 +481,7 @@ def exercise(driver, output, home, stack, send_input):
         check_grid(manager, ["Lime", "Plum", *extra], tool, wait)
         if hosted:
             app_info(driver, manager, tool, wait, texts, events, state)
+            runtime_footers(home, manager, tool, wait)
         refuse_list = Path(str(trace) + ".refuse-list")
         refuse_list.touch()
         tool("click", manager, "Refresh")

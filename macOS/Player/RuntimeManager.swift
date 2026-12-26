@@ -55,7 +55,7 @@ final class RuntimeManager: NSObject, ObservableObject {
   }
 
   // Keep unfinished edits out of defaults. Menu and Dock starts must see them too.
-  @Published var invalidNumbers: [String: String] = [:]
+  @Published var invalidNumbers: [RuntimeLabels.Field: String] = [:]
   let imageSetup = ImageSourceModel.configured()
   @Published var settings: RuntimeConfiguration {
     didSet {
@@ -492,7 +492,7 @@ final class RuntimeManager: NSObject, ObservableObject {
           // There is a downloaded package but the engine found no disks.
           guard confirmNewInstance(), canChangeInstance, settings == requested else { return }
         }
-        invalidNumbers["New data disk"] = nil
+        invalidNumbers[.newDisk] = nil
         settings = chosen
       }
     }
@@ -541,8 +541,10 @@ final class RuntimeManager: NSObject, ObservableObject {
     gpuHasFrame = false
     gpuStallMilliseconds = nil
     do {
-      if settings.mode == .managed, let field = invalidNumbers.keys.sorted().first {
-        throw PlayerError("Enter a positive whole number for \(field).")
+      if settings.mode == .managed,
+        let field = RuntimeLabels.Field.allCases.first(where: { invalidNumbers[$0] != nil })
+      {
+        throw PlayerError(RuntimeLabels.current.invalidNumber(field))
       }
       sessionLock = try SessionLock()
     } catch {
@@ -626,7 +628,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     else { return }
     // The new instance comes from this folder, not from the damaged snapshot.
     guard let images = settings.images, FileManager.default.fileExists(atPath: images.path) else {
-      error = "Choose the Android image folder first. Emulatte needs it to start fresh."
+      error = RuntimeLabels.current.missingFolder
       return
     }
     let alert = NSAlert()
@@ -658,20 +660,20 @@ final class RuntimeManager: NSObject, ObservableObject {
   ) {
     let requested = settings
     guard canChangeInstance, settings.mode == .managed,
-      let id = row == nil ? settings.selection?.id : row?.instance else { return }
+      let path = row?.id ?? settings.selection?.folder.path else { return }
     selectingInstance = true
     Task {
       defer { selectingInstance = false }
       let entries = await Task.detached(priority: .userInitiated) {
-        InstanceStore().entries().filter { $0.instance != nil }
+        InstanceStore().entries()
       }.value
-      guard settings == requested, let entry = entries.first(where: { $0.instance == id }),
-        row == nil || row == entry else {
+      guard settings == requested, let entry = entries.first(where: { $0.id == path }),
+        entry.canRemove, row == nil || row == entry else {
         error = InstanceText.changedInstance
         return
       }
       do {
-        try await change(entry, "\(entry.isolatedName) · \(entry.identifier(in: entries))")
+        try await change(entry, entry.managementName(in: entries))
       } catch {
         self.error = error.localizedDescription
       }
@@ -698,23 +700,27 @@ final class RuntimeManager: NSObject, ObservableObject {
 
   private(set) var removingInstance = false
 
-  func removeInstance(_ entry: InstanceEntry, tools: InstanceTools, library: LibraryModel) async throws {
-    guard let id = entry.instance, phase == .stopped, selectingInstance,
+  func removeInstance(
+    _ entry: InstanceEntry, tools: InstanceTools, confirmed: InstanceState, library: LibraryModel
+  ) async throws {
+    guard phase == .stopped, selectingInstance,
       settings.mode == .managed, imageSetup?.installing != true,
       !updates.busy, !updates.flow.isGoingBack
     else { return }
     removingInstance = true
     // Keep the Match this Mac switches from writing the old choices back.
-    let selected = settings.selection?.id == id
+    let selected = entry.instance != nil && settings.selection?.id == entry.instance
     if selected { hostState.select(nil) }
     defer {
       if selected { selectHostState() }
       removingInstance = false
       replyToQuit(true)
     }
-    try await Task.detached(priority: .userInitiated) { try tools.remove(entry) }.value
+    try await Task.detached(priority: .userInitiated) { try tools.remove(entry, confirmed: confirmed) }.value
     // From here on the instance is in the Trash, even if a launcher can't move.
     error = nil
+    // Launchers and in-memory sharing choices belong to the live path.
+    guard let id = entry.instance else { return }
     camera.forget(id)
     location.forget(id)
     if settings.selection?.id == id { await selectAfterRemoval(of: id) }
@@ -1346,7 +1352,7 @@ final class RuntimeManager: NSObject, ObservableObject {
       case 75:
         error =
           settings.renderer == nil
-          ? "The GPU renderer failed. Choose Use Software next to GPU renderer to try without it."
+          ? RuntimeLabels.current.graphicsFailure
           : "The GPU renderer failed. Check the renderer folder or clear it to try software rendering."
       case 76:
         error =

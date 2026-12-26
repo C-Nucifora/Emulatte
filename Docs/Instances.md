@@ -39,6 +39,14 @@ To rename or remove the selected instance, use the buttons below the picker or t
 
 To restore an instance before emptying the Trash, stop Android. In the Finder, open the Trash, select the UUID folder and choose **File > Put Back**. If Put Back isn't available, move the folder back to `~/Library/Application Support/Emulatte/Instances` with its original UUID. Keep any folder already there. Choose the restored instance in **Android Runtime**. Its Mac settings and sharing permissions are gone. Putting back the folder doesn't bring back app launchers or their saved window positions. Emulatte can make launchers again when Android lists its apps.
 
+### Folders set aside earlier
+
+In **Android Runtime**, click **Manage Instances** and look under **Set Aside Earlier**. These folders stay out of the picker. Emulatte never starts Android from them. Check the date and time beside the ID to tell copies apart. Each row shows the space used. **Show in Finder** reveals that folder.
+
+Stop Android before choosing **Move to Trash…**. If an update is waiting in a folder you set aside, both versions go to the Trash together. Cancel keeps both. Emulatte accepts only the original folder name, a full UUID followed by ` set aside ` and the date and time, as in `2026-12-24 10.30.00`. A copy with a number or `copy` added by the Finder offers only **Show in Finder**.
+
+**Put Back** leaves the folder set aside. Removal clears the settings saved inside the folder, including camera and local network access. If another folder has the same UUID, Emulatte keeps the Mac preferences those folders share. Removing the last dated folder clears those preferences if there’s no active instance with that UUID. Removing a dated folder leaves app launchers and their window positions alone.
+
 ### When the settings file can’t be read
 
 Emulatte can’t safely clear individual choices in an unreadable or newer `Instance.json`. Before moving the folder to the Trash, it renames that file to `Instance.json.set-aside` without changing its contents. If that name is already taken, removal stops without replacing either file. If the move fails, Emulatte tries to restore the original name and tells you if it can’t. A folder with no settings file needs no rename. If you remove a folder again after putting it back, the set-aside file stays as it is.
@@ -115,7 +123,7 @@ try features.save(selection.id)
 
 `InstanceStore.setting(_:of:fallback:)` and `save(_:as:of:)` work by instance UUID. The `features` entry holds the image's feature words, **Return unused memory to this Mac** and the local network choice. The camera uses `camera`.
 
-Before moving the folder to the Trash, Emulatte clears the instance's preferences for Match this Mac, clipboard sharing, location, notifications and accessibility. If the move fails, those sharing choices stay off and Match this Mac returns to its defaults. Emulatte tries to restore the settings in `Instance.json` and says if it can't. After the folder moves, Emulatte moves launchers and their saved window positions to the Trash when no other instance or attached engine claims them.
+Before moving an active instance to the Trash, Emulatte clears the instance's preferences for Match this Mac, clipboard sharing, location, notifications and accessibility. If the move fails, those sharing choices stay off and Match this Mac returns to its defaults. Emulatte tries to restore the settings in `Instance.json` and says if it can't. After the folder moves, Emulatte moves launchers and their saved window positions to the Trash when no other instance or attached engine claims them.
 
 Window positions belong to launchers. Emulatte saves them in preferences and in `Window-<bundle-id>.json` under Application Support/Emulatte. Activities of the same package share a game controls file and draft across instances.
 
@@ -123,17 +131,17 @@ Window positions belong to launchers. Emulatte saves them in preferences and in 
 
 | Lock | Scope | Held |
 | --- | --- | --- |
-| `Manager.lock` in the support folder | The whole Mac account | By the one copy of Emulatte that runs Android, during a download into the shared image store, and in shared mode when moving an instance folder |
+| `Manager.lock` in the support folder | The whole Mac account | By the one copy of Emulatte that runs Android, during a download into the shared image store, and when moving an instance folder. Removal of a dated folder takes an exclusive lock. Other moves take a shared lock |
 | `Instance.lock` in the instance's folder | One instance | While Android runs from the instance, and during `update`, `update --revert`, renaming, setting aside and removal |
 | `vm.lock` | One instance | By the engine. The Mac app checks the lock without taking it |
 
-A managed start takes `Manager.lock` and then `Instance.lock` before it asks which disks to start. It releases both when the engine exits. The app still runs one guest at a time. Updates and reverts on a stopped instance take only its own instance lock. Renaming, setting aside or trashing an instance also takes a shared hold on `Manager.lock` because earlier versions run Android without `Instance.lock`. The shared store has a separate folder lock while a package is installed or handed to the engine.
+A managed start takes `Manager.lock` and then `Instance.lock` before it asks which disks to start. It releases both when the engine exits. The app still runs one guest at a time. Updates and reverts on a stopped instance take only its own instance lock. Renaming, setting aside or trashing an active instance takes a shared hold on `Manager.lock` because earlier versions run Android without `Instance.lock`. Removing a dated folder takes an exclusive hold so two copies can’t each leave the other to clear the last shared preferences. The shared store has a separate folder lock while a package is installed or handed to the engine.
 
 Before removal, the app asks the engine for the state again under both app locks. It refuses to move the folder if the engine reports `held=yes`. Before removal or setting aside, it also checks the lock on `vm.lock`. This catches an engine still shutting down after its manager quit. A missing lock file is fine. A held lock or an error checking it leaves the folder in place.
 
-For removal only, an instance refusal (exit 81) naming an old layout, a new layout or damage also goes through these lock checks. A busy reply, a waiting update, an unknown answer or a failed engine launch stops removal. If Emulatte can’t check a folder, verify that Android has stopped and no update is running before moving it in the Finder.
+For removal only, an instance refusal (exit 81) naming an old layout, a new layout or damage also goes through these lock checks. A busy reply, an unknown answer or a failed engine launch stops removal. A waiting update blocks removal of an active instance. For a dated folder, the update must still match the one in the question. If Emulatte can’t check a folder, verify that Android has stopped and no update is running before moving it in the Finder.
 
-State queries name the instance UUID. A passive read can see an update in progress, but only a lock holder may reconcile the record. An install offer names its instance, and a request to go back also names the pending disk number. If the selection changes, an action either finishes on its original target or stops. A late confirmation from a previous boot cannot reach the new one.
+State queries use the exact folder path, including the date and time for a folder set aside earlier. A passive read can see an update in progress, but only a lock holder may reconcile the record. An install offer names its instance, and a request to go back also names the pending disk number. If the selection changes, an action either finishes on its original target or stops. A late confirmation from a previous boot cannot reach the new one.
 
 ## What a start does in each state
 

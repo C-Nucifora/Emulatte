@@ -16,14 +16,14 @@ extension RuntimeConfiguration {
     let remedy = "To use your own, run a development build of Emulatte."
     if renderer != nil {
       throw PlayerError(
-        "This copy of Emulatte only uses its built-in GPU renderer. Click Use Built-in beside GPU renderer in Runtime. \(remedy)")
+        "Emulatte needs its own graphics software. Click Use Built-in beside Graphics in Android Runtime. \(remedy)")
     }
     // `bootMode` has more to say about the developer engine.
     if let executable, executable.lastPathComponent != Self.developerEngineName,
       executable.standardizedFileURL.path != bundled.engine.standardizedFileURL.path
     {
       throw PlayerError(
-        "This copy of Emulatte only uses its built-in engine. Click Use Built-in beside Engine in Runtime. \(remedy)")
+        "Emulatte needs its own software to run Android. Click Use Built-in beside Android support in Android Runtime. \(remedy)")
     }
   }
 
@@ -37,17 +37,17 @@ extension RuntimeConfiguration {
     if engine.lastPathComponent == Self.developerEngineName {
       guard !release else {
         throw PlayerError(
-          "This copy of Emulatte only starts verified images, and avo-vmm-dev doesn't check them. Use the built-in engine. For a development image, run a development build of Emulatte.")
+          "Emulatte can’t verify Android with the selected software. Click Use Built-in beside Android support in Android Runtime. For a development image, run a development build of Emulatte.")
       }
       return .developer
     }
     if release, bundled?.avbKey == nil {
       throw PlayerError(
-        "This copy of Emulatte has no Android public key of its own, so it can't check images. Reinstall Emulatte.")
+        "Emulatte can’t verify Android. Reinstall Emulatte.")
     }
     if release, avbKey != nil {
       throw PlayerError(
-        "This copy of Emulatte only accepts images signed for its built-in key. Click Use Built-in beside Android public key in Runtime. To use your own key, run a development build of Emulatte.")
+        "Emulatte needs its own key to verify Android. Click Use Built-in beside Android verification in Android Runtime. To use your own key, run a development build of Emulatte.")
     }
     guard let key = avbKey ?? bundled?.avbKey else {
       throw PlayerError(

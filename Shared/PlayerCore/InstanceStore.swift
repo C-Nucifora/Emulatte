@@ -75,6 +75,42 @@ final class InstanceLock: Sendable {
   }
 }
 
+/// Keep the original ID separate from the path of each copy. The timestamp
+/// records local wall time. Validate it without applying today's time zone.
+private struct InstanceFolderName {
+  let id: UUID
+  let stamp: String?
+  let copySuffix: String
+
+  static func formatter() -> DateFormatter {
+    let date = DateFormatter()
+    date.locale = Locale(identifier: "en_US_POSIX")
+    date.dateFormat = "yyyy-MM-dd HH.mm.ss"
+    return date
+  }
+
+  init?(_ name: String) {
+    let parts = name.components(separatedBy: InstanceStore.setAsideMark)
+    guard let id = UUID(uuidString: parts[0]) else { return nil }
+    self.id = id
+    if parts.count == 1 {
+      stamp = nil
+      copySuffix = ""
+      return
+    }
+    guard parts.count == 2, parts[0] == id.uuidString else { return nil }
+    let date = Self.formatter()
+    date.timeZone = TimeZone(secondsFromGMT: 0)
+    let stamp = String(parts[1].prefix("yyyy-MM-dd HH.mm.ss".count))
+    guard let parsed = date.date(from: stamp), date.string(from: parsed) == stamp else { return nil }
+    self.stamp = stamp
+    let suffix = String(parts[1].dropFirst(stamp.count))
+    // Finder may number a duplicate. Only the exact name we wrote can move.
+    guard suffix.isEmpty || suffix.wholeMatch(of: /[ ](?:copy(?:[ ][0-9]+)?|[0-9]+)/) != nil else { return nil }
+    copySuffix = suffix
+  }
+}
+
 /// One folder under `Instances`, in use or set aside.
 public struct InstanceEntry: Equatable, Sendable, Identifiable {
   public let folder: URL
@@ -99,7 +135,7 @@ public struct InstanceEntry: Equatable, Sendable, Identifiable {
   }
 
   package var recoveryAdvice: String? {
-    recordFile == .setAside ? InstanceText.recordSetAside : nil
+    setAside == nil && recordFile == .setAside ? InstanceText.recordSetAside : nil
   }
 
   var needsRecordSetAside: Bool {
@@ -108,6 +144,7 @@ public struct InstanceEntry: Equatable, Sendable, Identifiable {
   }
 
   func checkRemovalRecord() throws {
+    guard canRemove else { throw PlayerError(InstanceText.changedInstance) }
     guard recordFile != .unsafe else { throw PlayerError(InstanceText.unsafeRecord) }
     // Readable records can be rewritten atomically without changing their
     // contents, including when restoring settings after a failed move.
@@ -124,20 +161,17 @@ public struct InstanceEntry: Equatable, Sendable, Identifiable {
 
   /// When the folder was set aside, as its name says.
   public let setAside: String?
-  /// Only the exact names written by setAside are eligible. Finder copies
-  /// and unrecognised dates stay in place.
-  package var canRemove: Bool {
-    guard let setAside else { return folder.lastPathComponent == originalID.uuidString }
-    let date = DateFormatter()
-    date.locale = Locale(identifier: "en_US_POSIX")
-    date.dateFormat = "yyyy-MM-dd HH.mm.ss"
-    date.timeZone = TimeZone(secondsFromGMT: 0)
-    guard let stamp = date.date(from: setAside), date.string(from: stamp) == setAside else { return false }
-    return folder.lastPathComponent == originalID.uuidString + InstanceStore.setAsideMark + setAside
-  }
-
+  fileprivate let copySuffix: String
   fileprivate let device: dev_t
   fileprivate let inode: ino_t
+  package var canRemove: Bool { copySuffix.isEmpty }
+
+  package func managementName(in entries: [InstanceEntry]) -> String {
+    let label = "\(isolatedName) · \(identifier(in: entries))"
+    guard let setAside else { return label }
+    let timestamp = setAside.replacingOccurrences(of: ".", with: ":")
+    return "\(label) · Set aside \(timestamp)\(copySuffix)"
+  }
 
   public var id: String { folder.path }
   public var name: String { InstanceText.shortName(record?.name ?? "Android") }
@@ -148,9 +182,9 @@ public struct InstanceEntry: Equatable, Sendable, Identifiable {
 
   /// Use the whole UUID if two folders have the same short ID.
   public func identifier(in entries: [InstanceEntry]) -> String {
-    let id = folder.lastPathComponent
+    let id = originalID.uuidString
     let short = id.prefix(8)
-    return entries.contains { $0.id != self.id && $0.folder.lastPathComponent.hasPrefix(short) }
+    return entries.contains { $0.originalID != originalID && $0.originalID.uuidString.hasPrefix(short) }
       ? id : String(short)
   }
 
@@ -272,22 +306,14 @@ public struct InstanceStore: Sendable {
       let folder = root.appending(path: name, directoryHint: .isDirectory)
       var info = stat()
       guard lstat(folder.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else { return nil }
+      guard let parsed = InstanceFolderName(name) else { return nil }
       let state = InstanceRecord.FileState.inspect(folder)
-      if let id = UUID(uuidString: name) {
-        return InstanceEntry(
-          folder: folder, originalID: id, contents: try? InstanceRecord.contents(in: folder, state: state),
-          recordFile: state, folderCreated: Self.creationDate(of: folder), setAside: nil,
-          device: info.st_dev, inode: info.st_ino)
-      }
-      guard let mark = name.range(of: Self.setAsideMark),
-        let id = UUID(uuidString: String(name[..<mark.lowerBound]))
-      else { return nil }
       return InstanceEntry(
-        folder: folder, originalID: id,
-        contents: try? InstanceRecord.contents(in: folder, state: state, expectedID: id),
+        folder: folder, originalID: parsed.id,
+        contents: try? InstanceRecord.contents(
+          in: folder, state: state, expectedID: parsed.stamp == nil ? nil : parsed.id),
         recordFile: state, folderCreated: Self.creationDate(of: folder),
-        setAside: String(name[mark.upperBound...]),
-        device: info.st_dev, inode: info.st_ino)
+        setAside: parsed.stamp, copySuffix: parsed.copySuffix, device: info.st_dev, inode: info.st_ino)
     }.sorted {
       ($0.instance == nil ? 1 : 0, $0.folder.path) < ($1.instance == nil ? 1 : 0, $1.folder.path)
     }
@@ -381,9 +407,7 @@ public struct InstanceStore: Sendable {
       throw PlayerError("\(name) is not an Android instance.")
     }
     // Seconds keep the name unique.
-    let date = DateFormatter()
-    date.locale = Locale(identifier: "en_US_POSIX")
-    date.dateFormat = "yyyy-MM-dd HH.mm.ss"
+    let date = InstanceFolderName.formatter()
     let target = root.appending(
       path: name + Self.setAsideMark + date.string(from: now), directoryHint: .isDirectory)
     guard FileManager.default.fileExists(atPath: folder.path) else { return nil }
@@ -406,12 +430,38 @@ public struct InstanceStore: Sendable {
     return target
   }
 
+  private func checkRemovalTarget(_ entry: InstanceEntry) throws {
+    if entry.instance != nil {
+      try check(entry)
+      return
+    }
+    let name = entry.folder.lastPathComponent
+    guard entry.canRemove, root.appending(path: name).path == entry.id, entry.stillPresent()
+    else { throw PlayerError(InstanceText.changedInstance) }
+  }
+
+  /// A live instance or a second copy can still use the same Mac preferences.
+  /// Check again under Manager.lock, even if the list looked empty earlier.
+  private func sharesPreferences(_ entry: InstanceEntry) throws -> Bool {
+    guard entry.setAside != nil else { return false }
+    let names = try FileManager.default.contentsOfDirectory(atPath: root.path)
+    for name in names where name != entry.folder.lastPathComponent {
+      guard InstanceFolderName(name)?.id == entry.originalID else { continue }
+      var info = stat()
+      guard lstat(root.appending(path: name).path, &info) == 0 else {
+        throw PlayerError(InstanceText.changedInstance)
+      }
+      if info.st_mode & S_IFMT == S_IFDIR { return true }
+    }
+    return false
+  }
+
   /// Check twice, before asking and again under both locks after confirmation.
   func checkRemoval(_ entry: InstanceEntry, state: InstanceState) throws {
-    guard entry.canRemove, isEntry(entry.folder) else { throw PlayerError(InstanceText.changedInstance) }
+    try checkRemovalTarget(entry)
     try entry.checkRemovalRecord()
     guard state.held != true else { throw Self.engineBusy }
-    if state.kind == .pending {
+    if state.kind == .pending, entry.setAside == nil {
       throw PlayerError("An Android update is waiting. Start Android to finish the update or go back to the previous version before removing this instance.")
     }
     if case .other = state.kind, let reason = InstanceText.cannotStart(state.kind) {
@@ -434,20 +484,28 @@ public struct InstanceStore: Sendable {
 
   @discardableResult
   func remove(
-    _ entry: InstanceEntry, state: () throws -> InstanceState, defaults: UserDefaults = .standard,
-    move: (URL) throws -> URL? = Self.trash
+    _ entry: InstanceEntry, state: () throws -> InstanceState, confirmed: InstanceState? = nil,
+    defaults: UserDefaults = .standard, move: (URL) throws -> URL? = Self.trash
   ) throws -> URL? {
-    let id = try check(entry)
-    let manager = try SessionLock(support: support, shared: true)
+    try checkRemovalTarget(entry)
+    // Serialize removals of dated copies so the last one clears preferences.
+    let manager = try SessionLock(support: support, shared: entry.setAside == nil)
     let lock = try InstanceLock(folder: entry.folder)
     defer { withExtendedLifetime((manager, lock)) {} }
-    try checkRemoval(entry, state: state())
+    let current = try state()
+    try checkRemoval(entry, state: current)
+    if entry.setAside != nil, current.kind == .pending || confirmed?.kind == .pending,
+      confirmed != current
+    {
+      throw PlayerError(InstanceText.changedInstance)
+    }
     try Self.requireIdleEngine(in: entry.folder, forRemoval: true)
+    let shared = try sharesPreferences(entry)
     return try InstanceRecord.moveWithoutSettings(in: entry) { folder in
-      try InstancePreferences.forget(id, defaults: defaults)
+      if !shared { try InstancePreferences.forget(entry.originalID, defaults: defaults) }
       do {
         // Recheck after the preference write, immediately before the move.
-        try check(entry)
+        try checkRemovalTarget(entry)
         if entry.record == nil {
           let expected: InstanceRecord.FileState = entry.needsRecordSetAside ? .setAside : entry.recordFile
           guard InstanceRecord.FileState.inspect(folder) == expected else {
@@ -457,6 +515,7 @@ public struct InstanceStore: Sendable {
         try Self.requireIdleEngine(in: folder, forRemoval: true)
         return try move(folder)
       } catch {
+        if shared { throw error }
         throw PlayerError(
           "\(error.localizedDescription) Clipboard sharing, notifications, location and accessibility sharing are off. Match this Mac uses its defaults. Android sound is back at full volume and unmuted.")
       }

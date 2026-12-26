@@ -35,6 +35,8 @@ struct InstancePicker: View {
   }
 
   var body: some View {
+    let active = entries.filter { $0.instance != nil }
+    let dated = entries.filter { $0.setAside != nil }
     Section {
       Picker("Android instance", selection: Binding(
         get: { selected },
@@ -50,12 +52,12 @@ struct InstancePicker: View {
         } else if let selected, !entries.contains(where: { $0.instance == selected }) {
           Text("Unavailable · \(selected.uuidString.prefix(8))").tag(Optional(selected))
         }
-        ForEach(entries) { entry in
+        ForEach(active) { entry in
           Text(title(entry)).tag(entry.instance)
         }
       }
       .pickerStyle(.menu)
-      .disabled(entries.isEmpty || !session.canChangeInstance)
+      .disabled(active.isEmpty || !session.canChangeInstance)
       .accessibilityIdentifier("android-instance")
       .help("Choose the Android instance and data disk to start")
       .background(RuntimeWindowVisibility(visible: $visible))
@@ -96,7 +98,7 @@ struct InstancePicker: View {
             }
           }
         if managing {
-          ForEach(entries) { entry in managementRow(entry) }
+          ForEach(active) { entry in managementRow(entry) }
         }
       }
       if session.selectingInstance {
@@ -127,12 +129,18 @@ struct InstancePicker: View {
       reload = UUID()
     }
     .onChange(of: updates.snapshot?.record) { reload = UUID() }
+    if managing && !dated.isEmpty {
+      Section("Set Aside Earlier") {
+        ForEach(dated) { entry in managementRow(entry) }
+      }
+    }
   }
 
   private func managementRow(_ entry: InstanceEntry) -> some View {
-    let name = "\(entry.isolatedName) · \(entry.identifier(in: entries))"
+    let name = entry.managementName(in: entries)
     return VStack(alignment: .leading, spacing: 6) {
-      Text(title(entry)).font(.headline)
+      Text(entry.setAside == nil ? title(entry) : name).font(.headline)
+      if entry.setAside != nil, let detail = entry.detail { Text(detail) }
       if let date = entry.folderCreated {
         Text("Created \(date.formatted(date: .abbreviated, time: .shortened))").foregroundStyle(.secondary)
       }
@@ -141,9 +149,11 @@ struct InstancePicker: View {
       HStack {
         Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([entry.folder]) }
           .accessibilityLabel("Show \(name) in Finder")
-        Button("Move to Trash…") { model.removeInstanceFromList(entry) }
-          .accessibilityLabel("Move \(name) to Trash…")
-          .disabled(!session.canChangeInstance)
+        if entry.canRemove {
+          Button("Move to Trash…") { model.removeInstanceFromList(entry) }
+            .accessibilityLabel("Move \(name) to Trash…")
+            .disabled(!session.canChangeInstance)
+        }
       }
     }
   }
@@ -302,7 +312,7 @@ struct DataDiskRow<NewDisk: View>: View {
 
   var body: some View {
     if let bytes = updates.snapshot?.state.dataSize {
-      LabeledContent("Data disk capacity", value: InstanceStorage.capacity(bytes))
+      LabeledContent("Storage for apps and data", value: InstanceStorage.capacity(bytes))
     } else {
       newDisk()
     }
