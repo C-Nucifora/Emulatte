@@ -62,9 +62,11 @@ On the GitHub-hosted Mac only, the driver waits for the manager, launchers
 and engine to exit. It starts a new manager with its own temporary home
 and cache, checks its lock there and confirms **Remove All Emulatte Data**.
 It checks that a new instance, a preferences file, a graphics cache and a
-marked runtime folder are gone after quitting from the report. It checks
-for files written back at exit and again after
-the update walk. If a file appears during cleanup, the job lists its path
+marked runtime folder are gone after quitting from the report. It compares
+the runner account’s own Emulatte preferences file before and after removal,
+including its presence, size, modification time and SHA-256 checksum. It
+checks for files written back at exit and again after the update walk.
+If a file appears during cleanup, the job lists its path
 relative to the test home before retrying cleanup.
 
 A second part, [updates.py](updates.py), runs in a home of its own. It builds
