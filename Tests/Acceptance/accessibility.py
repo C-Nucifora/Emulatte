@@ -15,7 +15,10 @@ def accessibility_option(parser):
 
 
 def event(stream, name):
-    reply = receive(stream)
+    try:
+        reply = receive(stream)
+    except TimeoutError as error:
+        raise TimeoutError(f"Waiting for {name}, no complete event received") from error
     require(reply.get("event") == name, f"Expected {name}, got {reply.get('event')}")
     return reply
 
@@ -39,13 +42,19 @@ def watch(stack, guest, display, grant):
 
 def snapshot(pair, deadline, last=0):
     sock, stream = pair
+    announcements = 0
     while True:
         left = deadline - time.monotonic()
-        if left <= 0:
-            raise TimeoutError("No matching accessibility snapshot")
-        sock.settimeout(left)
-        reply = receive(stream)
+        try:
+            if left <= 0:
+                raise TimeoutError
+            sock.settimeout(left)
+            reply = receive(stream)
+        except TimeoutError as error:
+            raise TimeoutError(f"Waiting for snapshot after seq={last}, "
+                               f"announcements={announcements}") from error
         if reply["event"] == "announce":
+            announcements += 1
             require(reply["priority"] in ("low", "high"), "Unknown announcement priority")
             continue
         require(reply["event"] == "snapshot", f"Expected snapshot, got {reply['event']}")

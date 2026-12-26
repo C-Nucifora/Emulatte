@@ -1,5 +1,6 @@
 """Drive the automatic fixture runner over simulator sockets with synthetic Android callbacks."""
 
+from argparse import Namespace
 from contextlib import contextmanager, ExitStack, nullcontext, redirect_stdout
 import io
 import json
@@ -283,6 +284,40 @@ class CasesTest(unittest.TestCase):
         self.assertEqual(observed, [(kind, animated) for kind in ("native", "compose", "web")
                                     for animated in (False, True)])
         self.assertEqual([r["fixture"] for r in rows if r.get("event") == "unavailable"], ["browser"])
+
+    def test_fixture_steps_exclude_other_runs_displays_and_text(self):
+        trace = ("7 fixture compose\n7 fixture hidden\n7 fixture compose\n7 fixture revealed\n"
+                 "7 fixture click\n8 fixture hidden\n7 fixture LabOnly729\n7 start 700")
+        with patch("lab_cases.adb", return_value=trace):
+            self.assertEqual(lab_cases.fixture_trace(Namespace(display=7), "compose"),
+                             ["compose", "revealed", "click"])
+            self.assertEqual(lab_cases.fixture_trace(Namespace(display=7), "nested"), [])
+
+    def test_timeout_after_hide_has_structure_without_editor_text(self):
+        watch = lab.Watch(Mock(), Namespace(timeout=0, display=7), Mock())
+        watch.seq = 4
+        watch.focus = 5
+        watch.nodes = {
+            3: dict(id=3, role="textField", bounds=[1, 2, 3, 4], value="LabOnly729"),
+            4: dict(id=4, role="button", bounds=[4, 5, 6, 7], label="Hide", actions=["click"]),
+            5: dict(id=5, role="textField", bounds=[7, 8, 9, 10], hint="private", focused=True),
+        }
+        cases = lab_cases.Cases(None, None, Mock())
+        with self.assertRaises(TimeoutError) as error:
+            cases.toggle(watch, "Hide")
+        message = str(error.exception)
+        for expected in ("Reveal after Hide", '"seq": 4', '"focus": 5', '"Hide": 4',
+                         '"bounds": [1, 2, 3, 4]'):
+            self.assertIn(expected, message)
+        self.assertNotIn("LabOnly729", message)
+        self.assertNotIn("private", message)
+
+    def test_browser_runs_without_earlier_fixtures(self):
+        self.assertNotIn(".LabActivity", self.preview("browser"))
+        with patch.object(lab_cases, "browser_page", return_value=nullcontext((None, None, None))):
+            rows = self.run_cases("browser")
+        self.assertIn("unavailable", [r.get("event") for r in rows])
+        self.assertNotIn("initial", [r.get("event") for r in rows])
 
     def test_fifty_forms_and_both_thousand_entry_lists(self):
         rows = self.run_cases("forms")

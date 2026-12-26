@@ -37,13 +37,18 @@ private fun Control(title: String, click: () -> Unit) {
 }
 
 @Composable
-fun ComposeForm(initial: Boolean, animated: Boolean, signup: Boolean, number: Int) {
+fun ComposeForm(initial: Boolean, animated: Boolean, signup: Boolean, number: Int,
+                trace: (String) -> Unit) {
     val focus = remember { FocusRequester() }
     var revealed by remember { mutableStateOf(initial) }
     Column(Modifier.systemBarsPadding().padding(12.dp)) {
         BasicText("Lab compose $number")
         Entry(SECRET, true, revealed, Modifier.focusRequester(focus))
-        Control(if (revealed) "Hide" else "Reveal") { revealed = !revealed }
+        Control(if (revealed) "Hide" else "Reveal") {
+            trace("click")
+            revealed = !revealed
+        }
+        LaunchedEffect(revealed) { trace(if (revealed) "revealed" else "hidden") }
         Entry("user$number@example.test", false)
         if (signup) Entry("Name $number", false)
         Control("Continue") {}
