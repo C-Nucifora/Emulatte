@@ -10,12 +10,21 @@ import Synchronization
 /// The name says nothing about who may ask, and anyone can read it. The kernel
 /// says which process a request comes from, and the handler checks that process.
 public final class ConnectionService: Sendable {
+  public enum Kind: UInt32, Sendable {
+    /// A launcher's private link.
+    case link = 1
+    /// What `--diagnostics` can say about the engine. Data, and never a way in.
+    case report = 2
+  }
+
   /// One process that asks. Dropping this refuses it.
   public final class Request: Sendable {
     public let peer: audit_token_t
+    public let kind: Kind
     private let reply: Mutex<mach_port_t?>
 
-    fileprivate init(_ request: PlayerConnectionRequest) {
+    fileprivate init(_ request: PlayerConnectionRequest, kind: Kind) {
+      self.kind = kind
       peer = request.peer
       reply = Mutex(request.reply)
     }
@@ -36,8 +45,6 @@ public final class ConnectionService: Sendable {
     deinit { if let reply = take() { mach_port_deallocate(mach_task_self_, reply) } }
   }
 
-  private static let linkKind: UInt32 = 1
-
   /// New for every run. A changed name can only lead to a refusal.
   public let name: String
   let port: mach_port_t
@@ -56,8 +63,11 @@ public final class ConnectionService: Sendable {
     source.setEventHandler {
       var next = PlayerConnectionRequest()
       while player_connections_next(port, &next) {
-        let request = Request(next)
-        if next.kind == Self.linkKind { onRequest(request) }
+        if let kind = Kind(rawValue: next.kind) {
+          onRequest(Request(next, kind: kind))
+        } else {
+          mach_port_deallocate(mach_task_self_, next.reply)
+        }
       }
     }
     source.setCancelHandler { player_connections_close(port) }
@@ -69,10 +79,10 @@ public final class ConnectionService: Sendable {
   /// Asks for a link and waits for the manager, so don't call this on the main
   /// thread. `isManager` checks the process that answered.
   public static func connect(
-    to name: String, isManager: (audit_token_t) -> Bool
+    to name: String, for kind: Kind = .link, isManager: (audit_token_t) -> Bool
   ) throws -> OwnedDescriptor {
     var manager = audit_token_t()
-    let descriptor = player_connections_ask(name, linkKind, &manager)
+    let descriptor = player_connections_ask(name, kind.rawValue, &manager)
     guard descriptor >= 0 else { throw EngineError.disconnected }
     let link = OwnedDescriptor(descriptor)
     guard isManager(manager) else { throw EngineError.untrustedPeer }
