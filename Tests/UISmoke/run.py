@@ -1238,7 +1238,7 @@ def exercise(driver, output, home, stack, send_input, failures):
              lambda: (support / "Launchers.lock").is_file() and tool("status", manager))
         tool("menu", manager, "Open Library")
         # Open Library switches the new manager from accessory to regular.
-        # Give that process the keyboard after its window is on screen.
+        # Focus stands in for a click in the library. This does not test whether Open Library activates the app.
         wait("Removal library opened", lambda: state()[1] and inspect("manager")[0]["count"] == 1)
         tool("hid", "focus", manager)
         wait("Removal library has focus", lambda: tool("hid", "focused", manager) == "yes")
