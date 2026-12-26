@@ -88,6 +88,8 @@ final class AccessibilityTree: InputAccessibility {
   }
   private var elements: [Int: AndroidElement] = [:]
   private var rootElements: [AndroidElement] = []
+  private(set) var navigation: [Int: GuestAccessibilityNavigation] = [:]
+
   private var sequence: Int?
   private(set) var truncated = false
   var roots: [NSAccessibilityElement] { rootElements }
@@ -97,6 +99,8 @@ final class AccessibilityTree: InputAccessibility {
     self.host = host
     self.geometry = geometry
   }
+
+  func element(id: Int) -> AndroidElement? { elements[id] }
 
   func inputFocusLost() { onInputFocusLost() }
 
@@ -131,6 +135,7 @@ final class AccessibilityTree: InputAccessibility {
     var layoutChanged = truncated != snapshot.truncated
     truncated = snapshot.truncated
     var next: [Int: AndroidElement] = [:]
+    var nextNavigation: [Int: GuestAccessibilityNavigation] = [:]
     let nodes = Dictionary(snapshot.nodes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     rootElements = []
     // A truncated tree can reference omitted children. Visit each id once,
@@ -174,9 +179,16 @@ final class AccessibilityTree: InputAccessibility {
       element.state.children = []
       element.state.parent = parent
       if let parent { parent.state.children.append(element) } else { rootElements.append(element) }
+      // The stack finishes each Android window before beginning the next.
+      if let root = rootElements.last {
+        nextNavigation[root.state.id, default: GuestAccessibilityNavigation()].append(node)
+      }
       for child in node.children.reversed() { pending.append((child, element)) }
     }
 
+    nextNavigation = nextNavigation.filter { $0.value.hasHeadings }
+    if nextNavigation != navigation { layoutChanged = true }
+    navigation = nextNavigation
     for element in next.values { element.state.updateTable() }
     let removed = elements.values
     elements = next
@@ -201,6 +213,7 @@ final class AccessibilityTree: InputAccessibility {
     truncated = false
     let removed = elements.values
     elements = [:]
+    navigation = [:]
     rootElements = []
     let hadFocus = focusedElement != nil
     focusedElement = nil

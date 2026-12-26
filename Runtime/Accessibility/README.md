@@ -165,6 +165,12 @@ more than 1,500 distinct rows or columns, omit that array to avoid allocating
 an object per position. The threshold matches the guest snapshot node limit.
 Counts and direct cell lookup still work. A high index alone costs one entry.
 
+Each Android window with named heading flags offers AppKit’s
+[Heading rotor](https://developer.apple.com/documentation/appkit/nsaccessibilitycustomrotor/rotortype/heading).
+It targets the original controls in reading order. A heading button remains
+a button. Android sends no heading level. Include plain AXHeading nodes
+in the same search and leave older snapshots without flags unchanged.
+
 ## Guest behavior
 
 - When a node reports truncation, AXHelp starts with “Some content was
