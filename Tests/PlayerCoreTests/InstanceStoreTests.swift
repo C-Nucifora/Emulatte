@@ -818,7 +818,8 @@ struct InstanceStoreTests {
     }
   }
 
-  @Test func onlyAnIdleInstanceCanGoToTheTrash() throws {
+  @Test(arguments: [false, true])
+  func onlyAnIdleInstanceCanGoToTheTrash(recovered: Bool) throws {
     try withStore { store in
       let record = try store.create(release: nil)
       try store.save(true, as: "camera", of: record.id)
@@ -837,6 +838,7 @@ struct InstanceStoreTests {
       let defaults = try #require(UserDefaults(suiteName: suite))
       defer { defaults.removePersistentDomain(forName: suite) }
       let keys = [InstancePreferences.clipboard, InstancePreferences.notifications]
+      defaults.set(recovered, forKey: "hostStateRequiresOptIn")
       for key in keys { defaults.set([record.id.uuidString], forKey: key) }
       let failure = #expect(throws: PlayerError.self) {
         try store.remove(entry, state: { try InstanceState(line: "state=none held=no") }, defaults: defaults) { _ in
@@ -848,6 +850,8 @@ struct InstanceStoreTests {
         }
       }
       #expect(failure?.message.contains("sharing are off") == true)
+      let match = recovered ? "Match this Mac is off." : "Match this Mac uses its defaults."
+      #expect(failure?.message.contains(match) == true)
       #expect(failure?.message.contains("full volume and unmuted") == true)
       for key in keys { #expect(defaults.stringArray(forKey: key) == []) }
       #expect(try InstanceRecord.read(in: entry.folder) == entry.record)

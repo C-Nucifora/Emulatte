@@ -533,8 +533,11 @@ public struct InstanceStore: Sendable {
       } catch {
         if shared { throw error }
         if entry.stillPresent() { restoreAccessibility?() }
+        let following = HostStateStore(defaults: defaults, support: support)[entry.originalID]
+        let match = following.off == Set(GuestHostState.Item.allCases)
+          ? "Match this Mac is off." : "Match this Mac uses its defaults."
         throw PlayerError(
-          "\(error.localizedDescription) Clipboard sharing, notifications and location sharing are off. Match this Mac uses its defaults. Android sound is back at full volume and unmuted.")
+          "\(error.localizedDescription) Clipboard sharing, notifications and location sharing are off. \(match) Android sound is back at full volume and unmuted.")
       }
     }
   }
