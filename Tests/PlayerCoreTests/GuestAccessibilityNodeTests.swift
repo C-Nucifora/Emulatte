@@ -128,4 +128,15 @@ struct GuestAccessibilityNodeTests {
     #expect(button.label == "Open")
     #expect(button.paneTitle == "Mail")
   }
+
+  @Test func onlyUnnamedGroupsBorrowTheirContainerTitle() throws {
+    let group = try node(#""role":"group","containerTitle":"Inbox""#)
+    #expect(group.displayLabel == "Inbox")
+    let named = try node(#""role":"group","label":"Mail","containerTitle":"Inbox""#)
+    #expect(named.displayLabel == "Mail")
+    let secure = try node(#""role":"group","password":true,"containerTitle":"Hidden""#)
+    #expect(secure.displayLabel == nil)
+    let button = try node(#""role":"button","containerTitle":"Inbox""#)
+    #expect(button.displayLabel == nil)
+  }
 }

@@ -198,7 +198,7 @@ final class AndroidElement: NSAccessibilityElement, NSAccessibilityElementProtoc
   // VoiceOver reads static text as a value. Name containers with AXDescription.
   override func accessibilityLabel() -> String? {
     guard let node = cached, node.role != .text, accessibilityTitle() == nil else { return nil }
-    return node.label
+    return node.displayLabel
   }
 
   override func accessibilityTitle() -> String? {

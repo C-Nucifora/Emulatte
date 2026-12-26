@@ -176,7 +176,9 @@ without flags unchanged.
 The [Landmark rotor](https://developer.apple.com/documentation/appkit/nsaccessibilitycustomrotor/rotortype/landmark)
 lists each named pane or container once. If a node has two different titles,
 read the pane title first, then the container title. Neither rotor changes
-the target’s label. Both skip password nodes and mark incomplete results.
+an existing label. An unnamed group uses its container title as its label
+during ordinary navigation. Both rotors skip password nodes and mark
+incomplete results.
 
 ## Guest behavior
 

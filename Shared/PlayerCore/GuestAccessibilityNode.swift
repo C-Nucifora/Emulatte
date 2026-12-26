@@ -77,6 +77,12 @@ public struct GuestAccessibilityNode: Decodable, Sendable {
   private let enabled: Bool?
   public var isEnabled: Bool { enabled ?? true }
 
+  package var displayLabel: String? {
+    guard role == .group, password != true, label == nil,
+      let containerTitle, !containerTitle.allSatisfy(\.isWhitespace) else { return label }
+    return containerTitle
+  }
+
   // A missing action or label can set the flag even if the value is complete.
   var truncationNotice: String? { truncated == true ? "Some content was omitted." : nil }
 
