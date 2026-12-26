@@ -46,6 +46,25 @@ Older builds without this section can share automatically when VoiceOver or Swit
 
 Emulatte keeps screenshots, recording and game controls editor previews off on displays where it cannot confirm that Android removed protected content from each frame. Other Mac tools may still capture or share the visible window.
 
+## Screenshots and recording
+
+Emulatte does not offer screenshots or recording of Android windows. Android's redaction alone can't guarantee that every frame hides passwords.
+
+On 26 December 2026 a lab test on an M3 Pro mirrored an Android display through Android's own protected-content path. It used coloured markers without real passwords. The table counts delivered frames that showed the marker.
+
+| Test case | Frames showing the marker | Frames delivered |
+| --- | ---: | ---: |
+| Protected window | 0 | 9,921 |
+| Ordinary Android password field | 0 | 9,729 |
+| Compose 1.7.8 password field | 4,680 | 9,729 |
+| WebView 149 password field | 4,786 | 10,289 |
+
+Android never blanked the Compose or WebView password fields. It looks for a signal that Compose 1.7.8 password fields don't send and WebView 149 turns off by default.
+
+When a password field appeared in a window that was already visible, the marker showed for one frame in 21 of 200 appearances. Android applied protection just after the first draw.
+
+Unplugging or disabling the mirrored display ended the stream. Across 100 such interruptions, none of the 795 delivered frames showed Android's main screen. Five other cases gave no usable evidence. The test didn't cover protected video.
+
 ## Settings and downloads
 
 Android receives your Mac's clock and time zone. In **Android Runtime > Match this Mac**, appearance, text size, Reduce Motion and Increase Contrast start on. Language, region and time format are optional. Turning off a switch leaves the last setting in Android.
