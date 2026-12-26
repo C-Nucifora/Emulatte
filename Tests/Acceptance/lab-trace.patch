@@ -1,0 +1,46 @@
+diff --git a/Android/GuestService/src/org/local/emulatte/guest/A11yBridge.java b/Android/GuestService/src/org/local/emulatte/guest/A11yBridge.java
+index a4d57d8a..30ed58cc 100644
+--- a/Android/GuestService/src/org/local/emulatte/guest/A11yBridge.java
++++ b/Android/GuestService/src/org/local/emulatte/guest/A11yBridge.java
+@@ -130,2 +130,5 @@ public final class A11yBridge extends AccessibilityService {
+         int display = event.getDisplayId();
++        if (event.getEventType() == AccessibilityEvent.TYPE_VIEW_FOCUSED) {
++            A11yWatch.trace(display, "focus", event.getEventTime());
++        }
+         long now = SystemClock.elapsedRealtime();
+diff --git a/Android/GuestService/src/org/local/emulatte/guest/A11yWatch.java b/Android/GuestService/src/org/local/emulatte/guest/A11yWatch.java
+index 9abbe25d..891f9e6a 100644
+--- a/Android/GuestService/src/org/local/emulatte/guest/A11yWatch.java
++++ b/Android/GuestService/src/org/local/emulatte/guest/A11yWatch.java
+@@ -121,2 +121,19 @@ final class A11yWatch {
+ 
++    static void trace(int display, String kind, long uptime) {
++        String tag = "EmulatteLab";
++        if (!android.os.Build.IS_DEBUGGABLE || "user".equals(android.os.Build.TYPE)
++                || !android.util.Log.isLoggable(tag, android.util.Log.DEBUG)) {
++            return;
++        }
++        A11yBridge bridge = A11yBridge.current();
++        if (bridge != null) {
++            for (A11yWatch watch : bridge.watches) {
++                if (watch.display == display && watch.canSend()) {
++                    android.util.Log.d(tag, display + " " + kind + " " + uptime);
++                    return;
++                }
++            }
++        }
++    }
++
+     private boolean canSend() {
+diff --git a/Android/GuestService/src/org/local/emulatte/guest/TextInputService.java b/Android/GuestService/src/org/local/emulatte/guest/TextInputService.java
+index dcee982b..afe301a9 100644
+--- a/Android/GuestService/src/org/local/emulatte/guest/TextInputService.java
++++ b/Android/GuestService/src/org/local/emulatte/guest/TextInputService.java
+@@ -440,2 +440,3 @@ public final class TextInputService extends InputMethodService {
+         super.onStartInput(info, restarting);
++        A11yWatch.trace(getDisplayId(), restarting ? "restart" : "start", SystemClock.uptimeMillis());
+         try {
+@@ -453,2 +454,3 @@ public final class TextInputService extends InputMethodService {
+         super.onFinishInput();
++        A11yWatch.trace(getDisplayId(), "finish", SystemClock.uptimeMillis());
+         credential(NONE);

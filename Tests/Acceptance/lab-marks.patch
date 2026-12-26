@@ -1,0 +1,27 @@
+--- a/Android/GuestService/src/org/local/emulatte/guest/A11yIds.java
++++ b/Android/GuestService/src/org/local/emulatte/guest/A11yIds.java
+@@ -40,2 +40,7 @@
+         private int mCount;
++        private long mAdditions;
++
++        synchronized long additions() {
++            return mAdditions;
++        }
+         private final A11yHistory mHistory = new A11yHistory();
+@@ -79,2 +84,3 @@
+             window.keys.add(key);
++            ++mAdditions;
+             if (++mCount <= MAX_TOTAL_SECRETS) {
+@@ -146,2 +152,6 @@
+ 
++    long additions() {
++        return mSecret.additions();
++    }
++
+     int markedWindows() {
+--- a/Android/GuestService/src/org/local/emulatte/guest/A11yWatch.java
++++ b/Android/GuestService/src/org/local/emulatte/guest/A11yWatch.java
+@@ -157,2 +157,3 @@
+         mBridge.ids.shown(display, keys);
++        trace(display, "marks", mBridge.ids.additions());
+         if (!body.equals(mSent)) {
