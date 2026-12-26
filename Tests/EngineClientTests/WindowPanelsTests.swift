@@ -3,7 +3,7 @@ import Testing
 
 @testable import EngineClient
 
-@Suite("Window panels")
+@Suite("Window panels", .timeLimit(.minutes(1)))
 struct WindowPanelsTests {
   /// Holds every release until the test allows it.
   private final class Engine: Sendable {
