@@ -26,11 +26,8 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     case switching(to: UUID)
   }
   private var wakeReply: AsyncStream<Reply>.Continuation?
-  /// When the manager last answered anything. Time that the Mac sleeps doesn't count.
-  private var lastHeard = SuspendingClock.now
+  var silence = ManagerSilence()
   private var waitingText: NSTextField?
-  /// The manager says at once that it heard, even if Android then takes long.
-  private static let silence = Duration.seconds(10)
   private var manager: NSRunningApplication?
   private var sessionID: UUID?
   let muteItem = NSMenuItem(title: "", action: #selector(LauncherDelegate.setMute(_:)), keyEquivalent: "")
@@ -118,7 +115,11 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     }
     if case .instance(let id) = owner, !InstanceStore().exists(id) {
       // After this callback, for the reason given at the other alert below.
-      RunLoop.main.perform { [self] in MainActor.assumeIsolated { offerRemoval() } }
+      // The question can stay open for long, so say now which bundle it is about.
+      let opened = OpenedBundle(Bundle.main.bundleURL)
+      RunLoop.main.perform { [self] in
+        MainActor.assumeIsolated { offerRemoval(of: opened, from: id) }
+      }
       return
     }
     let center = DistributedNotificationCenter.default()
@@ -297,15 +298,21 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
   }
 
   /// Its instance is gone, so no answer from the manager could open it.
-  private func offerRemoval() {
+  private func offerRemoval(of opened: OpenedBundle?, from instance: UUID) {
     if Self.run(Self.alert(LauncherText.gone(app: app.label))) {
       do {
         // The manager still has it on its list, and tries again if this fails halfway.
+        guard let opened else { throw AppLauncherError.changed }
+        // The instance can have come back during the question.
         let launcher = try AppLauncher.trash(
-          owner: owner, package: app.package, activity: app.activity, in: PlayerPaths.launchers)
+          opened, owner: owner, package: app.package, activity: app.activity,
+          in: PlayerPaths.launchers, isCurrent: { !InstanceStore().exists(instance) })
         // These preferences are this process's own, which a suite name can't open.
-        try LibraryModel.forgetPlacement(
-          appID: launcher.appID, bundleID: launcher.bundleID, defaults: .standard)
+        // A duplicate beside this launcher has the same ones.
+        if launcher.isLast {
+          try LibraryModel.forgetPlacement(
+            appID: launcher.appID, bundleID: launcher.bundleID, defaults: .standard)
+        }
       } catch {
         let alert = NSAlert()
         alert.messageText = "Couldn’t move the launcher to the Trash"
@@ -320,7 +327,7 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     _ request: RuntimeManager.WakeRequest, ignoring isOld: (Reply) -> Bool = { _ in false }
   ) async throws -> Reply {
     // This also covers a manager that never finishes launching.
-    lastHeard = .now
+    silence.heard()
     let clock = Task {
       while !Task.isCancelled {
         updateWaitingText()
@@ -417,10 +424,11 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     waiting = window
   }
 
+  var waitingMessage: String { silence.isTooLong() ? LauncherText.silent : LauncherText.waiting }
+
   /// Keeps asking either way. The person decides whether to go on waiting.
   private func updateWaitingText() {
-    let isSilent = SuspendingClock.now - lastHeard >= Self.silence
-    let text = isSilent ? LauncherText.silent : LauncherText.waiting
+    let text = waitingMessage
     if waitingText?.stringValue != text { waitingText?.stringValue = text }
   }
 
@@ -521,12 +529,12 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     }
   }
 
-  @objc private func receivedWake(_ note: Notification) {
+  @objc func receivedWake(_ note: Notification) {
     func id(_ key: String) -> UUID? {
       (note.userInfo?[key] as? String).flatMap(UUID.init(uuidString:))
     }
     // Any answer shows that the manager is there.
-    lastHeard = .now
+    silence.heard()
     switch note.name {
     case RuntimeManager.wakeHeard: return
     case RuntimeManager.wakeReady: wakeReply?.yield(.ready)
