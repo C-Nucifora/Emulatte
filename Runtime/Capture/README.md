@@ -1,6 +1,6 @@
 # Window capture
 
-`WindowCapture` saves screenshots of a window and records it to an `.mp4` file. The current Android displays do not provide frames safe for capture. The File menu keeps these actions disabled.
+`WindowCapture` saves screenshots of a window and records it to an `.mp4` file. The current Android displays do not provide frames safe for capture. The File menu omits these actions.
 
 ## Frames
 

@@ -79,8 +79,12 @@ An image set says in `init_boot.img` how it behaves, such as `behaviour=refuse`.
   ports. Core Graphics initially reports one normal window per launcher.
   Each title matches its app label. The frame width matches the guest width
   in backing pixels. The height allows 20 to 40 points for the title bar.
-* Each launcher's File menu disables Save Screenshot, Copy Screenshot and Start
-  Recording and explains why. The simulator sends unredacted panel frames.
+* The library has **Edit > Find…** and **File > Open**. Its Android menu
+  includes **Show Android System**, **Force Stop Android…**, **Keep Android Ready**
+  and **Open at Login**. Neither launcher has **Edit > Find…**.
+* Each launcher has **Android > Back** and **View > Show Frame Rates**.
+  The simulator sends unredacted panel frames. The File menu omits
+  Save Screenshot, Copy Screenshot, Start Recording and the old explanation.
 * Each launcher's Game menu has Edit Game Controls…, Enable Game Controls and
   Shake. The simulator does not list `motion`, and no `motion` command reaches it.
   With input enabled, only the first Plum launch has a test profile. The
@@ -114,8 +118,10 @@ An image set says in `init_boot.img` how it behaves, such as `behaviour=refuse`.
   display ports disconnect and keeps the session. Reopening Lime resumes
   that session. Quitting the manager shuts down the guest and removes the
   session file.
-* With Keep Android Ready on and the library open, Android stays awake for
-  13 seconds after the last app closes. The grace period is ten seconds.
+* The driver checks the status menu for **Settings…**, **About Emulatte**,
+  **Open at Login** and a tick beside **Keep Android Ready**. With the
+  library open, Android stays awake for 13 seconds after the last app closes.
+  The grace period is ten seconds.
   Closing the library then pauses it.
 * Of two copies started at the same moment, one stays and the other quits.
 * A second copy started while the first manages Android quits at once. The first
