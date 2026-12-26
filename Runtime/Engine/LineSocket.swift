@@ -27,12 +27,13 @@ final class LineSocket: Sendable {
   /// Why the connection ended, or nil while it is open.
   private let end = Mutex<EngineError?>(nil)
   /// Bytes of a line whose ending has not arrived. Used on the read queue only.
-  private let partial = Mutex<[UInt8]>([])
+  // Nil discards the rest of a rejected line up to the next newline.
+  private let partial = Mutex<[UInt8]?>([])
 
   /// Connects, then calls the handlers on a private queue. An error thrown by
   /// `onLine` ends the connection. `onEnd` is called once, after the last line.
   init(
-    path: String, acceptsLength: @escaping @Sendable (Int) -> Bool = { _ in true },
+    path: String, keepLine: @escaping @Sendable (Int) -> Bool = { _ in true },
     onLine: @escaping LineHandler, onEnd: @escaping EndHandler
   ) throws(EngineError) {
     descriptor = try Self.connect(to: path)
@@ -45,7 +46,7 @@ final class LineSocket: Sendable {
     #endif
     let reads = DispatchQueue(label: "EngineClient.read", qos: .userInteractive)
     source = DispatchSource.makeReadSource(fileDescriptor: descriptor, queue: reads)
-    source.setEventHandler { self.receive(onLine, acceptsLength: acceptsLength) }
+    source.setEventHandler { self.receive(onLine, keepLine: keepLine) }
     source.setCancelHandler {
       onEnd(self.end.withLock { $0 } ?? .closed)
       // Nothing can queue a write any more, so this runs after the last one.
@@ -78,7 +79,7 @@ final class LineSocket: Sendable {
     }
   }
 
-  private func receive(_ onLine: LineHandler, acceptsLength: (Int) -> Bool) {
+  private func receive(_ onLine: LineHandler, keepLine: (Int) -> Bool) {
     let (count, code, bytes) = withUnsafeTemporaryAllocation(byteCount: 65536, alignment: 1) {
       buffer in
       let count = recv(descriptor, buffer.baseAddress, buffer.count, Int32(MSG_DONTWAIT))
@@ -90,20 +91,24 @@ final class LineSocket: Sendable {
     }
     if count == 0 { return finish(.disconnected) }
 
-    let (lines, remaining) = partial.withLock { partial in
-      partial += bytes
-      var pieces = partial.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false)
-      let rest = pieces.removeLast()
-      partial = Array(rest)
-      return (pieces, rest.count)
-    }
+    let newline = UInt8(ascii: "\n")
+    let pieces = bytes.split(separator: newline, omittingEmptySubsequences: false)
     do throws(EngineError) {
-      for line in lines {
+      for (index, piece) in pieces.enumerated() {
         guard end.withLock({ $0 == nil }) else { return }
-        guard acceptsLength(line.count) else { throw .protocolViolation(line: "Reply too long") }
-        try onLine(String(decoding: line, as: UTF8.self))
+        let complete = index < pieces.count - 1
+        let line = partial.withLock { partial -> [UInt8]? in
+          defer { if complete { partial = [] } }
+          guard let count = partial?.count else { return nil }
+          guard keepLine(count + piece.count) else {
+            partial = nil
+            return nil
+          }
+          partial?.append(contentsOf: piece)
+          return complete ? partial : nil
+        }
+        if let line { try onLine(String(decoding: line, as: UTF8.self)) }
       }
-      if remaining > 0, !acceptsLength(remaining) { throw .protocolViolation(line: "Reply too long") }
     } catch {
       finish(error)
     }

@@ -63,6 +63,10 @@ struct LineSocketTests {
     await #expect(throws: EngineError.protocolViolation(line: "Reply too long")) {
       try await query.value
     }
+    let pause = Task.detached { try await control.perform(.pause) }
+    #expect(try readLine(from: peer) == "pause")
+    try writeAll(Data("rest of rejected line\nok\n".utf8), to: peer)
+    try await pause.value
   }
 
   @Test func aMalformedFeatureReplyFailsTheQuery() async throws {
