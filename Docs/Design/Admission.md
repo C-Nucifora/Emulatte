@@ -71,9 +71,17 @@ A record is 16 bytes and carries exactly one descriptor in `SCM_RIGHTS`, sent wi
 | 0 | 1 | Version | 1 |
 | 1 | 1 | Kind | 1 control, 2 guest |
 | 2 | 1 | Role | 1 manager, 2 window |
-| 3 | 1 | Display | 0 to 15 for a window's control connection. 255 in every other record |
+| 3 | 1 | Display | See below |
 | 4 | 4 | Reserved | 0 |
 | 8 | 8 | ID | Chosen by the manager, never 0 and never repeated in one run |
+
+The display is the physical panel number, which is also the number of the lease. Android's own display IDs can change and never go here.
+
+| Kind and role | Display |
+| --- | --- |
+| Manager, either kind | 255 |
+| Window, control | 1 to 15, from its lease |
+| Window, guest | 1 to 15 once the window holds its lease. 255 before that |
 
 The engine answers every record with 16 bytes on the same channel.
 
@@ -95,7 +103,7 @@ The engine answers every record with 16 bytes on the same channel.
 1. Read records and hand each descriptor to the code that serves an accepted connection today.
 2. Keep the role and display with the connection. The client can't change them.
 3. Enforce [the roles](#roles) before a command runs. A refused command gets `error not allowed` and the connection stays open.
-4. For a guest connection, read the `CONNECT <port>` line as now, ignore its number and choose the port from the role.
+4. For a guest connection, read the `CONNECT <port>` line as now, ignore its number and choose the port from the role. On a connection to port 5702, first write the display from the record as one unsigned byte, exactly once and before anything from the client. Never take that byte from the client. Port 5701 gets no such byte.
 5. Ask Android to shut down over a guest connection made inside the process. `vsock.sock` will be gone.
 6. When the channel closes, close every passed connection first and then begin the existing shutdown.
 7. In a `harden` patch, remove both listeners from `avo-vmm` and refuse to start a guest without `--connections-stdin`. Remove the paths for connections that the guest starts, such as `vsock.sock_<port>`, after checking upstream for users. `avo-vmm-dev` keeps its named sockets.
@@ -145,9 +153,12 @@ The message has a version, a kind and a reply port. Kind 1 asks for a link. Kind
 The launcher asks with 16 bytes: version 1, kind as in the engine's record, display, five zero bytes and an ID. The manager answers in the engine's answer format, with the connected descriptor attached if the result is 0. Result 5 means that Android is not ready.
 
 - The manager sets the role to window. The request has no field for it.
-- A guest connection uses display 255. A launcher needs one before it has a display.
+- The guest answers one request on each connection. A launcher asks for a fresh descriptor for every request and never keeps one for later.
+- A guest request with display 255 is for the time before the lease. It gives access to `list` and `displays` only, and that connection never gains more.
+- A guest request with display 1 to 15 needs the same lease check as a control connection.
 - For a control connection the manager checks that the launcher holds the lease of that display ([SessionRecord.swift](../../Shared/PlayerCore/SessionRecord.swift)). The first accepted display is the only one for this link.
-- If the image does not list the feature word `window-port`, the manager asks the engine for a guest connection with the manager role. It says so in diagnostics. The manager learns the word over its own connection.
+- When the lease ends, the manager closes all of the window's connections, and only then lets another window use that number. Otherwise an old connection could reach the next window's app.
+- If the image does not list the feature word `window-port`, the manager asks the engine for a guest connection with the manager role, and reports the missing isolation in diagnostics. It learns the word over its own connection. The missing word is the only reason. A connection that fails on an image with the word is an error, and never a reason to use the full port.
 
 ### Launcher
 
@@ -171,17 +182,21 @@ Never use a ticket that a launcher presents on a named socket. A program in the 
 The Mac side closes the hole without a guest change. The split limits what a launcher can do if Android content takes it over.
 
 1. Listen on vsock port 5702 as well as 5701, with the same check that the peer is the host.
-2. Keep the port with the connection. Refuse an operation that the port does not allow with an error and no `code`, before reading its arguments.
-3. List `window-port` in the features of `image.info` on port 5701.
-4. Record which operations each port allows in [protocol.json](../../Android/GuestService/protocol.json), so both sides test the same list.
+2. On port 5702 read one byte before the request. 255 allows `list` and `displays`. 1 to 15 is the panel that every later check uses. Any other value is refused.
+3. Keep the port and panel with the connection. Refuse an operation that the port does not allow with an error and no `code`, before reading its arguments.
+4. List `window-port` in the features of `image.info` on port 5701.
+5. Record which operations each port allows in [protocol.json](../../Android/GuestService/protocol.json), so both sides test the same list.
 
 | Port 5702 allows | Used for |
 | --- | --- |
-| `list`, `displays`, `displays.watch`, `display.density`, `launch` | Opening and sizing the window |
+| `list`, `displays` | Finding the app and a free panel. The only two before the lease |
+| `displays.watch`, `display.density`, `launch` | Opening and sizing the window |
 | `text.attach` | Typing |
 | `clipboard.get`, `clipboard.set` | The Edit menu's copy commands |
 | `content.offer`, `file.import` | Drops |
 | `a11y.watch`, `a11y.action` | VoiceOver, with the grant that the manager made |
+
+These twelve apply to the window's own panel. The clipboard and Downloads belong to all of Android, so a lease does not make them private.
 
 Everything else is refused there, including `a11y.status`, `a11y.connect`, `install`, `shutdown`, notifications, settings, folders, `clipboard.watch` and the virtual device operations. Port 5701 keeps every operation.
 
@@ -198,10 +213,10 @@ Everything else is refused there, including `a11y.status`, `a11y.connect`, `inst
 2. A program sends the Mach request and then runs `exec` on a genuine launcher. The manager refuses it.
 3. The manager refuses a launcher with one changed byte, an extra entitlement or a wrong location.
 4. A window connection is refused another display, `pause`, `microphone`, `update-confirm` and plain `subscribe`. It may use `stats` and `subscribe none`.
-5. A window connection that writes `CONNECT 5701` reaches only port 5702 on an image with `window-port`.
+5. A window connection that writes `CONNECT 5701` reaches only port 5702 on an image with `window-port`. The first byte the guest reads is the manager's, whatever the client sends. A failure there never leads to port 5701.
 6. Killing the manager closes every launcher connection, and Android still shuts down cleanly.
 7. Bad records, split records, missing or extra descriptors and a full queue leak no descriptor and do not hold up other windows.
-8. Surfaces work over passed descriptors, also after a launcher restarts.
+8. Surfaces work over passed descriptors, also after a launcher restarts. A new window on the same panel gets nothing from the old window's connections.
 9. The launcher refuses an answer from a process that is not its manager.
 10. The engine's child processes and `codesign` do not inherit the channel or a passed descriptor.
 
