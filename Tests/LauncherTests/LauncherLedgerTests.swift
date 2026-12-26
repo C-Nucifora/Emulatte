@@ -62,6 +62,57 @@ struct LauncherLedgerTests {
     #expect(ledger == expected)
   }
 
+  @Test func leftoversAreRetriedWithoutAList() throws {
+    let other = "/instances/b", kept = "/instances/c"
+    var ledger = LauncherLedger()
+    _ = ledger.update(["notes", "maps"], instance: instance)
+    _ = ledger.update(["chess"], instance: other)
+    _ = ledger.update(["notes"], instance: kept)
+    ledger.replaceAttached(["maps"])
+    func isGone(_ path: String) -> Bool { path != kept }
+    // The app opens. One launcher can't be moved yet.
+    var moves: [String] = []
+    let tried = ledger.retryCleanup(where: isGone) { folder, id in
+      moves.append(folder + " " + id)
+      if id == "chess" { throw CocoaError(.fileWriteNoPermission) }
+    }
+    #expect(tried == [instance, other])
+    #expect(moves.sorted() == ["/instances/a maps", "/instances/a notes", "/instances/b chess"])
+    #expect(ledger.deleted(where: isGone) == [other])
+    // The app quits, in another run than the one that failed.
+    ledger = try JSONDecoder().decode(LauncherLedger.self, from: JSONEncoder().encode(ledger))
+    moves = []
+    _ = ledger.retryCleanup(where: isGone) { moves.append($0 + " " + $1) }
+    #expect(moves == ["/instances/b chess"])
+    var expected = LauncherLedger()
+    _ = expected.update(["notes"], instance: kept)
+    expected.replaceAttached(["maps"])
+    #expect(ledger == expected)
+    let nothing = ledger.retryCleanup(where: isGone) { _, _ in Issue.record("Nothing is left") }
+    #expect(nothing.isEmpty)
+  }
+
+  @Test func anInstanceThatReturnsDuringARetryKeepsTheRest() {
+    var ledger = LauncherLedger()
+    _ = ledger.update(["maps", "notes"], instance: instance)
+    let before = ledger
+    var isBack = false
+    var moved = 0
+    var updated = ledger
+    let tried = updated.retryCleanup(where: { _ in !isBack }) { _, _ in
+      moved += 1
+      isBack = true
+    }
+    #expect(tried == [instance] && moved == 1)
+    // It is back and has listed a new app meanwhile. The copy must not undo that.
+    _ = ledger.update(["maps", "notes", "chess"], instance: instance)
+    let listed = ledger
+    ledger.adopt(tried, from: updated, where: { _ in !isBack })
+    #expect(ledger == listed && ledger != before)
+    ledger.adopt(tried, from: updated, where: { _ in true })
+    #expect(ledger == updated)
+  }
+
   @Test func anotherInstancesAppsNeverKeepOrRemoveALauncher() {
     var ledger = LauncherLedger()
     let other = "/instances/b"

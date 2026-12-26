@@ -325,6 +325,11 @@ struct InstanceStoreTests {
     #expect(question.proceed == "Stop and Open")
   }
 
+  @Test func leftoverLaunchersCanBeFound() {
+    #expect(LauncherText.leftover.contains("Applications > Emulatte in your home folder"))
+    #expect(LauncherText.leftover.contains("tries again when you open or quit it"))
+  }
+
   @Test func aFailedSwitchSaysWhyAndWhatRunsNow() {
     let own = "“\u{2068}Work\u{2069}”", home = "“\u{2068}Home\u{2069}”"
     #expect(

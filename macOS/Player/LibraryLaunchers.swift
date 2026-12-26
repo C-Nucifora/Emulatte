@@ -22,8 +22,12 @@ extension LibraryModel {
     guard launcherLock != nil else { return }
     repairedLaunchers = true
     repairingLaunchers = true
+    let ledger = Self.readableLedger ?? LauncherLedger()
     DispatchQueue.global(qos: .utility).async { [self] in
       defer { DispatchQueue.main.async { self.repairingLaunchers = false } }
+      // Before the repair, which would rebuild them.
+      let (updated, tried) = Self.retryCleanup(ledger)
+      if !tried.isEmpty { DispatchQueue.main.async { self.keepCleanup(updated, of: tried) } }
       guard let program = try? AppLauncher.program else { return }
       // These could open any instance, so none of them is worth repairing.
       let sweep = AppLauncher.trashUnbound(in: PlayerPaths.launchers) { bundleID, appID in
@@ -269,6 +273,13 @@ extension LibraryModel {
     return true
   }
 
+  /// Nil if there is none or it is damaged. Unlike `launcherLedger` this never saves
+  /// a copy of a damaged one, so it doesn't touch the disk. A list from Android
+  /// does that and starts a new ledger.
+  private static var readableLedger: LauncherLedger? {
+    SavedRecord<LauncherLedger>.readableLedger(ledgerKey)
+  }
+
   nonisolated static func forgetPlacement(
     appID: String, bundleID: String, defaults own: UserDefaults? = nil
   ) throws {
@@ -309,22 +320,67 @@ extension LibraryModel {
     let (updated, complete) = try await Self.offPool {
       var updated = ledger
       let complete = updated.forget(instance: folder.path) { id in
-        let parts = id.split(separator: "/", maxSplits: 1).map(String.init)
-        guard parts.count == 2, let owner = Self.owner(of: folder.path) else { return }
-        let launcher = try AppLauncher.trash(
-          owner: owner, package: parts[0], activity: parts[1], in: PlayerPaths.launchers,
-          isCurrent: isCurrent)
-        try Self.forgetPlacement(appID: launcher.appID, bundleID: launcher.bundleID)
+        try Self.trashLauncher(id, of: folder.path, isCurrent: isCurrent)
       }
       return (updated, complete)
     }
     // Another list can have arrived for the instance that runs.
     guard var latest = Self.launcherLedger.value, !latest.needsInventory else { return }
-    latest.adopt(folder.path, from: updated)
+    latest.adopt([folder.path], from: updated, where: { _ in isCurrent() })
     saveLedger(latest)
-    if !complete {
-      throw PlayerError("The Android instance is in the Trash. Emulatte couldn’t move all its app launchers or window positions to the Trash.")
+    if !complete { throw PlayerError(LauncherText.leftover) }
+  }
+
+  /// Leftovers from an instance that is gone. Android may never run again to list
+  /// its apps, so the app also tries when it opens and when it quits.
+  private nonisolated static func retryCleanup(
+    _ ledger: LauncherLedger
+  ) -> (ledger: LauncherLedger, tried: [String]) {
+    var updated = ledger
+    let tried = updated.retryCleanup(where: isGone) { folder, id in
+      try trashLauncher(id, of: folder, isCurrent: { isGone(folder) })
     }
+    return (updated, tried)
+  }
+
+  private func keepCleanup(_ updated: LauncherLedger, of tried: [String]) {
+    guard var latest = Self.readableLedger else { return }
+    latest.adopt(tried, from: updated, where: Self.isGone)
+    saveLedger(latest)
+  }
+
+  private nonisolated static func trashLauncher(
+    _ id: String, of folder: String, isCurrent: () -> Bool
+  ) throws {
+    let parts = id.split(separator: "/", maxSplits: 1).map(String.init)
+    guard parts.count == 2, let owner = owner(of: folder) else { return }
+    let launcher = try AppLauncher.trash(
+      owner: owner, package: parts[0], activity: parts[1], in: PlayerPaths.launchers,
+      isCurrent: isCurrent)
+    try forgetPlacement(appID: launcher.appID, bundleID: launcher.bundleID)
+  }
+
+  /// Only the copy that looks after the launchers may touch them.
+  var hasLauncherCleanup: Bool {
+    launcherLock != nil && Self.readableLedger?.deleted(where: Self.isGone).isEmpty == false
+  }
+
+  /// Returns after `limit` even if a file operation hangs. What was not done keeps
+  /// its claim, so stopping halfway loses nothing.
+  func retryLauncherCleanup(within limit: Duration) async {
+    guard let ledger = Self.readableLedger else { return }
+    let (finished, finish) = AsyncStream.makeStream(of: Void.self)
+    Task {
+      defer { finish.finish() }
+      guard let (updated, tried) = try? await Self.offPool({ Self.retryCleanup(ledger) }) else { return }
+      keepCleanup(updated, of: tried)
+    }
+    let deadline = Task {
+      try? await Task.sleep(for: limit)
+      finish.finish()
+    }
+    for await _ in finished {}
+    deadline.cancel()
   }
 
   private func removeUninstalled(

@@ -455,4 +455,11 @@ extension SavedRecord where Value: Codable {
     try JSONScan.read(data, maxValues: 131_074, maxAssociations: 65_536)
     return data
   }
+
+  /// Only looks. A damaged ledger is nil here, and no copy of it is made.
+  package static func readableLedger(_ key: String, defaults: UserDefaults = .standard) -> Value? {
+    defaults.data(forKey: key).flatMap {
+      try? CheckedJSON($0, bytes: 32 << 20, values: 131_074, maxAssociations: 65_536).decode(Value.self)
+    }
+  }
 }
