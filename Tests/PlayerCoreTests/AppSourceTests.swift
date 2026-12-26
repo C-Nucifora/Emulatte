@@ -3,6 +3,7 @@
   import Foundation
   import Synchronization
   import Testing
+  import TestSupport
 
   @testable import APKInspector
   @testable import PlayerCore
@@ -419,12 +420,15 @@
             defer { signal.finish() }
             return try await downloader.fetch(request, into: folder) { _ in }
           }
-          if waitForStart {
-            var entries = started.makeAsyncIterator()
-            #expect(await entries.next() != nil)
+          let result = try await bounded {
+            if waitForStart {
+              var entries = started.makeAsyncIterator()
+              #expect(await entries.next() != nil)
+            }
+            download.cancel()
+            return await download.result
           }
-          download.cancel()
-          await #expect(throws: CancellationError.self) { _ = try await download.value }
+          #expect(throws: CancellationError.self) { _ = try result.get() }
         }
         // The transport alone, cancelled before it starts.
         let early = Task {
@@ -436,7 +440,7 @@
         }
         early.cancel()
         do {
-          try await early.value
+          try await bounded { try await early.value }
           Issue.record("The cancelled transfer completed.")
         } catch let error as URLError {
           #expect(error.code == .cancelled)

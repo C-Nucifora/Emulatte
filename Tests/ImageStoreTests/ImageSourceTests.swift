@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import Testing
+import TestSupport
 
 @testable import ImageStore
 @testable import PlayerCore
@@ -224,24 +225,36 @@ struct ImageSourceTests {
   /// cancellation.
   @MainActor
   private final class Stalled: ImageTransport {
-    typealias Release = CheckedContinuation<Void, Never>
-    private var entered: CheckedContinuation<Release?, Never>?
+    typealias Release = AsyncStream<Void>.Continuation
+    private var entered: AsyncStream<Release>.Continuation?
 
     func start(_ model: ImageSourceModel) async throws -> (Task<Void, Never>, Release) {
+      let (requests, signal) = AsyncStream<Release>.makeStream()
+      entered = signal
+      defer { entered = nil }
       let check = Task {
+        defer { signal.finish() }
         await model.check(instance: nil)
-        // End the wait even if the check failed before reaching the server.
-        entered?.resume(returning: nil)
-        entered = nil
       }
-      let release = await withCheckedContinuation { entered = $0 }
-      return (check, try #require(release))
+      do {
+        let release = try await bounded {
+          var iterator = requests.makeAsyncIterator()
+          return await iterator.next()
+        }
+        return (check, try #require(release))
+      } catch {
+        check.cancel()
+        throw error
+      }
     }
 
     private func waitForRelease() async {
       guard let entered else { return }
-      self.entered = nil
-      await withCheckedContinuation { entered.resume(returning: $0) }
+      let (gate, release) = AsyncStream<Void>.makeStream()
+      entered.yield(release)
+      // The server ignores cancellation until the test releases its late error.
+      do { try await bounded { for await _ in gate {} } }
+      catch { Issue.record(error) }
     }
 
     nonisolated func get(
@@ -272,8 +285,8 @@ struct ImageSourceTests {
     let message = model.message
     #expect(message?.contains("Check again") == true)
     // The late answer changes nothing.
-    release.resume()
-    await check.value
+    release.finish()
+    try await bounded { await check.value }
     #expect(model.message == message)
     #expect(model.offer == nil && !model.checking)
 
@@ -281,8 +294,8 @@ struct ImageSourceTests {
     let (closed, answer) = try await server.start(model)
     #expect(model.checking)
     closed.cancel()
-    answer.resume()
-    await closed.value
+    answer.finish()
+    try await bounded { await closed.value }
     #expect(!model.checking && model.message == nil)
   }
 
