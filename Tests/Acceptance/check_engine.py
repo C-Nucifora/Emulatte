@@ -141,7 +141,7 @@ class EngineTests(unittest.TestCase):
     def test_sound_stays_out_of_shared_memory(self):
         if "locked" not in self.stages:
             self.skipTest("before private-sound")
-        self.assertEqual(CONTRACT["events"]["audio"]["until"], "audio")
+        self.assertNotIn("audio", CONTRACT["events"])
         for binary, files in self.builds.items():
             with self.subTest(binary=binary):
                 self.assertNotIn("virtio/sound/tap.rs", files)

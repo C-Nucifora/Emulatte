@@ -99,7 +99,7 @@ struct EngineContractTests {
       .surfaceFrame(.init(id: generation, sequence: 7, slot: 1)),
       .camera(.back, .init(width: 640, height: 480, fps: 15)), .camera(.back, nil),
       .paused, .resumed(after: .milliseconds(317)),
-      .other("audio playback 8 shm:/avo.42.2.3"), .other("disk full on"),
+      .other("disk full on"),
       .other("gpu active Apple M3"), .other("gpu context"), .other("gpu first-frame 2"),
       .other("gpu stalled 317"),
     ]

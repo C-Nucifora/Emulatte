@@ -901,10 +901,6 @@ final class RuntimeManager: NSObject, ObservableObject {
       {
         frameNames.insert(layout.sharedMemoryName)
       }
-    case .other(let line) where line.hasPrefix("audio playback "):
-      if let pid = plan?.process?.processIdentifier, line.hasSuffix(" shm:/avo.\(pid).audio") {
-        frameNames.insert("/avo.\(pid).audio")
-      }
     case .camera(let facing, let format):
       camera.streaming(facing, format: format)
     case .paused where record != nil: applyPause(true)

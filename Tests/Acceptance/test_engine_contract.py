@@ -297,6 +297,12 @@ class SwiftSourceTests(unittest.TestCase):
             self.assertIn("BootMilestones(event:", manager)
             names.add("milestone")
         self.assertEqual(names, self.expected("events"))
+        # An older engine's `audio playback` line is one more unknown event:
+        # it falls through to `default: break`, which does and logs nothing.
+        self.assertNotIn("audio", names)
+        self.assertNotIn("audio playback", "\n".join(self.files.values()))
+        receive = manager.split("private func receive(_ event: EngineEvent)")[1].split("\n  }\n")[0]
+        self.assertTrue(receive.rstrip().endswith("default: break\n    }"), receive[-80:])
 
     def test_exit_codes_and_words(self):
         boot = self.files["BootFailure"]

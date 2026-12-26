@@ -86,7 +86,6 @@
     "update-confirm": {"status": "updates", "args": ["<current>"], "app": "held", "errors": ["not saved", "the current disks are "], "lockedErrors": ["Android has not started from these disks yet", "no data milestone", "replaced"]}
   },
   "events": {
-    "audio": {"status": "main", "until": "audio", "args": ["playback <epoch> shm:<name>"], "app": "main"},
     "bluetooth": {"status": "main", "args": ["hci <port>"]},
     "camera": {"status": "main", "args": ["0|1 on <width> <height> 15|30", "0|1 off"], "app": "main"},
     "disk": {"status": "main", "args": ["full on|off"], "app": "main"},
