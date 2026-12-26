@@ -498,7 +498,11 @@ def walk(driver, program, output, home, stack):
     check(choices.get(attached) == "revoked" and choices.get(permission) == "denied"
           and choices.get(revoked) == "revoked", "The manager lost the separate sharing decisions")
 
-    # Use the same disposable defaults domain and the two stopped instances.
+    # A third, old-layout instance has no Instance.json and cannot be selected.
+    legacy = sharing_session.parent / "Instances" / str(uuid4()).upper()
+    legacy.mkdir(mode=0o700)
+    marker = legacy / "userdata.img"
+    marker.write_bytes(b"old disk")
     process = launch(executable)
     manager = process.pid
     wait("Status item", lambda: tool("status", manager))
@@ -507,6 +511,40 @@ def walk(driver, program, output, home, stack):
     wait("Rename is available", lambda: tool("enabled-button", manager, "Rename Instance…"))
     folder = sharing_session.parent / "Instances" / first
     before = record(folder)
+
+    def still_selected():
+        return (tool("instance", manager) == "enabled"
+                and json.loads(saved()["testRuntimeConfiguration"]).get("selection") == {"id": first})
+
+    click("Manage Instances")
+    name = f"\u2068Android\u2069 · {legacy.name[:8]}"
+    reveal = f"Show {name} in Finder"
+    remove = f"Move {name} to Trash…"
+    observations.observe(wait, "Both commands belong to the older folder", buttons,
+                         lambda labels: {reveal, remove} <= set(labels))
+    click(reveal)
+    observations.observe(wait, "The row opened the Finder", lambda: tool("frontmost"),
+                         lambda app: app == "com.apple.finder")
+    tool("menu", manager, "Open Library")
+    wait("The original instance is still selected after Show in Finder",
+         lambda: still_selected() and tool("enabled-button", manager, remove))
+    question = f"Move {name} to the Trash?"
+    for choice in ("Cancel", "Move to Trash"):
+        tool("open-dialog", manager, remove)
+        observations.observe(wait, "The question names the older folder and its size", texts,
+                             lambda labels: question in labels and any(
+                                 "older layout" in text and "on this Mac." in text for text in labels))
+        tool("dismiss-alert", manager, question, choice)
+        if choice == "Cancel":
+            wait("Cancel kept both the old disk and the selection",
+                 lambda: question not in texts() and still_selected()
+                 and tool("enabled-button", manager, remove) and marker.read_bytes() == b"old disk")
+    wait("Only the unselected older folder left the list",
+         lambda: not legacy.exists() and still_selected() and remove not in buttons()
+         and record(folder) == before and saved().get(permission) == "denied")
+    click("Hide Instance List")
+    wait("Back to selected instance actions",
+         lambda: "Manage Instances" in buttons() and tool("enabled-button", manager, "Rename Instance…"))
     tool("open-dialog", manager, "Rename Instance…")
     rename = f"Rename \u2068{before['name']}\u2069 · {first[:8]}?"
     wait("Rename names the selected instance", lambda: rename in texts())

@@ -107,22 +107,41 @@ public enum InstanceText {
     return record?.displayName ?? "\(isolatedName("Android")) · \(folder.lastPathComponent.prefix(8))"
   }
 
+  static let oldFolder =
+    "Emulatte can’t use this folder. It has an older layout or contains damaged files."
+
+  package static func selectionFailure(_ reason: String, usage: InstanceStorage?) -> String {
+    "\(reason) \(spaceUsed(usage)) In Android Runtime, click Manage Instances to show this folder in the Finder. When Android has stopped, you can move the folder to the Trash there."
+  }
+
+  private static func spaceUsed(_ usage: InstanceStorage?) -> String {
+    usage.map { $0.summary + "." } ?? "Emulatte couldn't measure the space this Android instance uses."
+  }
+
   /// Even when a disk cannot be measured, the person can still decide
   /// whether to keep it or move it to the Trash.
   package static func removal(
-    kind: InstanceState.Kind, usage: InstanceStorage?, contents: String? = nil
+    kind: InstanceState.Kind, usage: InstanceStorage?, contents: String? = nil, entry: InstanceEntry? = nil
   ) -> String {
     let advice: String?
     switch kind {
+    case .oldLayout: advice = oldFolder
     case .damaged, .newLayout: advice = cannotStart(kind)
     default: advice = nil
     }
-    let space = usage.map { $0.summary + "." } ?? "Emulatte couldn't measure the space this Android instance uses."
+    let record: String?
+    if let entry, entry.needsRecordSetAside {
+      record = "Emulatte can’t use this instance because it can’t read Instance.json. The file may be damaged or from another version. Emulatte will rename it to \(InstanceRecord.setAsideName) before moving the folder."
+    } else if entry?.recordFile == .setAside {
+      record = recordSetAside
+    } else {
+      record = nil
+    }
     let effects = "The folder and its data stay in the Trash until you empty it. Putting the folder back won’t restore settings, sharing permissions or app launchers."
-    return [advice, contents, space, usage?.sharingNote, effects].compactMap { $0 }.joined(separator: " ")
+    return [advice, record, contents, spaceUsed(usage), usage?.sharingNote, effects].compactMap { $0 }.joined(separator: " ")
   }
 
-  static let changedInstance = "This Android instance changed. Choose it again from the updated list."
+  package static let changedInstance = "This Android instance changed. Choose it again from the updated list."
 
   static let unsafeRecord =
     "Emulatte couldn’t check Instance.json. Show the folder in the Finder and check that the file belongs to this Mac account and isn’t a link."

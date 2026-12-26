@@ -49,8 +49,7 @@ public struct InstanceTools: Sendable {
       throw changed
     }
     if state.kind == .oldLayout {
-      throw PlayerError(
-        "This folder uses an older layout or contains files the engine can't open. Choose another instance. The folder and its data are still in place.")
+      throw PlayerError(InstanceText.oldFolder)
     }
     if let message = InstanceText.cannotStart(state.kind) { throw PlayerError(message) }
     if state.kind == .none {
