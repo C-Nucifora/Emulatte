@@ -1,5 +1,6 @@
 import AccessibilityBridge
 import AppKit
+import CoreGraphics
 import EngineClient
 import FrameDisplay
 import GameControls
