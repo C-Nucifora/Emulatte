@@ -150,9 +150,22 @@ struct DiagnosticsBundleTests {
         return try .init(reading: FileHandle(forReadingFrom: file))
       }
       #expect(try read(#"{"stats":"a"}"#, paddedTo: limit).stats == "a")
-      #expect(throws: (any Error).self) { try read(#"{"stats":"a"}"#, paddedTo: limit + 1) }
+      typealias Problem = DiagnosticsBundle.EngineReport.Problem
+      #expect(throws: Problem.tooLarge) { try read(#"{"stats":"a"}"#, paddedTo: limit + 1) }
       let deep = String(repeating: "[", count: 65) + String(repeating: "]", count: 65)
-      #expect(throws: (any Error).self) { try read(#"{"other":"# + deep + "}", paddedTo: 0) }
+      #expect(throws: Problem.tooDeep) { try read(#"{"other":"# + deep + "}", paddedTo: 0) }
+      #expect(throws: Problem.unreadable) { try read(#"{"stats":"#, paddedTo: 0) }
+      #expect(throws: Problem.noAnswer) { try read("", paddedTo: 0) }
+      for problem in [Problem.tooLarge, .tooDeep] {
+        var bundle = DiagnosticsBundle(settings: RuntimeConfiguration())
+        bundle.support = root
+        bundle.reportProblem = problem
+        let folder = root.appending(path: "\(problem)")
+        try await bundle.collect(in: folder)
+        let manifest = try contents(folder, "manifest.json")
+        #expect(manifest.contains(problem.rawValue))
+        #expect(!manifest.contains("Control socket unavailable"))
+      }
     }
   }
 
