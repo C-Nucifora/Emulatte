@@ -15,6 +15,7 @@ import zipfile
 import run
 from frames import Layout, Ring
 from launch import activity_state, displayed_ms, foreground, has_content, oriented_size
+from launch_frames import LaunchFrames
 from sim import Screen, Simulator
 
 
@@ -156,7 +157,8 @@ class RunnerTests(unittest.TestCase):
         self.sim.__enter__()
         self.addCleanup(self.sim.__exit__)
         self.apps = []
-        for target, value in ((run, {"OBSERVE": 0.25, "FINAL_WINDOW": 0.12}),
+        for target, value in ((run, {"OBSERVE": 0.25, "FINAL_WINDOW": 0.12,
+                                    "observe_frames": LaunchFrames(self.sim).observe}),
                               (run.fetch, {"load_manifest": lambda: {"apps": self.apps}})):
             patches = patch.multiple(target, **value)
             patches.start()
@@ -671,6 +673,8 @@ class RunnerTests(unittest.TestCase):
         row = self.invoke("--apps", "withobb")["withobb"]
         self.assertEqual(row["outcome"], "stable")
         self.assertTrue(row["install"])
+        expected = ["install", "obb.import", "launch"]
+        self.assertEqual([op for op in self.sim.operations if op in expected], expected)
         self.assertEqual(self.sim.obb.get("org.example.withobb"), {obb_name: obb_data})
 
     def test_missing_or_corrupt_obb_fails_in_cache_stage(self):
