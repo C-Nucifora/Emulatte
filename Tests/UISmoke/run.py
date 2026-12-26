@@ -484,7 +484,7 @@ def exercise(driver, output, home, stack, send_input):
         start("input", driver, "hid", "events", stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         with running["input"].stdin, running["input"].stdout:
             exercise_input(tool, wait, events, texts, running, simulator, launches["Plum"],
-                           resized, width, height)
+                           resized, width, height, profile)
         gone("input", 30)
         simulator.call("test.resize")
 
