@@ -601,7 +601,14 @@ case "bar", "disabled":
   let app = AXUIElementCreateApplication(pid_t(args[2])!)
   var titles: [String] = []
   if let bar = attribute(app, kAXMenuBarAttribute),
-    let menu = children(bar as! AXUIElement).first(where: { title($0) == args[3] }),
+    let menu = children(bar as! AXUIElement).first(where: { item in
+      if args[3] == "application" {
+        // The name of this menu depends on the launcher's bundle.
+        guard let list = children(item).first else { return false }
+        return children(list).contains { title($0).hasPrefix("Quit ") }
+      }
+      return title(item) == args[3]
+    }),
     let list = children(menu).first
   {
     titles = children(list).filter {
