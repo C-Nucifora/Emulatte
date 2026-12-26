@@ -240,7 +240,7 @@ package enum RecoveredSettings {
   @discardableResult
   package static func moveLargeFile(
     _ file: URL, record: String, support: URL, reportFailure: Bool = true,
-    replace: () throws -> Void = {},
+    replace: () throws -> Void = {}, replacementMatches: () -> Bool = { false },
     updateAttributes: (URL) throws -> Void = { target in
       // Rotation orders copies by recovery date. A rename keeps the source date.
       try FileManager.default.setAttributes(
@@ -284,18 +284,24 @@ package enum RecoveredSettings {
         #else
           guard rename(file.path, target.path) == 0 else { throw fileError() }
         #endif
+        // A crash between the rename and the replacement leaves no Instance.json.
+        // The next start uses defaults without a notice. Rollback covers thrown errors only.
         // Keep the recovery folder locked until the new record is in place.
         // A failed save must neither prune older copies nor announce a reset.
         do {
           try replace()
         } catch {
-          guard lstat(parent.path, &current) == 0, current.st_dev == folder.st_dev,
-            current.st_ino == folder.st_ino, lstat(target.path, &current) == 0,
+          let sameFolder = lstat(parent.path, &current) == 0 && current.st_dev == folder.st_dev
+            && current.st_ino == folder.st_ino
+          guard sameFolder, lstat(target.path, &current) == 0,
             current.st_dev == original.st_dev, current.st_ino == original.st_ino,
             current.st_nlink == 1, InstanceRecord.renameExclusively(target, file)
           else {
+            let result = sameFolder && replacementMatches()
+              ? "Emulatte saved the new Instance.json. The previous file is in Recovered Settings."
+              : "Emulatte couldn’t restore Instance.json. Check Recovered Settings before trying again."
             throw ReplacementFailure(cause: PlayerError(
-              "Emulatte couldn’t restore Instance.json. Check Recovered Settings before trying again."))
+              result + " In Finder, choose Go > Go to Folder… and enter \(directory.path)."))
           }
           throw ReplacementFailure(cause: error)
         }

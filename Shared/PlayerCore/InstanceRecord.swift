@@ -369,6 +369,9 @@ extension InstanceRecord {
           support: support, reportFailure: false, replace: {
             try change(&fresh)
             try writeReplacement(fresh, folder)
+          }, replacementMatches: {
+            // Setting permissions can fail after the atomic write succeeded.
+            (try? read(in: folder)) == fresh
           })
       }
       if replaced { return fresh }
