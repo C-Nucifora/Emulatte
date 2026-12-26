@@ -1339,14 +1339,14 @@ final class RuntimeManager: NSObject, ObservableObject {
     } else if !restart, phase != .stopping || rendererFailedBeforeBoot, status != 0 || record == nil {
       switch status {
       case 0:
-        error = "Android stopped before it was ready. \(RuntimeLabels.report)"
+        error = "Android stopped before it was ready. \(RuntimeLabels.retryStart)"
       case 77:
         error = "Android requested a restart. Start Android again."
       case 75:
         if settings.renderer != nil {
           error = "The GPU renderer failed. Check the renderer folder or clear it to try software rendering."
         } else if settings.softwareRendering {
-          error = "Android graphics stopped working. \(RuntimeLabels.report)"
+          error = "Android graphics stopped working. \(RuntimeLabels.retryStart)"
         } else {
           error = RuntimeLabels.current.graphicsFailure
         }
@@ -1355,10 +1355,10 @@ final class RuntimeManager: NSObject, ObservableObject {
           "Android requested a factory reset. Emulatte stopped Android. Check your backup before restarting."
       case 70:
         error =
-          "Android stopped because a virtual CPU failed. \(RuntimeLabels.report)"
+          "Android stopped because a virtual CPU failed. \(RuntimeLabels.restartMac)"
       default:
         error =
-          "Android stopped unexpectedly (status \(status)). \(RuntimeLabels.report)"
+          "Android stopped unexpectedly (status \(status)). \(RuntimeLabels.retryStart)"
       }
     }
     guard updating else {

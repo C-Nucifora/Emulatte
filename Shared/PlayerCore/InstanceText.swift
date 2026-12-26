@@ -228,7 +228,7 @@ public enum InstanceText {
     case "none":
       return "There is no Android in this instance yet. Start Android to set it up."
     default:
-      return "Emulatte can’t open this Android instance. Nothing was changed. \(RuntimeLabels.report)"
+      return "Emulatte can’t open this Android instance. Nothing was changed. \(RuntimeLabels.retryStart)"
     }
   }
 

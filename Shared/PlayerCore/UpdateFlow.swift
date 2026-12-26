@@ -487,7 +487,7 @@ public enum UpdateText {
     case .neitherRuns:
       return "Neither Android version passed verification. Nothing was erased. Keep both versions and restore the whole instance from a backup with a supported Android version."
     case .unknownFailure:
-      return "Emulatte couldn’t verify the Android update. It kept both versions. \(RuntimeLabels.report)"
+      return "Emulatte couldn’t verify the Android update. It kept both versions. \(RuntimeLabels.retryStart)"
     case .cannotGoBack(let refusal):
       if refusal.imageFailure == "rollback" { return previousTooOld }
       return "Emulatte couldn't go back to the previous version. \(explain(revert: refusal)) The update is still waiting, and nothing was erased."
@@ -495,7 +495,7 @@ public enum UpdateText {
       return "The update had already finished, so the previous version is gone. Android stays on the new version."
     case .ownMistake(let refusal):
       let advice = BootFailure.message(refusal, wasRunning: false)
-        ?? InstanceText.refusedStart(refusal) ?? RuntimeLabels.report
+        ?? InstanceText.refusedStart(refusal) ?? RuntimeLabels.retryStart
       return "The update is still waiting. \(advice)"
     case .connectionFailed(let message): return message
     case .startedAgain:
@@ -535,9 +535,9 @@ public enum UpdateText {
     case (80, "not-pending"):
       return "No Android update is waiting, so there is nothing to finish or undo. Check for updates again."
     case (..<0, _):
-      return "Emulatte stopped installing the Android update before it finished. \(RuntimeLabels.report)"
+      return "Emulatte stopped installing the Android update before it finished. \(RuntimeLabels.restartMac)"
     default:
-      return "Emulatte couldn’t install the Android update (status \(refusal.status)). Nothing changed. \(RuntimeLabels.report)"
+      return "Emulatte couldn’t install the Android update (status \(refusal.status)). Nothing changed. \(RuntimeLabels.restartMac)"
     }
   }
 
@@ -561,14 +561,14 @@ public enum UpdateText {
 
   static func explain(revert refusal: EngineRefusal) -> String {
     switch (refusal.status, refusal.word) {
-    case (..<0, _): "Emulatte stopped while restoring Android. \(RuntimeLabels.report)"
+    case (..<0, _): "Emulatte stopped while restoring Android. \(RuntimeLabels.restartMac)"
     case (78, "no-key"): RuntimeLabels.cannotVerify
     case (78, _): "The previous version failed verification. Restore the whole instance from a backup."
     case (79, _): "Emulatte couldn’t verify this Android instance’s startup settings. Use the copy of Emulatte that created it."
     case (81, "busy"): "Android is still running or stopping. Stop Android and try again."
     case (80, "io"):
       "The Mac couldn't read or write a file. Check free space and make sure the instance folder belongs to this Mac account and is private to it."
-    default: "Emulatte stopped restoring Android (status \(refusal.status)). \(RuntimeLabels.report)"
+    default: "Emulatte stopped restoring Android (status \(refusal.status)). \(RuntimeLabels.restartMac)"
     }
   }
 }
