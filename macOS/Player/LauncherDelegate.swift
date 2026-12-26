@@ -232,6 +232,7 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
   }
 
   @objc func openSystem(_ sender: Any?) { showInLibrary(RuntimeManager.requestSystem) }
+  @objc func getApps() { showInLibrary(RuntimeManager.requestGetApps) }
   @objc func settings() { showInLibrary(RuntimeManager.requestSettings) }
 
   private func showInLibrary(_ name: Notification.Name) {
