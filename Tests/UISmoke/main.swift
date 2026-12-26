@@ -239,6 +239,16 @@ case "hid":
   switch args[2] {
   case "keyboard-navigation":
     print(NSApplication.shared.isFullKeyboardAccessEnabled ? "on" : "off")
+  case "focus-info":
+    let pid = pid_t(args[3])!
+    guard NSRunningApplication(processIdentifier: pid)?.isActive == true,
+      let focused = attribute(AXUIElementCreateApplication(pid), kAXFocusedUIElementAttribute)
+    else { exit(0) }
+    let element = focused as! AXUIElement
+    let keys = [kAXRoleAttribute, kAXSubroleAttribute, kAXIdentifierAttribute, kAXTitleAttribute,
+                kAXDescriptionAttribute]
+    let info = keys.map { attribute(element, $0) as? String ?? "" }
+    print(String(decoding: try JSONEncoder().encode(info), as: UTF8.self))
   case "label-caret", "label-selection", "label-text":
     let pid = pid_t(args[3])!
     guard let field = find(appWindows(pid), matching: { element in

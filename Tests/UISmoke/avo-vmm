@@ -340,9 +340,10 @@ def main():
         grid = Path(trace.name + ".grid")
         if grid.exists():
             engine.apps = engine.apps.copy()
-            for label in grid.read_text().split():
+            for label, category in json.loads(grid.read_text()).items():
                 package = f"local.emulatte.{label.lower()}"
-                engine.apps.append(dict(package=package, activity=f"{package}.Main", label=label))
+                engine.apps.append(dict(package=package, activity=f"{package}.Main",
+                                        label=label, category=category))
         engine.instance = args.instance
         engine.release = release
         engine.log(pid=os.getpid(), runtime=str(args.runtime), instance=str(args.instance),

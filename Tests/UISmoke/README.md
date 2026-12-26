@@ -223,7 +223,9 @@ from one trace, including input on the wrong display.
 * The driver logs AppKit's Keyboard navigation setting without changing it.
   With the **a** selected in the control label **Tap**, Command-Delete leaves
   **Tp** and Command-Z restores **Tap**.
-* The driver selects Lime, moves to Plum with Right Arrow and presses Return.
+* On the second boot, Apple and Berry are in Games. Lime and Plum are in
+  Other. Up and Down cross the heading. Tab leaves the last tile and returns
+  to the first. Return opens Plum at the end of the second row.
   When it opens the library again, it chooses **File > Uninstall…**. Space
   followed by Escape must leave the library open without opening Android System.
 
