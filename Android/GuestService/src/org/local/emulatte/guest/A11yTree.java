@@ -85,7 +85,7 @@ final class A11yTree {
 
     private void rememberPasswords(A11yNode node) {
         if (node.hasPasswordSignal()) {
-            mIds.markSecret(node.key);
+            mIds.markSecret(node.mark);
         }
         for (A11yNode child : node.children) {
             rememberPasswords(child);
