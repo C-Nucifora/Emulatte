@@ -229,8 +229,10 @@ from one trace, including input on the wrong display.
 * In **Search apps**, the arrow keys leave Plum selected. Typing **lu**
   leaves only Plum visible. Return leaves the library in front, and clearing
   the search restores all four tiles. Choosing **File > Open** activates Plum.
-* The driver chooses **File > Uninstall…**. Space
-  followed by Escape must leave the library open without opening Android System.
+* The driver chooses **Uninstall…** and **Force Stop…** from File. With
+  Keyboard navigation on, it checks that Cancel has focus and Space dismisses
+  the sheet. With it off, the driver also sends Escape. The simulator records
+  any attempt to stop or uninstall the app, even if Android would refuse it.
 
 One driver posts the keys, mouse events and scrolls through the same HID
 source across focus changes. It acknowledges each pointer command after
