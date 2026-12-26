@@ -9,8 +9,7 @@ struct InstancePicker: View {
   @State private var expanded = false
   @State private var visible = false
   @State private var reload = UUID()
-
-  private var entries: [InstanceEntry] { snapshot?.entries ?? [] }
+  @State private var entries: [InstanceEntry] = []
 
   private struct ListKey: Equatable {
     let selected: UUID?
@@ -82,9 +81,9 @@ struct InstancePicker: View {
       guard visible else { return }
       let key = listKey
       repeat {
-        InstanceStorageReader.shared.refresh(selected: key.selected, state: key.state) {
-          snapshot = $0
-        }
+        InstanceStorageReader.shared.refresh(
+          selected: key.selected, state: key.state, list: { entries = $0 }
+        ) { snapshot = $0 }
         guard let interval = InstanceStorageReader.refreshInterval(
           running: key.phase == .running, visible: key.visible)
         else { return }

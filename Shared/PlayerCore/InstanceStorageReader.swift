@@ -7,7 +7,6 @@ public final class InstanceStorageReader {
   public static let shared = InstanceStorageReader()
 
   public struct Snapshot: Sendable {
-    public let entries: [InstanceEntry]
     public let selected: UUID?
     public let state: InstanceState?
     public let usage: InstanceStorage?
@@ -27,51 +26,106 @@ public final class InstanceStorageReader {
     running && visible ? .seconds(60) : nil
   }
 
-  private struct Request: Equatable, Sendable {
+  private struct Request {
     let selected: UUID?
     let state: InstanceState?
+    let list: @MainActor ([InstanceEntry]) -> Void
+    let deliver: @MainActor (Snapshot) -> Void
+
+    @MainActor func finish(_ usage: InstanceStorage?) {
+      deliver(Snapshot(selected: selected, state: state, usage: usage))
+    }
   }
 
-  private let queue = DispatchQueue(label: "org.local.emulatte.instance-storage", qos: .utility)
+  private struct Scan {
+    let entry: InstanceEntry
+    let state: InstanceState?
+    // Nil after the deadline. Keep the slot until the file call itself returns.
+    var deadline: Task<Void, Never>?
+  }
+
+  typealias StartScan = @MainActor (
+    InstanceEntry, InstanceState?, @escaping @Sendable (InstanceStorage?) -> Void
+  ) -> Void
+
+  private let queue = DispatchQueue(label: "org.local.emulatte.instances", qos: .utility)
   private let store: InstanceStore
-  private var reading = false
-  private var latest: (request: Request, deliver: @MainActor (Snapshot) -> Void)?
+  private let startScan: StartScan
+  private var listing: Request?
+  private var waiting: (entry: InstanceEntry, request: Request)?
+  private var scans: [UUID: Scan] = [:]
 
-  init(store: InstanceStore = InstanceStore()) {
+  init(store: InstanceStore = InstanceStore(), startScan: @escaping StartScan = { entry, state, done in
+    DispatchQueue(label: "org.local.emulatte.instance-storage", qos: .utility).async {
+      done(InstanceStorage.measure(entry, state: state))
+    }
+  }) {
     self.store = store
+    self.startScan = startScan
   }
 
-  /// Repeated requests for the same selection share one scan. When the
-  /// selection or engine state changes, only the newest request survives.
+  /// Repeated requests share a list read. Deliver it before doing any work on
+  /// the disks, so the picker still works if a disk takes too long to answer.
   @discardableResult
   public func refresh(
-    selected: UUID?, state: InstanceState?, deliver: @escaping @MainActor (Snapshot) -> Void
+    selected: UUID?, state: InstanceState?,
+    list: @escaping @MainActor ([InstanceEntry]) -> Void = { _ in },
+    deliver: @escaping @MainActor (Snapshot) -> Void
   ) -> Bool {
-    let request = Request(selected: selected, state: state)
-    latest = (request, deliver)
-    guard !reading else { return false }
-    start(request)
+    waiting = nil
+    let busy = listing != nil
+    listing = Request(selected: selected, state: state, list: list, deliver: deliver)
+    guard !busy else { return false }
+    queue.async { [store] in
+      let entries = store.entries().filter { $0.instance != nil }
+      DispatchQueue.main.async { self.listed(entries) }
+    }
     return true
   }
 
-  private func start(_ request: Request) {
-    reading = true
-    queue.async { [store] in
-      let entries = store.entries().filter { $0.instance != nil }
-      let entry = entries.first { $0.instance == request.selected }
-      let usage = entry.flatMap { InstanceStorage.measure($0, state: request.state) }
-      let snapshot = Snapshot(
-        entries: entries, selected: request.selected, state: request.state, usage: usage)
-      DispatchQueue.main.async {
-        guard let next = self.latest else { return }
-        if next.request != request {
-          self.start(next.request)
-          return
-        }
-        self.reading = false
-        self.latest = nil
-        next.deliver(snapshot)
+  private func listed(_ entries: [InstanceEntry]) {
+    guard let request = listing else { return }
+    listing = nil
+    request.list(entries)
+    guard let id = request.selected, let entry = entries.first(where: { $0.instance == id }) else {
+      request.finish(nil)
+      return
+    }
+    measure(id, entry, request)
+  }
+
+  private func measure(_ id: UUID, _ entry: InstanceEntry, _ request: Request) {
+    if let scan = scans[id], scan.deadline == nil {
+      request.finish(nil)
+      return
+    }
+    waiting = (entry, request)
+    guard scans[id] == nil else { return }
+    let deadline = Task {
+      // Normal scans take milliseconds. A blocked file system call can outlast
+      // this wait, so only its completion releases the slot.
+      do { try await Task.sleep(for: .seconds(10)) } catch { return }
+      self.scans[id]?.deadline = nil
+      if let next = self.waiting, next.request.selected == id {
+        self.waiting = nil
+        next.request.finish(nil)
       }
+    }
+    scans[id] = Scan(entry: entry, state: request.state, deadline: deadline)
+    startScan(entry, request.state) { [weak self] usage in
+      DispatchQueue.main.async { self?.finished(id, usage) }
+    }
+  }
+
+  private func finished(_ id: UUID, _ usage: InstanceStorage?) {
+    guard let scan = scans.removeValue(forKey: id) else { return }
+    scan.deadline?.cancel()
+    guard let next = waiting, next.request.selected == id else { return }
+    waiting = nil
+    if next.entry == scan.entry, next.request.state == scan.state {
+      next.request.finish(usage)
+    } else {
+      measure(id, next.entry, next.request)
     }
   }
 }
