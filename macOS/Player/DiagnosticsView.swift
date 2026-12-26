@@ -61,6 +61,7 @@ extension LibraryDelegate {
       panel.allowedContentTypes = [.zip]
       guard await panel.beginSheetModal(for: window) == .OK, let url = panel.url else { return }
       do {
+        PlayerData.current.protect(url)
         try await bundle.save(to: url)
         NSWorkspace.shared.activateFileViewerSelecting([url])
       } catch {
