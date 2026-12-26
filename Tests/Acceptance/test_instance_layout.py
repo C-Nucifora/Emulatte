@@ -256,8 +256,7 @@ class InstanceLayoutTests(unittest.TestCase):
                 retired = instances.disks(self.instance, number)
                 with patch.object(Path, "unlink", autospec=True, side_effect=PermissionError) as remove:
                     if revert:
-                        with self.assertRaises(instances.Refusal):
-                            instances.revert(self.instance, self.key)
+                        instances.revert(self.instance, self.key)
                     else:
                         instances.confirm(self.instance, int(pending["current"]))
                     before = (self.instance / instances.MANIFEST).read_bytes()
@@ -394,6 +393,23 @@ class InstanceLayoutTests(unittest.TestCase):
                 instances.update(self.instance, self.images(1003), self.key, "third")
             self.assertEqual(instances.read(self.instance)[1], manifest)
         self.start(self.images(1002))
+        self.assertNotIn("dropping", instances.read(self.instance)[1])
+
+    def test_guarded_revert_succeeds_when_cleanup_stops_after_unlinking_the_disks(self):
+        first = self.images(1001)
+        self.start(first)
+        self.assertEqual(self.update(self.images(1002))[0], 0)
+        _, pending, _ = instances.read(self.instance)
+        current = pending["current"]
+        retired = instances.disks(self.instance, current)
+        with patch.object(Path, "rmdir", side_effect=PermissionError):
+            instances.revert(self.instance, self.key, if_unstarted=current)
+        kind, manifest, _ = instances.read(self.instance)
+        self.assertEqual((kind, manifest["current"]), ("confirmed", pending["previous"]))
+        self.assertEqual(manifest["dropping"], current)
+        self.assertEqual(list(retired.iterdir()), [])
+        self.assertFalse(self.start(first)[1])
+        self.assertFalse(retired.exists())
         self.assertNotIn("dropping", instances.read(self.instance)[1])
 
     def test_revert_keeps_an_unexpected_file_and_both_releases(self):

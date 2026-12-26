@@ -411,6 +411,14 @@ def publish_retirement(instance, manifest, number, *, guarded=False):
     save(instance, manifest)
 
 
+def try_clear_retired(instance, manifest):
+    """Confirmation or revert is final. The next start or update can retry cleanup."""
+    try:
+        clear_retired(instance, manifest)
+    except Refusal:
+        pass
+
+
 def confirm(instance, number):
     """The answer to `update-confirm <number>`, without "ok" or "error"."""
     kind, manifest, _ = read(instance)
@@ -424,11 +432,7 @@ def confirm(instance, number):
         old = manifest["previous"]
         manifest.update(previous=None, attempts=0, rollback=release["rollback"])
         publish_retirement(instance, manifest, old)
-    try:
-        clear_retired(instance, manifest)
-    except Refusal:
-        # Confirmation is final. The next start or update can retry cleanup.
-        pass
+    try_clear_retired(instance, manifest)
 
 
 def update(instance, images, key, label, minimum=0):
@@ -513,4 +517,4 @@ def go_back(instance, key, minimum, if_unstarted):
     verified_release(disks(instance, old), max(minimum, manifest["rollback"]))
     manifest.update(current=old, previous=None, attempts=0)
     publish_retirement(instance, manifest, new, guarded=if_unstarted is not None)
-    clear_retired(instance, manifest)
+    try_clear_retired(instance, manifest)
