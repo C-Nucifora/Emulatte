@@ -14,10 +14,12 @@ public struct LauncherLedger: Codable, Equatable, Sendable {
     self.rebuilding = rebuilding ? true : nil
   }
 
-  /// A damaged ledger cannot tell us which external apps shared a launcher.
-  /// Require fresh inventories from both kinds of owner before any cleanup.
-  public mutating func finishRecovery(managed: Set<String>) {
-    guard needsInventory, apps[Self.attached] != nil, managed.isSubset(of: apps.keys) else { return }
+  public var listedOwners: Set<String> { Set(apps.keys) }
+
+  /// Only development builds offer a connection to an external engine.
+  public mutating func finishRecovery(managed: Set<String>, requiresAttached: Bool) {
+    guard needsInventory, !requiresAttached || apps[Self.attached] != nil,
+      managed.isSubset(of: apps.keys) else { return }
     rebuilding = nil
   }
 
@@ -34,7 +36,13 @@ public struct LauncherLedger: Codable, Equatable, Sendable {
     isDeleted: (String) -> Bool
   ) -> Step {
     if needsInventory {
-      apps[instance ?? Self.attached] = listed
+      // Keep claims made since recovery even if an app disappears while
+      // another instance still owes us its first list.
+      if let instance {
+        apps[instance, default: []].formUnion(listed)
+      } else {
+        replaceAttached(listed)
+      }
       return .done
     }
     guard let instance else {

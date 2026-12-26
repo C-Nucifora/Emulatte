@@ -298,9 +298,23 @@ public struct InstanceStore: Sendable {
   }
 
   /// Failure to enumerate is not proof that no other launcher owners exist.
-  package func launcherOwners() throws -> Set<String> {
-    let names = try FileManager.default.contentsOfDirectory(atPath: root.path)
-    return Set(names.filter { UUID(uuidString: $0) != nil }.map { root.appending(path: $0).path })
+  func launcherOwners(listed: Set<String>, canStart: (URL) throws -> Bool) throws -> Set<String> {
+    let names: [String]
+    do {
+      names = try FileManager.default.contentsOfDirectory(atPath: root.path)
+    } catch CocoaError.fileReadNoSuchFile {
+      return []
+    }
+    var owners: Set<String> = []
+    for name in names {
+      guard let id = UUID(uuidString: name) else { continue }
+      let folder = directory(id)
+      if !listed.contains(folder.path) {
+        guard (try? record(of: id)) != nil, try canStart(folder) else { continue }
+      }
+      owners.insert(folder.path)
+    }
+    return owners
   }
 
   /// Every folder that is an instance or was set aside, the ones in use first.

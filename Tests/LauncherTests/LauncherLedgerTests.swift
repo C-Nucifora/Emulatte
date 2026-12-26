@@ -13,16 +13,29 @@ struct LauncherLedgerTests {
       return true
     }
     ledger = try JSONDecoder().decode(LauncherLedger.self, from: JSONEncoder().encode(ledger))
-    ledger.finishRecovery(managed: [instance])
+    ledger.finishRecovery(managed: [instance], requiresAttached: true)
     #expect(ledger.needsInventory)
     #expect(!ledger.forget(instance: instance) { _ in Issue.record("Removed a launcher") })
     _ = ledger.record(["notes"], instance: nil) { _ in true }
-    ledger.finishRecovery(managed: [instance, "/instances/b"])
+    ledger.finishRecovery(managed: [instance, "/instances/b"], requiresAttached: true)
     #expect(ledger.needsInventory)
     _ = ledger.record([], instance: "/instances/b") { _ in true }
-    ledger.finishRecovery(managed: [instance, "/instances/b"])
+    ledger.finishRecovery(managed: [instance, "/instances/b"], requiresAttached: true)
     #expect(!ledger.needsInventory)
     #expect(ledger.forget(instance: instance) { _ in Issue.record("Removed a shared launcher") })
+  }
+
+  @Test func releaseBuildsResumeWithoutAnExternalEngine() {
+    var ledger = LauncherLedger(rebuilding: true)
+    _ = ledger.record(["notes"], instance: instance) { _ in false }
+    _ = ledger.record([], instance: instance) { _ in false }
+    ledger.finishRecovery(managed: [instance], requiresAttached: false)
+    #expect(!ledger.needsInventory)
+    let step = ledger.record([], instance: instance, confirming: ["notes", "unknown"]) { _ in false }
+    #expect(step == .remove(["notes"], instance: instance))
+    var removed: [String] = []
+    ledger.forget(["notes", "unknown"], instance: instance) { removed.append($0) }
+    #expect(removed == ["notes"])
   }
 
   @Test func removingAnInstanceTakesOnlyItsLastLaunchersAndPlacements() throws {
