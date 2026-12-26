@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import patch
 
 import lab
+import lab_window
 from sim import Service, Simulator
 
 
@@ -61,6 +62,41 @@ class LabTests(unittest.TestCase):
         command = self.sim.command
         streams = {}
         leak = None
+        button = "Copy sample"
+        type_operation = self.sim.type_operation
+
+        def start(args, *parts):
+            nonlocal button
+            if parts[:3] == ("shell", "am", "start"):
+                panel = self.sim.screens[1]
+                panel.editor, panel.package = True, lab_window.PACKAGE
+                button = "Copy sample"
+                return "Status: ok"
+            self.assertEqual(parts[:3], ("shell", "am", "force-stop"))
+            return ""
+
+        def tree(peer):
+            panel = self.sim.screens[1]
+            bounds = [0, 0, 720, 1280]
+            nodes = [dict(id=1, role="window", bounds=bounds, children=[2, 3]),
+                     dict(id=2, role="textField", value=panel.text, bounds=bounds, children=[]),
+                     dict(id=3, role="button", label=button, bounds=bounds, children=[], actions=["click"])]
+            peer.sequence += 1
+            peer.reply(dict(event="snapshot", seq=peer.sequence, focus=2, roots=[1],
+                            nodes=nodes, truncated=False))
+
+        def typed(peer, req):
+            peer.reply(dict(event="caret"))
+            result = type_operation(peer, req)
+            if leak == "editor":
+                self.sim.screens[1].text = ""
+            self.sim.refresh_trees()
+            return result
+
+        def run(case):
+            if case != "window-replug":
+                return self.run_lab("cases", case)
+            return self.run_lab("--adb", "test", "cases", case, "--allow-accessibility")
 
         def panel(line):
             old = self.sim.screens.get(1)
@@ -78,6 +114,8 @@ class LabTests(unittest.TestCase):
                 else:
                     # The simulator normally replaces panels even on a resize.
                     self.sim.screens[1].display = old.display
+                    self.sim.screens[1].editor = old.editor
+                    self.sim.screens[1].package = old.package
                     streams["displays.watch"].reply(dict(event="displays",
                                                         displays=[self.sim.screens[1].describe()]))
             return reply
@@ -89,6 +127,7 @@ class LabTests(unittest.TestCase):
             return reply
 
         def serve(peer):
+            nonlocal button
             if not peer.rfile.peek().startswith(b"CONNECT 5702"):
                 return original(peer)
             self.assertEqual(peer.rfile.readline(), b"CONNECT 5702\n")
@@ -107,6 +146,24 @@ class LabTests(unittest.TestCase):
             elif screen and op == "display.density" and req.get("display") == screen.display \
                     and req.get("port") == port:
                 peer.reply(request(op, req))
+            elif screen and op == "display.density" and leak == "old display":
+                peer.reply({})
+            elif screen and op == "a11y.watch" and req.get("display") == screen.display:
+                peer.stream(req)
+            elif screen and op == "a11y.action" and req.get("display") == screen.display:
+                if req["node"] == 3 and req["action"] == "click":
+                    if button == "Copy sample":
+                        self.sim.copy("Window sample")
+                        button = "Clear sample"
+                    else:
+                        self.sim.copy("")
+                        button = "Sample cleared"
+                    self.sim.refresh_trees()
+                    peer.reply({})
+                else:
+                    peer.reply(request(op, req))
+            elif screen and op == "clipboard.get":
+                peer.reply(request(op, req))
             elif screen and op == "text.attach" and req.get("port") == port:
                 streams[op] = peer
                 peer.stream(req)
@@ -114,9 +171,14 @@ class LabTests(unittest.TestCase):
                 peer.reply(dict(ok=False, error="unknown operation"))
 
         with patch.object(Service, "serve", serve), patch.object(self.sim, "request", image), \
-                patch.object(self.sim, "command", panel):
+                patch.object(self.sim, "command", panel), patch.object(self.sim, "tree", tree), \
+                patch.object(self.sim, "type_operation", typed), patch("lab_window.adb", start), \
+                patch("lab_window.idle") as idle:
+            with self.assertRaisesRegex(ValueError, "allow-accessibility"):
+                self.run_lab("--adb", "test", "cases", "window-replug")
+            self.assertFalse(self.sim.screens)
             for case in lab.WINDOW_CASES:
-                rows = self.run_lab("cases", case)
+                rows = run(case)
                 self.assertEqual(rows[-1]["case"], case)
                 self.assertEqual(rows[-1]["event"], "complete")
                 self.assertFalse(self.sim.screens)
@@ -131,6 +193,13 @@ class LabTests(unittest.TestCase):
                     self.assertTrue(result["same_unique_id"])
                     self.assertNotEqual(result["display"], result["replacement"])
                     self.assertIn((1, "commit", 1), self.sim.text_operations)
+                    idle.assert_called_once_with(6)
+                    self.assertIn((1, "a11y.watch", result["display"], None), observed)
+                    self.assertIn((1, "a11y.action", result["display"], None), observed)
+                    self.assertIn((1, "clipboard.get", None, None), observed)
+                    self.assertFalse(self.sim.clipboard)
+                    self.assertTrue(result["typed"] and result["stale_refused"])
+                    self.assertIn((1, "display.density", result["display"], 1), observed)
             for byte in (0, 16, 255):
                 self.assertIn((byte, "displays", None, None), observed)
             for op in ("displays.watch", "a11y.connect", "list", "file.import"):
@@ -144,8 +213,14 @@ class LabTests(unittest.TestCase):
             self.assertIn((1, "display.density", own, 0), observed)
             for leak in ("displays.watch", "text.attach"):
                 with self.assertRaisesRegex(ValueError, "sent more data"):
-                    self.run_lab("cases", "window-replug")
+                    run("window-replug")
                 self.assertFalse(self.sim.screens)
+            leak = "old display"
+            with self.assertRaisesRegex(ValueError, "accepted display.density"):
+                run("window-replug")
+            leak = "editor"
+            with self.assertRaisesRegex(TimeoutError, "committed text"):
+                self.run_lab("--timeout", 1, "--adb", "test", "cases", "window-replug", "--allow-accessibility")
             with patch("lab_window.denied", side_effect=ValueError("unexpected acceptance")):
                 with self.assertRaisesRegex(ValueError, "unexpected acceptance"):
                     self.run_lab("cases", "window-display")
