@@ -78,6 +78,9 @@ public struct UpdateFlow: Equatable, Sendable {
     case connectionFailed(String)
     case confirmNotSaved(reason: String)
     case replaced
+    case revertFailed(String)
+
+    package var afterStart: Self? { self == .replaced ? nil : self }
   }
 
   public enum Action: Equatable, Sendable {
@@ -534,7 +537,7 @@ public enum UpdateText {
       return "The update had already finished, so the previous version is gone. Android stays on the new version."
     case .ownMistake:
       return "Emulatte didn't go back, because the new version is not at fault. The update is still waiting."
-    case .connectionFailed(let message): return message
+    case .connectionFailed(let message), .revertFailed(let message): return message
     case .startedAgain:
       return "The new Android version stopped by itself. Emulatte is starting it once more."
     case .confirmNotSaved(let reason):

@@ -12,7 +12,8 @@ final class InstanceUpdates: ObservableObject {
   @Published private(set) var snapshot: InstanceSnapshot?
   @Published private(set) var flow = UpdateFlow()
   /// The last thing the app did about an update.
-  @Published private(set) var notice: String?
+  @Published private var lastNotice: UpdateFlow.Notice?
+  var notice: String? { lastNotice.map(UpdateText.notice) }
   /// Why the engine couldn't say anything about the instance.
   @Published private(set) var problem: String?
   /// The app reads the state or goes back. Android can't start meanwhile.
@@ -81,7 +82,7 @@ final class InstanceUpdates: ObservableObject {
     if snapshot?.id != target || !settings.isConfigured {
       snapshot = nil
       problem = nil
-      notice = nil
+      lastNotice = nil
       flow = UpdateFlow()
     }
     guard let id = target, settings.isConfigured else { return }
@@ -106,7 +107,7 @@ final class InstanceUpdates: ObservableObject {
   private func take(_ found: InstanceSnapshot) {
     if snapshot?.id != found.id {
       flow = UpdateFlow()
-      notice = nil
+      lastNotice = nil
     }
     if let id = found.record.returnNotice, id != snapshot?.record.returnNotice,
       found.state.kind == .confirmed
@@ -126,7 +127,7 @@ final class InstanceUpdates: ObservableObject {
     milestones = []
     bootStarted = nil
     if let found = plan.snapshot {
-      if found.state.kind == .pending { notice = nil }
+      lastNotice = lastNotice?.afterStart
       take(found)
     }
     perform(flow.handle(.started(token)))
@@ -225,7 +226,7 @@ final class InstanceUpdates: ObservableObject {
         return
       }
     }
-    notice = nil
+    lastNotice = nil
   }
 
   /// The command that is on offer for as long as an update waits.
@@ -269,10 +270,10 @@ final class InstanceUpdates: ObservableObject {
       case .tell(.confirmNotSaved):
         // The current stage already explains the retry. A separate notice
         // would outlive the retry if the next reply went missing.
-        notice = nil
+        lastNotice = nil
         session.onShowLibrary?()
       case .tell(let told):
-        notice = UpdateText.notice(told)
+        lastNotice = told
         switch told {
         case .confirmed, .startedAgain: break
         // The person has to read these, also with the library closed.
@@ -334,7 +335,7 @@ final class InstanceUpdates: ObservableObject {
       case .failure(let error):
         let actions = self.flow.handle(.reverted(EngineRefusal(status: -1), state: nil))
         if let failure = error as? PlayerError {
-          self.notice = failure.message
+          self.lastNotice = .revertFailed(failure.message)
           self.session.onShowLibrary?()
         } else {
           self.perform(actions)
