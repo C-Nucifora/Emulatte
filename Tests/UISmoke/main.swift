@@ -233,6 +233,22 @@ case "hid":
     fail("Core Graphics denied PostEvent access. Accessibility trusted: \(AXIsProcessTrusted())")
   }
   switch args[2] {
+  case "label-caret", "label-text":
+    let pid = pid_t(args[3])!
+    guard let field = find(appWindows(pid), matching: { element in
+      attribute(element, kAXRoleAttribute) as? String == kAXTextFieldRole
+        && attribute(element, kAXIdentifierAttribute) as? String == "control-label"
+    }) else { exit(0) }
+    if args[2] == "label-caret" {
+      var range = CFRange(location: 2, length: 0)
+      guard AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        == .success,
+        AXUIElementSetAttributeValue(
+          field, kAXSelectedTextRangeAttribute as CFString, AXValueCreate(.cfRange, &range)!)
+          == .success
+      else { fail("Cannot place the caret in the control label") }
+    }
+    print(attribute(field, kAXValueAttribute) as? String ?? "")
   case "button-point":
     let pid = pid_t(args[3])!
     guard NSRunningApplication(processIdentifier: pid)?.isActive == true,
