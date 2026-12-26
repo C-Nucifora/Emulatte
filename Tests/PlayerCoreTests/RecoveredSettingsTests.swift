@@ -591,23 +591,28 @@ struct RecoveryRotationTests {
     }
   }
 
-  private func copies(_ sizes: [Int]) -> [RecoveredSettings.Copy] {
+  private func copies(_ sizes: [Int], records: [String]? = nil) -> [RecoveredSettings.Copy] {
     sizes.enumerated().map { index, size in
       var info = stat()
       info.st_size = off_t(size)
       let name = String(format: "%03d", index)
-      return RecoveredSettings.Copy(url: URL(fileURLWithPath: "/" + name), info: info, record: name)
+      return RecoveredSettings.Copy(url: URL(fileURLWithPath: "/" + name), info: info, record: records?[index] ?? name)
     }
   }
 
   private func removed(_ copies: [RecoveredSettings.Copy], adding bytes: Int = 1, locked: Set<Int> = []) -> [Int] {
     var result: [Int] = []
     RecoveredSettings.prune(copies, record: "new", adding: bytes) { copy in
-      let index = Int(copy.record)!
+      let index = Int(copy.url.lastPathComponent)!
       result.append(index)
       return !locked.contains(index)
     }
     return result
+  }
+
+  @Test func aNewerThirdCopyGoesBeforeEitherCopyOfAnOlderPair() {
+    let old = copies(Array(repeating: 50 << 20, count: 5), records: ["a", "a", "b", "b", "b"])
+    #expect(removed(old, adding: 10 << 20) == [2])
   }
 
   @Test func oneRemovalSavesTheOnlyCopiesOfFortySettings() {
