@@ -1,4 +1,5 @@
 import AppKit
+import CoreGraphics
 import EngineClient
 import GameControls
 import PlayerCore

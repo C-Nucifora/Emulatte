@@ -1,5 +1,6 @@
 import AppKit
 import Carbon.HIToolbox
+import CoreGraphics
 import GameControls
 import PlayerInput
 import SwiftUI

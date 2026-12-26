@@ -1,3 +1,6 @@
+#if canImport(CoreGraphics)
+  import CoreGraphics
+#endif
 import Foundation
 import Observation
 
@@ -76,9 +79,11 @@ package struct ControlPlacement: Sendable {
       }
       if case .mouseLook(let look) = control.kind {
         let region = look.region
-        let rect = CGRect(
-          x: region.x * size.width, y: region.y * size.height,
-          width: region.width * size.width, height: region.height * size.height)
+        let x = CGFloat(region.x) * size.width
+        let y = CGFloat(region.y) * size.height
+        let width = CGFloat(region.width) * size.width
+        let height = CGFloat(region.height) * size.height
+        let rect = CGRect(x: x, y: y, width: width, height: height)
         if rect.contains(point) { return PlacementTarget(control.id, .body) }
       }
     }

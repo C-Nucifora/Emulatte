@@ -1,4 +1,5 @@
 import AppKit
+import CoreGraphics
 import Testing
 
 @testable import Emulatte
