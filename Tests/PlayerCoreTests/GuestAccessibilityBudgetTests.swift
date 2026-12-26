@@ -1,0 +1,58 @@
+import Foundation
+import Testing
+
+@testable import PlayerCore
+
+@Suite("Accessibility snapshot budgets")
+struct GuestAccessibilityBudgetTests {
+  private func node(_ id: Int, children: String = "", fields: String = "") -> String {
+    """
+    {"id":\(id),"role":"text","bounds":[0,0,8,8],"children":[\(children)]\(fields)}
+    """
+  }
+
+  private func snapshot(_ nodes: [String], roots: String = "1") throws -> GuestAccessibilitySnapshot {
+    let json = """
+      {"seq":1,"roots":[\(roots)],"truncated":false,"nodes":[\(nodes.joined(separator: ","))]}
+      """
+    return try JSONDecoder().decode(GuestAccessibilitySnapshot.self, from: Data(json.utf8))
+  }
+
+  @Test(arguments: [6000, 6001])
+  func keepsNodePrefixAndWarnsOnFirstRoot(count: Int) throws {
+    let tree = try snapshot((1...count).map { node($0) }, roots: "2,1")
+    #expect(tree.nodes.count == 6000 && tree.nodes.last?.id == 6000)
+    #expect(tree.truncated == (count > 6000))
+    #expect((tree.nodes[1].truncated == true) == tree.truncated)
+  }
+
+  @Test(arguments: [6000, 6001])
+  func rootsAndChildrenShareReferences(count: Int) throws {
+    let ids = Array(repeating: "2", count: count - 1).joined(separator: ",")
+    let tree = try snapshot([node(1, children: ids), node(2)])
+    #expect(tree.nodes[0].children.count == 5999)
+    #expect(tree.truncated == (count > 6000))
+    #expect((tree.nodes[0].truncated == true) == tree.truncated)
+    let roots = try snapshot([node(1)], roots: "1," + ids)
+    #expect(roots.roots.count == 6000 && roots.truncated == tree.truncated)
+    #expect((roots.nodes[0].truncated == true) == tree.truncated)
+  }
+
+  @Test(arguments: [128, 129])
+  func limitsReachableLevelsWithRootAtOne(count: Int) throws {
+    let nodes = (1...count).map { node($0, children: $0 == count ? "" : String($0 + 1)) }
+    let tree = try snapshot(nodes.reversed())
+    #expect(tree.truncated == (count > 128))
+    let parent = try #require(tree.nodes.first { $0.id == 128 })
+    #expect(parent.children.isEmpty && (parent.truncated == true) == tree.truncated)
+    #expect(tree.nodes.first { $0.id == 127 }?.children == [128])
+  }
+
+  @Test(arguments: [8, 9])
+  func oversizedSelectionNeverBecomesAPair(count: Int) throws {
+    let ends = (0..<count).map(String.init).joined(separator: ",")
+    let tree = try snapshot([node(1, fields: #","selection":[\#(ends)]"#)])
+    #expect(tree.truncated == (count > 8))
+    #expect(tree.nodes[0].selection?.count == (count == 8 ? 8 : nil))
+  }
+}
