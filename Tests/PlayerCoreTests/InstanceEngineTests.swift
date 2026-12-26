@@ -259,7 +259,7 @@ struct InstanceEngineTests {
   @Test func aCancelledTaskEndsTheCommand() async throws {
     let (engine, folder) = try engine("""
       trap '' TERM
-      printf '%s' "$$" > "$0.started"
+      printf '%s' "$$" > "$0.pid" && mv "$0.pid" "$0.started" || exit 1
       exec sleep 30
       """)
     defer { try? FileManager.default.removeItem(at: folder) }
