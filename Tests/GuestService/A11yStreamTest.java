@@ -24,7 +24,7 @@ final class A11yStreamTest {
         test("schedule: the first read is immediate and happens once", () -> {
             A11ySchedule schedule = new A11ySchedule(1_000);
             equal(A11ySchedule.Work.READ, schedule.take(1_000));
-            schedule.finished(1_010);
+            schedule.finished(1_010, 0);
             equal(A11ySchedule.Work.NONE, schedule.take(9_999));
         });
         test("schedule: a burst becomes one read, 100 ms after the last one ended", () -> {
@@ -33,17 +33,17 @@ final class A11yStreamTest {
             // These arrive while the first read is still running.
             schedule.changed(10);
             schedule.changed(20);
-            schedule.finished(50);
+            schedule.finished(50, 0);
             schedule.changed(60);
             equal(A11ySchedule.Work.NONE, schedule.take(149));
             equal(A11ySchedule.Work.READ, schedule.take(150));
-            schedule.finished(150);
+            schedule.finished(150, 0);
             equal(A11ySchedule.Work.NONE, schedule.take(250));
         });
         test("schedule: a change after a quiet time does not wait", () -> {
             A11ySchedule schedule = new A11ySchedule(0);
             schedule.take(0);
-            schedule.finished(0);
+            schedule.finished(0, 0);
             schedule.changed(5_000);
             equal(5_000L, schedule.next());
             equal(A11ySchedule.Work.READ, schedule.take(5_000));
@@ -55,46 +55,84 @@ final class A11yStreamTest {
                 schedule.changed(now);
                 if (schedule.take(now) != A11ySchedule.Work.NONE) {
                     reads++;
-                    schedule.finished(now);
+                    schedule.finished(now, 0);
                 }
             }
             equal(100, reads);
         });
+        test("schedule: a screen that is slow to read gets as much rest as work", () -> {
+            for (int took : new int[] {0, 40, 100, 101, 1_000, 7_000}) {
+                A11ySchedule schedule = new A11ySchedule(0);
+                long now = 0;
+                long reading = 0;
+                long ended = -1;
+                // Something changes every millisecond, also during each read.
+                while (now < 100_000) {
+                    schedule.changed(now);
+                    if (schedule.take(now) == A11ySchedule.Work.NONE) {
+                        now++;
+                        continue;
+                    }
+                    if (ended >= 0) {
+                        equal((long) Math.max(100, took), now - ended);
+                    }
+                    now += took;
+                    reading += took;
+                    schedule.changed(now);
+                    schedule.finished(now, took);
+                    ended = now;
+                }
+                check(reading * 2 <= now + took);
+            }
+        });
+        test("schedule: a click or a request cannot skip the rest after a slow read", () -> {
+            A11ySchedule schedule = new A11ySchedule(0);
+            schedule.take(0);
+            schedule.finished(1_000, 1_000);
+            schedule.clicked(1_001);
+            schedule.request(1_002);
+            equal(2_000L, schedule.next());
+            equal(A11ySchedule.Work.REREAD, schedule.take(2_000));
+            // A quick read afterwards goes back to the short wait.
+            schedule.finished(2_010, 10);
+            schedule.changed(2_011);
+            equal(2_110L, schedule.next());
+        });
         test("schedule: animation cannot postpone the post click reread", () -> {
             A11ySchedule schedule = new A11ySchedule(0);
             schedule.take(0);
-            schedule.finished(0);
+            schedule.finished(0, 0);
             schedule.clicked(10);
             equal(A11ySchedule.Work.REREAD, schedule.take(100));
-            schedule.finished(100);
+            schedule.finished(100, 0);
             schedule.changed(400);
             equal(A11ySchedule.Work.READ, schedule.take(400));
-            schedule.finished(400);
+            schedule.finished(400, 0);
             equal(A11ySchedule.Work.REREAD, schedule.take(510));
             equal(900L, schedule.next());
         });
         test("schedule: one full read follows once the screen settles", () -> {
             A11ySchedule schedule = new A11ySchedule(0);
             schedule.take(0);
-            schedule.finished(0);
+            schedule.finished(0, 0);
             schedule.changed(200);
             schedule.take(200);
-            schedule.finished(210);
+            schedule.finished(210, 0);
             schedule.changed(400);
             schedule.take(400);
-            schedule.finished(410);
+            schedule.finished(410, 0);
             equal(A11ySchedule.Work.NONE, schedule.take(899));
             equal(A11ySchedule.Work.REREAD, schedule.take(900));
-            schedule.finished(910);
+            schedule.finished(910, 0);
             equal(A11ySchedule.Work.NONE, schedule.take(9_999));
         });
         test("schedule: a request after an unlock is not a change", () -> {
             A11ySchedule schedule = new A11ySchedule(0);
             schedule.take(0);
-            schedule.finished(0);
+            schedule.finished(0, 0);
             schedule.request(1_000);
             equal(A11ySchedule.Work.READ, schedule.take(1_000));
-            schedule.finished(1_000);
+            schedule.finished(1_000, 0);
             equal(A11ySchedule.Work.NONE, schedule.take(9_999));
         });
 

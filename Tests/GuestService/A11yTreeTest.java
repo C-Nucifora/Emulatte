@@ -793,7 +793,7 @@ final class A11yTreeTest {
                         if (now >= 500) {
                             check(body.contains("email") && !ids.isSecret(ordinary));
                         }
-                        schedule.finished(now);
+                        schedule.finished(now, 0);
                     }
                     A11yEditor.current().finish();
                 }
@@ -947,7 +947,7 @@ final class A11yTreeTest {
                     equal((accepted + 1) * 1100, now);
                     accepted++;
                 }
-                schedule.finished(now);
+                schedule.finished(now, 0);
             }
             equal(4, accepted);
             A11yEditor.current().finish();
@@ -1027,7 +1027,7 @@ final class A11yTreeTest {
                 read.build(List.of(root), ids, false);
                 check(read.accept(schedule, work, ids, now));
                 equal(now >= 500, ids.isSecret(view(1)));
-                schedule.finished(now);
+                schedule.finished(now, 0);
             }
             A11yEditor.current().finish();
             check(!A11yJson.body(A11yTree.build(

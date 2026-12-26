@@ -32,6 +32,12 @@ final class A11yWatch {
     private final A11yAnnouncements mAnnouncements = new A11yAnnouncements();
     private String mSent;
     private long mSeq;
+    /**
+     * When the last read started, and how long its reply took to prepare. Uptime stands still
+     * while the guest is suspended, so a read cannot seem to have taken all night.
+     */
+    private long mReadStarted;
+    private long mReadTook;
     /** What this watch last put in {@link A11yBridge#nodes}. */
     private Map<Integer, A11yNode> mNodes;
 
@@ -112,15 +118,17 @@ final class A11yWatch {
                 if (work == A11ySchedule.Work.REREAD) {
                     mBridge.clearCache();
                 }
+                mReadStarted = SystemClock.uptimeMillis();
                 A11yReader reader = new A11yReader(mBridge);
                 A11yRead read = schedule.begin(display, SystemClock.elapsedRealtime());
                 A11yTree.Snapshot snapshot = reader.read(display, read);
+                mReadTook = SystemClock.uptimeMillis() - mReadStarted;
                 if (snapshot == null) {
                     schedule.rejected(SystemClock.elapsedRealtime());
                 } else {
                     send(snapshot, read, work);
                 }
-                schedule.finished(SystemClock.elapsedRealtime());
+                schedule.finished(SystemClock.elapsedRealtime(), mReadTook);
                 if (reader.anyHung()) {
                     // An app can recover without an event.
                     schedule.changed(SystemClock.elapsedRealtime());
@@ -154,6 +162,8 @@ final class A11yWatch {
         // The Mac can only act on what it receives.
         A11yTree.Snapshot snapshot = encoded.snapshot();
         String body = encoded.body();
+        // A Mac that is slow to take the reply costs the guest nothing.
+        mReadTook = SystemClock.uptimeMillis() - mReadStarted;
         Map<Integer, A11yNode> nodes = new HashMap<>();
         List<A11yNode.Key> keys = new ArrayList<>();
         for (A11yTree.Item item : snapshot.nodes()) {

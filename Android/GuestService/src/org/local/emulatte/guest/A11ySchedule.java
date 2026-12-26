@@ -7,7 +7,9 @@ package org.local.emulatte.guest;
 final class A11ySchedule {
     /**
      * The least time from the end of one snapshot to the start of the next. It folds a burst of
-     * events into one read and keeps a display to ten reads a second.
+     * events into one read and keeps a display to ten reads a second. A read that took longer is
+     * followed by a wait as long as itself, so no screen keeps the guest reading more than half
+     * the time.
      */
     static final long INTERVAL_MS = 100;
     /**
@@ -121,8 +123,9 @@ final class A11ySchedule {
         return reread ? Work.REREAD : Work.READ;
     }
 
-    synchronized void finished(long now) {
-        mEarliest = now + INTERVAL_MS;
+    /** {@code took} is how long the read lasted, in milliseconds, without the time to send it. */
+    synchronized void finished(long now, long took) {
+        mEarliest = now + Math.max(INTERVAL_MS, took);
     }
 
     /** Waits until there is work, something changes or the idle time is over. */

@@ -368,8 +368,8 @@ fields also refuse selection edits. Ordinary typing still works.
 Each watch decodes one reply off the main thread, then waits for the main
 thread to apply it before reading the next frame. Separate displays can
 decode concurrently. Android folds a burst of changes into one pending
-read, waits at least 100 ms between reads and checks again after 500 ms
-of quiet for animation changes. Idle watches check the lock and connection
+read, waits at least 100 ms between reads, or as long as the last read
+took, and checks again after 500 ms of quiet for animation changes. Idle watches check the lock and connection
 every second. The service waits up to 10 seconds to connect and 5 seconds
 to disconnect. The Mac adds no polling or snapshot throttle.
 The test suites allow one minute per test to catch stalled reads.

@@ -36,6 +36,7 @@ final class A11yPlatformTest {
             silentClick();
             announcements();
             trimmed();
+            slowScreen();
             normalClose();
             removedDuringRegistration();
             removal();
@@ -519,6 +520,34 @@ final class A11yPlatformTest {
         } catch (RequestException expected) {
             check("stale".equals(expected.getCode()));
         }
+    }
+
+    /** The watch rests as long as it read, but not as long as the Mac took to receive. */
+    private static void slowScreen() throws Exception {
+        AccessibilityNodeInfo root = new AccessibilityNodeInfo(42, 610, "slow");
+        root.onRead = () -> SystemClock.now += 700;
+        show(root);
+        long[] rest = {0};
+        int[] turns = {0};
+        SystemClock.now = 0;
+        A11ySession.stop = () -> {
+            if (++turns[0] == 2) {
+                A11yWatch watch = BRIDGE.watches.iterator().next();
+                watch.schedule.changed(SystemClock.now);
+                rest[0] = watch.schedule.next() - SystemClock.now;
+            }
+            return turns[0] > 1;
+        };
+        ByteArrayOutputStream out = new ByteArrayOutputStream() {
+            @Override
+            public void write(byte[] frame) {
+                SystemClock.now += 30_000;
+                writeBytes(frame);
+            }
+        };
+        A11yWatch.stream(BRIDGE, new Displays(BRIDGE), REQUEST, null, out);
+        check(out.toString(StandardCharsets.UTF_8).contains("slow"));
+        check(rest[0] == SystemClock.now % 30_000 && rest[0] >= 700);
     }
 
     /** What did not fit in the reply can be neither acted on nor announced. */
