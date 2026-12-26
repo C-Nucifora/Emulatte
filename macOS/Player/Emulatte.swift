@@ -1,5 +1,6 @@
 import AppKit
 import Carbon
+import Lifecycle
 import PlayerCore
 import PlayerInput
 import SwiftUI
@@ -234,21 +235,28 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
     let session = model.session
     let download = GetApps.shared.downloadID
-    // The engine's exit retries a confirmed quit. A new download still needs a warning.
-    if session.phase == .stopped, session.imageSetup?.installing != true,
-      download == confirmedDownload
-    { return .terminateNow }
     // Read the event before the alert, which handles events of its own.
     let isSystemQuit = isSystemQuit
-    guard session.confirm(.quit) else { return .terminateCancel }
+    if AndroidLifecycle.needsQuitConfirmation(
+      phase: session.phase, installingImage: session.imageSetup?.installing == true,
+      download: download, confirmedDownload: confirmedDownload
+    ) {
+      guard session.confirm(.quit) else { return .terminateCancel }
+    }
     if session.phase == .stopped { return .terminateNow }
-    if isSystemQuit { return waitForAndroid(sender) }
+    if isSystemQuit {
+      confirmedDownload = nil
+      return waitForAndroid(sender)
+    }
     // Keep the regular event loop running. If a shutdown stalls the user
     // can still reach the status menu and the explicit force-stop warning.
+    confirmedDownload = download
     session.onTermination = { [weak self] allowed in
-      guard allowed else { return }
+      guard allowed else {
+        self?.confirmedDownload = nil
+        return
+      }
       Task { @MainActor in
-        self?.confirmedDownload = download
         sender.terminate(nil)
         self?.confirmedDownload = nil
       }
