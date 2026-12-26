@@ -38,7 +38,6 @@ struct ControlsEditorCanvas: View {
             .padding(8)
             .background(.black.opacity(0.9), in: RoundedRectangle(cornerRadius: 6))
             .allowsHitTesting(false)
-            .accessibilityHidden(true)
         } else if live, let selected = model.selected {
           let fit = model.fit(selected)
           if let note = ControlsEditorNames.adjustment(fit), let position = fit.handles.first?.1 {

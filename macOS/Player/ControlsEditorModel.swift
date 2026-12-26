@@ -172,8 +172,9 @@ final class ControlsEditorModel {
       showMatches([guide])
     } else {
       let name = ControlsEditorNames.handle(.body, of: moving)
+      let reference = ControlsEditorNames.handle(.body, of: other)
       let message = guide.axis == .row
-        ? "\(name) can’t fit on this row" : "\(name) can’t fit on this column"
+        ? "\(name) can’t fit on \(reference)’s row" : "\(name) can’t fit on \(reference)’s column"
       alignmentProblem = message
       announceAlignment(message)
     }
