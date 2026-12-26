@@ -79,7 +79,8 @@ class Target : ComponentActivity() {
             val count = intent.getIntExtra("count", 200)
             val hold = intent.getIntExtra("hold", 400).toLong()
             if (active || count <= 0 || hold <= 0 ||
-                (scene !in colours && scene !in listOf("surface-control", "control", "startup"))) return
+                (scene !in colours && scene !in listOf("surface-control", "web-marked",
+                    "compose-marked", "control", "startup"))) return
             active = true
             journal.writeText("")
             cycle = 0
@@ -192,8 +193,13 @@ class Target : ComponentActivity() {
         val number = ++cycle
         val panel = openPanel(scene)
         val next = dialog!!
-        val kind = if (scene == "surface-control") "surface" else scene
+        val kind = scene.substringBefore('-')
         val colour = Color.parseColor(colours.getValue(kind))
+        // Keep the provider's own sensitivity mode and the field identical in both runs.
+        if (scene.endsWith("-marked")) {
+            panel.contentSensitivity = View.CONTENT_SENSITIVITY_SENSITIVE
+            trace("marked scene=$scene cycle=$number sensitive=${panel.isContentSensitive}")
+        }
         fun scheduleHide() {
             if (hold == null) return // Keep the startup password visible across captures.
             timer.postDelayed({
@@ -260,12 +266,12 @@ class Target : ComponentActivity() {
                 }
             }, field())
         }
-        if (scene != "web") log(scene, "show")
+        if (kind != "web") log(scene, "show")
         next.show()
         if (kind != "web" && kind != "surface") {
             panel.viewTreeObserver.registerFrameCommitCallback { drawn() }
         }
-        if (scene != "web") scheduleHide()
+        if (kind != "web") scheduleHide()
     }
 
     private fun field() = FrameLayout.LayoutParams(-1, -2, Gravity.CENTER)

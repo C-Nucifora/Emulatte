@@ -231,8 +231,8 @@ The scanner must find every exact RGB value in one delivered frame or the run st
 at `FAIL control`. Check the APK versions, display colour conversion and the control
 trace before trusting any other result.
 
-The fields command runs six streams of 200 show/hide cycles and 200 fresh starts.
-The 400 ms holds alone take 16 minutes. Use `--cycles 2` for a wiring check.
+The fields command runs nine streams of 200 show/hide cycles and 200 fresh starts.
+The 400 ms holds alone take 24 minutes. Use `--cycles 2` for a wiring check.
 The overlap command repeats each sharing order 20 times per case. Expect 40
 consent prompts for projection. Use `--repeats 1` for a wiring check. Record any
 change in cadence or counts. Each guest stream expires after one hour.
@@ -242,6 +242,7 @@ change in cadence or counts. Each guest stream expires after one hour.
 | stream | Check the animated green control for the requested seconds. Require the green centre and sides and no sensitive colours. Send the current stop token and wait for EOF. |
 | password, window, surface, web, compose | A native password box, FLAG_SECURE window, secure SurfaceView, HTML password input and Compose password field in yellow, red, pink, blue and orange. Each must appear live and go black in the mirror. The WebView panel remains neutral until the password page reports visual readiness. |
 | surface-control | Run immediately before surface. The same RGBA8888 SurfaceView draws pink without the secure bit. Require pink live and in the mirror with green sides, then green after hide. Only this case permits the pink marker. |
+| web-marked, compose-marked | The same WebView and Compose fields, colours and timing as web and compose. The containing panel explicitly requests [sensitive content protection](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/view/View.java#10924) before the window opens. Check for `step=marked` and `sensitive=true`. The field itself keeps its default sensitivity mode. Compare live colour, hits and black frames in each pair. A protected marked panel alongside a visible unmarked one isolates the effect of supplying the missing signal in this fixture. |
 | inline | Add and remove a password box inside one already drawn dialog. Its window stays open and changes from green to gold and back. Require black during the field and green afterwards. |
 | startup | Keep one yellow password dialog visible. For each fresh guest stream check the live colour before and during capture. Require black from frame one through stop. |
 | overlap | Keep the second panel attached for all trials. Require the same enabled ID and unique ID and fresh cyan before each run. With the guest running, a second guest request must get `busy`. The independent helper mirrors the other port for two seconds. After it ends the guest must still hide a new password. Reverse the order and require `unavailable` while the independent mirror is active. On failure compare `server-displays.json` and `guest-displays.json` collected before releasing the other panel. |

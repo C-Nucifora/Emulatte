@@ -8,7 +8,8 @@ SCENES = dict(password="f9d321", inline="e2af38", window="e52036",
 SENTINELS = dict(primary="8b2dc3", other="18c9ed")
 GREEN = bytes.fromhex("24ba62")
 COLOURS = {key: bytes.fromhex(value) for key, value in (SCENES | SENTINELS).items()}
-FIELDS = ["password", "inline", "window", "surface-control", "surface", "web", "compose"]
+FIELDS = ["password", "inline", "window", "surface-control", "surface",
+          "web", "web-marked", "compose", "compose-marked"]
 
 
 MAX_GAP_MS = 20

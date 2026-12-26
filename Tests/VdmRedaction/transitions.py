@@ -328,7 +328,7 @@ class Lab(mirror.Lab):
         self.begin(kind, count)
         deadline = time.monotonic() + 3600
         live = []
-        marker = COLOURS["surface" if kind == "surface-control" else kind]
+        marker = COLOURS[kind.partition("-")[0]]
         visible = 0
         showing = False
         check_at = time.monotonic() + count * hold * 2 / 1000
