@@ -398,6 +398,7 @@ struct InstanceStoreTests {
           engine.waitUntilExit()
         }
         try #require(ready.fileHandleForReading.readData(ofLength: 1) == Data("1".utf8))
+        #expect(throws: PlayerError.self) { try store.rename(entry, to: "Work") }
         let old = try InstanceState.forRemoval(.init(
           status: 81, output: "", errors: "error: instance: old-layout: cannot open"), features: [EngineWord.instanceState])
         for state in [old, InstanceState(kind: .confirmed), InstanceState(kind: .confirmed, held: false)] {
@@ -413,6 +414,8 @@ struct InstanceStoreTests {
         #expect(entry.stillPresent())
       }
       #expect(engine.terminationStatus == 0)
+      try store.rename(entry, to: "Work")
+      #expect(try InstanceRecord.read(in: entry.folder)?.name == "Work")
       #expect(try store.setAside(entry.folder) != nil)
     }
   }

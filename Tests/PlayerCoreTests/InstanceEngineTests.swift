@@ -172,6 +172,23 @@ struct InstanceEngineTests {
     #expect(try calls(folder) == ["update \(folder.path) --instance \(folder.path) --avb-key \(folder.path)"])
   }
 
+  @Test func renameDoesNotNeedAWorkingEngine() throws {
+    let (engine, folder) = try engine("""
+      case "$1" in
+        --features) echo 'instance-state instance-held' ;;
+        state) exit 1 ;;
+      esac
+      """)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = InstanceStore(support: folder.appending(path: "Support"))
+    _ = try store.create(release: nil)
+    let entry = try #require(store.entries().first)
+    let tools = try InstanceTools(binary: engine.binary, boot: .developer, store: store)
+    try store.rename(entry, to: "Work", tools: tools)
+    #expect(try calls(folder).contains("state --instance \(entry.folder.path)"))
+    #expect(try InstanceRecord.read(in: entry.folder)?.name == "Work")
+  }
+
   @Test func aHeldFolderCannotBeChangedEvenAfterTheDialogOpens() throws {
     let (engine, folder) = try engine(
       """
@@ -190,7 +207,7 @@ struct InstanceEngineTests {
     let running = try tools.snapshot(of: record.id, holding: lock, runningHere: true)
     lock.unlock()
     #expect(!running.inUse)
-    #expect(throws: PlayerError.self) { try tools.rename(entry, to: "Work") }
+    #expect(throws: PlayerError.self) { try store.rename(entry, to: "Work", tools: tools) }
     #expect(throws: PlayerError.self) { try tools.setAside(entry.folder) }
     #expect(throws: PlayerError.self) { try tools.checkRemoval(entry) }
     let next = TestRelease.make(2)
