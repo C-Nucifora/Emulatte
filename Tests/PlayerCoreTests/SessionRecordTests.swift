@@ -82,6 +82,16 @@
     var file: URL { support.appending(path: "Session.json") }
   }
 
+    @Test func aRecordNamesItsInstance() throws {
+      let id = UUID()
+      let folder = FileManager.default.temporaryDirectory
+      let managed = SessionRecord(runtime: folder, instance: id, refreshRate: 60)
+      let read = try JSONDecoder().decode(
+        SessionRecord.self, from: JSONEncoder().encode(managed))
+      #expect(read.instance == id)
+      #expect(SessionRecord(runtime: folder).instance == nil)
+    }
+
   private func mode(_ url: URL) throws -> Int {
     let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
     return try #require(attributes[.posixPermissions] as? Int)

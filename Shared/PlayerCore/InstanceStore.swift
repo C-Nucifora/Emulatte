@@ -236,6 +236,22 @@ public struct InstanceStore: Sendable {
     }
   }
 
+  /// False only if the folder is certainly gone, such as after a removal or
+  /// after setting the instance aside. Any other failure is no proof of that.
+  public func exists(_ id: UUID) -> Bool {
+    var info = stat()
+    return lstat(directory(id).path, &info) == 0 || errno != ENOENT
+  }
+
+  /// The name for app launchers and questions. Two instances can have the same
+  /// name, and then the ID tells them apart as it does in the picker.
+  public func shownName(of id: UUID) -> String {
+    let entries = entries().filter { $0.instance != nil }
+    guard let entry = entries.first(where: { $0.instance == id }) else { return "Android" }
+    let isShared = entries.contains { $0.id != entry.id && $0.name == entry.name }
+    return isShared ? "\(entry.name) · \(entry.identifier(in: entries))" : entry.name
+  }
+
   /// Whether another instance is here than the one named.
   func hasInstance(otherThan id: UUID?) -> Bool {
     entries().contains { $0.instance != nil && $0.instance != id }

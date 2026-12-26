@@ -9,6 +9,9 @@ public struct SessionRecord: Codable, Sendable {
   public let id: UUID
   public let manager: pid_t
   public let runtime: URL
+  /// The Android instance that runs. Nil for an engine that somebody else
+  /// started. A launcher checks this, but any program of this Mac user can edit it.
+  public let instance: UUID?
   /// Present only between the guest's ready reply and the end of that connection.
   package private(set) var accessibilityGrant: UUID?
   /// Local engines use one rate for all displays. External engines do not
@@ -17,10 +20,11 @@ public struct SessionRecord: Codable, Sendable {
   public var controlPath: String { runtime.appending(path: "control.sock").path }
   public var guest: GuestClient { GuestClient(runtime: runtime) }
 
-  public init(runtime: URL, refreshRate: Int? = nil) {
+  public init(runtime: URL, instance: UUID? = nil, refreshRate: Int? = nil) {
     id = UUID()
     manager = getpid()
     self.runtime = runtime
+    self.instance = instance
     self.refreshRate = refreshRate
   }
 
