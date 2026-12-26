@@ -169,8 +169,11 @@ final class CaptureMirror {
     // The pinned compile jar predates Android 17 r2's nested builder. The old setter
     // cannot request protection. Refuse if the runtime lacks any part of this API.
     private VirtualDisplayConfig config(DisplayInfo source) throws Exception {
-        if (!Boolean.TRUE.equals(Class.forName("android.companion.virtualdevice.flags.Flags")
-                .getMethod("supportSingleAppMirroring").invoke(null))) {
+        // framework-minus-apex relocates the generated flags. Jarjar cannot rewrite
+        // a reflective name in our separately built APK. Use framework.jar's name.
+        Class<?> flags = Class.forName(
+                "com.android.internal.hidden_from_bootclasspath.android.companion.virtualdevice.flags.Flags");
+        if (!Boolean.TRUE.equals(flags.getMethod("supportSingleAppMirroring").invoke(null))) {
             throw mSession.trace.unavailable("mirroring_flag_off");
         }
         mSession.trace.step("mirroring_flag_checked");

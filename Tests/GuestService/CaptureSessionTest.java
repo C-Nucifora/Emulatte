@@ -67,8 +67,30 @@ final class CaptureSessionTest {
             check(log.get(3).contains("failed after=panel_shown reason=startup_deadline samples=2"));
             check(!log.toString().contains(session.token));
         }
-        new CaptureTrace(log::add).failed(new IllegalArgumentException("private detail"));
-        check(!log.toString().contains("private detail"));
+        check(log.get(3).contains(" at=org.local.emulatte.guest.CaptureSession.unavailable:"));
+        check(log.get(3).contains(" message=\"Android could not verify a protected display mirror.\""));
+
+        trace.step("source_checked");
+        try {
+            Class.forName("missing.framework.Flags");
+            throw new AssertionError();
+        } catch (ClassNotFoundException e) {
+            trace.failed(e);
+        }
+        String missing = log.get(log.size() - 1);
+        check(missing.contains("type=ClassNotFoundException"));
+        check(missing.contains(" at=org.local.emulatte.guest.CaptureSessionTest.trace:"));
+        check(missing.endsWith(" message=\"missing.framework.Flags\""));
+
+        // A framework exception can have no guest frames. Use the reflective caller.
+        Throwable target = new IllegalStateException("line one\nline \"two\"\r");
+        target.setStackTrace(new StackTraceElement[0]);
+        trace.failed(new java.lang.reflect.InvocationTargetException(target));
+        String wrapped = log.get(log.size() - 1);
+        check(wrapped.contains("type=IllegalStateException at=org.local.emulatte.guest.CaptureSessionTest.trace:"));
+        check(wrapped.endsWith(" message=\"line one\\nline \\\"two\\\"\\r\""));
+        trace.failed(new IllegalArgumentException());
+        check(log.get(log.size() - 1).endsWith(" message=null"));
     }
 
     private static void proof(CaptureSession session) throws RequestException {

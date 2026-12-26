@@ -260,6 +260,16 @@ class ProtectedContentTests(unittest.TestCase):
         self.assertIn("case MIRROR -> mCreateMirror.check()", probe)
         self.assertLess(probe.index("panel.setContentSensitivity"), probe.index("marker.setVisibility"))
 
+    def test_mirroring_flag_uses_the_class_in_the_stock_framework(self):
+        mirror = (GUEST / "src/org/local/emulatte/guest/CaptureMirror.java").read_text()
+        # SYSTEM/framework/framework.jar in Cuttlefish target files 17174557.
+        name = "com.android.internal.hidden_from_bootclasspath.android.companion.virtualdevice.flags.Flags"
+        self.assertIn(f'"{name}"', mirror)
+        self.assertNotIn('"android.companion.virtualdevice.flags.Flags"', mirror)
+        self.assertIn('getMethod("supportSingleAppMirroring")', mirror)
+        self.assertLess(mirror.index('unavailable("mirroring_flag_off")'),
+                        mirror.index('step("mirroring_flag_checked")'))
+
     def test_only_development_dispatch_can_log_the_private_probe(self):
         guest = GUEST / "src/org/local/emulatte/guest"
         handler = guest / "RequestHandler.java"
@@ -272,7 +282,7 @@ class ProtectedContentTests(unittest.TestCase):
         self.assertIn(".probeFrame(", (guest / "CaptureProbe.java").read_text())
         self.assertNotIn(".probeFrame(", (guest / "CaptureMirror.java").read_text())
         trace = (guest / "CaptureTrace.java").read_text()
-        self.assertNotIn("getMessage()", trace)
+        self.assertIn("getMessage()", trace)
         self.assertNotIn(".token", trace)
 
     def test_only_the_development_guest_can_request_a_nonsecure_mirror(self):

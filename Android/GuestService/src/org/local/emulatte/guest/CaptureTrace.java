@@ -1,9 +1,10 @@
 package org.local.emulatte.guest;
 
+import java.lang.reflect.InvocationTargetException;
 import java.nio.ByteBuffer;
 import java.util.function.Consumer;
 
-/** Startup evidence only. Never log a source image, request value, token or exception message. */
+/** Development startup evidence only. Never sample the source image or log session tokens. */
 final class CaptureTrace {
     private final Consumer<String> mSink;
     private String mLast = "none";
@@ -43,16 +44,33 @@ final class CaptureTrace {
 
     void failed(Throwable error) {
         if (mSink == null || mLast.equals("first_frame_sent")) return;
-        Throwable cause = error.getCause() == null ? error : error.getCause();
+        Throwable cause = error instanceof InvocationTargetException && error.getCause() != null
+                ? error.getCause() : error;
         String reason = mReason;
         if (reason == null) {
             reason = error instanceof RequestException e ? e.getCode() : "exception";
         }
-        StackTraceElement[] stack = cause.getStackTrace();
-        String site = stack.length == 0 ? "" : " at=" + stack[0].getClassName()
-                + "." + stack[0].getMethodName() + ":" + stack[0].getLineNumber();
+        String site = guestFrame(cause);
+        if (site == null && cause != error) site = guestFrame(error);
         emit("failed after=" + mLast + " reason=" + reason + " samples=" + mFrames
-                + " type=" + cause.getClass().getSimpleName() + site);
+                + " type=" + cause.getClass().getSimpleName() + " at=" + (site == null ? "unknown" : site)
+                + " message=" + message(cause.getMessage()));
+    }
+
+    private static String guestFrame(Throwable error) {
+        for (StackTraceElement frame : error.getStackTrace()) {
+            if (frame.getClassName().startsWith("org.local.emulatte.guest.")) {
+                return frame.getClassName() + "." + frame.getMethodName() + ":" + frame.getLineNumber();
+            }
+        }
+        return null;
+    }
+
+    // Logcat and the lab reader both treat newlines as record boundaries.
+    private static String message(String text) {
+        if (text == null) return "null";
+        return "\"" + text.replace("\\", "\\\\").replace("\"", "\\\"")
+                .replace("\r", "\\r").replace("\n", "\\n").replace("\0", "\\0") + "\"";
     }
 
     private void emit(String fields) {
