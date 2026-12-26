@@ -378,6 +378,16 @@ package enum RecoveredSettings {
     // Large preferences and renamed records count as files only.
     var bytes: Int { info.st_size > valueBytes ? 0 : Int(info.st_size) }
 
+    /// Set by Locked in Finder. A file can also resist deletion for reasons
+    /// that only show when we try.
+    var isLocked: Bool {
+      #if canImport(Darwin)
+        info.st_flags & UInt32(UF_IMMUTABLE) != 0
+      #else
+        false
+      #endif
+    }
+
     static func older(_ a: Copy, _ b: Copy) -> Bool {
       let lhs = a.rotationOrder
       let rhs = b.rotationOrder
@@ -413,10 +423,11 @@ package enum RecoveredSettings {
 
   /// The new copy counts toward the budgets but is never a deletion candidate.
   static func prune(
-    _ copies: [Copy], record: String, adding bytes: Int, delete: (Copy) -> Bool = { $0.remove() }
+    _ copies: [Copy], record: String, adding bytes: Int,
+    delete: (Copy) -> Bool = { $0.remove() }, locked: (Copy) -> Bool = { $0.isLocked }
   ) {
     var remaining = copies.sorted(by: Copy.older)
-    var failed: Set<URL> = []
+    var failed = Set(copies.filter(locked).map(\.url))
     planning: while true {
       let plan = removalPlan(remaining, record: record, adding: bytes, failed: failed)
       for copy in plan.needed() {

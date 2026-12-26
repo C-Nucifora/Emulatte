@@ -601,14 +601,17 @@ struct RecoveryRotationTests {
   }
 
   private func removed(
-    _ copies: [RecoveredSettings.Copy], record: String = "new", adding bytes: Int = 1, locked: Set<Int> = []
+    _ copies: [RecoveredSettings.Copy], record: String = "new", adding bytes: Int = 1, locked: Set<Int> = [],
+    known: Set<Int> = []
   ) -> [Int] {
+    func index(_ copy: RecoveredSettings.Copy) -> Int { Int(copy.url.lastPathComponent)! }
     var result: [Int] = []
-    RecoveredSettings.prune(copies, record: record, adding: bytes) { copy in
-      let index = Int(copy.url.lastPathComponent)!
-      result.append(index)
-      return !locked.contains(index)
-    }
+    RecoveredSettings.prune(
+      copies, record: record, adding: bytes,
+      delete: { copy in
+        result.append(index(copy))
+        return !locked.contains(index(copy))
+      }, locked: { known.contains(index($0)) })
     return result
   }
 
@@ -761,12 +764,82 @@ extension RecoveryRotationTests {
     }
   }
 
-  // The copies need not be ones the earlier rule removed. That rule met a
-  // locked file early and then chose differently. The plan may have spared
-  // the file and never learned that it is locked. If it learns late, it can
-  // even cost a copy more. That is rare and none of these folders do it, but
-  // nothing here rules it out for every folder.
-  @Test func lockedCopiesStillLeaveRoomWithoutCostingMoreHere() {
+  // Files locked in Finder are known before planning. If nothing else fails,
+  // that never costs more copies than the earlier rule, in any folder. They
+  // are also copies that rule removed, unless the locked files alone keep the
+  // folder too big. Then only the number of files counts, oldest first.
+  @Test func knownLocksNeverCostMoreCopies() {
+    var generator = Generator()
+    for round in 0..<600 {
+      // Every tenth folder also has too many files.
+      let count = round % 10 == 0 ? 130 : Int.random(in: 5...14, using: &generator)
+      let records = (0..<count).map { _ in String(Int.random(in: 0..<(count / 3 + 2), using: &generator)) }
+      let sizes = records.map { _ in
+        count == 130 && Int.random(in: 0..<20, using: &generator) > 0
+          ? 1 : [0, limit / 4, limit / 2, limit].randomElement(using: &generator)!
+      }
+      let bytes = Int.random(in: 1...limit, using: &generator)
+      let locked = Set(sizes.indices.filter { _ in Int.random(in: 0..<3, using: &generator) == 0 })
+      let lost = removed(
+        copies(sizes, records: records), record: "0", adding: bytes, locked: locked, known: locked)
+      let before = removedBeforeSparing(sizes, records, record: "0", adding: bytes, locked: locked)
+      #expect(locked.isDisjoint(with: lost))
+      #expect(lost.count <= before.count)
+      if locked.reduce(bytes, { $0 + sizes[$1] }) <= RecoveredSettings.folderBytes {
+        #expect(Set(lost).isSubset(of: before))
+      }
+      #expect(fits(sizes, without: Set(lost), adding: bytes) || !fits(sizes, without: before, adding: bytes))
+    }
+  }
+
+  @Test func knowingALockEarlySavesACopy() {
+    // Found only by trying, these two locked files cost a fourth copy.
+    let sizes = [1, 32, 64, 64, 0, 32, 4, 16, 64, 5, 0, 0, 1, 1, 64, 0].map { $0 << 20 }
+    let records = [0, 5, 1, 0, 4, 1, 4, 0, 2, 3, 4, 4, 4, 5, 0, 6].map(String.init)
+    let lost = removed(
+      copies(sizes, records: records), record: "0", adding: 51 << 20, locked: [0, 11], known: [0, 11])
+    #expect(Set(lost) == [3, 7, 14])
+  }
+
+  #if canImport(Darwin)
+    @Test func aFileLockedInFinderIsNeverTried() throws {
+      let files = FileManager.default
+      let folder = files.temporaryDirectory.appending(component: UUID().uuidString)
+      try files.createDirectory(at: folder, withIntermediateDirectories: false)
+      defer { try? files.removeItem(at: folder) }
+      func copy(_ index: Int) throws -> RecoveredSettings.Copy {
+        let url = folder.appending(component: String(index))
+        var info = stat()
+        try #require(lstat(url.path, &info) == 0)
+        return RecoveredSettings.Copy(url: url, info: info, record: "a")
+      }
+      // Locking updates the change time. Lock the first file before making
+      // the others so that it stays the oldest.
+      let first = folder.appending(component: "0")
+      try Data([0]).write(to: first)
+      try #require(chflags(first.path, UInt32(UF_IMMUTABLE)) == 0)
+      defer { _ = chflags(first.path, 0) }
+      for index in 1..<5 { try Data([0]).write(to: folder.appending(component: String(index))) }
+      let old = try (0..<5).map(copy)
+      #expect(old.map(\.isLocked) == [true, false, false, false, false])
+      // With the new copy the setting has six, so two have to go.
+      var tried: [String] = []
+      RecoveredSettings.prune(old, record: "a", adding: 1) {
+        tried.append($0.url.lastPathComponent)
+        return true
+      }
+      #expect(tried == ["1", "2"])
+      try #require(chflags(first.path, 0) == 0)
+      #expect(try !copy(0).isLocked)
+    }
+  #endif
+
+  // A file can also resist deletion for reasons that only show on trying,
+  // such as changed permissions. Then none of the above is certain. The
+  // earlier rule met the file early and chose differently, while the plan may
+  // have spared it or found out late. That can rarely cost a copy more. None
+  // of these folders do, and a limit the earlier rule met is still met.
+  @Test func copiesThatFailToGoStillLeaveRoomWithoutCostingMoreHere() {
     var generator = Generator()
     for _ in 0..<400 {
       let records = (0..<Int.random(in: 5...14, using: &generator)).map { _ in
