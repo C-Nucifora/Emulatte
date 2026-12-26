@@ -295,6 +295,11 @@ extension PlayerData {
         guard info.st_ino == file.inode else {
           throw PlayerError("This item changed after Emulatte checked it.")
         }
+        if url.deletingLastPathComponent().path == Support.recovered.inFolder(paths.support).path,
+          RecoveredSettings.managed(url) == nil {
+          // The final scan lists protected copies that remain.
+          continue
+        }
         if info.st_mode & S_IFMT == S_IFDIR {
           if rmdir(url.path) != 0 { throw fileError() }
         } else if unlink(url.path) != 0 { throw fileError() }
@@ -399,8 +404,9 @@ extension PlayerData {
         plan.imageFolders.append(root)
       case .recovered:
         let folder = kind.inFolder(support)
-        for name in plan.names(folder) where RecoveredSettings.owns(name) {
-          plan.add(folder.appending(component: name), .records)
+        for name in plan.names(folder) {
+          let file = folder.appending(component: name)
+          if RecoveredSettings.managed(file) != nil { plan.add(file, .records) }
         }
         plan.emptyFolders.append(folder)
       case .displays:

@@ -7,7 +7,7 @@ struct DataRemovalTests {
   private let files = FileManager.default
 
   private func home(_ run: (PlayerData, InstanceStore, URL) throws -> Void) throws {
-    let root = files.temporaryDirectory.appending(component: UUID().uuidString)
+    let root = files.temporaryDirectory.resolvingSymlinksInPath().appending(component: UUID().uuidString)
     defer { try? files.removeItem(at: root) }
     let data = PlayerData(home: root, temporary: root.appending(component: "tmp"))
     try PlayerPaths.privateDirectory(data.support)
@@ -55,7 +55,9 @@ struct DataRemovalTests {
           let copy = try #require(RecoveredSettings.preserve(
             Data([1]), record: "runtimeConfiguration", message: "", support: paths.support))
           #expect(copy.deletingLastPathComponent().path == url.path)
-          try write(url.appending(component: "." + UUID().uuidString))
+          let temporary = url.appending(component: "." + UUID().uuidString)
+          try write(temporary)
+          try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: temporary.path)
         case .session: try write(url)
         case .displays: try write(PlayerData.displayLock(2, in: paths.support))
         default: try write(url.appending(path: "Images/installed.json"))
@@ -114,6 +116,25 @@ struct DataRemovalTests {
       #expect(left.contains(late.path))
       #expect(RecoveredSettings.preserve(
         Data([1]), record: "runtimeConfiguration", message: "", support: paths.support) != nil)
+    }
+  }
+
+  @Test(arguments: [true, false])
+  func changedRecoveryPermissionsKeepTheFileAndReportIt(beforePreview: Bool) throws {
+    try home { paths, _, _ in
+      let copy = try #require(RecoveredSettings.preserve(
+        Data([7]), record: "launcherApps", message: "", support: paths.support))
+      func change() throws {
+        try files.setAttributes([.posixPermissions: 0o644], ofItemAtPath: copy.path)
+      }
+      if beforePreview { try change() }
+      let plan = try paths.preview()
+      #expect(plan.items.contains { $0.url.path == copy.path } == !beforePreview)
+      if !beforePreview { try change() }
+      let left = try plan.remove(android: false) { _, _, _ in Issue.record("Removed an instance") }
+        trash: { _ in } clear: { _ in false }
+      #expect(left.contains(copy.path))
+      #expect(try Data(contentsOf: copy) == Data([7]))
     }
   }
 

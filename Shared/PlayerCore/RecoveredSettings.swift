@@ -13,7 +13,8 @@ import Synchronization
 package enum RecoveredSettings {
   package typealias Notice = @Sendable (String, URL) -> Void
   private static let notify = Mutex<Notice?>(nil)
-  // All threads share this lock. Removal waits for any writer already inside.
+  // Removal waits for writers in this process. Launchers have separate locks
+  // in memory, so both removal checks still look for copies that arrived late.
   private static let removals = Mutex<[String: Int]>([:])
   static let valueBytes = 64 << 20
   static let folderBytes = 256 << 20
@@ -171,7 +172,9 @@ package enum RecoveredSettings {
         #else
           guard rename(file.path, target.path) == 0 else { throw fileError() }
         #endif
-        _ = chmod(target.path, 0o600)
+        // Rotation orders copies by recovery date. A rename keeps the source date.
+        try FileManager.default.setAttributes(
+          [.posixPermissions: 0o600, .modificationDate: Date()], ofItemAtPath: target.path)
         prune(previous, adding: 0)
         return target
       }
@@ -181,6 +184,15 @@ package enum RecoveredSettings {
       handler?("Emulatte couldn’t move \(file.path) to Recovered Settings. " + error.localizedDescription, file)
       throw error
     }
+  }
+
+  /// The name alone cannot authorize deletion. Recheck the file at removal too.
+  static func managed(_ url: URL) -> stat? {
+    var info = stat()
+    guard owns(url.lastPathComponent), lstat(url.path, &info) == 0,
+      info.st_mode & S_IFMT == S_IFREG, info.st_uid == getuid(),
+      info.st_mode & 0o777 == 0o600, info.st_nlink == 1 else { return nil }
+    return info
   }
 
   private struct Copy {
@@ -193,9 +205,8 @@ package enum RecoveredSettings {
     var bytes: Int { info.st_size > valueBytes ? 0 : Int(info.st_size) }
 
     func remove() -> Bool {
-      var current = stat()
-      guard lstat(url.path, &current) == 0, current.st_dev == info.st_dev,
-        current.st_ino == info.st_ino, current.st_nlink == 1 else { return false }
+      guard let current = managed(url), current.st_dev == info.st_dev,
+        current.st_ino == info.st_ino else { return false }
       return unlink(url.path) == 0
     }
   }
@@ -213,10 +224,7 @@ package enum RecoveredSettings {
     }
     return entries.compactMap { url -> Copy? in
       let name = url.lastPathComponent
-      guard !name.hasPrefix("."), owns(name) else { return nil }
-      var info = stat()
-      guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
-        info.st_uid == getuid(), info.st_nlink == 1, info.st_mode & 0o777 == 0o600,
+      guard !name.hasPrefix("."), let info = managed(url),
         let attributes = try? files.attributesOfItem(atPath: url.path) else { return nil }
       return Copy(url: url, info: info, modified: attributes[.modificationDate] as? Date ?? .distantPast,
                   sameSetting: name.hasPrefix(record + "-"))
