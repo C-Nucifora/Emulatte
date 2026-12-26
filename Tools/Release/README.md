@@ -12,6 +12,8 @@ The job verifies the ad hoc app and its licences, then creates an unsigned disk 
 
 ## What you need
 
+Start with the [release key checklist](keys.md) before making any signing keys.
+
 - Apple silicon Mac, macOS 15 or later, full Xcode, Rust, CMake, Ninja and Python 3.9 or later.
 - To publish, a paid Apple Developer membership and a "Developer ID Application" certificate with its private key in your keychain.
 - To notarise, an app-specific password or an App Store Connect API key.
