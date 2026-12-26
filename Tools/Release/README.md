@@ -306,7 +306,7 @@ Waiting for the certificate.
 - A launcher created by the notarised app and opened by macOS.
 - An update from one notarised version to the next.
 
-The packaged app's `--inspect` and `--probe` commands ran without opening windows. The [engine tests](../Engine/README.md#test-status) describe the signed images and the display checks.
+The packaged app's `--inspect` and `--probe` commands ran without opening windows. That bundle had no Developer ID signature. A build that has one refuses both commands with exit status 69. The [engine tests](../Engine/README.md#test-status) describe the signed images and the display checks.
 
 ## Decisions before the first release
 

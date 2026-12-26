@@ -183,13 +183,13 @@ Android can use the internet. By default the engine refuses its connections to y
 
 To try the release engine, use an image that you [signed with your own keys](Android/Image/release/README.md). Set **Engine** to `build/Engine/avo-vmm` and **Android public key** to the `.avbpubkey` file that the signing tool wrote beside the image folder. Choosing a different folder asks you to set up a new instance. To start fresh from the same folder, choose **Set Up Another Android…** first. Neither engine can start an instance that the other one made.
 
-The app can also inspect a package without starting a VM.
+A development build can also inspect a package without starting a VM. A build signed with Developer ID refuses `--inspect` and `--probe`.
 
 ```sh
 build/Emulatte.app/Contents/MacOS/Emulatte --inspect /path/to/app.apk
 ```
 
-Use `--probe <socket-folder>` to list apps and displays on a running guest. Use `--diagnostics <output.zip>` to save [diagnostics](Docs/Privacy.md#diagnostics). Review the archive before sharing it.
+In a development build, use `--probe <socket-folder>` to list apps and displays on a running guest. Use `--diagnostics <output.zip>` to save [diagnostics](Docs/Privacy.md#diagnostics). Review the archive before sharing it.
 
 ## Read more
 

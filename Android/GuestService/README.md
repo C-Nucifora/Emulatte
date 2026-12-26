@@ -1255,7 +1255,7 @@ The scans know the ways the code builds and reads frames today. A new helper nee
 
 ## Checking a running VM
 
-Run the probe from the repository root against the active socket directory.
+Run the probe from the repository root against the active socket directory. `--probe` and `--inspect` work only in development builds.
 
 ```sh
 swift run Emulatte --probe "$RUNTIME"

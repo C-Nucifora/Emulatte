@@ -110,6 +110,8 @@ Development images and [lab builds with the log stream](../Android/Image/release
 
 The developer engine can write speaker audio to a WAV file when started with `AVO_VMM_OUTPUT_WAV`.
 
+The `--inspect` and `--probe` command-line flags work only in development builds of the app.
+
 ## Removing data
 
 Save what you need first. Then choose **Emulatte > Remove All Emulatte Data…**, or remove one instance in **Android Runtime**. Moving files to the Trash does not delete them until you empty it. Read [what removal deletes and keeps](Removal.md).
