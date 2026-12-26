@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.request import build_opener, ProxyHandler
 
 import lab
@@ -187,6 +187,15 @@ class CasesTest(unittest.TestCase):
             rows = self.run_cases("lock")
         self.assertIn("resumed", [r.get("event") for r in rows])
         self.assertFalse(self.sim.screens)
+
+    def test_browser_onboarding_does_not_abort_remaining_cases(self):
+        loaded = Mock()
+        loaded.wait.return_value = False
+        browser = ("com.android.chrome", "http://127.0.0.1:1234/", loaded)
+        with patch.object(lab_cases, "browser_page", return_value=nullcontext(browser)):
+            rows = self.run_cases("revealed")
+        self.assertEqual([r["fixture"] for r in rows if r.get("event") == "unavailable"], ["browser"])
+        self.assertEqual([r["case"] for r in rows if r.get("event") == "complete"], ["revealed"])
 
     def test_browser_listener_is_loopback_only_and_removes_forward(self):
         calls = []
