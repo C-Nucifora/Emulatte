@@ -47,7 +47,7 @@ class LabTests(unittest.TestCase):
         self.run_lab("remove", 1, display)
         self.assertFalse(self.sim.screens)
 
-    COMMANDS = (("displays",), ("create", 1, 720, 1280, 60), ("remove", 1, 8),
+    COMMANDS = (("cases",), ("displays",), ("create", 1, 720, 1280, 60), ("remove", 1, 8),
                 ("launch", 0, "app"), ("log",), ("watch", 0, "--allow-accessibility"),
                 ("field", 0, "--allow-accessibility"),
                 ("lock", 0, "--bytes", 4096, "--allow-accessibility"))

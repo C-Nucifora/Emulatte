@@ -10,6 +10,7 @@ import sys
 import time
 
 from accessibility import accessibility_option
+from lab_cases import CASES, run_cases
 from lab_lock import check_lock
 from lab_watch import Watch
 from device_common import checked_reply
@@ -144,6 +145,11 @@ def parse_args(argv):
             mode.add_argument("--interactive", action="store_true")
         else:
             watch.set_defaults(once=False, interactive=True)
+    cases = commands.add_parser("cases", help="run the installed Emulatte test fixtures")
+    cases.add_argument("case", choices=("all", *CASES), nargs="?", default="all")
+    accessibility_option(cases)
+    cases.add_argument("--allow-notifications", action="store_true",
+                       help="allow temporary notification access for the lock case")
     lock = commands.add_parser("lock", help="test watches and an open Mac file across a PIN lock")
     lock.add_argument("display", type=int)
     lock.add_argument("--bytes", type=int, required=True, help="synthetic file size")
@@ -160,7 +166,9 @@ def main(argv=None):
     args = parse_args(argv)
     with ExitStack() as stack:
         lab = Lab(stack, args)
-        if args.command == "displays":
+        if args.command == "cases":
+            run_cases(lab, args, emit)
+        elif args.command == "displays":
             emit(displays=list(lab.screens().values()))
         elif args.command in ("create", "remove"):
             lab.change(args)
