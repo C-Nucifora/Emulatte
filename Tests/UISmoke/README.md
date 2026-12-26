@@ -154,8 +154,10 @@ An image set says in `init_boot.img` how it behaves, such as `behaviour=refuse`.
   picture and its text. Uncovered, it subscribes again.
 * Close the game controls editor over Plum and resize Plum. In each case the
   simulator holds the next picture until “Waiting for Android…” appears. A
-  click and key during the first hold must never reach Android. The message
-  clears after presentation. The hosted log prints input gaps in milliseconds
+  click during the first hold must never reach Android. Hold Shift across the
+  second hold, release it and type S without clicking again. Check the engine
+  receives the keys in order. Only the key window announces a wait. Gaps under
+  500 ms must stay silent and show no message. The message clears after presentation. The hosted log prints input gaps in milliseconds
   for editor, uncover, Space and resize events. The two holds include test time.
   For a real Mac measurement, repeat each action without a hold and filter
   Console for the InputWait category. Each interval runs from a visible window
