@@ -21,7 +21,7 @@ func isObservation() -> Bool {
   let args = CommandLine.arguments
   switch args[1] {
   case "state", "inspect", "app-grid", "buttons", "texts", "enabled-button", "bar", "status",
-    "instance-state", "toggle-state", "sheets", "row-state": return true
+    "instance-state", "toggle-state", "sheets", "row-state", "focused-window": return true
   case "instance": return args.count == 3
   case "hid":
     return ["focused", "focus-info", "button-point", "text-point", "selected-app",
