@@ -22,6 +22,12 @@ the selected URI and never opens a Mac path. The web page uses no network
 resources. WebView loads it from APK assets. The browser uses the same page
 served on loopback by the runner.
 
+## Check the guest limits
+
+[Guest limits](guest-limits.md) has two manual checks. One breaks the loop that
+serves shared Mac files while files are open. The other measures how long about
+6,000 views take to read.
+
 ## Check Android storage
 
 Use the Mac app and a [development image](../../Android/Image/remix/README.md)
