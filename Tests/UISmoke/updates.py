@@ -396,7 +396,8 @@ def walk(driver, program, output, home, stack):
     fixture.write_text("missing")
     install_update(6)
     wait("An image without a data milestone keeps both versions",
-         lambda: any("didn’t report reaching its data disk" in text for text in texts()))
+         lambda: any("didn’t report reaching its data disk" in text
+                     and "Restart Android to try again" in text for text in texts()))
     check(state(instance)["state"] == "pending" and GO_BACK in buttons(), state(instance))
     fixture.write_text("held")
     stop()
