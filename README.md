@@ -143,7 +143,7 @@ Use a repacked image only for development. Keep it on an isolated network, put n
    open build/Emulatte.app
    ```
 
-5. In **Android Runtime**, keep **Local engine**. Set **Engine** to `build/Engine/avo-vmm-dev` and leave **Android public key** empty. Set **Android images** to the copied folder and **GPU renderer** to `build/Renderer`. Keep the suggested 64 GB for **New data disk** and click **Start Android**.
+5. In **Android Runtime**, keep **Local engine**. Set **Engine** to `build/Engine/avo-vmm-dev` and leave **Android public key** empty. Set **Android images** to the copied folder and **GPU renderer** to `build/Renderer`. Keep the suggested 64 GB for **Android storage** and click **Start Android**.
 
 [First run](Docs/FirstRun.md) goes through unlocking, installing apps and sharing. If you use VoiceOver or Switch Control, Emulatte asks before sharing Android text and controls. It remembers your answer for each instance.
 
