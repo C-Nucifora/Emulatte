@@ -2,6 +2,8 @@
 
 Use a disposable instance on an isolated network. Never distribute these images or put personal data in them. The stock Android 17 Cuttlefish `userdebug` build starts adb automatically, sets port 5555 and may accept unauthenticated connections. Anyone can use its public test keys.
 
+Start this image with `avo-vmm-dev`. Android saves system and app messages on the Mac even if you never collect diagnostics. Stop Android before deleting `logcat.log` and `logcat.1.log` from the instance folder.
+
 ## Build on Linux
 
 Use x86-64 Linux with a case-sensitive filesystem that supports sparse files and hard links. Allow about 40 GB free for the first run. You need a Git checkout, Python 3.10 or newer, Bash, curl, GNU tar, gzip, zip, unzip, coreutils, diffutils, binutils and OpenSSL. The tool downloads its own JDK, Android tools, platform classes and test keys, and the sources and toolchains for [the composer](../composer/README.md). It needs no root access or AOSP checkout.
@@ -46,7 +48,7 @@ The [lab option](../../GuestService/vdm/README.md) is off by default. Build it i
 Android/Image/remix/remix.py "$work" --vdm
 ```
 
-Boot with fresh data and check for `vdm` in `image.info`. Run [Gate 2](../../GuestService/vdm/Gate2.md) with `--image`. The image already has the service. No update or reboot is needed. For an APK alone use `Android/Image/remix/guest.sh "$work" --vdm`. The stamp still hashes the base payload. Use the feature word and revision to identify the extra [fragment](../../GuestService/vdm/payload.json).
+The release audit rejects this variant, including its extra permissions and GPU policy. Boot with fresh data and check for `vdm` in `image.info`. Run [Gate 2](../../GuestService/vdm/Gate2.md) with `--image`. The image already has the service. No update or reboot is needed. For an APK alone use `Android/Image/remix/guest.sh "$work" --vdm`. The stamp still hashes the base payload. Use the feature word and revision to identify the extra [fragment](../../GuestService/vdm/payload.json).
 
 ## Identify a booted image
 
