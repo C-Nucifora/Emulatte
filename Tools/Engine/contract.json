@@ -1,7 +1,7 @@
 {
   "version": 2,
-  "engineStages": ["main", "instances", "updates", "extended", "guarded", "measured"],
-  "activeEngine": "measured",
+  "engineStages": ["main", "instances", "updates", "extended", "guarded", "measured", "locked"],
+  "activeEngine": "locked",
   "variants": {"avo-vmm": "release", "avo-vmm-dev": "developer"},
   "features": {
     "camera-facing": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"], "app": "main"},
@@ -9,6 +9,8 @@
     "data-size": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"]},
     "guarded-revert": {"status": "guarded", "variants": ["avo-vmm"], "app": "guarded", "smoke": "guarded"},
     "guest-shutdown": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"]},
+    "instance-adopt": {"status": "locked", "variants": ["avo-vmm", "avo-vmm-dev"], "smoke": "locked"},
+    "instance-held": {"status": "locked", "variants": ["avo-vmm", "avo-vmm-dev"], "smoke": "locked"},
     "instance-state": {"status": "instances", "variants": ["avo-vmm", "avo-vmm-dev"], "app": "held", "smoke": "held"},
     "live-microphone": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"]},
     "local-network-guard": {"status": "extended", "variants": ["avo-vmm", "avo-vmm-dev"], "app": "network", "smoke": "network", "releaseRequired": true},
@@ -73,7 +75,7 @@
     "swipe": {"status": "main", "args": ["<x1> <y1> <x2> <y2> <ms>?"]},
     "tap": {"status": "main", "args": ["<x> <y>"]},
     "touch": {"status": "main", "args": ["<display> <id:x:y>*"], "app": "main", "sim": true},
-    "update-confirm": {"status": "updates", "args": ["<current>"], "app": "held", "errors": ["not saved", "the current disks are "]}
+    "update-confirm": {"status": "updates", "args": ["<current>"], "app": "held", "errors": ["not saved", "the current disks are "], "lockedErrors": ["Android has not started from these disks yet", "no data milestone", "replaced"]}
   },
   "events": {
     "audio": {"status": "main", "args": ["playback <epoch> shm:<name>"], "app": "main"},
@@ -102,6 +104,13 @@
       "engineOnly": ["--userdata", "--disks", "--density", "--timeout", "--properties", "--hwc", "--shared-dir", "--bluetooth", "--init-boot", "--cellular", "--cpu-clusters", "--hardware", "--support-dir", "--verbose", "--allow-host-loopback"]
     },
     "state": {"status": "instances", "args": ["--instance <dir>"], "app": "held"},
+    "adopt": {
+      "status": "locked", "feature": "instance-adopt",
+      "args": [
+        "--instance <dir> --avb-key <file>",
+        "--instance <dir> --avb-key <file> --avb-min-rollback <index>"
+      ]
+    },
     "update": {
       "status": "updates", "app": "held", "feature": "updates-in-place",
       "args": [
@@ -136,7 +145,7 @@
     "--return-free-memory": {"status": "main", "app": "main"},
     "--return-free-space": {"status": "extended", "app": "space", "feature": "return-free-space"},
     "--revert": {"status": "updates", "app": "held"},
-    "--runtime": {"status": "main", "arg": "dir", "app": "main"}
+    "--runtime": {"status": "main", "arg": "dir", "app": "main", "required": "locked"}
   },
   "exits": {
     "0": {"status": "main", "app": "main"},
@@ -148,13 +157,13 @@
     "78": {"status": "updates", "feature": "verified-boot", "constant": "EXIT_NOT_VERIFIED", "subject": "verified boot", "partition": true, "words": ["no-key", "missing", "malformed", "unsigned", "key", "signature", "hash", "flags", "rollback"], "app": "main"},
     "79": {"status": "main", "constant": "EXIT_OTHER_BOOT_STATE", "subject": "<instance>", "app": "main"},
     "80": {"status": "updates", "constant": "EXIT_UPDATE", "subject": "update", "words": ["no-clone", "no-space", "pending", "older", "developer", "io", "not-pending"], "guardedWords": ["not-unused"], "app": "held"},
-    "81": {"status": "instances", "constant": "EXIT_INSTANCE", "subject": "instance", "words": ["busy", "old-layout", "new-layout", "damaged"], "app": "held", "updateWords": ["none"]},
+    "81": {"status": "instances", "constant": "EXIT_INSTANCE", "subject": "instance", "words": ["busy", "old-layout", "new-layout", "damaged"], "app": "held", "updateWords": ["none"], "lockedWords": ["replaced", "leftover"]},
     "82": {"status": "updates", "constant": "EXIT_WIPE_WHILE_PENDING", "subject": "android", "words": ["wipe"], "app": "held"},
     "101": {"status": "main", "constant": "EXIT_PANIC"}
   },
   "state": {
     "state": {"status": "instances", "values": ["none", "confirmed", "old-layout", "new-layout", "damaged"], "updateValues": ["pending"]},
-    "reason": {"status": "instances", "values": ["no-manifest", "manifest", "disks", "unknown-disks"]},
+    "reason": {"status": "instances", "values": ["no-manifest", "manifest", "disks", "unknown-disks"], "lockedValues": ["replaced-disks", "leftover-disks"]},
     "current": {"status": "instances", "type": "positive"},
     "label": {"status": "instances", "type": "label-or-dash"},
     "vbmeta": {"status": "instances", "type": "sha256"},
@@ -171,6 +180,7 @@
     "previous-label": {"status": "updates", "type": "label-or-dash"},
     "previous-vbmeta": {"status": "updates", "type": "sha256"},
     "attempts": {"status": "updates", "type": "unsigned"},
-    "started": {"status": "guarded", "values": ["yes", "no"]}
+    "started": {"status": "guarded", "values": ["yes", "no"]},
+    "held": {"status": "locked", "values": ["yes"]}
   }
 }

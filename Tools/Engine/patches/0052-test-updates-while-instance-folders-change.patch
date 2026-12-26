@@ -1,0 +1,437 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Sat, 26 Dec 2026 06:23:35 +0000
+Subject: [PATCH] test updates while instance folders change
+
+---
+ engine/hvf/vmm/src/control.rs                 |   2 +
+ engine/hvf/vmm/src/control/tests/files.rs     |  86 +++++++
+ engine/hvf/vmm/src/instance.rs                |   4 +
+ engine/hvf/vmm/src/instance/tests.rs          |   2 +
+ engine/hvf/vmm/src/instance/tests/updates.rs  |   2 +
+ .../instance/tests/updates/replacements.rs    | 231 ++++++++++++++++++
+ engine/hvf/vmm/src/pause.rs                   |  12 +-
+ 7 files changed, 338 insertions(+), 1 deletion(-)
+ create mode 100644 engine/hvf/vmm/src/control/tests/files.rs
+ create mode 100644 engine/hvf/vmm/src/instance/tests/updates/replacements.rs
+
+diff --git a/engine/hvf/vmm/src/control.rs b/engine/hvf/vmm/src/control.rs
+index 3085714ed706e3326852cc9cb5e5ee9bb8d153c9..93d3402ffa65a0db855bab445807adeb5d539e99 100644
+--- a/engine/hvf/vmm/src/control.rs
++++ b/engine/hvf/vmm/src/control.rs
+@@ -794,6 +794,8 @@ pub fn serve(path: &Path, controls: Arc<Controls>) -> Result<(), String> {
+ 
+ #[cfg(test)]
+ mod tests {
++    mod files;
++
+     use super::*;
+     use std::path::PathBuf;
+ 
+diff --git a/engine/hvf/vmm/src/control/tests/files.rs b/engine/hvf/vmm/src/control/tests/files.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..ba33329c46b16b6d05c5b41aae446c549c61a5de
+--- /dev/null
++++ b/engine/hvf/vmm/src/control/tests/files.rs
+@@ -0,0 +1,86 @@
++use super::*;
++use std::fs;
++use std::os::unix::fs::PermissionsExt;
++
++/// Each listener starts only once per process. Give this test its own first start.
++fn first_start() -> bool {
++    const CHILD: &str = "AVO_TEST_SOCKET_CHILD";
++    if std::env::var_os(CHILD).is_some() {
++        return true;
++    }
++    let test = std::thread::current();
++    let result = std::process::Command::new(std::env::current_exe().unwrap())
++        .args(["--exact", test.name().unwrap(), "--nocapture"])
++        .env(CHILD, "1")
++        .output()
++        .unwrap();
++    let output = String::from_utf8_lossy(&result.stdout);
++    assert!(result.status.success() && output.contains("1 passed"), "{output}{}", String::from_utf8_lossy(&result.stderr));
++    false
++}
++
++// Finding 5
++#[test]
++fn default_sockets_leave_files_in_a_replacement_folder_alone() {
++    if !first_start() {
++        return;
++    }
++    let (controls, dir) = machine("sockets");
++    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
++    let options = crate::parse(&["images".into(), "--instance".into(), dir.display().to_string()]).unwrap();
++    let runtime = options.runtime;
++    assert_eq!(runtime, dir);
++    let _held = crate::instance::private_directory(&runtime).unwrap();
++    let aside = dir.with_extension("away");
++    fs::rename(&dir, &aside).unwrap();
++    fs::create_dir(&dir).unwrap();
++    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
++    let paths = [runtime.join("vsock.sock"), runtime.join(format!("vsock.sock_{}", crate::modem::PORT)), runtime.join("control.sock")];
++    for path in &paths {
++        fs::write(path, b"another instance").unwrap();
++    }
++    let refused = [
++        crate::virtio::vsock::Vsock::new(3, &paths[0]).is_err(),
++        crate::modem::serve(&paths[1]).is_err(),
++        serve(&paths[2], controls).is_err(),
++    ];
++    let intact = paths.each_ref().map(|path| fs::read(path).is_ok_and(|bytes| bytes == b"another instance"));
++    fs::remove_dir_all(aside).unwrap();
++    fs::remove_dir_all(dir).unwrap();
++    assert_eq!((intact, refused), ([true; 3], [true; 3]), "vsock, modem, control");
++}
++
++// Finding 6
++#[test]
++fn a_snapshot_cannot_replace_engine_files() {
++    let (controls, dir) = machine("reserved");
++    let mut changed = Vec::new();
++    let mut accepted = Vec::new();
++    for name in ["instance.manifest", "vm.lock", "bootconfig.txt", "kernel.log", "logcat.log", "oemlock_state", "control.sock"] {
++        let path = dir.join(name);
++        fs::write(&path, b"engine file").unwrap();
++        if let Ok(save) = controls.snapshot_to(name) {
++            accepted.push(name);
++            save(b"BM a frame");
++        }
++        if !fs::read(path).is_ok_and(|bytes| bytes == b"engine file") {
++            changed.push(name);
++        }
++    }
++    fs::remove_dir_all(dir).unwrap();
++    assert!(changed.is_empty() && accepted.is_empty(), "changed {changed:?}, accepted {accepted:?}");
++}
++
++// Finding 6
++#[test]
++fn a_snapshot_leaves_an_existing_hidden_file_alone() {
++    let (controls, dir) = machine("hidden");
++    let hidden = dir.join(".shot.bmp");
++    fs::write(&hidden, b"someone else's file").unwrap();
++    if let Ok(save) = controls.snapshot_to("shot.bmp") {
++        save(b"BM a frame");
++    }
++    let kept = fs::read(hidden).is_ok_and(|bytes| bytes == b"someone else's file");
++    fs::remove_dir_all(dir).unwrap();
++    assert!(kept, "lost the existing .shot.bmp");
++}
+diff --git a/engine/hvf/vmm/src/instance.rs b/engine/hvf/vmm/src/instance.rs
+index f3091f9c3d41bbfab131533eb018e481cbb8959b..a593dae6304bdd5911026b518b18dd9d3db9eb99 100644
+--- a/engine/hvf/vmm/src/instance.rs
++++ b/engine/hvf/vmm/src/instance.rs
+@@ -487,6 +487,10 @@ impl Folder {
+ /// open it, and gives it open.
+ pub fn private_directory(path: &Path) -> io::Result<Folder> {
+     fs::DirBuilder::new().recursive(true).mode(0o700).create(path)?;
++    #[cfg(test)]
++    if let Some(after) = tests::CREATED.take() {
++        after();
++    }
+     let folder = Folder::open(path).map_err(real_folder)?;
+     folder.check_private()?;
+     Ok(folder)
+diff --git a/engine/hvf/vmm/src/instance/tests.rs b/engine/hvf/vmm/src/instance/tests.rs
+index e74c289a95958e75e15db62b6eae25e9c2d5a596..edfd856084997bb31ecfd9f2802dc6c83362db4e 100644
+--- a/engine/hvf/vmm/src/instance/tests.rs
++++ b/engine/hvf/vmm/src/instance/tests.rs
+@@ -10,6 +10,8 @@ use std::path::PathBuf;
+ mod updates;
+ 
+ thread_local! {
++    /// What a restore does after directory creation and before the first open.
++    pub static CREATED: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+     /// What `free` finds, if a test says so.
+     pub static FREE: Cell<Option<u64>> = const { Cell::new(None) };
+     /// Whether a folder's sync fails, as on a disk that gives up.
+diff --git a/engine/hvf/vmm/src/instance/tests/updates.rs b/engine/hvf/vmm/src/instance/tests/updates.rs
+index d0f8c463c1eb9be48fd120e11e94ef0caf4bfee3..b89fa0426d2d36c62af3d2b7d34766076f1616e1 100644
+--- a/engine/hvf/vmm/src/instance/tests/updates.rs
++++ b/engine/hvf/vmm/src/instance/tests/updates.rs
+@@ -2,6 +2,8 @@
+ 
+ use super::*;
+ 
++mod replacements;
++
+ /// A place whose images say what they are: `index` in vbmeta's header, and
+ /// what Android it is in boot.img.
+ struct Release<'a> {
+diff --git a/engine/hvf/vmm/src/instance/tests/updates/replacements.rs b/engine/hvf/vmm/src/instance/tests/updates/replacements.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..ad91abca1ce464dffc59b372d3517f266265109a
+--- /dev/null
++++ b/engine/hvf/vmm/src/instance/tests/updates/replacements.rs
+@@ -0,0 +1,231 @@
++//! An app can move folders while this engine holds both its locks.
++
++use super::*;
++
++fn moved_current(name: &str, swap: bool) {
++    let place = Place::installed(name);
++    place.update_to(&SECOND).unwrap();
++    let running = place.run("the newest data");
++    let old = folder(&place.instance, 1);
++    let new = folder(&place.instance, 2);
++    let away = place.root.join("away");
++    fs::rename(&new, &away).unwrap();
++    let (previous, current) = if swap {
++        fs::rename(&old, &new).unwrap();
++        fs::rename(&away, &old).unwrap();
++        (new, old)
++    } else {
++        (old, away)
++    };
++    let rollback = contents(&previous);
++    let latest = contents(&current);
++    let reply = running.confirm(2, true);
++    assert_eq!(
++        (reply.is_err(), previous.is_dir() && contents(&previous) == rollback,
++         current.is_dir() && contents(&current) == latest),
++        (true, true, true),
++        "refused, rollback intact, newest data intact: {reply:?}"
++    );
++}
++
++// Finding 1
++#[test]
++fn confirmation_keeps_both_copies_when_the_folders_trade_places() {
++    moved_current("trade", true);
++}
++
++// Finding 1
++#[test]
++fn confirmation_keeps_both_copies_when_the_current_folder_moves() {
++    moved_current("move-current", false);
++}
++
++/// A restore brings back somebody else's disks, complete with a started mark.
++fn restored(name: &str, number: u32, work: impl FnOnce(&Place, &dyn Fn()) -> bool) {
++    let place = Place::installed(name);
++    place.update_to(&SECOND).unwrap();
++    let other = Place::installed(&format!("{name}-other"));
++    drop(other.run("the other person's data"));
++    let source = folder(&other.instance, 1);
++    let before = contents(&source);
++    let target = folder(&place.instance, number);
++    let original = contents(&target);
++    let kept = folder(&place.instance, 3 - number);
++    let untouched = RefCell::new(None);
++    let refused = work(&place, &|| {
++        untouched.replace(Some(contents(&kept)));
++        fs::rename(&target, place.root.join("away")).unwrap();
++        fs::rename(&source, &target).unwrap();
++    });
++    assert!(!source.exists(), "the restore took place");
++    assert!(target.is_dir(), "the restored folder is gone");
++    assert_eq!(contents(&target), before);
++    assert_eq!(contents(&place.root.join("away")), original);
++    assert_eq!(contents(&kept), untouched.into_inner().unwrap());
++    assert!(refused, "accepted a replacement");
++}
++
++// Finding 2
++#[test]
++fn confirmation_leaves_another_instances_disks_alone() {
++    restored("confirm-restored", 1, |place, restore| {
++        let running = place.begin();
++        restore();
++        running.confirm(2, true).is_err()
++    });
++}
++
++fn during_revert(place: &Place, restore: &dyn Fn(), guard: Option<u32>) -> bool {
++    // The guarded revert has already checked that the update was unused.
++    let inspect = |images: &Folder, indexes: &Indexes| {
++        let release = check(images, indexes)?;
++        restore();
++        Ok(release)
++    };
++    revert(&place.instance, &green(), &inspect, guard).is_err()
++}
++
++// Finding 2
++#[test]
++fn a_manual_revert_leaves_another_instances_disks_alone() {
++    restored("manual-restored", 2, |place, restore| during_revert(place, restore, None));
++}
++
++// Finding 2
++#[test]
++fn a_guarded_revert_leaves_another_instances_disks_alone() {
++    restored("guarded-restored", 2, |place, restore| during_revert(place, restore, Some(2)));
++}
++
++// Finding 2
++#[test]
++fn cleanup_after_a_failed_sync_leaves_restored_disks_alone() {
++    restored("later-restored", 1, |place, restore| {
++        let running = place.begin();
++        SYNC_FAILS.set(true);
++        let reply = running.confirm(2, true);
++        SYNC_FAILS.set(false);
++        reply.unwrap();
++        drop(running);
++        restore();
++        prepare(&Request { boot: green(), check: &check, ..place.request() }).is_err()
++    });
++}
++
++fn already_there(name: &str, first: bool) {
++    let place = if first { Place::new(name) } else { Place::installed(name) };
++    let other = Place::installed(&format!("{name}-other"));
++    let source = folder(&other.instance, 1);
++    let before = contents(&source);
++    let number = if first { 1 } else { 2 };
++    let manifest = place.instance.join(MANIFEST);
++    let target = folder(&place.instance, number);
++    let old = folder(&place.instance, 1);
++    let rollback = (!first).then(|| contents(&old));
++    let at_creation = target.clone();
++    let (failed, reached) = meanwhile(4, move || {
++        let record = fs::read_to_string(manifest).unwrap();
++        assert!(record.lines().any(|line| line == format!("making {number}")));
++        assert!(!at_creation.exists());
++        fs::rename(source, at_creation).unwrap();
++    }, || if first { prepare(&place.request()).is_err() } else { place.update_to(&SECOND).is_err() });
++    assert!(reached && failed);
++    assert!(target.is_dir(), "removed disks this start never made");
++    assert_eq!(contents(&target), before);
++    if let Some(previous) = rollback {
++        assert_eq!(contents(&old), previous);
++    }
++}
++
++// Finding 3
++#[test]
++fn a_first_start_keeps_disks_that_appear_before_creation() {
++    already_there("first-appeared", true);
++}
++
++// Finding 3
++#[test]
++fn an_update_keeps_disks_that_appear_before_creation() {
++    already_there("update-appeared", false);
++}
++
++// Finding 5
++#[test]
++fn a_first_start_leaves_a_replacement_instance_folder_alone() {
++    let place = Place::new("created");
++    let path = place.instance.clone();
++    let away = place.root.join("away");
++    CREATED.set(Some(Box::new(move || {
++        fs::rename(&path, away).unwrap();
++        private(&path);
++    })));
++    let start = prepare(&place.request());
++    assert!(CREATED.take().is_none());
++    assert!(contents(&place.instance).is_empty(), "wrote into the replacement");
++    assert!(start.is_err());
++}
++
++// Finding 5
++#[test]
++#[cfg(target_os = "linux")]
++fn a_trailing_slash_does_not_turn_a_link_into_an_instance() {
++    let place = Place::new("slash");
++    let other = place.root.join("other");
++    private(&other);
++    std::os::unix::fs::symlink(&other, &place.instance).unwrap();
++    let path = place.instance.join("");
++    let start = prepare(&Request { instance: &path, ..place.request() });
++    assert!(contents(&other).is_empty(), "wrote through the link");
++    assert!(start.is_err());
++}
++
++// Finding 8
++#[test]
++fn state_sees_a_held_lock_even_with_a_second_name() {
++    let place = Place::installed("second-name");
++    let path = place.instance.join("vm.lock");
++    let lock = File::open(&path).unwrap();
++    lock.try_lock().unwrap();
++    assert_eq!(place.says("held"), "yes");
++    fs::hard_link(path, place.root.join("another-name")).unwrap();
++    assert_eq!(place.says("held"), "yes");
++    drop(lock);
++    assert_eq!(place.says("held"), "");
++}
++
++// Finding 4
++#[test]
++fn a_pause_before_the_first_instruction_keeps_the_rollback_copy() {
++    use crate::pause::{Gate, Pass};
++    use std::sync::atomic::{AtomicBool, Ordering};
++    use std::time::Duration;
++
++    let place = Place::installed("before-first");
++    place.update_to(&SECOND).unwrap();
++    let running = place.begin();
++    let before = place.everything();
++    let gate = Gate::new();
++    assert!(gate.pause(Duration::from_secs(1)).unwrap());
++    let machine = gate.attach(Box::new(|| {}));
++    let mut seat = machine.seat();
++    let stopping = AtomicBool::new(false);
++    // As in pause's tests the processor has a real seat and no VM. Use the
++    // order in run_vcpu to find what confirm_update sees at the first gate.
++    let body = include_str!("../../../machine.rs").split_once("fn run_vcpu(").unwrap().1;
++    let (before_gate, _) = body.split_once("seat.before_run(").unwrap();
++    let runs = before_gate.split_whitespace().collect::<String>().contains("VCPUS_RAN.store(true,");
++    let (arrived, waiting) = std::sync::mpsc::channel();
++    seat.parked = Some(arrived);
++    let reply = std::thread::scope(|scope| {
++        let stop = &stopping;
++        let processor = scope.spawn(move || seat.before_run(stop));
++        waiting.recv().unwrap();
++        let reply = running.confirm(2, runs);
++        stopping.store(true, Ordering::SeqCst);
++        gate.wake();
++        assert_eq!(processor.join().unwrap(), Pass::Stop);
++        reply
++    });
++    assert_eq!((reply.is_err(), place.everything() == before), (true, true),
++               "refused, both copies intact while paused: {reply:?}");
++}
+diff --git a/engine/hvf/vmm/src/pause.rs b/engine/hvf/vmm/src/pause.rs
+index 5af1b3f4657013c5c386bfc1d1b9d8e384ab409e..ac3b97222e4c7159422c83f77cd4a353183c62de 100644
+--- a/engine/hvf/vmm/src/pause.rs
++++ b/engine/hvf/vmm/src/pause.rs
+@@ -191,7 +191,11 @@ pub struct Attachment<'a> {
+ impl<'a> Attachment<'a> {
+     /// One vCPU's place at the gate.
+     pub fn seat(&self) -> Seat<'a> {
+-        Seat { gate: self.gate, start_ticks: self.start_ticks, applied: self.start_ticks, in_guest: false }
++        Seat {
++            gate: self.gate, start_ticks: self.start_ticks, applied: self.start_ticks, in_guest: false,
++            #[cfg(test)]
++            parked: None,
++        }
+     }
+ }
+ 
+@@ -216,6 +220,8 @@ pub enum Pass {
+ }
+ 
+ pub struct Seat<'a> {
++    #[cfg(test)]
++    pub parked: Option<std::sync::mpsc::Sender<()>>,
+     gate: &'a Gate,
+     start_ticks: u64,
+     applied: u64,
+@@ -242,6 +248,10 @@ impl Seat<'_> {
+             }
+         }
+         while gate.requested.load(Ordering::SeqCst) && !stopping.load(Ordering::SeqCst) {
++            #[cfg(test)]
++            if let Some(parked) = self.parked.take() {
++                parked.send(()).unwrap();
++            }
+             state = gate.changed.wait(state).unwrap();
+         }
+         if stopping.load(Ordering::SeqCst) {

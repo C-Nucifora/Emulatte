@@ -1,0 +1,104 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Sat, 26 Dec 2026 16:55:25 +1000
+Subject: [PATCH] confirm an update by the data milestone
+
+---
+ engine/hvf/vmm/src/cuttlefish.rs |  7 ++++---
+ engine/hvf/vmm/src/machine.rs    |  4 +++-
+ engine/hvf/vmm/src/milestones.rs | 21 +++++++++++++++++++++
+ 3 files changed, 28 insertions(+), 4 deletions(-)
+
+diff --git a/engine/hvf/vmm/src/cuttlefish.rs b/engine/hvf/vmm/src/cuttlefish.rs
+index 0155197bd629a9fdbff1dccef9d923c4225d1b5a..d025db3928fa9450d674cb695c7a6f570bdc8b8a 100644
+--- a/engine/hvf/vmm/src/cuttlefish.rs
++++ b/engine/hvf/vmm/src/cuttlefish.rs
+@@ -130,10 +130,10 @@ fn vbmeta_digest(images: &Folder) -> Result<(usize, String), String> {
+ }
+ 
+ /// `update-confirm` on the control socket. It listens before Android runs,
+-/// so the instance also hears whether a processor of Android's has run.
++/// so the instance also hears whether Android has said in this boot that it
++/// reached its data.
+ pub fn confirm_update(number: u32) -> Result<(), String> {
+-    let runs = crate::machine::VCPUS_RAN.load(std::sync::atomic::Ordering::SeqCst);
+-    INSTANCE.get().ok_or("there is no instance")?.confirm(number, runs)
++    INSTANCE.get().ok_or("there is no instance")?.confirm(number, milestones::reached_data())
+ }
+ 
+ /// What `avo-vmm update` was asked for.
+@@ -892,6 +892,7 @@ fn boot(options: &Options, instance: &Instance, renderer: Option<&RenderHost>, b
+ 
+     let log = |name: &str| CappedLog::create(instance.folder().clone(), name, LOG_LIMIT).map_err(|e| format!("{name}: {e}"));
+     let kernel_file = Arc::new(Mutex::new(log("kernel.log")?));
++    milestones::begin();
+     let milestones = Arc::new(Milestones::default());
+     let kernel_log = || -> Box<dyn Write + Send> {
+         let log = Tee { log: kernel_file.clone(), clients: Arc::new(Mutex::new(Vec::new())), echo: options.verbose };
+diff --git a/engine/hvf/vmm/src/machine.rs b/engine/hvf/vmm/src/machine.rs
+index 45865e2b0e5e59aa4f2561fb16022bdde4d6ed77..494185b3969af5441059defda2ea20bbbcb079bb 100644
+--- a/engine/hvf/vmm/src/machine.rs
++++ b/engine/hvf/vmm/src/machine.rs
+@@ -572,13 +572,15 @@ impl Running {
+     /// Runs until CPU_OFF (None) or a machine-wide stop.
+     fn run_vcpu(&self, vcpu: &mut Vcpu, index: usize, seat: &mut Seat, offset: u64) -> Result<Option<Stop>, String> {
+         let e = |r: hvf::Result<()>| r.map_err(|e| e.to_string());
+-        VCPUS_RAN.store(true, Ordering::Relaxed);
+         loop {
+             match seat.before_run(&self.stopped) {
+                 Pass::Run => {}
+                 Pass::Shift(frozen) => e(vcpu.set_vtimer_offset(offset.wrapping_add(frozen)))?,
+                 Pass::Stop => return Ok(Some(Stop::PowerOff)),
+             }
++            // Past the gate, and about to run. A processor that waits there
++            // has run nothing, however long it waits.
++            VCPUS_RAN.store(true, Ordering::Relaxed);
+             let exit = vcpu.run().map_err(|e| e.to_string())?;
+             let exits = &self.exits[index];
+             match exit {
+diff --git a/engine/hvf/vmm/src/milestones.rs b/engine/hvf/vmm/src/milestones.rs
+index d73c21218c67f6099ece3e2a0ecd4f96b057acce..9ff1615cb3a5e3cc9b7c86c6b959f83ea6681d53 100644
+--- a/engine/hvf/vmm/src/milestones.rs
++++ b/engine/hvf/vmm/src/milestones.rs
+@@ -11,6 +11,7 @@
+ 
+ use crate::frames::FrameHandle;
+ use std::io::{self, Write};
++use std::sync::atomic::{AtomicBool, Ordering};
+ use std::sync::{Arc, Mutex, OnceLock};
+ 
+ /// In init's order, but `unlock` can come before `boot`.
+@@ -18,6 +19,23 @@ const MILESTONES: [&str; 4] = ["start", "data", "boot", "unlock"];
+ /// No milestone's line is longer. What is, goes by unseen.
+ const LINE_MAX: usize = 160;
+ 
++/// Whether this boot's Android has said that it reached its data: that init
++/// got as far as `post-fs-data`, where it has tried to mount the data disk.
++/// It is what an update is confirmed by. `start` comes before Android has
++/// touched its data, and `boot` can come after the app's own word that the
++/// new release works, so neither does. A processor that has run says nothing:
++/// it counts as running before its first instruction.
++static DATA: AtomicBool = AtomicBool::new(false);
++
++pub fn reached_data() -> bool {
++    DATA.load(Ordering::SeqCst)
++}
++
++/// A new boot has reached nothing yet.
++pub fn begin() {
++    DATA.store(false, Ordering::SeqCst);
++}
++
+ /// One boot's milestones. The kernel's console has two devices in turn, the
+ /// PL011 and hvc0, and what one printed can come again on the other.
+ #[derive(Default)]
+@@ -32,6 +50,9 @@ impl Milestones {
+         let Some(at) = milestone(line) else { return };
+         if !std::mem::replace(&mut self.seen.lock().unwrap()[at], true) {
+             eprintln!("[vmm] milestone {}", MILESTONES[at]);
++            if MILESTONES[at] == "data" {
++                DATA.store(true, Ordering::SeqCst);
++            }
+             if let Some(events) = self.events.get() {
+                 events.emit_sticky(format!("milestone {}", MILESTONES[at]));
+             }
