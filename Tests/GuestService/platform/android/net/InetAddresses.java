@@ -4,17 +4,14 @@ import java.net.InetAddress;
 import java.net.URI;
 import java.net.UnknownHostException;
 
-/** Host tests only. URI validates a bracketed IPv6 literal before the JDK reads its bytes. */
+/**
+ * Host tests only. URI checks bracketed IPv6 syntax before the JDK reads the bytes.
+ * Like Android 17, this accepts 1::01.2.3.4. GuestLink must reject padded octets itself.
+ */
 public final class InetAddresses {
     private InetAddresses() {}
 
     public static InetAddress parseNumericAddress(String address) {
-        // Android rejects leading zeros in dotted IPv4 octets. The JDK accepts them.
-        if (address.contains(".")) {
-            for (String octet : address.substring(address.lastIndexOf(':') + 1).split("\\.", -1)) {
-                if (octet.length() > 1 && octet.startsWith("0")) throw new IllegalArgumentException();
-            }
-        }
         String literal = "[" + address + "]";
         if (!literal.equals(URI.create("http://" + literal).getHost())) {
             throw new IllegalArgumentException();

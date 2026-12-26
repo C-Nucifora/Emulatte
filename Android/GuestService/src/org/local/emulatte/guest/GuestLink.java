@@ -12,14 +12,21 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/** Mirrors GuestLink.swift. Never include the address or a parser exception in a reply. */
+/**
+ * Either side may refuse a link. The platforms handle some Unicode names differently.
+ * Never include the address or a parser exception in a reply.
+ */
 final class GuestLink {
     static final int BYTE_LIMIT = 8192;
     private static final Set<String> BLOCKED = Set.of(
             "file", "content", "android.resource", "resource", "local", "filesystem", "jar", "about",
             "data", "javascript", "intent", "blob", "tel", "sms", "smsto", "mms", "mmsto", "mailto");
+    // This catches obvious loopback names only. DNS can point to loopback or change later.
+    // Local aliases, IPv6 tunnels, private and link-local addresses can reach local services.
+    // Ask the person to approve the scheme and host before opening a link.
     private static final Set<String> LOCAL_NAMES = Set.of(
-            "localhost", "ip6-localhost", "ip6-loopback", "localhost6", "localhost.localdomain");
+            "localhost", "ip6-localhost", "ip6-loopback", "localhost4", "localhost6",
+            "localhost.localdomain", "localhost6.localdomain6");
     private static final Pattern LINK = Pattern.compile(
             "([a-zA-Z][a-zA-Z0-9+.\\-]*)://(\\[[0-9a-fA-F:.]+\\]|[^:/?#@%]+)(:[0-9]+)?([/?#].*)?");
     private static final Pattern HOST = Pattern.compile("[\\p{L}\\p{M}\\p{Nd}.\\-]+");
@@ -88,8 +95,16 @@ final class GuestLink {
         if (host.startsWith("[")) {
             // Malformed literals must never fall back to a DNS lookup.
             if (!host.endsWith("]") || !host.contains(":")) throw invalid();
+            String literal = host.substring(1, host.length() - 1);
+            // Android 17 accepts leading zeros in embedded IPv4 octets.
+            if (literal.contains(".")) {
+                String tail = literal.substring(literal.lastIndexOf(':') + 1);
+                for (String octet : tail.split("\\.", -1)) {
+                    if (octet.length() > 1 && octet.startsWith("0")) throw invalid();
+                }
+            }
             try {
-                InetAddress ip = InetAddresses.parseNumericAddress(host.substring(1, host.length() - 1));
+                InetAddress ip = InetAddresses.parseNumericAddress(literal);
                 if (ip.isLoopbackAddress() || ip.isAnyLocalAddress()) throw invalid();
                 if (ip instanceof Inet6Address ipv6 && ipv6.isIPv4CompatibleAddress()
                         && ipv6.getAddress()[12] == 127) throw invalid();
