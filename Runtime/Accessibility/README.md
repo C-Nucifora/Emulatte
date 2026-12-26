@@ -135,7 +135,7 @@ or keyboard cancels permission. A mouse click still works independently.
 | textField, textArea | AXTextField, AXTextArea with AXSecureTextField for passwords |
 | image, link, web | AXImage, AXLink, AXWebArea |
 | slider, progress | AXSlider, AXProgressIndicator with min, max and current value |
-| list, grid, cell | AXList, AXTable, AXCell with counts, index ranges and cell lookup |
+| list, grid, cell | AXList, AXTable, AXCell with rows, columns, index ranges and cell lookup |
 | scroll, toolbar | AXScrollArea, AXToolbar |
 | menu, menuItem | AXMenu, AXMenuItem |
 | label | AXTitle on named controls, AXDescription on containers |
@@ -150,6 +150,10 @@ or keyboard cancels permission. A mouse click still works independently.
 
 See Chromium's [Mac accessibility implementation](https://github.com/chromium/chromium/blob/main/ui/accessibility/platform/ax_platform_node_cocoa.mm)
 for the press order, table role and naming conventions.
+
+Android sends visible items with their positions, but no table header flags.
+Expose rows and columns for the positions present in the snapshot. Keep the
+original child order for ordinary navigation and leave table headers unset.
 
 ## Guest behavior
 

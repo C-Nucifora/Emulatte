@@ -175,6 +175,7 @@ final class AccessibilityTree: InputAccessibility {
       for child in node.children.reversed() { pending.append((child, element)) }
     }
 
+    for element in next.values { element.state.updateTable() }
     let removed = elements.values
     elements = next
     // Inactive Android windows can remember their own focused descendants.

@@ -47,6 +47,7 @@ final class ElementState {
   weak var parent: AndroidElement?
   var children: [AndroidElement] = []
   var node: GuestAccessibilityNode?
+  var table: TableLayout?
 
   init(id: Int, tree: AccessibilityTree) {
     self.id = id
@@ -58,6 +59,7 @@ final class ElementState {
     parent = nil
     children = []
     node = nil
+    table = nil
   }
 
   var availableActions: [GuestAccessibilityAction]? {
@@ -73,18 +75,20 @@ final class ElementState {
     return true
   }
 
-  func cell(column: Int, row: Int) -> AndroidElement? {
-    var pending = Array(children.reversed())
-    while let cell = pending.popLast() {
-      if cell.accessibilityColumnIndexRange().contains(column),
-        cell.accessibilityRowIndexRange().contains(row)
-      {
-        return cell
-      }
-      if cell.state.node?.role != .grid { pending.append(contentsOf: cell.state.children.reversed()) }
+  func updateTable() {
+    guard node?.role == .grid || node?.role == .list else {
+      table = nil
+      return
     }
-    return nil
+    if table == nil { table = TableLayout() }
+    table?.update(self)
   }
+}
+
+// AppKit expects non-Sendable results such as views. Unwrap on the same
+// thread before returning to the caller. No work crosses a queue here.
+struct CallbackResult<Value>: @unchecked Sendable {
+  let value: Value
 }
 
 final class AndroidElement: NSAccessibilityElement {
@@ -95,12 +99,6 @@ final class AndroidElement: NSAccessibilityElement {
     state = ElementState(id: id, tree: tree)
     super.init()
     state.proxy = self
-  }
-
-  // AppKit expects non-Sendable results such as views. Unwrap on the same
-  // thread before returning to the caller. No work crosses a queue here.
-  private struct CallbackResult<Value>: @unchecked Sendable {
-    let value: Value
   }
 
   private func onMain<T>(_ fallback: T, _ read: @MainActor (ElementState) -> T) -> T {
@@ -233,8 +231,15 @@ final class AndroidElement: NSAccessibilityElement {
     return NSRange(location: index, length: count)
   }
 
+  override func accessibilityRows() -> [Any]? { onMain(nil) { $0.table?.rows } }
+  override func accessibilityColumns() -> [Any]? { onMain(nil) { $0.table?.columns } }
+
+  override func accessibilityVisibleRows() -> [Any]? {
+    onMain(nil) { $0.table?.rows.filter { !$0.accessibilityFrame().isEmpty } }
+  }
+
   override func accessibilityCell(forColumn column: Int, row: Int) -> Any? {
-    onMain(nil) { $0.cell(column: column, row: row) }
+    onMain(nil) { $0.table?.cell(column: column, row: row) }
   }
 
   private func offers(_ action: GuestAccessibilityAction) -> Bool {
