@@ -188,4 +188,32 @@ struct InstanceStateTests {
       #expect(BootMilestones(event: line) == nil)
     }
   }
+
+  @Test(arguments: [
+    "current=0", "previous=0", "data-size=0", "attempts=-1", "rollback=-1",
+    "current=one", "attempts=", "started=true", "held=0", "state=none", "current",
+  ])
+  func rejectsIncompleteOrConflictingPairs(_ field: String) {
+    #expect(throws: InstanceState.Unreadable.self) {
+      try InstanceState(line: "state=none \(field)")
+    }
+  }
+
+  @Test(arguments: [0, 1])
+  func acceptsFirstTwoValuesForDiskFields(_ offset: Int) throws {
+    let size = 1 + offset
+    let state = try InstanceState(
+      line: "state=confirmed current=\(size) boot=green key=\(Self.key) "
+        + "attempts=\(offset) data-size=\(size) rollback=\(offset)")
+    #expect(state.current?.number == size && state.dataSize == Int64(size))
+    #expect(state.attempts == offset && state.rollback == offset)
+  }
+
+  @Test(arguments: ["current=2", "previous=1", "attempts=0", "boot=orange", "state=pending"])
+  func pendingNeedsAllDiskFields(_ missing: String) throws {
+    let pairs = ["state=pending", "current=2", "previous=1", "attempts=0", "boot=orange"]
+    #expect(try InstanceState(line: pairs.joined(separator: " ")).kind == .pending)
+    let line = pairs.filter { $0 != missing }.joined(separator: " ")
+    #expect(throws: InstanceState.Unreadable.self) { try InstanceState(line: line) }
+  }
 }
