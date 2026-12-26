@@ -112,17 +112,21 @@ struct AccessibilityTests {
     tree.apply(try snapshot(field + "," + label, roots: [1, 2]))
     let editor = try #require(tree.element(id: 1))
     let title = try #require(tree.element(id: 2))
-    #expect(editor.accessibilityTitleUIElement() as? AndroidElement === title)
+    #expect(editor.accessibilityTitleUIElement() == nil)
     #expect(title.accessibilityTitleUIElement() as? AndroidElement === editor)
     #expect(editor.accessibilityLabel() == "Postal code")
     #expect(editor.accessibilityTitle() == nil && editor.accessibilityHelp() == nil)
-    tree.apply(try snapshot(field, seq: 2))
+    let distinct = label.replacingOccurrences(of: "Postal code", with: "Billing address")
+    tree.apply(try snapshot(field + "," + distinct, roots: [1, 2], seq: 2))
+    #expect(editor.accessibilityTitleUIElement() as? AndroidElement === title)
+    #expect(title.accessibilityTitleUIElement() as? AndroidElement === editor)
+    tree.apply(try snapshot(field, seq: 3))
     #expect(editor.accessibilityTitleUIElement() == nil)
     #expect(editor.accessibilityLabel() == "Postal code")
     #expect(title.accessibilityTitleUIElement() == nil)
     tree.apply(try snapshot(field + "," + """
       {"id":2,"role":"textField","bounds":[0,0,80,20],"children":[],"password":true}
-      """, roots: [1, 2], seq: 3))
+      """, roots: [1, 2], seq: 4))
     #expect(editor.accessibilityTitleUIElement() == nil)
   }
 

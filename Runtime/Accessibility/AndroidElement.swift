@@ -246,8 +246,10 @@ final class AndroidElement: NSAccessibilityElement, NSAccessibilityElementProtoc
       // Resolve just one edge in the current tree. Views can label each other.
       guard let node = state.node, node.password != true,
         let id = node.labeledBy, id != node.id, let title = state.tree?.element(id: id),
-        title.state.node?.password != true
+        let source = title.state.node, source.password != true
       else { return nil }
+      // Android may have already copied the label's description or text into the field.
+      if let label = node.label, label == source.label || label == source.value { return nil }
       return title
     }
   }
