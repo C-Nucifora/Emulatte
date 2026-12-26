@@ -1,6 +1,7 @@
 """Drive Emulatte and two signed launcher bundles on a disposable macOS runner."""
 
-from contextlib import closing, ExitStack
+from contextlib import closing, contextmanager, ExitStack
+import errno
 import fcntl
 import hashlib
 import json
@@ -1164,23 +1165,90 @@ def exercise(driver, output, home, stack, send_input):
     mirrored = [e["request"] for e in history if str(e.get("request", "")).startswith("a11y.")]
     check(not mirrored, f"Accessibility requests with VoiceOver off: {mirrored}")
 
+    check(not running, f"Still running after shutdown: {list(running)}")
+    if hosted:
+        # Never confirm removal in the home used for the other walks, or on
+        # a developer Mac. Verify the manager took its lock in the new home.
+        disposable = home / "removal"
+        temporary = disposable / "tmp"
+        temporary.mkdir(parents=True, mode=0o700)
+        env.update(HOME=str(disposable), CFFIXED_USER_HOME=str(disposable), TMPDIR=str(temporary))
+        support = disposable / "Library/Application Support/Emulatte"
+        cache = disposable / "Library/Caches/org.local.emulatte/GPU"
+        cache.mkdir(parents=True)
+        (cache / "pipeline").write_bytes(b"smoke")
+        manager = start("manager", PROGRAM, "--wake")
+        wait("Removal manager started in its own home",
+             lambda: (support / "Launchers.lock").is_file() and tool("status", manager))
+        tool("menu", manager, "Open Library")
+        wait("Removal library has focus", lambda: tool("hid", "focused", manager) == "yes")
+        tool("command", manager, "Emulatte", "Remove All Emulatte Data…")
+        wait("Ready to remove test data", lambda: "Remove Emulatte data?" in texts("manager"))
+        tool("click", manager, "Remove Data")
+
+        def report():
+            labels = texts("manager")
+            if any(t in labels for t in ("Some items remain", "The list changed. Review it again.")):
+                raise RuntimeError(f"Unexpected removal question or report: {labels}")
+            return "Emulatte removed the selected data" in labels
+
+        wait("Removed test data", report)
+        tool("open-dialog", manager, "Quit Emulatte")
+        gone("manager", 20)
+        check_removed(disposable)
+
+
+def check_removed(home):
+    roots = [home / "Applications/Emulatte", home / "Library/Application Support/Emulatte"]
+    for folder in ("Preferences", "Saved Application State", "Caches"):
+        roots.extend((home / "Library" / folder).glob("org.local.emulatte*"))
+    for pattern in ("emulatte-engine-*", "emulatte-key-*", "emulatte-diagnostics-*", "ap.??????"):
+        roots.extend((home / "tmp").glob(pattern))
+    remaining = sorted(str(item.relative_to(home)) for root in roots for item in (root, *root.rglob("*"))
+                       if item.is_symlink() or item.is_file())
+    check(not remaining, f"Emulatte files after removal and quit: {remaining}")
+    print("No Emulatte files after removal and quit")
+
+
+@contextmanager
+def smoke_home():
+    directory = tempfile.TemporaryDirectory(prefix="ui-smoke-")
+    home = Path(directory.name).resolve()
+    try:
+        yield home
+    finally:
+        try:
+            directory.cleanup()
+        except OSError as error:
+            if error.errno != errno.ENOTEMPTY:
+                raise
+            # A late write can arrive between the last directory read and
+            # rmdir. Keep its name in the job log even if cleanup succeeds.
+            print("Late writes during smoke cleanup", sorted(str(p.relative_to(home)) for p in home.rglob("*")))
+            try:
+                if (home / "removal").exists():
+                    check_removed(home / "removal")
+            finally:
+                directory.cleanup()
+
 
 def main():
     if sys.argv[3:] not in ([], ["--input"]):
         raise SystemExit("Usage: run.py DRIVER OUTPUT [--input]")
     driver, output = map(Path, sys.argv[1:3])
     output.mkdir(mode=0o700)
-    with tempfile.TemporaryDirectory(prefix="ui-smoke-") as folder:
-        home = Path(folder).resolve()
+    with smoke_home() as home:
         # The update walk has a home of its own, so each part finds one instance.
         second = home / "updates"
         second.mkdir()
-        before = crashes(home) | crashes(second)
+        before = crashes(home) | crashes(second) | crashes(home / "removal")
         try:
             with ExitStack() as stack:
                 exercise(driver, output, home, stack, bool(sys.argv[3:]))
             with ExitStack() as stack:
                 updates.walk(driver, PROGRAM, output, second, stack)
+            if (home / "removal").exists():
+                check_removed(home / "removal")
         finally:
             # The app keeps the engine's output here, and the folder is about to go.
             for log in home.glob("Library/Application Support/Emulatte/Instances/*/engine.log"):
@@ -1192,7 +1260,7 @@ def main():
             for path in sorted(output.glob("*")):
                 if path.suffix in (".log", ".jsonl"):
                     print(path.name, path.read_text())
-            reports = (crashes(home) | crashes(second)) - before
+            reports = (crashes(home) | crashes(second) | crashes(home / "removal")) - before
             print("New crash reports", sorted(reports))
         check(not reports, "Player, engine or WindowServer crashed")
     print("UI smoke passed")
