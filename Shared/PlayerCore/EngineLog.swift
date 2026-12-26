@@ -73,38 +73,66 @@ public final class EngineLog: @unchecked Sendable {  // Every property is immuta
 
   /// The engine writes to the same append-only descriptor. Keep each entry
   /// in a single write and leave "error:" to the engine's refusal parser.
-  private func record(_ detail: String) {
+  fileprivate func record(_ detail: String) {
     let bytes = Array("\n[Emulatte] \(detail)\n".utf8)
     _ = bytes.withUnsafeBytes { write(descriptor, $0.baseAddress, $0.count) }
   }
 
-  /// Commands, paths and replies can hold private text. Record the category
-  /// and system error number without copying any of that text.
-  package func recordConnectionFailure(_ error: any Error) {
+  /// Never copy command arguments, which can include keys or coordinates.
+  private static func commandName(_ command: String) -> String {
+    guard let name = command.split(separator: " ").first else { return "" }
+    switch name {
+    case "pause", "resume", "features", "display", "microphone", "update-confirm",
+      "output-level", "output-mute", "output-gain":
+      return " (\(name))"
+    default: return ""
+    }
+  }
+
+  /// Filter before writing to disk, and never let a reply start a new log line.
+  private static func reason(_ value: String) -> String {
+    guard !value.contains(where: \.isNewline) else { return "<details removed>" }
+    let safe = DiagnosticsBundle.redact(value, excludePaths: true, android: true)
+    return safe.isEmpty ? "<details removed>" : safe
+  }
+
+  private static func connectionDetail(_ error: any Error) -> String? {
     if let failure = error as? EngineError {
       switch failure {
-      case .invalidCommand: record("Invalid command")
-      case .socketPathTooLong: record("Socket path too long")
-      case .cannotConnect(_, let code): record("Connection failed (errno \(code))")
-      case .untrustedPeer: record("Untrusted peer")
-      case .rejected(let command, _):
-        switch command {
-        case "pause", "resume", "features": record("Request rejected (\(command))")
-        default: record("Request rejected")
-        }
-      case .protocolViolation: record("Unexpected protocol line")
-      case .disconnected: record("Peer disconnected")
-      case .transport(let code): record("Transport failure (errno \(code))")
-      case .noReply: record("Reply timed out")
-      case .closed: record("Connection closed")
+      case .invalidCommand(let why): return "Invalid command: \(reason(why))"
+      case .socketPathTooLong: return "Socket path too long"
+      case .cannotConnect(_, let code): return "Connection failed (errno \(code))"
+      case .untrustedPeer: return "Untrusted peer"
+      case .rejected(let command, let why):
+        return "Request rejected\(commandName(command)): \(reason(why))"
+      case .protocolViolation(let line): return "Unexpected protocol line: \(reason(line))"
+      case .disconnected: return "Peer disconnected"
+      case .transport(let code): return "Transport failure (errno \(code))"
+      case .noReply(let command): return "Reply timed out\(commandName(command))"
+      case .closed: return "Connection closed"
       }
-    } else if let failure = error as? GuestError {
+    }
+    if let failure = error as? GuestError {
       switch failure {
-      case .invalidReply: record("Invalid guest reply")
-      case .transport(let code): record("Guest transport failure (errno \(code))")
+      case .invalidReply: return "Invalid guest reply"
+      case .transport(let code): return "Guest transport failure (errno \(code))"
       default: break
       }
     }
+    return nil
+  }
+
+  package func recordConnectionFailure(_ error: any Error) {
+    if let detail = Self.connectionDetail(error) { record(detail) }
+  }
+
+  /// Launchers don't own the instance log. Keep the latest display failure in
+  /// the private session directory until the manager records the exit.
+  static let windowLog = "window.log"
+
+  package static func recordWindowFailure(_ error: any Error, in runtime: URL) {
+    guard let detail = connectionDetail(error) else { return }
+    try? Data(detail.utf8).write(to: runtime.appending(path: windowLog), options: .atomic)
   }
 
   package func recordUpdateMismatch() {
@@ -227,6 +255,9 @@ extension RuntimePlan {
   /// Save before teardown, including when Android immediately starts another engine.
   public func recordEngineExit(status: Int32, lastError: String?) {
     guard let instance else { return }
+    if let detail = DiagnosticsBundle.windowFailure(in: runtime) {
+      log?.record("Display: \(detail)")
+    }
     log?.recordExit(status)
     DiagnosticsBundle.EngineExit(status: status, lastError: lastError, instance: instance)
       .save(in: instance)

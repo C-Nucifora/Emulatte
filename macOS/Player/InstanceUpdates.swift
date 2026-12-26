@@ -299,7 +299,7 @@ final class InstanceUpdates: ObservableObject {
       let manager = connection?.control
     else { return }
     confirming?.cancel()
-    confirming = Task { [weak self, path = plan.controlPath] in
+    confirming = Task { [weak self, path = plan.controlPath, log = plan.log] in
       guard !Task.isCancelled, self?.flow.attempt == attempt, self?.session.hasControl == true
       else { return }
       let answer: ConfirmAnswer
@@ -313,6 +313,7 @@ final class InstanceUpdates: ObservableObject {
         try await control.perform(.updateConfirm(current: attempt.current))
         answer = .confirmed
       } catch let error as EngineError {
+        log?.recordConnectionFailure(error)
         answer = ConfirmAnswer(.failure(error))
       } catch {
         // Cancellation ends the wait. The engine's exit checks what it saved.
