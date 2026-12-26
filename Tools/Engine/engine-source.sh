@@ -22,6 +22,19 @@ patches_hash() {
     (cd "$patches" && shasum -a 256 -- *.patch) | shasum -a 256
 }
 
+# The build selects variants by filename. Export and the variant tags use
+# commit subjects. Both must put developer instrumentation last.
+check_order() {
+    awk -v mode="${1:-subjects}" '
+        (mode == "files" ? /^....-developer-/ : /^developer /) { developer = 1; next }
+        !developer && (mode == "files" ? /^....-harden-/ : /^harden /) { hardening = 1; next }
+        hardening || developer {
+            print "Out of order engine patch: " $0
+            print "Put common patches first, then harden patches, then developer patches."
+            exit 1
+        }' >&2
+}
+
 checkout() {
     if [[ -e $1 || -L $1 ]]; then
         echo "$1 already exists" >&2
@@ -32,6 +45,7 @@ checkout() {
         echo "Choose a directory outside $root" >&2
         exit 1
     fi
+    (cd "$patches" && printf '%s\n' *.patch) | check_order files
     work=$(mktemp -d "${TMPDIR:-/tmp}/engine-source.XXXXXXXX")
     trap 'rm -rf "$work"' EXIT
     mkdir "$work/source"
@@ -51,6 +65,7 @@ checkout() {
         echo "Resolve the conflict in $tree, then run git am --continue there." >&2
         exit 1
     fi
+    tree_git log --reverse --format=%s upstream..HEAD | check_order
     tree_git tag series
     # Keep the editable history linear. Tag the exact inputs to each build.
     local first release
@@ -87,14 +102,7 @@ export_patches() {
         echo "$patches changed after this tree was made. Move your work to a new tree." >&2
         exit 1
     fi
-    # Common patches, then release hardening, then developer instrumentation.
-    if ! tree_git log --reverse --format=%s upstream..HEAD | awk '
-        /^developer / { developer = 1; next }
-        /^harden / && !developer { hardening = 1; next }
-        hardening || developer { print "Out of order engine patch: " $0; bad = 1 }
-        END { exit bad }' >&2; then
-        exit 1
-    fi
+    tree_git log --reverse --format=%s upstream..HEAD | check_order
 
     work=$(mktemp -d "${TMPDIR:-/tmp}/engine-source.XXXXXXXX")
     trap 'rm -rf "$work"' EXIT
