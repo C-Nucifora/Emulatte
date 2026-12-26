@@ -37,20 +37,66 @@ struct OpenedBundleTests {
     }
   }
 
-  @Test func aDuplicateBesideItStays() throws {
+  /// The Finder can change the folder after our first look at it. `change` runs
+  /// at the last moment before the final checks.
+  private func move(
+    _ bundle: URL, isCurrent: () -> Bool = { true }, change: () throws -> Void
+  ) throws -> (moved: [URL], done: Bool) {
+    let opened = try #require(OpenedBundle(bundle))
+    var moved: [URL] = []
+    let done = try opened.move(
+      belongs: {
+        try change()
+        return true
+      }, isCurrent: isCurrent,
+      trash: {
+        moved.append($0)
+        try FileManager.default.removeItem(at: $0)
+      })
+    return (moved, done)
+  }
+
+  @Test func anInstanceThatComesBackKeepsItsLauncher() throws {
+    try withBundle { bundle in
+      var isGone = true
+      let (moved, done) = try move(bundle, isCurrent: { isGone }) { isGone = false }
+      #expect(!done && moved.isEmpty)
+      #expect(OpenedBundle(bundle) != nil)
+    }
+  }
+
+  @Test func aReplacementStays() throws {
+    try withBundle { bundle in
+      let files = FileManager.default
+      let (moved, done) = try move(bundle) {
+        try files.moveItem(
+          at: bundle, to: bundle.deletingLastPathComponent().appending(path: "Moved"))
+        try files.createDirectory(at: bundle, withIntermediateDirectories: false)
+      }
+      #expect(!done && moved.isEmpty)
+      #expect(OpenedBundle(bundle) != nil)
+    }
+  }
+
+  @Test func aDuplicateMadeMeanwhileStays() throws {
+    try withBundle { bundle in
+      let folder = bundle.deletingLastPathComponent()
+      let copy = folder.appending(path: "Notes copy.app")
+      let (moved, done) = try move(bundle) {
+        try FileManager.default.createDirectory(at: copy, withIntermediateDirectories: false)
+      }
+      #expect(done && moved == [bundle])
+      FolderCleanup.removeIfEmpty(folder)
+      #expect(OpenedBundle(copy) != nil && OpenedBundle(bundle) == nil)
+    }
+  }
+
+  @Test func somebodyElsesBundleStays() throws {
     try withBundle { bundle in
       let opened = try #require(OpenedBundle(bundle))
-      func removal(_ owned: [String], _ all: [String]) -> OpenedBundle.Removal? {
-        opened.removal(owned: owned, all: all)
-      }
-      let alone = ["Notes.app", ".DS_Store"]
-      #expect(removal(alone, alone) == .folder)
-      #expect(removal(alone, alone + ["Keep.txt"]) == .items(alone))
-      let two = alone + ["Notes copy.app"]
-      #expect(removal(two, two) == .items(["Notes.app"]))
-      // Somebody else's app with that ending needs the folder too.
-      #expect(removal(alone, two) == .items(["Notes.app"]))
-      #expect(removal(["Notes copy.app"], two) == nil)
+      let done = try opened.move(
+        belongs: { false }, isCurrent: { true }, trash: { _ in Issue.record("Moved") })
+      #expect(!done)
     }
   }
 }
