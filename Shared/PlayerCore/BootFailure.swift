@@ -41,7 +41,7 @@ public enum BootFailure {
       return "Android didn’t respond in time. Restart Android and try again."
     case .disconnected, .closed, .transport:
       return "Emulatte lost its connection to Android. Restart Android and try again."
-    case .invalidCommand, .socketPathTooLong, .rejected, .protocolViolation:
+    case .invalidCommand, .socketPathTooLong, .rejected, .protocolViolation, .connectionRefused:
       return "\(communication) Restart Android and try again. \(RuntimeLabels.report)"
     }
   }
