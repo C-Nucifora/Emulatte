@@ -326,11 +326,11 @@ def exercise(driver, output, home, stack, send_input):
     manager = start("manager", PROGRAM, "--wake", "-runtimeConfiguration", configuration(home),
                     "-pauseAfterLastApp", "YES")
     wait("Manager status item", lambda: inspect("manager") and tool("status", manager))
-    # Fill the first row even at the wider size. The second boot still has two apps.
-    extra = "Apple Berry Date Kiwi Lemon Peach"
+    # Fill the first row even at the wider size. All eight apps are in Other.
+    extra = dict.fromkeys(("Apple", "Berry", "Date", "Kiwi", "Lemon", "Peach"), -1)
     grid = Path(str(trace) + ".grid")
     if send_input:
-        grid.write_text(extra)
+        grid.write_text(json.dumps(extra))
     tool("menu", manager, "Start Android")
     wait("Session published", session.exists)
     if send_input:
@@ -348,7 +348,7 @@ def exercise(driver, output, home, stack, send_input):
     hosted = (os.environ.get("GITHUB_ACTIONS") == "true"
               and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted")
     if send_input:
-        check_grid(manager, ["Lime", "Plum", *extra.split()], tool, wait)
+        check_grid(manager, ["Lime", "Plum", *extra], tool, wait)
         refuse_list = Path(str(trace) + ".refuse-list")
         refuse_list.touch()
         tool("click", manager, "Refresh")
@@ -367,8 +367,14 @@ def exercise(driver, output, home, stack, send_input):
     close_library()
     # Keep the window checks and their command counts on the second boot.
     trace.rename(output / "first-boot.jsonl")
+    # The keyboard walk needs two rows separated by a category heading.
+    games = {"Apple": 0, "Berry": 0} if send_input else {}
+    if games:
+        grid.write_text(json.dumps(games))
     tool("menu", manager, "Start Android")
     wait("Session published after restart", session.exists)
+    if games:
+        grid.unlink()
     second_boot = events()[0]
     check(second_boot["instance"] == first_boot["instance"], "Restart changed instances")
     check(second_boot["allowLocalNetwork"], "Missing --allow-local-network after restart")
@@ -387,7 +393,8 @@ def exercise(driver, output, home, stack, send_input):
     check(not version.with_name("BootState.json").exists(), "The app kept a boot record of its own")
     apps = next(event["apps"] for event in events() if "apps" in event)
     library = {app["label"]: app for app in apps}
-    check(set(library) == {"Lime", "Plum"}, library)
+    check(set(library) == {"Lime", "Plum", *games}, library)
+    check(all(library[label].get("category") == category for label, category in games.items()), library)
     engine = events()[0]["pid"]
     exits = stack.enter_context(closing(select.kqueue()))
     # Darwin sys/event.h defines NOTE_EXITSTATUS, which Python does not export.

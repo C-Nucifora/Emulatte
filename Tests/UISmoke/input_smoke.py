@@ -317,10 +317,49 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     move(lime)
     pointer("down", lime)
     pointer("up", lime)
-    wait("Click selected Lime", lambda: hid("selected-app", manager, "Lime"))
-    tap(124)  # Right arrow selects Plum.
-    wait("Right arrow selected Plum", lambda: hid("selected-app", manager, "Plum"))
-    tap(36)  # Return
+
+    def selected(label):
+        return hid("selected-app", manager, label)
+
+    def focused_item():
+        return json.loads(hid("focus-info", manager) or "[]")
+
+    wait("Click selected Lime", lambda: selected("Lime"))
+    with measure("category arrows"):
+        def grouped_rows():
+            points = json.loads(tool("app-grid", manager, "Apple", "Berry", "Lime", "Plum"))
+            if len(points) == 4 and len({x for x, _ in points}) == len({y for _, y in points}) == 2:
+                return points
+
+        wait("Games and Other each have two tiles", grouped_rows)
+        tap(126)
+        wait("Up crossed into Games", lambda: selected("Apple"))
+        tap(125)
+        wait("Down crossed into Other", lambda: selected("Lime"))
+    tap(124)
+    wait("Right arrow selected Plum", lambda: selected("Plum"))
+    with measure("tab traversal"):
+        # Plum ends the last row. Tab must stop outside the grid before
+        # returning to Apple. The number of stops depends on Keyboard navigation.
+        tap(48)
+        outside = wait("Tab left the grid", focused_item)
+        if outside[2] in ("app", "selected-app") or not selected("Plum"):
+            raise RuntimeError(f"Tab skipped the controls outside the grid: {outside}")
+
+        def tab_to_grid():
+            if selected("Apple"):
+                return True
+            if not selected("Plum"):
+                raise RuntimeError(f"Tab missed the first tile: {focused_item()}")
+            tap(48)
+            return False
+
+        wait("Tab entered the grid at Apple", tab_to_grid)
+        tap(124)
+        wait("Right confirmed keyboard focus on Berry", lambda: selected("Berry"))
+        tap(125)
+        wait("Down reached the last app in Other", lambda: selected("Plum"))
+    tap(36)  # Return on the last tile of the row.
     wait("Return opened Plum from the grid", lambda: hid("focused", pid) == "yes")
     # Leaving the pointer over Lime can show a help tag when the library
     # reopens. AppKit includes that window in the later window count.
