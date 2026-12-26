@@ -4,6 +4,7 @@ from contextlib import contextmanager
 import json
 from pathlib import Path
 import select
+import subprocess
 import sys
 import time
 
@@ -661,20 +662,52 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     check_cancel("Uninstall")
     with measure("force stop"):
         check_cancel("Force Stop")
+    close_start = time.strftime("%Y-%m-%d %H:%M:%S")
     tool("close", manager, "Applications")
     wait("Closed Applications", lambda: json.loads(tool("state", manager))["titles"] == [])
-    focus("Plum")
-    print("Additional keyboard checks in seconds", elapsed, "total", round(sum(elapsed.values()), 3))
+    # A focused window can still be showing the old picture. Absence of
+    # the delayed message does not mean its coordinates are ready.
+    hid("focus", pid)
+    last = {}
 
-    # The resize was held while the pointer tests used the old coordinates.
-    # Give Plum typing focus once, then keep Shift down across the new layout.
-    before = obs.observe(wait, "Plum ready before the new layout", lambda: texts("Plum"),
-                         lambda labels: message not in labels)
-    cursor = len(inputs())
-    move(center)
-    pointer("down", center)
-    pointer("up", center)
-    wait("Plum got the focus click", lambda: contact(center) in inputs()[cursor:])
+    def ready_after_close():
+        last["subscribed"] = next(
+            ("subscribed" in e for e in reversed(events())
+             if [port] in (e.get("subscribed"), e.get("unsubscribed"))), None)
+        last["key"] = bool(display_focus("Plum"))
+        last["waiting"] = message in texts("Plum")
+        if not last["key"]:
+            last["input size from menu"] = "unavailable"
+            return None
+        # On this running, unpaused display the command requires a nonzero
+        # input size. The simulator still holds the original portrait mode.
+        enabled = obs.command_state(tool, pid, "Game", "Edit Game Controls…") == "enabled off"
+        last["input size from menu"] = "nonzero" if enabled else "zero or unavailable"
+        last["key"] = bool(display_focus("Plum"))
+        return last if last["subscribed"] and last["key"] and not last["waiting"] and enabled else None
+
+    try:
+        wait("Plum accepts input after closing Applications", ready_after_close)
+        print("Additional keyboard checks in seconds", elapsed, "total", round(sum(elapsed.values()), 3))
+
+        # The resize was held while the pointer tests used the old coordinates.
+        # Give Plum typing focus once, then keep Shift down across the new layout.
+        before = obs.observe(wait, "Plum ready before the new layout", lambda: texts("Plum"),
+                             lambda labels: message not in labels)
+        cursor = len(inputs())
+        move(center)
+        pointer("down", center)
+        pointer("up", center)
+        wait("Plum got the focus click", lambda: contact(center) in inputs()[cursor:])
+    finally:
+        print("Last Plum state after closing Applications", last)
+        # Read before teardown, even on timeout. Use the launcher's clock
+        # for the gap itself, excluding AX polling and menu tracking.
+        print("Plum input gaps during Applications close since", close_start, flush=True)
+        subprocess.run([
+            "/usr/bin/log", "show", "--start", close_start, "--style", "compact", "--predicate",
+            f'processIdentifier == {pid} AND subsystem == "org.local.emulatte" AND category == "InputWait"'
+        ], check=False)
     start = len(events())
 
     def keys():
