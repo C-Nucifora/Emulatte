@@ -466,6 +466,10 @@ final class A11yTreeTest {
                     field.error = field.description = "hunt";
                     field.children.add(text(3, "hunt"));
                     web.children.add(field);
+                    A11yNode email = text(5, "email");
+                    email.editable = true;
+                    email.webRole = "textField";
+                    web.children.add(email);
                     A11yNode front = window(web, text(4, "Continue"));
                     front.focused = true;
                     A11yNode back = new A11yNode(new A11yNode.Key(2, A11yNode.WINDOW), null);
@@ -477,6 +481,7 @@ final class A11yTreeTest {
                     String body = A11yJson.body(read.build(List.of(front, back), ids, false));
                     check(!body.contains("hunt") && body.contains(BULLETS));
                     check(body.contains("notes") && body.contains("Continue") && !web.isSecret());
+                    check(body.contains("email") && !email.isSecret() && !ids.isSecret(view(5)));
                     check(read.accept(schedule, work, ids, now));
                     equal(now != 0, ids.isSecret(view(2)));
                 }
@@ -586,6 +591,27 @@ final class A11yTreeTest {
             A11yEditor.current().finish();
             check(!A11yJson.body(A11yTree.build(
                     List.of(window(text(1, "private"))), ids, false)).contains("private"));
+        });
+        test("keyboard: a focused page masks web inputs only until input focus arrives", () -> {
+            A11yEditor.start(7, 0x91);
+            A11yIds ids = new A11yIds();
+            A11yNode a = text(2, "secret");
+            A11yNode b = text(3, "secret");
+            a.webRole = b.webRole = "textField";
+            a.editable = b.editable = true;
+            A11yNode page = text(1, "page");
+            page.focused = true;
+            page.webRole = "rootWebArea";
+            page.children.addAll(List.of(a, b));
+            A11yNode nativeField = text(4, "native");
+            nativeField.editable = true;
+            A11yNode root = window(page, nativeField);
+            root.focused = true;
+            A11yRead read = new A11yRead(7);
+            String body = A11yJson.body(read.build(List.of(root), ids, false));
+            check(!body.contains("secret") && body.contains("page") && body.contains("native"));
+            check(!ids.isSecret(view(2)) && !ids.isSecret(view(3)));
+            A11yEditor.current().finish();
         });
         test("keyboard: visible password requires a focused web input", () -> {
             A11yEditor.start(1, 0x80091);
