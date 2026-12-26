@@ -37,13 +37,17 @@ If it fails before `baseline is clean`, the method is at fault and not the punch
 
 **Don't run `full` for now.** It takes room on its volume with `F_PREALLOCATE`. On 26 December 2026 one such call wrote about 16 GB to the Mac's disk, because the volume is a disk image. The plan gets another way to fill its volume first.
 
-**The new way must not go by the free space that macOS reports.** The number can't show that a volume is full. On a hosted Mac with macOS 27.0.1, a 250 MB APFS volume still reported 5.5 MB when no 4 KiB write fitted any more, and a 4 GB volume reported 33.6 MB. Even an empty file couldn't be created then. A block that was there already could still be written. So a plan has to:
+**The new way must not go by the free space that macOS reports.** The number can't show that a volume is full. The test used APFS sparse images on one hosted virtual Mac with macOS 27.0.1. The 250 MB volume still reported 5.5 MB when a 4 KiB extension failed, and the 4 GB volume reported 33.6 MB. A check that creates, closes and removes an empty file returned `ENOSPC` then. Overwriting a block that was there already still worked. So for a new plan:
 
-- write until a 4 KiB write fails with `ENOSPC`, and take that as full,
-- create every file it needs before the volume is full,
-- count the volume as free again once a write that needs new space succeeds.
+- Treat `ENOSPC` on an attempted 4 KiB extension as the test's stopping point. Check the write and sync separately.
+- Create the files it needs in advance. Even then, writing more data may fail.
+- Confirm recovery by successfully writing and syncing a new block.
 
-`full` doesn't do that yet. It works out the size of its filler from the reported number and checks that number afterwards. `F_PREALLOCATE` also needs spare room. It failed with 32 MB left on a volume of 262 MB and worked with 64 MB. On one of 4 GB it failed with 512 MB left and worked with 1,024 MB.
+`full` doesn't do that yet. It sizes its filler as the reported free space less 200 MiB, and trusts the same number afterwards to say that the room is gone.
+
+`F_PREALLOCATE` failed for requests close to the reported free space. On a separate 262 MB image, a request for the reported free space minus 32 MB failed. Subtracting 64 MB worked. On a 4,012 MB image the corresponding margins were 512 and 1,024 MB. These are sample points, not a recipe.
+
+**The rest of this section is obsolete.** It describes the old `full` and stays only until the plan has its new way. In particular, `left_mib` doesn't prove that the room is gone.
 
 The second run needs at least 44 GB free. It uses the default volume of 24 GB.
 
@@ -54,7 +58,7 @@ lab full "${use[@]}" --cycles 1 --churn-mib 64 --keep-mib 32 --cap-gb 8 --hours 
 | Watch for | In `results.jsonl` |
 | --- | --- |
 | The volume is the one of this run | `the volume is ours`, with an `image` in `~/punch-lab-first/disks-<random>`. `hdiutil info` shows the same path |
-| The room is really gone | `took the room` with `left_mib` at about 200, twice |
+| Obsolete, no proof that the room is gone | `took the room` with `left_mib` at about 200, twice |
 | The engine says that the disk is full, and that it has room again | `disk full on` twice. `disk full off` once, because the second time the engine is killed |
 | Android recovers both times | Two lines `full`, with `end` as `free space` and `force quit`, then `PASSED` |
 | The volume is gone | No line with `STILL THERE`. `hdiutil info` no longer shows the image |
@@ -66,7 +70,7 @@ lab full "${use[@]}" --cycles 1 --churn-mib 64 --keep-mib 32 --cap-gb 8 --hours 
 | `soak` | `--cycles 100 --cap-gb 80 --hours 5` | `--cycles 25 --churn-mib 256 --keep-mib 512 --cap-gb 15 --hours 1.5` |
 | `kill` | `--cycles 50 --cap-gb 45 --hours 3` | `--cycles 15 --keep-mib 512 --cap-gb 15 --hours 1` |
 | `clone` | `--cycles 10 --cap-gb 15 --hours 1` | `--cycles 4 --churn-mib 256 --keep-mib 512 --cap-gb 5 --hours 0.5` |
-| `full` | `--cycles 2 --cap-gb 15 --hours 1` | `--cycles 1 --churn-mib 256 --keep-mib 512 --cap-gb 8 --hours 0.5` |
+| `full`, obsolete | `--cycles 2 --cap-gb 15 --hours 1` | `--cycles 1 --churn-mib 256 --keep-mib 512 --cap-gb 8 --hours 0.5` |
 | All four together | At most 155 GB and 10 hours. About 100 GB expected | At most 43 GB and 3.5 hours. About 22 GB expected |
 
 Run them like the two above, with `--home` left out or another folder. The times are caps. Nobody has measured a cycle yet. The small plan gives up confidence about rare faults. If nothing fails, 100 cycles rule out a fault in more than about 3% of them, and 25 cycles only one in more than about 12%. For kills it is 6% with 50 and 20% with 15.
@@ -76,7 +80,7 @@ Run them like the two above, with `--home` left out or another folder. The times
 | `soak` | Writes, deletes and trims, turns Android off, starts it and checks. Again and again |
 | `kill` | Kills the engine after 5 to 20 seconds of writing, deleting and trimming. Files whose `sync` had come back must be there |
 | `clone` | Clones the data disks with `clonefile`, as an update does, and fails if macOS makes a copy instead. Punches the ones in use, checks the SHA-256 of the clones, goes back to them and checks Android |
-| `full` | Fills its own small volume while Android writes. Once it frees the space, once it kills the engine first |
+| `full`, obsolete | Fills its own small volume while Android writes. Once it frees the space, once it kills the engine first |
 
 Android sends discards up to a minute after a delete, without being asked. So the punch check looks every 5 seconds for up to 120 seconds, until more is punched than before the step, and records the seconds and the counters each time. Punch errors fail at once.
 
@@ -112,7 +116,7 @@ The cap counts what the whole Mac writes to all its disks, also other programs. 
 - **Your adb devices stay out of reach.** The script has its own adb server on a socket in its own folder. USB, emulators and network discovery are off. It stops unless that server says that it has no device. It reaches Android through a port that it binds itself, and stops if it can't.
 - **Only its own volume is detached.** It asks which device its image has before every try, and names that device and not the folder. Another volume in the same place stays.
 - **No folder is removed across a mount.** The script looks at every folder below first, without asking `hdiutil`. If any is on another file system, nothing goes.
-- **The filler can't land on the Mac's disk.** `full` checks a marker on its volume before each start and each fill. It makes the filler through the open folder of the volume, not through its path. The script checks that the room is gone. The filler does write to the Mac's disk, see [above](#start-with-these-two-runs).
+- **The filler can't land on the Mac's disk.** `full` checks a marker on its volume before each start and each fill. It makes the filler through the open folder of the volume, not through its path. The script then checks the reported free space, which doesn't prove that the room is gone. The filler does write to the Mac's disk, see [above](#start-with-these-two-runs).
 
 While a run lasts, other programs on this Mac can reach the test Android through that port. It has no data of yours and no shared folder.
 
