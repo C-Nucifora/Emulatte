@@ -72,4 +72,9 @@ if [[ -n $left ]]; then
     echo "::error::Still mounted, so $root stays: $left" >&2
     exit 1
 fi
-rm -rf "$root"
+# A volume can appear under the test root after the last mount check.
+if [[ $OSTYPE == darwin* ]]; then
+    rm -rf -x "$root"
+else
+    rm -rf --one-file-system "$root"
+fi

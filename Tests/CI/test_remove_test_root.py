@@ -49,6 +49,15 @@ class RemoveTestRootTests(unittest.TestCase):
         self.assertFalse(self.root.exists())
         self.assertFalse((self.tools / "hdiutil.log").exists())
 
+    def test_removal_stays_on_one_file_system_after_the_last_check(self):
+        self.tool("rm", 'printf "%s\\n" "$@" > "$0.log"')
+        for system, option in (("darwin", "-x"), ("linux-gnu", "--one-file-system")):
+            with self.subTest(system=system):
+                done = self.run_script(OSTYPE=system)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual((self.tools / "rm.log").read_text().splitlines(),
+                                 ["-rf", option, str(self.root.resolve())])
+
     def test_a_volume_is_detached_first(self):
         # macOS normally lists the physical path. Also exercise the /tmp
         # spelling in the failure cases below.
