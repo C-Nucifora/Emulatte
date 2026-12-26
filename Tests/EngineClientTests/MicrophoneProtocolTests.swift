@@ -18,40 +18,25 @@
     @Test func sendsMicrophoneCommandsOverControlSocket() async throws {
       let path = FileManager.default.temporaryDirectory
         .appending(path: "mic-\(UUID().uuidString.prefix(8)).sock").path
-      defer { unlink(path) }
 
-      let listener = try openControlSocket(at: path)
-      defer { close(listener) }
-
-      let received: Task<[String], Error> = Task.detached {
-        var accepted: Int32
-        repeat {
-          accepted = accept(listener, nil, nil)
-        } while accepted < 0 && errno == EINTR
-        guard accepted >= 0 else {
-          throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
-        }
-        defer { close(accepted) }
-
-        var lines: [String] = []
-        for reply in ["ok\n", "ok\n", "error microphone busy\n"] {
-          lines.append(try readLine(from: accepted))
-          try writeAll(Data(reply.utf8), to: accepted)
-        }
-        return lines
-      }
-
-      let control = try EngineControl(socketPath: path)
-      defer { control.close() }
-
-      try await control.perform(.microphone(true))
-      try await control.perform(.microphone(false))
-      await #expect(throws: EngineError.rejected(command: "microphone on", reason: "microphone busy"))
-      {
-        try await control.perform(.microphone(true))
-      }
-
-      let lines = try await received.value
+      let lines = try await withControlPeer(
+        at: path,
+        script: { peer in
+          var lines: [String] = []
+          for reply in ["ok\n", "ok\n", "error microphone busy\n"] {
+            lines.append(try readLine(from: peer))
+            try writeAll(Data(reply.utf8), to: peer)
+          }
+          return lines
+        },
+        test: { control in
+          try await control.perform(.microphone(true))
+          try await control.perform(.microphone(false))
+          await #expect(throws: EngineError.rejected(command: "microphone on", reason: "microphone busy"))
+          {
+            try await control.perform(.microphone(true))
+          }
+        })
       #expect(lines == ["microphone on", "microphone off", "microphone on"])
     }
 
@@ -59,28 +44,23 @@
     @Test func aSilentEngineEndsTheWaitButNotTheConnection() async throws {
       let path = FileManager.default.temporaryDirectory
         .appending(path: "mic-\(UUID().uuidString.prefix(8)).sock").path
-      defer { unlink(path) }
-      let listener = try openControlSocket(at: path)
-      defer { close(listener) }
-      let (gaveUp, signal) = AsyncStream.makeStream(of: Void.self)
-      let engine = Task.detached {
-        let accepted = accept(listener, nil, nil)
-        guard accepted >= 0 else { throw POSIXError(.EIO) }
-        defer { close(accepted) }
-        _ = try readLine(from: accepted)
-        for await _ in gaveUp { break }
-        try writeAll(Data("ok late\n".utf8), to: accepted)
-        _ = try readLine(from: accepted)
-        try writeAll(Data("ok stats\n".utf8), to: accepted)
-      }
-      let control = try EngineControl(socketPath: path)
-      defer { control.close() }
-      await #expect(throws: EngineError.noReply(command: "resume")) {
-        try await control.perform(.resume, timeout: .milliseconds(50))
-      }
-      signal.yield()
-      #expect(try await control.features() == ["stats"])
-      try await engine.value
+      let commands = try await withControlPeer(
+        at: path,
+        script: { peer in
+          let first = try readLine(from: peer)
+          // The second command proves the first wait has already ended.
+          let second = try readLine(from: peer)
+          try writeAll(Data("ok late\nok stats\n".utf8), to: peer)
+          return [first, second]
+        },
+        test: { control in
+          await #expect(throws: EngineError.noReply(command: "resume")) {
+            try await control.perform(.resume, timeout: .milliseconds(50))
+          }
+          let features = try await control.features()
+          #expect(features == ["stats"])
+        })
+      #expect(commands == ["resume", "features"])
     }
 
     /// The way a pause turns the microphone off while a request to turn it on is
@@ -88,44 +68,77 @@
     @Test func aCancelledCommandNeverOvertakesTheNextOne() async throws {
       let path = FileManager.default.temporaryDirectory
         .appending(path: "mic-\(UUID().uuidString.prefix(8)).sock").path
-      defer { unlink(path) }
-      let listener = try openControlSocket(at: path)
-      defer { close(listener) }
       let rounds = 20_000
-      let received: Task<Int, Error> = Task.detached {
-        let accepted = accept(listener, nil, nil)
-        guard accepted >= 0 else { throw POSIXError(.EIO) }
-        defer { close(accepted) }
-        var recording = false
-        var left = 0
-        var round = 0
-        while round < rounds {
-          let line = try readLine(from: accepted)
-          try writeAll(Data("ok\n".utf8), to: accepted)
-          switch line {
-          case "microphone on": recording = true
-          case "microphone off": recording = false
-          default:
-            // A round is over once both of its commands had their chance.
-            if recording { left += 1 }
-            round += 1
+      let left = try await withControlPeer(
+        at: path,
+        script: { peer in
+          var recording = false
+          var left = 0
+          var round = 0
+          while round < rounds {
+            let line = try readLine(from: peer)
+            try writeAll(Data("ok\n".utf8), to: peer)
+            switch line {
+            case "microphone on": recording = true
+            case "microphone off": recording = false
+            default:
+              // A round is over once both of its commands had their chance.
+              if recording { left += 1 }
+              round += 1
+            }
           }
-        }
-        return left
-      }
-      let control = try EngineControl(socketPath: path)
-      defer { control.close() }
-      for round in 0..<rounds {
-        let turnOn = Task.detached { try await control.perform(.microphone(true)) }
-        for _ in 0..<(round % 400) { _ = Task.isCancelled }
-        turnOn.cancel()
-        control.post(.microphone(false))
-        _ = await turnOn.result
-        control.post(.motionOff)
-      }
-      let left = try await received.value
+          return left
+        },
+        test: { control in
+          for round in 0..<rounds {
+            let turnOn = Task.detached { try await control.perform(.microphone(true)) }
+            for _ in 0..<(round % 400) { _ = Task.isCancelled }
+            turnOn.cancel()
+            control.post(.microphone(false))
+            _ = await turnOn.result
+            control.post(.motionOff)
+          }
+        })
       #expect(left == 0)
     }
+  }
+
+  // Start the peer before the command can time out. Its blocking reads must
+  // never occupy a worker that the client needs to send the next command.
+  func withControlPeer<Value: Sendable>(
+    at path: String, script: @escaping @Sendable (Int32) throws -> Value,
+    test: (EngineControl) async throws -> Void
+  ) async throws -> Value {
+    let listener = try openControlSocket(at: path)
+    defer {
+      close(listener)
+      unlink(path)
+    }
+    #if canImport(Darwin)
+      // A command can time out and close the client before the peer writes.
+      var enabled: Int32 = 1
+      guard setsockopt(
+        listener, SOL_SOCKET, SO_NOSIGPIPE, &enabled, socklen_t(MemoryLayout.size(ofValue: enabled))
+      ) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+    #endif
+    let control = try EngineControl(socketPath: path)
+    defer { control.close() }
+
+    var accepted: Int32
+    repeat {
+      accepted = accept(listener, nil, nil)
+    } while accepted < 0 && errno == EINTR
+    guard accepted >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+    let peer = accepted
+    let (results, sink) = AsyncStream.makeStream(of: Result<Value, Error>.self)
+    Thread.detachNewThread {
+      defer { close(peer) }
+      sink.yield(Result { try script(peer) })
+      sink.finish()
+    }
+    try await test(control)
+    let result = await results.first { _ in true }
+    return try #require(result).get()
   }
 
   func openControlSocket(at path: String) throws -> Int32 {
@@ -174,7 +187,11 @@
     try data.withUnsafeBytes { buffer in
       var sent = 0
       while sent < buffer.count {
-        let count = send(fd, buffer.baseAddress! + sent, buffer.count - sent, 0)
+        #if canImport(Darwin)
+          let count = send(fd, buffer.baseAddress! + sent, buffer.count - sent, 0)
+        #else
+          let count = send(fd, buffer.baseAddress! + sent, buffer.count - sent, Int32(MSG_NOSIGNAL))
+        #endif
         if count < 0, errno == EINTR { continue }
         guard count > 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         sent += count
