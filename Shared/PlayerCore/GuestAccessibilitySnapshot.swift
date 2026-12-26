@@ -6,7 +6,40 @@ struct AccessibilityBudget {
   static let levels = 128
   private var references = 6_000
   var spans = 105_000
+  private var named = 90_000
+  private var custom = 105_000
+  private var actionsToRead = 90_000 + 105_000
   var truncated = false
+
+  mutating func readActions(
+    _ values: inout any UnkeyedDecodingContainer, cut: inout Bool
+  ) throws -> [GuestAccessibilityAction] {
+    var result: [GuestAccessibilityAction] = []
+    var local = 60
+    // Count rejected entries too, but keep looking for a command of the other kind.
+    while !values.isAtEnd && actionsToRead > 0 && (custom > 0 || (local > 0 && named > 0)) {
+      actionsToRead -= 1
+      let action = try values.decode(GuestAccessibilityAction.self)
+      switch action {
+      case .named:
+        guard local > 0 && named > 0 else {
+          cut = true
+          continue
+        }
+        local -= 1
+        named -= 1
+      case .custom:
+        guard custom > 0 else {
+          cut = true
+          continue
+        }
+        custom -= 1
+      }
+      result.append(action)
+    }
+    if !values.isAtEnd { cut = true }
+    return result
+  }
 
   mutating func readIDs(_ values: inout any UnkeyedDecodingContainer, cut: inout Bool) throws -> [Int] {
     var ids: [Int] = []

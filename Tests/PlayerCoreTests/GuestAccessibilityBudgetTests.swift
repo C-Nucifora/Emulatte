@@ -75,4 +75,49 @@ struct GuestAccessibilityBudgetTests {
     #expect(offered.menu.map(\.name) == ["Expand", "Save"])
     #expect(offered.incomplete == tree.truncated)
   }
+
+  private func actions(_ named: Int, _ custom: Int) -> String {
+    let commands = Array(repeating: #""click""#, count: named)
+    let apps = Array(repeating: #"{"id":33554432,"label":"Save"}"#, count: custom)
+    return #","actions":[\#((commands + apps).joined(separator: ","))]"#
+  }
+
+  @Test(arguments: [60, 61])
+  func limitsNamedActionsPerNode(count: Int) throws {
+    let tree = try snapshot([node(1, fields: actions(count, 1))])
+    #expect(tree.truncated == (count > 60))
+    #expect(tree.nodes[0].actions?.count == 61)
+    #expect(tree.nodes[0].actions?.last == .custom(id: 33554432, label: "Save"))
+  }
+
+  @Test(arguments: [90_000, 90_001])
+  func limitsNamedActionsAcrossNodes(count: Int) throws {
+    let full = actions(60, 0)
+    var nodes = (1...1500).map { node($0, fields: full) }
+    nodes.append(node(1501, fields: actions(count - 90_000, 1)))
+    let tree = try snapshot(nodes)
+    #expect(tree.truncated == (count > 90_000))
+    #expect(tree.nodes.last?.actions == [.custom(id: 33554432, label: "Save")])
+  }
+
+  @Test(arguments: [105_000, 105_001])
+  func retainsNamedCommandsAfterCustomActionsRunOut(count: Int) throws {
+    let tree = try snapshot([
+      node(1, fields: actions(0, count)),
+      node(2, fields: actions(1, 0)),
+    ])
+    #expect(tree.truncated == (count > 105_000))
+    #expect(tree.nodes[0].actions?.count == 105_000)
+    #expect(tree.nodes[1].actions == [.named("click")])
+    #expect((tree.nodes[0].truncated == true) == tree.truncated)
+  }
+
+  @Test func rejectedCommandsCountTowardTheCombinedBudget() throws {
+    let tree = try snapshot([
+      node(1, fields: actions(194_999, 0)),
+      node(2, fields: actions(1, 1)),
+    ])
+    #expect(tree.truncated && tree.nodes[1].truncated == true)
+    #expect(tree.nodes[1].actions == [.named("click")])
+  }
 }

@@ -206,7 +206,12 @@ extension GuestAccessibilityNode {
       links = nil
       omittedLinks = false
     }
-    actions = try fields.decodeIfPresent([GuestAccessibilityAction].self, forKey: .actions)
+    if fields.contains(.actions), try !fields.decodeNil(forKey: .actions) {
+      var commands = try fields.nestedUnkeyedContainer(forKey: .actions)
+      actions = try budget.readActions(&commands, cut: &cut)
+    } else {
+      actions = nil
+    }
 
     if fields.contains(.selection), try !fields.decodeNil(forKey: .selection) {
       var values = try fields.nestedUnkeyedContainer(forKey: .selection)
