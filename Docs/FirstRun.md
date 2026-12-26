@@ -6,14 +6,18 @@ Use the [repacked development image](../Android/Image/remix/README.md) on an iso
 
 ## Start or connect
 
-Open `build/Emulatte.app` and choose a connection in **Android Runtime**.
+In a packaged release, open **Android Runtime**. Check **Storage for apps and data** before you click **Download Android**. If this build can’t download Android yet, click **Choose Android Folder…** and select the folder containing the Android system files. The **Developer guide** explains how to prepare them.
+
+Under **Android setup**, the release includes **Android support**, **Android verification** and **Graphics**. Once Android is set up, **Android system files** shows the folder in use or **Saved with this instance**. If you see a saved **Running engine** selection, choose **Local engine**. Only a development build lets you choose a socket folder.
+
+For the development steps below, open `build/Emulatte.app` and choose a connection under **Android Runtime > Runtime for development builds**.
 
 ### Local engine
 
 1. Choose **Local engine**. For a repacked development image, set **Engine** to `build/Engine/avo-vmm-dev`. Check that **Development setup** appears. Leave **Android public key** empty.
-2. Set **Android images** to the [checked image folder](../Android/Image/verify-images.md). If the download page appears, click **Choose Image Folder…**. Select `build/Renderer` for **GPU renderer** or leave it empty for software rendering.
+2. Set **Android images** to the [checked image folder](../Android/Image/verify-images.md). If the download page appears, click **Choose Android Folder…**. Select `build/Renderer` for **GPU renderer** or leave it empty for software rendering.
 3. In **New data disk**, keep the suggested 64 GiB or enter another positive whole number of GiB that fits a 64-bit file size. The sparse disk takes up space on the Mac as Android writes to it.
-4. Click **Start Android**. Once the app list appears, check that **Data disk capacity** is read-only. Continue with [unlocking Android](#unlock-android).
+4. Click **Start Android**. Once the app list appears, check that **Storage for apps and data** is read-only. Continue with [unlocking Android](#unlock-android).
 
 If Emulatte asks for a public key for a development image, check the engine filename. Build `avo-vmm-dev` with `Tools/Engine/build-avo-vmm.sh --dev`. A Developer ID build of the app accepts only verified images. Use the local development app for this check.
 
@@ -128,7 +132,7 @@ A checkmark shows an exact match. Sizes that don't fit the screen or the
 locked aspect ratio are dimmed. You can still drag a window edge to resize it.
 
 For **Android System**, stop Android and choose **System display size** under
-**Android Runtime > Virtual machine**. You can also type the width and height
+**Android Runtime > Performance and display**. You can also type the width and height
 in pixels. If they don't match a preset, the menu shows **Custom**.
 
 Choose **Window > Rotate** to switch between portrait and landscape. The app
@@ -247,9 +251,9 @@ Log Mac model, macOS, player and guest builds, vCPUs, assigned MiB, graphics bac
 
 | Measurement | Method |
 | --- | --- |
-| VM startup | Record **Android Runtime > Time to app list** separately for the first image import, a cold boot from the instance's own disks with **Start Android** and attachment with **Connect**. |
+| VM startup | Record **Android Runtime > Time to load the app list** separately for the first image import, a cold boot from the instance's own disks with **Start Android** and attachment with **Connect**. |
 | App launch | Time the click in **Applications** to the first usable control after setup. Close the window between runs. Force-stop the app in Android Settings for cold launches only. Report separate medians for three cold and three warm launches. |
-| CPU and memory | Keep **Android Runtime > Engine usage on this Mac** expanded and visible for a local engine. Log **CPU usage** as a percentage and **Physical memory footprint** in MiB. One busy core counts as 100%. Use Activity Monitor for an attached `avo-vmm`, Emulatte and each launcher separately. Name the memory column. |
+| CPU and memory | Keep **Android Runtime > How Android uses this Mac** expanded and visible for a local engine. Log **CPU usage** as a percentage and **Memory in use** with the unit shown. One busy core counts as 100%. Use Activity Monitor for an attached `avo-vmm`, Emulatte and each launcher separately. Name the memory column. |
 | Frame times | Choose **View > Show Frame Rates**. The choice is remembered for each app. Keep the game visible and log the title bar each second over the same race segment. **fps shown** counts Metal presentations per second. **published** counts the frames the engine made for that display in the same second, when the engine reports them. A lower **shown** means frames are being lost on the Mac. **ms p95** shows the 95th percentile of gaps between presentations when available. Log freezes separately because p95 excludes gaps of a second or longer. Use an in-game counter for game FPS. |
 
 For a local engine, leave **Pause Android when the last app closes** and **Keep Android ready** off in **Android Runtime** during measurement. Record mean CPU and peak memory for 60 seconds each during play, idle with guest windows closed and paused. **Pause** retains memory and suspends guest work, including notifications. Click **Resume** and reopen the saved note.

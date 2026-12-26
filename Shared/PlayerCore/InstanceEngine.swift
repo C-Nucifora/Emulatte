@@ -142,7 +142,7 @@ public struct InstanceEngine: Sendable {
     do {
       try launchProcess(process)
     } catch {
-      throw PlayerError("Emulatte couldn't run the engine. Check the engine in Runtime.")
+      throw PlayerError("Emulatte couldn’t run the software that starts Android. Quit Emulatte and open it again.")
     }
     let deadline = timeout.map { ContinuousClock.now + $0 }
     var cancelled = false
