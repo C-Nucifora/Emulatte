@@ -22,7 +22,8 @@ extension PlayerData {
     var imageFolders: [URL] = []
     var domains: Set<String> = [PlayerPaths.identifier]
 
-    var protectedItems = false
+    var savedMarks: Set<String> = []
+    var retainedMarks: Set<String> = []
 
     package enum Review: Error {
       case changed
@@ -42,30 +43,47 @@ extension PlayerData {
     struct File: Equatable, Sendable {
       let url: URL
       let inode: ino_t
+      let kind: mode_t
       let size: Int64
       let seconds: Int
       let nanoseconds: Int
     }
 
+    /// AppKit and the preferences daemon can replace files while the sheet
+    /// is open. Compare their names and kinds, then use the fresh identities.
+    private func matches(_ old: Item, _ new: Item) -> Bool {
+      guard old.url.path == new.url.path, old.group == new.group,
+        old.device == new.device else { return false }
+      let parent = old.url.deletingLastPathComponent().path
+      let systemFiles = Domain.allCases.contains { $0.folder(paths.library).path == parent }
+      let placement = parent == paths.support.path && old.url.lastPathComponent.hasPrefix("Window-")
+      guard systemFiles || placement else { return old == new }
+      return old.contents.elementsEqual(new.contents) { a, b in
+        a.url.path == b.url.path && a.kind == b.kind
+          && (a.kind == S_IFREG || a.kind == S_IFDIR || a == b)
+      }
+    }
+
     /// Take the lock before asking for a fresh inventory. Retain it through
     /// the report so another manager cannot start while the app is quitting.
-    func confirm(_ refresh: () throws -> Removal) throws -> SessionLock {
+    func confirm(_ refresh: () throws -> Removal) throws -> (Removal, SessionLock) {
       try paths.checkDirectories(paths.support)
       let manager = try SessionLock(support: paths.support)
       let current = try refresh()
-      guard current.entries == entries, current.items == items, current.domains == domains,
+      guard current.entries == entries, items.elementsEqual(current.items, by: matches),
+        current.domains == domains, current.savedMarks == savedMarks,
         current.problems == problems, current.emptyFolders == emptyFolders,
-        current.imageFolders == imageFolders, current.protectedItems == protectedItems
+        current.imageFolders == imageFolders, current.retainedMarks == retainedMarks
       else { throw Review.changed }
-      return manager
+      return (current, manager)
     }
 
     func clearPreferences(
       _ id: String, defaults: UserDefaults = .standard, main: String = PlayerPaths.identifier
     ) throws {
-      if protectedItems && id == main {
+      if !retainedMarks.isEmpty && id == main {
         let marks = (defaults.persistentDomain(forName: id) ?? [:]).filter {
-          $0.key.hasPrefix("saved.") || $0.key.hasPrefix("containsSaved.")
+          retainedMarks.contains($0.key)
         }
         defaults.setPersistentDomain(marks, forName: id)
       } else {
@@ -172,7 +190,7 @@ extension PlayerData {
             throw PlayerError("Check the preferences file.")
           }
           try clear(id)
-          if protectedItems && id == PlayerPaths.identifier { return }
+          if !retainedMarks.isEmpty && id == PlayerPaths.identifier { return }
           if unlink(file.path) != 0 && errno != ENOENT { throw fileError() }
         }
       }
@@ -212,7 +230,7 @@ extension PlayerData {
       #else
         let changed = info.st_ctim
       #endif
-      files.append(File(url: url, inode: info.st_ino, size: Int64(info.st_size),
+      files.append(File(url: url, inode: info.st_ino, kind: info.st_mode & S_IFMT, size: Int64(info.st_size),
         seconds: changed.tv_sec, nanoseconds: changed.tv_nsec))
       bytes += Int64(info.st_blocks) * 512
       if info.st_mode & S_IFMT == S_IFDIR {
@@ -298,7 +316,9 @@ extension PlayerData {
     return plist?["CFBundleIdentifier"] as? String == id
   }
 
-  func preview(protected: (URL) -> Bool = { _ in false }) throws -> Removal {
+  func preview(
+    saved: Set<String> = [], fingerprint: (URL) -> String = { $0.path }
+  ) throws -> Removal {
     var plan = Removal(paths: self)
     try checkDirectories(support)
     try checkDirectories(instances)
@@ -312,13 +332,13 @@ extension PlayerData {
         guard let mark = name.range(of: InstanceStore.setAsideMark),
           UUID(uuidString: String(name[..<mark.lowerBound])) != nil else { continue }
         let folder = instances.appending(component: name)
-        plan.problems.append(folder.path + "\nCheck this folder in the Finder. Its name has changed.")
+        plan.problems.append(folder.path + "\nThe folder name changed. Check it in the Finder. Remove individual instances in Android Runtime.")
       }
       for entry in plan.entries {
         if entry.canRemove {
           plan.add(entry.folder, .android, instance: entry)
         } else {
-          plan.problems.append(entry.folder.path + "\nCheck this folder in the Finder. Its name has changed.")
+          plan.problems.append(entry.folder.path + "\nThe folder name changed. Check it in the Finder. Remove individual instances in Android Runtime.")
         }
       }
     }
@@ -402,19 +422,53 @@ extension PlayerData {
         plan.add(url, .caches)
       }
     }
+    guard !saved.isEmpty else { return plan }
+    plan.savedMarks = saved
+    // An ancestor mark alone cannot tell us if a saved file still exists.
+    // Match the exact saved paths in this scan, then rebuild their ancestors.
+    var protected = Set<String>()
+    var retained = Set<String>()
+    func ancestors(_ url: URL, visit: (URL) -> Void) {
+      var current = url
+      while current.path != "/" {
+        visit(current)
+        current.deleteLastPathComponent()
+      }
+    }
+    func match(_ url: URL) {
+      let key = "saved." + fingerprint(url)
+      guard saved.contains(key), retained.insert(key).inserted else { return }
+      ancestors(url) { ancestor in
+        protected.insert(ancestor.path)
+        let parent = "containsSaved." + fingerprint(ancestor)
+        if saved.contains(parent) { retained.insert(parent) }
+      }
+    }
+    for item in plan.items {
+      ancestors(item.url, visit: match)
+      for file in item.contents.dropFirst() { match(file.url) }
+    }
+    for folder in plan.emptyFolders + plan.imageFolders where (try? status(folder)) != nil {
+      ancestors(folder, visit: match)
+    }
+    // When a scan is incomplete, keep the hashes for the next attempt.
+    plan.retainedMarks = plan.problems.isEmpty ? retained : saved
+    func protects(_ url: URL) -> Bool {
+      if protected.contains(url.path) { return true }
+      var shared = false
+      ancestors(url) { if retained.contains("saved." + fingerprint($0)) { shared = true } }
+      return shared
+    }
     var excluded: [String] = []
     plan.items.removeAll { item in
-      guard protected(item.url) else { return false }
+      guard protects(item.url) else { return false }
       excluded.append(item.url.path + "\nThis location was chosen for sharing or saving files.")
       return true
     }
-    // A mounted or unreadable folder can hide a marked file from this
-    // inventory. Keep the marks until a complete scan finds no overlap.
-    plan.protectedItems = !excluded.isEmpty || !plan.problems.isEmpty
     plan.problems += excluded
-    plan.emptyFolders.removeAll(where: protected)
-    plan.imageFolders.removeAll(where: protected)
-    plan.domains = plan.domains.filter { !protected(Domain.preferences.url($0, in: library)) }
+    plan.emptyFolders.removeAll(where: protects)
+    plan.imageFolders.removeAll(where: protects)
+    plan.domains = plan.domains.filter { !protects(Domain.preferences.url($0, in: library)) }
     return plan
   }
 }

@@ -122,7 +122,7 @@ struct DataRemovalTests {
       let working = paths.controls.appending(component: "com.other.json")
       let photo = paths.cache.appending(path: "Saved/screenshot.png")
       for url in [export, working, photo] { try write(url) }
-      let plan = try paths.preview { $0.path == export.path || $0.path == paths.cache.path }
+      let plan = try paths.preview(saved: ["saved." + export.path, "saved." + photo.path])
       let left = try plan.remove(android: true, removeInstance: { _, _, _ in }, trash: {
         try files.moveItem(at: $0, to: paths.library.appending(component: "Trash"))
       }, clear: { _ in })
@@ -202,6 +202,67 @@ struct DataRemovalTests {
     }
   }
 
+  @Test func systemRewritesUseFreshIdentitiesWithoutAnotherQuestion() throws {
+    try home { paths, _, _ in
+      let id = PlayerPaths.identifier
+      let rewrites = [
+        PlayerData.Domain.preferences.url(id, in: paths.library),
+        PlayerData.Domain.state.url(id, in: paths.library).appending(component: "windows.plist"),
+        paths.gpu.appending(component: "pipeline"),
+        paths.placement(id),
+      ]
+      for file in rewrites { try write(file) }
+      let plan = try paths.preview()
+      for file in rewrites { try Data("updated".utf8).write(to: file, options: .atomic) }
+      let (current, manager) = try plan.confirm { try paths.preview() }
+      let left = try current.remove(android: false, holding: manager, removeInstance: { _, _, _ in },
+        trash: { _ in }, clear: { _ in })
+      #expect(left.isEmpty)
+      for file in rewrites { #expect(!files.fileExists(atPath: file.path)) }
+    }
+  }
+
+  @Test func replacementsOutsideSystemDataRequireAnotherQuestion() throws {
+    try home { paths, store, _ in
+      let record = try store.create(release: nil)
+      let key = String(repeating: "a", count: 32)
+      let app = paths.launchers.appending(path: key + "/App.app/Contents")
+      let id = try #require(PlayerData.launcherID(key))
+      try write(app.appending(component: "Info.plist"), data: PropertyListSerialization.data(
+        fromPropertyList: ["CFBundleIdentifier": id], format: .binary, options: 0))
+      for file in [app.appending(component: "icon.icns"), paths.controls.appending(component: "com.app.json"),
+        store.directory(record.id).appending(component: "userdata.img")] {
+        try write(file)
+        let plan = try paths.preview()
+        try Data("more".utf8).write(to: file, options: .atomic)
+        #expect(throws: PlayerData.Removal.Review.self) {
+          try plan.confirm { try paths.preview() }
+        }
+      }
+    }
+  }
+
+  @Test func aDeletedSaveNoLongerProtectsItsCache() throws {
+    try home { paths, _, _ in
+      let photo = paths.cache.appending(component: "photo.png")
+      let other = paths.cache.appending(component: "other.png")
+      let marks: Set = ["saved." + photo.path, "containsSaved." + paths.cache.path]
+      try write(photo)
+      try write(other)
+      let plan = try paths.preview(saved: marks)
+      #expect(plan.retainedMarks == marks)
+      #expect(throws: PlayerData.Removal.Review.self) {
+        try plan.confirm { try paths.preview(saved: marks.union(["saved." + other.path])) }
+      }
+      try files.removeItem(at: photo)
+      let current = try paths.preview(saved: marks)
+      #expect(current.retainedMarks.isEmpty)
+      #expect(current.items.contains { $0.url.path == paths.cache.path })
+      _ = try current.remove(android: false, removeInstance: { _, _, _ in }, trash: { _ in }, clear: { _ in })
+      #expect(!files.fileExists(atPath: paths.cache.path))
+    }
+  }
+
   @Test func recheckIncludesNestedFilesAndNewSaveChoices() throws {
     try home { paths, _, _ in
       let cache = paths.gpu.appending(component: "cache")
@@ -209,7 +270,7 @@ struct DataRemovalTests {
       let plan = try paths.preview()
       _ = try plan.confirm { try paths.preview() }
       #expect(throws: PlayerData.Removal.Review.self) {
-        try plan.confirm { try paths.preview { $0.path == paths.cache.path } }
+        try plan.confirm { try paths.preview(saved: ["saved." + cache.path]) }
       }
       let photo = paths.gpu.appending(component: "new.png")
       try write(photo, data: Data())
@@ -230,8 +291,11 @@ struct DataRemovalTests {
       defaults.setPersistentDomain(["saved.photo": true, "containsSaved.cache": true, "other": 4],
         forName: suite)
       for _ in 0..<2 {
-        let plan = try paths.preview {
-          $0.path == paths.cache.path && defaults.bool(forKey: "containsSaved.cache")
+        let marks = Set((defaults.persistentDomain(forName: suite) ?? [:]).keys)
+        let plan = try paths.preview(saved: marks) {
+          if $0.path == paths.cache.path { return "cache" }
+          if $0.path == photo.path { return "photo" }
+          return $0.path
         }
         _ = try plan.remove(android: false, removeInstance: { _, _, _ in }, trash: { _ in }) { _ in
           try plan.clearPreferences(suite, defaults: defaults, main: suite)
@@ -320,6 +384,7 @@ struct DataRemovalTests {
       let left = try plan.remove(android: true, removeInstance: { _, _, _ in Issue.record("Moved copy") },
         trash: { _ in }, clear: { _ in })
       #expect(left.count == 2)
+      #expect(left.allSatisfy { $0.contains("folder name changed") && $0.contains("Android Runtime") })
       for name in try files.contentsOfDirectory(atPath: paths.instances.path) {
         let folder = paths.instances.appending(component: name)
         #expect(try files.contentsOfDirectory(atPath: folder.path) == ["photo.png"])
