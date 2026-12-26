@@ -12,24 +12,54 @@ public final class AccessibilitySession: ObservableObject {
   public static let explanation =
     "Emulatte turns on Android’s accessibility service only while VoiceOver or Switch Control is on. When Android is unlocked, macOS can read text and use controls. This includes windows that block screenshots and private notifications in the open notification shade. Screenshots and recording stay off."
 
-  private let record: SessionRecord
   private let consent: AccessibilityConsent
-  private let showSettings: @MainActor () -> NSWindow?
-  private var prompt: NSAlert?
+  private let features: AccessibilityStream.Features
+  private var needed: Bool { stream.isNeeded }
+  private let read: @MainActor () async throws -> GuestAccessibilityStatus
+  typealias Connect = @MainActor (
+    UUID, UUID, @escaping @Sendable () async throws -> Void
+  ) async throws -> Void
+  private let open: Connect
+  private let publish: @MainActor (UUID?) throws -> Void
+  private let ask: @MainActor () async -> Bool
+  private let dismiss: @MainActor () -> Void
   private var published = false
-  private lazy var stream = AccessibilityStream(
+  private(set) lazy var stream = AccessibilityStream(
+    features: features,
     reset: { [weak self] in self?.reset() },
     retry: { [weak self] in self?.reset(retrying: true) },
     run: { [weak self] in try await self?.connect() })
 
-  public init(
+  public convenience init(
     record: SessionRecord, managedInstance: UUID?,
     showSettings: @escaping @MainActor () -> NSWindow?
   ) {
-    self.record = record
-    self.showSettings = showSettings
-    consent = AccessibilityConsent(managedInstance: managedInstance)
+    let prompt = PermissionPrompt(showSettings: showSettings)
+    self.init(
+      consent: AccessibilityConsent(managedInstance: managedInstance),
+      features: { AccessibilityStream.workspaceFeatures },
+      read: { try await record.guest.accessibilityStatus() },
+      open: { revision, grant, ready in
+        try await record.guest.accessibilitySession(revision: revision, grant: grant, onReady: ready)
+      },
+      publish: { try record.publishAccessibilityGrant($0) },
+      ask: prompt.ask, dismiss: prompt.dismiss)
     stream.observeWorkspace()
+  }
+
+  init(
+    consent: AccessibilityConsent, features: @escaping AccessibilityStream.Features,
+    read: @escaping @MainActor () async throws -> GuestAccessibilityStatus,
+    open: @escaping Connect, publish: @escaping @MainActor (UUID?) throws -> Void,
+    ask: @escaping @MainActor () async -> Bool, dismiss: @escaping @MainActor () -> Void
+  ) {
+    self.consent = consent
+    self.features = features
+    self.read = read
+    self.open = open
+    self.publish = publish
+    self.ask = ask
+    self.dismiss = dismiss
   }
 
   public func setPaused(_ paused: Bool) { stream.setPaused(paused) }
@@ -37,16 +67,30 @@ public final class AccessibilitySession: ObservableObject {
 
   public var canTurnOff: Bool { consent.canTurnOff }
 
-  /// Only the attached guest needs to identify itself when opening inactive Settings.
+  public var canRequest: Bool {
+    stream.active && needed && (state == .off || state == .revoked)
+  }
+
+  private var idleState: State {
+    switch consent.decision {
+    case .revoked: .revoked
+    case .denied: .off
+    default: .inactive
+    }
+  }
+
   public func inspectPermission() async {
-    guard stream.idle, !AccessibilityStream.needed, !Task.isCancelled else { return }
-    do {
-      let updated = try await consent.inspectAttachedPermission {
-        try await record.guest.accessibilityStatus()
+    while stream.idle, !needed, !Task.isCancelled {
+      do {
+        let updated = try await consent.inspectPermission(read: read)
+        if updated, stream.idle, !Task.isCancelled { state = idleState }
+        return
+      } catch {
+        guard stream.idle, !Task.isCancelled else { return }
+        state = Self.failureState(error)
+        guard case GuestAccessibilityError.unavailable = error else { return }
+        do { try await Task.sleep(for: AccessibilityStream.retryDelay) } catch { return }
       }
-      if updated, stream.idle, !Task.isCancelled { state = .inactive }
-    } catch {
-      if stream.idle, !Task.isCancelled { state = Self.failureState(error) }
     }
   }
 
@@ -56,9 +100,7 @@ public final class AccessibilitySession: ObservableObject {
   }
 
   public func requestPermission() {
-    guard stream.active, AccessibilityStream.needed, state == .off || state == .revoked else {
-      return
-    }
+    guard canRequest else { return }
     stream.restart()
     consent.requestPermission()
   }
@@ -71,33 +113,30 @@ public final class AccessibilitySession: ObservableObject {
   private func reset(retrying: Bool = false) {
     if published {
       published = false
-      try? record.publishAccessibilityGrant(nil)
+      try? publish(nil)
     }
     consent.invalidate(retrying: retrying)
-    if let alert = prompt {
-      prompt = nil
-      alert.window.sheetParent?.endSheet(alert.window)
-    }
+    dismiss()
     if !stream.active {
-      state = .inactive
+      state = idleState
     } else if state == .sharing || state == .asking {
       state = .checking
     }
   }
 
   private func connect() async throws {
-    guard !Task.isCancelled, AccessibilityStream.needed else { throw CancellationError() }
+    guard !Task.isCancelled, needed else { throw CancellationError() }
     let attempt = consent.begin()
-    state = .checking
+    if state != .unavailable { state = .checking }
     do {
-      let status = try await record.guest.accessibilityStatus()
-      guard !Task.isCancelled, AccessibilityStream.needed,
+      let status = try await read()
+      guard !Task.isCancelled, needed,
         let decision = consent.check(status, attempt: attempt)
       else { throw CancellationError() }
       if decision == .ask {
         state = .asking
         let answer = await ask()
-        guard !Task.isCancelled, AccessibilityStream.needed else { throw CancellationError() }
+        guard !Task.isCancelled, needed else { throw CancellationError() }
         consent.answer(answer, attempt: attempt)
       }
       guard consent.decision == .allowed else {
@@ -105,8 +144,7 @@ public final class AccessibilitySession: ObservableObject {
         throw AccessibilityStream.Finished()
       }
       state = .checking
-      try await record.guest.accessibilitySession(revision: status.revision, grant: attempt) {
-        [weak self] in
+      try await open(status.revision, attempt) { [weak self] in
         try await self?.ready(attempt)
       }
     } catch GuestAccessibilityError.revoked {
@@ -115,7 +153,11 @@ public final class AccessibilitySession: ObservableObject {
       state = .revoked
       throw AccessibilityStream.Finished()
     } catch let error as GuestAccessibilityError {
-      if error == .busy || error == .unavailable { throw error }
+      if error == .busy { throw error }
+      if error == .unavailable {
+        if !Task.isCancelled { state = .unavailable }
+        throw error
+      }
       if !Task.isCancelled { state = Self.failureState(error) }
       throw AccessibilityStream.Finished()
     } catch GuestError.invalidReply, GuestError.rejected {
@@ -125,20 +167,36 @@ public final class AccessibilitySession: ObservableObject {
   }
 
   private func ready(_ attempt: UUID) throws {
-    guard !Task.isCancelled, AccessibilityStream.needed, consent.ready(attempt: attempt) else {
+    guard !Task.isCancelled, needed, consent.ready(attempt: attempt) else {
       throw CancellationError()
     }
-    try record.publishAccessibilityGrant(attempt)
+    try publish(attempt)
     published = true
     state = .sharing
   }
+}
 
-  private func ask() async -> Bool {
-    guard let window = showSettings(), stream.active, !Task.isCancelled else { return false }
+@MainActor
+private final class PermissionPrompt {
+  private let showSettings: @MainActor () -> NSWindow?
+  private var prompt: NSAlert?
+
+  init(showSettings: @escaping @MainActor () -> NSWindow?) {
+    self.showSettings = showSettings
+  }
+
+  func dismiss() {
+    guard let alert = prompt else { return }
+    prompt = nil
+    alert.window.sheetParent?.endSheet(alert.window)
+  }
+
+  func ask() async -> Bool {
+    guard let window = showSettings(), !Task.isCancelled else { return false }
     let alert = NSAlert()
     alert.messageText = "Share this Android instance’s text and controls with macOS?"
     alert.informativeText =
-      Self.explanation
+      AccessibilitySession.explanation
       + " In Emulatte, open Android Runtime and look under Android accessibility to change this."
     alert.addButton(withTitle: "Don’t Allow").keyEquivalent = "\u{1b}"
     alert.addButton(withTitle: "Allow")
@@ -155,14 +213,28 @@ public final class AccessibilitySession: ObservableObject {
 @MainActor
 final class AccessibilityStream {
   struct Finished: Error {}
+  static let retryDelay = Duration.seconds(1)
+
+  typealias Features = @MainActor () -> (voiceOver: Bool, switchControl: Bool)
+
+  static var workspaceFeatures: (voiceOver: Bool, switchControl: Bool) {
+    (NSWorkspace.shared.isVoiceOverEnabled, NSWorkspace.shared.isSwitchControlEnabled)
+  }
 
   static var needed: Bool {
-    NSWorkspace.shared.isVoiceOverEnabled || NSWorkspace.shared.isSwitchControlEnabled
+    let current = workspaceFeatures
+    return current.voiceOver || current.switchControl
+  }
+
+  var isNeeded: Bool {
+    let current = features()
+    return current.voiceOver || current.switchControl
   }
 
   var active: Bool { !stopped && enabled && !paused }
   var idle: Bool { !stopped && !enabled && !paused }
 
+  private let features: Features
   private let run: @MainActor () async throws -> Void
   private let reset: @MainActor () -> Void
   private let retry: @MainActor () -> Void
@@ -173,10 +245,12 @@ final class AccessibilityStream {
   private var stopped = false
 
   init(
+    features: @escaping Features = { AccessibilityStream.workspaceFeatures },
     reset: @escaping @MainActor () -> Void = {},
     retry: (@MainActor () -> Void)? = nil,
     run: @escaping @MainActor () async throws -> Void
   ) {
+    self.features = features
     self.reset = reset
     self.retry = retry ?? reset
     self.run = run
@@ -197,9 +271,9 @@ final class AccessibilityStream {
     refresh()
   }
 
-  private func refresh() {
-    let workspace = NSWorkspace.shared
-    update(voiceOver: workspace.isVoiceOverEnabled, switchControl: workspace.isSwitchControlEnabled)
+  func refresh() {
+    let current = features()
+    update(voiceOver: current.voiceOver, switchControl: current.switchControl)
   }
 
   func update(voiceOver: Bool, switchControl: Bool) {
@@ -250,7 +324,7 @@ final class AccessibilityStream {
         }
         guard !Task.isCancelled else { return }
         retry()
-        do { try await Task.sleep(for: .seconds(1)) } catch { return }
+        do { try await Task.sleep(for: Self.retryDelay) } catch { return }
       }
     }
   }
