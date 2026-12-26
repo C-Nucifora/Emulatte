@@ -442,9 +442,40 @@ def exercise(driver, output, home, stack, send_input):
     wait("Lime offers unmute", lambda: window_mute_title("Lime", "Unmute Android"))
     quit("Lime")
     wait("Android Runtime page", lambda: tool("select-row", manager, "Android Runtime"))
-    wait("Android Runtime shows mute on", lambda: tool("toggle-state", manager, "androidMuted") == "1")
+
+    def runtime_mute(expected):
+        observations.observe(wait, f"Android Runtime mute {expected}",
+                             lambda: tool("toggle-state", manager, "androidMuted"),
+                             lambda value: value == str(int(expected)))
+
+    runtime_mute(True)
+    wait("Library offers unmute", lambda: "Unmute Android" in json.loads(tool("bar", manager, "Android")))
+    Path(str(trace) + ".refuse-output").touch()
+    tool("menu", manager, "Unmute Android")
+    wait("Unmute refused", lambda: any(e.get("refusedOutput") == "output-mute off" for e in events()))
+    warning = "Android Runtime needs attention"
+    wait("Sound error", lambda: warning in texts("manager") and "OK" in json.loads(tool("buttons", manager)))
+    tool("dismiss-alert", manager, warning, "OK")
+    wait("Sound error closed", lambda: warning not in texts("manager"))
+    runtime_mute(True)
+    wait("Menu still offers unmute", lambda: "Unmute Android" in json.loads(tool("items", manager)))
+
+    # The engine accepts this change, then disconnects before replying.
+    cursor = len(events())
+    Path(str(trace) + ".drop-output").touch()
+    tool("menu", manager, "Unmute Android")
+    wait("Lost reply followed by a level query",
+         lambda: observations.since(events, cursor, lambda e: e.get("droppedOutput") == "output-mute off")
+         and observations.since(events, cursor, lambda e: e.get("command") == "output-level"))
+    runtime_mute(False)
+    wait("Library offers mute again", lambda: "Mute Android" in json.loads(tool("bar", manager, "Android")))
     wait("Sharing page", lambda: tool("select-row", manager, "Sharing"))
     wait("Allow local network access", lambda: tool("toggle", manager, "allowLocalNetwork"))
+    wait("Network access on", lambda: tool("toggle-state", manager, "allowLocalNetwork") == "1")
+    wait("Menu offers mute again", lambda: "Mute Android" in json.loads(tool("items", manager)))
+    Path(str(trace) + ".hold-output").touch()
+    tool("menu", manager, "Mute Android")
+    wait("Mute awaiting reply", lambda: any(e.get("heldOutput") == "output-mute on" for e in events()))
     tool("menu", manager, "Stop Android")
     wait("Android stopped", lambda: "Start Android" in json.loads(tool("items", manager)))
     close_library()
