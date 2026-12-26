@@ -129,6 +129,34 @@ struct InstanceStorageTests {
     #expect(!question.contains("Uses "))
   }
 
+  @Test @MainActor func aDatedCopyHasItsOwnSizeWithoutBecomingTheSelection() async throws {
+    let support = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: support) }
+    let store = InstanceStore(support: support)
+    let record = try store.create(release: nil)
+    let live = store.directory(record.id)
+    try Data(repeating: 1, count: 65536).write(to: live.appending(path: "userdata.img"))
+    let dated = try #require(try store.setAside(live))
+    try PlayerPaths.privateDirectory(live)
+    try record.write(in: live)
+    var entries: [InstanceEntry] = []
+    let reader = InstanceStorageReader(store: store)
+    let selected = await withCheckedContinuation { continuation in
+      reader.refresh(selected: record.id, state: nil, list: { entries = $0 }) {
+        continuation.resume(returning: $0)
+      }
+    }
+    #expect(entries.count == 2 && selected.selected == record.id)
+    let entry = try #require(entries.first { $0.folder == dated })
+    #expect(entry.instance == nil)
+    let row = await reader.usage(entry, state: nil)
+    let question = await reader.usage(entry, state: .init(kind: .oldLayout))
+    #expect(row == question)
+    let size = try #require(row?.total.apparent)
+    let active = try #require(selected.usage?.total.apparent)
+    #expect(size >= 65536 && active < 65536)
+  }
+
   @Test @MainActor func anotherRowsSizeAndActionsBelongToItsOwnFolder() async throws {
     let support = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: support) }
