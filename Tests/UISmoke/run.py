@@ -134,8 +134,6 @@ def check_grid(manager, labels, tool, wait):
 
     tool("hid", "focus", manager)
     wait("Applications page before resize", lambda: tool("select-row", manager, "Applications"))
-    wait("Get apps guide, sidebar and all tiles inside the library",
-         lambda: tool("library-visible", manager, *labels))
     original = width()
     try:
         wait("Library columns before resize", columns)
@@ -352,7 +350,10 @@ def exercise(driver, output, home, stack, send_input):
     hosted = (os.environ.get("GITHUB_ACTIONS") == "true"
               and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted")
     if send_input:
-        check_grid(manager, ["Lime", "Plum", *extra], tool, wait)
+        labels = ["Lime", "Plum", *extra]
+        wait("Get apps guide, sidebar and all tiles inside the library",
+             lambda: tool("library-visible", manager, *labels))
+        check_grid(manager, labels, tool, wait)
         refuse_list = Path(str(trace) + ".refuse-list")
         refuse_list.touch()
         tool("click", manager, "Refresh")
