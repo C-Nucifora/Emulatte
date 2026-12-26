@@ -21,7 +21,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
   private let typing: TextInputSession
   private let frames: FrameDisplayView
   let control: EngineControl
-  let controlPath: String
+  let route: EngineRoute
   private let index: Int
   private let runtime: URL
   private let managed: Bool
@@ -99,15 +99,15 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     self.refreshRate = refreshRate
     self.lease = lease
     index = lease?.index ?? 0
-    let path = runtime.appending(path: "control.sock").path
-    control = try EngineControl(socketPath: path)
-    controlPath = path
+    let route = EngineRoute.runtime(runtime.path)
+    control = try EngineControl(route: route)
+    self.route = route
     let available = NSScreen.main?.visibleFrame.size ?? NSSize(width: 960, height: 800)
     let height = min(760, available.height * 0.8)
     let box = NSRect(x: 0, y: 0, width: (height * 9 / 16).rounded(), height: height.rounded())
     drops = DropView(frame: box)
     input = InputView(frame: box, display: index, control: control)
-    typing = TextInputSession(guest: GuestClient(runtime: runtime), port: index)
+    typing = TextInputSession(guest: GuestClient(route: route), port: index)
     frames = FrameDisplayView(frame: box)
     controls = WindowControls(input: input, control: control)
     surfaces = WindowSurfaces(window: index, frames: frames, control: control)
@@ -181,7 +181,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
       message.widthAnchor.constraint(lessThanOrEqualTo: input.widthAnchor, multiplier: 0.85),
     ])
     // Android System stays on display 0, but its panel can rotate too.
-    if index == 0 { watchDisplays(GuestClient(runtime: runtime)) }
+    if index == 0 { watchDisplays(GuestClient(route: route)) }
   }
 
   /// `display` is Android's logical ID, which a relaunch can change. A reopen

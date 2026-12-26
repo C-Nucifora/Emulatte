@@ -99,7 +99,7 @@ final class FileTransfers: NSObject, ObservableObject, NSOpenSavePanelDelegate {
       }
     }
     sending = true
-    let files = GuestFiles(socketPath: socketPath(record))
+    let files = GuestFiles(route: record.guest.route)
     var saved: [String] = []
     for url in urls {
       let progress =
@@ -146,7 +146,7 @@ final class FileTransfers: NSObject, ObservableObject, NSOpenSavePanelDelegate {
     do {
       try model.showSystem()
       status = "Choose a file in Android System…"
-      let files = GuestFiles(socketPath: socketPath(record))
+      let files = GuestFiles(route: record.guest.route)
       // Keep only the latest count. Chunks can arrive faster than the window redraws.
       let (counts, received) = AsyncStream.makeStream(
         of: Int64.self, bufferingPolicy: .bufferingNewest(1))
@@ -237,10 +237,6 @@ final class FileTransfers: NSObject, ObservableObject, NSOpenSavePanelDelegate {
 
   private func isCurrent(_ record: SessionRecord, model: LibraryModel) -> Bool {
     model.session.record?.id == record.id && model.session.ready
-  }
-
-  private func socketPath(_ record: SessionRecord) -> String {
-    record.runtime.appending(path: "vsock.sock").path
   }
 
   private func fail(

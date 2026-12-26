@@ -58,7 +58,7 @@ struct CameraSharingTests {
     try InstanceRecord(id: instance, name: "Android").write(in: folder)
     let camera = CameraSharing(
       source: source, store: store, trustsSavedChoice: trustsSavedChoice)
-    camera.connect(instance: instance, controlPath: "control.sock", camera: nil)
+    camera.connect(instance: instance, route: .socket("control.sock"), camera: nil)
     camera.setRunning(true)
     defer { camera.disconnect() }
     try await body(camera)
@@ -66,7 +66,7 @@ struct CameraSharingTests {
 
   private func restart(_ camera: CameraSharing, as facing: EngineCamera? = .front) {
     camera.disconnect()
-    camera.connect(instance: instance, controlPath: "control.sock", camera: facing)
+    camera.connect(instance: instance, route: .socket("control.sock"), camera: facing)
     camera.setRunning(true)
   }
 
@@ -137,7 +137,7 @@ struct CameraSharingTests {
       #expect(source.stops == 1)
       camera.disconnect()
       let other = try store.create(release: nil).id
-      camera.connect(instance: other, controlPath: "other", camera: nil)
+      camera.connect(instance: other, route: .socket("other"), camera: nil)
       #expect(!camera.settings.enabled)
       #expect(camera.settings.deviceID == "built-in")
     }
@@ -185,16 +185,16 @@ struct CameraSharingTests {
 
       // A late stream report from the old connection must not carry over.
       camera.streaming(.front, format: format)
-      camera.connect(instance: instance, controlPath: "new.sock", camera: .front)
+      camera.connect(instance: instance, route: .socket("new.sock"), camera: .front)
       camera.setRunning(true)
       #expect(source.starts.count == 1)
 
       camera.disconnect()
-      camera.connect(instance: instance, controlPath: "next.sock", camera: .front)
+      camera.connect(instance: instance, route: .socket("next.sock"), camera: .front)
       camera.streaming(.front, format: format)
       #expect(source.starts.count == 1)
       camera.setRunning(true)
-      #expect(source.starts.map(\.controlPath) == ["control.sock", "next.sock"])
+      #expect(source.starts.map(\.route) == [.socket("control.sock"), .socket("next.sock")])
     }
   }
 
@@ -316,7 +316,7 @@ struct CameraSharingTests {
       // The click applies only to this instance for this run of the app.
       let other = try store.create(release: nil).id
       try edited.save(other, store: store)
-      camera.connect(instance: other, controlPath: "other", camera: .front)
+      camera.connect(instance: other, route: .socket("other"), camera: .front)
       camera.setRunning(true)
       camera.streaming(.front, format: format)
       #expect(camera.settings == edited)
@@ -382,7 +382,7 @@ struct CameraSharingTests {
       source.holdsPrompt = true
       camera.setEnabled(true)
       while source.prompt == nil { await Task.yield() }
-      camera.connect(instance: other, controlPath: "other", camera: .front)
+      camera.connect(instance: other, route: .socket("other"), camera: .front)
       camera.setRunning(true)
       #expect(!camera.requesting)
       source.prompt?.resume()
