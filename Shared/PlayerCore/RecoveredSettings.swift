@@ -439,19 +439,18 @@ package enum RecoveredSettings {
     let count: Int
     let total: Int
 
-    /// Put back only copies from the plan. Give each setting a first copy
-    /// before a second, and prefer newer copies within each pass.
+    /// Put back only copies from the plan. Help settings with none left,
+    /// then those with one, then any. Prefer newer copies within each pass.
     func needed(alreadyRemoved: Set<URL>) -> [Copy] {
       guard count < fileCount, total <= folderBytes else { return copies }
       let newest = copies.sorted { Copy.older($1, $0) }
       var kept = counts
       var room = folderBytes - total
       var spared: Set<URL> = []
-      for firstOnly in [true, false] {
+      for most in [0, 1, copiesPerSetting - 1] {
         for copy in newest {
           guard count + spared.count < fileCount else { break }
-          let remaining = kept[copy.record, default: 0]
-          guard remaining < copiesPerSetting, !firstOnly || remaining == 0,
+          guard kept[copy.record, default: 0] <= most,
             copy.bytes <= room, !alreadyRemoved.contains(copy.url),
             spared.insert(copy.url).inserted else { continue }
           kept[copy.record, default: 0] += 1
