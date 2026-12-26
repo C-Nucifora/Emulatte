@@ -635,7 +635,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     Task {
       let result = await Task.detached(priority: .userInitiated) {
         Result {
-          guard let tools = try requested.instanceTools() else { throw PlayerError("The engine is not configured.") }
+          guard let tools = try requested.instanceTools() else { throw PlayerError(InstanceText.noEngine) }
           try tools.setAside(folder)
         }
       }.value

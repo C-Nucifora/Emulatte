@@ -37,15 +37,15 @@ extension LibraryModel {
     session.manageInstance { [self] entry, name in
       let requested = session.settings
       let (tools, adoption) = try await Task.detached(priority: .userInitiated) {
-        guard let tools = try requested.instanceTools() else { throw PlayerError("The engine is not configured.") }
+        guard let tools = try requested.instanceTools() else { throw PlayerError(InstanceText.noEngine) }
         return (tools, try tools.checkAdoption(entry))
       }.value
       guard session.settings == requested else { return }
       let alert = NSAlert()
       alert.alertStyle = .warning
-      alert.messageText = "Use \(name) with these disk folders?"
+      alert.messageText = InstanceText.adoptionQuestion(name)
       alert.informativeText = adoption.detail
-      alert.addActions(primary: "Show in Finder", destructive: "Use This Android")
+      alert.addActions(primary: InstanceText.showInFinder, destructive: InstanceText.useAndroid)
       let choice = alert.runModal()
       if choice == .alertFirstButtonReturn { NSWorkspace.shared.activateFileViewerSelecting([entry.folder]) }
       guard choice == .alertSecondButtonReturn, session.settings == requested else { return }
@@ -66,7 +66,7 @@ extension LibraryModel {
       }
       let requested = session.settings
       let (tools, state) = try await Task.detached(priority: .userInitiated) {
-        guard let tools = try requested.instanceTools() else { throw PlayerError("The engine is not configured.") }
+        guard let tools = try requested.instanceTools() else { throw PlayerError(InstanceText.noEngine) }
         return (tools, try tools.checkRemoval(entry))
       }.value
       let usage = await InstanceStorageReader.usageForRemoval(entry, state: state)

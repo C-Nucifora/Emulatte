@@ -405,7 +405,8 @@ def walk(driver, program, output, home, stack):
     wait("Go Back returns automatically when the engine lets go", lambda: GO_BACK in buttons())
     tool("menu", manager, "Start Android")
     wait("Changing a disk folder stops Android",
-         lambda: not session.exists() and any("disk folders changed" in text for text in texts()))
+         lambda: not session.exists() and any("Emulatte stopped Android. Emulatte can't tell" in text
+                                             for text in texts()))
     check(state(instance)["state"] == "pending", state(instance))
 
     # A new boot may confirm after both early answers have cleared.
@@ -543,9 +544,9 @@ def walk(driver, program, output, home, stack):
     wait("Instance actions return automatically when the engine lets go",
          lambda: all(tool("enabled-button", manager, action)
                      for action in ("Rename Instance…", "Remove Instance…")))
-    wait("An interrupted update offers the Finder",
+    wait("An unnamed disk folder stays in place",
          lambda: "Show in Finder" in buttons()
-         and any("move the leftover folder" in text for text in texts()))
+         and any("Leave its disk folders in place" in text for text in texts()))
     check("Use This Android…" not in buttons(), "Offered to accept a leftover folder")
     fixture.write_text("replaced")
     click("Check Again")
@@ -555,7 +556,7 @@ def walk(driver, program, output, home, stack):
         tool("open-dialog", manager, "Use This Android…")
         wait("The question identifies the instance and disk folders",
              lambda: question in texts()
-             and first in " ".join(texts()) and "disks-1" in " ".join(texts()))
+             and first in " ".join(texts()) and "disks-1 (starts next)" in " ".join(texts()))
         tool("dismiss-alert", manager, question, choice)
         if choice == "Cancel":
             check(fixture.read_text() == "replaced", "Cancel accepted the disk folders")
