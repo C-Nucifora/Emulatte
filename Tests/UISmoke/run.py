@@ -169,6 +169,12 @@ def runtime_footers(home, manager, tool, wait, reads):
                          lambda buttons: "Rename Instance…" in json.loads(buttons))
 
     def read():
+        # A brief failure must not cost a group its only visible step.
+        for _ in range(5):
+            try:
+                return json.loads(observations.invoke(probe, os.environ, manager, reads=reads))
+            except observations.Unavailable:
+                time.sleep(0.1)
         return json.loads(observations.invoke(probe, os.environ, manager, reads=reads, presence=True))
 
     def inside(box, rect):
