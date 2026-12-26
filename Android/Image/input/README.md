@@ -2,7 +2,7 @@
 
 `input-port-associations.xml` installs to `/vendor/etc` and ties each of the engine's 16 touchscreens to its own display. It needs no root, ADB or runtime setup.
 
-Two signed test images with this mapping booted. We still need to check which display receives each touch on a running guest.
+Two signed test images with this mapping booted. On 26 December 2026, touches reached both a calculator and a notes app in separate Mac windows on a [development image](../../../Docs/FirstRun.md#results-from-26-december-2026). We still need to check all 16 mappings.
 
 ## Rule for the host
 
