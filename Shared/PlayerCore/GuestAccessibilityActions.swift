@@ -17,6 +17,7 @@ package struct GuestAccessibilityActions: Sendable {
   }
 
   private static let linkLimit = 64
+  private static let linkValueLimit = 8192
   private static let linkLengthLimit = 4096
   private static let menuLimit = 64
   package private(set) var links: [Link] = []
@@ -56,6 +57,11 @@ package struct GuestAccessibilityActions: Sendable {
     guard !targets.isEmpty, let value = node.value else { return }
     let units = value.utf16
     let length = units.count
+    // Many spans can each require walking the same long character to find its boundaries.
+    guard length <= Self.linkValueLimit else {
+      incomplete = true
+      return
+    }
     // Take the first 64 valid spans by UTF-16 start offset, keeping guest order for ties.
     // Give spare menu slots to links without a child first. Stop before
     // copying any text that won't be used by either navigation path.
