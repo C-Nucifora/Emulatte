@@ -526,7 +526,7 @@ public enum UpdateText {
     switch notice {
     case .replaced:
       return InstanceText.stoppedForReplacement
-    case .confirmed: return "Android is up to date. The previous version is gone."
+    case .confirmed: return "Android is up to date. You can no longer go back."
     case .wentBack(true, let word):
       return "The new Android version failed its check, so Emulatte went back to the previous version. Your apps and data are as they were before the update. Wait for a newer release.\(engineWord(word))"
     case .wentBack(false, _):
@@ -540,7 +540,7 @@ public enum UpdateText {
       if refusal.imageFailure == "rollback" { return previousTooOld }
       return "Emulatte couldn't go back to the previous version. \(explain(revert: refusal)) The update is still waiting, and nothing was erased."
     case .tooLate:
-      return "The update had already finished, so the previous version is gone. Android stays on the new version."
+      return "The update had already finished. You can no longer go back. Android stays on the new version."
     case .ownMistake:
       return "Emulatte didn't go back, because the new version is not at fault. The update is still waiting."
     case .connectionFailed(let message), .revertFailed(let message): return message

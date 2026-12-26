@@ -207,7 +207,17 @@ struct InstanceStorageTests {
       try Data(repeating: 2, count: 16384).write(to: system)
       let old = previous.appending(path: "userdata.img")
       try Data(repeating: 3, count: 8192).write(to: old)
-      let partial = entry.folder.appending(path: "disks-8.partial")
+      // A staged disk and unfinished writes count towards usage, never as another release.
+      let names = [".instance.manifest", ".ticket", "instance.manifest.partial", "ticket.partial"]
+      for name in names {
+        for suffix in ["", ".1"] {
+          try Data(repeating: 6, count: 4096).write(to: entry.folder.appending(path: name + suffix))
+        }
+      }
+      for folder in [current, previous] {
+        try Data("ticket".utf8).write(to: folder.appending(path: "ticket"))
+      }
+      let partial = entry.folder.appending(path: ".disks-8.new")
       try PlayerPaths.privateDirectory(partial)
       try Data(repeating: 5, count: 4096).write(to: partial.appending(path: "super.img"))
       let result = try #require(InstanceStorage.measure(entry, state: try pending))
@@ -222,6 +232,8 @@ struct InstanceStorageTests {
       #expect(result.kept == result.disks[2]?.total)
       #expect(result.kept.allocated == InstanceStore.allocatedBytes(previous))
       #expect(result.disks.count == 2)
+      #expect(result.outsideDisks.apparent >= (names.count * 2 + 1) * 4096)
+      #expect(result.other.apparent >= result.outsideDisks.apparent + 6)
       #expect(result.outsideDisks.allocated == InstanceStore.contents(of: entry.folder)
         .filter { !["disks-7", "disks-2"].contains($0.name) }.reduce(0) { $0 + $1.bytes })
       #expect(result.total.allocated == result.data.allocated + result.system.allocated

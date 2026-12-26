@@ -16,13 +16,22 @@ Instances/
     instance.manifest   the engine's
     vm.lock             the engine's
     disks-1/            the first release and its data
+      ticket            the engine’s record for cleanup
     disks-2/            the next release while the update waits
   6F96… set aside 2026-12-25 10.31.07/   out of use, with everything in it
 ```
 
 The app checks file metadata without reading or changing the contents of the engine’s files. Before accepting restored disks, it checks the engine’s state, the manifest’s identity and change time, and the disk folders’ identities again under both app locks. It runs `avo-vmm state --instance DIR` and reads the one line that comes back. [InstanceState.swift](../Shared/PlayerCore/InstanceState.swift) is the only file that reads what the engine prints: the `state` line, the last `error:` line, the answer to `update-confirm` and the `milestone` events. A change to the contract is a change to that file.
 
-Each `disks-<n>` folder holds eight system images and four writable disks for one release. The engine creates `userdata.img`, `metadata.img`, `misc.img` and `frp.img` at first start. An update clones them and keeps the old folder until confirmation. On later starts the engine ignores the original image path. A failed first start or update can consume a disk number. Only `state` tells the app which numbers to use.
+Each `disks-<n>` folder holds eight system images and four writable disks for one release. The engine creates `userdata.img`, `metadata.img`, `misc.img` and `frp.img` at first start. An update clones them and keeps the old folder until confirmation. On later starts the engine ignores the original image path. Only `state` tells the app which numbers to use.
+
+### When a command stops
+
+A refusal leaves the disks, manifest, next disk number and `vm.lock` as they were. A first start or update can copy images before it refuses them. The engine takes back what it made, including an instance folder it created for a first start. A refusal leaves earlier unfinished work alone.
+
+An interruption or a write error can leave a disk number in use and files on the Mac. The engine makes a new folder as `.disks-<n>.new` before renaming it to `disks-<n>`. It stages writes to the manifest and ticket as `.instance.manifest` and `.ticket` in the instance folder. The simulator uses `instance.manifest.partial` and `ticket.partial`. Both can add a numbered suffix such as `.1` if a name is taken.
+
+Confirmation ends **Go Back** as soon as the new manifest takes effect. The old disks may still take up space. A later successful start or update can finish cleanup. Before emptying a disk folder, the engine checks the instance and folder identities and matches the folder’s `ticket` to the manifest. Accepting restored disks empties the tickets in every folder the manifest names, including any awaiting cleanup. If the engine can’t establish that it can remove a folder safely, it leaves the folder in place and reports `leftover-disks`. Emulatte counts these files when measuring space and leaves cleanup to the engine.
 
 While Android is stopped, **Android instance** lists the folders that haven't been set aside. The app checks the selected folder and record again under its lock, asks the engine for the state and checks the boot key. A missing or replaced folder, an unsupported layout or an incompatible key leaves the selection unchanged.
 
@@ -133,7 +142,7 @@ A managed start takes `Manager.lock` and then `Instance.lock` before it asks whi
 
 Before removal, the app asks the engine for the state again under both app locks. It refuses to move the folder if the engine reports `held=yes`. Before renaming, removing or setting aside an instance, it checks the lock on `vm.lock`. Rename also asks the engine when available, but still works if the engine can’t run. This catches an engine still shutting down after its manager quit. A missing lock file is fine. A held lock or an error checking it leaves the folder in place.
 
-For removal only, an instance refusal (exit 81) naming an old layout, a new layout or damage also goes through these lock checks. Emulatte recognises `replaced-disks` and `leftover-disks` only when the engine lists `instance-state`, `instance-adopt` and `instance-held`. A busy reply, a waiting update, an unknown answer or a failed engine launch stops removal. If Emulatte can’t check a folder, verify that Android has stopped and no update is running before moving it in the Finder.
+For removal only, an instance refusal (exit 81) naming an old layout, a new layout or damage also goes through these lock checks. Emulatte recognises `replaced-disks` and `leftover-disks` only when the engine lists `instance-state`, `instance-adopt` and `instance-held`. A busy reply, a waiting update, an unknown answer or a failed engine launch stops removal. A `previous` disk number also protects both versions when the engine reports replaced disks. If Emulatte can’t check a folder, verify that Android has stopped and no update is running before moving it in the Finder.
 
 While another engine holds the selected instance, Emulatte checks again every 5 seconds. The checks stop when the engine releases it or the selection changes.
 
@@ -148,8 +157,8 @@ State queries name the instance UUID. A passive read can see an update in progre
 | `pending` | Starts the new release and follows [the update](#an-update-that-waits) |
 | `old-layout` | Doesn't start. Offers to set the instance aside or to move it to the Trash, and shows what the folder holds before it moves anything. Return chooses **Show in Finder** in the removal alert. Click **Move to Trash** to remove the folder |
 | `new-layout` | Doesn't start. Says to update Emulatte |
-| `damaged reason=replaced-disks` or exit 81 `replaced` | Emulatte can’t tell whether these are the disks it last used. This can happen after a copy, a restore or an app update. Choose **Show in Finder** to inspect it. With an engine that lists `instance-adopt`, **Use This Android…** shows the recorded versions and marks the disk folders the engine identifies before asking whether to accept them. Return shows the folder and Escape cancels. Click **Use This Android** only if you recognise this copy. Emulatte turns off accessibility sharing for this instance before asking the engine to accept its disks. Sharing stays off even if the engine refuses. The engine checks the disks and records the folders. Android stays stopped |
-| `damaged reason=leftover-disks` or exit 81 `leftover` | The engine hasn’t identified a folder by name. Leave the folders in place and choose **Help > Collect Diagnostics** |
+| `damaged reason=replaced-disks` or exit 81 `replaced` | Emulatte can’t tell whether these are the disks it last used. This can happen after a copy, a restore or an app update. Choose **Show in Finder** to inspect it. When the engine lists `instance-adopt` and reports `current`, **Use This Android…** shows the last saved versions and marks the disk folders the engine identifies before asking whether to accept them. Return shows the folder and Escape cancels. Click **Use This Android** only if you recognise this copy. Emulatte turns off accessibility sharing for this instance before asking the engine to accept its disks. Sharing stays off even if the engine refuses. The engine checks the disks and records the folders. Android stays stopped |
+| `damaged reason=leftover-disks` or exit 81 `leftover` | Choose **Show in Finder** to inspect the instance. If `state` includes `leftover`, Emulatte shows the name the engine saw (`disks-<n>` or `.disks-<n>.new`). It never uses that name to open, move or delete anything. The name can disappear before the engine answers. Without a name, leave all folders in place and choose **Help > Collect Diagnostics…** |
 | `damaged` | Doesn't start. Says to restore the whole folder from a backup. Never offers removal as the repair. Setting aside stays on offer, which deletes nothing |
 | Another word | Doesn't start. Says to update Emulatte |
 

@@ -8,6 +8,12 @@ struct UpdateFlowTests {
   typealias Harness = UpdateHarness
   let second = TestRelease.make(2, patch: "2027-01-05")
 
+  @Test func confirmationEndsGoBackEvenWhenCleanupWaits() {
+    #expect(UpdateText.notice(.confirmed) == "Android is up to date. You can no longer go back.")
+    #expect(UpdateText.notice(.tooLate) ==
+      "The update had already finished. You can no longer go back. Android stays on the new version.")
+  }
+
   @Test func restartingLeavesTheReasonForTheRetryVisible() {
     for notice in [UpdateFlow.Notice.startedAgain, .connectionFailed("Bad first reply"),
                    .wentBack(automatic: true, word: nil)] {
