@@ -214,7 +214,11 @@ In **Game > Edit Game Controls…**, select a macro. **Repeat count** includes t
 
 Try three runs at 2× with a pause between taps. Check that the Android window shows **2 repeats left**, then **1 repeat left**, then **0 repeats left**. The count disappears after the last run. Press the key above Tab to turn off game controls and stop playback. Turn controls back on and check that playback stays stopped.
 
-Start a fresh sequence for each check. Switch windows, reopen the editor, close the app or stop Android. Each action should stop the macro immediately, even during a wait or with another press queued.
+Press the macro key again before the last run ends. The count should still reach zero after three runs. Set the count to 1 and press twice during playback. Only one replay should follow.
+
+Try a macro that taps a chat field. Press the key above Tab while the field has input, then repeat with an input method showing unfinished text. Playback should stop without adding a character. A fresh press should type normally.
+
+Start a fresh sequence for each check. Switch windows, open a sheet or menu, hide the app, put the Mac to sleep, pause Android, close the window, reopen the game controls editor or stop Android. Also check a lost Android connection. Each action should stop the macro immediately, even during a wait. Returning to the game should leave it stopped.
 
 ## Check screenshots and recordings
 
