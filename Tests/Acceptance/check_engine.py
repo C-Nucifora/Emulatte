@@ -300,7 +300,7 @@ class EngineTests(unittest.TestCase):
                 self.assertEqual((numbers["RECORD"], numbers["VERSION"], numbers["NO_DISPLAY"]),
                                  (passed["bytes"], passed["version"], passed["noDisplay"]))
                 self.assertEqual([numbers[name] for name in ("ACCEPTED", "BAD_VERSION", "BAD_FIELDS", "BAD_DESCRIPTOR",
-                                                             "NO_RESOURCES")], list(passed["results"].values()))
+                                                             "NO_RESOURCES", "LEASE_OVER")], list(passed["results"].values()))
                 self.assertEqual((numbers["SERVICE"], numbers["WINDOW_SERVICE"]),
                                  (passed["guestPorts"]["manager"], passed["guestPorts"]["window"]))
                 self.assertIn("To::Window(display) => (WINDOW_SERVICE, Some(display))", vsock)
@@ -316,7 +316,9 @@ class EngineTests(unittest.TestCase):
                 self.assertIn(f'({end["kind"]}, {roles[end["role"]]}, 1..DISPLAYS) => return Some(Request::End(display))', purpose)
                 self.assertIn("Request::End(_) if !parcel.descriptors.is_empty() => return Err(BAD_DESCRIPTOR)", source)
                 self.assertRegex(source.split("fn finish(")[1].split("\n}")[0], r"(?s)gate\.shut\(\);.*shutdown\(.*vsock::cut\(\);")
-                self.assertIn("finish(picked)", source.split("fn end(")[1].split("\n    }")[0])
+                self.assertIn("window.is_some() != (lease != 0) || id == [0; 8]", source)
+                self.assertIn("if leases.is_over(display, lease) { return Err(LEASE_OVER); }", " ".join(source.split()))
+                self.assertIn("finish(picked)", source.split("fn end(&self, which")[1].split("\n    }")[0])
                 may = source.split("pub fn may(")[1].split("\n    }")[0]
                 self.assertIn("_ => false", may)
                 reach = {}

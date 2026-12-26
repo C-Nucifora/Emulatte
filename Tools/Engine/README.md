@@ -585,7 +585,7 @@ Send a record of 16 bytes. One that passes a connection carries exactly one desc
 | 1 | 1 | Kind | 1 control, 2 guest, 3 lease ended |
 | 2 | 1 | Role | 1 manager, 2 window |
 | 3 | 1 | Display | See below |
-| 4 | 4 | Reserved | 0 |
+| 4 | 4 | Lease | For the window role the [number of its lease](#when-a-lease-ends), from 1. For the manager 0 |
 | 8 | 8 | ID | Yours, not 0. The engine only repeats it and doesn't look for duplicates |
 
 | Kind and role | Display | Where it leads |
@@ -609,9 +609,10 @@ The engine answers each record with 16 bytes, in order.
 | --- | --- |
 | 0 | Accepted |
 | 1 | Unknown version |
-| 2 | Kind, role and display don't go together, a reserved byte is not 0 or the ID is 0 |
+| 2 | Kind, role and display don't go together, a window has no lease number, the manager has one, or the ID is 0 |
 | 3 | No descriptor, more than one, or one that is not a Unix stream socket. For kind 3, any descriptor |
 | 4 | No room for the connection, or the window already has 32 guest connections open. Those that are open are not affected. Try again when some have closed |
+| 5 | The lease is over. The connection is closed |
 
 - Keep your copy of the descriptor until the answer arrives, then close it. While your copy is open, the client doesn't see the engine close the connection.
 - The first answer comes once the engine has set up Android's devices. A start that copies or checks images takes longer. The engine never waits for a record and starts Android without one.
@@ -630,11 +631,13 @@ Only passed connections keep a window to its display. A program that can open th
 
 #### When a lease ends
 
-The engine can't see leases. When a window loses its lease, or its launcher exits or closes its link to you, send kind 3 with the window role and its display. Wait for the answer before you pass a connection for the next window of that display.
+The engine can't see leases, so the app numbers them. Give each new lease of a display a higher number than the one before, and put it in every record of that window. One counter for all displays works too. When a window loses its lease, or its launcher exits or closes its link to you, send kind 3 with the window role, its display and its lease. Wait for the answer before you lease the display again.
 
-The engine ends every connection that was passed for this display with the window role, control and guest. Once it has answered, no command of that window runs, and nothing more of it goes to Android, even if the client sent it earlier. Android can still finish a request that it had already received.
+The engine ends every connection that was passed for this display with this lease or an earlier one, control and guest. Once it has answered, no command of that window runs, and nothing more of it goes to Android, even if the client sent it earlier. Android can still finish a request that it had already received.
 
-If you forget the record, the engine ends a window's guest connections when the last control connection for its display closes. A single one that closes is not enough, because an event stream can drop and reconnect. The engine notices a closed event stream only when it next has an event for it. It can't tell the old window from the next one. So if the old one keeps a control connection open, its connections stay, and the next window shares the display with it.
+From then on the engine refuses a record with that lease or an earlier one with result 5. So a request of the old window that you were still working on can't reach the next window's app. A connection that came before the end can't reach the guest either, even if its client had not used it yet.
+
+If you forget the record, the next lease does the same: the first connection with a higher number ends those of the leases before it. The engine also ends a window's guest connections when the last control connection for its display closes. A single one that closes is not enough, because an event stream can drop and reconnect. The engine notices a closed event stream only when it next has an event for it.
 
 #### What a window may do
 

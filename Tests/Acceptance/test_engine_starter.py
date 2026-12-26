@@ -23,6 +23,7 @@ if sys.argv[1:] == ["--features"]:
 import passed
 channel = socket.socket(fileno=0)
 windows = {{}}
+leases = passed.Leases()
 def answer(purpose, connection):
     with connection, connection.makefile("rw") as stream:
         for line in stream:
@@ -30,8 +31,8 @@ def answer(purpose, connection):
             stream.flush()
             if line == "stop\\n":
                 channel.shutdown(socket.SHUT_RDWR)
-while (given := passed.receive(channel)) is not None:
-    (kind, role, display), connection = given
+while (given := passed.receive(channel, leases)) is not None:
+    (kind, role, display), lease, connection = given
     if kind == "end":
         for old in windows.pop(display, []):
             try:
@@ -42,7 +43,7 @@ while (given := passed.receive(channel)) is not None:
         continue
     if role == "window":
         windows.setdefault(display, []).append(connection)
-    threading.Thread(target=answer, args=given, daemon=True).start()
+    threading.Thread(target=answer, args=(given[0], connection), daemon=True).start()
 print("closed", sys.argv[1:], flush=True)
 sys.exit(7)
 """
@@ -76,7 +77,8 @@ class StarterTests(unittest.TestCase):
         with socket.socket(socket.AF_UNIX) as client:
             client.settimeout(20)
             client.connect(str(path))
-            client.sendall(line.encode() + b"\n")
+            if line:
+                client.sendall(line.encode() + b"\n")
             with client.makefile() as replies:
                 return replies.readline().strip()
 
@@ -97,7 +99,7 @@ class StarterTests(unittest.TestCase):
 
     def test_the_end_of_a_lease(self):
         self.start("--window", "3", "--window", "4")
-        self.ask("window-4-end.sock")
+        self.ask("window-4-end.sock", "")
         with socket.socket(socket.AF_UNIX) as old, socket.socket(socket.AF_UNIX) as other:
             for client, display in ((old, 3), (other, 4)):
                 client.settimeout(20)
@@ -136,6 +138,7 @@ class ReceiveTests(unittest.TestCase):
 
     def setUp(self):
         self.channel = passed.Channel()
+        self.leases = passed.Leases()
         for end in (self.channel.socket, self.channel.child):
             self.addCleanup(end.close)
 
@@ -163,21 +166,47 @@ class ReceiveTests(unittest.TestCase):
         sender.sendall(good[:5])
         socket.send_fds(sender, [good[5:]], [theirs.fileno()])
         theirs.close()
-        purpose, connection = passed.receive(self.channel.child)
+        purpose, lease, connection = passed.receive(self.channel.child, self.leases)
+        self.assertEqual(lease, 0)
         self.assertEqual(purpose, ("control", "manager", None))
         self.assertFalse(connection.get_inheritable())
         with open(os.devnull) as null:
-            socket.send_fds(sender, [passed.lease_end(3, 4)], [null.fileno()])
-        sender.sendall(passed.lease_end(0, 4) + passed.lease_end(3, 5))
-        self.assertEqual(passed.receive(self.channel.child), (("end", "window", 3), 5))
+            socket.send_fds(sender, [passed.lease_end(3, 4, 1)], [null.fileno()])
+        sender.sendall(passed.lease_end(0, 4, 1) + passed.lease_end(3, 4, 0) + passed.lease_end(3, 5, 1))
+        self.assertEqual(passed.receive(self.channel.child, self.leases), (("end", "window", 3), 1, 5))
         passed.accept_end(self.channel.child, 5)
         answers = sender.recv(1024)
-        self.assertEqual([answers[at + 1] for at in range(0, len(answers), 16)], [1, 2, 3, 3, 2, 0, 3, 2, 0])
+        self.assertEqual([answers[at + 1] for at in range(0, len(answers), 16)], [1, 2, 3, 3, 2, 0, 3, 2, 2, 0])
         connection.close()
         self.assertEqual(ours.recv(1), b"", "every other copy is closed")
         sender.sendall(good[:15])
         sender.close()
-        self.assertIsNone(passed.receive(self.channel.child))
+        self.assertIsNone(passed.receive(self.channel.child, self.leases))
+
+    def test_a_lease_that_is_over(self):
+        sender, engine = self.channel.socket, self.channel.child
+        ours, theirs = socket.socketpair()
+        self.addCleanup(ours.close)
+        self.addCleanup(theirs.close)
+
+        def send(lease):
+            socket.send_fds(sender, [passed.record("guest", "window", 3, 9, lease)], [theirs.fileno()])
+
+        send(0)
+        send(2)
+        purpose, lease, connection = passed.receive(engine, self.leases)
+        connection.close()
+        self.assertEqual((purpose, lease), (("guest", "window", 3), 2))
+        sender.sendall(passed.lease_end(3, 9, 2))
+        passed.receive(engine, self.leases)
+        passed.accept_end(engine, 9)
+        for lease in (1, 2, 3):
+            send(lease)
+        _, lease, connection = passed.receive(engine, self.leases)
+        connection.close()
+        self.assertEqual(lease, 3)
+        answers = sender.recv(1024)
+        self.assertEqual([answers[at + 1] for at in range(0, len(answers), 16)], [2, 0, 0, 5, 5, 0])
 
 
 if __name__ == "__main__":

@@ -86,7 +86,7 @@
   "connections": {
     "status": "admission", "feature": "passed-connections", "flag": "--connections-stdin",
     "version": 1, "bytes": 16, "descriptors": 1, "byteOrder": "little",
-    "record": {"version": [0, 1], "kind": [1, 1], "role": [2, 1], "display": [3, 1], "reserved": [4, 4], "id": [8, 8]},
+    "record": {"version": [0, 1], "kind": [1, 1], "role": [2, 1], "display": [3, 1], "lease": [4, 4], "id": [8, 8]},
     "answer": {"version": [0, 1], "result": [1, 1], "reserved": [2, 6], "id": [8, 8]},
     "kinds": {"control": 1, "guest": 2},
     "leaseEnd": {"kind": 3, "role": "window", "first": 1, "last": 15, "descriptors": 0},
@@ -98,7 +98,7 @@
       "guest manager": {"none": true},
       "guest window": {"first": 1, "last": 15, "none": false}
     },
-    "results": {"accepted": 0, "bad-version": 1, "bad-fields": 2, "bad-descriptor": 3, "no-resources": 4},
+    "results": {"accepted": 0, "bad-version": 1, "bad-fields": 2, "bad-descriptor": 3, "no-resources": 4, "lease-over": 5},
     "guestPorts": {"manager": 5701, "window": 5702},
     "firstGuestByte": {"window": "display"},
     "windowCommands": {

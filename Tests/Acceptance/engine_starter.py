@@ -3,7 +3,8 @@ sockets for the test tools in its private runtime folder.
 
     python3 -B Tests/Acceptance/engine_starter.py --window 3 -- avo-vmm cuttlefish IMAGES --runtime DIR ...
 
-A connection to `window-3-end.sock` ends the lease of display 3.
+A connection to `window-3-end.sock` ends the lease of display 3. The next
+connection to one of its sockets begins a new one.
 
 This is for tests. Any program of the same user can use these sockets.
 """
@@ -50,6 +51,7 @@ def private(folder):
 
 def serve(channel, engine, listeners):
     """Hand every accepted connection over until the engine ends."""
+    leases = {}
     with selectors.DefaultSelector() as selector:
         selector.register(channel.socket, selectors.EVENT_READ)
         for listener, purpose in listeners:
@@ -60,11 +62,14 @@ def serve(channel, engine, listeners):
                     return  # Only an answer or the end comes here, and no answer is due.
                 connection, _ = key.fileobj.accept()
                 with connection:
-                    if key.data[0] == "end":
-                        result = channel.end_lease(key.data[2])
+                    kind, role, display = key.data
+                    lease = leases.setdefault(display, 1) if role == "window" else 0
+                    if kind == "end":
+                        result = channel.end_lease(display, lease)
+                        leases[display] += 1
                         connection.sendall(result.encode() + b"\n")
                     else:
-                        result = channel.give(connection, *key.data)
+                        result = channel.give(connection, *key.data, lease)
                 if result != "accepted":
                     print(f"engine_starter: {' '.join(map(str, key.data))}: {result}", file=sys.stderr)
 

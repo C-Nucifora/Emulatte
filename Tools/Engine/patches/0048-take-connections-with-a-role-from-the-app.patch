@@ -4,15 +4,15 @@ Date: Sat, 26 Dec 2026 10:32:27 +0000
 Subject: [PATCH] take connections with a role from the app
 
 ---
- engine/hvf/vmm/src/control.rs                 | 331 +++++++--
+ engine/hvf/vmm/src/control.rs                 | 331 ++++++--
  engine/hvf/vmm/src/cuttlefish.rs              |  39 +-
  engine/hvf/vmm/src/features.rs                |   4 +-
  engine/hvf/vmm/src/main.rs                    |  17 +-
- engine/hvf/vmm/src/passed.rs                  | 477 +++++++++++++
- engine/hvf/vmm/src/passed/tests.rs            | 647 ++++++++++++++++++
+ engine/hvf/vmm/src/passed.rs                  | 536 +++++++++++++
+ engine/hvf/vmm/src/passed/tests.rs            | 715 ++++++++++++++++++
  .../hvf/vmm/src/virtio/gpu/surfaces/real.rs   |   3 +-
  engine/hvf/vmm/src/virtio/vsock.rs            | 261 +++++--
- 8 files changed, 1655 insertions(+), 124 deletions(-)
+ 8 files changed, 1782 insertions(+), 124 deletions(-)
  create mode 100644 engine/hvf/vmm/src/passed.rs
  create mode 100644 engine/hvf/vmm/src/passed/tests.rs
 
@@ -703,10 +703,10 @@ index 57b25901315443eab6b3a97bbe898005305201ad..31e5db86d7a05854f367787cf2a67a47
          assert_eq!(parse(&args(&["--refresh-rate", "120"])).unwrap().refresh_rate, 120);
 diff --git a/engine/hvf/vmm/src/passed.rs b/engine/hvf/vmm/src/passed.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..3365c0828c0ac7334857f4120958a5d1f5fd6039
+index 0000000000000000000000000000000000000000..fe5178a1efdf532c1c2457de9a924853a38d37cd
 --- /dev/null
 +++ b/engine/hvf/vmm/src/passed.rs
-@@ -0,0 +1,477 @@
+@@ -0,0 +1,536 @@
 +//! Connections that the app hands the engine (`--connections-stdin`). A named
 +//! socket serves any program of the same user, and the kernel cannot say for
 +//! sure who connected to one. So the app makes a socket pair for each
@@ -722,7 +722,7 @@ index 0000000000000000000000000000000000000000..3365c0828c0ac7334857f4120958a5d1
 +//! | 1      | 1    | kind     | 1 control, 2 guest, 3 lease ended           |
 +//! | 2      | 1    | role     | 1 manager, 2 window                         |
 +//! | 3      | 1    | display  | window 1 to 15, manager 255                 |
-+//! | 4      | 4    | reserved | 0                                           |
++//! | 4      | 4    | lease    | window: the lease's number, manager 0       |
 +//! | 8      | 8    | id       | the app's, not 0                            |
 +//!
 +//! Each gets 16 bytes back: version, result, six zero bytes and the id. The
@@ -733,9 +733,14 @@ index 0000000000000000000000000000000000000000..3365c0828c0ac7334857f4120958a5d1
 +//! change it.
 +//!
 +//! Kind 3 has no descriptor. It has the window role and a display from 1 to
-+//! 15, and ends every connection that came for a window of that display. The
-+//! app sends it when a window's lease ends and passes nothing for the next
-+//! window there before the answer: by then nothing of the old one runs.
++//! 15, and ends every connection that came with that lease or an earlier one
++//! of the display. The app sends it when a window's lease ends. Once it is
++//! answered, nothing of the old window runs.
++//!
++//! Each lease of a display has a higher number than the one before, chosen by
++//! the app. A record with a lease that is over is refused, so a request of the
++//! old window that the app was still working on cannot reach the next one's
++//! display. One with a new lease ends the one before.
 +//!
 +//! When the channel ends, every connection that came over it ends,
 +//! and Android powers off.
@@ -774,6 +779,7 @@ index 0000000000000000000000000000000000000000..3365c0828c0ac7334857f4120958a5d1
 +const BAD_FIELDS: u8 = 2;
 +const BAD_DESCRIPTOR: u8 = 3;
 +const NO_RESOURCES: u8 = 4;
++const LEASE_OVER: u8 = 5;
 +
 +/// What a control connection may do.
 +#[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -821,12 +827,48 @@ index 0000000000000000000000000000000000000000..3365c0828c0ac7334857f4120958a5d1
 +    Guest(To),
 +}
 +
++impl Purpose {
++    /// The display, for a window's.
++    fn window(&self) -> Option<u8> {
++        match *self {
++            Purpose::Control(Role::Window(display)) | Purpose::Guest(To::Window(display)) => Some(display),
++            _ => None,
++        }
++    }
++}
++
 +/// What a record asks for.
 +#[derive(Debug, PartialEq, Eq)]
 +enum Request {
 +    Connect(Purpose),
 +    /// The window for this display lost its lease.
 +    End(u8),
++}
++
++/// The newest lease of each display that the engine heard of, and whether it
++/// is over. Those before it are.
++#[derive(Default)]
++struct Leases([(u32, bool); DISPLAYS as usize]);
++
++impl Leases {
++    fn is_over(&self, display: u8, lease: u32) -> bool {
++        let (newest, over) = self.0[display as usize];
++        lease < newest || lease == newest && over
++    }
++
++    /// `lease` ended, and those before it. A later one is not affected.
++    fn end(&mut self, display: u8, lease: u32) {
++        let newest = &mut self.0[display as usize];
++        if lease >= newest.0 {
++            *newest = (lease, true);
++        }
++    }
++
++    /// `lease` has a connection. Whether an earlier one is over by that.
++    fn begin(&mut self, display: u8, lease: u32) -> bool {
++        let newest = &mut self.0[display as usize];
++        lease > std::mem::replace(newest, (lease, false)).0
++    }
 +}
 +
 +/// None if the fields do not go together.
@@ -847,8 +889,8 @@ index 0000000000000000000000000000000000000000..3365c0828c0ac7334857f4120958a5d1
 +    /// Shared, so that whoever ends it needs no descriptor to spare.
 +    stream: Arc<UnixStream>,
 +    gate: Arc<Gate>,
-+    /// The display, for a window's.
-+    window: Option<u8>,
++    /// The display and the lease, for a window's.
++    window: Option<(u8, u32)>,
 +    control: bool,
 +    /// Whoever serves it has not let go of it yet.
 +    ended: bool,
@@ -882,15 +924,11 @@ index 0000000000000000000000000000000000000000..3365c0828c0ac7334857f4120958a5d1
 +
 +impl Open {
 +    /// The ticket goes wherever the connection does.
-+    fn admit(&self, stream: &UnixStream, purpose: &Purpose) -> std::io::Result<Ticket> {
++    fn admit(&self, stream: &UnixStream, purpose: &Purpose, lease: u32) -> std::io::Result<Ticket> {
 +        static NEXT: AtomicU64 = AtomicU64::new(1);
 +        let number = NEXT.fetch_add(1, Ordering::Relaxed);
-+        let (window, control) = match *purpose {
-+            Purpose::Control(Role::Window(display)) => (Some(display), true),
-+            Purpose::Guest(To::Window(display)) => (Some(display), false),
-+            Purpose::Control(_) => (None, true),
-+            Purpose::Guest(_) => (None, false),
-+        };
++        let window = purpose.window().map(|display| (display, lease));
++        let control = matches!(purpose, Purpose::Control(_));
 +        let gate = Arc::new(Gate::default());
 +        let passed = Passed { stream: Arc::new(stream.try_clone()?), gate: gate.clone(), window, control, ended: false };
 +        self.0.lock().unwrap().insert(number, passed);
@@ -900,7 +938,7 @@ index 0000000000000000000000000000000000000000..3365c0828c0ac7334857f4120958a5d1
 +    /// Whether there is room for one more, with at most `most` of them all.
 +    fn has_room(&self, purpose: &Purpose, most: usize) -> bool {
 +        let open = self.0.lock().unwrap();
-+        let guests = |display| open.values().filter(|passed| !passed.control && !passed.ended && passed.window == Some(display)).count();
++        let guests = |display| open.values().filter(|passed| !passed.control && !passed.ended && passed.window.is_some_and(|(of, _)| of == display)).count();
 +        open.len() < most && !matches!(*purpose, Purpose::Guest(To::Window(display)) if guests(display) >= WINDOW_GUESTS)
 +    }
 +
@@ -960,7 +998,7 @@ index 0000000000000000000000000000000000000000..3365c0828c0ac7334857f4120958a5d1
 +impl Ticket {
 +    /// Of a window's guest connection.
 +    pub fn of_a_window(stream: &UnixStream, display: u8) -> Ticket {
-+        Open::default().admit(stream, &Purpose::Guest(To::Window(display))).unwrap()
++        Open::default().admit(stream, &Purpose::Guest(To::Window(display)), 1).unwrap()
 +    }
 +}
 +
@@ -1061,11 +1099,12 @@ index 0000000000000000000000000000000000000000..3365c0828c0ac7334857f4120958a5d1
 +/// Answers records until the channel ends, then ends its connections.
 +fn serve(channel: &UnixStream, most: usize, hand_over: impl Fn(Purpose, UnixStream, Ticket) -> std::io::Result<()>) {
 +    let open = Open::default();
++    let mut leases = Leases::default();
 +    while let Some(parcel) = receive(channel) {
 +        let mut answer = [0; RECORD];
 +        answer[0] = VERSION;
 +        answer[8..].copy_from_slice(&parcel.record[8..]);
-+        answer[1] = match admit(parcel, &open, most, &hand_over) {
++        answer[1] = match admit(parcel, &open, &mut leases, most, &hand_over) {
 +            Ok(()) => ACCEPTED,
 +            Err(result) => result,
 +        };
@@ -1080,6 +1119,7 @@ index 0000000000000000000000000000000000000000..3365c0828c0ac7334857f4120958a5d1
 +fn admit(
 +    parcel: Parcel,
 +    open: &Open,
++    leases: &mut Leases,
 +    most: usize,
 +    hand_over: &impl Fn(Purpose, UnixStream, Ticket) -> std::io::Result<()>,
 +) -> Result<(), u8> {
@@ -1087,8 +1127,16 @@ index 0000000000000000000000000000000000000000..3365c0828c0ac7334857f4120958a5d1
 +    if version != VERSION {
 +        return Err(BAD_VERSION);
 +    }
-+    let (reserved, id) = rest.split_at(4);
-+    let request = request(kind, role, display).filter(|_| reserved == [0; 4] && id != [0; 8]).ok_or(BAD_FIELDS)?;
++    let ([l0, l1, l2, l3], id) = rest.split_first_chunk::<4>().unwrap();
++    let lease = u32::from_le_bytes([*l0, *l1, *l2, *l3]);
++    let request = request(kind, role, display).ok_or(BAD_FIELDS)?;
++    let window = match &request {
++        Request::Connect(purpose) => purpose.window(),
++        Request::End(display) => Some(*display),
++    };
++    if window.is_some() != (lease != 0) || id == [0; 8] {
++        return Err(BAD_FIELDS);
++    }
 +    if parcel.lost {
 +        return Err(NO_RESOURCES);
 +    }
@@ -1096,16 +1144,27 @@ index 0000000000000000000000000000000000000000..3365c0828c0ac7334857f4120958a5d1
 +        Request::Connect(purpose) => purpose,
 +        Request::End(_) if !parcel.descriptors.is_empty() => return Err(BAD_DESCRIPTOR),
 +        Request::End(display) => {
-+            open.end(|passed| passed.window == Some(display));
++            leases.end(display, lease);
++            open.end(|passed| passed.window.is_some_and(|(of, other)| of == display && other <= lease));
 +            return Ok(());
 +        }
 +    };
 +    let [descriptor] = <[OwnedFd; 1]>::try_from(parcel.descriptors).map_err(|_| BAD_DESCRIPTOR)?;
 +    let stream = unix_stream(descriptor).ok_or(BAD_DESCRIPTOR)?;
++    if let Some(display) = window {
++        if leases.is_over(display, lease) {
++            return Err(LEASE_OVER);
++        }
++        // The app gave the display to another window, and may have forgotten to
++        // say that the last one's lease ended.
++        if leases.begin(display, lease) {
++            open.end(|passed| passed.window.is_some_and(|(of, other)| of == display && other < lease));
++        }
++    }
 +    if !open.has_room(&purpose, most) {
 +        return Err(NO_RESOURCES);
 +    }
-+    let ready = stream.set_nonblocking(false).and_then(|()| open.admit(&stream, &purpose));
++    let ready = stream.set_nonblocking(false).and_then(|()| open.admit(&stream, &purpose, lease));
 +    ready.and_then(|ticket| hand_over(purpose, stream, ticket)).map_err(|_| NO_RESOURCES)
 +}
 +
@@ -1186,10 +1245,10 @@ index 0000000000000000000000000000000000000000..3365c0828c0ac7334857f4120958a5d1
 +mod tests;
 diff --git a/engine/hvf/vmm/src/passed/tests.rs b/engine/hvf/vmm/src/passed/tests.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..ae460c5352f904dffd4aedb759563954057ca016
+index 0000000000000000000000000000000000000000..e9009abc34c84f7ffc9719856a03060aa2ddba65
 --- /dev/null
 +++ b/engine/hvf/vmm/src/passed/tests.rs
-@@ -0,0 +1,647 @@
+@@ -0,0 +1,715 @@
 +use super::*;
 +use std::io::{Read, Write};
 +use std::os::unix::net::UnixDatagram;
@@ -1200,8 +1259,14 @@ index 0000000000000000000000000000000000000000..ae460c5352f904dffd4aedb759563954
 +
 +const LONG: Duration = Duration::from_secs(10);
 +
++/// Of a display's first lease.
 +fn record(kind: u8, role: u8, display: u8, id: u64) -> [u8; RECORD] {
++    leased(kind, role, display, (role == 2) as u32, id)
++}
++
++fn leased(kind: u8, role: u8, display: u8, lease: u32, id: u64) -> [u8; RECORD] {
 +    let mut record = [0; RECORD];
++    record[4..8].copy_from_slice(&lease.to_le_bytes());
 +    record[..4].copy_from_slice(&[VERSION, kind, role, display]);
 +    record[8..].copy_from_slice(&id.to_le_bytes());
 +    record
@@ -1402,8 +1467,11 @@ index 0000000000000000000000000000000000000000..ae460c5352f904dffd4aedb759563954
 +        (record(2, 2, 0, 5), BAD_FIELDS),
 +        (record(2, 2, 16, 5), BAD_FIELDS),
 +        (record(2, 2, 255, 5), BAD_FIELDS), // nor a guest connection
-+        (with(4, 1), BAD_FIELDS),
++        (with(4, 1), BAD_FIELDS), // a manager with a lease
 +        (with(7, 1), BAD_FIELDS),
++        (leased(1, 2, 1, 0, 5), BAD_FIELDS), // a window without one
++        (leased(2, 2, 1, 0, 5), BAD_FIELDS),
++        (leased(3, 2, 1, 0, 5), BAD_FIELDS),
 +        (with(8, 0), BAD_FIELDS), // no id
 +    ] {
 +        let (result, ours, handed) = app.pass(record);
@@ -1538,12 +1606,62 @@ index 0000000000000000000000000000000000000000..ae460c5352f904dffd4aedb759563954
 +    }
 +    // The next window has no control connection yet when the engine lets go of
 +    // the old one's.
-+    let next = [pass(2, 2, 3)];
++    let (result, ours, handed) = app.pass(leased(2, 2, 3, 2, 1));
++    assert_eq!(result, ACCEPTED);
++    let next = [(ours, handed.unwrap())];
 +    drop(old);
 +    for (ours, (_, _, ticket)) in others.iter().chain(&next) {
 +        assert!(is_open(ours) && !ticket.is_ended());
 +    }
 +    end(9); // nobody
++}
++
++#[test]
++fn a_window_whose_lease_ended_gets_no_new_connection() {
++    let app = App::new(16);
++    let pass = |kind, display, lease| app.pass(leased(kind, 2, display, lease, 1));
++    let end = |display, lease| {
++        send(&app.channel, &leased(3, 2, display, lease, 8), &[]);
++        assert_eq!(app.answer(), (ACCEPTED, 8));
++    };
++    let refused = |(result, ours, handed): (u8, UnixStream, Option<Handed>)| {
++        assert_eq!(result, LEASE_OVER);
++        assert!(handed.is_none() && ended(&ours));
++    };
++    let _old = [pass(1, 3, 5), pass(2, 3, 5)];
++    end(3, 5);
++    // The app was still working on requests of the old window. They come after
++    // the end, before there is a next window and once there is one.
++    for kind in [1, 2] {
++        refused(pass(kind, 3, 5));
++        refused(pass(kind, 3, 4));
++    }
++    let next = pass(2, 3, 6);
++    assert_eq!(next.0, ACCEPTED);
++    refused(pass(2, 3, 5));
++    // Nor does a late or repeated end of the old one touch the next.
++    end(3, 5);
++    end(3, 1);
++    assert!(is_open(&next.1) && !next.2.as_ref().unwrap().2.is_ended());
++    assert_eq!(pass(1, 3, 6).0, ACCEPTED);
++
++    // The app forgot the end: the next lease is one, even while the old window
++    // keeps its control connection open.
++    let kept = [pass(1, 4, 1), pass(2, 4, 1)];
++    let next = pass(2, 4, 2);
++    assert_eq!(next.0, ACCEPTED);
++    for (_, ours, handed) in &kept {
++        assert!(ended(ours) && handed.as_ref().unwrap().2.is_ended());
++    }
++    refused(pass(2, 4, 1));
++    assert!(is_open(&next.1));
++
++    // A lease can end before it had a connection. Another display's are its own.
++    end(5, 9);
++    refused(pass(1, 5, 9));
++    assert_eq!(pass(1, 6, 1).0, ACCEPTED);
++    end(6, u32::MAX);
++    refused(pass(1, 6, u32::MAX));
 +}
 +
 +/// For an app that forgets to say it.
@@ -1615,7 +1733,7 @@ index 0000000000000000000000000000000000000000..ae460c5352f904dffd4aedb759563954
 +    // not let go of the old one's yet.
 +    send(&app.channel, &record(3, 2, 3, 8), &[]);
 +    assert_eq!(app.answer(), (ACCEPTED, 8));
-+    let next: Vec<_> = (0..32).map(|_| pass(2, 2, 3)).collect();
++    let next: Vec<_> = (0..32).map(|_| app.pass(leased(2, 2, 3, 2, 1))).collect();
 +    assert!(next.iter().all(|(result, ..)| *result == ACCEPTED));
 +}
 +
@@ -1692,7 +1810,13 @@ index 0000000000000000000000000000000000000000..ae460c5352f904dffd4aedb759563954
 +    assert_eq!(most_connections(), 32, "what such a process starts with");
 +    crate::raise_file_limit();
 +    let most = most_connections();
-+    println!("room for {most}");
++    // SAFETY: as above.
++    let files = unsafe {
++        let mut files: libc::rlimit = zeroed();
++        libc::getrlimit(libc::RLIMIT_NOFILE, &mut files);
++        files.rlim_cur
++    };
++    println!("[256 files at start, {files} after it, room for {most}]");
 +    // Every window with three control and three guest connections, and the
 +    // manager with ten of its own. All stay open.
 +    let app = App::new(most);
@@ -1714,6 +1838,9 @@ index 0000000000000000000000000000000000000000..ae460c5352f904dffd4aedb759563954
 +    let output = child("passed::tests::started_from_finder", "finder", Stdio::null()).wait_with_output().unwrap();
 +    let output = String::from_utf8_lossy(&output.stdout).into_owned();
 +    assert!(output.contains("all accepted"), "{output}");
++    // Written past the harness, which hides what a test that passes prints.
++    let numbers = output.split(['[', ']']).nth(1).unwrap_or(&output);
++    let _ = writeln!(std::io::stderr(), "started from Finder: {numbers}");
 +}
 +
 +/// Runs in a process of its own, below.
