@@ -61,7 +61,9 @@ final class Installer {
     }
 
     /** Returns only once the package is installed. */
-    void install(JSONObject request, FileInputStream body) throws RequestException, IOException {
+    void install(JSONObject request, FileInputStream body, OutputStream out)
+            throws RequestException, IOException {
+        AppPackages.requireUnlocked(mContext);
         String packageName = RequestHandler.requireString(request, "package");
         Arguments.packageName(packageName);
         List<Part> parts = parseParts(request);
@@ -87,7 +89,8 @@ final class Installer {
                         receiver, new IntentFilter(action), Context.RECEIVER_NOT_EXPORTED);
                 try {
                     writeAndCommit(sessionId, parts, body, status.getIntentSender());
-                    awaitInstalled(statuses, packageName, body.getFD());
+                    awaitInstalled(statuses, packageName, body.getFD(),
+                            request.optBoolean("installPrompt") ? out : null);
                     installed = true;
                 } finally {
                     mContext.unregisterReceiver(receiver);
@@ -159,6 +162,7 @@ final class Installer {
                 }
             }
             requireConnected(body.getFD());
+            AppPackages.requireUnlocked(mContext);
             session.commit(status);
         }
     }
@@ -185,7 +189,7 @@ final class Installer {
     }
 
     private void awaitInstalled(BlockingQueue<Intent> statuses, String packageName,
-            FileDescriptor connection) throws RequestException, IOException {
+            FileDescriptor connection, OutputStream promptEvents) throws RequestException, IOException {
         while (true) {
             Intent result;
             try {
@@ -196,20 +200,27 @@ final class Installer {
                 throw new RequestException("interrupted while waiting for the installer");
             }
             if (result == null) {
+                AppPackages.requireUnlocked(mContext);
                 requireConnected(connection);
                 continue;
             }
             int status = result.getIntExtra(
                     PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
             if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+                AppPackages.requireUnlocked(mContext);
                 showPrompt(result.getParcelableExtra(Intent.EXTRA_INTENT, Intent.class), connection);
+                if (promptEvents != null) {
+                    Wire.writeReply(promptEvents, "{\"v\":1,\"ok\":true,\"event\":\"installPrompt\"}");
+                    promptEvents = null;
+                }
             } else if (status == PackageInstaller.STATUS_SUCCESS) {
                 Log.i(TAG, "installed " + packageName);
                 return;
             } else {
                 String detail = result.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
                 throw new RequestException("install " + describe(status)
-                        + (detail == null ? "" : ": " + detail));
+                        + (detail == null ? "" : ": " + detail),
+                        status == PackageInstaller.STATUS_FAILURE_ABORTED ? "aborted" : null);
             }
         }
     }

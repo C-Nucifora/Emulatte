@@ -110,8 +110,8 @@ While a `clipboard.watch` connection is open, the guest sends newly copied plain
 
 | Requirement | Operations |
 | --- | --- |
-| Service running, with no further lock check | `image.info`, `list`, `displays`, `displays.watch`, `display.density`, `icon`, `app.info`, `install`, `notifications.status`, `notifications.request`, `a11y.status`, `a11y.connect`, `clock.set`, `host.state`, `location.set`, `shutdown`, connecting with `text.attach` |
-| User 0 in the foreground and unlocked | `launch`, `uninstall`, `app.stop`, `app.settings`, `app.clear.request`, `settings.open`, `clipboard.get`, `clipboard.set`, `clipboard.watch` events, `file.import`, `file.export`, `diagnostics.log`, `obb.list`, `obb.import`, `obb.remove`, `content.offer`, Mac folder access, `notifications.open`, `notifications.dismiss`, `a11y.action`, the content of notifications and accessibility snapshots, and typing or hearing about an editor through `text.attach` |
+| Service running, with no further lock check | `image.info`, `list`, `displays`, `displays.watch`, `display.density`, `icon`, `app.info`, `notifications.status`, `notifications.request`, `a11y.status`, `a11y.connect`, `clock.set`, `host.state`, `location.set`, `shutdown`, connecting with `text.attach` |
+| User 0 in the foreground and unlocked | `launch`, `install`, `uninstall`, `app.stop`, `app.settings`, `app.clear.request`, `settings.open`, `clipboard.get`, `clipboard.set`, `clipboard.watch` events, `file.import`, `file.export`, `diagnostics.log`, `obb.list`, `obb.import`, `obb.remove`, `content.offer`, Mac folder access, `notifications.open`, `notifications.dismiss`, `a11y.action`, the content of notifications and accessibility snapshots, and typing or hearing about an editor through `text.attach` |
 
 The service blocks sharing in three cases.
 
@@ -143,14 +143,14 @@ Do not half-close a connection during an operation. The guest treats it as a dis
 
 | `op` | Request fields | Success reply fields |
 | --- | --- | --- |
-| `list` | none | `sdk`, `apps` as `{package, activity, label, category, system, versionName, versionCode}` |
+| `list` | none | `sdk`, optional `installPrompt`, `apps` as `{package, activity, label, category, system, versionName, versionCode}` |
 | `image.info` | none | `image` with the fields under [Image identity](#image-identity) |
 | `displays` | none | `displays` as `{id, uniqueID, width, height, port, rotation, density}` |
 | `displays.watch` | none | event stream |
 | `display.density` | `display`, `port`, `density` | none |
 | `launch` | `package`, `activity`, `display` | none |
 | `icon` | `package`, optional `size` | `png`, a square PNG in Base64, and `adaptive` |
-| `install` | `package`, `parts` as `{name, size}`, then raw bytes | none |
+| `install` | `package`, `parts` as `{name, size}`, optional `installPrompt`, then raw bytes | optional prompt event before the final reply |
 | `uninstall` | `package` | none |
 | `app.info` | `package` | see [App details](#app-details) |
 | `app.stop` | `package` | none |
@@ -280,7 +280,11 @@ The other fields are strings, including `sdk`. A missing property gives an empty
 - `parts` is non-empty. Each `name` is a unique, plain `.apk` file name matching `[A-Za-z0-9_][A-Za-z0-9._-]*\.apk`. Each `size` is positive.
 - Send each part's bytes in array order, straight after the JSON frame.
 
-The guest uses a full-install session with the expected package name and requires user action. On Android 17, committing the session can first ask the user to allow this source, for this session only. Installation still needs confirmation. The guest opens each prompt Android sends on display 0, in a new task, so a cancelled session's prompt is not reused. It replies after installation finishes. There is no deadline or progress frame.
+The guest uses a full-install session with the expected package name and requires user action. On Android 17, committing the session can first ask the user to allow this source, for this session only. Installation still needs confirmation. The guest opens each prompt Android sends on display 0, in a new task, so a cancelled session's prompt is not reused. The final reply comes after installation finishes. There is no decision deadline.
+
+When `list` advertises `installPrompt: true`, the Mac can include `installPrompt: true` in the install request. After opening the first prompt the guest then sends `{"v":1,"ok":true,"event":"installPrompt"}` before the final reply. This event does not confirm installation.
+
+The guest checks for a lock before starting, before commit, before opening each prompt and while waiting. A lock ends the attempt with code `locked`. Android reports a cancelled installation with code `aborted`.
 
 Close the connection to cancel. `requireConnected` checks the connection before commit, before opening a prompt and about once a second while waiting. If it finds the connection closed, or unexpected bytes after the last APK, the guest abandons the session.
 
