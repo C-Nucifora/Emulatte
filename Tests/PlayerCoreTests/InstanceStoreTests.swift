@@ -398,13 +398,16 @@ struct InstanceStoreTests {
           engine.waitUntilExit()
         }
         try #require(ready.fileHandleForReading.readData(ofLength: 1) == Data("1".utf8))
-        for held in [nil, false] {
-          #expect(throws: PlayerError.self) {
-            try store.remove(entry, state: { InstanceState(kind: .confirmed, held: held) }) { _ in
+        let old = try InstanceState.forRemoval(.init(
+          status: 81, output: "", errors: "error: instance: old-layout: cannot open"))
+        for state in [old, InstanceState(kind: .confirmed), InstanceState(kind: .confirmed, held: false)] {
+          let error = #expect(throws: PlayerError.self) {
+            try store.remove(entry, state: { state }) { _ in
               Issue.record("Moved the engine’s open disks")
               return nil
             }
           }
+          #expect(error?.message == InstanceStore.engineBusy.message)
         }
         #expect(throws: PlayerError.self) { try store.setAside(entry.folder) }
         #expect(entry.stillPresent())
@@ -625,6 +628,23 @@ struct InstanceStoreTests {
       #expect(!store.setting("localNetwork", of: id, fallback: false))
       #expect(throws: PlayerError.self) { try store.record(of: id) }
       #expect(!FileManager.default.fileExists(atPath: folder.appending(path: InstanceRecord.fileName).path))
+      let saved = folder.appending(path: InstanceRecord.setAsideName)
+      let bytes = try Data(contentsOf: saved)
+      var before = stat()
+      try #require(lstat(saved.path, &before) == 0)
+      let destination = store.support.appending(path: "Trash")
+      try store.remove(entry, state: { InstanceState(kind: .oldLayout) }) { target in
+        try FileManager.default.moveItem(at: target, to: destination)
+        return destination
+      }
+      let kept = destination.appending(path: InstanceRecord.setAsideName)
+      var after = stat()
+      try #require(lstat(kept.path, &after) == 0)
+      #expect(before.st_ino == after.st_ino && before.st_dev == after.st_dev)
+      #expect(try Data(contentsOf: kept) == bytes)
+      #expect(try Set(FileManager.default.contentsOfDirectory(atPath: destination.path)) == [
+        InstanceRecord.setAsideName, InstanceLock.fileName,
+      ])
     }
   }
 
@@ -684,7 +704,8 @@ struct InstanceStoreTests {
       let record = try store.create(release: nil)
       try store.save(true, as: "camera", of: record.id)
       let entry = try #require(store.entries().first)
-      for line in ["state=none held=yes", InstanceStateTests.pending(attempts: 0), "state=future"] {
+      for line in ["state=none held=yes", "state=old-layout held=yes",
+                   InstanceStateTests.pending(attempts: 0), "state=future"] {
         let state = try InstanceState(line: line)
         #expect(throws: PlayerError.self) {
           try store.remove(entry, state: { state }) { _ in
