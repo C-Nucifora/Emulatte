@@ -5,7 +5,7 @@ import Foundation
 struct GuestLink: Sendable, CustomStringConvertible, CustomReflectable {
   static let byteLimit = 8192
   let address: String
-  /// ASCII destination for review, including any nondefault port.
+  /// Show the scheme alongside this ASCII host and any nondefault port for review.
   let host: String
   let isWeb: Bool
   var description: String { "<link>" }
@@ -89,13 +89,14 @@ struct GuestLink: Sendable, CustomStringConvertible, CustomReflectable {
 
   // A name outside this set can still resolve to loopback. Validation never queries DNS.
   private static let localNames: Set<String> = [
-    "localhost", "ip6-localhost", "ip6-loopback", "localhost6", "localhost.localdomain",
+    "localhost", "ip6-localhost", "ip6-loopback", "localhost4", "localhost6",
+    "localhost.localdomain", "localhost6.localdomain6",
   ]
 
   private static let ambiguous = CharacterSet(charactersIn: "ßς\u{115f}\u{1160}\u{17b4}\u{17b5}\u{3164}\u{ffa0}")
 
   private static func asciiHost(_ input: String) -> String? {
-    // IDNA versions disagree on these mappings. Never let the two systems choose different sites.
+    // Either side may refuse a Unicode name. Reject known conflicting IDNA mappings.
     let name = input.lowercased().precomposedStringWithCanonicalMapping
     guard !name.isEmpty, name.rangeOfCharacter(from: ambiguous) == nil,
       name.wholeMatch(of: /[\p{L}\p{M}\p{Nd}.\-]+/) != nil else { return nil }

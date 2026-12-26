@@ -125,3 +125,5 @@ web	example.org:8443	https://example.org:08443/
 web	example.org	https://example.org:0443/
 web	example.org	http://example.org:080/
 app	example.org:443	game://example.org:0443/
+reject	-	http://localhost4:8080/
+reject	-	https://LOCALHOST6.localdomain6/
