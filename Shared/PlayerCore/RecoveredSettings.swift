@@ -13,6 +13,61 @@ import Synchronization
 package enum RecoveredSettings {
   package typealias Notice = @Sendable (String, URL) -> Void
   private static let notify = Mutex<Notice?>(nil)
+
+  private struct Setting: Hashable {
+    let support: String
+    let record: String
+  }
+
+  private struct Cause: Equatable {
+    let path: String
+    let domain: String
+    let code: Int
+  }
+
+  private static let failures = Mutex<[Setting: Cause]>([:])
+  private final class Action: Sendable {
+    let reported = Mutex(false)
+  }
+  @TaskLocal private static var action: Action?
+
+  /// A switch may read, validate and write the same preference. Nested work
+  /// belongs to that click. Automatic refreshes only report a changed failure.
+  package static func withUserAction<T>(_ body: () throws -> T) rethrows -> T {
+    if action != nil { return try body() }
+    return try $action.withValue(Action(), operation: body)
+  }
+
+  fileprivate static func resolved(_ record: String, in support: URL) {
+    failures.withLock { $0[Setting(support: support.path, record: record)] = nil }
+  }
+
+  private static func report(
+    _ message: String, at file: URL, record: String, support: URL, error: (any Error)? = nil
+  ) {
+    let key = Setting(support: support.path, record: record)
+    let changed = failures.withLock { previous in
+      guard let error else {
+        previous[key] = nil
+        return true
+      }
+      // Free space can fluctuate on every read. The cause stays the same.
+      let reason = error as NSError
+      let cause = Cause(path: file.path, domain: reason.domain, code: reason.code)
+      return previous.updateValue(cause, forKey: key) != cause
+    }
+    if let action {
+      guard action.reported.withLock({ reported in
+        defer { reported = true }
+        return !reported
+      }) else { return }
+    } else if !changed { return }
+    let handler = notify.withLock { $0 }
+    handler?(message, file)
+  }
+
+  private static let keepCopy =
+    " Emulatte manages these copies. Move any copy you want to keep out of Recovered Settings."
   // Removal waits for writers in this process. Launchers have separate locks
   // in memory, so both removal checks still look for copies that arrived late.
   private static let removals = Mutex<[String: Int]>([:])
@@ -36,17 +91,20 @@ package enum RecoveredSettings {
     }
   }
 
-  private enum RecoveryError: LocalizedError {
+  enum RecoveryError: LocalizedError {
     case space(Int), verification, removing
 
     var errorDescription: String? {
       switch self {
       case .space(let missing):
-        "Free at least \(missing.formatted()) more bytes to save this setting and leave 1 GiB available."
+        let gb = missing >= 1_000_000_000
+        let unit = gb ? 1_000_000_000 : 1_000_000
+        let amount = (missing - 1) / unit + 1
+        return "Free at least \(amount.formatted()) \(gb ? "GB" : "MB") more to save this setting and leave 1 GiB available."
       case .verification:
-        "Emulatte couldn’t verify the copy. Check Recovered Settings and try again."
+        return "Emulatte couldn’t verify the copy. Check Recovered Settings and try again."
       case .removing:
-        "Emulatte is removing its saved data."
+        return "Emulatte is removing its saved data."
       }
     }
   }
@@ -55,7 +113,7 @@ package enum RecoveredSettings {
     POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
   }
 
-  package static func onNotice(_ handler: @escaping Notice) {
+  package static func onNotice(_ handler: Notice?) {
     notify.withLock { $0 = handler }
   }
 
@@ -88,7 +146,6 @@ package enum RecoveredSettings {
       return bytes
     }
   ) -> URL? {
-    let handler = notify.withLock { $0 }
     do {
       let data: Data
       let suffix: String
@@ -102,14 +159,20 @@ package enum RecoveredSettings {
       let (file, created) = try withFolder(in: support) { directory in
         try save(data, in: directory, record: record, suffix: suffix, available: available)
       }
-      if created { handler?(message + " Your previous settings are in Recovered Settings.", file) }
+      if created {
+        report(message + " Your previous settings are in Recovered Settings." + keepCopy,
+               at: file, record: record, support: support)
+      } else {
+        resolved(record, in: support)
+      }
       return file
     } catch RecoveryError.removing {
       return nil
     } catch {
       let folder = Self.folder(in: support)
-      handler?(message + " Emulatte couldn’t save a copy. Your original settings are still there. "
-               + error.localizedDescription, FileManager.default.fileExists(atPath: folder.path) ? folder : support)
+      report(message + " Emulatte couldn’t save a copy. Your original settings are still there. "
+             + error.localizedDescription, at: FileManager.default.fileExists(atPath: folder.path) ? folder : support,
+             record: record, support: support, error: error)
       return nil
     }
   }
@@ -146,14 +209,20 @@ package enum RecoveredSettings {
   /// diagnostic reads must never move a file or manufacture a fresh record.
   @discardableResult
   package static func moveLargeFile(_ file: URL, record: String, support: URL) throws -> Bool {
-    let handler = notify.withLock { $0 }
+    var location = file
     do {
       var original = stat()
       guard lstat(file.path, &original) == 0 else {
-        if errno == ENOENT { return false }
+        if errno == ENOENT {
+          resolved(record, in: support)
+          return false
+        }
         throw fileError()
       }
-      guard original.st_size > valueBytes else { return false }
+      guard original.st_size > valueBytes else {
+        resolved(record, in: support)
+        return false
+      }
       guard original.st_mode & S_IFMT == S_IFREG, original.st_uid == getuid(),
         original.st_nlink == 1 else { throw POSIXError(.EPERM) }
       let moved = try withFolder(in: support) { directory in
@@ -172,18 +241,38 @@ package enum RecoveredSettings {
         #else
           guard rename(file.path, target.path) == 0 else { throw fileError() }
         #endif
+        location = target
         // Rotation orders copies by recovery date. A rename keeps the source date.
         try FileManager.default.setAttributes(
           [.posixPermissions: 0o600, .modificationDate: Date()], ofItemAtPath: target.path)
         prune(previous, adding: 0)
         return target
       }
-      handler?("Emulatte moved \(file.lastPathComponent) to Recovered Settings because it was too large to read.", moved)
+      report(moveMessage(for: file) + keepCopy, at: moved, record: record, support: support)
       return true
     } catch {
-      handler?("Emulatte couldn’t move \(file.path) to Recovered Settings. " + error.localizedDescription, file)
-      throw error
+      let message = location == file
+        ? "Emulatte couldn’t move \(file.path) to Recovered Settings. " + moveReason(error)
+        : "Emulatte moved \(file.lastPathComponent) to Recovered Settings but couldn’t update the copy. "
+          + error.localizedDescription + keepCopy
+      report(message, at: location, record: record, support: support, error: error)
+      throw PlayerError(message)
     }
+  }
+
+  static func moveMessage(for file: URL) -> String {
+    var message = "Emulatte moved \(file.lastPathComponent) to Recovered Settings because it was too large to read."
+    if file.lastPathComponent == InstanceRecord.fileName {
+      message += " Emulatte renamed this instance “Android” and reset its other settings and release details. Your Android apps and data are still there."
+    }
+    return message
+  }
+
+  static func moveReason(_ error: any Error) -> String {
+    if (error as? POSIXError)?.code == .EXDEV {
+      return "The file and Recovered Settings are on different volumes. Move the file to a safe place on its own volume, then try again."
+    }
+    return error.localizedDescription
   }
 
   /// The name alone cannot authorize deletion. Recheck the file at removal too.
@@ -324,8 +413,14 @@ package enum SavedRecord<Value> {
     _ key: String, defaults: UserDefaults, message: String, support: URL = PlayerPaths.support,
     decode: (Any) throws -> Value?
   ) -> Self {
-    guard let raw = defaults.object(forKey: key) else { return .missing }
-    if let value = try? decode(raw) { return .valid(value) }
+    guard let raw = defaults.object(forKey: key) else {
+      RecoveredSettings.resolved(key, in: support)
+      return .missing
+    }
+    if let value = try? decode(raw) {
+      RecoveredSettings.resolved(key, in: support)
+      return .valid(value)
+    }
     let backup = RecoveredSettings.preserve(raw, record: key, message: message, support: support)
     return .damaged(preserved: backup != nil)
   }

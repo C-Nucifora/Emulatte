@@ -19,6 +19,20 @@ package enum InstancePreferences {
     }
   }
 
+  /// Read once so a single change cannot prompt during both lookup and save.
+  @discardableResult
+  package static func setSharing(
+    _ enabled: Bool, for instance: String, key: String, defaults: UserDefaults = .standard,
+    support: URL = PlayerPaths.support
+  ) -> Bool {
+    let previous = sharing(key, defaults: defaults, support: support)
+    guard previous.canReplace else { return false }
+    var choices = previous.value ?? []
+    if enabled { choices.insert(instance) } else { choices.remove(instance) }
+    defaults.set(choices.sorted(), forKey: key)
+    return true
+  }
+
   @discardableResult
   static func forget(
     _ id: UUID, defaults: UserDefaults, output: OutputPreferences? = nil,

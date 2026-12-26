@@ -62,7 +62,9 @@ final class WindowControls {
     let root = PlayerPaths.support
     var profiles = ProfileStore(folder: WindowStateKeys.controls(in: root))
     profiles.beforeRepair = { url, package in
-      try RecoveredSettings.moveLargeFile(url, record: "Controls." + package, support: root)
+      try RecoveredSettings.withUserAction {
+        _ = try RecoveredSettings.moveLargeFile(url, record: "Controls." + package, support: root)
+      }
     }
     let files = ProfileFiles(
       package: package, title: title,

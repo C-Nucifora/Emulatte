@@ -97,7 +97,7 @@ final class HostStateMatcher: NSObject, ObservableObject {
   func set(_ items: [GuestHostState.Item], on: Bool) {
     var next = following
     for item in items { next.set(item, on: on) }
-    following = next
+    RecoveredSettings.withUserAction { following = next }
     send()
   }
 
