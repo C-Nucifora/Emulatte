@@ -297,12 +297,59 @@ struct InstanceEngineTests {
     try FileManager.default.createDirectory(at: disk, withIntermediateDirectories: false)
     #expect(throws: PlayerError.self) { try current.adopt(numbered) }
     #expect(try calls(folder).allSatisfy { !$0.hasPrefix("adopt ") })
-    try current.adopt(current.checkAdoption(entry))
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let permission = "accessibilitySharing.\(id).\(UUID())"
+    defaults.set(UUID().uuidString, forKey: permission)
+    try current.adopt(current.checkAdoption(entry), defaults: defaults)
+    #expect(defaults.string(forKey: permission) == "denied")
     let commands = try calls(folder).filter { $0.hasPrefix("adopt ") }
     #expect(commands.count == 1)
     #expect(commands.first?.hasPrefix("adopt --instance \(store.directory(id).path) --avb-key ") == true)
     #expect(commands.first?.hasSuffix("--avb-min-rollback 7") == true)
     #expect(try InstanceRecord.read(in: entry.folder) == entry.record)
+  }
+
+  @Test func adoptionWithdrawsSharingOnlyAfterRecheckingEvenIfTheEngineRefuses() throws {
+    let (engine, folder) = try engine("""
+      case "$1" in
+        --features) echo 'instance-state instance-adopt' ;;
+        state) echo 'state=damaged reason=replaced-disks current=1' ;;
+        adopt) exit 79 ;;
+      esac
+      """)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = InstanceStore(support: folder.appending(path: "Support"))
+    let id = try store.create(release: nil).id
+    let entry = try #require(store.entries().first)
+    try FileManager.default.createDirectory(
+      at: entry.folder.appending(path: "disks-1"), withIntermediateDirectories: false)
+    let manifest = entry.folder.appending(path: "instance.manifest")
+    try Data("1".utf8).write(to: manifest)
+    let tools = try InstanceTools(binary: engine.binary, boot: .developer, store: store)
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let guest = UUID(), revision = UUID().uuidString
+    let managed = "accessibilitySharing.\(id).\(guest)"
+    let attached = "accessibilitySharing.attached.\(guest)"
+    let other = "accessibilitySharing.\(UUID()).\(guest)"
+    for key in [managed, attached, other] { defaults.set(revision, forKey: key) }
+
+    let stale = try tools.checkAdoption(entry)
+    #expect(stale.detail.contains("turns off accessibility sharing"))
+    try Data("2".utf8).write(to: manifest, options: .atomic)
+    #expect(throws: PlayerError.self) { try tools.adopt(stale, defaults: defaults) }
+    #expect(defaults.string(forKey: managed) == revision)
+    let accepted = try tools.checkAdoption(entry)
+    let failure = #expect(throws: PlayerError.self) { try tools.adopt(accepted, defaults: defaults) }
+    #expect(failure?.message == InstanceText.adoptionFailed)
+    #expect(!InstanceText.adoptionFailed.contains("key"))
+    #expect(defaults.string(forKey: managed) == "denied")
+    #expect(defaults.string(forKey: attached) == "denied")
+    #expect(defaults.string(forKey: other) == revision)
+    #expect(try calls(folder).filter { $0.hasPrefix("adopt ") }.count == 1)
   }
 
   @Test func automaticRevertsRecheckTheDisksAndNeverFallBack() throws {
