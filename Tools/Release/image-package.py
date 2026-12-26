@@ -2,7 +2,7 @@
 """Build and check the signed download that carries the nine Android images.
 
 The format is described in image-package.md. Needs Python 3.9 or later and an
-openssl command for signatures. The one in macOS is enough.
+openssl command for signatures. See keys.md for tested versions.
 
     image-package.py keygen --private image-key.pem --public image-key.pub.pem
     image-package.py build IMAGE_DIR PACKAGE_DIR --key image-key.pem --facts IMAGE_DIR.facts.json \
@@ -28,6 +28,7 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import urlsplit
+from xml.parsers.expat import ExpatError
 
 FORMAT = 1
 KIND = "emulatte-android-image"
@@ -143,10 +144,11 @@ def valid_version(text):
 
 # Signatures
 
-def run_openssl(openssl, arguments, what):
+def run_openssl(openssl, arguments, what, data=None):
     try:
         result = subprocess.run(
-            [openssl, *arguments], stdin=subprocess.DEVNULL, capture_output=True, check=False)
+            [openssl, *arguments], input=data, stdin=subprocess.DEVNULL if data is None else None,
+            capture_output=True, check=False)
     except OSError as error:
         raise PackageError("Cannot run %s: %s" % (openssl, error)) from error
     if result.returncode != 0:
@@ -165,24 +167,41 @@ def keygen(private, public, openssl="openssl", passphrase_file=None):
     for path in (private, public):
         if os.path.lexists(path):
             raise PackageError("%s already exists. A signing key is never overwritten." % path)
-    if passphrase_file is None:
-        arguments = ["ecparam", "-name", "prime256v1", "-genkey", "-noout"]
-    else:
+    if passphrase_file is not None:
         with open(passphrase_file, "rb") as source:
-            if source.read(1) in (b"", b"\n", b"\r", b"\0"):
-                raise PackageError("The signing key passphrase is empty.")
-        # OpenSSL emits encrypted PKCS#8 directly. No plaintext key file is needed.
-        arguments = ["genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:prime256v1",
-                     "-aes-256-cbc", "-pass", "file:%s" % passphrase_file]
-    pem = run_openssl(openssl, arguments, "Could not make a key.")
-    if passphrase_file is not None and not pem.startswith(b"-----BEGIN ENCRYPTED PRIVATE KEY-----"):
-        raise PackageError("OpenSSL did not encrypt the key.")
-    with os.fdopen(os.open(private, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as output:
-        output.write(pem)
+            line = source.readline().rstrip(b"\n")
+        if not line:
+            raise PackageError("The signing key passphrase is empty.")
+        if b"\r" in line:
+            raise PackageError("Remove the carriage return from the passphrase file. Use Unix line endings.")
+        try:
+            password = line.decode("utf-8")
+        except UnicodeDecodeError:
+            raise PackageError("Use a UTF-8 passphrase file.") from None
+        if "\0" in password or len(password) < 20:
+            raise PackageError("Use at least 20 characters without null bytes for the passphrase.")
+    pem = run_openssl(openssl, ["ecparam", "-name", "prime256v1", "-genkey", "-noout"],
+                      "Could not make a key.")
+    if passphrase_file is not None:
+        # Send the plaintext key through a pipe. Only encrypted PKCS#8 reaches disk.
+        pem = run_openssl(
+            openssl, ["pkcs8", "-topk8", "-v2", "aes-256-cbc", "-iter", "600000",
+                      "-passout", "file:%s" % passphrase_file], "Could not encrypt the key.", pem)
+        if not pem.startswith(b"-----BEGIN ENCRYPTED PRIVATE KEY-----"):
+            raise PackageError("OpenSSL did not encrypt the key.")
     public_pem = run_openssl(
-        openssl, ["ec", "-in", str(private), *passphrase(passphrase_file), "-pubout"], "Could not read the key.")
-    with open(public, "xb") as output:
-        output.write(public_pem)
+        openssl, ["ec", *passphrase(passphrase_file), "-pubout"], "Could not read the key.", pem)
+    created = []
+    try:
+        for path, contents in ((private, pem), (public, public_pem)):
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            created.append(path)
+            with os.fdopen(fd, "wb") as output:
+                output.write(contents)
+    except BaseException:
+        for path in created:
+            path.unlink(missing_ok=True)
+        raise
 
 
 def sign(manifest, signature, key, passphrase_file=None, openssl="openssl"):
@@ -215,25 +234,30 @@ def check_signature(data, signature, keys, openssl="openssl"):
         message.write_bytes(data)
         detached.write_bytes(signature)
         paths = []
+        cleaned, digests = [], []
         for index, pem in enumerate(keys):
             key = Path(folder, "public-%d.pem" % index)
             # Never copy extra PEM blocks or a private key into the app.
             if not isinstance(pem, str) or not re.fullmatch(
                     r"-----BEGIN PUBLIC KEY-----\n[A-Za-z0-9+/=\n]+-----END PUBLIC KEY-----\n?", pem):
                 raise PackageError("Expected a single PEM public key.")
-            key.write_text(pem, encoding="ascii")
             der = run_openssl(
-                openssl, ["ec", "-pubin", "-in", str(key), "-pubout", "-outform", "DER"],
-                "Cannot read the public key.")
+                openssl, ["ec", "-pubin", "-pubout", "-outform", "DER"],
+                "Cannot read the public key.", pem.encode("ascii"))
             if not der.startswith(P256_PUBLIC_KEY):
                 raise PackageError("The public key must be an ECDSA P-256 key, the kind keygen makes.")
+            canonical = run_openssl(openssl, ["ec", "-pubin", "-inform", "DER", "-pubout"],
+                                    "Cannot encode the public key.", der)
+            key.write_bytes(canonical)
+            cleaned.append(canonical.decode("ascii"))
+            digests.append(hashlib.sha256(der).hexdigest())
             paths.append(key)
         for key in paths:
             try:
                 run_openssl(
                     openssl, ["dgst", "-sha256", "-verify", str(key), "-signature", str(detached), str(message)],
                     "Cannot verify the manifest.")
-                return
+                return cleaned, digests
             except PackageError as error:
                 failure = error
         raise PackageError(
@@ -420,6 +444,7 @@ def validate(manifest):
     require(isinstance(files, list) and all(isinstance(f, dict) for f in files), "files is not a list")
     # Names come only from our own list, so a manifest can't choose a path.
     require(sorted(str(f.get("name")) for f in files) == list(IMAGE_NAMES), "files must be the nine images")
+    sizes = {}
     for entry in files:
         name = entry["name"]
         size = integer(entry.get("size"), 1, MAX_IMAGE, name + " size")
@@ -436,6 +461,9 @@ def validate(manifest):
                 continue
             integer(chunk.get("compressedSize"), 1, compressed_limit(expected), name + " compressedSize")
             hex_digest(chunk.get("compressedSha256"), name + " compressedSha256")
+            pair = (expected, chunk["compressedSize"])
+            require(sizes.setdefault(chunk["compressedSha256"], pair) == pair,
+                    "the same chunk has different sizes")
     require(manifest.get("identity") == identity(files), "identity does not match the files")
     return manifest
 
@@ -585,7 +613,7 @@ def check_download(args):
     plist = Path(args.info_plist)
     try:
         info = plistlib.loads(plist.read_bytes())
-    except plistlib.InvalidFileException as error:
+    except (plistlib.InvalidFileException, ExpatError, ValueError, TypeError, OverflowError) as error:
         raise PackageError("Cannot read the app plist.") from error
     if not isinstance(info, dict):
         raise PackageError("Expected a dictionary in the app plist.")
@@ -607,12 +635,22 @@ def check_download(args):
         raise PackageError("Pass an HTTPS --manifest-url ending in /manifest.json without a query or fragment.")
     if not isinstance(keys, list):
         raise PackageError("Pass at least one --public-key for image downloads.")
-    check_signature(data, signature, keys, args.openssl)
+    cleaned, digests = check_signature(data, signature, keys, args.openssl)
+    settings = ["Manifest URL " + url] + ["Download key SHA-256 " + digest for digest in digests]
+    if not args.public_key and keys != cleaned:
+        raise PackageError("The app contains a noncanonical public key. Repackage it.")
+    if args.require_record or args.expected_manifest_url is not None or args.public_key_digest:
+        if not args.expected_manifest_url or not args.public_key_digest:
+            raise PackageError("Pass --expected-manifest-url and each --public-key-digest from the release record.\n"
+                               + "\n".join(settings))
+        if url != args.expected_manifest_url or sorted(digests) != sorted(args.public_key_digest):
+            raise PackageError("The download settings differ from the release record.\n" + "\n".join(settings))
     manifest = validate(parse(data))
     check_app(manifest, args.app_version, args.avb_digest, args.minimum_sequence, args.minimum_rollback_index)
     if args.public_key:
+        info["EmulatteImagePublicKeys"] = cleaned
         plist.write_bytes(plistlib.dumps(info))
-    return manifest
+    return manifest, settings
 
 
 def main(arguments=None):
@@ -652,6 +690,9 @@ def main(arguments=None):
     fits.add_argument("--info-plist", required=True, help="read the download settings from this app plist")
     fits.add_argument("--manifest-url", help="write this HTTPS URL and the public keys to the staged plist")
     fits.add_argument("--public-key", action="append", help="trusted PEM file, repeat for rotation")
+    fits.add_argument("--require-record", action="store_true", help="require recorded download settings")
+    fits.add_argument("--expected-manifest-url", help="recorded HTTPS address")
+    fits.add_argument("--public-key-digest", action="append", help="recorded SHA-256 of each DER public key")
     fits.add_argument("--app-version", required=True)
     fits.add_argument("--avb-digest", required=True, help="SHA-256 of the Android public key in the app")
     fits.add_argument("--minimum-sequence", type=int, required=True)
@@ -677,9 +718,10 @@ def main(arguments=None):
                 "Replaces sequence %d and later in place" % lowest if lowest < manifest["sequence"]
                 else "Replaces nothing in place"))
         elif args.command == "fits":
-            manifest = check_download(args)
+            manifest, settings = check_download(args)
             print("the app takes image sequence %d with rollback index %d" % (
                 manifest["sequence"], manifest["android"]["rollbackIndex"]))
+            print("\n".join(settings))
         else:
             manifest = verify(
                 args.package, args.public_key, args.extract, args.app_version, args.openssl, args.installed_sequence,

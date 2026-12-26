@@ -9,8 +9,9 @@ here="$root/Tools/Release"
 # shellcheck source=Tools/Release/common.sh
 source "$here/common.sh"
 
-usage="Usage: $0 [--notarized] [--avb-digest SHA256] [--min-image-sequence N --min-rollback-index N] [--newest-release MANIFEST] Emulatte.app"
+usage="Usage: $0 [--notarized] [--avb-digest SHA256] [--min-image-sequence N --min-rollback-index N] [--newest-release MANIFEST] [--expected-manifest-url URL --public-key-digest SHA256 ...] Emulatte.app"
 notarized='' avb_digest='' want_sequence='' want_index='' newest=''
+record=()
 while [[ ${1-} == -* ]]; do
     case $1 in
         --notarized) notarized=yes; shift ;;
@@ -21,6 +22,11 @@ while [[ ${1-} == -* ]]; do
             ;;
         --min-image-sequence) want_sequence=${2-}; shift; shift || die "$usage" ;;
         --min-rollback-index) want_index=${2-}; shift; shift || die "$usage" ;;
+        --expected-manifest-url | --public-key-digest)
+            [[ -n ${2-} ]] || die "$usage"
+            record+=("$1" "$2")
+            shift 2
+            ;;
         --newest-release) newest=${2-}; shift; shift || die "$usage"; [[ -n $newest ]] || die "$usage" ;;
         *) die "$usage" ;;
     esac
@@ -220,11 +226,15 @@ elif [[ -z $want_sequence && $kind == developerid ]]; then
 else
     ok "oldest Android: image sequence $min_sequence, rollback index $min_index"
 fi
-if [[ -n $newest && -n $key_digest && $min_sequence$min_index != *wrong* ]]; then
+if [[ $kind == developerid ]]; then record+=(--require-record); fi
+if [[ -z $newest ]] && (( ${#record[@]} )); then
+    fail "a release needs --newest-release to check the download settings"
+elif [[ -n $newest && -n $key_digest && $min_sequence$min_index != *wrong* ]]; then
     if [[ $min_sequence == missing ]]; then min_sequence=1; fi
     if [[ $min_index == missing ]]; then min_index=0; fi
     version=$(plist_value "$contents/Info.plist" CFBundleShortVersionString) || version=unknown
-    if answer=$(check_newest_release "$newest" "$version" "$key_digest" "$min_sequence" "$min_index" "$contents/Info.plist"); then
+    if answer=$(check_newest_release "$newest" "$version" "$key_digest" "$min_sequence" "$min_index" "$contents/Info.plist" \
+        ${record[@]+"${record[@]}"}); then
         ok "$answer"
     else
         fail "$answer"

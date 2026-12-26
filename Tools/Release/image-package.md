@@ -10,7 +10,7 @@ chunks/<sha256 of the file>.xz
 
 ## Make and check one
 
-Python 3.9 or later does everything except the signature, which uses `openssl`. Use OpenSSL with EC key generation and AES-256-CBC. Set `pass` to a private file containing a nonempty passphrase on its first line. Keep it apart from the key. Set `keys` to your private directory outside the checkout. Skip `keygen` if you already made the keys.
+Python 3.9 or later does everything except the signature, which uses `openssl`. Use OpenSSL with EC key generation and AES-256-CBC. Set `pass` to a private file containing a [random passphrase](keys.md#android-and-its-download) of at least 20 characters on its first line. Use Unix line endings and OpenSSL 3 for encrypted key generation. Keep it apart from the key. Set `keys` to your private directory outside the checkout. Skip `keygen` if you already made the keys.
 
 ```sh
 Tools/Release/image-package.py keygen --private "$keys/image-key.pem" --public "$keys/image-key.pub.pem" --passphrase-file "$pass"

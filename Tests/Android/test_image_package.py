@@ -7,6 +7,7 @@ import lzma
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -412,12 +413,14 @@ class ImagePackageTests(unittest.TestCase):
     def test_encrypted_keygen_and_rotation(self):
         key, public = self.folder / "new.pem", self.folder / "new.pub"
         password = self.folder / "password"
-        password.write_text("test passphrase\n")
+        password.write_text("test passphrase for encrypted key\n")
         with contextlib.redirect_stdout(io.StringIO()):
             image_package.main(["keygen", "--private", str(key), "--public", str(public),
                                 "--passphrase-file", str(password)])
         self.assertTrue(key.read_bytes().startswith(b"-----BEGIN ENCRYPTED PRIVATE KEY-----"))
         self.assertEqual(key.stat().st_mode & 0o777, 0o600)
+        encoded = subprocess.check_output(["openssl", "asn1parse", "-in", str(key)], text=True)
+        self.assertRegex(encoded, r"INTEGER +:0927C0")
         manifest = self.package / "manifest.json"
         signature = self.package / "manifest.json.sig"
         with self.assertRaisesRegex(image_package.PackageError, "Cannot read the signing key"):
@@ -431,6 +434,41 @@ class ImagePackageTests(unittest.TestCase):
             image_package.verify(self.package, [self.public, self.other_public])
         with self.assertRaisesRegex(image_package.PackageError, "PEM public key"):
             image_package.verify(self.package, [public, key])
+
+    def test_failed_public_write_leaves_no_private_key(self):
+        key = self.folder / "new.pem"
+        for public in (self.folder / "missing/new.pub", key):
+            with self.assertRaises(OSError):
+                image_package.keygen(key, public)
+            self.assertFalse(key.exists() or public.exists())
+
+    def test_short_and_windows_passphrases_are_refused(self):
+        key, public = self.folder / "new.pem", self.folder / "new.pub"
+        password = self.folder / "password"
+        for line, error in (("a", "20 characters"), ("é" * 19, "20 characters"), ("x" * 20 + "\r", "carriage")):
+            password.write_bytes((line + "\n").encode())
+            with self.assertRaisesRegex(image_package.PackageError, error):
+                image_package.keygen(key, public, passphrase_file=password)
+            self.assertFalse(key.exists() or public.exists())
+
+    def test_broken_plist_has_a_readable_error(self):
+        plist = self.folder / "Info.plist"
+        plist.write_bytes(b'<?xml version="1.0"?><plist><dict>')
+        with self.assertRaisesRegex(SystemExit, "Cannot read the app plist"):
+            image_package.main(["fits", str(self.package / "manifest.json"), "--info-plist", str(plist),
+                                "--app-version", "0.1.0", "--minimum-sequence", "1",
+                                "--minimum-rollback-index", "0", "--avb-digest", "0" * 64])
+
+    def test_repeated_chunks_must_have_consistent_sizes(self):
+        manifest = self.manifest()
+        chunks = next(f for f in manifest["files"] if f["name"] == "super.img")["chunks"]
+        chunks[4]["compressedSize"] -= 1
+        with self.assertRaisesRegex(image_package.PackageError, "different sizes"):
+            image_package.validate(manifest)
+        chunks[4]["compressedSize"] += 1
+        chunks[-1].update(compressedSha256=chunks[0]["compressedSha256"], compressedSize=chunks[0]["compressedSize"])
+        with self.assertRaisesRegex(image_package.PackageError, "different sizes"):
+            image_package.validate(manifest)
 
     def test_empty_passphrase_creates_no_files(self):
         password = self.folder / "password"

@@ -91,7 +91,11 @@ check_newest_release() {
 plist_integer() {
     python3 -I -c '
 import plistlib, sys
-value = plistlib.load(open(sys.argv[1], "rb")).get(sys.argv[2])
+from xml.parsers.expat import ExpatError
+try:
+    value = plistlib.load(open(sys.argv[1], "rb")).get(sys.argv[2])
+except (OSError, plistlib.InvalidFileException, ExpatError, ValueError, TypeError, OverflowError, AttributeError):
+    sys.exit("Cannot read the app plist.")
 print("missing" if value is None else value if type(value) is int else "wrong")' "$1" "$2"
 }
 
