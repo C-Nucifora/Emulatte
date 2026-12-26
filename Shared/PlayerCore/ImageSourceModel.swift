@@ -178,7 +178,12 @@ public final class ImageSourceModel {
     // These already say what to do.
     if let failure = error as? PlayerError { return failure.message }
     guard let failure = error as? ImageStoreError else {
-      SetupDiagnostics.record(.installation((error as NSError).code))
+      let failure = error as NSError
+      // An NSError domain should be an identifier, but can be any string.
+      let domain = failure.domain.wholeMatch(of: /[A-Za-z0-9_.-]+/) == nil
+        ? "" : DiagnosticsBundle.redact(failure.domain, includeApps: true, excludePaths: true)
+      SetupDiagnostics.record(.installation(
+        domain: domain.isEmpty ? "<details removed>" : domain, code: failure.code))
       return "Emulatte couldn’t finish setting up Android. \(RuntimeLabels.restartMac)"
     }
     switch failure {
