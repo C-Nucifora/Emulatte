@@ -25,7 +25,7 @@ class PlayerStorageTests(unittest.TestCase):
             "PersonalFiles.swift": ["suiteName: PlayerPaths.identifier"],
             "DropView.swift": ["suiteName: PlayerPaths.identifier"],
             "LauncherDelegate.swift": ["suiteName: PlayerPaths.identifier"],
-            "LibraryLaunchers.swift": ["suiteName: launcher.bundleID"],
+            "LibraryLaunchers.swift": ["suiteName: bundleID"],
             "BackgroundLogin.swift": ["SMAppService.mainApp"],
         }
         for source in ("Runtime", "Shared", "macOS/Player"):
