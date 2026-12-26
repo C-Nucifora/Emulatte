@@ -53,6 +53,10 @@ class AudioLab(Lab):
             root = Path(tmp)
             env = dict(AVO_VMM_OUTPUT_WAV=str(wav), AVO_VMM_MUTE="1")
             with self.engine(root, False, info, extra_env=env) as (child, _, _):
+                log = (root / "engine.log").read_text(errors="replace")
+                require(any(line.startswith("[vmm] recording speaker audio (AVO_VMM_MUTE=1) to ")
+                            for line in log.splitlines()),
+                        "No confirmation of AVO_VMM_MUTE=1 from the developer engine. Refusing to play tones")
                 require(wav.exists(), "No speaker WAV. Rebuild avo-vmm-dev with the developer tap")
                 with private_adb(self, root, root / "r", info["image"]) as (device, port), ExitStack() as stack:
                     info["adb_vsock_port"] = port

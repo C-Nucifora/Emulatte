@@ -132,12 +132,17 @@ Use the same [headless Mac setup](#measure-a-headless-android-guest), including
 platform-tools 37 or newer, a fresh development image and a new private results
 directory. Use the **emulatte-lab** artifact from the Android guest workflow at
 the same revision. It contains the test-only EmulatteLab.apk with AudioActivity.
-Rebuild the developer engine from that revision. The release engine has no tap.
+Build the developer engine locally on an Apple silicon Mac with the command
+below. The Android artifact supplies only the APK. The release engine has no tap.
 
 From the repository root, set `IMAGES`, `BUNDLE` and `RESULTS` as above. Leave
 the Mac's output device connected. The runner uses the existing
 `AVO_VMM_MUTE=1` test switch to silence the Mac queue downstream of the tap.
-Turn down the Mac before testing in case the device ignores queue volume.
+Before launching, mute the selected Mac output and check its mute indicator.
+The runner refuses to start the tone unless the engine logs that it received
+`AVO_VMM_MUTE=1`. This confirms the switch only. A device can ignore queue volume.
+The later `output-mute off` command affects the samples going into the tap
+and leaves the Mac queue mute in place.
 The script sets the disposable guest's media stream to its maximum to make
 the expected sample level reproducible. It never changes Mac volume.
 
@@ -176,7 +181,10 @@ periods. These checks measure PCM and submission times, not acoustic latency.
 ### Capture format and limits
 
 Set `AVO_VMM_OUTPUT_WAV` to a **new file** to use the tap outside the case.
-It is off by default. The writer uses mode 0600 and refuses an existing file.
+It is off by default. Set it for one invocation only. A development app can
+inherit a session-wide setting. The writer uses mode 0600 and refuses an
+existing file. On creation it logs the filename and mute setting to stderr.
+Capture alone does not silence the speakers.
 It captures successful playback enqueues, including lead-in silence, after
 instance gain and mute and before Mac rate conversion, queue volume or device
 processing. The screen recording ring still contains the original audio.
