@@ -131,6 +131,12 @@ class SearchTests(unittest.TestCase):
                     if self.simulator.found:
                         break
 
+    def test_what_is_printed_can_be_run_again(self):
+        """Also what somebody else does in the middle of an operation. Outside the promise, so it stays that way."""
+        steps = [("start", "a"), ("update", "a"), ("copy", "a", "b"), ("confirm", "a", "while", 2, "move a/disks-1 b/disks-11")]
+        found = update_search.run(steps, self.simulator)
+        self.assertEqual([(violation.rule, violation.inside, violation.steps) for violation in found], [("P1", False, steps)])
+
     def test_steps_are_shortened_to_what_matters(self):
         real, update_search.REAL = update_search.REAL, self.simulator
         run, update_search.run = update_search.run, lambda steps, here: (
