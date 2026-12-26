@@ -175,7 +175,9 @@
           let call = Task {
             // Ends the wait below if the call fails before the guest gets its request.
             defer { signal.finish() }
-            _ = try await client.exchange(Data(#"{"v":1,"op":"list"}"#.utf8), timeout: nil)
+            // Keep the socket deadline in case cancellation stops closing the connection.
+            _ = try await client.exchange(
+              Data(#"{"v":1,"op":"list"}"#.utf8), timeout: client.replyTimeout)
           }
           var requests = received.makeAsyncIterator()
           try #require(await requests.next() != nil)
