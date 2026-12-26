@@ -171,6 +171,8 @@ public enum AppLauncherError: LocalizedError, Equatable {
   case occupied(URL)
   /// Only for a launcher that nobody asked for.
   case noRoom
+  /// What the person agreed to no longer fits.
+  case changed
   case signingFailed(String)
   case system(String, Int32)
 
@@ -183,6 +185,8 @@ public enum AppLauncherError: LocalizedError, Equatable {
     case .unsafeDirectory(let url): "\(url.path) is not a folder that can safely hold launchers."
     case .occupied(let url): "Another app is already at \(url.path). Move it, then try again."
     case .noRoom: "There are already as many launchers as Emulatte makes by itself."
+    case .changed:
+      "The launcher or its Android instance changed in the meantime. Nothing was moved. Open the launcher again."
     case .signingFailed(let message): "The launcher could not be signed. \(message)"
     case .system(let call, let code): "\(call) failed: \(String(cString: strerror(code)))"
     }
