@@ -20,8 +20,80 @@ def install_profile(folder, package):
     tap = dict(id="tap", label="Tap", type="tap", at=dict(x=0.25, y=0.75), bindings=[dict(key=0)])
     macro = dict(id="combo", label="Combo", type="macro", bindings=[dict(key=15)],
                  steps=[dict(type="tap", at=dict(x=0.5, y=0.5), duration=0.05)])
-    file.write_text(json.dumps(dict(version=1, name="Smoke", controls=[tap, macro])))
+    # Keep Tap and Combo first for the placement walk. Each playback probe
+    # has its own key and contact positions so they cannot pass for each other.
+    trio = dict(id="trio", label="Trio", type="macro", bindings=[dict(key=18)],
+                steps=[dict(type="tap", at=dict(x=0.75, y=0.5), duration=0.5)])
+    loop = dict(id="loop", label="Loop", type="macro", bindings=[dict(key=19)],
+                steps=[dict(type="tap", at=dict(x=0.25, y=0.5), duration=1.5)])
+    pace = dict(id="pace", label="Pace", type="macro", bindings=[dict(key=20)],
+                steps=[dict(type="tap", at=dict(x=0.25, y=0.25), duration=0.05),
+                       dict(type="wait", duration=6),
+                       dict(type="tap", at=dict(x=0.75, y=0.75), duration=0.05)])
+    file.write_text(json.dumps(dict(version=1, name="Smoke", controls=[tap, macro, trio, loop, pace])))
     return file
+
+
+def macro_settings(tool, wait, driver, pid, *, edit):
+    """Select each seeded macro once. On reopening, only read its settings."""
+    def fields():
+        return json.loads(tool("macro-fields", pid))
+
+    def select(name, count):
+        with obs.pressed(tool, "click", pid, f"{name} step 1"):
+            return obs.observe(wait, f"{name} repeat count", fields,
+                               lambda row: row["name"] == name and row["count"] == str(count))
+
+    for name, count, digit in [("Trio", 3, 20), ("Loop", 9, 25)]:
+        row = select(name, 1 if edit else count)
+        if not edit:
+            continue
+        if not row["focused"]:
+            tool("focus-count", pid)
+            row = obs.observe(wait, f"Editing {name} count", fields,
+                              lambda item: item["name"] == name and item["focused"], before=row)
+        if not row["selected"]:
+            obs.delivered_tap(driver, pid, 0, "command")
+            wait(f"Selected {name} count", lambda: fields()["selected"])
+        obs.delivered_tap(driver, pid, digit)
+        wait(f"Entered {count} for {name}", lambda: fields()["count"] == str(count))
+        obs.delivered_tap(driver, pid, 48)  # Tab commits the number.
+
+        def committed():
+            item = fields()
+            return item["name"] == name and not item["focused"] and item["count"] == str(count)
+
+        wait(f"Committed {name} count", committed)
+
+    def speed():
+        return json.loads(tool("macro-speed-state", pid))
+
+    select("Pace", 1)
+    if edit:
+        wait("Original speed", lambda: speed() == dict(enabled=True, value="1×"))
+        tool("macro-speed", pid, "4×")
+    wait("Pace at four times speed", lambda: speed() == dict(enabled=True, value="4×"))
+
+
+def stopped_runs(sent, contact, lift):
+    # A busy runner may deliver Stop after another run has started. It must
+    # still interrupt playback and lift every finger, including the last.
+    count = sent.count(contact)
+    if not 2 <= count < 9 or sent != [contact, lift] * count:
+        raise RuntimeError(f"Loop did not stop cleanly {sent}")
+    return count
+
+
+def check_pace(trace, first, second):
+    # Only prove that the setting reaches playback. Exact factors belong in
+    # the clock-controlled unit tests. Display ticks can arrive late here.
+    taps = [event for event in trace if event.get("command") in (first, second)]
+    if [event["command"] for event in taps] != [first, second]:
+        raise RuntimeError(f"Wrong paced contacts {taps}")
+    gap = (taps[1]["received_ns"] - taps[0]["received_ns"]) / 1e9
+    if not 1 < gap < 4:
+        raise RuntimeError(f"Six-second wait at 4× gave a gap of {gap}s")
+    print("Pace tap gap at the simulated engine", gap)
 
 
 def exercise_input(tool, wait, events, texts, running, guest, launch, window, width, height, profile, output):
@@ -247,7 +319,7 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     before = wait("Tap selection before the click", tap_selection)
     if before == "selected":
         # Undo restores the position but can leave Tap selected. Tab moves
-        # to the only other handle in this profile, the first step of Combo.
+        # to the next handle in the profile, the first step of Combo.
         obs.delivered_tap(driver, plum, 48)
         wait("Tab moved selection to Combo", lambda: tool("button-selection", plum, "Combo step 1") == "selected"
              and tap_selection() in ("unselected", "unsupported"))
@@ -393,6 +465,9 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
         wait("Swipe in the editor", lambda: "End of Combo step 3" in buttons(presence=True))
         wait("Editor covered Plum after recording", lambda: covered(stopping))
 
+    expected_profile = json.loads(profile.read_text())
+    macro_settings(tool, wait, driver, pid, edit=True)
+
     def saved_steps():
         controls = json.loads(profile.read_text())["controls"]
         steps = next(c["steps"] for c in controls if c["id"] == "combo")
@@ -409,6 +484,16 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
                                (steps[2]["to"], end)]:
         if point(position["x"], position["y"]) != expected:
             raise RuntimeError(f"Recorded {position} instead of {expected}")
+    # Changing speed must leave the six-second wait and all bindings intact.
+    expected_profile["version"] = 3
+    macros = {c["id"]: c for c in expected_profile["controls"] if c["type"] == "macro"}
+    macros["combo"]["steps"] = steps
+    macros["trio"]["repeatCount"] = 3
+    macros["loop"]["repeatCount"] = 9
+    macros["pace"]["speed"] = 4
+    saved = json.loads(profile.read_text())
+    if saved != expected_profile:
+        raise RuntimeError(f"Expected {expected_profile}, saved {saved}")
     guest.call("test.hold", port=port, subscription=True)
     closing = len(events())
     obs.delivered_tap(driver, pid, 13, "command")
@@ -455,6 +540,61 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
             or any(not event.startswith(f"{lift} 2:") for event in sent[3:-2])):
         raise RuntimeError(f"Wrong macro playback {sent}")
     cursor += len(sent)
+
+    def exercise_macro_playback():
+        # Read the settings in a new editor, after the original recording
+        # has played. The saved file alone cannot prove the editor loaded it.
+        opening = len(events())
+        tool("command", pid, "Game", "Edit Game Controls…")
+        wait("Reopened recorded macro", lambda: covered(opening)
+             and "End of Combo step 3" in buttons(presence=True))
+        macro_settings(tool, wait, driver, pid, edit=False)
+        closing = len(events())
+        obs.delivered_tap(driver, pid, 13, "command")
+        wait("Closed the reopened editor", lambda: json.loads(tool("state", pid))["titles"] == ["Plum"]
+             and uncovered(closing))
+        if json.loads(profile.read_text()) != saved:
+            raise RuntimeError("Reopening changed the saved controls")
+        wait("Plum ready again", lambda: display_focus("Plum")
+             and obs.command_state(tool, pid, "Game", "Edit Game Controls…") == "enabled off")
+        click(point(0.6, 0.36))
+
+        # The single input cursor catches extras even between assertions.
+        trio = f"{lift} 2:24575:16384"
+        obs.delivered_tap(driver, pid, 18)  # 1
+        expect("Trio made exactly three taps", *([trio, lift] * 3))
+        obs.delivered_tap(driver, pid, 1)  # S brackets the end on the same socket.
+        expect("Trio finished before S", "key 31 1", "key 31 0")
+
+        loop = f"{lift} 2:8192:16384"
+        start = cursor
+        obs.delivered_tap(driver, pid, 19)  # 2
+        wait("Loop shows remaining runs", lambda: any(
+            t.endswith(" · Loop") for t in texts("Plum", presence=True)))
+        wait("Loop began its second tap", lambda: inputs()[start:start + 3] == [loop, lift, loop])
+        obs.delivered_tap(driver, pid, 50)  # Key above Tab turns mapping off.
+        wait("Loop progress disappeared", lambda: not any(
+            t.endswith(" · Loop") for t in texts("Plum")))
+        wait("Stopping Loop lifted its finger", lambda: inputs()[start:][-1:] == [lift])
+        stopped = stopped_runs(inputs()[start:], loop, lift)
+        expect("Loop stopped early", *([loop, lift] * stopped))
+        obs.delivered_tap(driver, pid, 1)
+        expect("Engine answered S after stopping Loop", "key 31 1", "key 31 0")
+        if inputs()[start:].count(loop) != stopped:
+            raise RuntimeError("Loop kept tapping after Stop")
+        wait("Stop switched mapping off", lambda: obs.command_state(
+            tool, pid, "Game", "Enable Game Controls") == "enabled off")
+        obs.delivered_tap(driver, pid, 50)
+        wait("Mapping restored", lambda: obs.command_state(
+            tool, pid, "Game", "Enable Game Controls") == "enabled on")
+
+        first, second = f"{lift} 2:8192:8192", f"{lift} 2:24575:24575"
+        offset = len(events())
+        obs.delivered_tap(driver, pid, 20)  # 3
+        expect("Pace made two distinct taps", first, lift, second, lift)
+        check_pace(events()[offset:], first, second)
+
+    exercise_macro_playback()
 
     def text_connection():
         session = guest.call("test.text-session", port=port)
