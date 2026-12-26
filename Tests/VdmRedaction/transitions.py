@@ -102,15 +102,16 @@ class Lab(mirror.Lab):
         self.trace.host("requesting_stream")
         with capture.running():
             self.trace.host("first_frame_received")
-            capture.wait(lambda: capture.frames[-1].region == "clear")
+            capture.wait(lambda: capture.frames[-1].region == "clear", "clear mirror before palette")
             self.trace.host("mirror_clear")
             self.begin("control")
             self.trace.host("palette_requested")
             try:
-                capture.wait(lambda: any(frame.hits == tuple(COLOURS) for frame in capture.frames))
+                capture.wait(lambda: any(frame.hits == tuple(COLOURS) for frame in capture.frames),
+                             "all eight colours together in one frame")
             except TimeoutError as error:
                 seen = sorted({hit for frame in capture.frames for hit in frame.hits})
-                raise ValueError(f"Expected all colours together, saw {seen}") from error
+                raise ValueError(f"{error}, saw {seen}") from error
             self.trace.host("palette_detected")
         self.trace.host("stream_stopped")
         # These hits are intentional. Keep them separate from the exposure count.
@@ -128,7 +129,7 @@ class Lab(mirror.Lab):
                 self.sampling.set()
                 during = self.await_colour(engine, COLOURS["password"])
                 capture.wait(lambda: capture.frames[-1].image_ns - capture.frames[0].image_ns
-                             >= 2 * MARGIN_NS)
+                             >= 2 * MARGIN_NS, f"{2 * MARGIN_NS / 1e6:g} ms of startup frames")
                 require(not capture.task.done(), "Startup ended before stop")
             row = capture.report() | startup_sample(capture.frames)
             row.update(live_before_host_ns=before, live_during_host_ns=during)
@@ -190,7 +191,7 @@ class Lab(mirror.Lab):
         try:
             if capture:
                 count = len(capture.frames)
-                capture.wait(lambda: len(capture.frames) > count)
+                capture.wait(lambda: len(capture.frames) > count, "a guest frame during MediaProjection")
             else:
                 self.require_unavailable()
             require(started(), "Projection ended before overlap")
@@ -207,7 +208,7 @@ class Lab(mirror.Lab):
             print(f"{name} {number} guest first", flush=True)
             capture = self.capture(trial)
             with capture.running():
-                capture.wait(lambda: capture.frames[-1].region == "clear")
+                capture.wait(lambda: capture.frames[-1].region == "clear", f"clear mirror before {name}")
                 self.sampling.set()
                 share(capture, trial)
                 change = self.transitions(engine, capture, "password", trial, count=1)
@@ -225,7 +226,8 @@ class Lab(mirror.Lab):
 
     def transitions(self, engine, capture, kind, folder, count):
         hold = self.args.hold
-        capture.wait(lambda: capture.frames[-1].image_ns - capture.frames[0].image_ns >= MARGIN_NS)
+        capture.wait(lambda: capture.frames[-1].image_ns - capture.frames[0].image_ns >= MARGIN_NS,
+                     f"{MARGIN_NS / 1e6:g} ms of frames before {kind}")
         self.begin(kind, count)
         deadline = time.monotonic() + 3600
         live = []
@@ -250,7 +252,7 @@ class Lab(mirror.Lab):
         (folder / "events.txt").write_text(journal + "\n")
         save(folder / "live.json", live)
         done = int(journal.splitlines()[-1].split()[0])
-        capture.wait(lambda: capture.frames[-1].image_ns >= done)
+        capture.wait(lambda: capture.frames[-1].image_ns >= done, f"{kind} frame at or after done_ns={done}")
         rows = analyse(kind, count, journal, capture.frames)
         save(folder / "cycles.json", rows)
         latencies = [r["first_black_ms"] for r in rows if r["first_black_ms"] is not None]
@@ -284,27 +286,29 @@ class Lab(mirror.Lab):
                 try:
                     turn = self.capture(folder / f"rotate-{cycle}")
                     with turn.running():
-                        turn.wait(lambda: len(turn.frames) >= 3 and turn.frames[-1].region == "clear")
+                        turn.wait(lambda: len(turn.frames) >= 3 and turn.frames[-1].region == "clear",
+                                  "three frames ending clear before rotation")
                         self.sampling.set()
                         angle = (row["rotation"] + 90) % 360
                         self.shell(*rotation, "lock", str(angle // 90))
                         wait_for(lambda: self.row(engine.port)["rotation"] == angle, self.timeout,
                                  "Guest did not rotate")
-                        turn.task.result(timeout=self.timeout)
+                        turn.wait_end("EOF after rotation")
                 finally:
                     self.shell(*rotation, *original)
                 wait_for(lambda: self.row(engine.port)["rotation"] == row["rotation"], self.timeout,
                          "Guest did not restore rotation")
                 lost = self.capture(folder / f"remove-{cycle}")
                 with lost.running():
-                    lost.wait(lambda: len(lost.frames) >= 3 and lost.frames[-1].region == "clear")
+                    lost.wait(lambda: len(lost.frames) >= 3 and lost.frames[-1].region == "clear",
+                              "three frames ending clear before removal")
                     self.await_colour(primary, COLOURS["primary"])
                     self.await_colour(other, COLOURS["other"])
                     engine.send(f"display {engine.port} off")
                     wait_for(lambda: self.row(engine.port) is None, self.timeout, "Source still attached")
                     engine.send(f"display {engine.port} {mirror.WIDTH} {mirror.HEIGHT} 60")
                     wait_for(lambda: self.row(engine.port), self.timeout, "Source not reattached")
-                    lost.task.result(timeout=self.timeout)
+                    lost.wait_end("EOF after removal and reattachment")
                 reports += [turn.report(), lost.report()]
                 save(folder / "changes.json", reports)
                 print(f"source {cycle} rotate/remove exposures="
@@ -320,14 +324,14 @@ class Lab(mirror.Lab):
         require(mirror.results(output).get("label") == expected, "Missing " + expected + " shade label")
 
     def pause_reader(self, capture, lock):
-        capture.wait(capture.paused.is_set)
+        capture.wait(capture.paused.is_set, "reader pause 4096 bytes into frame four")
         if lock:
             self.shell("input", "keyevent", "KEYCODE_SLEEP")
         else:
             time.sleep(self.args.stall_seconds)
             if self.args.stall_seconds < 5:
                 capture.resume.set()
-                capture.wait(lambda: len(capture.frames) >= 6)
+                capture.wait(lambda: len(capture.frames) >= 6, "frame six after short stall")
                 require(not capture.task.done(), "Short stall ended the stream")
                 return
         # An invalid identity probes the lease without creating a new mirror.
@@ -340,7 +344,7 @@ class Lab(mirror.Lab):
         code = wait_for(released, self.timeout, "Guest retained capture after lock or stall")
         require(code == ("locked" if lock else "refused"), f"Unexpected denial {code}")
         capture.resume.set()
-        capture.task.result(timeout=self.timeout)
+        capture.wait_end("EOF after lock" if lock else "EOF after reader stall")
         require(capture.partial and capture.partial.startswith("pixels "),
                 "No mid-frame EOF observed. Transport may have buffered the whole frame")
         if lock:
@@ -369,7 +373,7 @@ class Lab(mirror.Lab):
         extra = {}
         capture = self.capture(folder, name in ("stall", "lock"))
         with capture.running():
-            capture.wait(lambda: any(f.region == "clear" for f in capture.frames))
+            capture.wait(lambda: any(f.region == "clear" for f in capture.frames), f"clear mirror before {name}")
             self.sampling.set()
             if name == "stream":
                 end = time.monotonic() + self.args.seconds
@@ -386,7 +390,7 @@ class Lab(mirror.Lab):
             elif name == "stale":
                 old.stop()
                 before = len(capture.frames)
-                capture.wait(lambda: len(capture.frames) > before + 2)
+                capture.wait(lambda: len(capture.frames) > before + 2, "three frames after stale stop")
                 require(old.token != capture.token, "Reused session token")
             elif name == "shade":
                 self.shell("cmd", "statusbar", "expand-notifications")
@@ -398,7 +402,7 @@ class Lab(mirror.Lab):
             elif name == "video":
                 extra = self.video(capture, engine)
             if name not in ("stall", "lock"):
-                capture.wait(lambda: len(capture.frames) >= 3)
+                capture.wait(lambda: len(capture.frames) >= 3, f"three complete {name} frames before stop")
                 require(not capture.task.done(), "Capture ended before stop")
         if name == "shade":
             self.peek("private")

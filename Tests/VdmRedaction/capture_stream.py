@@ -94,15 +94,32 @@ class Capture:
                 self.frames.append(frame)
                 self.started.set()
 
-    def wait(self, predicate):
-        deadline = time.monotonic() + self.guest.timeout
+    def pending(self, condition, start):
+        last = self.frames[-1] if self.frames else None
+        return (f"waiting for {condition} in {self.folder} elapsed_ms={(time.monotonic() - start) * 1000:.1f} "
+                f"sequence={last.sequence if last else 'none'} region={last.region if last else 'none'}")
+
+    def wait(self, predicate, condition):
+        start = time.monotonic()
         while not predicate():
             if self.task.done():
-                self.task.result()
-                raise ValueError("Capture ended early")
-            if time.monotonic() >= deadline:
-                raise TimeoutError("Missing capture evidence")
+                try:
+                    self.task.result()
+                except TimeoutError as error:
+                    raise TimeoutError(f"Reader timed out {self.pending(condition, start)}") from error
+                if predicate():
+                    return
+                raise ValueError(f"Capture ended {self.pending(condition, start)}")
+            if time.monotonic() - start >= self.guest.timeout:
+                raise TimeoutError(f"Timed out {self.pending(condition, start)}")
             time.sleep(0.01)
+
+    def wait_end(self, condition):
+        start = time.monotonic()
+        try:
+            self.task.result(timeout=self.guest.timeout)
+        except TimeoutError as error:
+            raise TimeoutError(f"Timed out {self.pending(condition, start)}") from error
 
     def stop(self):
         self.guest.call("capture.stop", display=self.request["display"], session=self.token)
@@ -112,14 +129,14 @@ class Capture:
         with ThreadPoolExecutor() as pool:
             self.task = pool.submit(self.read)
             try:
-                self.wait(self.started.is_set)
+                self.wait(self.started.is_set, "first complete frame")
                 yield self
             finally:
                 self.resume.set()
                 try:
                     if not self.task.done() and hasattr(self, "token"):
                         self.stop()
-                    self.task.result(timeout=self.guest.timeout)
+                    self.wait_end("EOF after stop")
                 finally:
                     if not self.task.done() and getattr(self, "socket", None):
                         self.socket.shutdown(socket.SHUT_RDWR)

@@ -54,6 +54,21 @@ def trace():
 
 
 class Transitions(unittest.TestCase):
+    def test_wait_reports_condition_attempt_elapsed_time_and_last_frame(self):
+        capture = Capture(Mock(timeout=0), ROW, Path("startup/start-17"), 5000)
+        capture.task = Mock()
+        capture.task.done.return_value = False
+        with self.assertRaisesRegex(TimeoutError, "first complete frame.*startup/start-17.*elapsed_ms=.*"
+                                                   "sequence=none region=none"):
+            capture.wait(capture.started.is_set, "first complete frame")
+        capture.frames.append(Frame(9, 200, 100, "mixed", ()))
+        capture.task.done.return_value = True
+        with self.assertRaisesRegex(ValueError, "ended.*100 ms.*startup/start-17.*sequence=9 region=mixed"):
+            capture.wait(lambda: False, "100 ms of startup frames")
+        capture.task.result.side_effect = TimeoutError("timed out")
+        with self.assertRaisesRegex(TimeoutError, "EOF after rotation.*sequence=9 region=mixed"):
+            capture.wait_end("EOF after rotation")
+
     def test_single_exposed_pixel_including_edges_and_alpha(self):
         for name, colour in COLOURS.items():
             data = picture(True)
@@ -180,7 +195,7 @@ class Transitions(unittest.TestCase):
         lab.sampling = Mock()
         capture = Mock(frames=[Frame(1, 1, 1, "clear", ())])
         capture.running.return_value = nullcontext()
-        capture.wait.side_effect = lambda predicate: self.assertTrue(predicate())
+        capture.wait.side_effect = lambda predicate, condition: self.assertTrue(predicate(), condition)
         pixels = picture()
         for i, rgb in enumerate(COLOURS.values()):
             pixels[4 * i:4 * i + 3] = rgb
