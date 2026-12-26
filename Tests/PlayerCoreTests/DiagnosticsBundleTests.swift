@@ -6,11 +6,12 @@ import Testing
 
 @testable import PlayerCore
 
-// Two tests move 16 MiB each through a socket, and a hosted Mac took more than ten
-// seconds for one. The app keeps its limit of ten seconds, because a real report
-// is under 1 MiB and a command has to end.
-@Suite(.timeLimit(.minutes(5)))
+@Suite(.timeLimit(.minutes(1)))
 struct DiagnosticsBundleTests {
+  /// The app's own limit. 16 MiB cross in about 20 ms, even on one processor, so
+  /// this only ends a test that is broken.
+  private static let patience = LinkLimits.reportTransfer
+
   @Test func redaction() {
     let input = """
       boot /Users/pat/engine by PAT and Pat Smith
@@ -146,31 +147,32 @@ struct DiagnosticsBundleTests {
   @Test func aReportThatIsTooLongOrTooDeepIsRefused() async throws {
     try await withTemporaryFolder { root in
       let limit = DiagnosticsBundle.EngineReport.maximumBytes
-      func read(_ text: String, paddedTo size: Int) throws -> DiagnosticsBundle.EngineReport {
+      func read(_ text: String, paddedTo size: Int) async throws -> DiagnosticsBundle.EngineReport {
         let (app, command) = try OwnedDescriptor.socketPair()
         var bytes = Array(text.utf8)
         bytes += [UInt8](repeating: 0x20, count: max(0, size - bytes.count))
         // The reader may leave early, so this can fail.
-        DispatchQueue.global().async { [bytes] in
-          try? app.write(bytes, within: .seconds(120))
+        Thread.detachNewThread { [bytes] in
+          try? app.write(bytes, within: Self.patience)
           app.close()
         }
-        // The size is the question here, and a test Mac can be very busy.
-        return try .init(from: command, within: .seconds(120))
+        return try await onOwnThread { try .init(from: command, within: Self.patience) }
       }
-      let reply = try read(#"{"stats":"a"}"#, paddedTo: limit)
+      let reply = try await read(#"{"stats":"a"}"#, paddedTo: limit)
       #expect(reply.stats == "a")
       typealias Problem = DiagnosticsBundle.EngineReport.Problem
-      #expect(throws: Problem.tooLarge) { try read(#"{"stats":"a"}"#, paddedTo: limit + 1) }
+      await #expect(throws: Problem.tooLarge) { try await read(#"{"stats":"a"}"#, paddedTo: limit + 1) }
       let deep = String(repeating: "[", count: 65) + String(repeating: "]", count: 65)
-      #expect(throws: Problem.tooDeep) { try read(#"{"other":"# + deep + "}", paddedTo: 0) }
-      #expect(throws: Problem.unreadable) { try read(#"{"stats":"#, paddedTo: 0) }
-      #expect(throws: Problem.noAnswer) { try read("", paddedTo: 0) }
+      await #expect(throws: Problem.tooDeep) { try await read(#"{"other":"# + deep + "}", paddedTo: 0) }
+      await #expect(throws: Problem.unreadable) { try await read(#"{"stats":"#, paddedTo: 0) }
+      await #expect(throws: Problem.noAnswer) { try await read("", paddedTo: 0) }
       // A live app that stops halfway.
       let (app, command) = try OwnedDescriptor.socketPair()
-      try app.write([0x7b], within: .seconds(120))
-      #expect(throws: Problem.tooSlow) {
-        try DiagnosticsBundle.EngineReport(from: command, within: .milliseconds(50))
+      await #expect(throws: Problem.tooSlow) {
+        try await onOwnThread {
+          try app.write([0x7b], within: Self.patience)
+          return try DiagnosticsBundle.EngineReport(from: command, within: .milliseconds(50))
+        }
       }
       for problem in [Problem.tooLarge, .tooDeep] {
         var bundle = DiagnosticsBundle(settings: RuntimeConfiguration())
@@ -197,9 +199,12 @@ struct DiagnosticsBundleTests {
       bundle.includeApps = true
       // As it arrives from the other process.
       let (app, command) = try OwnedDescriptor.socketPair()
-      try app.write(Array(JSONEncoder().encode(report)), within: .seconds(120))
-      app.close()
-      bundle.report = try .init(from: command)
+      let message = try Array(JSONEncoder().encode(report))
+      Thread.detachNewThread {
+        try? app.write(message, within: Self.patience)
+        app.close()
+      }
+      bundle.report = try await onOwnThread { try .init(from: command, within: Self.patience) }
       let folder = root.appending(path: "report")
       try await bundle.collect(in: folder)
       let session = try contents(folder, "session.json")
