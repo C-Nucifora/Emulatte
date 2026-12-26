@@ -159,9 +159,18 @@ An image set says in `init_boot.img` how it behaves, such as `behaviour=refuse`.
   simulator holds the next picture until “Waiting for Android…” appears. A
   click during the first hold must never reach Android. Hold Shift across the
   second hold, release it and type S without clicking again. Check the engine
-  receives the keys in order. Only the key window announces a wait. Gaps under
-  500 ms must stay silent and show no message. The message clears after presentation. The hosted log prints input gaps in milliseconds
+  receives the keys in order. Only the key window announces a wait. A click
+  on a picture that has lost its input coordinates shows the message immediately.
+  Otherwise gaps under 500 ms stay silent and show no message. The message
+  clears after presentation. The hosted log prints input gaps in milliseconds
   for editor, uncover, Space and resize events. The two holds include test time.
+
+  When Applications closed over Plum in [one hosted Mac run](https://github.com/C-Nucifora/Emulatte/actions/runs/51945155966/job/160604428490),
+  Plum took about two seconds (2,085.9 ms) to regain input coordinates and
+  showed the message once. On a physical Mac, the first clicks reached Android
+  59 to 83 ms after closing the covering window. The driver checks that Plum
+  can accept input before it clicks.
+
   For a real Mac measurement, repeat each action without a hold and filter
   Console for the InputWait category. Each interval runs from a visible window
   losing its input size to its first usable frame. Time away from the Space
