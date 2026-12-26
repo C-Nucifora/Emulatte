@@ -356,8 +356,13 @@ python3 -B Tests/Acceptance/device_suite.py --runtime "$RUNTIME" --adb "$SERIAL"
 ```
 
 Budget one to three minutes for the default run on a responsive guest.
-An earlier 162-row run took 13 seconds. These revisions still need a
-device run. A simulator run takes about 2 to 3 seconds on Linux. Each missing
+An earlier 162-row run took 13 seconds. On 26 December 2026 the suite ran
+twice against Android on an M3 Pro with 36 GB of memory and macOS 27.0.1.
+The developer engine came from `f4ca07f8`. The runs took 7.9 and 5.7 seconds.
+Each produced 175 rows. Of those, 103 passed and 72 were skipped. None
+failed. The skips covered interactive checks, optional fixtures and shutdown.
+
+A simulator run takes about 2 to 3 seconds on Linux. Each missing
 event can add a full timeout. Human prompts have no deadline.
 
 The default runs safe checks and checks that restore their changes. It sends
