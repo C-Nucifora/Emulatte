@@ -22,7 +22,7 @@ struct AndroidAccessibilitySection: View {
         }
         .id(ObjectIdentifier(accessibility))
     } else {
-      Section("Android accessibility") {
+      Section(RuntimeLabels.accessibility) {
         if let id = stoppedInstance, savedSharing == id {
           Text("Android is stopped. You can withdraw this instance’s saved permission now.")
           Button("Stop Sharing Android Text and Controls") {
@@ -60,7 +60,7 @@ private struct AndroidAccessibilitySettings: View {
         }
       }
     } header: {
-      Text("Android accessibility")
+      Text(RuntimeLabels.accessibility)
     } footer: {
       Text(AccessibilitySession.explanation)
     }

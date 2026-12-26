@@ -104,14 +104,14 @@
         badCPUs.cpus = 0
         let maximum = try #require(RuntimeConfiguration.maximumCPUs)
         expectRejection(
-          "The hypervisor supports between 1 and \(maximum) virtual CPUs on this Mac."
+          "Set Virtual CPUs to a number between 1 and \(maximum) on this Mac."
         ) { try badCPUs.validate() }
 
         var badRefresh = RuntimeConfiguration()
         badRefresh.executable = developer
         badRefresh.images = images
         badRefresh.refreshRate = 10
-        expectRejection("The engine accepts 64 to 8192 pixels per side and 24 to 240 Hz.") {
+        expectRejection("Choose a width and height between 64 and 8,192 pixels and a refresh rate between 24 and 240 Hz.") {
           try badRefresh.validate()
         }
 

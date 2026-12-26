@@ -68,7 +68,7 @@ struct ImageSetupView: View {
               Button("Check for Updates") { retry = UUID() }
             }
             if firstRun {
-              Button("Choose Android Folder…", action: chooseFolder)
+              Button(RuntimeLabels.chooseFolder, action: chooseFolder)
                 .disabled(!session.canChangeInstance)
             }
           }
