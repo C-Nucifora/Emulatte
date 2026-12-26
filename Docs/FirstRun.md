@@ -174,6 +174,20 @@ Opting in grants Emulatte Guest Service broad notification access. It filters al
 4. Click **Resume** and unlock Android. Check that a fresh alert appears and old alerts stay cleared. Click **Turn Off** in **Sharing**. The alert should disappear and new ones should stay in Android. Revoke notification access separately in Android Settings.
 5. Turn mirroring back on and trigger a public alert. Revoke notification access in Android while the alert is visible. Check that the Mac clears the alert and turns mirroring off. Restoring access in Android should leave mirroring off until you click **Turn On…** again.
 
+## Check launchers of two instances
+
+Use two instances that both have Markor, called Home and Work here. Start each one once and wait until its apps are listed. Note the time and what you saw for every step.
+
+1. In `~/Applications/Emulatte`, find both launchers for Markor. One is called "Markor" and the other shows its instance in brackets. In the Finder, look at the second icon at 16, 32 and 128 points. The coloured dot should be visible at each size.
+2. Open both, one after the other, and choose **Options > Keep in Dock** for each. The Dock should show two icons.
+3. Start Home and open its Markor. Move and resize the window, then quit it. Do the same for Work with another place and size. Open each again. Each should return to its own place.
+4. Restart the Mac. Click each Dock icon while no Android runs. Each should start its own instance, whichever is selected in **Android Runtime**.
+5. While Home runs, click the icon for Work. Read the question and click **Cancel**. Home should go on running. Click it again and choose **Stop and Open**. Work should start and Markor should open.
+6. Stop Android. Start Home, and click the icon for Work before Home has finished booting. Choose **Stop and Open**, then quit that launcher at once. Work should still start.
+7. While Home runs, open Work's launcher and choose **Stop and Open**. While Home stops, choose **Quit Emulatte**. Emulatte should quit without starting Work. Open Emulatte again and start each instance once to check that both still work.
+8. This step erases a test instance, so use a third one with nothing in it, from a signed test download. Start it once so that its Markor gets a launcher, and stop Android. In **Android Runtime** click **Show in Finder**. Move everything in that folder except `Instance.json` and `Instance.lock` to the Trash. Start Home, open the test instance's launcher and choose **Stop and Open**. Emulatte should ask about an empty data disk while Home still runs. Click **Cancel**. Home should go on running.
+9. Copy Work's launcher to the Desktop. Remove Work in **Android Runtime** and put its launcher back from the Trash. Open the copy on the Desktop. It should say that it was copied or moved, and the original should stay in its folder. Then open the original. It should offer to move itself to the Trash.
+
 ## Check game controls, media and splits
 
 | App | Repeatable check |
