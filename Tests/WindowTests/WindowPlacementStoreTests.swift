@@ -47,6 +47,31 @@ struct WindowPlacementStoreTests {
     #expect(launcher().load() == changed)
   }
 
+  @Test func customDensityBelongsToTheAppAndPreservesItsLockedFrame() async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    func launcher(_ id: String) -> WindowPlacementStore {
+      WindowPlacementStore(appID: id, bundleID: id, support: folder, defaults: defaults)
+    }
+
+    let frame = CGRect(x: 490, y: 117, width: 399, height: 487)
+    let aspect = CGSize(width: 399, height: 459)
+    var placement = WindowPlacement(frame: frame, screen: screen, lockedAspect: aspect)
+    placement.interfaceSize = InterfaceSize(dpi: "287")
+    let first = launcher("org.launcher.plum")
+    first.save(placement)
+    await first.finish().value
+    #expect(launcher("org.launcher.lime").load() == nil)
+    let saved = try #require(launcher("org.launcher.plum").load())
+    #expect(saved.interfaceSize?.density(scale: 2) == 287)
+    #expect(saved.lockedAspect == aspect)
+    #expect(saved.restoredFrame(screens: [screen], main: screen, titleHeight: 28) == frame)
+  }
+
   @Test func removingAPlacementTrashesOnlyItsSnapshotAndClearsBothFallbacks() throws {
     let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)

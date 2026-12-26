@@ -30,7 +30,7 @@ final class WindowHost: NSWindow, NSWindowRestoration, NSMenuDelegate {
   static let interfaceMenu: NSMenuItem = {
     let menu = NSMenu(title: "Interface Size")
     let item = NSMenuItem(title: menu.title, action: nil, keyEquivalent: "")
-    for size in InterfaceSize.allCases {
+    for size in InterfaceSize.presets {
       menu.addItem(
         withTitle: size.rawValue, action: #selector(WindowHost.chooseInterfaceSize(_:)),
         keyEquivalent: ""
