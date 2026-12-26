@@ -65,7 +65,7 @@ public struct InstanceEngine: Sendable {
     let result = try run(["state", "--instance", instance.path], timeout: Self.stateTimeout)
     guard result.status == 0 else {
       throw PlayerError(
-        "The engine couldn't look at this Android instance. Its folder must belong to this Mac account and be private to it. Show it in the Finder and check who may open it.")
+        "Emulatte couldn’t check this Android instance. Its folder must belong to this Mac account. Click Show in Finder and check that only this account can open the folder.")
     }
     let line = result.output.split(whereSeparator: \.isNewline).last.map(String.init) ?? ""
     do {
