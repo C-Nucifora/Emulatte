@@ -27,7 +27,7 @@ package enum RecoveredSettings {
 
   private static let failures = Mutex<[Setting: Cause]>([:])
   private final class Action: Sendable {
-    let reported = Mutex(false)
+    let reported = Mutex<Set<Setting>>([])
   }
   @TaskLocal private static var action: Action?
 
@@ -46,6 +46,8 @@ package enum RecoveredSettings {
     _ message: String, at file: URL, record: String, support: URL, error: (any Error)? = nil
   ) {
     let key = Setting(support: support.path, record: record)
+    guard let handler = notify.withLock({ $0 }) else { return }
+    if let action, !action.reported.withLock({ $0.insert(key).inserted }) { return }
     let changed = failures.withLock { previous in
       guard let error else {
         previous[key] = nil
@@ -56,14 +58,7 @@ package enum RecoveredSettings {
       let cause = Cause(path: file.path, domain: reason.domain, code: reason.code)
       return previous.updateValue(cause, forKey: key) != cause
     }
-    if let action {
-      guard action.reported.withLock({ reported in
-        defer { reported = true }
-        return !reported
-      }) else { return }
-    } else if !changed { return }
-    let handler = notify.withLock { $0 }
-    handler?(message, file)
+    if action != nil || changed { handler(message, file) }
   }
 
   private static let keepCopy =
