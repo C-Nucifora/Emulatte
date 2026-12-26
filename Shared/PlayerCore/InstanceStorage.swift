@@ -244,16 +244,6 @@ extension InstanceStorage {
     bytes.formatted(.byteCount(style: .file, spellsOutZero: false))
   }
 
-  public static func capacity(_ bytes: Int64) -> String {
-    // Foundation labels binary units GB as well. Keep its localized number
-    // and spell the setup unit explicitly.
-    let binary = bytes.formatted(.byteCount(style: .binary, allowedUnits: .gb, spellsOutZero: false).attributed)
-    let number = binary.runs[\.byteCount].compactMap { part, range in
-      part == .value ? String(binary.characters[range]) : nil
-    }.joined()
-    return "\(formatted(bytes)) (\(number) GiB)"
-  }
-
   public static func diskFullMessage(stopping: Bool) -> String {
     if stopping {
       return "Free up space on the Mac disk that holds this Android instance so Android can finish stopping."
