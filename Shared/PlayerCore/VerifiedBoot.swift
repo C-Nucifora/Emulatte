@@ -13,17 +13,17 @@ extension RuntimeConfiguration {
   /// it too, with every fault fixed since, and the renderer folder has a file that
   /// nobody signs, which names the library to load.
   func refuseReplacements(of bundled: BundledRuntime) throws {
-    let remedy = "To use your own, run a development build of Emulatte."
+    let page = RuntimeLabels.packaged
     if renderer != nil {
       throw PlayerError(
-        "Emulatte needs its own graphics software. Click Use Built-in beside Graphics in Android Runtime. \(remedy)")
+        "Emulatte needs its own graphics software. \(page.restore(page.graphics))")
     }
     // `bootMode` has more to say about the developer engine.
     if let executable, executable.lastPathComponent != Self.developerEngineName,
       executable.standardizedFileURL.path != bundled.engine.standardizedFileURL.path
     {
       throw PlayerError(
-        "Emulatte needs its own software to run Android. Click Use Built-in beside Android support in Android Runtime. \(remedy)")
+        "Emulatte needs its own software to run Android. \(page.restore(page.support))")
     }
   }
 
@@ -34,20 +34,21 @@ extension RuntimeConfiguration {
     -> BootMode
   {
     let release = try signing.appTeam() != nil
+    let page = RuntimeLabels.packaged
     if engine.lastPathComponent == Self.developerEngineName {
       guard !release else {
+        guard executable != nil else { throw PlayerError(RuntimeLabels.incomplete) }
         throw PlayerError(
-          "Emulatte can’t verify Android with the selected software. Click Use Built-in beside Android support in Android Runtime. For a development image, run a development build of Emulatte.")
+          "Emulatte can’t verify Android with the selected software. \(page.restore(page.support))")
       }
       return .developer
     }
     if release, bundled?.avbKey == nil {
-      throw PlayerError(
-        "Emulatte can’t verify Android. Reinstall Emulatte.")
+      throw PlayerError(RuntimeLabels.cannotVerify)
     }
     if release, avbKey != nil {
       throw PlayerError(
-        "Emulatte needs its own key to verify Android. Click Use Built-in beside Android verification in Android Runtime. To use your own key, run a development build of Emulatte.")
+        "Emulatte needs its own key to verify Android. \(page.restore(page.verification))")
     }
     guard let key = avbKey ?? bundled?.avbKey else {
       throw PlayerError(
@@ -104,11 +105,11 @@ enum BootMode: Sendable {
       }
     case .release(_, let minimum):
       guard identity?.variant != "developer", features.contains("verified-boot") else {
-        throw PlayerError("Choose a release engine that supports verified boot, or update Emulatte.")
+        throw PlayerError("This copy of Emulatte can’t verify Android at startup. Update or reinstall Emulatte.")
       }
       // Leaving the limit out would start images that this app must refuse.
       guard minimum == nil || features.contains("min-rollback") else {
-        throw PlayerError("This engine can't refuse Android images that are too old. Use the built-in engine, or update Emulatte.")
+        throw PlayerError("Emulatte can’t check whether this Android version is too old. Update or reinstall Emulatte.")
       }
     }
   }

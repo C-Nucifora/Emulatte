@@ -1,8 +1,24 @@
+@testable import PlayerCore
 import Testing
 
 @testable import Emulatte
 
 struct RuntimeLabelsTests {
+  @Test func packagedAdviceNamesThePagesAndControlsInTheLibrary() {
+    let page = RuntimeLabels.packaged
+    #expect(RuntimeLabels.page == LibraryPage.runtime.rawValue)
+    #expect(RuntimeLabels.localOnly.contains("Choose Local engine in Android Runtime"))
+    #expect(page.chooseFiles.contains("In Android Runtime, click Choose… next to Android system files"))
+    #expect(RuntimeLabels.report.contains("Help > Collect Diagnostics… in the library"))
+    #expect(RuntimeLabels.chooseFolder == "Choose Android Folder…")
+    #expect(RuntimeLabels.accessibility == "Android accessibility")
+    let rows = [page.support, page.verification, page.graphics]
+    #expect(rows == ["Android support", "Android verification", "Graphics"])
+    for row in rows {
+      #expect(page.restore(row) == "Click Use Built-in beside \(row) in Android Runtime.")
+    }
+  }
+
   @Test(arguments: [false, true])
   func startErrorsNameTheControlsShownInThisBuild(development: Bool) {
     let page = RuntimeLabels(development: development)
