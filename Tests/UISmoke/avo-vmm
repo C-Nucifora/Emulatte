@@ -331,6 +331,12 @@ def main():
     with held, open(os.environ.get("SMOKE_TRACE", os.devnull), "a") as trace:
         engine = WindowSimulator(args.runtime)
         engine.trace = trace
+        grid = Path(trace.name + ".grid")
+        if grid.exists():
+            engine.apps = engine.apps.copy()
+            for label in grid.read_text().split():
+                package = f"local.emulatte.{label.lower()}"
+                engine.apps.append(dict(package=package, activity=f"{package}.Main", label=label))
         engine.instance = args.instance
         engine.release = release
         engine.log(pid=os.getpid(), runtime=str(args.runtime), instance=str(args.instance),

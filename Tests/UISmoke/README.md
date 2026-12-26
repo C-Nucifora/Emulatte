@@ -62,6 +62,10 @@ An image set says in `init_boot.img` how it behaves, such as `behaviour=refuse`.
 * The first start omits `--allow-local-network`. The driver turns on local
   network access in Sharing and restarts the same instance. The simulator
   receives the flag on the second start. It does not route network traffic.
+* With input enabled, the first boot lists eight apps. The driver requests
+  widths of 1,100 and 720 points. It checks that the library widens, narrows
+  and fits the eight buttons into fewer columns. It reads their positions
+  through Accessibility.
 * On the hosted Mac, the driver sends two local APKS files to the running
   manager. The installer selects the base and install-time asset pack for
   the first. It explains why the on-demand pack blocks the second. The
