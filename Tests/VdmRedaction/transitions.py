@@ -327,6 +327,26 @@ class Lab(mirror.Lab):
                     first_black_ms_median=statistics.median(latencies) if latencies else None,
                     valid=complete and coverage_ok(untested, count))
 
+    def restore_rotation(self, port, row, rotation, original):
+        def restored():
+            current = self.row(port)
+            require(current and (current["id"], current["uniqueID"]) == (row["id"], row["uniqueID"]),
+                    "Source changed during rotation")
+            return current["rotation"] == row["rotation"]
+
+        # Thaw keeps the last user angle, even on a secondary display without a sensor.
+        if original == ["free"]:
+            try:
+                self.shell(*rotation, "lock", str(row["rotation"] // 90))
+                wait_for(restored, self.timeout, "Guest did not restore angle before thaw")
+            finally:
+                with mirror.cleanup("restore free rotation"):
+                    self.shell(*rotation, "free")
+        else:
+            self.shell(*rotation, *original)
+        wait_for(restored, self.timeout, "Guest did not restore rotation")
+        require(self.shell(*rotation).split() == original, "Guest did not restore rotation mode")
+
     def source(self, engine, folder):
         reports = []
         with engine_connection(self.args.runtime, 0, self.timeout) as primary, \
@@ -343,7 +363,8 @@ class Lab(mirror.Lab):
                 self.await_colour(engine, GREEN)
                 rotation = ("wm", "user-rotation", "-d", str(row["id"]))
                 original = self.shell(*rotation).strip().split()
-                require(original and original[0] in ("free", "lock"), "Unknown rotation state")
+                require(original == ["free"] or (len(original) == 2 and original[0] == "lock"
+                        and original[1] in ("0", "1", "2", "3")), "Unknown rotation state")
                 try:
                     turn = self.capture(folder / f"rotate-{cycle}")
                     with turn.running():
@@ -357,9 +378,7 @@ class Lab(mirror.Lab):
                         turn.wait_end("EOF after rotation")
                 finally:
                     with mirror.cleanup("rotation restore"):
-                        self.shell(*rotation, *original)
-                wait_for(lambda: self.row(engine.port)["rotation"] == row["rotation"], self.timeout,
-                         "Guest did not restore rotation")
+                        self.restore_rotation(engine.port, row, rotation, original)
                 lost = self.capture(folder / f"remove-{cycle}")
                 with lost.running():
                     lost.wait(lambda: len(lost.frames) >= 3 and lost.frames[-1].region == "clear",

@@ -374,7 +374,9 @@ OBSERVATION toast {"toast": "yes"}
 ## Clean up
 
 On Ctrl+C cleanup handlers try to stop capture, remove test displays, force-stop
-the fixtures and delete the switch. Source restores rotation after each turn.
+the fixtures and delete the switch. Source locks the original angle and waits
+for it before restoring free mode. [Thaw preserves the last angle](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/wm/DisplayRotation.java#881)
+and [secondary displays prefer that angle](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/wm/DisplayRotation.java#1158).
 The loss cases reconnect or re-enable the panel before releasing the port.
 If interrupted during disable, check `adb shell dumpsys display` and use
 `adb shell cmd display enable-display ID` only for the still-connected test panel.

@@ -84,6 +84,19 @@ class SourceLoss(unittest.TestCase):
         self.lab.await_colour = Mock(return_value=42)
         self.engine = Mock(port=1)
 
+    def test_restore_secondary_angle_before_thaw_and_preserve_a_lock(self):
+        rotation = ("wm", "user-rotation", "-d", "9")
+        row = dict(ROW, rotation=270)
+        for mode in (["free"], ["lock", "3"]):
+            calls = []
+            self.lab.shell = lambda *args: calls.append(args) or " ".join(mode)
+            self.lab.row = lambda port: calls.append("angle") or row
+            self.lab.restore_rotation(1, row, rotation, mode)
+            expected = [(*rotation, "lock", "3")]
+            if mode == ["free"]:
+                expected += ["angle", (*rotation, "free")]
+            self.assertEqual(calls, expected + ["angle", rotation])
+
     def test_server_distinguishes_disable_unplug_and_wrong_identity(self):
         for state in ("enabled", "disabled", "absent"):
             self.assertEqual(transitions.source_state(display_dump(state), 9, "local:3"), state)
