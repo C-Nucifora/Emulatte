@@ -65,6 +65,16 @@ public struct LauncherLedger: Codable, Equatable, Sendable {
     }
   }
 
+  /// Release every claim when the instance goes to the Trash. A failed move
+  /// keeps its claim for the same recheck as a failed uninstall.
+  public mutating func forget(instance: String, removeLauncher: (String) throws -> Void) -> Bool {
+    guard let listed = apps[instance] else { return true }
+    forget(listed, instance: instance, removeLauncher: removeLauncher)
+    guard apps[instance]?.isEmpty == true else { return false }
+    apps[instance] = nil
+    return true
+  }
+
   /// Hands the apps of deleted instances to `heir`, whose next list settles
   /// whether they still exist.
   public mutating func retire(into heir: String, where isDeleted: (String) -> Bool) {

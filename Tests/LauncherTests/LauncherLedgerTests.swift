@@ -6,6 +6,32 @@ import Testing
 struct LauncherLedgerTests {
   private let instance = "/instances/a"
 
+  @Test func removingAnInstanceTakesOnlyItsLastLaunchersAndPlacements() throws {
+    var ledger = LauncherLedger()
+    let other = "/instances/b"
+    _ = ledger.update(["notes", "maps", "chess", "mail"], instance: instance)
+    _ = ledger.update(["chess"], instance: other)
+    ledger.replaceAttached(["mail"])
+    var moves: [String] = []
+    let done = ledger.forget(instance: instance) { app in
+      moves.append(app)
+      if app == "maps" { throw CocoaError(.fileWriteNoPermission) }
+    }
+    #expect(!done)
+    #expect(moves.sorted() == ["maps", "notes"])
+    let saved = try JSONEncoder().encode(ledger)
+    ledger = try JSONDecoder().decode(LauncherLedger.self, from: saved)
+    moves = []
+    let retried = ledger.forget(instance: instance) { moves.append($0) }
+    #expect(retried && moves == ["maps"])
+    var expected = LauncherLedger()
+    _ = expected.update(["chess"], instance: other)
+    expected.replaceAttached(["mail"])
+    #expect(ledger == expected)
+    let last = ledger.forget(instance: other) { moves.append($0) }
+    #expect(last && moves == ["maps", "chess"])
+  }
+
   @Test func onlyAnAppThisInstanceListedCanGoMissing() {
     var ledger = LauncherLedger()
     #expect(ledger.update(["notes", "maps"], instance: instance) == [])

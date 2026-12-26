@@ -1,6 +1,7 @@
 import AppKit
 import AppLaunchers
 import PlayerCore
+import PlayerWindows
 
 /// Keeps the launchers and icons in step with the apps Android lists.
 extension LibraryModel {
@@ -185,6 +186,33 @@ extension LibraryModel {
       } ?? LauncherLedger()
     }
     set { UserDefaults.standard.set(try? JSONEncoder().encode(newValue), forKey: ledgerKey) }
+  }
+
+  /// The manager holds Launchers.lock and prevents starts until the ledger
+  /// and window placements are settled. Shared launchers keep both copies.
+  func trashLaunchers(of folder: URL) async throws {
+    let ledger = Self.launcherLedger
+    let (updated, complete) = try await Self.offPool {
+      var updated = ledger
+      let complete = updated.forget(instance: folder.path) { id in
+        let parts = id.split(separator: "/", maxSplits: 1).map(String.init)
+        guard parts.count == 2 else { return }
+        let bundle = try AppLauncher.trash(
+          package: parts[0], activity: parts[1], in: PlayerPaths.launchers)
+        let file = WindowStateKeys.placementFile(for: bundle, in: PlayerPaths.support)
+        if FileManager.default.fileExists(atPath: file.path) {
+          try FileManager.default.trashItem(at: file, resultingItemURL: nil)
+        }
+        let defaults = UserDefaults(suiteName: bundle)
+        defaults?.removeObject(forKey: WindowStateKeys.placement(for: id))
+        defaults?.removeObject(forKey: "NSWindow Frame " + WindowStateKeys.legacyFrame(for: bundle))
+      }
+      return (updated, complete)
+    }
+    Self.launcherLedger = updated
+    if !complete {
+      throw PlayerError("The Android instance is in the Trash. Emulatte couldn’t move all its app launchers or window positions to the Trash.")
+    }
   }
 
   private func removeUninstalled(
