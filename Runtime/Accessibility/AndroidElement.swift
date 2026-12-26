@@ -134,8 +134,6 @@ final class AndroidElement: NSAccessibilityElement {
     cached?.role == .scroll ? accessibilityChildren() : nil
   }
 
-  override func isAccessibilityModal() -> Bool { cached?.role == .dialog }
-
   override func accessibilityRole() -> NSAccessibility.Role? { cached?.role.macRole }
 
   override func accessibilitySubrole() -> NSAccessibility.Subrole? {
@@ -402,6 +400,8 @@ final class AndroidElement: NSAccessibilityElement {
     case "setAccessibilitySelectedTextRange:":
       return cached?.role.isField == true && offers(.named("setSelection"))
     case "isAccessibilityExpanded": return cached?.expanded != nil
+    // A web dialog can be nonmodal. The guest doesn't report modality.
+    case "isAccessibilityModal": return false
     default: return super.isAccessibilitySelectorAllowed(selector)
     }
   }

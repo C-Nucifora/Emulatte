@@ -127,7 +127,7 @@ or keyboard cancels permission. A mouse click still works independently.
 | Android | AppKit |
 | --- | --- |
 | window, group, unknown | AXGroup inside the real Mac window. Window nodes have no actions. |
-| dialog | Modal AXGroup with AXApplicationDialog |
+| dialog | AXGroup with AXApplicationDialog. Android does not report modality. |
 | button, popup | AXButton, AXPopUpButton with the guest label as its title |
 | checkbox, switch | AXCheckBox, with AXSwitch for a switch |
 | radio, tab, tabs | AXRadioButton, AXRadioButton with AXTabButton, AXTabGroup with its tab children in AXTabs |
