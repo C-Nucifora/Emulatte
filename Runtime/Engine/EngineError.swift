@@ -16,6 +16,8 @@ public enum EngineError: Error, Equatable, Sendable {
   case cannotConnect(path: String, code: Int32)
   /// Something other than the engine Emulatte started answers there.
   case untrustedPeer
+  /// The engine didn't take a connection. The results are in `Docs/Design/Admission.md`.
+  case connectionRefused(result: UInt8)
   /// The engine understood the connection but refused this command.
   case rejected(command: String, reason: String)
   /// The engine broke the protocol, so the connection was closed.
@@ -41,6 +43,8 @@ extension EngineError: LocalizedError {
       "Cannot connect to the engine at \(path): \(String(cString: strerror(code)))"
     case .untrustedPeer:
       "Another program is answering in place of Android's engine, so Emulatte sent it nothing. Stop Android and start it again."
+    case .connectionRefused(let result):
+      "The engine refused a connection with result \(result)."
     case .rejected(let command, let reason):
       "The engine refused \"\(command)\": \(reason)"
     case .protocolViolation(let line):
