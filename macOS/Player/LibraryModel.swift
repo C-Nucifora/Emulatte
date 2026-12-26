@@ -23,6 +23,24 @@ enum LibraryPage: String, CaseIterable, Identifiable {
   }
 }
 
+struct LibraryFailure: Equatable {
+  enum Recovery: Equatable {
+    case page(LibraryPage)
+    case system
+    case refresh
+  }
+
+  let title: String
+  let message: String
+  let recovery: Recovery?
+
+  init(_ title: String, _ message: String, recovery: Recovery? = nil) {
+    self.title = title
+    self.message = message
+    self.recovery = recovery
+  }
+}
+
 @MainActor
 final class LibraryModel: ObservableObject {
   enum RefreshState { case idle, refreshing, failed }
@@ -43,7 +61,7 @@ final class LibraryModel: ObservableObject {
   @Published private(set) var opening: Set<String> = []
   @Published var icons: [String: CGImage] = [:]
   @Published private(set) var changingLogin = false
-  @Published var error: String?
+  @Published var error: LibraryFailure?
   var bringForward: (() -> Void)?
   private var notificationWatch: AnyCancellable?
   weak var libraryWindow: NSWindow?
@@ -301,7 +319,11 @@ final class LibraryModel: ObservableObject {
   }
 
   func openSystem() {
-    do { try showSystem() } catch { self.error = error.localizedDescription }
+    do { try showSystem() } catch {
+      self.error = LibraryFailure(
+        "Couldn’t open Android System", error.localizedDescription, recovery: .page(.runtime))
+      bringForward?()
+    }
   }
 
   func install(_ id: UUID, reviewed archive: PackageArchive) {
@@ -419,7 +441,8 @@ final class LibraryModel: ObservableObject {
         if !Task.isCancelled {
           refreshState = .failed
           if reportsFailure {
-            self.error = "Emulatte couldn't refresh Applications. Check Android System and try again."
+            self.error = LibraryFailure(
+              "Couldn’t refresh Applications", "Check Android System and try again.", recovery: .system)
           }
         }
       }
@@ -506,7 +529,11 @@ final class LibraryModel: ObservableObject {
         // when the user stops Android. Bind this launch to the original VM.
         launch.arguments = ["--session", record.id.uuidString]
         _ = try await NSWorkspace.shared.openApplication(at: url, configuration: launch)
-      } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+      } catch {
+        if !Task.isCancelled {
+          self.error = LibraryFailure("Couldn’t open \(app.label)", error.localizedDescription)
+        }
+      }
     }
   }
 }

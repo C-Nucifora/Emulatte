@@ -63,12 +63,16 @@ final class FileTransfers: NSObject, ObservableObject, NSOpenSavePanelDelegate {
   ) {
     guard !busy else {
       // Leave the running transfer's status in place.
-      model.error = "Wait for the current file transfer to finish, or cancel it."
+      model.error = LibraryFailure(
+        "A file transfer is already in progress", "Wait for it to finish, or cancel it.",
+        recovery: .page(.sharing))
       model.bringForward?()
       return
     }
     guard let record = model.session.record, model.session.ready else {
-      fail("Start or resume Android before transferring files.", model: model)
+      fail(
+        "Couldn’t start the file transfer", "Start or resume Android before transferring files.",
+        model: model, recovery: .page(.runtime))
       return
     }
     busy = true
@@ -88,6 +92,7 @@ final class FileTransfers: NSObject, ObservableObject, NSOpenSavePanelDelegate {
       let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isAliasFileKey])
       guard url.isFileURL, values?.isRegularFile == true, values?.isAliasFile != true else {
         fail(
+          "Couldn’t send the files",
           "Nothing was sent. “\(url.lastPathComponent)” is not a readable, ordinary file. Folders, packages, links and aliases cannot be sent.",
           model: model)
         return
@@ -120,8 +125,9 @@ final class FileTransfers: NSObject, ObservableObject, NSOpenSavePanelDelegate {
           status = "\(reason)\(progress) Android may have saved the current file. \(check)"
         } else {
           fail(
+            "Couldn’t confirm the file transfer",
             "Could not confirm that “\(name)” was saved. \(error.localizedDescription)\(progress) \(check)",
-            model: model)
+            model: model, recovery: .system)
         }
         return
       }
@@ -169,7 +175,7 @@ final class FileTransfers: NSObject, ObservableObject, NSOpenSavePanelDelegate {
           chosen.map { "\(reason) Check whether “\($0.lastPathComponent)” was saved on this Mac." }
           ?? "\(reason) Close the Android file picker if it is still open."
       } else {
-        fail("Could not save the file from Android. \(error.localizedDescription)", model: model)
+        fail("Couldn’t save the file from Android", error.localizedDescription, model: model)
       }
     }
   }
@@ -236,9 +242,11 @@ final class FileTransfers: NSObject, ObservableObject, NSOpenSavePanelDelegate {
     record.runtime.appending(path: "vsock.sock").path
   }
 
-  private func fail(_ message: String, model: LibraryModel) {
+  private func fail(
+    _ title: String, _ message: String, model: LibraryModel, recovery: LibraryFailure.Recovery? = nil
+  ) {
     status = message
-    model.error = message
+    model.error = LibraryFailure(title, message, recovery: recovery)
     model.bringForward?()
   }
 }

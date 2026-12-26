@@ -230,12 +230,13 @@ extension LibraryModel {
         }
         guard isFirst, process.isTerminated, let fresh else {
           throw PlayerError(
-            "Emulatte refused a launcher that does not match its own. Open the app from here.")
+            "Emulatte refused a launcher that does not match its own. Open the app from Applications in Emulatte.")
         }
         _ = try await NSWorkspace.shared.openApplication(
           at: fresh.url, configuration: NSWorkspace.OpenConfiguration())
       } catch {
-        self.error = error.localizedDescription
+        self.error = LibraryFailure(
+          "Couldn’t reopen the app launcher", error.localizedDescription, recovery: .page(.apps))
         bringForward?()
       }
     }
