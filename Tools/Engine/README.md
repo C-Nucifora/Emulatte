@@ -854,6 +854,23 @@ The revised check passed twice on an M3 Pro with 36 GB of memory and macOS 27.0.
 
 The engine's tests punch real holes on APFS. They compare random requests with a model, also on a clone. They kill the process at random moments and check that nothing is on the disk that [a kill can't explain](#what-is-on-the-disk-after-the-engine-is-killed), without a flush too. That shows what a crash of the engine leaves behind. macOS keeps it in memory, so it doesn't show that a flush reaches the drive or what a power cut leaves. The tests need `TMPDIR` on APFS and fail elsewhere. One mounts a small exFAT disk image and gives each `hdiutil` call at most 60 seconds.
 
+### When the Mac's disk is full
+
+**The free space that macOS reports doesn't tell you whether a write will succeed.** On 26 December 2026 a hosted Mac with macOS 27.0.1 filled small APFS volumes until a 4 KiB write failed. The volumes still reported free space, and even an empty file couldn't be created on them.
+
+| | 250 MB volume | 4 GB volume |
+| --- | --- | --- |
+| Free space reported when full | 5.5 MB | 33.6 MB |
+| Creating an empty file | `ENOSPC` | `ENOSPC` |
+| Writing an existing 4 KiB block again | Works | Works |
+| New space for a waiting write, after the large file was deleted | Within 44 ms | Within 14 ms |
+
+Each result was the same in four rounds. The times are from the two rounds in which the waiting process kept running, and include its pause of 10 ms between tries. These were disk images on a virtual Mac. A real disk can differ.
+
+So code can use the number for an estimate or an early warning, and must still handle `ENOSPC` and `EDQUOT` from the write itself. Files that are needed on a full disk have to exist before it fills up.
+
+The engine does that for Android's disks. A write that finds no room waits, and the engine tries it again after 100 ms, then less often, up to every 2 seconds. It doesn't look at the free space. An [update](#update-an-instance) does look first, to refuse early, and still gives `no-space` if the disk runs full while it copies.
+
 ### What is on the disk after the engine is killed
 
 This is what the engine is meant to leave if it ends in the middle of its work, by a crash or a forced stop, while macOS keeps running. It is not a guarantee, and one observation below doesn't fit it.
