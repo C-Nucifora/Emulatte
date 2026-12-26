@@ -61,6 +61,7 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     model.bringForward = { [weak self] in self?.showLibrary() }
+    model.session.onGetApps = { [weak self] in self?.getApps() }
     model.systemWindowChanged = { [weak self] in self?.updateActivation() }
     model.session.hasLibraryWindow = { [weak self] in self?.library?.isVisible == true }
     installMenus(name: "Emulatte", library: self)
@@ -275,6 +276,10 @@ func installMenus(name: String, library: LibraryDelegate? = nil) {
     withTitle: "Settings…", action: #selector(LibraryDelegate.settings), keyEquivalent: ","
   ).target = NSApp.delegate
   app.addItem(.separator())
+  let services = NSMenu(title: "Services")
+  app.addItem(withTitle: services.title, action: nil, keyEquivalent: "").submenu = services
+  NSApp.servicesMenu = services
+  app.addItem(.separator())
   app.addItem(
     withTitle: "Hide \(name)", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
   app.addItem(
@@ -305,9 +310,7 @@ func installMenus(name: String, library: LibraryDelegate? = nil) {
     file.addItem(.separator())
     library.addAppCommands(to: file)
     file.addItem(.separator())
-  }
-  file.addItem(withTitle: "Back", action: #selector(InputView.androidBack(_:)), keyEquivalent: "[")
-  if library == nil {
+  } else {
     file.addItem(
       withTitle: "Reopen App", action: #selector(LauncherDelegate.reopenApp(_:)), keyEquivalent: ""
     ).target = NSApp.delegate
@@ -356,7 +359,13 @@ func installMenus(name: String, library: LibraryDelegate? = nil) {
     withTitle: "Actual Size", action: #selector(WindowHost.actualSize(_:)), keyEquivalent: "")
   view.addItem(
     withTitle: "Fit to Screen", action: #selector(WindowHost.fitToScreen(_:)), keyEquivalent: "")
-  if library == nil { view.addItem(WindowHost.interfaceMenu) }
+  if library == nil {
+    view.addItem(WindowHost.interfaceMenu)
+    view.addItem(
+      withTitle: "Show Frame Rates", action: #selector(LauncherDelegate.toggleMetrics(_:)),
+      keyEquivalent: ""
+    ).target = NSApp.delegate
+  }
   view.addItem(.separator())
   view.addItem(
     withTitle: "Enter Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)),
@@ -380,15 +389,11 @@ func installMenus(name: String, library: LibraryDelegate? = nil) {
       withTitle: "Shake", action: #selector(LauncherDelegate.shake(_:)), keyEquivalent: "")
     shake.target = NSApp.delegate
     shake.toolTip = "Shakes the phone once, as far as Android's motion sensors can tell."
-    game.addItem(.separator())
-    game.addItem(
-      withTitle: "Show Frame Rates", action: #selector(LauncherDelegate.toggleMetrics(_:)),
-      keyEquivalent: ""
-    )
-    .target = NSApp.delegate
   }
+  let android = addMenu("Android")
+  android.addItem(withTitle: "Back", action: #selector(InputView.androidBack(_:)), keyEquivalent: "[")
   if let library {
-    let android = addMenu("Android")
+    android.addItem(.separator())
     func command(_ title: String, _ action: Selector) {
       android.addItem(withTitle: title, action: action, keyEquivalent: "").target = library
     }
@@ -422,17 +427,21 @@ func installMenus(name: String, library: LibraryDelegate? = nil) {
     )
     .target = NSApp.delegate
   }
+  window.addItem(.separator())
+  window.addItem(
+    withTitle: "Bring All to Front", action: #selector(NSApplication.arrangeInFront(_:)),
+    keyEquivalent: "")
+  let help = addMenu("Help")
+  help.addItem(
+    withTitle: "Get Apps", action: #selector(LibraryDelegate.getApps), keyEquivalent: ""
+  ).target = NSApp.delegate
   if let library {
-    let help = addMenu("Help")
-    help.addItem(
-      withTitle: "Get Apps", action: #selector(LibraryDelegate.getApps), keyEquivalent: ""
-    ).target = library
     help.addItem(
       withTitle: "Collect Diagnostics…", action: #selector(LibraryDelegate.collectDiagnostics),
       keyEquivalent: ""
     ).target = library
-    NSApp.helpMenu = help
   }
   NSApp.mainMenu = bar
+  NSApp.helpMenu = help
   NSApp.windowsMenu = window
 }
