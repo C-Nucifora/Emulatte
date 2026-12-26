@@ -19,13 +19,15 @@ final class WireTest {
     private static int sFailed;
 
     public static void main(String[] args) {
-        test("image.info: missing and blank properties give an empty array", () -> {
-            equal(List.of(), Wire.imageFeatures(""));
-            equal(List.of(), Wire.imageFeatures("   "));
+        test("image.info: service features do not depend on image properties", () -> {
+            equal(List.of("window-port"), Wire.imageFeatures(""));
+            equal(List.of("window-port"), Wire.imageFeatures("   "));
         });
         test("image.info: keep every word including unknown ones", () ->
-                equal(List.of("external-camera", "keyboard", "virtio-balloon", "future"),
+                equal(List.of("external-camera", "keyboard", "virtio-balloon", "future", "window-port"),
                         Wire.imageFeatures(" external-camera  keyboard virtio-balloon future ")));
+        test("image.info: report the window port once", () ->
+                equal(List.of("window-port"), Wire.imageFeatures("window-port")));
         test("request: fragmented UTF-8 frame leaves the body unread", () -> {
             String json = "{\"text\":\"hé 日本 😀\"}";
             Source in = new Source(join(frame(utf8(json)), utf8("BODY")), 1);

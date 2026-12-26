@@ -13,9 +13,24 @@ import org.json.JSONObject;
 /** Enabled displays that are attached to a physical port. */
 final class Displays {
     private final DisplayManager mDisplayManager;
+    private final GuestAccess mAccess;
 
     Displays(Context context) {
-        mDisplayManager = context.getSystemService(DisplayManager.class);
+        this(context.getSystemService(DisplayManager.class), GuestAccess.MANAGER);
+    }
+
+    private Displays(DisplayManager manager, GuestAccess access) {
+        mDisplayManager = manager;
+        mAccess = access;
+    }
+
+    Displays forAccess(GuestAccess access) {
+        return access == GuestAccess.MANAGER ? this : new Displays(mDisplayManager, access);
+    }
+
+    /** A lookup or a stream write can wait across a display change. */
+    boolean stillAllowed(long id) {
+        return mAccess == GuestAccess.MANAGER || mAccess.includes(enabledPort(id));
     }
 
     void list(JSONObject reply) throws JSONException {
@@ -27,7 +42,7 @@ final class Displays {
                 continue;
             }
             int port = info.address.getPort();
-            if (port == DisplayAddress.INVALID_PORT) {
+            if (port == DisplayAddress.INVALID_PORT || !mAccess.includes(port)) {
                 continue;
             }
             // The mode size is the panel's own pixel size, which does not change with rotation.
@@ -46,7 +61,8 @@ final class Displays {
 
     /** Returns the display ID if it names a display that {@link #list} would report. */
     int require(long id) throws RequestException {
-        if (enabledPort(id) != DisplayAddress.INVALID_PORT) {
+        int port = enabledPort(id);
+        if (port != DisplayAddress.INVALID_PORT && mAccess.includes(port)) {
             return (int) id;
         }
         throw new RequestException("display " + id + " is not an available physical display");
