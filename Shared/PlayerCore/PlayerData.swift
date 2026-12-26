@@ -32,6 +32,10 @@ package struct PlayerData: Sendable {
     func inFolder(_ support: URL) -> URL { support.appending(component: rawValue) }
   }
 
+  static func displayLock(_ port: Int, in support: URL) -> URL {
+    Support.displays.inFolder(support).appending(component: "\(port).lock")
+  }
+
   static func sessionPartial(_ url: URL, id: UUID = UUID()) -> URL {
     url.deletingLastPathComponent().appending(component: ".\(url.lastPathComponent).\(id.uuidString)")
   }

@@ -88,7 +88,7 @@ public struct ImageSource: Sendable {
       && (androidKey == nil || androidKey == release.android.avbKeySha256)
   }
 
-  var images: URL { root.appending(path: "Images") }
+  var images: URL { ImageFiles.Folder.current.url(in: root) }
 
   /// Nil also when the pinned keys don't confirm the record, as after a key change.
   /// Installing a release repairs that.
@@ -119,7 +119,7 @@ public struct ImageSource: Sendable {
   ) throws -> ImageRelease? {
     let path = images.standardizedFileURL.path
     guard [PlayerData.Support.images, .testImages].contains(where: {
-      $0.inFolder(support).appending(path: "Images").standardizedFileURL.path == path
+      ImageFiles.Folder.current.url(in: $0.inFolder(support)).standardizedFileURL.path == path
     }) else { return nil }
     guard let source, source.images.standardizedFileURL.path == path,
       let release = try source.installed(verifyingSystemImages: true), try source.accepts(release)

@@ -11,9 +11,9 @@ extension LibraryDelegate {
     alert.informativeText = running
       ? "Stop Android, then choose Remove All Emulatte Data again. No data will be removed now."
       : """
-        Emulatte moves the selected Android instances and app launchers to the Trash.         Clear the checkbox to keep all instances, their logs and downloaded Android images.
+        Emulatte moves the selected Android instances and app launchers to the Trash. Clear the checkbox to keep all instances, their logs and downloaded Android images.
 
-        Emulatte deletes the other records and caches, turns off Open at Login and clears notifications.         Your shared files, exports, screenshots and recordings stay in place.
+        Emulatte deletes the other records and caches, turns off Open at Login and clears notifications. Your shared files, exports, screenshots and recordings stay in place.
         """
     func label(_ group: PlayerData.Group) -> String {
       let size = ByteCountFormatter.string(fromByteCount: bytes(group), countStyle: .file)
