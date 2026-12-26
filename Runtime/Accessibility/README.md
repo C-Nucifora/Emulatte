@@ -318,7 +318,7 @@ fields also refuse selection edits. Ordinary typing still works.
 | Nodes | None | 6,000 | Bound the number of elements. Later nodes are unavailable. |
 | Root and child IDs combined | None | 6,000 | Repeated references also cost traversal work. Later branches may be missing. |
 | Reachable levels, root at one | None | 128 | Stop descending at the last retained parent and mark it incomplete. |
-| Display text and action labels | None | 16 KiB per string, 6 MiB total in UTF-8 | Keep whole Unicode scalars. Discard selections and links past a shortened value. |
+| Display text and action labels | None | 16 KiB per string, 6 MiB total in UTF-8 | Keep whole characters. Discard selections and links past the retained UTF-16 length. |
 | Named actions | None | 60 per node, 90,000 examined per snapshot, 64 UTF-8 bytes per name | Commands have their own allowance. Skip longer names whole so they cannot trigger a different command. |
 | Custom actions including links | None | 105,000 total | Excess custom actions cannot displace named commands. Labels share the display text budget. |
 | Selection | Any length, only pairs used | Read up to 8 integers | Ignore an oversized selection instead of treating its first two numbers as a selection. |

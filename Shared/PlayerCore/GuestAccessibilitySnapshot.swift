@@ -13,7 +13,7 @@ struct AccessibilityBudget {
   private var textBytes = 6 << 20
   var truncated = false
 
-  /// Match the guest's UTF-8 accounting. Never replace a partial scalar with invented text.
+  /// Count UTF-8 bytes, but keep only whole characters in text the person will hear.
   mutating func text(_ value: String?, cut: inout Bool, allowPrefix: Bool = true) -> String? {
     guard let value else { return nil }
     let bytes = value.utf8
@@ -24,11 +24,13 @@ struct AccessibilityBudget {
     }
     cut = true
     guard allowPrefix, limit > 0 else { return nil }
-    var end = bytes.index(bytes.startIndex, offsetBy: limit)
-    while end > bytes.startIndex && bytes[end] & 0xc0 == 0x80 { bytes.formIndex(before: &end) }
-    let prefix = bytes[..<end]
-    textBytes -= prefix.count
-    return prefix.isEmpty ? nil : String(decoding: prefix, as: UTF8.self)
+    let boundary = bytes.index(bytes.startIndex, offsetBy: limit)
+    // A valid scalar boundary can still separate a letter from its accent.
+    let end = String.Index(boundary, within: value)
+      ?? value.indices.prefix(while: { $0 < boundary }).last
+      ?? value.startIndex
+    textBytes -= bytes[..<end].count
+    return end == value.startIndex ? nil : String(value[..<end])
   }
 
   mutating func readActions(
