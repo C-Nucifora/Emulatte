@@ -179,6 +179,19 @@ struct InstanceStateTests {
     }
   }
 
+  @Test func onlyAnEngineThatChecksTheStartCanRequestAConfirmationRetry() {
+    for (reason, answer) in [
+      ("Android has not started from these disks yet", ConfirmAnswer.notStarted),
+      ("no data milestone", .noDataMilestone), ("no data milestone: waiting", .noDataMilestone),
+      ("replaced: private path", .replaced), ("replaced", .replaced),
+      ("replaced later", .refused(reason: "replaced later")),
+    ] {
+      let error = EngineError.rejected(command: "update-confirm 2", reason: reason)
+      #expect(ConfirmAnswer(.failure(error)) == .refused(reason: reason))
+      #expect(ConfirmAnswer(.failure(error), features: ["instance-held"]) == answer)
+    }
+  }
+
   @Test func readsMilestonesAndNothingElse() {
     #expect(BootMilestones(event: "milestone start") == .start)
     #expect(BootMilestones(event: "milestone data") == .data)

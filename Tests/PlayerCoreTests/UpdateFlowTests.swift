@@ -54,6 +54,40 @@ struct UpdateFlowTests {
     }
   }
 
+  @Test func anEarlyConfirmCanSucceedAfterTheEngineCatchesUp() throws {
+    var app = Harness()
+    let attempt = try beginConfirmation(in: &app)
+    for answer in [ConfirmAnswer.notStarted, .noDataMilestone] {
+      #expect(app.flow.handle(.confirm(answer, attempt: attempt)) == [.confirmAgain(attempt)])
+      #expect(app.engine.deleted.isEmpty)
+    }
+    app.send(.confirm(app.engine.confirm(attempt.current), attempt: attempt))
+    #expect(app.told == [.confirmed] && app.engine.deleted == [1])
+  }
+
+  @Test func aMissingDataMilestoneDoesNotRetryForever() throws {
+    var app = Harness()
+    let attempt = try beginConfirmation(in: &app)
+    let missing = UpdateFlow.Event.confirm(.noDataMilestone, attempt: attempt)
+    #expect(app.flow.handle(missing) == [.confirmAgain(attempt)])
+    #expect(app.flow.handle(missing).isEmpty)
+    #expect(app.flow.stage(sinceStart: nil) == .cannotConfirm)
+    #expect(app.flow.handle(.confirm(.confirmed, attempt: attempt)).isEmpty)
+    app.answer(second.android.fingerprint)
+    #expect(app.engine.deleted.isEmpty && app.engine.running)
+    #expect(UpdateText.stage(.cannotConfirm).contains("kept the previous version"))
+  }
+
+  @Test func aReplacementStopsThisBootWithoutARestartOrARevert() throws {
+    var app = Harness()
+    let attempt = try beginConfirmation(in: &app)
+    app.send(.confirm(.replaced, attempt: attempt))
+    #expect(app.told == [.replaced] && !app.engine.running)
+    #expect(app.engine.deleted.isEmpty && app.reverts == 0 && app.starts == 1)
+    #expect(app.flow.handle(.confirm(.confirmed, attempt: attempt)).isEmpty)
+    #expect(app.flow.waiting != nil && app.asked.isEmpty)
+  }
+
   @Test func theServiceAnswerConfirmsTheUpdate() {
     var app = Harness()
     #expect(app.update(to: second) == nil)
