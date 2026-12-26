@@ -698,6 +698,13 @@ class TestFetcherOffline(unittest.TestCase):
         with self.assertRaises(fetch.FetchError):
             fetch.validate_obb_name("../escape.obb")
 
+    def test_stops_a_download_that_passes_its_declared_size(self):
+        payload = self.files["/good.apk"]
+        entry = self._entry("over", "/good.apk", payload, size_override=10)
+        with self.assertRaisesRegex(fetch.FetchError, "more than the declared 10 bytes"):
+            fetch.fetch_app(entry, self.cache_dir)
+        self.assertEqual(list(self.cache_dir.iterdir()), [])
+
 
 if __name__ == "__main__":
     unittest.main()

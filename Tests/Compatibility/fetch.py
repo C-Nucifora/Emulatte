@@ -189,11 +189,17 @@ def _download_with_resume(
         else:
             mode = "wb"
 
+        written = existing_size if mode == "ab" else 0
         with part_path.open(mode) as handle:
             while True:
                 chunk = response.read(CHUNK_SIZE)
                 if not chunk:
                     break
+                # Stop before a server that sends too much can fill the disk.
+                written += len(chunk)
+                if written > expected_size:
+                    part_path.unlink()
+                    raise FetchError(f"{url} sent more than the declared {expected_size} bytes")
                 handle.write(chunk)
 
 
