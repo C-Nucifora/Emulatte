@@ -232,6 +232,10 @@ A lease ends when the launcher closes its window, quits or crashes. The kernel f
 
 The manager's own work for a window ends with its lease too. Launches, drops and imports are cancelled first, and the panel is free only when they have stopped or their time is over. After Android has named the display, the manager checks that the lease is still the same one before it acts. Otherwise a late answer could name the next window's display.
 
+The engine's channel has the longest of these limits, because reaching it stops Android. An engine that is only slow doesn't get there. The clock starts when the channel's socket is full and starts again with every byte that leaves. A record has 16 bytes, so hundreds of them have to be unread first. A window needs about ten to open.
+
+One known limit stays. A peer that reads a few bytes every few seconds never reaches the limit for a link, and keeps one thread of the manager busy. Only launchers that Emulatte made and checked hold a link, each has at most 128 answers waiting, and the end of its window ends it.
+
 Three waits have no limit on purpose. The first connection of a start waits until the engine has set up Android. A file takes as long as it is large. A display watch and a text session last as long as their window. The end of the link ends all of them.
 
 #### An image without the window port
