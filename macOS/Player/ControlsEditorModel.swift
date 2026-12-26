@@ -1,6 +1,7 @@
 import AppKit
 import GameControls
 import Observation
+import PlayerInput
 import UniformTypeIdentifiers
 
 /// The list of bindings that is waiting for a key.
@@ -18,6 +19,9 @@ final class ControlsEditorModel {
   let document: ProfileDocument
   private let onSaved: @MainActor (ControlProfile) -> Void
   @ObservationIgnored weak var window: NSWindow?
+
+  @ObservationIgnored weak var input: InputView?
+  var recording: MacroRecording?
 
   var selection: String? {
     didSet { if selection != oldValue { stopCapture() } }

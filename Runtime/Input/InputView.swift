@@ -49,6 +49,10 @@ public final class InputView: NSView, NSMenuItemValidation {
   }
 
   public var onKeyboardFocusNeeded: (() -> Void)?
+  /// The two ends of an accepted primary click in display coordinates.
+  /// Use event times, since a text commit can delay delivery to Android.
+  package var onPointerDown: ((TouchContact, TimeInterval) -> Void)?
+  package var onPointerUp: ((TouchContact, TimeInterval) -> Void)?
   public var onContentClick: (() -> Void)?
   public var onFocusLost: (() -> Void)?
   public enum ClipboardDestination { case mac, android }
@@ -708,6 +712,9 @@ public final class InputView: NSView, NSMenuItemValidation {
     typing.releaseHeld()
     typing.interrupt()
     isMouseDown = true
+    if let onPointerDown, let contact = mapping.contact(id: 1, at: point) {
+      onPointerDown(contact, event.timestamp)
+    }
     typing.post(.down(point))
     gamepad.setActive(true)
     onContentClick?()
@@ -720,8 +727,12 @@ public final class InputView: NSView, NSMenuItemValidation {
   public override func mouseUp(with event: NSEvent) {
     guard isMouseDown else { return }
     isMouseDown = false
-    typing.post(.move(convert(event.locationInWindow, from: nil)))
+    let point = convert(event.locationInWindow, from: nil)
+    typing.post(.move(point))
     typing.post(.up)
+    if let onPointerUp, let contact = mapping.contact(id: 1, at: point) {
+      onPointerUp(contact, event.timestamp)
+    }
   }
 
   /// A step of a click whose turn has come.
