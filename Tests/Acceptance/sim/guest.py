@@ -151,6 +151,15 @@ class Android:
                 else:
                     peer.reply(dict(event="idle"))
 
+    def refresh_trees(self):
+        with self.lock:
+            watches = self.watchers.get("a11y.watch", set())
+            for peer in list(watches):
+                try:
+                    self.tree(peer)
+                except OSError:
+                    watches.discard(peer)
+
     @property
     def locked(self):
         return self._locked
@@ -161,12 +170,7 @@ class Android:
             if getattr(self, "_locked", None) == value:
                 return
             self._locked = value
-            watches = self.watchers.get("a11y.watch", set())
-            for peer in list(watches):
-                try:
-                    self.tree(peer)
-                except OSError:
-                    watches.discard(peer)
+            self.refresh_trees()
             if not value:
                 return
             # Notification IDs belong to one watch and expire on lock.
