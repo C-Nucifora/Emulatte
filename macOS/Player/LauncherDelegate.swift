@@ -6,7 +6,7 @@ import PlayerCore
 /// Dock tile and display lease. The library alone owns the VM.
 @MainActor
 final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
-  NSMenuItemValidation
+  NSMenuItemValidation, NSMenuDelegate
 {
   private let app: GuestApp
   private var controller: DisplayWindow?
@@ -255,6 +255,31 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
   @objc func saveScreenshot(_ sender: Any?) { controller?.screenshot(to: .file) }
   @objc func copyScreenshot(_ sender: Any?) { controller?.screenshot(to: .pasteboard) }
   @objc func toggleRecording(_ sender: Any?) { controller?.toggleRecording() }
+
+  private lazy var captureItems: [NSMenuItem] = {
+    let commands = [
+      ("Save Screenshot", #selector(saveScreenshot(_:))),
+      ("Copy Screenshot", #selector(copyScreenshot(_:))),
+      ("Start Recording", #selector(toggleRecording(_:))),
+    ]
+    return commands.map { title, action in
+      let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+      item.target = self
+      return item
+    } + [.separator()]
+  }()
+
+  // The display source can change after the File menu is installed.
+  func menuNeedsUpdate(_ menu: NSMenu) {
+    if controller?.hasCaptureSource == true {
+      guard captureItems.first?.menu == nil,
+        let close = menu.items.firstIndex(where: { $0.action == #selector(NSWindow.performClose(_:)) })
+      else { return }
+      for item in captureItems.reversed() { menu.insertItem(item, at: close) }
+    } else {
+      for item in captureItems where item.menu === menu { menu.removeItem(item) }
+    }
+  }
 
   func validateMenuItem(_ item: NSMenuItem) -> Bool {
     switch item.action {

@@ -347,8 +347,8 @@ def exercise(driver, output, home, stack, send_input):
              lambda: "Settings…" in json.loads(tool("bar", running[label].pid, "application")))
         wait(f"{label} game menu",
              lambda: controls <= set(json.loads(tool("bar", running[label].pid, "Game"))))
-        wait(f"{label} capture items disabled",
-             lambda: captures <= set(json.loads(tool("disabled", running[label].pid, "File"))))
+        file = set(json.loads(tool("bar", running[label].pid, "File")))
+        check("Reopen App" in file and captures.isdisjoint(file), file)
 
     port = launches["Plum"]["port"]
     check([row["corner"] for row in rows] == list(places.values()), rows)
