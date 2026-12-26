@@ -122,7 +122,7 @@ class TestAppsManifest(unittest.TestCase):
         self.assertRegex(str(self.manifest.get("verified_date", "")), DATE_RE)
         self.assertIsInstance(self.apps, list)
         self.assertGreaterEqual(len(self.apps), 40)
-        self.assertLessEqual(len(self.apps), 100)
+        self.assertLessEqual(len(self.apps), 150)
 
     def test_entries_valid_and_unique(self):
         seen_ids = set()
@@ -194,6 +194,31 @@ class TestAppsManifest(unittest.TestCase):
             if "orientation" in entry:
                 ori = entry["orientation"]
                 self.assertIn(ori, inspect_apk.VALID_ORIENTATIONS, f"bad orientation for {app_id}: {ori}")
+
+            self.assertIn(entry.get("engine"), inspect_apk.VALID_ENGINES, f"bad engine for {app_id}: {entry.get('engine')}")
+            if "engine_version" in entry and entry["engine_version"] is not None:
+                self.assertIsInstance(entry["engine_version"], str, f"bad engine_version for {app_id}")
+                self.assertTrue(entry["engine_version"].strip(), f"empty engine_version for {app_id}")
+            self.assertIn(
+                entry.get("graphics_api"),
+                inspect_apk.VALID_GRAPHICS_APIS,
+                f"bad graphics_api for {app_id}: {entry.get('graphics_api')}",
+            )
+
+            if "obb" in entry:
+                obb = entry["obb"]
+                self.assertIsInstance(obb, dict, f"bad obb for {app_id}")
+                self.assertIsInstance(obb.get("name"), str, f"bad obb name for {app_id}")
+                self.assertTrue(obb["name"].endswith(".obb"), f"obb name must end with .obb on {app_id}")
+                obb_parsed = urlparse(str(obb.get("url", "")))
+                self.assertEqual(obb_parsed.scheme, "https", f"non-https obb url for {app_id}")
+                self.assertTrue(obb_parsed.netloc, f"missing obb host for {app_id}")
+                for banned in DISALLOWED_HOSTS:
+                    self.assertNotIn(banned, obb_parsed.netloc.lower(), f"disallowed obb host for {app_id}")
+                self.assertIsInstance(obb.get("size"), int, f"bad obb size for {app_id}")
+                self.assertNotIsInstance(obb.get("size"), bool, f"bool obb size for {app_id}")
+                self.assertGreater(obb["size"], 0, f"non-positive obb size for {app_id}")
+                self.assertRegex(str(obb.get("sha256", "")), SHA256_RE, f"bad obb sha256 for {app_id}")
 
             if "required_features" in entry:
                 feats = entry["required_features"]
@@ -284,6 +309,21 @@ class TestAppsManifest(unittest.TestCase):
                 self.assertIsInstance(check, str)
                 self.assertTrue(check.strip())
 
+            is_game = bool({"heavy_3d_game", "2d_game"} & set(exercises))
+            if is_game or "first_minute" in entry:
+                fm = entry.get("first_minute")
+                self.assertIsInstance(fm, dict, f"missing first_minute playtest steps on game {app_id}")
+                steps = fm.get("steps")
+                self.assertIsInstance(steps, list, f"bad first_minute.steps on {app_id}")
+                self.assertTrue(steps, f"empty first_minute.steps on {app_id}")
+                for step in steps:
+                    self.assertIsInstance(step, str, f"non-string step in first_minute on {app_id}")
+                    self.assertTrue(step.strip(), f"blank step in first_minute on {app_id}")
+                self.assertIsInstance(fm.get("works"), str, f"bad first_minute.works on {app_id}")
+                self.assertTrue(fm["works"].strip(), f"empty first_minute.works on {app_id}")
+                self.assertIsInstance(fm.get("source"), str, f"bad first_minute.source on {app_id}")
+                self.assertTrue(fm["source"].strip(), f"empty first_minute.source on {app_id}")
+
     def test_first_run_apps_present(self):
         ids = {entry["id"] for entry in self.apps}
         self.assertTrue(FIRST_RUN_IDS.issubset(ids), f"missing first-run apps: {FIRST_RUN_IDS - ids}")
@@ -328,6 +368,25 @@ class TestAppsManifest(unittest.TestCase):
             stated_gib,
             actual_gib,
             f"README.md states {stated_gib} GiB total, but apps.json sums to {actual_gib} GiB",
+        )
+
+        engine_marker = "## Coverage by engine"
+        self.assertIn(engine_marker, readme, "README.md is missing the Coverage by engine section")
+        eng_start = readme.index(engine_marker) + len(engine_marker)
+        next_heading = re.search(r"^## ", readme[eng_start:], re.MULTILINE)
+        eng_section = readme[eng_start : eng_start + next_heading.start()] if next_heading else readme[eng_start:]
+        readme_engine_rows = re.findall(r"^\| `([a-z0-9-]+)` \| (\d+) \|", eng_section, re.MULTILINE)
+        self.assertEqual(
+            len(readme_engine_rows),
+            len({name for name, _ in readme_engine_rows}),
+            "duplicate engine names in README.md Coverage by engine table",
+        )
+        readme_engines = {name: int(cnt) for name, cnt in readme_engine_rows}
+        actual_engines = inspect_apk.summarize_engines(self.manifest)["counts"]
+        self.assertEqual(
+            readme_engines,
+            actual_engines,
+            f"README.md engine counts differ from apps.json: readme={readme_engines}, actual={actual_engines}",
         )
 
         marker = "## Corpus entries"

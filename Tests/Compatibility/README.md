@@ -1,6 +1,6 @@
 # Android compatibility corpus
 
-This directory holds a pinned set of 98 open-source Android apps and games (3.58 GiB total across all packages) for repeatable compatibility and performance checks on Emulatte. Each entry in [apps.json](apps.json) pins one release URL, its exact byte size, SHA-256 digest, package metadata, native ABI status, APK-declared requirements, and a short smoke test.
+This directory holds a pinned set of 126 open-source Android apps and games (6.17 GiB total across all packages) for repeatable compatibility and performance checks on Emulatte. Each entry in [apps.json](apps.json) pins one release URL, its exact byte size, SHA-256 digest, package metadata, native ABI status, detected engine and graphics API, APK-declared requirements, a short smoke test, and first-minute playtest steps for games.
 
 Emulatte runs one ARM64 AOSP 17 guest without Google services. Every entry ships either `arm64-v8a` native libraries or pure Java and Kotlin bytecode. No 32-bit-only native packages are included.
 
@@ -208,9 +208,49 @@ means the measurement was unavailable or the step did not run.
 A completed run exits successfully even when individual apps fail. Check
 the records for those failures. A setup or report error stops the run.
 
+## Coverage by engine
+
+`inspect_apk.py` detects each app's engine, engine version (when present in binaries or metadata), and graphics API (`opengl_es`, `vulkan`, `both`, or `none`) from native libraries, asset layouts, and manifest components. Print the current engine counts and uncovered target engines from [apps.json](apps.json):
+
+```sh
+python3 -B Tests/Compatibility/inspect_apk.py --engines
+python3 -B Tests/Compatibility/inspect_apk.py --engines --json
+```
+
+| Engine | Apps |
+| --- | --- |
+| `android-sdk` | 73 |
+| `sdl` | 8 |
+| `flutter` | 5 |
+| `godot` | 5 |
+| `libgdx` | 4 |
+| `qt` | 4 |
+| `react-native` | 4 |
+| `dotnet` | 3 |
+| `ebitengine` | 3 |
+| `love` | 3 |
+| `unity` | 3 |
+| `gecko` | 2 |
+| `allegro` | 1 |
+| `android-ndk` | 1 |
+| `arc` | 1 |
+| `chromium` | 1 |
+| `cocos` | 1 |
+| `gamemaker` | 1 |
+| `libretro` | 1 |
+| `renpy` | 1 |
+| `unreal` | 1 |
+
+Of the 14 target engines (`unity`, `unreal`, `godot`, `cocos`, `libgdx`, `sdl`, `flutter`, `react-native`, `dotnet`, `qt`, `defold`, `gamemaker`, `renpy`, `love`), 13 are covered:
+
+- Uncovered target engine (0 apps): `defold` (no open-source `arm64-v8a` Android APK release found upstream).
+- Target engines with fewer than 3 apps: `unreal` (1), `cocos` (1, Axmol fork), `gamemaker` (1), `renpy` (1).
+
+`ue-pong` also pins a verified 89 MB companion `.obb` expansion (`main.9.br.com.nfsindustries.Pong.obb`). No open-source upstream project was found publishing an `arm64-v8a` `.xapk` bundle; `inspect_apk.py` supports inspecting `.xapk` archives when one is added.
+
 ## Missing Google services checks
 
-Eight entries are official open-source builds whose bytecode references Google Play Services or Firebase Cloud Messaging (`GoogleApiAvailability`, `FusedLocationProviderClient`, or `FirebaseMessaging`). They test how Emulatte's AOSP guest handles apps that probe for missing GMS:
+Fourteen entries are official open-source builds whose bytecode references Google Play Services or Firebase Cloud Messaging (`GoogleApiAvailability`, `FusedLocationProviderClient`, or `FirebaseMessaging`). They test how Emulatte's AOSP guest handles apps that probe for missing GMS:
 
 - `organic-maps` (Organic Maps): Contains GoogleApiAvailability and FusedLocationProviderClient; falls back to Android LocationManager when GMS is absent.
 - `gpstest` (GPSTest): Google flavor checks GoogleApiAvailability for FusedLocationProvider; reports missing GMS and still reads Android GNSS APIs.
@@ -220,6 +260,12 @@ Eight entries are official open-source builds whose bytecode references Google P
 - `vita3k` (Vita3K): Contains GoogleApiAvailability classes; runs setup and Vulkan renderer without GMS.
 - `comaps` (CoMaps): Contains GoogleApiAvailability and FusedLocationProviderClient; falls back to Android LocationManager when GMS is absent.
 - `iceraven` (Iceraven): Contains GoogleApiAvailability classes; renders pages via GeckoView without GMS.
+- `ue-pong` (Simple Pong (UE4)): Contains GoogleApiAvailability from UE4 Play Games support; launches Pong gameplay without GMS.
+- `wuxian` (WuXian): Contains GoogleApiAvailability from Ren'Py Android packaging; runs visual novel offline without GMS.
+- `open-habit-tracker` (Open Habit Tracker): Contains GoogleApiAvailability from AndroidX/MAUI packaging; tracks habits offline without GMS.
+- `keepass2android` (Keepass2Android): Contains GoogleApiAvailability for optional cloud storage plugins; creates and opens local KDBX vaults without GMS.
+- `bluesky` (Bluesky): Contains GoogleApiAvailability and FirebaseMessaging for push notifications; renders onboarding and public feeds without GMS.
+- `rocketchat` (Rocket.Chat): Contains GoogleApiAvailability and FirebaseMessaging for push notifications; opens workspace connection flow without GMS.
 
 ## Add an app
 
@@ -245,6 +291,14 @@ Eight entries are official open-source builds whose bytecode references Google P
 | `melonds` | melonDS | `me.magnum.melonds` | `2.0.1 GH` | GPL-3.0-or-later | arm64-v8a / apk | opengl_es, emulator_jit, audio_output, saf_file_picker, notifications, gamepad |
 | `lemuroid` | Lemuroid | `com.swordfish.lemuroid` | `1.17.0` | GPL-3.0-or-later | arm64-v8a / apk | opengl_es, emulator_jit, audio_output, saf_file_picker, notifications, gamepad |
 | `eightbitwonders` | 8-Bit Wonders | `de.rainerhock.eightbitwonders` | `0.8.11` | GPL-2.0-or-later | arm64-v8a / apk | opengl_es, emulator_jit, audio_output, notifications, gamepad, hardware_keyboard |
+| `voxel-game` | Voxel Game | `com.SV.VoxelGame` | `1.1.2` | MIT | arm64-v8a / apk | opengl_es, vulkan, heavy_3d_game, landscape_only, gamepad, hardware_keyboard |
+| `run01` | Run01 | `com.lcscout.Run01` | `1.0.0-beta` | GPL-3.0-only | arm64-v8a / apk | opengl_es, vulkan, heavy_3d_game, landscape_only, large_assets, audio_output |
+| `burrowbay` | Burrowbay | `com.lotnine.burrowbay` | `1.1` | MIT | arm64-v8a / apk | opengl_es, vulkan, heavy_3d_game, landscape_only, large_assets, audio_output |
+| `ue-pong` | Simple Pong (UE4) | `br.com.nfsindustries.Pong` | `1.6` | BSD-3-Clause | arm64-v8a / apk | opengl_es, vulkan, heavy_3d_game, landscape_only, large_assets, gms_check |
+| `ied` | IED (3D Minesweeper) | `at.krixec.ied` | `Ad Nauseam +2` | MIT | arm64-v8a / apk | opengl_es, vulkan, heavy_3d_game, portrait_only, large_assets |
+| `3d-militia` | 3D Militia | `com.ironmilitia.game` | `0.2.0` | MIT | arm64-v8a / apk | opengl_es, vulkan, heavy_3d_game, landscape_only, large_assets, audio_output, network_access |
+| `open-golf` | Open Golf | `me.mgerdes.open_golf` | `1.0` | MIT | arm64-v8a / apk | opengl_es, heavy_3d_game, portrait_only, large_assets, audio_output |
+| `krita` | Krita | `org.krita` | `5.3.5` | GPL-3.0-only | arm64-v8a / apk | opengl_es, vulkan, large_assets, saf_file_picker, tablet_layout, hardware_keyboard |
 
 ### 2D games
 
@@ -266,6 +320,18 @@ Eight entries are official open-source builds whose bytecode references Google P
 | `dcss` | Dungeon Crawl Stone Soup | `org.develz.crawl` | `0.35.0-2-g68a83ab4c3` | GPL-2.0-or-later | arm64-v8a / apk | opengl_es, 2d_game, large_assets, hardware_keyboard |
 | `privacy-friendly-2048` | 2048 (Privacy Friendly) | `org.secuso.privacyfriendly2048` | `1.4.2` | GPL-3.0-or-later | none / apk | 2d_game |
 | `vector-pinball` | Vector Pinball | `com.dozingcatsoftware.bouncy` | `1.16.0` | GPL-3.0-only | arm64-v8a / apk | opengl_es, 2d_game, portrait_only, audio_output, gamepad |
+| `jetbrawl` | JetBrawl | `com.nikhilbhatt.jetbrawl` | `1.0` | MIT | arm64-v8a / apk | opengl_es, 2d_game, landscape_only, audio_output, network_access |
+| `legendary-chess` | Legendary Chess | `ir.ahmadrezadl.legendarychess` | `1.3.1` | MIT | arm64-v8a / apk | opengl_es, 2d_game, audio_output |
+| `wuxian` | WuXian | `com.sukakanger.wuxian` | `1.28.21` | MIT | arm64-v8a / apk | opengl_es, vulkan, 2d_game, landscape_only, large_assets, audio_output, gms_check |
+| `cat-a-shooter` | Cat a shooter | `org.xolatgames.catashoot` | `1.0.0` | Apache-2.0 | arm64-v8a / apk | opengl_es, vulkan, 2d_game, portrait_only, audio_output |
+| `aaaaxy` | AAAAXY | `io.github.divverent.aaaaxy` | `1.8.34+20261016.4235.88c7a979` | Apache-2.0 | arm64-v8a / apk | opengl_es, 2d_game, landscape_only, audio_output, gamepad, hardware_keyboard |
+| `skulls` | Skulls! | `org.golang.todo.skullsgomobile` | `1.0` | GPL-2.0-only | arm64-v8a / apk | opengl_es, 2d_game, audio_output |
+| `osu-lazer` | osu! (lazer) | `sh.ppy.osulazer` | `2026.1223.1-lazer` | MIT | arm64-v8a / apk | opengl_es, vulkan, 2d_game, large_assets, audio_output, low_latency_audio, network_access |
+| `gcompris` | GCompris | `net.gcompris.full` | `26.2` | AGPL-3.0-only | arm64-v8a / apk | opengl_es, vulkan, 2d_game, large_assets, audio_output, tablet_layout |
+| `lichess` | Lichess | `org.lichess.mobileV2` | `0.32.4` | GPL-3.0-or-later | arm64-v8a / apk | opengl_es, vulkan, 2d_game, large_assets, network_access, notifications, tablet_layout |
+| `cards-with-cats` | Cards with Cats | `com.dozingcatsoftware.cardswithcats` | `1.7.0` | GPL-3.0-only | arm64-v8a / apk | opengl_es, vulkan, 2d_game, portrait_only, large_assets |
+| `sanmill` | Mill (Sanmill) | `com.calcitem.sanmill` | `7.4.6` | GPL-3.0-only | arm64-v8a / apk | opengl_es, vulkan, 2d_game, audio_output |
+| `endless-sky` | Endless Sky | `com.github.thewierdnut.endless_mobile` | `0.11.4-64` | GPL-3.0-only | arm64-v8a / apk | opengl_es, vulkan, 2d_game, landscape_only, large_assets, audio_output, hardware_keyboard |
 
 ### Video, audio, low-latency audio, and microphone
 
@@ -286,6 +352,7 @@ Eight entries are official open-source builds whose bytecode references Google P
 | `phocid` | Phocid | `org.sunsetware.phocid` | `20261214` | GPL-3.0-or-later | arm64-v8a / apk | audio_output, background_service, notifications, multi_window |
 | `phiola` | phiola | `com.github.stsaz.phiola` | `2.16` | BSD-2-Clause | arm64-v8a / apk | audio_output, microphone, notifications, saf_file_picker |
 | `audio-recorder` | Audio Recorder | `com.dimowner.audiorecorder` | `2.6.0` | Apache-2.0 | arm64-v8a / apk | microphone, audio_output, background_service, notifications, portrait_only, share |
+| `audiofilus` | Audiofilus | `io.github.juanvillacortac.audiofilus` | `0.26.1` | MIT | arm64-v8a / apk | opengl_es, audio_output, saf_file_picker |
 
 ### Camera and barcode scanning
 
@@ -309,6 +376,7 @@ Eight entries are official open-source builds whose bytecode references Google P
 | `phyphox` | phyphox | `de.rwth_aachen.phyphox` | `1.3.0` | GPL-3.0-or-later | arm64-v8a / apk | sensors_tilt, microphone, location, network_access |
 | `trail-sense` | Trail Sense | `com.kylecorry.trail_sense` | `8.3.1` | MIT | arm64-v8a / apk | sensors_tilt, location, camera, notifications, portrait_only |
 | `aat` | AAT Another Activity Tracker | `ch.bailu.aat` | `v1.30.1` | GPL-3.0-or-later | none / apk | location, background_service, notifications, network_access |
+| `qfield` | QField | `ch.opengis.qfield` | `4.4.2 - Euphrates` | GPL-2.0-only | arm64-v8a / apk | opengl_es, location, saf_file_picker, large_assets, network_access, tablet_layout |
 
 ### Rich text editors and non-Latin input
 
@@ -352,6 +420,7 @@ Eight entries are official open-source builds whose bytecode references Google P
 | `koreader` | KOReader | `org.koreader.launcher` | `v2026.07.1` | AGPL-3.0-only | arm64-v8a / apk | documents, saf_file_picker, hardware_keyboard, tablet_layout, multi_window |
 | `libreoffice-viewer` | LibreOffice Viewer | `org.documentfoundation.libreoffice` | `26.2.7.3` | MPL-2.0 | arm64-v8a / apk | saf_file_picker, large_assets, multi_window, tablet_layout, documents |
 | `localsend` | LocalSend | `org.localsend.localsend_app` | `1.19.1` | Apache-2.0 | arm64-v8a / apk | network_access, saf_file_picker, notifications, multi_window, share |
+| `keepass2android` | Keepass2Android | `keepass2android.keepass2android` | `1.16-r2` | GPL-3.0-only | arm64-v8a / apk | saf_file_picker, notifications, multi_window, gms_check |
 
 ### Notifications, background services, and polling
 
@@ -369,6 +438,8 @@ Eight entries are official open-source builds whose bytecode references Google P
 | `element` | Element | `im.vector.app` | `1.6.68` | Apache-2.0 | arm64-v8a / apk | network_access, notifications, background_service, gms_check |
 | `loop-habit-tracker` | Loop Habit Tracker | `org.isoron.uhabits` | `2.3.2` | GPL-3.0-only | none / apk | notifications, background_service, multi_window |
 | `tasks-org` | Tasks.org | `org.tasks` | `15.14.2` | GPL-3.0-only | arm64-v8a / apk | notifications, background_service, share, tablet_layout, rich_text_editor, multi_window |
+| `bluesky` | Bluesky | `xyz.blueskyweb.app` | `1.139.1` | MIT | arm64-v8a / apk | network_access, notifications, large_assets, share, gms_check |
+| `rocketchat` | Rocket.Chat | `chat.rocket.android` | `4.79.0` | MIT | arm64-v8a / apk | opengl_es, network_access, notifications, large_assets, share, gms_check |
 
 ### Terminal and multi-window utilities
 
@@ -377,3 +448,6 @@ Eight entries are official open-source builds whose bytecode references Google P
 | `termux` | Termux | `com.termux` | `0.119.0-beta.3` | GPL-3.0-or-later | arm64-v8a / apk | terminal_emulator, multi_window, background_service, notifications, network_access, hardware_keyboard |
 | `connectbot` | ConnectBot | `org.connectbot` | `v1.12.2` | Apache-2.0 | arm64-v8a / apk | terminal_emulator, network_access, background_service, notifications, multi_window, hardware_keyboard |
 | `fossify-calculator` | Fossify Calculator | `org.fossify.math` | `1.4.0` | GPL-3.0-or-later | arm64-v8a / apk | multi_window |
+| `mtg-counter` | MTG Counter | `org.shagu.mtgcounter` | `1.1` | MIT | arm64-v8a / apk | opengl_es, vulkan, landscape_only |
+| `compy` | Compy | `com.example.loveputer.love` | `0.0.2.3` | GPL-3.0-only | arm64-v8a / apk | opengl_es, vulkan, landscape_only, hardware_keyboard |
+| `open-habit-tracker` | Open Habit Tracker | `net.openhabittracker` | `1.2.7` | GPL-3.0-only | arm64-v8a / apk | multi_window, saf_file_picker, gms_check |

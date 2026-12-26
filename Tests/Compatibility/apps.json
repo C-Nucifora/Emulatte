@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "verified_date": "2026-12-24",
+  "verified_date": "2026-12-26",
   "apps": [
     {
       "id": "markor",
@@ -43,7 +43,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "none"
     },
     {
       "id": "cromite",
@@ -89,7 +92,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "chromium",
+      "engine_version": null,
+      "graphics_api": "both"
     },
     {
       "id": "supertuxkart",
@@ -141,7 +147,18 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "sdl",
+      "engine_version": "2",
+      "graphics_api": "both",
+      "first_minute": {
+        "steps": [
+          "Open Singleplayer from the main menu and pick a character, kart, and track.",
+          "Start a single race or time trial and steer through the first turns using nitro."
+        ],
+        "works": "3D track and karts render smoothly in landscape, audio plays, and steering responds without lag.",
+        "source": "F-Droid listing (org.supertuxkart.stk) and upstream README (supertuxkart/stk-code)"
+      }
     },
     {
       "id": "mpv-android",
@@ -185,7 +202,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "opengl_es"
     },
     {
       "id": "luanti",
@@ -231,7 +251,18 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "sdl",
+      "engine_version": null,
+      "graphics_api": "both",
+      "first_minute": {
+        "steps": [
+          "Create or select a local voxel world from the main menu and tap Play Game.",
+          "Look around, move across the generated terrain, and dig or place a voxel block."
+        ],
+        "works": "3D voxel terrain generates and renders with lighting, and movement and dig controls respond cleanly.",
+        "source": "F-Droid listing (net.minetest.minetest) and upstream README (luanti-org/luanti)"
+      }
     },
     {
       "id": "ppsspp",
@@ -285,7 +316,10 @@
         "xlarge_screens": true
       },
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "both"
     },
     {
       "id": "flycast",
@@ -341,7 +375,10 @@
         "any_density": true
       },
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "both"
     },
     {
       "id": "shattered-pixel-dungeon",
@@ -393,7 +430,18 @@
         "xlarge_screens": true
       },
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "libgdx",
+      "engine_version": null,
+      "graphics_api": "opengl_es",
+      "first_minute": {
+        "steps": [
+          "Tap Play and select one of the six heroes to start a new dungeon run.",
+          "Tap floor tiles to move through the opening room, pick up an item, or engage an enemy."
+        ],
+        "works": "Pixel tilemap renders cleanly and turns advance immediately on tap input.",
+        "source": "F-Droid listing (com.shatteredpixel.shatteredpixeldungeon)"
+      }
     },
     {
       "id": "mindustry",
@@ -442,7 +490,18 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "arc",
+      "engine_version": null,
+      "graphics_api": "opengl_es",
+      "first_minute": {
+        "steps": [
+          "Launch a sector or campaign map from the main menu.",
+          "Select a production block or turret from the build menu, place it near the core, and route materials."
+        ],
+        "works": "Animated 2D factory map renders interactively and block placement responds without stalls.",
+        "source": "F-Droid listing (io.anuke.mindustry)"
+      }
     },
     {
       "id": "unciv",
@@ -489,7 +548,18 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "libgdx",
+      "engine_version": null,
+      "graphics_api": "opengl_es",
+      "first_minute": {
+        "steps": [
+          "Start a new civilization game from the main menu.",
+          "Select the starting unit on the hex map, move or found a city, and advance to the next turn."
+        ],
+        "works": "Hex map renders crisply, unit actions register, and turn progression completes cleanly.",
+        "source": "F-Droid listing (com.unciv.app)"
+      }
     },
     {
       "id": "supertux",
@@ -536,7 +606,18 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "sdl",
+      "engine_version": null,
+      "graphics_api": "opengl_es",
+      "first_minute": {
+        "steps": [
+          "Start Story Mode from the title screen and enter the first Antarctica level.",
+          "Run and jump across platforms as Tux and jump on an enemy or collect a power-up."
+        ],
+        "works": "Scrolling 2D level and music play in landscape, and run/jump controls respond accurately.",
+        "source": "Upstream README (SuperTux/supertux)"
+      }
     },
     {
       "id": "anuto-td",
@@ -582,7 +663,18 @@
         "xlarge_screens": false
       },
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "none",
+      "first_minute": {
+        "steps": [
+          "Start a tower defense game on the opening map.",
+          "Place a tower beside the path and trigger the first enemy wave."
+        ],
+        "works": "Hand-drawn portrait board renders cleanly and towers fire at moving enemies.",
+        "source": "F-Droid listing (ch.logixisland.anuto)"
+      }
     },
     {
       "id": "sgtpuzzles",
@@ -633,7 +725,18 @@
         "any_density": true
       },
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "none",
+      "first_minute": {
+        "steps": [
+          "Open the default logic puzzle or pick another game from the 40-puzzle list.",
+          "Tap or drag cells (or pinch to zoom) to make several moves."
+        ],
+        "works": "Puzzle grid redraws cleanly and updates board state on each touch move.",
+        "source": "F-Droid listing (name.boyle.chris.sgtpuzzles)"
+      }
     },
     {
       "id": "vlc",
@@ -680,7 +783,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "opengl_es"
     },
     {
       "id": "newpipe",
@@ -729,7 +835,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "none"
     },
     {
       "id": "antennapod",
@@ -783,7 +892,10 @@
         "any_density": true
       },
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "none"
     },
     {
       "id": "accordion",
@@ -830,7 +942,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "none"
     },
     {
       "id": "siggen",
@@ -872,7 +987,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "none"
     },
     {
       "id": "tuner",
@@ -918,7 +1036,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "none"
     },
     {
       "id": "metronome",
@@ -960,7 +1081,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "none"
     },
     {
       "id": "fossify-voice-recorder",
@@ -1008,7 +1132,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "none"
     },
     {
       "id": "fossify-clock",
@@ -1054,7 +1181,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "none"
     },
     {
       "id": "fossify-calculator",
@@ -1099,7 +1229,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "none"
     },
     {
       "id": "open-camera",
@@ -1151,7 +1284,10 @@
         "any_density": true
       },
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "none"
     },
     {
       "id": "grapheneos-camera",
@@ -1199,7 +1335,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "none"
     },
     {
       "id": "binary-eye",
@@ -1250,7 +1389,10 @@
         "xlarge_screens": true
       },
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "none"
     },
     {
       "id": "organic-maps",
@@ -1304,7 +1446,10 @@
         "xlarge_screens": true
       },
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "both"
     },
     {
       "id": "osmand",
@@ -1358,7 +1503,10 @@
         "resizeable": true
       },
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "qt",
+      "engine_version": "5.15.15",
+      "graphics_api": "opengl_es"
     },
     {
       "id": "gpstest",
@@ -1400,7 +1548,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "opengl_es"
     },
     {
       "id": "phyphox",
@@ -1448,7 +1599,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "opengl_es"
     },
     {
       "id": "trail-sense",
@@ -1497,7 +1651,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "none"
     },
     {
       "id": "joplin",
@@ -1548,7 +1705,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "react-native",
+      "engine_version": null,
+      "graphics_api": "none"
     },
     {
       "id": "quillpad",
@@ -1594,7 +1754,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "none"
     },
     {
       "id": "fennec",
@@ -1640,7 +1803,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "gecko",
+      "engine_version": null,
+      "graphics_api": "both"
     },
     {
       "id": "privacy-browser",
@@ -1682,7 +1848,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "none"
     },
     {
       "id": "kiwix",
@@ -1727,7 +1896,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "none"
     },
     {
       "id": "wikipedia",
@@ -1775,7 +1947,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "both"
     },
     {
       "id": "material-files",
@@ -1824,7 +1999,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "none"
     },
     {
       "id": "keepassdx",
@@ -1875,7 +2053,10 @@
         "any_density": true
       },
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "none"
     },
     {
       "id": "amaze-file-manager",
@@ -1923,7 +2104,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "none"
     },
     {
       "id": "ntfy",
@@ -1971,7 +2155,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "opengl_es"
     },
     {
       "id": "syncthing-fork",
@@ -2016,7 +2203,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "none"
     },
     {
       "id": "feeder",
@@ -2064,7 +2254,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "none"
     },
     {
       "id": "breezy-weather",
@@ -2109,7 +2302,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "none"
     },
     {
       "id": "thunderbird",
@@ -2163,7 +2359,10 @@
         "any_density": true
       },
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "none"
     },
     {
       "id": "kde-connect",
@@ -2212,7 +2411,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "none"
     },
     {
       "id": "f-droid",
@@ -2260,7 +2462,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "none"
     },
     {
       "id": "termux",
@@ -2307,7 +2512,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "none"
     },
     {
       "id": "home-assistant",
@@ -2356,7 +2564,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "opengl_es"
     },
     {
       "id": "element",
@@ -2401,7 +2612,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "react-native",
+      "engine_version": null,
+      "graphics_api": "opengl_es"
     },
     {
       "id": "app-manager",
@@ -2448,7 +2662,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "none"
     },
     {
       "id": "aegis",
@@ -2494,7 +2711,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "none"
     },
     {
       "id": "catima",
@@ -2540,7 +2760,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "none"
     },
     {
       "id": "jslide2",
@@ -2595,7 +2818,18 @@
         "xlarge_screens": true
       },
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "godot",
+      "engine_version": "4.6.3.stable",
+      "graphics_api": "both",
+      "first_minute": {
+        "steps": [
+          "Start a run from the main menu in landscape.",
+          "Jump and slide along the course, changing direction mid-air to pick up speed."
+        ],
+        "works": "Godot 4 3D geometry renders smoothly and jump/slide inputs register promptly.",
+        "source": "F-Droid listing (fdr.ioi.jslide2)"
+      }
     },
     {
       "id": "collective-club-maze",
@@ -2650,7 +2884,18 @@
         "xlarge_screens": true
       },
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "godot",
+      "engine_version": "4.6.3.stable",
+      "graphics_api": "both",
+      "first_minute": {
+        "steps": [
+          "Start the board puzzle in portrait orientation.",
+          "Swipe or input directions to slide the piece in straight lines between walls toward the goal."
+        ],
+        "works": "Board and sliding pieces render cleanly and stop accurately at walls.",
+        "source": "F-Droid listing (com.qwde.ccm)"
+      }
     },
     {
       "id": "ball2box",
@@ -2701,7 +2946,18 @@
         "xlarge_screens": true
       },
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "godot",
+      "engine_version": "3",
+      "graphics_api": "opengl_es",
+      "first_minute": {
+        "steps": [
+          "Select level 1 from the level picker in portrait orientation.",
+          "Swipe with one finger to aim and shoot the ball toward the box."
+        ],
+        "works": "Playfield renders cleanly and ball trajectory and collisions follow the swipe.",
+        "source": "F-Droid listing (com.simondalvai.ball2box)"
+      }
     },
     {
       "id": "pixel-wheels",
@@ -2751,7 +3007,18 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "libgdx",
+      "engine_version": null,
+      "graphics_api": "opengl_es",
+      "first_minute": {
+        "steps": [
+          "Choose Quick Race or Championship from the landscape menu and pick a track.",
+          "Steer the top-down car through the opening turns and pick up a track bonus."
+        ],
+        "works": "Top-down track renders with audio and steering controls respond smoothly.",
+        "source": "F-Droid listing (com.agateau.tinywheels.android)"
+      }
     },
     {
       "id": "destination-sol",
@@ -2801,7 +3068,18 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "libgdx",
+      "engine_version": null,
+      "graphics_api": "opengl_es",
+      "first_minute": {
+        "steps": [
+          "Start a new game from the landscape menu.",
+          "Use thrust and turn controls to fly the fighter ship around the starting star system toward a planet or asteroid."
+        ],
+        "works": "Open space sector renders with bundled assets and ship flight controls respond smoothly.",
+        "source": "F-Droid listing (com.miloshpetrov.sol2.android)"
+      }
     },
     {
       "id": "open-surge",
@@ -2852,7 +3130,18 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "allegro",
+      "engine_version": "5.2.11",
+      "graphics_api": "opengl_es",
+      "first_minute": {
+        "steps": [
+          "Start a stage from the title screen in landscape.",
+          "Run and jump as Surge the Rabbit across the opening platformer section."
+        ],
+        "works": "Scrolling 2D sprites and audio play cleanly and movement/jump controls respond.",
+        "source": "F-Droid listing (org.opensurge2d.surgeengine)"
+      }
     },
     {
       "id": "wesnoth",
@@ -2901,7 +3190,18 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "sdl",
+      "engine_version": "3.4.2",
+      "graphics_api": "both",
+      "first_minute": {
+        "steps": [
+          "Wait for campaign assets to unpack, then start the tutorial or a singleplayer campaign.",
+          "Select a unit on the hex battlefield, move it to an adjacent tile, and end the turn."
+        ],
+        "works": "Hex map and unit sprites render cleanly in landscape and turn flow advances without hanging.",
+        "source": "F-Droid listing (org.wesnoth.Wesnoth) and upstream README (wesnoth/wesnoth)"
+      }
     },
     {
       "id": "openttd",
@@ -2956,7 +3256,18 @@
         "xlarge_screens": true
       },
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "sdl",
+      "engine_version": "1.2",
+      "graphics_api": "opengl_es",
+      "first_minute": {
+        "steps": [
+          "Choose New Game from the main menu to generate a transport map.",
+          "Pan and zoom the map and open a road or rail construction toolbar to place a tile."
+        ],
+        "works": "Isometric map renders smoothly and pan, zoom, and build controls work.",
+        "source": "F-Droid listing (org.openttd.fdroid)"
+      }
     },
     {
       "id": "dcss",
@@ -3004,7 +3315,18 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "sdl",
+      "engine_version": "2",
+      "graphics_api": "both",
+      "first_minute": {
+        "steps": [
+          "Pick Tutorial or create a character by choosing species and background from the main menu.",
+          "Move the character across the dungeon tileset and toggle the virtual keyboard or commands menu."
+        ],
+        "works": "Dungeon tiles render cleanly and movement and menu commands respond.",
+        "source": "F-Droid listing (org.develz.crawl) and upstream README (crawl/crawl)"
+      }
     },
     {
       "id": "privacy-friendly-2048",
@@ -3051,7 +3373,18 @@
         "resizeable": true
       },
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "none",
+      "first_minute": {
+        "steps": [
+          "Pick the classic 4x4 mode (or another grid size) and start a game.",
+          "Swipe in four directions to slide tiles and merge matching numbers."
+        ],
+        "works": "Tile grid renders cleanly and swipes merge numbers and update the score.",
+        "source": "F-Droid listing (org.secuso.privacyfriendly2048)"
+      }
     },
     {
       "id": "dolphin",
@@ -3099,7 +3432,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "both"
     },
     {
       "id": "vita3k",
@@ -3150,7 +3486,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "sdl",
+      "engine_version": null,
+      "graphics_api": "both"
     },
     {
       "id": "melonds",
@@ -3201,7 +3540,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "opengl_es"
     },
     {
       "id": "lemuroid",
@@ -3251,7 +3593,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "libretro",
+      "engine_version": null,
+      "graphics_api": "opengl_es"
     },
     {
       "id": "eightbitwonders",
@@ -3301,7 +3646,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "opengl_es"
     },
     {
       "id": "moonlight",
@@ -3350,7 +3698,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "none"
     },
     {
       "id": "nova-video-player",
@@ -3402,7 +3753,10 @@
         "large_screens": true
       },
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "none"
     },
     {
       "id": "libretube",
@@ -3446,7 +3800,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "none"
     },
     {
       "id": "phocid",
@@ -3494,7 +3851,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "none"
     },
     {
       "id": "phiola",
@@ -3539,7 +3899,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "none"
     },
     {
       "id": "audio-recorder",
@@ -3591,7 +3954,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "none"
     },
     {
       "id": "libre-camera",
@@ -3639,7 +4005,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "flutter",
+      "engine_version": null,
+      "graphics_api": "both"
     },
     {
       "id": "comaps",
@@ -3689,7 +4058,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "both"
     },
     {
       "id": "aat",
@@ -3734,7 +4106,10 @@
       "required_libraries": [
         "android.test.runner"
       ],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "none"
     },
     {
       "id": "emacs",
@@ -3781,7 +4156,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "none"
     },
     {
       "id": "squircle-ce",
@@ -3830,7 +4208,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "none"
     },
     {
       "id": "orgzly-revived",
@@ -3880,7 +4261,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "none"
     },
     {
       "id": "ankidroid",
@@ -3936,7 +4320,10 @@
         "resizeable": true
       },
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "none"
     },
     {
       "id": "trime",
@@ -3981,7 +4368,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "none"
     },
     {
       "id": "kakugo",
@@ -4027,7 +4417,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "none"
     },
     {
       "id": "iceraven",
@@ -4075,7 +4468,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "gecko",
+      "engine_version": null,
+      "graphics_api": "both"
     },
     {
       "id": "einkbro",
@@ -4122,7 +4518,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "none"
     },
     {
       "id": "amaze-file-utilities",
@@ -4168,7 +4567,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "none"
     },
     {
       "id": "teyin",
@@ -4209,7 +4611,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "none"
     },
     {
       "id": "connectbot",
@@ -4266,7 +4671,10 @@
         "resizeable": true
       },
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "none"
     },
     {
       "id": "mupdf-viewer",
@@ -4312,7 +4720,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "none"
     },
     {
       "id": "librera-reader",
@@ -4359,7 +4770,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "none"
     },
     {
       "id": "libreoffice-viewer",
@@ -4405,7 +4819,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "opengl_es"
     },
     {
       "id": "localsend",
@@ -4451,7 +4868,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "flutter",
+      "engine_version": null,
+      "graphics_api": "both"
     },
     {
       "id": "vector-pinball",
@@ -4500,7 +4920,18 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "opengl_es",
+      "first_minute": {
+        "steps": [
+          "Open one of the seven vector pinball tables in portrait orientation.",
+          "Launch the ball with the plunger and operate the left and right flippers."
+        ],
+        "works": "Vector table renders smoothly and ball physics and flippers respond with low latency.",
+        "source": "F-Droid listing (com.dozingcatsoftware.bouncy)"
+      }
     },
     {
       "id": "koreader",
@@ -4546,7 +4977,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "none"
     },
     {
       "id": "ghost-commander",
@@ -4595,7 +5029,10 @@
         "resizeable": true
       },
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "none"
     },
     {
       "id": "loop-habit-tracker",
@@ -4637,7 +5074,10 @@
       "required_gl_textures": [],
       "screen_requirements": {},
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "none"
     },
     {
       "id": "tasks-org",
@@ -4692,7 +5132,10 @@
         "any_density": true
       },
       "required_libraries": [],
-      "required_native_libraries": []
+      "required_native_libraries": [],
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "none"
     },
     {
       "id": "azahar",
@@ -4743,6 +5186,1624 @@
           "Launch reaches the Azahar welcome or game library screen without crashing",
           "Settings open and expose OpenGL ES and Vulkan graphics options"
         ]
+      },
+      "engine": "android-sdk",
+      "engine_version": null,
+      "graphics_api": "both"
+    },
+    {
+      "id": "voxel-game",
+      "name": "Voxel Game",
+      "package_name": "com.SV.VoxelGame",
+      "version": "1.1.2",
+      "version_code": 1,
+      "url": "https://github.com/savatkinv/VoxelGame/releases/download/v1.1.2/VoxelGame.v.1.1.2.android.apk",
+      "sha256": "85788da2dc058a5c5eecc76d357913a6f2c2a82b88b08712a4907647f56eba18",
+      "size": 32853360,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-26",
+      "license": "MIT",
+      "min_sdk": 22,
+      "target_sdk": 35,
+      "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a"
+      ],
+      "orientation": "userLandscape",
+      "engine": "unity",
+      "engine_version": "2022.3.55f1",
+      "graphics_api": "both",
+      "required_features": [],
+      "format": "apk",
+      "exercises": [
+        "opengl_es",
+        "vulkan",
+        "heavy_3d_game",
+        "landscape_only",
+        "gamepad",
+        "hardware_keyboard"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "com.unity3d.player.UnityPlayerActivity",
+        "checks": [
+          "Title menu renders in landscape via Unity runtime",
+          "Starting a world generates 3D voxel chunks and accepts movement input"
+        ]
+      },
+      "required_feature_versions": {},
+      "required_gles_version": "3.0",
+      "required_gl_textures": [],
+      "screen_requirements": {
+        "small_screens": true,
+        "normal_screens": true,
+        "large_screens": true,
+        "xlarge_screens": true,
+        "any_density": true
+      },
+      "required_libraries": [],
+      "required_native_libraries": [],
+      "first_minute": {
+        "steps": [
+          "Start a world from the main menu in landscape.",
+          "Move around and turn the camera using touch, gamepad, or keyboard/mouse controls as voxel chunks generate."
+        ],
+        "works": "Unity 3D voxel chunks render without artifacts and movement and camera controls respond.",
+        "source": "Upstream README (savatkinv/VoxelGame)"
+      }
+    },
+    {
+      "id": "run01",
+      "name": "Run01",
+      "package_name": "com.lcscout.Run01",
+      "version": "1.0.0-beta",
+      "version_code": 1,
+      "url": "https://github.com/lucscout/run01-unity-game/releases/download/v1-beta/Run01.apk",
+      "sha256": "865c920e1a5a6a81b5c770f064b30e535e19c5caf1412df4a4c69e72f92743a7",
+      "size": 232148779,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-26",
+      "license": "GPL-3.0-only",
+      "min_sdk": 29,
+      "target_sdk": 30,
+      "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a"
+      ],
+      "orientation": "sensorLandscape",
+      "engine": "unity",
+      "engine_version": "2021.2.8f1",
+      "graphics_api": "both",
+      "required_features": [],
+      "format": "apk",
+      "exercises": [
+        "opengl_es",
+        "vulkan",
+        "heavy_3d_game",
+        "landscape_only",
+        "large_assets",
+        "audio_output"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "com.unity3d.player.UnityPlayerActivity",
+        "checks": [
+          "Initial runner menu renders in landscape with Unity 2021 runtime",
+          "Starting a run animates the mutant character and responds to jump and plane-teleport input"
+        ]
+      },
+      "required_feature_versions": {},
+      "required_gles_version": "3.0",
+      "required_gl_textures": [],
+      "screen_requirements": {
+        "small_screens": true,
+        "normal_screens": true,
+        "large_screens": true,
+        "xlarge_screens": true,
+        "any_density": true
+      },
+      "required_libraries": [],
+      "required_native_libraries": [],
+      "first_minute": {
+        "steps": [
+          "Start a run from the initial screen in landscape.",
+          "Avoid obstacles such as cars and crystals, teleport between the two runnable planes, and collect dark stones."
+        ],
+        "works": "Side-scrolling 3D runner animates smoothly with audio and plane switching responds immediately.",
+        "source": "Upstream README (lucscout/run01-unity-game)"
+      }
+    },
+    {
+      "id": "burrowbay",
+      "name": "Burrowbay",
+      "package_name": "com.lotnine.burrowbay",
+      "version": "1.1",
+      "version_code": 2,
+      "url": "https://github.com/nearbycoder/burrowbay/releases/download/v1.1/Burrowbay-Android.apk",
+      "sha256": "dbba4989864db8dd6b5aab8b814aa62794a79ac68a08d2e958e83c835b9db36c",
+      "size": 125173589,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-26",
+      "license": "MIT",
+      "min_sdk": 25,
+      "target_sdk": 36,
+      "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a"
+      ],
+      "orientation": "userLandscape",
+      "engine": "unity",
+      "engine_version": "6000.3.29f1",
+      "graphics_api": "both",
+      "required_features": [],
+      "format": "apk",
+      "exercises": [
+        "opengl_es",
+        "vulkan",
+        "heavy_3d_game",
+        "landscape_only",
+        "large_assets",
+        "audio_output"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "com.unity3d.player.UnityPlayerGameActivity",
+        "checks": [
+          "Title screen renders in landscape on Unity 6 runtime with audio",
+          "Entering Lot Nine renders the beach and responds to digging with Old Bess"
+        ]
+      },
+      "required_feature_versions": {},
+      "required_gles_version": "3.0",
+      "required_gl_textures": [],
+      "screen_requirements": {
+        "small_screens": true,
+        "normal_screens": true,
+        "large_screens": true,
+        "xlarge_screens": true,
+        "any_density": true
+      },
+      "required_libraries": [],
+      "required_native_libraries": [],
+      "first_minute": {
+        "steps": [
+          "Start a new game on Lot Nine beach in landscape.",
+          "Use Old Bess to dig down into the Sugar Sand stratum and collect ore."
+        ],
+        "works": "Unity 6 3D beach and underground digging terrain update smoothly with audio.",
+        "source": "Upstream README (nearbycoder/burrowbay)"
+      }
+    },
+    {
+      "id": "ue-pong",
+      "name": "Simple Pong (UE4)",
+      "package_name": "br.com.nfsindustries.Pong",
+      "version": "1.6",
+      "version_code": 9,
+      "url": "https://github.com/maxmousee/ue_pong/releases/download/v1.6/Pong-Android-arm64-es2.apk",
+      "sha256": "53b68381d0f637e702bc626ed10462a1941b9680b3c6eadec6b62c7279ec55b0",
+      "size": 26823382,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-26",
+      "license": "BSD-3-Clause",
+      "min_sdk": 21,
+      "target_sdk": 25,
+      "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a"
+      ],
+      "orientation": "landscape",
+      "engine": "unreal",
+      "engine_version": "4.15",
+      "graphics_api": "both",
+      "required_features": [],
+      "format": "apk",
+      "exercises": [
+        "opengl_es",
+        "vulkan",
+        "heavy_3d_game",
+        "landscape_only",
+        "large_assets",
+        "gms_check"
+      ],
+      "gms_check": {
+        "checks_gms": true,
+        "behavior": "Contains GoogleApiAvailability from UE4 Play Games support; launches Pong gameplay without GMS."
+      },
+      "smoke_test": {
+        "activity": "com.epicgames.ue4.SplashActivity",
+        "checks": [
+          "UE4 splash and main menu render in landscape with companion OBB expansion",
+          "Starting a Pong match renders paddles and ball and responds to paddle input"
+        ]
+      },
+      "required_feature_versions": {},
+      "required_gles_version": "2.0",
+      "required_gl_textures": [],
+      "screen_requirements": {},
+      "required_libraries": [],
+      "required_native_libraries": [],
+      "obb": {
+        "name": "main.9.br.com.nfsindustries.Pong.obb",
+        "url": "https://github.com/maxmousee/ue_pong/releases/download/v1.6/main.9.br.com.nfsindustries.Pong.obb",
+        "size": 89055017,
+        "sha256": "95f90f0d8f4758c4c471dfea7ba74f21d7e4fa46aa73dac4b13875e793d6f223"
+      },
+      "first_minute": {
+        "steps": [
+          "Launch the game in landscape (with the companion main.9.br.com.nfsindustries.Pong.obb expansion installed) and start a match.",
+          "Move the paddle to deflect the ball across the playfield."
+        ],
+        "works": "UE4 scene renders cleanly in landscape and paddle movement tracks touch input.",
+        "source": "Upstream README (maxmousee/ue_pong)"
+      }
+    },
+    {
+      "id": "jetbrawl",
+      "name": "JetBrawl",
+      "package_name": "com.nikhilbhatt.jetbrawl",
+      "version": "1.0",
+      "version_code": 1,
+      "url": "https://github.com/NikhilBhatt-15/jetbrawl/releases/download/v1.0.0/jetbrawl-v1.0.0-android-arm64.apk",
+      "sha256": "883e941343f399c3560fc2f1f548c0f4e4c6896897162c00c6e061b7e47d8acd",
+      "size": 17461224,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-26",
+      "license": "MIT",
+      "min_sdk": 24,
+      "target_sdk": 36,
+      "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a"
+      ],
+      "orientation": "sensorLandscape",
+      "engine": "cocos",
+      "engine_version": "axmol-2.11.5",
+      "graphics_api": "opengl_es",
+      "required_features": [],
+      "format": "apk",
+      "exercises": [
+        "opengl_es",
+        "2d_game",
+        "landscape_only",
+        "audio_output",
+        "network_access"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "dev.axmol.app.AppActivity",
+        "checks": [
+          "Main menu renders in landscape via Axmol (Cocos2d-x successor)",
+          "Starting a bot match renders the 2D arena and responds to dual-stick movement and firing"
+        ]
+      },
+      "required_feature_versions": {},
+      "required_gles_version": "2.0",
+      "required_gl_textures": [],
+      "screen_requirements": {},
+      "required_libraries": [],
+      "required_native_libraries": [],
+      "first_minute": {
+        "steps": [
+          "Start a Free For All or Team Deathmatch with bots from the menu.",
+          "Use the left stick to move and push up to fire the jetpack, and pull the right stick past the ring to aim and shoot."
+        ],
+        "works": "2D arena and Chipmunk physics animate smoothly, jetpack fuel updates, and weapons fire on dual-stick input.",
+        "source": "Upstream README (NikhilBhatt-15/jetbrawl)"
+      }
+    },
+    {
+      "id": "legendary-chess",
+      "name": "Legendary Chess",
+      "package_name": "ir.ahmadrezadl.legendarychess",
+      "version": "1.3.1",
+      "version_code": 1003001,
+      "url": "https://github.com/Ahmadrezadl/legendary-chess/releases/download/v1.3.1/LegendaryChess_Android.apk",
+      "sha256": "d5fa02b9d54096218d1984de3fcda2f2908910e76cfb3df0e856a9776c53ef89",
+      "size": 7539301,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-26",
+      "license": "MIT",
+      "min_sdk": 16,
+      "target_sdk": 33,
+      "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a"
+      ],
+      "orientation": "unspecified",
+      "engine": "gamemaker",
+      "engine_version": null,
+      "graphics_api": "opengl_es",
+      "required_features": [],
+      "format": "apk",
+      "exercises": [
+        "opengl_es",
+        "2d_game",
+        "audio_output"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "ir.ahmadrezadl.legendarychess.RunnerActivity",
+        "checks": [
+          "GameMaker runner opens cleanly and renders the menu and 8x8 chessboard",
+          "Selecting and moving custom pieces (Imp, Shield, Archer, Phoenix, King, Pawn) updates the board"
+        ]
+      },
+      "required_feature_versions": {},
+      "required_gles_version": "2.0",
+      "required_gl_textures": [],
+      "screen_requirements": {
+        "large_screens": true,
+        "resizeable": true
+      },
+      "required_libraries": [],
+      "required_native_libraries": [],
+      "first_minute": {
+        "steps": [
+          "Start a match to display the 8x8 board populated with Imp, Shield, Archer, Phoenix, King, and Pawn pieces.",
+          "Tap a piece and move it to a legal square to alternate turns."
+        ],
+        "works": "Board renders cleanly via GameMaker OpenGL ES and piece selection and moves register accurately.",
+        "source": "Upstream README (Ahmadrezadl/legendary-chess)"
+      }
+    },
+    {
+      "id": "wuxian",
+      "name": "WuXian",
+      "package_name": "com.sukakanger.wuxian",
+      "version": "1.28.21",
+      "version_code": 1795080000,
+      "url": "https://github.com/SukaKanger/WuXian/releases/download/v1.28.21-beta/WuXian-1.28.21-beta.apk",
+      "sha256": "e6cb7c674b55bc099e4e432da0e4a7f58aff60c62347ea8244dda175d747d958",
+      "size": 386822395,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-26",
+      "license": "MIT",
+      "min_sdk": 21,
+      "target_sdk": 36,
+      "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86_64"
+      ],
+      "orientation": "sensorLandscape",
+      "engine": "renpy",
+      "engine_version": "8.5.2",
+      "graphics_api": "both",
+      "required_features": [],
+      "format": "apk",
+      "exercises": [
+        "opengl_es",
+        "vulkan",
+        "2d_game",
+        "landscape_only",
+        "large_assets",
+        "audio_output",
+        "gms_check"
+      ],
+      "gms_check": {
+        "checks_gms": true,
+        "behavior": "Contains GoogleApiAvailability from Ren'Py Android packaging; runs visual novel offline without GMS."
+      },
+      "smoke_test": {
+        "activity": "org.renpy.android.PythonSDLActivity",
+        "checks": [
+          "Ren'Py 8.5 title screen renders in landscape with background audio",
+          "Starting the story displays character art, dialogue text, and advances scenes on tap"
+        ]
+      },
+      "required_feature_versions": {},
+      "required_gles_version": "3.0",
+      "required_gl_textures": [],
+      "screen_requirements": {},
+      "required_libraries": [],
+      "required_native_libraries": [],
+      "first_minute": {
+        "steps": [
+          "Tap Start on the landscape title screen to open chapter 1.",
+          "Tap to advance dialogue and CG transitions, then open the in-game notebook or menu."
+        ],
+        "works": "Ren'Py renders CJK text, sprites, and CG transitions smoothly with audio and responsive menus.",
+        "source": "Upstream README (SukaKanger/WuXian)"
+      }
+    },
+    {
+      "id": "cat-a-shooter",
+      "name": "Cat a shooter",
+      "package_name": "org.xolatgames.catashoot",
+      "version": "1.0.0",
+      "version_code": 6,
+      "url": "https://f-droid.org/repo/org.xolatgames.catashoot_6.apk",
+      "sha256": "cd1e588e162f7eebe106b2f1c5aaddc77c3abb8e9b3dcca612aa1590aab393c9",
+      "size": 58981410,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-26",
+      "license": "Apache-2.0",
+      "min_sdk": 23,
+      "target_sdk": 35,
+      "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86_64"
+      ],
+      "orientation": "portrait",
+      "engine": "love",
+      "engine_version": "12.0",
+      "graphics_api": "both",
+      "required_features": [],
+      "format": "apk",
+      "exercises": [
+        "opengl_es",
+        "vulkan",
+        "2d_game",
+        "portrait_only",
+        "audio_output"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "org.love2d.android.GameActivity",
+        "checks": [
+          "LOVE 12 runtime launches in portrait and renders the game screen",
+          "Controlling the cat and shooting incoming enemies updates the score"
+        ]
+      },
+      "required_feature_versions": {},
+      "required_gles_version": "3.0",
+      "required_gl_textures": [],
+      "screen_requirements": {},
+      "required_libraries": [],
+      "required_native_libraries": [],
+      "first_minute": {
+        "steps": [
+          "Launch the game in portrait orientation and start playing as the cat.",
+          "Move and shoot at incoming enemies to increase the score."
+        ],
+        "works": "LOVE 12 renders sprites smoothly in portrait and player shooting and score updates work.",
+        "source": "F-Droid listing (org.xolatgames.catashoot)"
+      }
+    },
+    {
+      "id": "mtg-counter",
+      "name": "MTG Counter",
+      "package_name": "org.shagu.mtgcounter",
+      "version": "1.1",
+      "version_code": 1,
+      "url": "https://github.com/shagu/mtgcounter/releases/download/1.1/org.shagu.mtgcounter.apk",
+      "sha256": "039ff2e95d6ff06baf8d2f8d9267e8f1e29787977890f630c1764eb8df3fc74d",
+      "size": 57647831,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-26",
+      "license": "MIT",
+      "min_sdk": 23,
+      "target_sdk": 35,
+      "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86_64"
+      ],
+      "orientation": "landscape",
+      "engine": "love",
+      "engine_version": "12.0",
+      "graphics_api": "both",
+      "required_features": [],
+      "format": "apk",
+      "exercises": [
+        "opengl_es",
+        "vulkan",
+        "landscape_only"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "org.love2d.android.GameActivity",
+        "checks": [
+          "LOVE 12 runtime opens in landscape and renders player life totals",
+          "Tapping increment and decrement controls updates life counters cleanly"
+        ]
+      },
+      "required_feature_versions": {},
+      "required_gles_version": "3.0",
+      "required_gl_textures": [],
+      "screen_requirements": {},
+      "required_libraries": [],
+      "required_native_libraries": []
+    },
+    {
+      "id": "compy",
+      "name": "Compy",
+      "package_name": "com.example.loveputer.love",
+      "version": "0.0.2.3",
+      "url": "https://github.com/compy-toys/compy/releases/download/0.0.2.3/LOVEputer-debug.apk",
+      "sha256": "fa2dc3c4b9654a409960e7c032c7ea9a4e3a955acaf3bad44dbca5f49887caa3",
+      "size": 21299525,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-26",
+      "license": "GPL-3.0-only",
+      "min_sdk": 16,
+      "target_sdk": 31,
+      "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86_64"
+      ],
+      "orientation": "landscape",
+      "engine": "love",
+      "engine_version": "11.4",
+      "graphics_api": "both",
+      "required_features": [],
+      "format": "apk",
+      "exercises": [
+        "opengl_es",
+        "vulkan",
+        "landscape_only",
+        "hardware_keyboard"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "org.love2d.android.GameActivity",
+        "checks": [
+          "LOVE 11 runtime launches the Lua console UI in landscape",
+          "Typing Lua commands or keyboard shortcuts updates the terminal output"
+        ]
+      },
+      "required_feature_versions": {},
+      "required_gles_version": "3.0",
+      "required_gl_textures": [],
+      "screen_requirements": {},
+      "required_libraries": [],
+      "required_native_libraries": []
+    },
+    {
+      "id": "aaaaxy",
+      "name": "AAAAXY",
+      "package_name": "io.github.divverent.aaaaxy",
+      "version": "1.8.34+20261016.4235.88c7a979",
+      "version_code": 108300344,
+      "url": "https://f-droid.org/repo/io.github.divverent.aaaaxy_108300344.apk",
+      "sha256": "475de00eb93512a5da7c851b361a37effaa4e01edf232089031ff562c0736804",
+      "size": 48204719,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-26",
+      "license": "Apache-2.0",
+      "min_sdk": 23,
+      "target_sdk": 36,
+      "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a"
+      ],
+      "orientation": "userLandscape",
+      "engine": "ebitengine",
+      "engine_version": "2.10.5",
+      "graphics_api": "opengl_es",
+      "required_features": [
+        "android.hardware.faketouch"
+      ],
+      "format": "apk",
+      "exercises": [
+        "opengl_es",
+        "2d_game",
+        "landscape_only",
+        "audio_output",
+        "gamepad",
+        "hardware_keyboard"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "io.github.divverent.aaaaxy.MainActivity",
+        "checks": [
+          "Ebitengine OpenGL ES 3.1 title screen renders in landscape with audio",
+          "Starting a playthrough draws the 2D platformer room and responds to jump and run input"
+        ]
+      },
+      "required_feature_versions": {},
+      "required_gles_version": "3.1",
+      "required_gl_textures": [],
+      "screen_requirements": {},
+      "required_libraries": [],
+      "required_native_libraries": [],
+      "first_minute": {
+        "steps": [
+          "Start the game from the landscape menu.",
+          "Run and jump through the opening area to explore paths and room transitions."
+        ],
+        "works": "Ebitengine 2D graphics and audio render smoothly at GLES 3.1 and jump/run controls respond.",
+        "source": "F-Droid listing (io.github.divverent.aaaaxy)"
+      }
+    },
+    {
+      "id": "skulls",
+      "name": "Skulls!",
+      "package_name": "org.golang.todo.skullsgomobile",
+      "version": "1.0",
+      "version_code": 1,
+      "url": "https://github.com/rootVIII/skulls/releases/download/v1.0/skullsgomobile.apk",
+      "sha256": "5f2202cd70167a812da82c359b585be60f20b23989fa6ad63353b04b4817b9bb",
+      "size": 50638082,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-26",
+      "license": "GPL-2.0-only",
+      "min_sdk": 15,
+      "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86",
+        "x86_64"
+      ],
+      "orientation": "unspecified",
+      "engine": "ebitengine",
+      "engine_version": "2.0.6",
+      "graphics_api": "opengl_es",
+      "required_features": [],
+      "format": "apk",
+      "exercises": [
+        "opengl_es",
+        "2d_game",
+        "audio_output"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "org.golang.app.GoNativeActivity",
+        "checks": [
+          "Go Ebitengine NativeActivity renders the Columns-like board",
+          "Touch input moves or rotates falling pieces cleanly"
+        ]
+      },
+      "required_feature_versions": {},
+      "required_gles_version": null,
+      "required_gl_textures": [],
+      "screen_requirements": {},
+      "required_libraries": [],
+      "required_native_libraries": [],
+      "first_minute": {
+        "steps": [
+          "Start a Columns-like match from the opening screen.",
+          "Shift and cycle falling skull pieces to align matching colors."
+        ],
+        "works": "Ebitengine renders falling pieces and audio smoothly and touch inputs move pieces cleanly.",
+        "source": "Upstream README (rootVIII/skulls)"
+      }
+    },
+    {
+      "id": "audiofilus",
+      "name": "Audiofilus",
+      "package_name": "io.github.juanvillacortac.audiofilus",
+      "version": "0.26.1",
+      "version_code": 2601,
+      "url": "https://github.com/juanvillacortac/audiofilus/releases/download/v0.26.1/audiofilus.apk",
+      "sha256": "1fb276ce3c8903c69cbed5b19a49876c3c64efcaa0e48375ac4382d084bc016e",
+      "size": 74669608,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-26",
+      "license": "MIT",
+      "min_sdk": 24,
+      "target_sdk": 36,
+      "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86_64"
+      ],
+      "orientation": "unspecified",
+      "engine": "ebitengine",
+      "engine_version": "2.10.3",
+      "graphics_api": "opengl_es",
+      "required_features": [],
+      "format": "apk",
+      "exercises": [
+        "opengl_es",
+        "audio_output",
+        "saf_file_picker"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "io.github.juanvillacortac.audiofilus.MainActivity",
+        "checks": [
+          "Ebitengine interface opens cleanly and renders audio player controls",
+          "Navigating player tabs and file picker controls responds to touch"
+        ]
+      },
+      "required_feature_versions": {},
+      "required_gles_version": "2.0",
+      "required_gl_textures": [],
+      "screen_requirements": {},
+      "required_libraries": [],
+      "required_native_libraries": []
+    },
+    {
+      "id": "osu-lazer",
+      "name": "osu! (lazer)",
+      "package_name": "sh.ppy.osulazer",
+      "version": "2026.1223.1-lazer",
+      "version_code": 202612231,
+      "url": "https://github.com/ppy/osu/releases/download/2026.1223.1-lazer/sh.ppy.osulazer.apk",
+      "sha256": "83c84bcea94d822bd65eb89ffa03a95c6176219835e2f57bca6f26134f04b86a",
+      "size": 174804609,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-26",
+      "license": "MIT",
+      "min_sdk": 24,
+      "target_sdk": 36,
+      "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a"
+      ],
+      "orientation": "unspecified",
+      "engine": "dotnet",
+      "engine_version": null,
+      "graphics_api": "both",
+      "required_features": [],
+      "format": "apk",
+      "exercises": [
+        "opengl_es",
+        "vulkan",
+        "2d_game",
+        "large_assets",
+        "audio_output",
+        "low_latency_audio",
+        "network_access"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "crc64f3e94a995e5d9e96.OsuGameActivity",
+        "checks": [
+          ".NET runtime launches osu!lazer and renders the interactive logo menu with music",
+          "Opening Solo play and starting a bundled beatmap renders hit objects in sync with audio"
+        ]
+      },
+      "required_feature_versions": {},
+      "required_gles_version": null,
+      "required_gl_textures": [],
+      "screen_requirements": {},
+      "required_libraries": [],
+      "required_native_libraries": [],
+      "first_minute": {
+        "steps": [
+          "Tap the osu! logo on the main screen and open Play -> Solo.",
+          "Select a bundled beatmap, start playback, and tap hit circles in time with the music."
+        ],
+        "works": "Menu and beatmap gameplay render at interactive frame rates with synchronized audio and touch hits.",
+        "source": "Upstream README (ppy/osu)"
+      }
+    },
+    {
+      "id": "open-habit-tracker",
+      "name": "Open Habit Tracker",
+      "package_name": "net.openhabittracker",
+      "version": "1.2.7",
+      "version_code": 27,
+      "url": "https://github.com/Jinjinov/OpenHabitTracker/releases/download/1.2.7/OpenHabitTracker.Android.1.2.7.apk",
+      "sha256": "905fcbe028ec2552bf39575a7c7150e6146ebff1d534c8d411af9301bfe93b2a",
+      "size": 28041302,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-26",
+      "license": "GPL-3.0-only",
+      "min_sdk": 24,
+      "target_sdk": 36,
+      "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a"
+      ],
+      "orientation": "unspecified",
+      "engine": "dotnet",
+      "engine_version": null,
+      "graphics_api": "none",
+      "required_features": [],
+      "format": "apk",
+      "exercises": [
+        "multi_window",
+        "saf_file_picker",
+        "gms_check"
+      ],
+      "gms_check": {
+        "checks_gms": true,
+        "behavior": "Contains GoogleApiAvailability from AndroidX/MAUI packaging; tracks habits offline without GMS."
+      },
+      "smoke_test": {
+        "activity": "crc64867fcee62e3a5f7b.MainActivity",
+        "checks": [
+          ".NET MAUI app opens and renders the habit, note, and task views",
+          "Adding a new habit item saves and displays it in the list"
+        ]
+      },
+      "required_feature_versions": {},
+      "required_gles_version": null,
+      "required_gl_textures": [],
+      "screen_requirements": {},
+      "required_libraries": [],
+      "required_native_libraries": []
+    },
+    {
+      "id": "keepass2android",
+      "name": "Keepass2Android",
+      "package_name": "keepass2android.keepass2android",
+      "version": "1.16-r2",
+      "version_code": 257,
+      "url": "https://github.com/PhilippC/keepass2android/releases/download/v1.16-r2/keepass2android.keepass2android-Signed-arm64.apk",
+      "sha256": "99e6deed1410d656194453887b95cecfdc42d931c4e87579ced7d24dd5b9bf0f",
+      "size": 36802388,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-26",
+      "license": "GPL-3.0-only",
+      "min_sdk": 21,
+      "target_sdk": 36,
+      "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a"
+      ],
+      "orientation": "unspecified",
+      "engine": "dotnet",
+      "engine_version": null,
+      "graphics_api": "none",
+      "required_features": [],
+      "format": "apk",
+      "exercises": [
+        "saf_file_picker",
+        "notifications",
+        "multi_window",
+        "gms_check"
+      ],
+      "gms_check": {
+        "checks_gms": true,
+        "behavior": "Contains GoogleApiAvailability for optional cloud storage plugins; creates and opens local KDBX vaults without GMS."
+      },
+      "smoke_test": {
+        "activity": "crc64c98c008c0cd742cb.KeePass",
+        "checks": [
+          ".NET/Xamarin start screen renders Open File and Create New Database actions",
+          "Creating a local database opens the entry browser cleanly"
+        ]
+      },
+      "required_feature_versions": {},
+      "required_gles_version": null,
+      "required_gl_textures": [],
+      "screen_requirements": {},
+      "required_libraries": [],
+      "required_native_libraries": []
+    },
+    {
+      "id": "gcompris",
+      "name": "GCompris",
+      "package_name": "net.gcompris.full",
+      "version": "26.2",
+      "version_code": 260201,
+      "url": "https://f-droid.org/repo/net.gcompris.full_260201.apk",
+      "sha256": "4524fd1e400d680836bb9096be33b4cd61ebd345c17b8c45f4d1982cb3121bec",
+      "size": 79873599,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-26",
+      "license": "AGPL-3.0-only",
+      "min_sdk": 28,
+      "target_sdk": 36,
+      "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a"
+      ],
+      "orientation": "unspecified",
+      "engine": "qt",
+      "engine_version": "6.10.1",
+      "graphics_api": "both",
+      "required_features": [],
+      "format": "apk",
+      "exercises": [
+        "opengl_es",
+        "vulkan",
+        "2d_game",
+        "large_assets",
+        "audio_output",
+        "tablet_layout"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "net.gcompris.GComprisActivity",
+        "checks": [
+          "Qt 6 main activity grid renders cleanly with audio",
+          "Opening a game or arithmetic activity renders interactive controls cleanly"
+        ]
+      },
+      "required_feature_versions": {},
+      "required_gles_version": null,
+      "required_gl_textures": [],
+      "screen_requirements": {
+        "small_screens": true,
+        "normal_screens": true,
+        "large_screens": true,
+        "any_density": true
+      },
+      "required_libraries": [],
+      "required_native_libraries": [],
+      "first_minute": {
+        "steps": [
+          "Select a category such as games, arithmetic, or science from the top bar.",
+          "Open an activity like memory, tic-tac-toe, or connect 4 and play a move."
+        ],
+        "works": "Qt 6 scene and audio render cleanly and activity touch inputs register accurately.",
+        "source": "F-Droid listing (net.gcompris.full)"
+      }
+    },
+    {
+      "id": "krita",
+      "name": "Krita",
+      "package_name": "org.krita",
+      "version": "5.3.5",
+      "version_code": 5030502,
+      "url": "https://f-droid.org/repo/org.krita_5030502.apk",
+      "sha256": "be5b1156f9b5812b3c5d10a39b209543c46668f16b457ba3582b6df4f5f322d2",
+      "size": 165710207,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-26",
+      "license": "GPL-3.0-only",
+      "min_sdk": 24,
+      "target_sdk": 36,
+      "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a"
+      ],
+      "orientation": "unspecified",
+      "engine": "qt",
+      "engine_version": "5.15.7",
+      "graphics_api": "both",
+      "required_features": [],
+      "format": "apk",
+      "exercises": [
+        "opengl_es",
+        "vulkan",
+        "large_assets",
+        "saf_file_picker",
+        "tablet_layout",
+        "hardware_keyboard"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "org.krita.android.MainActivity",
+        "checks": [
+          "Qt 5 workspace renders cleanly with New File and dockers visible",
+          "Creating a blank canvas and drawing a brush stroke updates the OpenGL canvas"
+        ]
+      },
+      "required_feature_versions": {},
+      "required_gles_version": "3.0",
+      "required_gl_textures": [],
+      "screen_requirements": {
+        "small_screens": false,
+        "normal_screens": false,
+        "large_screens": true,
+        "xlarge_screens": true
+      },
+      "required_libraries": [],
+      "required_native_libraries": []
+    },
+    {
+      "id": "qfield",
+      "name": "QField",
+      "package_name": "ch.opengis.qfield",
+      "version": "4.4.2 - Euphrates",
+      "version_code": 40402993,
+      "url": "https://github.com/opengisch/QField/releases/download/v4.4.2/qfield-v4.4.2-android-arm64.apk",
+      "sha256": "7a77d0258c283bffb802fd7fcfed08a9509ae45fb69b69cec80cc673232cfde3",
+      "size": 103724782,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-26",
+      "license": "GPL-2.0-only",
+      "min_sdk": 28,
+      "target_sdk": 36,
+      "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a"
+      ],
+      "orientation": "unspecified",
+      "engine": "qt",
+      "engine_version": "6.11.3",
+      "graphics_api": "opengl_es",
+      "required_features": [],
+      "format": "apk",
+      "exercises": [
+        "opengl_es",
+        "location",
+        "saf_file_picker",
+        "large_assets",
+        "network_access",
+        "tablet_layout"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "ch.opengis.qfield.QFieldActivity",
+        "checks": [
+          "Qt 6 welcome screen renders cleanly with sample projects and Open Local File",
+          "Opening a sample GIS project renders vector map layers and supports pan and zoom"
+        ]
+      },
+      "required_feature_versions": {},
+      "required_gles_version": null,
+      "required_gl_textures": [],
+      "screen_requirements": {
+        "small_screens": true,
+        "normal_screens": true,
+        "large_screens": true,
+        "any_density": true
+      },
+      "required_libraries": [],
+      "required_native_libraries": []
+    },
+    {
+      "id": "lichess",
+      "name": "Lichess",
+      "package_name": "org.lichess.mobileV2",
+      "version": "0.32.4",
+      "version_code": 320403,
+      "url": "https://f-droid.org/repo/org.lichess.mobileV2_320403.apk",
+      "sha256": "a7d1496f73d6b1b3a9f524a7086636bab69663c202909353ee62297201afa05a",
+      "size": 104440986,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-26",
+      "license": "GPL-3.0-or-later",
+      "min_sdk": 26,
+      "target_sdk": 36,
+      "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a"
+      ],
+      "orientation": "unspecified",
+      "engine": "flutter",
+      "engine_version": null,
+      "graphics_api": "both",
+      "required_features": [],
+      "format": "apk",
+      "exercises": [
+        "opengl_es",
+        "vulkan",
+        "2d_game",
+        "large_assets",
+        "network_access",
+        "notifications",
+        "tablet_layout"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency; F-Droid build uses UnifiedPush for optional notifications."
+      },
+      "smoke_test": {
+        "activity": "org.lichess.mobileV2.MainActivity",
+        "checks": [
+          "Flutter home screen renders cleanly with play, puzzle, and tools tabs",
+          "Opening the board editor or local Stockfish analysis renders the chessboard and accepts piece moves"
+        ]
+      },
+      "required_feature_versions": {},
+      "required_gles_version": null,
+      "required_gl_textures": [],
+      "screen_requirements": {
+        "small_screens": true,
+        "normal_screens": true,
+        "large_screens": true,
+        "xlarge_screens": true
+      },
+      "required_libraries": [],
+      "required_native_libraries": [],
+      "first_minute": {
+        "steps": [
+          "Open Tools -> Board editor or Analysis board (or Puzzles) from the main tabs.",
+          "Drag or tap a chess piece to make an opening move and verify local Stockfish or board updates."
+        ],
+        "works": "Flutter UI and chessboard animate smoothly and piece moves update the position immediately.",
+        "source": "F-Droid listing (org.lichess.mobileV2)"
+      }
+    },
+    {
+      "id": "cards-with-cats",
+      "name": "Cards with Cats",
+      "package_name": "com.dozingcatsoftware.cardswithcats",
+      "version": "1.7.0",
+      "version_code": 14,
+      "url": "https://f-droid.org/repo/com.dozingcatsoftware.cardswithcats_14.apk",
+      "sha256": "177c36dae6c23468ab1674389f9f39d304ab62e33b18dfa298227ccdf0ced17e",
+      "size": 72118978,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-26",
+      "license": "GPL-3.0-only",
+      "min_sdk": 24,
+      "target_sdk": 36,
+      "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86_64"
+      ],
+      "orientation": "portrait",
+      "engine": "flutter",
+      "engine_version": null,
+      "graphics_api": "both",
+      "required_features": [],
+      "format": "apk",
+      "exercises": [
+        "opengl_es",
+        "vulkan",
+        "2d_game",
+        "portrait_only",
+        "large_assets"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "com.dozingcatsoftware.cardswithcats.MainActivity",
+        "checks": [
+          "Flutter main menu renders Hearts, Spades, Oh Hell, and Bridge options in portrait",
+          "Starting a hand deals cards cleanly and responds to card selection"
+        ]
+      },
+      "required_feature_versions": {},
+      "required_gles_version": null,
+      "required_gl_textures": [],
+      "screen_requirements": {},
+      "required_libraries": [],
+      "required_native_libraries": [],
+      "first_minute": {
+        "steps": [
+          "Choose Hearts, Spades, Oh Hell, or duplicate bridge from the portrait menu.",
+          "Pass or play cards from your hand and watch the cat opponents complete the trick."
+        ],
+        "works": "Card animations render smoothly in portrait and card selection advances tricks cleanly.",
+        "source": "F-Droid listing (com.dozingcatsoftware.cardswithcats)"
+      }
+    },
+    {
+      "id": "sanmill",
+      "name": "Mill (Sanmill)",
+      "package_name": "com.calcitem.sanmill",
+      "version": "7.4.6",
+      "version_code": 5584,
+      "url": "https://f-droid.org/repo/com.calcitem.sanmill_5584.apk",
+      "sha256": "dc31e34cf7649d844c4b515a1225afdfa7446340d878fe4c7fcceab3f9ca157b",
+      "size": 55986092,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-26",
+      "license": "GPL-3.0-only",
+      "min_sdk": 24,
+      "target_sdk": 36,
+      "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86_64"
+      ],
+      "orientation": "unspecified",
+      "engine": "flutter",
+      "engine_version": null,
+      "graphics_api": "both",
+      "required_features": [],
+      "format": "apk",
+      "exercises": [
+        "opengl_es",
+        "vulkan",
+        "2d_game",
+        "audio_output"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "com.calcitem.sanmill.MainActivity",
+        "checks": [
+          "Flutter Nine Men's Morris board renders cleanly with AI opponent controls",
+          "Tapping a board intersection places a piece and triggers the AI reply move"
+        ]
+      },
+      "required_feature_versions": {},
+      "required_gles_version": null,
+      "required_gl_textures": [],
+      "screen_requirements": {},
+      "required_libraries": [],
+      "required_native_libraries": [],
+      "first_minute": {
+        "steps": [
+          "Open Classic Nine Men's Morris (or a variant) against the AI opponent.",
+          "Tap an empty intersection to place a piece and observe the AI response."
+        ],
+        "works": "Board renders cleanly via Flutter and piece placement and AI turns execute promptly.",
+        "source": "F-Droid listing (com.calcitem.sanmill)"
+      }
+    },
+    {
+      "id": "bluesky",
+      "name": "Bluesky",
+      "package_name": "xyz.blueskyweb.app",
+      "version": "1.139.1",
+      "version_code": 1746,
+      "url": "https://github.com/bluesky-social/social-app/releases/download/1.139.1/Bluesky-1.139.1.apk",
+      "sha256": "4bf4915454feb1123116792728515c170327f7a91d40bfbe0364392f735355ec",
+      "size": 278504925,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-26",
+      "license": "MIT",
+      "min_sdk": 24,
+      "target_sdk": 36,
+      "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86",
+        "x86_64"
+      ],
+      "orientation": "unspecified",
+      "engine": "react-native",
+      "engine_version": null,
+      "graphics_api": "none",
+      "required_features": [],
+      "format": "apk",
+      "exercises": [
+        "network_access",
+        "notifications",
+        "large_assets",
+        "share",
+        "gms_check"
+      ],
+      "gms_check": {
+        "checks_gms": true,
+        "behavior": "Contains GoogleApiAvailability and FirebaseMessaging for push notifications; renders onboarding and public feeds without GMS."
+      },
+      "smoke_test": {
+        "activity": "xyz.blueskyweb.app.MainActivity",
+        "checks": [
+          "React Native welcome screen renders Create account and Sign in options",
+          "Opening language or sign-in controls responds smoothly without crashing on missing GMS"
+        ]
+      },
+      "required_feature_versions": {},
+      "required_gles_version": null,
+      "required_gl_textures": [],
+      "screen_requirements": {},
+      "required_libraries": [],
+      "required_native_libraries": []
+    },
+    {
+      "id": "rocketchat",
+      "name": "Rocket.Chat",
+      "package_name": "chat.rocket.android",
+      "version": "4.79.0",
+      "version_code": 110273,
+      "url": "https://github.com/RocketChat/Rocket.Chat.ReactNative/releases/download/4.79.0/android-release.apk",
+      "sha256": "b6ba4942cd2b369ffc0b2a19f8d700adfc73784a6fb2865baf2fb2c525dc2418",
+      "size": 214185971,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-26",
+      "license": "MIT",
+      "min_sdk": 24,
+      "target_sdk": 36,
+      "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86",
+        "x86_64"
+      ],
+      "orientation": "unspecified",
+      "engine": "react-native",
+      "engine_version": null,
+      "graphics_api": "opengl_es",
+      "required_features": [],
+      "format": "apk",
+      "exercises": [
+        "opengl_es",
+        "network_access",
+        "notifications",
+        "large_assets",
+        "share",
+        "gms_check"
+      ],
+      "gms_check": {
+        "checks_gms": true,
+        "behavior": "Contains GoogleApiAvailability and FirebaseMessaging for push notifications; opens workspace connection flow without GMS."
+      },
+      "smoke_test": {
+        "activity": "chat.rocket.reactnative.MainActivity",
+        "checks": [
+          "React Native onboarding screen renders Join a workspace and Create a new workspace buttons",
+          "Opening the workspace URL form accepts keyboard input without GMS errors"
+        ]
+      },
+      "required_feature_versions": {},
+      "required_gles_version": null,
+      "required_gl_textures": [],
+      "screen_requirements": {},
+      "required_libraries": [],
+      "required_native_libraries": []
+    },
+    {
+      "id": "ied",
+      "name": "IED (3D Minesweeper)",
+      "package_name": "at.krixec.ied",
+      "version": "Ad Nauseam +2",
+      "version_code": 18,
+      "url": "https://f-droid.org/repo/at.krixec.ied_18.apk",
+      "sha256": "306d9927d530d68e80fb5a6f01b9d7db6aad34634f551dd58302ff27e562d0c2",
+      "size": 79926401,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-26",
+      "license": "MIT",
+      "min_sdk": 24,
+      "target_sdk": 34,
+      "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a"
+      ],
+      "orientation": "portrait",
+      "engine": "godot",
+      "engine_version": "4.3.stable",
+      "graphics_api": "both",
+      "required_features": [],
+      "format": "apk",
+      "exercises": [
+        "opengl_es",
+        "vulkan",
+        "heavy_3d_game",
+        "portrait_only",
+        "large_assets"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "com.godot.game.GodotApp",
+        "checks": [
+          "Godot 4 3D Minesweeper renders in portrait orientation",
+          "Rotating the 3D cube and tapping cells uncovers or flags tiles cleanly"
+        ]
+      },
+      "required_feature_versions": {},
+      "required_gles_version": "3.0",
+      "required_gl_textures": [],
+      "screen_requirements": {
+        "small_screens": true,
+        "normal_screens": true,
+        "large_screens": true,
+        "xlarge_screens": true
+      },
+      "required_libraries": [],
+      "required_native_libraries": [],
+      "first_minute": {
+        "steps": [
+          "Start a 3D Minesweeper cube in portrait orientation.",
+          "Drag to rotate the cube in 3D and tap cells to uncover numbers or place flags."
+        ],
+        "works": "Godot 4 renders the 3D cube smoothly and rotation and cell taps register accurately.",
+        "source": "F-Droid listing (at.krixec.ied)"
+      }
+    },
+    {
+      "id": "3d-militia",
+      "name": "3D Militia",
+      "package_name": "com.ironmilitia.game",
+      "version": "0.2.0",
+      "version_code": 2,
+      "url": "https://github.com/Sri8397/3d-militia/releases/download/v0.2.0/3DMilitia.apk",
+      "sha256": "80737b9d3aa06f6839c197fae04d2ece0892d4f5e632499a5c317040dd27aea3",
+      "size": 75459294,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-26",
+      "license": "MIT",
+      "min_sdk": 24,
+      "target_sdk": 36,
+      "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a"
+      ],
+      "orientation": "userLandscape",
+      "engine": "godot",
+      "engine_version": "4.8.stable",
+      "graphics_api": "both",
+      "required_features": [],
+      "format": "apk",
+      "exercises": [
+        "opengl_es",
+        "vulkan",
+        "heavy_3d_game",
+        "landscape_only",
+        "large_assets",
+        "audio_output",
+        "network_access"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "com.godot.game.GodotAppLauncher",
+        "checks": [
+          "Godot 4.8 Iron Militia menu renders in landscape with audio",
+          "Starting a bot match renders the 3D arena and responds to movement, jetpack, and weapon fire"
+        ]
+      },
+      "required_feature_versions": {},
+      "required_gles_version": "3.0",
+      "required_gl_textures": [],
+      "screen_requirements": {
+        "small_screens": true,
+        "normal_screens": true,
+        "large_screens": true,
+        "xlarge_screens": true
+      },
+      "required_libraries": [],
+      "required_native_libraries": [],
+      "first_minute": {
+        "steps": [
+          "Start a solo bot match from the Iron Militia menu in landscape.",
+          "Move across the 3D arena, boost with the jetpack, and fire at enemy bots."
+        ],
+        "works": "3D arena, bots, and HUD render smoothly on Godot 4.8 and flight and firing controls respond.",
+        "source": "Upstream README (Sri8397/3d-militia)"
+      }
+    },
+    {
+      "id": "endless-sky",
+      "name": "Endless Sky",
+      "package_name": "com.github.thewierdnut.endless_mobile",
+      "version": "0.11.4-64",
+      "version_code": 64,
+      "url": "https://f-droid.org/repo/com.github.thewierdnut.endless_mobile_64.apk",
+      "sha256": "77bbf9e465d08cfd73802c2b40b47f343ad4585435c14318659a6ff1141fbe4d",
+      "size": 93100531,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-26",
+      "license": "GPL-3.0-only",
+      "min_sdk": 21,
+      "target_sdk": 33,
+      "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a"
+      ],
+      "orientation": "landscape",
+      "engine": "sdl",
+      "engine_version": null,
+      "graphics_api": "both",
+      "required_features": [],
+      "format": "apk",
+      "exercises": [
+        "opengl_es",
+        "vulkan",
+        "2d_game",
+        "landscape_only",
+        "large_assets",
+        "audio_output",
+        "hardware_keyboard"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "com.github.thewierdnut.endless_mobile.ESActivity",
+        "checks": [
+          "SDL title screen renders in landscape with spaceport art and audio",
+          "Creating a new pilot and departing into space renders ships and responds to flight controls"
+        ]
+      },
+      "required_feature_versions": {},
+      "required_gles_version": "3.0",
+      "required_gl_textures": [],
+      "screen_requirements": {},
+      "required_libraries": [],
+      "required_native_libraries": [],
+      "first_minute": {
+        "steps": [
+          "Start a new pilot from the landscape main menu and depart the starting planet.",
+          "Fly the spaceship around the system or open the star map to view neighboring systems."
+        ],
+        "works": "SDL renders the spaceport UI and starfield smoothly with responsive flight and map controls.",
+        "source": "F-Droid listing (com.github.thewierdnut.endless_mobile)"
+      }
+    },
+    {
+      "id": "open-golf",
+      "name": "Open Golf",
+      "package_name": "me.mgerdes.open_golf",
+      "version": "1.0",
+      "version_code": 1,
+      "url": "https://f-droid.org/repo/me.mgerdes.open_golf_1.apk",
+      "sha256": "70cccce31cb2319d41389451b98bff3158a54ee628bf504a743ce642dda871bb",
+      "size": 76716335,
+      "hash_source": "downloaded",
+      "verified_date": "2026-12-26",
+      "license": "MIT",
+      "min_sdk": 18,
+      "target_sdk": 32,
+      "native_code": "arm64-v8a",
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86",
+        "x86_64"
+      ],
+      "orientation": "portrait",
+      "engine": "android-ndk",
+      "engine_version": null,
+      "graphics_api": "opengl_es",
+      "required_features": [],
+      "format": "apk",
+      "exercises": [
+        "opengl_es",
+        "heavy_3d_game",
+        "portrait_only",
+        "large_assets",
+        "audio_output"
+      ],
+      "gms_check": {
+        "checks_gms": false,
+        "behavior": "No Google services dependency."
+      },
+      "smoke_test": {
+        "activity": "android.app.NativeActivity",
+        "checks": [
+          "Android NDK NativeActivity renders the 3D mini-golf menu and course in portrait",
+          "Aiming and putting the ball animates 3D physics collisions cleanly"
+        ]
+      },
+      "required_feature_versions": {},
+      "required_gles_version": "3.0",
+      "required_gl_textures": [],
+      "screen_requirements": {},
+      "required_libraries": [],
+      "required_native_libraries": [],
+      "first_minute": {
+        "steps": [
+          "Start the first mini-golf level in portrait orientation.",
+          "Drag to aim and set power, then release to putt the ball toward the hole."
+        ],
+        "works": "3D course renders via OpenGL ES 3.0 and ball physics roll and bounce smoothly.",
+        "source": "F-Droid listing (me.mgerdes.open_golf)"
       }
     }
   ]
