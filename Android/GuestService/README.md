@@ -1063,7 +1063,7 @@ The snapshot field `truncated` is true if a limit on nodes, depth, a string, all
 
 These limits decide how much of a long screen reaches the Mac, not what kind of information does.
 
-An older guest stops at 1,500 nodes, depth 32 and 4 KiB for each string. A newer Mac app shows what it gets. VoiceOver says “incomplete” for each element that the guest shortened. Any Mac app that has the [snapshot budgets](../../Runtime/Accessibility/README.md#snapshot-limits) keeps everything a newer guest sends. One from before them has no limits of its own below the 16 MiB frame, so it takes the larger snapshots too, but needs more time and memory for them. The frames have not changed.
+An older guest stops at 1,500 nodes, depth 32 and 4 KiB for each string. A newer Mac app shows what it gets. VoiceOver says “incomplete” for each element that the guest shortened. This Mac app keeps everything that a newer guest sends, within its [snapshot budgets](../../Runtime/Accessibility/README.md#snapshot-limits). An older Mac app with those budgets also keeps every node and all text. But it leaves out the links of a text longer than 8,192 UTF-16 units and the rows of a table with more than 1,500. A Mac app from before the budgets has no limits of its own below the 16 MiB frame, so it takes the larger snapshots too, but needs more time and memory for them. The frames have not changed.
 
 #### Android 17 sources
 
