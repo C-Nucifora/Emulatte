@@ -666,7 +666,7 @@ The default check uses `activeEngine`, now `locked`. Change it in the same commi
 
 `releaseRequired` marks the three words packaging requires. Both binaries advertise `local-network-guard`. Only the release binary advertises `verified-boot` and `min-rollback`, along with `updates-in-place` and `guarded-revert`. Both binaries parse the update verb. The developer binary refuses changes with exit 80 and the word `developer`.
 
-`lockedErrors` has the answers to `update-confirm` that came with `locked`, `lockedWords` the words of exit 81 and `lockedValues` the reasons in `state`. `required` on a flag names the stage from which a start refuses to go without it. `until` on an event names the last stage whose engines send it. Later engines never do, and the checker asserts that. The app keeps listening for the `audio` event so it can remove that memory's name after an older engine. The Swift client treats them as any other refusal until it handles them, so they are not in `errors`. The same goes for `held` in `state`, which the app's parser passes over.
+`lockedErrors` has the answers to `update-confirm` that came with `locked`, `lockedWords` the words of exit 81 and `lockedValues` the reasons in `state`. `required` on a flag names the stage from which a start refuses to go without it. `until` on an event names the last stage whose engines send it, and the checker then expects later engines not to. No line uses it now. The Swift client treats them as any other refusal until it handles them, so they are not in `errors`. The same goes for `held` in `state`, which the app's parser passes over.
 
 The boot `args` give the app's fixed arguments. `options` lists optional groups and `engineOnly` lists other flags the parser accepts. With a rollback floor the app passes `--avb-min-rollback` on boot, update and revert. The minimum image sequence applies to downloads and new instances. It never goes to the engine. `updateWords` and `updateValues` extend exit 81 and the state reply from the updates series onward.
 
@@ -784,7 +784,7 @@ Live changes fade over 5 ms, starting with the next period sent to the output wo
 
 Android's mixer and clock keep running. The engine keeps no copy of the original samples, muted or not. The microphone is independent.
 
-What Android plays stays in the audio path. Earlier engines also copied the last ten seconds into shared memory named `/avo.<pid>.audio` and announced it with the `audio playback` event, for a recorder that was never built. Any program of the same user could open it. An engine with `private-sound` makes no such memory and sends no such event.
+What Android plays stays in the audio path. Earlier engines also copied the last ten seconds into shared memory named `/avo.<pid>.audio` and announced it with the `audio playback` event, for a recorder that was never built. Any program of the same user could open it. An engine with `private-sound` makes no such memory and sends no such event. The app no longer listens for it: from an older engine the line is one more unknown event, dropped without a log entry.
 
 ### Sound timing
 
