@@ -204,23 +204,25 @@ class Cases:
         options = Namespace(**vars(self.args))
         options.command, options.once = "field", False
         options.fixture = True
-        with ExitStack() as stack:
-            watch = Watch(self.lab.guest, options, self.record)
-            trace = self.context.get("fixture") == "compose" and self.context.get("revealed")
-            if trace:
-                before, prior_masks = compose_trace(options)
-            with watch.live(stack):
+        watch = Watch(self.lab.guest, options, self.record)
+        try:
+            with ExitStack() as stack:
+                trace = self.context.get("fixture") == "compose" and self.context.get("revealed")
                 if trace:
-                    windows, _ = compose_trace(options)
-                    require(windows[:len(before)] == before, "Window trace rotated or was cleared")
-                    self.record(event="registration", windows=windows[len(before):])
-                yield watch
-            if trace:
-                _, rows = compose_trace(options)
-                require(rows[:len(prior_masks)] == prior_masks, "Mask trace rotated or was cleared")
-                for row in rows[len(prior_masks):]:
-                    self.record(event="mask", **row)
-        watch.wait_closed()
+                    before, prior_masks = compose_trace(options)
+                with watch.live(stack):
+                    if trace:
+                        windows, _ = compose_trace(options)
+                        require(windows[:len(before)] == before, "Window trace rotated or was cleared")
+                        self.record(event="registration", windows=windows[len(before):])
+                    yield watch
+                if trace:
+                    _, rows = compose_trace(options)
+                    require(rows[:len(prior_masks)] == prior_masks, "Mask trace rotated or was cleared")
+                    for row in rows[len(prior_masks):]:
+                        self.record(event="mask", **row)
+        finally:
+            watch.wait_closed()
 
     def launch(self, kind, revealed=False, animated=False, signup=False, form=0):
         self.context = dict(fixture=kind, revealed=revealed, animated=animated, form=form)
