@@ -100,6 +100,10 @@ Select an installed app and choose **File > Uninstall…**. Check that the confi
 
 Each launcher gets an ad hoc signature for this Mac and one of 15 app displays. Closing a window releases its display. Android may keep the app alive.
 
+Choose **Window > Always on Top** to keep an Android app above ordinary windows.
+The launcher remembers the choice for that app. Full screen and Split View
+suspend it until the window returns to the desktop.
+
 ## Transfer a file with either connection
 
 1. Unlock Android. In Emulatte, use **File > Send Files to Android…** or drop a test clip on **Sharing**. Find it in Android **Downloads**. Drops elsewhere in the library inspect packages.
