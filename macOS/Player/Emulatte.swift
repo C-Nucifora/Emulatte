@@ -148,6 +148,8 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
   func validateMenuItem(_ item: NSMenuItem) -> Bool {
     let session = model.session
     switch item.action {
+    case #selector(findApps):
+      return NSApp.keyWindow === library && session.ready && !session.library.isEmpty
     case #selector(start):
       item.title = session.settings.isConfigured
         ? (session.settings.mode == .managed ? "Start Android" : "Connect") : "Set Up Android…"
@@ -171,6 +173,11 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
     default: return true
     }
   }
+  @objc func findApps() {
+    model.page = .apps
+    model.focusSearch = true
+  }
+
   @objc func settings() { model.configure() }
   @objc func toggleReady() { model.setKeepReady(!model.session.background.keepReady) }
   @objc func toggleLogin() { model.setLogin(!BackgroundLogin.enabled) }
@@ -292,11 +299,26 @@ func installMenus(name: String, library: LibraryDelegate? = nil) {
   }
   file.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
   let edit = addMenu("Edit")
+  for (title, action) in [("Undo", "undo:"), ("Redo", "redo:")] {
+    let item = edit.addItem(withTitle: title, action: Selector(action), keyEquivalent: "z")
+    if action == "redo:" { item.keyEquivalentModifierMask = [.command, .shift] }
+  }
+  edit.addItem(.separator())
   for (title, action, key) in [
     ("Cut", "cut:", "x"), ("Copy", "copy:", "c"), ("Paste", "paste:", "v"),
     ("Select All", "selectAll:", "a"),
   ] {
     edit.addItem(withTitle: title, action: Selector(action), keyEquivalent: key)
+  }
+  edit.addItem(.separator())
+  if let library {
+    edit.addItem(
+      withTitle: "Find…", action: #selector(LibraryDelegate.findApps), keyEquivalent: "f"
+    ).target = library
+  } else {
+    edit.addItem(
+      withTitle: "Find…", action: #selector(NSTextView.performFindPanelAction(_:)), keyEquivalent: "f"
+    ).tag = NSTextFinder.Action.showFindInterface.rawValue
   }
   edit.addItem(.separator())
   edit.addItem(
