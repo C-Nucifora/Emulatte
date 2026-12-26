@@ -164,29 +164,37 @@ func openStatusMenu(_ pid: pid_t) -> AXUIElement {
   openMenu(statusItem(pid))
 }
 
-func openMenu(_ item: AXUIElement, mainMenu: Bool = false) -> AXUIElement {
+func openMenu(_ item: AXUIElement, barPID: pid_t? = nil) -> AXUIElement {
   // Main menus expose their AX children even when closed (see "bar").
   // Pressing a command before its menu is selected can dispatch it directly
   // while AppKit is still tracking the menu bar.
   // AppKit can keep the first press pending while it tracks the menu.
   AXUIElementSetMessagingTimeout(item, 0.5)
-  let result = press(item)
-  guard result == .success || result == .cannotComplete else {
-    fail("Opening the menu failed with \(result.rawValue)")
+  func requestOpen() {
+    let result = press(item)
+    guard result == .success || result == .cannotComplete else {
+      fail("Opening the menu failed with \(result.rawValue)")
+    }
   }
+  requestOpen()
   let deadline = Date(timeIntervalSinceNow: 5)
   repeat {
     if let menu = children(item).first(where: {
       attribute($0, kAXRoleAttribute) as? String == kAXMenuRole && !children($0).isEmpty
     }) {
-      if !mainMenu || attribute(item, kAXSelectedAttribute) as? Bool == true { return menu }
-      let pid = pid_t(args[2])!
+      guard let pid = barPID, attribute(item, kAXSelectedAttribute) as? Bool != true
+      else { return menu }
       let bar = attribute(AXUIElementCreateApplication(pid), kAXMenuBarAttribute)!
       let active = children(bar as! AXUIElement).filter { attribute($0, kAXSelectedAttribute) as? Bool == true }
       let line = "Menu waiting \(args.dropFirst()) selected=\(active.map(title)) popups=\(menuWindows(pid))\n"
       FileHandle.standardError.write(Data(line.utf8))
     }
     Thread.sleep(forTimeInterval: 0.1)
+    // A window transition can dismiss a menu before we read it. Only ask
+    // for the menu again when it is closed. Never repeat a command.
+    if let barPID, Date() < deadline, attribute(item, kAXSelectedAttribute) as? Bool == false,
+      menuWindows(barPID).isEmpty
+    { requestOpen() }
   } while Date() < deadline
   fail("The menu did not open for \(args.dropFirst())")
 }
@@ -564,7 +572,7 @@ case "command", "command-state":
     let root = children(bar as! AXUIElement).first(where: { title($0) == args[3] })
   else { fail("Cannot find \(args[3]) in the active app at pid \(pid)") }
   let started = Date().timeIntervalSince1970
-  let menu = openMenu(root, mainMenu: true)
+  let menu = openMenu(root, barPID: pid)
   let displayed = menuWindows(pid)
   let selected = attribute(root, kAXSelectedAttribute) as? Bool
   guard let item = children(menu).first(where: { title($0) == args[4] }),
@@ -590,7 +598,7 @@ case "reopen":
     let bar = attribute(AXUIElementCreateApplication(pid), kAXMenuBarAttribute),
     let file = children(bar as! AXUIElement).first(where: { title($0) == "File" })
   else { fail("Cannot find the launcher's File menu at pid \(pid)") }
-  let menu = openMenu(file, mainMenu: true)
+  let menu = openMenu(file, barPID: pid)
   let capture = ["Save Screenshot", "Copy Screenshot", "Start Recording"]
   guard Set(children(menu).map(title)).isDisjoint(with: capture)
   else { fail("Capture requires a source that removes private content") }
