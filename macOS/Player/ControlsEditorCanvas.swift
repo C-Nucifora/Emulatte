@@ -157,7 +157,7 @@ struct ControlsEditorCanvas: View {
         .accessibilityAction {
           if live { model.select(target) } else { model.selection = control.id }
         }
-        .position(place(point, in: size))
+        .position(live ? ControlPlacement(size: size).grip(point) : place(point, in: size))
     }
   }
 
