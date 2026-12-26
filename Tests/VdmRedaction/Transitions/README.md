@@ -29,8 +29,9 @@ python3 -B Android/Image/remix/check_guest.py "$out/helpers" --mirror
 cp "$out/helpers/Mirror.apk" "$out/helpers/Sensitive.apk" "$out/"
 export ANDROID_HOME=/path/to/android-sdk
 export ANDROID_USER_HOME="$out/android"
-gradle --no-daemon -p Tests/VdmRedaction/Transitions assembleDebug
-cp Tests/VdmRedaction/Transitions/build/outputs/apk/debug/Transitions-debug.apk "$out/"
+fixture=Tests/VdmRedaction/Transitions
+gradle --no-daemon -p "$fixture" assembleDebug
+cp "$fixture/build/outputs/apk/debug/Transitions-debug.apk" "$out/"
 (cd "$out" && sha256sum *.apk > SHA256SUMS)
 ```
 
