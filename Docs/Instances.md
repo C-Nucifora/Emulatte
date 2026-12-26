@@ -60,7 +60,9 @@ Neither option repairs damaged disks, converts an old layout or changes the key 
 
 ## Space on this Mac
 
-Android Runtime shows how much space the selected instance uses. Expand the total to see Android data, system images, the previous version kept for going back and other files. Data disk capacity is the size Android sees. A new 64 GiB disk can take very little space on the Mac.
+Android Runtime shows how much space the selected instance uses. Expand the total to see Android data, system images, the previous version kept for going back and other files. Data disk capacity is the size of the virtual disk. A new 64 GiB disk can take very little space on the Mac.
+
+Android Settings can show the wrong size. In a [test run on 26 December 2026](FirstRun.md#third-window-session-on-26-december-2026), it showed "128 GB total, 60 GB used" for a 64 GiB data disk.
 
 [InstanceStorage.swift](../Shared/PlayerCore/InstanceStorage.swift) reads file metadata without taking the instance lock. It records both the file length and the space allocated on disk (`st_blocks` in 512-byte units). It counts hard links once. On the same volume, files with the same nonzero clone ID share a data stream. The total counts that stream once, against the current version first. After a write the versions can still share some blocks. When disks of the same name in different versions may still share blocks, Emulatte shows an upper bound. Sharing with the download store alone doesn't affect the total. These numbers measure the instance's files. They don't predict how much space removing a folder would free.
 

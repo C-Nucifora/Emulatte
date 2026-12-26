@@ -748,7 +748,7 @@ Limits:
 
 #### Checks that need a running guest
 
-On 26 December 2026, text typed on the Mac reached Android's search field and a notes app on a [development image](../../Docs/FirstRun.md#results-from-26-december-2026). Hardware keys in apps without a text field were not checked.
+On 26 December 2026, text typed on the Mac reached Android's search field and a notes app on a [development image](../../Docs/FirstRun.md#results-from-26-december-2026). In a [later test run](../../Docs/FirstRun.md#third-window-session-on-26-december-2026), Android logged all 23 Mac key presses with no text field focused in Calculator. Calculator ignored digit keys. Markor received text and navigation keys.
 
 For the checks below, use a development build, a Mac layout other than US English, and [Markor, Cromite and SuperTuxKart](../../Docs/FirstRun.md#check-two-windows).
 

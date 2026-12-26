@@ -267,7 +267,22 @@ After relaunch both windows returned to their exact positions and sizes. With **
 
 **Android Runtime** showed "Uses 2.49 GB on this Mac". Android data took 362.3 MB, system images 2.1 GB and other files 26.3 MB. **Rename Instance…** and **Remove Instance…** were disabled while Android ran. After stopping Android, renaming worked. **Remove Instance…** asked for confirmation and **Cancel** kept the instance intact. With all three options off, the diagnostics ZIP had ten readable entries and no Android log.
 
-Hardware keys in apps without a text field, **Lock Aspect Ratio**, macro recording and playback, and the clipboard commands in **Edit** were not checked.
+The clipboard commands in **Edit** were not checked.
+
+### Third window session on 26 December 2026
+
+A test run on the same M3 Pro with 36 GB of memory and macOS 27.0.1 used build `625e8155` and a new Android instance. The image came from `f4ca07f8`.
+
+1. With no text field focused in Calculator, Android logged all 23 Mac key presses. These included digits 0 to 9 (`KEY_0` to `KEY_9`), letters, Return, Escape, Tab, Space, Delete, the arrows, Shift+2 and Option+e. Calculator didn't act on digit keys. Return pressed the focused % button, which explained the 0% result. Markor received typed text and navigation keys. In Android Settings, Return opened the highlighted row.
+2. For the instance in the older layout, **Show in Finder** selected its folder. **Cancel** left all 4,225,916 KiB untouched. Confirming **Move to Trash** moved that same folder to the Trash. Its row disappeared and the selected instance stayed the same.
+3. For a readable instance, **Remove Instance…** followed by **Cancel** kept the instance. Confirming removal moved the folder to the Trash with its `Instance.json`.
+4. The sound controls agreed across **Android Runtime**, the app window's **Window** menu, the library's **Android** menu and the menu bar item. Mute survived an Android restart. A volume set while Android was stopped persisted. Nobody listened to the audio.
+5. With **Window > Lock Aspect Ratio** on, dragging either edge with the pointer resized the window. Dragging a corner kept the content ratio. The earlier drag that did nothing was synthetic.
+6. A recorded two-tap macro bound to a key entered "86" on an empty display four times out of four.
+7. In three controlled tests the main window reopened at its previous position and size. The earlier move to the built-in display did not recur.
+8. **Get Info** for Markor had no **Language…** row. Emulatte shows it only when Android reports that the app offers a choice of languages. This still needs a check with an app that declares its languages.
+9. The library layout was correct at widths of 820, 930 and 1,200 points, both offline and with Android running.
+10. Android Settings showed "128 GB total, 60 GB used" for a 64 GiB data disk. This is a [display discrepancy](Instances.md#space-on-this-mac) in this build.
 
 ## Record each run
 
