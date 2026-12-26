@@ -998,6 +998,29 @@ case "command", "command-state":
     fail("Cannot select \(args[3]) > \(args[4])")
   }
   waitForMenuToClose(pid, root: root)
+case "preset":
+  requireHostedRunner()
+  let pid = pid_t(args[2])!
+  // Opening View > Size makes AppKit validate the presets for this window.
+  let root = menuRoot(pid, named: "View").root
+  requestMenu(root)
+  let view: AXUIElement = menuRead("View submenu") { menuChild(root) }
+  let size = menuItem(view, named: "Size")
+  guard menuEnabled(size) else { fail("Size is disabled") }
+  requestMenu(size)
+  let menu: AXUIElement = menuRead("Size submenu") { menuChild(size) }
+  if args.count == 4 {
+    let preset = menuItem(menu, named: args[3])
+    guard menuEnabled(preset), press(preset) == .success else { fail("Could not choose \(args[3])") }
+  } else {
+    var states: [String: String] = [:]
+    for entry in menuEntries(menu) where !entry.title.isEmpty {
+      states[entry.title] = menuState(entry.item)
+    }
+    AXUIElementPerformAction(menu, kAXCancelAction as CFString)
+    AXUIElementPerformAction(view, kAXCancelAction as CFString)
+    print(String(decoding: try JSONEncoder().encode(states), as: UTF8.self))
+  }
 case "reopen":
   requireHostedRunner()
   guard AXIsProcessTrusted() else { fail("Window smoke test requires Accessibility") }
