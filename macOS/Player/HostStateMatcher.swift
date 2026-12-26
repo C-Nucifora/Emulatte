@@ -198,12 +198,15 @@ struct MatchMacSection: View {
         Text(
           "Language and region, and the time format, are off until you turn them on. Every Android app can read them. Each Android instance has its own switches."
         )
+        .accessibilityIdentifier("runtime-footer-region")
         Text(
           "Reduce Motion and Increase Contrast start on. Android apps can see both of these settings."
         )
+        .accessibilityIdentifier("runtime-footer-motion")
         Text(
           "If you change one of these in Android’s settings, the Mac leaves it alone. Turn its switch on again to match the Mac. Changing the language restarts open Android apps."
         )
+        .accessibilityIdentifier("runtime-footer-language")
         if !matcher.isSupported {
           Text("Update Android to match settings on this Mac.")
         }

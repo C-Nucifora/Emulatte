@@ -7,6 +7,8 @@ import SwiftUI
 
 // A grouped form can lay out sibling views as a label and a value.
 // Give the form a single footer, even when some paragraphs are conditional.
+// Use only in a scrolling view. At zero proposed width, fixedSize can
+// request enough height to put each character on a separate line.
 struct RuntimeFooter<Content: View>: View {
   @ViewBuilder let content: () -> Content
 
@@ -247,7 +249,7 @@ struct RuntimeView: View {
       } footer: {
         RuntimeFooter {
           Text(runtimeHelp)
-            .accessibilityIdentifier("runtime-help")
+            .accessibilityIdentifier("runtime-footer-setup")
           if bundled != nil, session.settings.mode == .managed {
             Text(Self.teamStatus)
           }
@@ -274,7 +276,7 @@ struct RuntimeView: View {
               Text(
                 "Choosing a different folder sets up a new copy of Android. To return to your apps and data, choose this instance from the list above."
               )
-              .accessibilityIdentifier("runtime-data-help")
+              .accessibilityIdentifier("runtime-footer-data")
             }
           }
         }
@@ -290,19 +292,24 @@ struct RuntimeView: View {
         } footer: {
           RuntimeFooter {
             Text(
-              "This Mac has \(ProcessInfo.processInfo.processorCount) CPU cores and \(ProcessInfo.processInfo.physicalMemory >> 30) GB of memory (1,024 MB per GB). All Android displays use the same refresh rate. Each app window sets its own size."
+              "This Mac has \(ProcessInfo.processInfo.processorCount) CPU cores and \(ProcessInfo.processInfo.physicalMemory >> 30) GB of memory (1,024 MB per GB)."
             )
+            .accessibilityIdentifier("runtime-footer-mac")
+            Text("All Android displays use the same refresh rate. Each app window sets its own size.")
+              .accessibilityIdentifier("runtime-footer-display")
             if let maximum = RuntimeConfiguration.maximumCPUs,
               session.settings.cpus > ProcessInfo.processInfo.processorCount
             {
               Text(
                 "You can give Android up to \(maximum) virtual CPUs. Choosing more than the number of cores on this Mac can slow Android down."
               )
+              .accessibilityIdentifier("runtime-footer-cpus")
             }
             if session.settings.rendererFolder(with: bundled) != nil,
               ProcessInfo.processInfo.physicalMemory >> 30 > 30
             {
               Text("When Android uses this Mac’s graphics hardware, you can give Android up to 30,720 MB of memory.")
+                .accessibilityIdentifier("runtime-footer-memory")
             }
           }
         }.disabled(session.phase != .stopped)
@@ -333,12 +340,15 @@ struct RuntimeView: View {
         RuntimeFooter {
           if session.settings.mode == .managed {
             Text("Turn on Keep Android ready to start Android when Emulatte opens.")
+              .accessibilityIdentifier("runtime-footer-ready")
             Text(
               "Android pauses 10 seconds after the last app closes, once the library and Android System are closed too. Pausing keeps Android in memory and stops background work, including notifications. Opening an app resumes Android."
             )
+            .accessibilityIdentifier("runtime-footer-pause")
             Text(
               "Installs, transfers and folder sharing keep Android awake. So does showing Android notifications on this Mac, for as long as it is on."
             )
+            .accessibilityIdentifier("runtime-footer-awake")
           } else {
             Text("To use Keep Android ready, let Emulatte start Android on this Mac.")
           }
