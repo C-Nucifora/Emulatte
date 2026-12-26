@@ -84,13 +84,14 @@ class Watch:
         while True:
             reply = receive(stream)
             received = time.time_ns()
+            observed = time.monotonic_ns()
             event = reply["event"]
             if event == "announce":
                 continue
             with self.changed:
                 if event == "locked":
                     self.locks += 1
-                    self.timing.observe({})
+                    self.timing.observe({}, observed)
                     self.nodes, self.focus = {}, None
                     self.emit(event=event, received_ns=received)
                     self.changed.notify_all()
@@ -103,7 +104,7 @@ class Watch:
                     reply = dict(reply, nodes=[{k: n[k] for k in keys if k in n}
                                                for n in self.nodes.values()])
                 self.emit(received_ns=received, **reply)
-                self.timing.observe(self.nodes)
+                self.timing.observe(self.nodes, observed)
                 self.changed.notify_all()
                 if self.args.once:
                     return
@@ -111,6 +112,10 @@ class Watch:
     def command(self, request):
         require(isinstance(request, dict), "Expected one JSON object per line")
         if "measure" in request:
+            with self.changed:
+                if self.error:
+                    raise self.error
+                require(self.nodes, "No current snapshot")
             self.timing.command(request)
             return
         node = request.get("node")
