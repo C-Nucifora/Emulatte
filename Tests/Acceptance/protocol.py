@@ -73,7 +73,8 @@ def receive_body(stream, size):
 
 
 class Guest:
-    def __init__(self, runtime, timeout):
+    def __init__(self, runtime, timeout, *, window_port=None):
+        self.window_port = window_port
         self.path = runtime / "vsock.sock"
         self.timeout = timeout
 
@@ -82,10 +83,14 @@ class Guest:
         with ExitStack() as stack:
             sock = connect(stack, self.path, self.timeout)
             stream = stack.enter_context(sock.makefile("rb"))
-            sock.sendall(b"CONNECT 5701\n")
+            listener = 5701 if self.window_port is None else 5702
+            sock.sendall(f"CONNECT {listener}\n".encode())
             line = stream.readline(14)
             if not re.fullmatch(rb"OK [0-9]{1,10}\n", line) or int(line[3:]) >= 2**32:
-                raise ConnectionError("Guest service unavailable on port 5701")
+                raise ConnectionError(f"Guest service unavailable on port {listener}")
+            if self.window_port is not None:
+                # Only the developer engine lets the lab supply the trusted byte directly.
+                sock.sendall(bytes([self.window_port]))
             yield sock, stream
 
     @contextmanager

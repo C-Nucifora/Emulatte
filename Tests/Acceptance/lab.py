@@ -35,6 +35,7 @@ class Lab:
                 "Expected a current developer engine")
         self.guest = Guest(args.runtime, args.timeout)
         image = checked_reply("image.info", self.guest.call("image.info"))["image"]
+        self.image = image
         require(image["type"] in ("userdebug", "eng"), "Expected a development instance")
         if args.adb:
             require(adb(args, "shell", "getprop", "ro.debuggable") == "1"
@@ -74,7 +75,7 @@ class Lab:
                 if create == (screen is not None):
                     require(self.screens().get(args.port) == screen, "Stale display event")
                     emit(port=args.port, display=screen)
-                    return
+                    return screen
 
     def launch(self, args):
         apps = self.guest.call("list")["apps"]
@@ -159,7 +160,8 @@ def parse_args(argv):
     cases.add_argument("--dry-run", action="store_true",
                        help="print the steps and adb commands without contacting an engine or device")
     cases.add_argument("case", choices=("all", *CASES, "swipe", "service-off", "install-locked",
-                                        "install-lock-pending", "tree", "browser", "installer-appop"),
+                                        "install-lock-pending", "tree", "browser", "installer-appop",
+                                        "window-port", "window-display"),
                        nargs="?", default="all")
     cases.add_argument("--probe", type=Path, help="bundled EmulatteProbe.apk for the install lock cases")
     accessibility_option(cases)
@@ -187,6 +189,12 @@ def main(argv=None):
     if getattr(args, "case", None) == "installer-appop":
         import lab_appop
         return lab_appop.preview(args) if args.dry_run else lab_appop.run(args, emit)
+    if getattr(args, "case", None) in ("window-port", "window-display"):
+        import lab_window
+        if args.dry_run:
+            return lab_window.preview(args.case)
+        with ExitStack() as stack:
+            return lab_window.run(Lab(stack, args), args, emit)
     if getattr(args, "dry_run", False):
         from lab_plan import preview
         return preview(args)

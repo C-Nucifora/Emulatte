@@ -47,6 +47,60 @@ class LabTests(unittest.TestCase):
         self.run_lab("remove", 1, display)
         self.assertFalse(self.sim.screens)
 
+    def test_window_cases_refuse_an_older_image(self):
+        for case in ("window-port", "window-display"):
+            with self.assertRaisesRegex(ValueError, "lacks window-port"):
+                self.run_lab("cases", case)
+        self.assertFalse(self.sim.screens)
+
+    def test_window_cases_send_one_byte_then_one_request(self):
+        observed = []
+        original = Service.serve
+        request = self.sim.request
+
+        def image(op, req):
+            reply = request(op, req)
+            if op == "image.info":
+                reply["image"]["features"].append("window-port")
+            return reply
+
+        def serve(peer):
+            if not peer.rfile.peek().startswith(b"CONNECT 5702"):
+                return original(peer)
+            self.assertEqual(peer.rfile.readline(), b"CONNECT 5702\n")
+            peer.wfile.write(b"OK 1024\n")
+            port = peer.rfile.read(1)[0]
+            req = peer.read()
+            op = req["op"]
+            observed.append((port, op, req.get("display"), req.get("port")))
+            if op == "list":
+                peer.reply(request(op, req))
+            elif op == "displays" or (op == "displays.watch" and port != 255):
+                rows = [row for row in self.sim.displays() if port in (255, row["port"])]
+                peer.reply(dict(displays=rows, event="displays"))
+            else:
+                peer.reply(dict(ok=False, error="unknown operation"))
+
+        with patch.object(Service, "serve", serve), patch.object(self.sim, "request", image):
+            for case in ("window-port", "window-display"):
+                rows = self.run_lab("cases", case)
+                self.assertEqual(rows[-1]["case"], case)
+                self.assertEqual(rows[-1]["event"], "complete")
+            self.assertFalse(self.sim.screens)
+            self.assertIn((255, "list", None, None), observed)
+            self.assertIn((255, "displays.watch", None, None), observed)
+            self.assertIn((1, "displays.watch", None, None), observed)
+            self.assertIn((1, "a11y.connect", None, None), observed)
+            for op in ("launch", "content.offer", "a11y.watch", "a11y.action"):
+                self.assertIn((1, op, 0, None), observed)
+            self.assertIn((1, "text.attach", None, 0), observed)
+            self.assertIn((1, "display.density", 0, 1), observed)
+            self.assertIn((1, "display.density", rows[0]["display"]["id"], 0), observed)
+            with patch("lab_window.denied", side_effect=ValueError("unexpected acceptance")):
+                with self.assertRaisesRegex(ValueError, "unexpected acceptance"):
+                    self.run_lab("cases", "window-display")
+            self.assertFalse(self.sim.screens)
+
     COMMANDS = (("cases",), ("displays",), ("create", 1, 720, 1280, 60), ("remove", 1, 8),
                 ("launch", 0, "app"), ("log",), ("watch", 0, "--allow-accessibility"),
                 ("field", 0, "--allow-accessibility"),
