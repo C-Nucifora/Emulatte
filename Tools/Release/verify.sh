@@ -224,7 +224,7 @@ if [[ -n $newest && -n $key_digest && $min_sequence$min_index != *wrong* ]]; the
     if [[ $min_sequence == missing ]]; then min_sequence=1; fi
     if [[ $min_index == missing ]]; then min_index=0; fi
     version=$(plist_value "$contents/Info.plist" CFBundleShortVersionString) || version=unknown
-    if answer=$(check_newest_release "$newest" "$version" "$key_digest" "$min_sequence" "$min_index"); then
+    if answer=$(check_newest_release "$newest" "$version" "$key_digest" "$min_sequence" "$min_index" "$contents/Info.plist"); then
         ok "$answer"
     else
         fail "$answer"

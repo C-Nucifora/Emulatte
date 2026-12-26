@@ -32,6 +32,9 @@ SPEC.loader.exec_module(check_licenses)
 SPEC = importlib.util.spec_from_file_location("avb_key", RELEASE / "avb-key.py")
 avb_key = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(avb_key)
+SPEC = importlib.util.spec_from_file_location("image_package", RELEASE / "image-package.py")
+image_package = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(image_package)
 sys.path.insert(0, str(ROOT / "Tests/Fixtures"))
 import image_fixture
 
@@ -128,7 +131,7 @@ def write_engine(path, answer="avo-vmm 0.1.0 release", features="stats verified-
     path.chmod(0o755)
 
 
-def write_manifest(path, sequence=SEQUENCE, index=INDEX, key=DIGEST, app="0.1.0"):
+def write_manifest(path, signing_key, sequence=SEQUENCE, index=INDEX, key=DIGEST, app="0.1.0"):
     """The manifest of an image release, with nine images of one zero byte."""
     names = ["boot.img", "init_boot.img", "super.img", "userdata.img", "vbmeta.img", "vbmeta_system.img",
              "vbmeta_system_dlkm.img", "vbmeta_vendor_dlkm.img", "vendor_boot.img"]
@@ -143,6 +146,7 @@ def write_manifest(path, sequence=SEQUENCE, index=INDEX, key=DIGEST, app="0.1.0"
             "avbKeySha256": key, "fingerprint": "a/b/c:17/T/1:user/release-keys", "rollbackIndex": index,
             "securityPatch": dict.fromkeys(("system", "vendor", "boot"), "2026-12-05")},
     }))
+    image_package.sign(path, path.with_suffix(".json.sig"), signing_key)
 
 
 def make_licences(folder):
@@ -414,20 +418,23 @@ class VerifyTests(ScriptCase):
 
     def test_the_newest_release_must_fit_the_bundle(self):
         newest = self.folder / "manifest.json"
-        self.info(CFBundleShortVersionString="0.1.0")
+        private, public = self.folder / "download.pem", self.folder / "download.pub"
+        image_package.keygen(private, public)
+        self.info(CFBundleShortVersionString="0.1.0", EmulatteImagePublicKeys=[public.read_text()],
+                  EmulatteImageManifestURL="https://images.example.org/manifest.json")
         # A build without limits still has a key.
-        write_manifest(newest, sequence=1, index=1)
+        write_manifest(newest, private, sequence=1, index=1)
         result = self.run_script("verify.sh", "--newest-release", newest, self.app)
         self.assertEqual(result.returncode, 0, result.stdout)
-        write_manifest(newest, key="0" * 64)
+        write_manifest(newest, private, key="0" * 64)
         self.fails("refuse its own newest image release", "--newest-release", newest)
         self.info(EmulatteMinimumImageSequence=SEQUENCE, EmulatteMinimumRollbackIndex=INDEX)
-        write_manifest(newest, sequence=SEQUENCE + 1, index=INDEX + 1)
+        write_manifest(newest, private, sequence=SEQUENCE + 1, index=INDEX + 1)
         result = self.run_script("verify.sh", "--newest-release", newest, self.app)
         self.assertEqual(result.returncode, 0, result.stdout)
         for change in ({"sequence": SEQUENCE - 1}, {"index": INDEX - 1}):
             with self.subTest(change):
-                write_manifest(newest, **change)
+                write_manifest(newest, private, **change)
                 self.fails("refuse its own newest image release", "--newest-release", newest)
         newest.unlink()
         self.fails("Cannot read manifest.json", "--newest-release", newest)
@@ -616,24 +623,62 @@ class PackageTests(ScriptCase):
                 self.assertFalse(self.output.exists())
         self.assertIn("--newest-release is missing", self.package(*release, *FLOORS).stdout)
         newest = self.folder / "manifest.json"
+        private, public = self.folder / "download.pem", self.folder / "download.pub"
+        image_package.keygen(private, public)
+        url = "https://images.example.org/manifest.json"
+        release += ("--manifest-url", url, "--public-key", public)
         for change, pattern in (
             ({"sequence": SEQUENCE - 1}, "takes 12 or later"), ({"index": INDEX - 1}, "would start only 1796428801"),
             ({"key": "0" * 64}, "signed with the Android key"), ({"app": "0.1.1"}, "need app version 0.1.1"),
             ({"index": "x"}, "Bad manifest"),
         ):
             with self.subTest(change):
-                write_manifest(newest, **change)
+                write_manifest(newest, private, **change)
                 result = self.package(*release, *FLOORS, "--newest-release", newest)
                 self.assertEqual(result.returncode, 1, result.stdout)
                 self.assertIn("The app would refuse its own newest image release", result.stdout)
                 self.assertIn(pattern, result.stdout)
                 self.assertFalse(self.output.exists())
-        write_manifest(newest)
+        write_manifest(newest, private)
         result = self.package(*release, *FLOORS, "--newest-release", newest)
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertIn("ok    the app takes image sequence 12", result.stdout)
         info = plistlib.loads((self.output / "Contents/Info.plist").read_bytes())
         self.assertEqual((info["EmulatteMinimumImageSequence"], info["EmulatteMinimumRollbackIndex"]), (SEQUENCE, INDEX))
+
+    def test_only_trusted_downloads_reach_the_bundle(self):
+        newest = self.folder / "manifest.json"
+        private, public = self.folder / "download.pem", self.folder / "download.pub"
+        other = self.folder / "other.pub"
+        image_package.keygen(private, public)
+        image_package.keygen(self.folder / "other.pem", other)
+        write_manifest(newest, private)
+        url = "https://images.example.org/manifest.json"
+        base = ("--avb-key", self.key, *FLOORS, "--newest-release", newest)
+        self.assertIn("together", self.package(*base, "--manifest-url", url).stdout)
+        self.assertIn("together", self.package(*base, "--public-key", public).stdout)
+        arguments = (*base, "--manifest-url", url, "--public-key", public)
+        for bad_url in ("http://example.org/manifest.json", url + "?query", url + "#fragment", url + "/other"):
+            result = self.package(*base, "--manifest-url", bad_url, "--public-key", public)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("HTTPS --manifest-url", result.stdout)
+        signature = newest.with_suffix(".json.sig")
+        signature.unlink()
+        self.assertIn("Cannot read manifest.json.sig", self.package(*arguments).stdout)
+        image_package.sign(newest, signature, self.folder / "other.pem")
+        self.assertIn("signature does not match", self.package(*arguments).stdout)
+        self.assertFalse(self.output.exists())
+        result = self.package(*arguments, "--public-key", other)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("ok    the app takes image sequence 12", result.stdout)
+        info = plistlib.loads((self.output / "Contents/Info.plist").read_bytes())
+        self.assertEqual(info["EmulatteImageManifestURL"], url)
+        self.assertEqual(info["EmulatteImagePublicKeys"], [public.read_text(), other.read_text()])
+        self.assertEqual(plistlib.loads((self.app / "Contents/Info.plist").read_bytes())["EmulatteImagePublicKeys"], [])
+        write(signature, b"bad")
+        result = self.run_script("verify.sh", "--newest-release", newest, self.output)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("signature does not match", result.stdout)
 
     def test_an_ad_hoc_build_may_leave_the_oldest_android_out(self):
         result = self.package("--avb-key", self.key)

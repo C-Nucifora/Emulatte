@@ -90,12 +90,17 @@ jobs:
           from pathlib import Path
 
           sys.path.insert(0, "Tests/Android")
-          from test_release_scripts import avb_key, image_fixture, write_manifest
+          from test_release_scripts import avb_key, image_fixture, image_package, write_manifest
 
           folder = Path(os.environ["RUNNER_TEMP"])
           key = folder / "test.avbpubkey"
           key.write_bytes(image_fixture.android_key(seed=os.urandom(32), bits=4096))
-          write_manifest(folder / "manifest.json", key=avb_key.file_digest(key))
+          private = folder / "download.pem"
+          image_package.keygen(private, folder / "download.pub")
+          try:
+              write_manifest(folder / "manifest.json", private, key=avb_key.file_digest(key))
+          finally:
+              private.unlink()
           PY
 
       - name: Package and verify the ad hoc app
@@ -104,7 +109,8 @@ jobs:
           key="$RUNNER_TEMP/test.avbpubkey"
           digest=$(python3 Tools/Release/avb-key.py "$key")
           oldest=(--min-image-sequence 12 --min-rollback-index 1796428801 --newest-release "$RUNNER_TEMP/manifest.json")
-          Tools/Release/package.sh --identity - --avb-key "$key" "${oldest[@]}"
+          Tools/Release/package.sh --identity - --avb-key "$key" "${oldest[@]}" \
+            --manifest-url https://images.example.invalid/manifest.json --public-key "$RUNNER_TEMP/download.pub"
           Tools/Release/verify.sh --avb-digest "$digest" "${oldest[@]}" build/release/Emulatte.app
           resources=build/release/Emulatte.app/Contents/Resources
           python3 -I Tools/Release/check-licenses.py --renderer-sources Tools/Engine/renderer.sources \
