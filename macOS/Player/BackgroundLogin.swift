@@ -14,6 +14,13 @@ enum BackgroundLogin {
 
   static var enabled: Bool { SMAppService.mainApp.status == .enabled }
 
+  static func remove() async throws {
+    let service = SMAppService.mainApp
+    if service.status == .enabled || service.status == .requiresApproval {
+      try await service.unregister()
+    }
+  }
+
   static func setEnabled(_ turningOn: Bool) async {
     guard enabled != turningOn else { return }
     let service = SMAppService.mainApp
