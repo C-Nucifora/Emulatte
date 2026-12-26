@@ -19,6 +19,8 @@ Usage: $0 --avb-key FILE [options]
   --min-image-sequence N   oldest image package the app takes, needed with --identity
   --min-rollback-index N   oldest rollback index the engine starts, needed with --identity
   --newest-release FILE    manifest.json of the newest image package, needed with --identity
+  --manifest-url URL       HTTPS address of manifest.json, paired with --public-key
+  --public-key FILE        trusted P-256 public PEM for image downloads, repeat for rotation
   --app PATH               development app (default: build/Emulatte.app)
   --engine DIR             holds avo-vmm and licenses (default: build/Engine)
   --renderer DIR           holds lib64 and licenses (default: build/Renderer)
@@ -32,6 +34,7 @@ EOF
 }
 
 identity=-
+download=()
 app="$root/build/Emulatte.app"
 engine="$root/build/Engine"
 renderer="$root/build/Renderer"
@@ -45,6 +48,7 @@ while (( $# )); do
         --min-image-sequence) min_sequence=$2 ;;
         --min-rollback-index) min_index=$2 ;;
         --newest-release) newest=$2 ;;
+        --manifest-url | --public-key) download+=("$1" "$2") ;;
         --app) app=$2 ;;
         --engine) engine=$2 ;;
         --renderer) renderer=$2 ;;
@@ -76,8 +80,9 @@ fi
 [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $BUILD =~ ^[1-9][0-9]*$ ]] ||
     die "Bad VERSION or BUILD in $here/version."
 if [[ -n $newest ]]; then
-    problem=$(check_newest_release "$newest" "$VERSION" "$avb_digest" "${min_sequence:-1}" "${min_index:-0}") || die "$problem"
     checks+=(--newest-release "$newest")
+elif (( ${#download[@]} )); then
+    die "Pass --newest-release to check the download settings."
 fi
 
 [[ $(uname -sm) == 'Darwin arm64' ]] || die 'Run this on an Apple silicon Mac.'
@@ -117,6 +122,11 @@ plutil -replace CFBundleVersion -string "$BUILD" "$contents/Info.plist"
 if [[ -n $min_sequence ]]; then
     plutil -replace EmulatteMinimumImageSequence -integer "$min_sequence" "$contents/Info.plist"
     plutil -replace EmulatteMinimumRollbackIndex -integer "$min_index" "$contents/Info.plist"
+fi
+
+if [[ -n $newest ]]; then
+    problem=$(check_newest_release "$newest" "$VERSION" "$avb_digest" "${min_sequence:-1}" "${min_index:-0}" \
+        "$contents/Info.plist" ${download[@]+"${download[@]}"}) || die "$problem"
 fi
 
 # Remove first, so that a link in the development app can't send the copy elsewhere.

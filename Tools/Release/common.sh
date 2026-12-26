@@ -74,11 +74,12 @@ check_release_engine() {
 
 # Fails if an app would refuse the newest image release. Then nothing could start
 # and nothing could be installed. Takes the manifest, the app's version, the
-# SHA-256 of its Android key, its oldest image sequence and its rollback index.
+# Android key digest, sequence and rollback floors, and the app plist.
+# Only packaging passes settings to write to the staged copy.
 check_newest_release() {
     local answer
     if ! answer=$(python3 -I -B "$(dirname "${BASH_SOURCE[0]}")/image-package.py" fits "$1" --app-version "$2" --avb-digest "$3" \
-        --minimum-sequence "$4" --minimum-rollback-index "$5" 2>&1); then
+        --minimum-sequence "$4" --minimum-rollback-index "$5" --info-plist "$6" "${@:7}" 2>&1); then
         echo "The app would refuse its own newest image release. $answer"
         return 1
     fi

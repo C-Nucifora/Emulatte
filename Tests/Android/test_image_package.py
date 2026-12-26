@@ -409,6 +409,37 @@ class ImagePackageTests(unittest.TestCase):
         self.assertEqual(self.key.read_bytes(), before)
         self.assertEqual(self.key.stat().st_mode & 0o777, 0o600)
 
+    def test_encrypted_keygen_and_rotation(self):
+        key, public = self.folder / "new.pem", self.folder / "new.pub"
+        password = self.folder / "password"
+        password.write_text("test passphrase\n")
+        with contextlib.redirect_stdout(io.StringIO()):
+            image_package.main(["keygen", "--private", str(key), "--public", str(public),
+                                "--passphrase-file", str(password)])
+        self.assertTrue(key.read_bytes().startswith(b"-----BEGIN ENCRYPTED PRIVATE KEY-----"))
+        self.assertEqual(key.stat().st_mode & 0o777, 0o600)
+        manifest = self.package / "manifest.json"
+        signature = self.package / "manifest.json.sig"
+        with self.assertRaisesRegex(image_package.PackageError, "Cannot read the signing key"):
+            image_package.sign(manifest, signature, key)
+        image_package.sign(manifest, signature, key, password)
+        for pair in ((public, self.public), (self.public, public)):
+            with contextlib.redirect_stdout(io.StringIO()):
+                image_package.main(["verify", str(self.package), "--public-key", str(pair[0]),
+                                    "--public-key", str(pair[1])])
+        with self.assertRaisesRegex(image_package.PackageError, "signature"):
+            image_package.verify(self.package, [self.public, self.other_public])
+        with self.assertRaisesRegex(image_package.PackageError, "PEM public key"):
+            image_package.verify(self.package, [public, key])
+
+    def test_empty_passphrase_creates_no_files(self):
+        password = self.folder / "password"
+        password.write_text("\n")
+        key, public = self.folder / "new.pem", self.folder / "new.pub"
+        with self.assertRaisesRegex(image_package.PackageError, "empty"):
+            image_package.keygen(key, public, passphrase_file=password)
+        self.assertFalse(key.exists() or public.exists())
+
     def test_command_line(self):
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
