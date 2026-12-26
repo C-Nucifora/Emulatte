@@ -16,13 +16,13 @@ public enum LinkLimits {
   public static let connection = Duration.seconds(20)
   /// Two requests to Android, which may take a minute each.
   public static let android = Duration.seconds(130)
-  /// The window before has to end first, which takes 25 seconds at worst.
-  public static let panel = Duration.seconds(45)
-
-  /// What a closed window still had under way.
-  public static let work = Duration.seconds(5)
-  public static let leaseEnd = Duration.seconds(5)
-  public static let panelCommand = Duration.seconds(5)
+  /// How long a window waits for a panel whose last window hasn't settled. That
+  /// normally takes moments. The launcher waits longer, for the reason.
+  public static let panelSettles = Duration.seconds(10)
+  public static let panel = Duration.seconds(20)
+  /// Asking Android what its image can do, if the start couldn't. Together with
+  /// `engineAccepts` this fits into `connection`.
+  public static let imageAnswers = Duration.seconds(5)
 
   /// Without a single byte leaving. Closing the engine's channel stops Android,
   /// so that one waits longer.
@@ -109,15 +109,4 @@ extension Duration {
     let (seconds, attoseconds) = components
     return .nanoseconds(Int(seconds) * 1_000_000_000 + Int(attoseconds / 1_000_000_000))
   }
-}
-
-/// Gives up waiting after the limit. The work may go on, so it must check for
-/// itself whether it still may do anything.
-func waits(atMost limit: Duration, for work: @escaping @Sendable () async -> Void) async {
-  let pending = Pending<Void>().expire(after: limit, "")
-  Task {
-    await work()
-    pending.finish(.success(()))
-  }
-  _ = try? await pending.value()
 }

@@ -121,6 +121,14 @@ public struct GuestClient: Sendable {
   /// How long Android may take to answer a request that needs nobody's consent.
   /// A busy phone can take many seconds, so this only ends the wait for a dead one.
   var replyTimeout = GuestLimits.reply
+  public static let usualLimit = GuestLimits.reply
+
+  /// The same client for somebody who can't wait as long as usual.
+  public func answering(within limit: Duration) -> Self {
+    var client = self
+    client.replyTimeout = limit
+    return client
+  }
 
   public init(runtime: URL) {
     self.init(route: .runtime(runtime.path))
