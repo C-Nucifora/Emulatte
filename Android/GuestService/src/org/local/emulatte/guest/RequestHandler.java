@@ -60,6 +60,13 @@ final class RequestHandler {
                 DisplayWatch.stream(mContext, mDisplays, in, out);
                 return true;
             }
+            case "capture.frames" -> {
+                CaptureMirror.stream(mContext, in, requireInteger(request, "display"),
+                        requireString(request, "uniqueID"), requireInteger(request, "durationMs"));
+                return true;
+            }
+            case "capture.stop" -> CaptureSession.stop(
+                    requireInteger(request, "display"), requireString(request, "session"));
             case "display.density" -> DisplayDensity.set(mContext, mDisplays,
                     requireInteger(request, "display"), requireInteger(request, "port"),
                     requireInteger(request, "density"));

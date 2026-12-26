@@ -22,6 +22,20 @@
       "events": {"displays": {"displays": [{"id": "integer", "uniqueID": "string", "width": "integer", "height": "integer", "port": "integer", "rotation": "integer", "density": "integer"}]}},
       "lock": "any"
     },
+    "capture.frames": {
+      "request": {"display": "integer", "uniqueID": "string", "durationMs": "integer"},
+      "events": {
+        "ready": {"display": "integer", "session": "string"},
+        "FRAME": {"sequence": "integer", "timestampNs": "integer", "width": "integer", "height": "integer", "format": "string", "bytes": "integer"}
+      },
+      "reply_bytes": true,
+      "codes": ["locked", "busy", "refused", "unavailable"],
+      "lock": "unlocked"
+    },
+    "capture.stop": {
+      "request": {"display": "integer", "session": "string"},
+      "lock": "any"
+    },
     "display.density": {
       "request": {"display": "integer", "port": "integer", "density": "integer"},
       "lock": "any"

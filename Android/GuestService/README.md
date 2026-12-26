@@ -65,6 +65,7 @@ File export and folder access use Android's file picker.
 | `WRITE_SETTINGS` | Write the time format and font scale settings, and set the system languages, for `host.state`. The platform signature grants it. |
 | `REQUEST_INSTALL_PACKAGES` | Request a user-confirmed install. The app does not ask for `INSTALL_PACKAGES`. The allowed app-op gives the service its OBB mount at startup. See [expansion file access](#expansion-file-access). |
 | `REQUEST_DELETE_PACKAGES` | Request a user-confirmed uninstall. The app does not ask for `DELETE_PACKAGES`. |
+| `CAPTURE_VIDEO_OUTPUT` | [Platform signature permission](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/res/AndroidManifest.xml#7871) for the non-secure mirror used by `capture.frames`. |
 | `READ_CLIPBOARD_IN_BACKGROUND` | Platform signature permission for `clipboard.get` and background `clipboard.watch`. |
 | `ACCESS_WIFI_STATE`, `CHANGE_WIFI_STATE` | Turn Wi-Fi on and see whether it has joined. Any app can hold these. |
 
@@ -110,8 +111,8 @@ While a `clipboard.watch` connection is open, the guest sends newly copied plain
 
 | Requirement | Operations |
 | --- | --- |
-| Service running, with no further lock check | `image.info`, `list`, `displays`, `displays.watch`, `display.density`, `icon`, `app.info`, `install`, `notifications.status`, `notifications.request`, `a11y.status`, `a11y.connect`, `clock.set`, `host.state`, `location.set`, `shutdown`, connecting with `text.attach` |
-| User 0 in the foreground and unlocked | `launch`, `uninstall`, `app.stop`, `app.settings`, `app.clear.request`, `settings.open`, `clipboard.get`, `clipboard.set`, `clipboard.watch` events, `file.import`, `file.export`, `diagnostics.log`, `obb.list`, `obb.import`, `obb.remove`, `content.offer`, Mac folder access, `notifications.open`, `notifications.dismiss`, `a11y.action`, the content of notifications and accessibility snapshots, and typing or hearing about an editor through `text.attach` |
+| Service running, with no further lock check | `capture.stop`, `image.info`, `list`, `displays`, `displays.watch`, `display.density`, `icon`, `app.info`, `install`, `notifications.status`, `notifications.request`, `a11y.status`, `a11y.connect`, `clock.set`, `host.state`, `location.set`, `shutdown`, connecting with `text.attach` |
+| User 0 in the foreground and unlocked | `capture.frames`, `launch`, `uninstall`, `app.stop`, `app.settings`, `app.clear.request`, `settings.open`, `clipboard.get`, `clipboard.set`, `clipboard.watch` events, `file.import`, `file.export`, `diagnostics.log`, `obb.list`, `obb.import`, `obb.remove`, `content.offer`, Mac folder access, `notifications.open`, `notifications.dismiss`, `a11y.action`, the content of notifications and accessibility snapshots, and typing or hearing about an editor through `text.attach` |
 
 The service blocks sharing in three cases.
 
@@ -149,6 +150,8 @@ Do not half-close a connection during an operation. The guest treats it as a dis
 | `image.info` | none | `image` with the fields under [Image identity](#image-identity) |
 | `displays` | none | `displays` as `{id, uniqueID, width, height, port, rotation, density}` |
 | `displays.watch` | none | event stream |
+| `capture.frames` | `display`, `uniqueID`, `durationMs` | event stream with raw bytes |
+| `capture.stop` | `display`, `session` | none |
 | `display.density` | `display`, `port`, `density` | none |
 | `launch` | `package`, `activity`, `display` | none |
 | `icon` | `package`, optional `size` | `png`, a square PNG in Base64, and `adaptive` |
@@ -244,6 +247,104 @@ A new density is an ordinary configuration change. Android [starts the activity 
 On Android 17, [WindowManagerService.java](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/wm/WindowManagerService.java#6775) checks `WRITE_SECURE_SETTINGS`. [DisplayContent.java](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/wm/DisplayContent.java#3696) applies the density. [LocalDisplayAdapter.java](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/display/LocalDisplayAdapter.java#603) can derive the initial value from a density mapping or the internal display's static density.
 
 The [ranchu composer](https://android.googlesource.com/device/generic/goldfish/+/refs/tags/android-17.0.0_r2/hals/hwc3/Display.cpp#310) marks each panel internal. [LocalDisplayAdapter.java](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/display/LocalDisplayAdapter.java#889) sets `FLAG_ROTATES_WITH_CONTENT`. [DisplayRotation.java](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/wm/DisplayRotation.java#1158) ignores the sensor on secondary displays but still checks the app's orientation. [DisplayContent.java](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/wm/DisplayContent.java#3599) reconfigures the [natural orientation](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/wm/DisplayRotation.java#395) after a mode change. Touches stay in panel coordinates. [TouchInputMapper.cpp](https://android.googlesource.com/platform/frameworks/native/+/refs/tags/android-17.0.0_r2/services/inputflinger/reader/mapper/TouchInputMapper.cpp#811) accounts for viewport rotation.
+
+### Protected display capture
+
+**Guest draft.** The Mac has no sender. Leave capture off pending permission approval and device tests.
+Any client with access to the host socket can request the contents of a whole app display,
+including other windows that open there. Android shows no recording consent prompt for this grant.
+
+Send `capture.frames` on a dedicated [host connection](vdm/Host.md#transport-and-identity).
+Take `display` and `uniqueID` from the same
+`displays` entry. The source must be an awake, secure physical display with positive ID and port.
+The positive integer `durationMs` counts from acceptance, including startup, on Android's elapsed clock.
+
+```json
+{"v":1,"op":"capture.frames","display":3,"uniqueID":"local:123","durationMs":60000}
+```
+
+| `event` | Other fields |
+| --- | --- |
+| `ready` | `display`, `session` once the first post-check image is available |
+| `FRAME` | `sequence`, `timestampNs`, `width`, `height`, `format`, `bytes` followed immediately by that many raw bytes |
+
+Each event is a normal length-prefixed success reply. Sequence starts at 1 and counts sent images.
+Use differences between Android image timestamps in nanoseconds for pacing. Validate the dimensions,
+format and byte count before allocating. `RGBX8888` has four bytes per pixel in R, G, B, ignored order.
+Treat every pixel as opaque. Rows run from the top left with no padding, in the current logical orientation.
+Read exactly `width * height * 4` bytes with checked arithmetic. There is no second length or release request.
+At 720 × 1280 this takes 3,686,400 bytes per frame, about 111 MB/s at 30 fps before framing.
+The guest writes packed images directly and reuses a direct buffer for padded rows. Benchmark on the VM
+before relying on that rate. Static scenes can produce no new images.
+
+Before the first event, `capture.frames` can return these errors.
+
+| `code` | Meaning |
+| --- | --- |
+| `locked` | Android requires an unlock. |
+| `busy` | Another session owns that display. |
+| `refused` | Invalid duration, wrong or unavailable display, disallowed grants, role or settings. |
+| `unavailable` | A lock query failed, the protected mirror or its check failed, or no usable image arrived in time. |
+
+Close the connection to stop at any point. Alternatively send `capture.stop` on a new connection
+with the display ID and the opaque session string from `ready`. Its empty success reply acknowledges
+the request even if the session has ended. A late stop cannot cancel a new session. Send nothing
+else on the stream. Lock, user change, disconnect, source loss, rotation, density or size change,
+timeout or a failed check ends the stream. After streaming starts the guest closes without a final
+reply, possibly mid-frame. Discard incomplete images and any queued output on cancellation. The Mac
+must stop on failure and never substitute live window pixels. For a screenshot close after one complete
+image. For recording, stop before reusing the display for another app.
+
+For [WindowCapture](../../Runtime/Capture/README.md#frames), swap red and blue and set alpha to
+255 before handing off BGRA8. Check both edges against `CaptureFrame.maximumEdge` (16,384).
+A pixel buffer handed to the recorder must stay immutable. Convert timestamp differences to
+seconds relative to a Mac `CACurrentMediaTime()` sample at the first frame. Do this off the main thread.
+
+| Setting | Value | Reason | What a person would notice |
+| --- | --- | --- | --- |
+| Captures | One per app display | Prevent competing owners | A second request gets `busy`. |
+| Lifetime | Caller's `durationMs` | Bound the session even on a static screen | Recording ends at the requested time. |
+| Startup | 5 seconds | Bound the wait for proof and the first frame | Failure leaves capture off. |
+| Socket stall | 5 seconds without write progress | Release a mirror if the Mac stops reading | A stuck recording ends. |
+| Idle and blocked checks | Every 100 ms, also before writes | Detect lock or cancellation without new frames | The stream closes even on a still screen. |
+| Reader | Two acquired images per reader | Let Android discard stale images | Slow readers skip frames. No fixed frame-rate cap. |
+
+During startup the guest needs two virtual displays, then one while streaming. Android
+[checks the owner UID and system total](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/display/VirtualDisplayAdapter.java#178).
+The [stock limits](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/res/res/values/config.xml#7764)
+are 50 per UID and 100 total. Other virtual windows count too. Exhaustion returns `unavailable`.
+
+#### What the guest can verify
+
+1. Reject capture unless the guest holds only the intended video grant, lacks
+   `CAPTURE_SECURE_VIDEO_OUTPUT`, `RECORD_SENSITIVE_CONTENT` and the app streaming role,
+   and both [screen share](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/SensitiveContentProtectionManagerService.java#408)
+   and [secure window](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/wm/WindowState.java#2051)
+   protections remain enabled. Recheck these and source identity for every frame.
+   [Android can fall back to display 0](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/wm/DisplayContent.java#7605) when a source disappears.
+2. Create an auto-mirror **without an output surface**. The build jar predates the
+   [nested builder](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/hardware/display/VirtualDisplayConfig.java#1078).
+   Resolve it on the guest, check the [feature flag](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/display/DisplayManagerService.java#2504),
+   read back the requested source and protection bit and reject output that supports secure or protected content.
+   [SurfaceFlinger](https://android.googlesource.com/platform/frameworks/native/+/refs/tags/android-17.0.0_r2/services/surfaceflinger/LayerFE.cpp#234)
+   draws black for secure layers and protected buffers on this output.
+3. Android [applies blocks asynchronously](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/SensitiveContentProtectionManagerService.java#244).
+   The [WindowManager query](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/wm/WindowManagerService.java#4935)
+   reports configuration and requires `STATUS_BAR_SERVICE`. There is no first-frame acknowledgement.
+   On a private 128 × 128 non-secure display, first observe a yellow panel over green.
+   Mark only the panel [sensitive](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/view/View.java#10924).
+   Require every sampled centre pixel to turn black while both side strips stay green. The probe
+   never sets a secure window flag. Destroy that display, then attach a fresh reader to the mirror.
+   The probe and stream never share a buffer. The guest has no fallback capture path.
+
+The probe demonstrates Android's [global sensitive-window block](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/SensitiveContentProtectionManagerService.java#637)
+at that instant. Another protected mirror or projection can also activate it. It cannot certify
+per-display registration, every future composition or whether Android [classified a code notification](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/SensitiveContentProtectionManagerService.java#531).
+The separate lab mirror blacked out secure windows, secure surfaces and passwords from the first
+delivered frame. Its code fixture remained visible. Before enabling capture, repeat those checks on
+this stream, including overlapping sessions, stopping the first while the second runs, and disabling
+screen-share protections. A failed probe must return an error before `ready`. Test lock, hot unplug,
+a stalled reader and a stale stop token as well.
 
 ### Image identity
 
@@ -1041,9 +1142,9 @@ The reply does not wait for provider updates. When a provider [observes the chan
 | `not_installed` | The package is not installed, or Android hides it from the service. It mainly hides apps without a launcher activity that the service did not install. |
 | `refused` | The guest or Android refused the operation. |
 | `cancelled` | The user cancelled the uninstall in Android. |
-| `busy` | Another `clipboard.watch` or accessibility session is already open. |
+| `busy` | Another clipboard watch, accessibility session or capture of that display is already open. |
 | `unsupported` | No activity in the app accepts the offered content. |
-| `unavailable` | Android did not start the accessibility bridge, or must restart before the service can reach expansion files. |
+| `unavailable` | Android could not verify protected capture, did not start the accessibility bridge or must restart before the service can reach expansion files. |
 | `disabled` | No accessibility session is open with that grant. |
 | `revoked` | Android denied notification access, removed the accessibility bridge or changed the permission revision. |
 | `stale` | The notification has expired, or the accessibility element or its view is gone. |
