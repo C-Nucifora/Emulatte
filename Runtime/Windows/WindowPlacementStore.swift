@@ -15,10 +15,16 @@ package final class WindowPlacementStore {
   private let file: URL
   private let changes: AsyncStream<Data>.Continuation
   private let writer: Task<Void, Never>
+  private var preservePreference: ((Any) -> Bool)?
 
-  package init(appID: String, bundleID: String, support: URL, defaults: UserDefaults = .standard) {
+  package init(
+    appID: String, bundleID: String, support: URL, defaults: UserDefaults = .standard,
+    preservePreference: ((Any) -> Bool)? = nil,
+    beforeWrite: @escaping @Sendable (URL) throws -> Void = { _ in }
+  ) {
     key = WindowStateKeys.placement(for: appID)
     self.defaults = defaults
+    self.preservePreference = preservePreference
     let file = WindowStateKeys.placementFile(for: bundleID, in: support)
     self.file = file
     let (stream, changes) = AsyncStream.makeStream(
@@ -27,6 +33,7 @@ package final class WindowPlacementStore {
     writer = Task.detached {
       for await data in stream {
         do {
+          try beforeWrite(file)
           try data.write(to: file, options: .atomic)
         } catch {
           RecordFile.logOnce("Could not save the window position.")
@@ -76,6 +83,11 @@ package final class WindowPlacementStore {
 
   package func save(_ placement: WindowPlacement) {
     guard let data = try? JSONEncoder().encode(placement) else { return }
+    if let preservePreference, let old = defaults.object(forKey: key) {
+      let valid = (old as? Data).flatMap { try? RecordFile.smallValue(WindowPlacement.self, data: $0) }
+      guard valid != nil || preservePreference(old) else { return }
+    }
+    preservePreference = nil
     defaults.set(data, forKey: key)
     changes.yield(data)
   }

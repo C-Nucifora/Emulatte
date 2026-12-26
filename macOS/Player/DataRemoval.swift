@@ -189,8 +189,14 @@ extension LibraryDelegate {
       }
       done.accessoryView = scroll
     }
+    let recovered = RecoveredSettings.folder(in: PlayerPaths.support)
     done.addButton(withTitle: "Quit Emulatte")
-    _ = await done.beginSheetModal(for: window)
+    if left.contains(where: { $0.contains(recovered.path) }) {
+      done.addButton(withTitle: "Show in Finder")
+    }
+    while await done.beginSheetModal(for: window) == .alertSecondButtonReturn {
+      NSWorkspace.shared.activateFileViewerSelecting([recovered])
+    }
     guard let removalLock else { return }
     var remaining: [String] = []
     do { try model.launcherLock?.removeFile() } catch { remaining.append(error.localizedDescription) }
@@ -199,7 +205,13 @@ extension LibraryDelegate {
       let warning = NSAlert()
       warning.messageText = "Some Emulatte files remain"
       warning.informativeText = remaining.joined(separator: "\n\n")
-      _ = await warning.beginSheetModal(for: window)
+      if remaining.contains(where: { $0.contains(recovered.path) }) {
+        warning.addActions(primary: "Show in Finder", cancel: "Close")
+      }
+      if await warning.beginSheetModal(for: window) == .alertFirstButtonReturn,
+        warning.buttons.count > 1 {
+        NSWorkspace.shared.activateFileViewerSelecting([recovered])
+      }
     }
     session.endDataRemoval(quitting: true)
     NSApp.terminate(nil)

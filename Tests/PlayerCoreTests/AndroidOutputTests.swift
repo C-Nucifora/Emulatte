@@ -20,8 +20,10 @@ struct AndroidOutputTests {
   private let defaults = Defaults()
   private let id = UUID()
 
-  @Test func oversizedSoundUsesDefaultsUntilTheNextSave() {
-    let preferences = OutputPreferences(defaults: defaults)
+  @Test func oversizedSoundUsesDefaultsUntilTheNextSave() throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let preferences = OutputPreferences(defaults: defaults, support: root)
     var data = Data(#"{"muted":true}"#.utf8)
     data.append(Data(repeating: 32, count: (64 << 10) - data.count))
     defaults.set(data, forKey: OutputPreferences.key(id))
@@ -32,6 +34,10 @@ struct AndroidOutputTests {
     #expect(defaults.data(forKey: OutputPreferences.key(id)) == data)
     preferences.save(OutputLevel(muted: true), for: id)
     #expect(preferences.load(id).muted)
+    let folder = PlayerData.Support.recovered.inFolder(root)
+    let copies = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+    let copy = try #require(copies.first)
+    #expect(try Data(contentsOf: copy) == data)
   }
 
   @Test func choicesFollowTheInstanceUntilRemoval() throws {

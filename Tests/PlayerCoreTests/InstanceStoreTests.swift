@@ -21,6 +21,39 @@ struct InstanceStoreTests {
     try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int
   }
 
+  @Test(arguments: [true, false])
+  func savingMovesOversizedRecordsWithoutCopying(blocked: Bool) throws {
+    try withStore { store in
+      let id = try store.create(release: nil).id
+      let file = store.directory(id).appending(path: InstanceRecord.fileName)
+      let handle = try FileHandle(forWritingTo: file)
+      try handle.truncate(atOffset: UInt64(RecoveredSettings.valueBytes + 1))
+      try handle.close()
+      let folder = PlayerData.Support.recovered.inFolder(store.support)
+      var original = stat()
+      try #require(lstat(file.path, &original) == 0)
+      _ = store.entries()
+      #expect(!FileManager.default.fileExists(atPath: folder.path))
+      if blocked {
+        try Data([1]).write(to: folder)
+        #expect(throws: (any Error).self) { try store.save(true, as: "camera", of: id) }
+        var current = stat()
+        try #require(lstat(file.path, &current) == 0)
+        #expect(current.st_ino == original.st_ino && current.st_size == original.st_size)
+        return
+      }
+      try store.save(true, as: "camera", of: id)
+      #expect(store.setting("camera", of: id, fallback: false))
+      let copies = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+      let backup = try #require(copies.first)
+      #expect(RecoveredSettings.owns(backup.lastPathComponent))
+      var saved = stat()
+      try #require(lstat(backup.path, &saved) == 0)
+      #expect(saved.st_ino == original.st_ino && saved.st_dev == original.st_dev)
+      #expect(saved.st_size == original.st_size)
+    }
+  }
+
   @Test func recoveryWaitsOnlyForOwnersThatCanStart() throws {
     try withStore { store in
       let current = store.directory(try store.create(release: nil).id)
