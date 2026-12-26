@@ -81,6 +81,9 @@ if reading {
   guard let position = attribute(scrollBar, kAXValueAttribute, required: true) as? NSNumber
   else { unavailable() }
   layout["scroll"] = [CGFloat(position.doubleValue)]
+  // The Mac group includes CPU and memory advice only when present.
+  // Withhold its required first paragraph until we can prove what's absent.
+  if !errors.isEmpty { layout.removeValue(forKey: "mac") }
   let json = String(decoding: try JSONEncoder().encode(layout), as: UTF8.self)
   if !errors.isEmpty {
     errors.append("Partial \(json)")
