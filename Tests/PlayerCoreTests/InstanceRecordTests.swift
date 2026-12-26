@@ -22,6 +22,18 @@ struct InstanceRecordTests {
     #expect(shown == "\u{2068}\(stem) data.obb\u{2069}")
   }
 
+  @Test func sharingQuestionIdentifiesTheRunningInstance() throws {
+    let guest = UUID()
+    let record = InstanceRecord(name: "مرحبا\n\u{202E}Work")
+    let folder = try folder(record.id)
+    defer { remove(folder) }
+    try record.write(in: folder)
+    let question = InstanceText.accessibilityQuestion(folder: folder, guest: guest)
+    #expect(question == "Share Android text and controls from \u{2068}مرحبا Work\u{2069} · \(record.id.uuidString.prefix(8)) with macOS?")
+    let attached = InstanceText.accessibilityQuestion(folder: nil, guest: guest)
+    #expect(attached == "Share Android text and controls from Running engine · \(guest.uuidString.prefix(8)) with macOS?")
+  }
+
   @Test func readsBackWhatItWrote() throws {
     var record = InstanceRecord(name: "Android", release: TestRelease.make(3))
     record.waiting = TestRelease.make(4)
