@@ -21,6 +21,8 @@ final class ControlsEvents: NSObject {
   private weak var view: NSView?
   private var monitor: Any?
   private var link: CADisplayLink?
+  private var progress: [ControlsSession.MacroProgress] = []
+  private var badge: MacroBadge?
   private var trackingMenus = Set<ObjectIdentifier>()
   private weak var capturedWindow: NSWindow?
   private var isCursorHeld = false
@@ -290,7 +292,42 @@ final class ControlsEvents: NSObject {
 
   // MARK: - Ticks and cursor
 
+  private func showProgress() {
+    let next = session.repeatingMacros
+    guard next != progress else { return }
+    guard !next.isEmpty, let content = view?.window?.contentView else {
+      badge?.removeFromSuperview()
+      badge = nil
+      progress = []
+      return
+    }
+    let label = badge ?? MacroBadge(labelWithString: "")
+    label.cell?.usesSingleLineMode = false
+    label.maximumNumberOfLines = next.count
+    label.stringValue = next.map { run in
+      let count = run.repeatsLeft
+      let remaining = count == 1 ? "1 repeat left" : "\(count) repeats left"
+      return "\(remaining) · \(run.label)"
+    }.joined(separator: "\n")
+    progress = next
+    guard badge == nil else { return }
+    label.lineBreakMode = .byTruncatingTail
+    label.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .medium)
+    label.textColor = .white
+    label.backgroundColor = .black.withAlphaComponent(0.75)
+    label.drawsBackground = true
+    label.translatesAutoresizingMaskIntoConstraints = false
+    content.addSubview(label)
+    NSLayoutConstraint.activate([
+      label.topAnchor.constraint(equalTo: content.topAnchor, constant: 8),
+      label.centerXAnchor.constraint(equalTo: content.centerXAnchor),
+      label.widthAnchor.constraint(lessThanOrEqualTo: content.widthAnchor),
+    ])
+    badge = label
+  }
+
   private func sync() {
+    showProgress()
     setCursorHeld(session.isPointerCaptured)
     let wantsTicks = session.needsTicks || !watchedKeys.isEmpty || isCursorHeld
     if !wantsTicks {
@@ -342,4 +379,9 @@ final class ControlsEvents: NSObject {
     window.acceptsMouseMovedEvents = true
     skipsNextMove = true
   }
+}
+
+/// The game still gets clicks through the countdown.
+private final class MacroBadge: NSTextField {
+  override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
