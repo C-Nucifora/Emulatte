@@ -30,9 +30,18 @@ public struct EngineConnection: Sendable {
     isPassed = false
     #if canImport(Darwin)
       guard EnginePeer.accepts(descriptor) else {
-        Darwin.close(descriptor)
+        close()
         throw .untrustedPeer
       }
+    #endif
+  }
+
+  /// For whoever has it and can't use it.
+  func close() {
+    #if canImport(Darwin)
+      Darwin.close(descriptor)
+    #else
+      Glibc.close(descriptor)
     #endif
   }
 }
