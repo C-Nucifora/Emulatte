@@ -12,6 +12,7 @@ import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.LongConsumer;
 import java.util.function.LongSupplier;
 
 /** Wire format v1: a big-endian uint32 length, then that many bytes of UTF-8 JSON. */
@@ -122,6 +123,11 @@ final class Wire {
 
     static void copyExactly(InputStream in, OutputStream out, long count, AccessCheck access)
             throws IOException, RequestException {
+        copyExactly(in, out, count, access, bytes -> {});
+    }
+
+    static void copyExactly(InputStream in, OutputStream out, long count, AccessCheck access,
+            LongConsumer written) throws IOException, RequestException {
         byte[] buffer = new byte[(int) Math.min(COPY_BUFFER_BYTES, count)];
         long remaining = count;
         while (remaining > 0) {
@@ -133,6 +139,7 @@ final class Wire {
             // An unlock check can go stale while the sender is blocked.
             access.check();
             out.write(buffer, 0, read);
+            written.accept(read);
             remaining -= read;
         }
     }
