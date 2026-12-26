@@ -18,7 +18,7 @@ import time
 
 from accessibility import accessibility_option, verify_typing
 from frames import Unavailable, save_png
-from launch import LaunchLog, app_picture, baseline, check_pause, drain_events, has_content, oriented_size
+from launch import LaunchLog, app_picture, baseline, check_pause, has_content, oriented_size
 from protocol import Engine, Guest, Rejected, receive, require
 
 # In execution order. Each check also runs its prerequisites.
@@ -379,10 +379,13 @@ class Run:
         self.engine.send(f"display {self.port} off")
         self.attached = False
         self.resolve(None)
-        # The engine retires a ring only if Android produced one.
-        drain_events(self.engine)
-        if self.engine.layout is not None:
+        # A layout can still be in flight on the separate subscription socket.
+        # Only a display that stayed idle can time out without frames-off.
+        try:
             self.engine.wait("frames-off", start)
+        except TimeoutError:
+            if self.engine.layout is not None:
+                raise
         return f"Port {self.port} removed"
 
     def check_replug(self):

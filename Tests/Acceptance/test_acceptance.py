@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from emulatte_acceptance import CHECKS, parse_args, selected
+from emulatte_acceptance import CHECKS, Run, parse_args, selected
 from frames import Unavailable
 from sim import Screen, Service, Simulator
 
@@ -159,6 +159,35 @@ class AcceptanceTests(unittest.TestCase):
         self.assertEqual(report["checks"]["frame"]["status"], "pass")
         self.assertEqual(report["checks"]["replug"]["status"], "fail")
         self.assertEqual(report["checks"]["warm"]["status"], "skip")
+        self.assertFalse(self.sim.screens)
+
+    def test_replug_waits_for_a_delayed_layout_without_frames_off(self):
+        self.need_ring()
+        args = parse_args(["--runtime", str(self.runtime), "--size", "96x80",
+                           "--timeout", "1", "replug"])
+        run = Run(args)
+        run.check_engine()
+        self.addCleanup(run.engine.close)
+        publish = self.sim.event
+        read = run.engine.event
+        pending = []
+
+        def delayed(line):
+            if not line.startswith("frames-off "):
+                pending.append(line)
+
+        def read_event(deadline):
+            # The subscription catches up only when the runner waits for it.
+            while pending:
+                publish(pending.pop(0))
+            return read(deadline)
+
+        with patch.object(self.sim, "event", delayed), patch.object(run.engine, "event", read_event):
+            run.check_attach()
+            self.assertTrue(pending[0].startswith("frames "))
+            with self.assertRaises(TimeoutError):
+                run.check_replug()
+        self.assertIsNotNone(run.engine.layout)
         self.assertFalse(self.sim.screens)
 
     def test_warm_content_must_persist_on_the_same_display(self):

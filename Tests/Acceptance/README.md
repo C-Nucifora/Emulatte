@@ -345,7 +345,7 @@ A failure skips dependent checks and leaves independent ones running.
 | `fps` | The runner counted the selected port's frame events over `--seconds`. A static display can produce zero. |
 | `usage` | `ps` reported CPU percent and resident KiB for the engine socket peer. Supply `--pid` if peer lookup fails. |
 | `resize` | The guest reported the new mode and a new layout event, validated ring header and fresh frame agreed with it. |
-| `replug` | The port disappeared and returned at the original size. The engine sent `frames-off` if it had published a layout. Android can leave a new display idle until launch. |
+| `replug` | The port disappeared and returned at the original size. The engine sent `frames-off` if it had published a layout. For an idle display, removal waits out `--timeout` to catch delayed layouts. |
 | `warm` | The same activity launched again on the reattached display. A fresh frame at the original size met the same rule as the cold launch. |
 | `locked` | Launch failed with the explicit top-level `code` value `locked`. A generic refusal fails. |
 
