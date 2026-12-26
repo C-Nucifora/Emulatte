@@ -109,6 +109,45 @@ struct LineSocketTests {
     #expect(try await iterator.next() == .paused)
   }
 
+  /// Counts the connections that somebody asked for.
+  private final class Source: ConnectionSource {
+    let asked = Mutex(0)
+    func begin(_ kind: ConnectionKind) -> Pending<OwnedDescriptor> {
+      asked.withLock { $0 += 1 }
+      let pending = Pending<OwnedDescriptor>()
+      pending.cancel()
+      return pending
+    }
+  }
+
+  @Test func anInvalidSubscriptionOpensNoConnection() throws {
+    let listener = try openControlSocket(at: path)
+    defer {
+      close(listener)
+      unlink(path)
+    }
+    #expect(throws: EngineError.self) {
+      try EngineEvents(route: .socket(path), frames: .displays([-1]))
+    }
+    // Nobody has connected, so there is nobody to accept.
+    try #require(fcntl(listener, F_SETFL, O_NONBLOCK) == 0)
+    #expect(accept(listener, nil, nil) == -1 && errno == EWOULDBLOCK)
+    let source = Source()
+    #expect(throws: EngineError.self) {
+      try EngineEvents(route: .passed(source), frames: .displays([-1]))
+    }
+    #expect(source.asked.withLock { $0 } == 0)
+  }
+
+  @Test func anInvalidSubscriptionClosesTheConnectionItGot() throws {
+    let (own, other) = try OwnedDescriptor.socketPair()
+    let connection = EngineConnection(passed: try #require(own.take()))
+    #expect(throws: EngineError.self) { try EngineEvents(connection, frames: .displays([-1])) }
+    // The other end hears it at once. A number can be in use again by now.
+    var byte: UInt8 = 0
+    #expect(recv(other.descriptor, &byte, 1, Int32(MSG_DONTWAIT)) == 0)
+  }
+
   @Test func aMalformedFeatureReplyFailsTheQuery() async throws {
     let command = try await withControlPeer(
       at: path,
