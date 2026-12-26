@@ -27,6 +27,10 @@ public enum LauncherText {
     "This launcher was copied or moved. It only works where Emulatte made it, in Applications > Emulatte in your home folder. Open \(isolated(app)) from the Emulatte library. You can delete this copy."
   }
 
+  /// After the instance itself has moved.
+  public static let leftover =
+    "The Android instance is in the Trash. Emulatte couldn’t move all its app launchers or window positions to the Trash. Any launchers that are left are in Applications > Emulatte in your home folder. Emulatte tries again when you open or quit it."
+
   public static let waiting =
     "Waiting for Emulatte…\nOpen Android System if you need to unlock."
 
