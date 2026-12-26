@@ -759,7 +759,15 @@ struct UpdateFlowTests {
     ] {
       #expect(message.contains(RuntimeLabels.cannotVerify))
     }
-    #expect(UpdateText.notice(.unknownFailure).contains(RuntimeLabels.report))
+  }
+
+  @Test func unexpectedUpdateFailuresOfferRecoveryBeforeDiagnostics() {
+    #expect(UpdateText.notice(.unknownFailure).contains(RuntimeLabels.retryStart))
+    for status: Int32 in [-1, 97] {
+      let failure = EngineRefusal(status: status)
+      #expect(UpdateText.explain(update: failure).contains(RuntimeLabels.restartMac))
+      #expect(UpdateText.notice(.cannotGoBack(failure)).contains(RuntimeLabels.restartMac))
+    }
   }
 
   @Test func everyRefusalOfAnUpdateSaysWhatToDo() {
