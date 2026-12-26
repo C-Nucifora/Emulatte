@@ -60,6 +60,16 @@ public final class SessionLock: Sendable {
 }
 
 extension SessionLock {
+  /// Whole-library removal already owns the exclusive lock. Opening it a
+  /// second time for a dated folder would conflict with our own descriptor.
+  func requireExclusive(in support: URL) throws {
+    var held = stat(), current = stat()
+    let url = PlayerData.Support.manager.inFolder(support)
+    guard flock(descriptor, LOCK_EX | LOCK_NB) == 0, fstat(descriptor, &held) == 0,
+      lstat(url.path, &current) == 0, held.st_ino == current.st_ino, held.st_dev == current.st_dev
+    else { throw PlayerError("Emulatte no longer holds this library’s lock.") }
+  }
+
   func removeFile(in support: URL) throws {
     try removeLockedFile(PlayerData.Support.manager.inFolder(support), descriptor: descriptor)
   }
