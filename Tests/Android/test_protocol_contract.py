@@ -107,6 +107,14 @@ class SchemaTests(unittest.TestCase):
         self.assertIn("UTF-16", watch["node_rules"]["links"])
         self.assertIn("same window", watch["node_rules"]["labeledBy"])
 
+    def test_import_reserves_android_storage(self):
+        self.assertEqual(OPERATIONS["file.import"]["size_rule"],
+                         "usable_minus_storage_low_bytes_and_pending_imports")
+        source = pc.Java().files["DownloadImport"]
+        self.assertIn("getStorageLowBytes(root)", source)
+        self.assertLess(source.index("DownloadSpace.claim("), source.index("Wire.copyExactly("))
+        self.assertIn("space::written", source)
+
     def test_log_is_an_unlocked_download_without_arguments(self):
         self.assertEqual(OPERATIONS["diagnostics.log"],
                          {"reply_bytes": True, "codes": ["locked", "log_cooldown"], "lock": "unlocked"})
@@ -120,7 +128,8 @@ class SchemaTests(unittest.TestCase):
         for name, op in (OPERATIONS | VDM).items():
             with self.subTest(op=name):
                 self.assertRegex(name, r"^[a-z0-9]+(\.[a-z]+)*$")
-                self.message(op, name, extra + ("node_rules",) if name == "a11y.watch" else extra)
+                rules = {"a11y.watch": ("node_rules",), "file.import": ("size_rule",)}
+                self.message(op, name, extra + rules.get(name, ()))
                 self.assertIn(op.get("lock"), pc.LOCKS)
                 for key in ("codes", "matched_text", "one_of"):
                     if key in op:
