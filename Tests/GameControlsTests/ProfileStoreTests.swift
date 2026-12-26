@@ -324,6 +324,35 @@ struct PresetTests {
     }
   }
 
+  // Known limit until ready/controls-stay-inside fits the control at use time.
+  // Then expect all four directions to travel 120 points after the turn.
+  @Test(arguments: [20.0 / 9, 16.0 / 9])
+  func turningAWidePictureClipsLeftStickTravel(aspect: Double) throws {
+    // The wide layout insets the stick by 22% of the short side. After the
+    // turn its fractional position gives 44.55 or 69.61 points of left travel.
+    let leftTravel = 220 / (aspect * aspect)
+    let directions = [
+      (Keys.a, -leftTravel, 0.0), (Keys.d, 120.0, 0.0),
+      (Keys.w, 0.0, -120.0), (Keys.s, 0.0, 120.0),
+    ]
+    for layout in [ControlPresets.movementAndLook, ControlPresets.movementAndSkills] {
+      var engine = ControlEngine()
+      let short = 1000 / aspect
+      _ = engine.setDisplaySize(width: 1000, height: short)
+      _ = try engine.load(layout.profile(aspect: aspect))
+      _ = engine.setDisplaySize(width: short, height: 1000)
+      for (index, direction) in directions.enumerated() {
+        let (key, dx, dy) = direction
+        let time = Double(index)
+        let start = try #require(engine.handle(.keyDown(key), at: time).updates.first)
+        let end = try #require(engine.handle(.tick, at: time + 0.2).updates.last)
+        #expect(abs(end.x - start.x - dx) < 1e-9)
+        #expect(abs(end.y - start.y - dy) < 1e-9)
+        _ = engine.handle(.keyUp(key), at: time + 0.3)
+      }
+    }
+  }
+
   @Test(arguments: [9.0 / 21, 1, 32.0 / 9])
   func padSpacingUsesTheShortSide(aspect: Double) throws {
     let pad = ControlPresets.directionPad.profile(aspect: aspect)

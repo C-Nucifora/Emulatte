@@ -348,9 +348,10 @@ from one trace, including input on the wrong display.
   Command-Delete leaves **p** with the caret after **Ta** and **Tp** with
   **a** selected. Command-Z restores **Tap** each time.
 * Shift-Tab and Tab reach **Starting Layout…** from the label field. Space
-  opens the chooser. Return cancels a replacement. On the next visit, Down
+  opens the chooser. Return and Escape each cancel a replacement. Down
   selects **Direction Pad and Two Buttons**. **Replace Controls** puts six
-  targets on the canvas and leaves the saved file alone. One Command-Z
+  targets on the canvas and leaves the saved file alone. Focus returns to
+  **Starting Layout…** after each dismissal. One Command-Z
   restores the tap and the recorded macro.
 * On the second boot, Apple and Berry are in Games. Lime and Plum are in
   Other. The driver checks every app name after excluding known controls.

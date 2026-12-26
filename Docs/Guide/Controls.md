@@ -17,7 +17,7 @@ Click **Starting Layout…** or press Tab to reach the button and Space to open 
 
 Click **Use Layout**. If you already have controls, click **Replace Controls** to replace them or press Return to cancel. **Edit > Undo** restores your previous controls, including unsaved edits.
 
-The layout fits the Android picture when you choose it. Rotate or resize the game first if you plan to play that way. Use **Place in Game…** to line up the markers with your game. Tilt Steering has no markers. Click **Save** when you're ready.
+The layout fits the Android picture when you choose it. Rotate or resize the game first if you plan to play that way. After a turn, check that the whole joystick is inside the picture and move it if needed. Use **Place in Game…** to line up the markers with your game. Tilt Steering has no markers. Click **Save** when you're ready.
 
 ## Make a key tap the screen
 

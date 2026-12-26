@@ -636,9 +636,12 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
             acknowledged("release-ack", 56)
         return obs.observe(wait, "Shift-Tab moved editor focus", editor_stop, bool, before=current)
 
+    def starting_layout_button(item):
+        return item and item[0] == "AXButton" and starter in item
+
     current = wait("Control label has focus", editor_stop)
     visited = set()
-    while starter not in current:
+    while not starting_layout_button(current):
         if tuple(current) in visited:
             raise RuntimeError(f"Tab skipped {starter}: {current}")
         visited.add(tuple(current))
@@ -646,7 +649,7 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     previous = previous_stop(current)
     obs.delivered_tap(driver, pid, 48)
     obs.observe(wait, "Tab reached the named Starting Layout button", editor_stop,
-                lambda item: item[0] == "AXButton" and starter in item, before=previous)
+                starting_layout_button, before=previous)
 
     def chooser():
         return ({"Cancel", "Replace Controls"} <= set(buttons(presence=True))
@@ -657,6 +660,12 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     wait("Space opened the layout chooser", chooser)
     obs.delivered_tap(driver, pid, 36)  # Return defaults to Cancel.
     wait("Cancel kept the draft", lambda: "Replace Controls" not in buttons() and canvas())
+    wait("Cancel returned focus to Starting Layout", lambda: starting_layout_button(editor_stop()))
+    obs.delivered_tap(driver, pid, 49)
+    wait("Space reopened the layout chooser", chooser)
+    obs.delivered_tap(driver, pid, 53)  # Escape
+    wait("Escape kept the draft", lambda: "Replace Controls" not in buttons() and canvas())
+    wait("Escape returned focus to Starting Layout", lambda: starting_layout_button(editor_stop()))
     tool("click", pid, starter)
     wait("Reopened the layout chooser", chooser)
     obs.delivered_tap(driver, pid, 125)
@@ -670,6 +679,8 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
                 and names.isdisjoint({"Replace Controls", "Tap", "Combo step 1"}))
 
     wait("The pad replaced the old controls", pad_on_canvas)
+    wait("Replace Controls returned focus to Starting Layout",
+         lambda: starting_layout_button(editor_stop()))
     if profile.read_bytes() != saved:
         raise RuntimeError("Choosing a layout changed the saved profile")
     obs.delivered_tap(driver, pid, 6, "command")
