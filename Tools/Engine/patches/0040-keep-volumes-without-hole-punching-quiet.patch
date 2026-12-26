@@ -1,0 +1,123 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Sat, 26 Dec 2026 05:32:20 +0000
+Subject: [PATCH] keep volumes without hole punching quiet
+
+---
+ engine/hvf/vmm/src/disk/discard.rs |  6 ++++++
+ engine/hvf/vmm/src/stats.rs        |  6 +++++-
+ engine/hvf/vmm/src/virtio/block.rs | 15 ++++++++++++---
+ 3 files changed, 23 insertions(+), 4 deletions(-)
+
+diff --git a/engine/hvf/vmm/src/disk/discard.rs b/engine/hvf/vmm/src/disk/discard.rs
+index 4a770f3367072a085997fc633fe3efc1f51b4dc9..18444ea970a79df1b09fc13bf08be701d8e9a566 100644
+--- a/engine/hvf/vmm/src/disk/discard.rs
++++ b/engine/hvf/vmm/src/disk/discard.rs
+@@ -59,6 +59,12 @@ impl Partition {
+     }
+ }
+ 
++/// The volume cannot punch holes at all, so no later try can succeed. EINVAL
++/// is not one of them: that is a range the engine got wrong.
++pub fn unsupported(error: &io::Error) -> bool {
++    error.raw_os_error().is_some_and(|code| [libc::ENOTSUP, libc::EOPNOTSUPP, libc::ENOTTY, libc::ENODEV].contains(&code))
++}
++
+ pub type Punch = fn(&File, i64, i64) -> io::Result<()>;
+ 
+ impl Request<'_> {
+diff --git a/engine/hvf/vmm/src/stats.rs b/engine/hvf/vmm/src/stats.rs
+index 5b1d3c579736d42ff20f1ad5a77455d415f95383..326733fe9605031d64c4477a7ca3d7df632f5d6f 100644
+--- a/engine/hvf/vmm/src/stats.rs
++++ b/engine/hvf/vmm/src/stats.rs
+@@ -33,6 +33,7 @@
+ //! disk.discard_errors   discard requests returned with an error
+ //! disk.punched_bytes    bytes in successful hole punches, including shared blocks
+ //! disk.punch_errors     failed hole punches
++//! disk.punch_unsupported 1 once the volume said that it cannot punch holes
+ //! net.tcp, net.udp      flows open now
+ //! net.udp_unsent        datagrams of the guest that the Mac did not take
+ //! memory.reports        times the guest named memory it has free, with
+@@ -118,6 +119,7 @@ pub struct Stats {
+     pub discard_errors: AtomicU64,
+     pub punched_bytes: AtomicU64,
+     pub punch_errors: AtomicU64,
++    pub punch_unsupported: AtomicU64,
+     pub tcp_flows: AtomicU64,
+     pub udp_flows: AtomicU64,
+     pub udp_unsent: AtomicU64,
+@@ -147,6 +149,7 @@ impl Stats {
+             discard_errors: ZERO,
+             punched_bytes: ZERO,
+             punch_errors: ZERO,
++            punch_unsupported: ZERO,
+             tcp_flows: ZERO,
+             udp_flows: ZERO,
+             udp_unsent: ZERO,
+@@ -213,6 +216,7 @@ impl Stats {
+             ("disk.discard_errors", &self.discard_errors),
+             ("disk.punched_bytes", &self.punched_bytes),
+             ("disk.punch_errors", &self.punch_errors),
++            ("disk.punch_unsupported", &self.punch_unsupported),
+             ("net.tcp", &self.tcp_flows),
+             ("net.udp", &self.udp_flows),
+             ("net.udp_unsent", &self.udp_unsent),
+@@ -251,7 +255,7 @@ mod tests {
+              display3.surfaces=0 display3.held=0 \
+              disk.flushes=0 disk.flush_us=250 disk.syncs=0 \
+              disk.discards=0 disk.discard_bytes=0 disk.discard_rejected=0 disk.discard_errors=0 \
+-             disk.punched_bytes=0 disk.punch_errors=0 net.tcp=0 net.udp=1 net.udp_unsent=0 \
++             disk.punched_bytes=0 disk.punch_errors=0 disk.punch_unsupported=0 net.tcp=0 net.udp=1 net.udp_unsent=0 \
+              memory.reports=0 memory.returned_mib=6"
+         );
+     }
+diff --git a/engine/hvf/vmm/src/virtio/block.rs b/engine/hvf/vmm/src/virtio/block.rs
+index 528bbcc61d9b2ef0802eacfb454ed5fdaed94f52..9eaced4573f80be688dd3dca2f812ac055d8287c 100644
+--- a/engine/hvf/vmm/src/virtio/block.rs
++++ b/engine/hvf/vmm/src/virtio/block.rs
+@@ -20,7 +20,7 @@ use crate::pause::Gate;
+ use crate::stats::{self, STATS};
+ use std::collections::VecDeque;
+ use std::io;
+-use std::sync::atomic::Ordering;
++use std::sync::atomic::{AtomicBool, Ordering};
+ use std::sync::{Arc, Condvar, Mutex};
+ use std::time::{Duration, Instant};
+ 
+@@ -62,6 +62,8 @@ pub struct Block {
+ struct Shared {
+     disk: Box<dyn Disk>,
+     punch: Option<discard::Punch>,
++    /// The volume cannot punch holes: discards are only counted from then on.
++    cannot_punch: AtomicBool,
+     id: String,
+     state: Mutex<State>,
+     /// Ends the retrier's pause early: the driver reset the device.
+@@ -109,7 +111,7 @@ fn no_room(error: &io::Error) -> bool {
+ 
+ impl Block {
+     pub fn new(disk: Box<dyn Disk>, id: &str) -> Block {
+-        Block { shared: Arc::new(Shared { disk, punch: None, id: id.to_string(), state: Mutex::default(), wake: Condvar::new(), full: None,
++        Block { shared: Arc::new(Shared { disk, punch: None, cannot_punch: AtomicBool::new(false), id: id.to_string(), state: Mutex::default(), wake: Condvar::new(), full: None,
+                                           failures: Mutex::default(), gate: &crate::pause::GATE }) }
+     }
+ 
+@@ -481,10 +483,17 @@ impl Shared {
+         if !request.valid() {
+             return S_IOERR;
+         }
+-        if let Some(punch) = self.punch {
++        if let Some(punch) = self.punch.filter(|_| !self.cannot_punch.load(Ordering::Relaxed)) {
+             // Stay on the queue under the same lock as writes and flushes.
+             // Never hold a discard for retry, even on ENOSPC.
+             if let Err(error) = request.apply(punch) {
++                // A discard is a hint. The guest loses nothing if the space stays.
++                if discard::unsupported(&error) {
++                    self.cannot_punch.store(true, Ordering::Relaxed);
++                    STATS.punch_unsupported.store(1, Ordering::Relaxed);
++                    eprintln!("[vmm] disk: this volume cannot take back free space ({error}); userdata.img keeps its size");
++                    return S_OK;
++                }
+                 stats::count(&STATS.punch_errors);
+                 self.failed("discarding userdata", 0, &error);
+                 return S_IOERR;

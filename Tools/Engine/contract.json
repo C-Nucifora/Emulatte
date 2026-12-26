@@ -1,7 +1,7 @@
 {
   "version": 2,
-  "engineStages": ["main", "instances", "updates", "extended", "guarded"],
-  "activeEngine": "guarded",
+  "engineStages": ["main", "instances", "updates", "extended", "guarded", "measured"],
+  "activeEngine": "measured",
   "variants": {"avo-vmm": "release", "avo-vmm-dev": "developer"},
   "features": {
     "camera-facing": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"], "app": "main"},
@@ -22,7 +22,7 @@
       "status": "extended", "variants": ["avo-vmm", "avo-vmm-dev"], "app": "space", "smoke": "space",
       "diskCounters": ["disk.discards", "disk.discard_bytes", "disk.discard_rejected", "disk.discard_errors", "disk.punched_bytes", "disk.punch_errors"]
     },
-    "stats": {"status": "main", "diskCounters": ["disk.flushes", "disk.flush_us", "disk.syncs"], "variants": ["avo-vmm", "avo-vmm-dev"], "app": "main", "sim": true, "smoke": "main"},
+    "stats": {"status": "main", "diskCounters": ["disk.flushes", "disk.flush_us", "disk.syncs"], "measuredDiskCounters": ["disk.punch_unsupported", "disk.punch_us", "disk.punch_max_us"], "variants": ["avo-vmm", "avo-vmm-dev"], "app": "main", "sim": true, "smoke": "main"},
     "subscribe-displays": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"], "app": "main", "sim": true, "smoke": "main"},
     "surface-subscriptions": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"], "app": "main", "smoke": "optional"},
     "surfaces": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"], "app": "main", "smoke": "optional"},

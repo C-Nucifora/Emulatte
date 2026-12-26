@@ -1,0 +1,731 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Sat, 26 Dec 2026 05:35:45 +0000
+Subject: [PATCH] test hole punching against a model and kills
+
+---
+ engine/hvf/vmm/src/virtio/block.rs            |  17 +
+ .../hvf/vmm/src/virtio/block/tests/punch.rs   | 672 ++++++++++++++++++
+ 2 files changed, 689 insertions(+)
+ create mode 100644 engine/hvf/vmm/src/virtio/block/tests/punch.rs
+
+diff --git a/engine/hvf/vmm/src/virtio/block.rs b/engine/hvf/vmm/src/virtio/block.rs
+index 69d56630e4540b8a36e46d0b2e46ee8930498b12..de39e666ae3f50aaac320f494d03d9e8ec26a00b 100644
+--- a/engine/hvf/vmm/src/virtio/block.rs
++++ b/engine/hvf/vmm/src/virtio/block.rs
+@@ -659,6 +659,8 @@ mod tests {
+ 
+     const RAM: u64 = 0x8000_0000;
+ 
++    mod punch;
++
+     /// A disk of `size` bytes, the first of them in `bytes` (the rest read
+     /// as zeros), that keeps every read and write reaching it.
+     #[derive(Clone, Default)]
+@@ -750,6 +752,20 @@ mod tests {
+         range
+     }
+ 
++    /// Clones and holes need APFS. A test on another volume has to fail.
++    fn assert_apfs(dir: &std::path::Path) {
++        use std::os::fd::AsRawFd;
++        let mut volume = std::mem::MaybeUninit::<libc::statfs>::zeroed();
++        // SAFETY: fstatfs fills the structure, which is valid as zeros too.
++        let volume = unsafe {
++            assert_eq!(libc::fstatfs(std::fs::File::open(dir).unwrap().as_raw_fd(), volume.as_mut_ptr()), 0);
++            volume.assume_init()
++        };
++        // SAFETY: macOS ends the name with a NUL.
++        let kind = unsafe { std::ffi::CStr::from_ptr(volume.f_fstypename.as_ptr()) };
++        assert_eq!(kind.to_str(), Ok("apfs"), "set TMPDIR to a folder on APFS, not {}", dir.display());
++    }
++
+     fn userdata_disk(path: &std::path::Path, read_only: bool) -> (crate::disk::CompositeDisk, u64) {
+         use crate::disk::{CompositeDisk, PartitionSpec};
+         let specs = [
+@@ -911,6 +927,7 @@ mod tests {
+ 
+         let dir = std::env::temp_dir().join(format!("avo-clone-{}", std::process::id()));
+         fs::create_dir(&dir).unwrap();
++        assert_apfs(&dir);
+         let old = dir.join("old");
+         let new = dir.join("new");
+         let mut bytes: Vec<_> = (0..4 << 20).map(|i| (i % 251 + 1) as u8).collect();
+diff --git a/engine/hvf/vmm/src/virtio/block/tests/punch.rs b/engine/hvf/vmm/src/virtio/block/tests/punch.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..ccaccf6388c77100069b2057bfeaf7cfddafa12e
+--- /dev/null
++++ b/engine/hvf/vmm/src/virtio/block/tests/punch.rs
+@@ -0,0 +1,672 @@
++//! Hole punching on a real file: against a model, on a clone, through kills
++//! of the process, on a volume that cannot do it and on one that is full.
++//!
++//! What a kill leaves is what the kernel had, flushed or not. No test here
++//! cuts the power, so none says that a flush reaches the drive.
++
++use super::*;
++use crate::disk::{CompositeDisk, Partition};
++use std::fs::{self, File};
++use std::io::{BufRead, BufReader, Write};
++use std::os::unix::fs::MetadataExt;
++use std::path::{Path, PathBuf};
++use std::process::{Command, Stdio};
++use std::sync::atomic::{AtomicI32, AtomicU32};
++
++const BLOCK: u64 = 4096;
++const DATA: u64 = RAM + 0x40000;
++const SECTORS_PER_BLOCK: u64 = BLOCK / SECTOR;
++
++/// A new folder on APFS. Elsewhere these tests would prove nothing, so they
++/// fail there instead of passing.
++fn folder(name: &str) -> PathBuf {
++    let dir = std::env::temp_dir().join(format!("avo-{name}-{}", std::process::id()));
++    fs::create_dir(&dir).unwrap();
++    assert_apfs(&dir);
++    dir
++}
++
++/// Says how long a test took, past libtest, which hides what a test that
++/// passes prints. The Engine workflow's log has it then.
++struct Timed(&'static str, Instant);
++
++fn timed(name: &'static str) -> Timed {
++    Timed(name, Instant::now())
++}
++
++impl Drop for Timed {
++    fn drop(&mut self) {
++        let _ = writeln!(io::stderr(), "[punch tests] {} took {:.2?}", self.0, self.1.elapsed());
++    }
++}
++
++/// The same numbers for the same seed, in the parent and in the child.
++struct Random(u64);
++
++impl Random {
++    fn new(seed: u64) -> Random {
++        Random(0x9e37_79b9_7f4a_7c15 ^ seed)
++    }
++
++    fn below(&mut self, end: u64) -> u64 {
++        self.0 ^= self.0 << 13;
++        self.0 ^= self.0 >> 7;
++        self.0 ^= self.0 << 17;
++        self.0 % end
++    }
++
++    fn bytes(&mut self, sectors: u64) -> Vec<u8> {
++        // Never zero, so that a hole cannot pass for data.
++        (0..sectors * SECTOR).map(|_| 1 + self.below(255) as u8).collect()
++    }
++}
++
++/// Places and lengths are in sectors of userdata.
++enum Step {
++    Write(u64, Vec<u8>),
++    Discard(Vec<(u64, u64)>),
++    Read(u64, u64),
++    Flush,
++}
++
++/// What a guest does next, on a disk of `sectors`.
++fn next(random: &mut Random, sectors: u64) -> Vec<Step> {
++    let run = |random: &mut Random, longest: u64| {
++        let len = 1 + random.below(longest);
++        (random.below(sectors - len), len)
++    };
++    match random.below(10) {
++        0..3 => {
++            let (at, len) = run(random, 64);
++            vec![Step::Write(at, random.bytes(len))]
++        }
++        3..6 => vec![Step::Discard((0..1 + random.below(6)).map(|_| run(random, 128)).collect())],
++        // Blocks the Mac may have in its cache only, a hole in them, and a
++        // write of less than a block into the hole. No flush in between.
++        6..8 => {
++            // Three blocks long, so there is a whole one in it.
++            let len = 3 * SECTORS_PER_BLOCK + random.below(64);
++            let at = random.below(sectors - len);
++            let hole = at.next_multiple_of(SECTORS_PER_BLOCK) + random.below(SECTORS_PER_BLOCK - 2);
++            let short = 1 + random.below(2);
++            vec![Step::Write(at, random.bytes(len)), Step::Discard(vec![(at, len)]), Step::Write(hole, random.bytes(short))]
++        }
++        8 => {
++            let (at, len) = run(random, 64);
++            vec![Step::Read(at, len)]
++        }
++        _ => vec![Step::Flush],
++    }
++}
++
++/// Does `step` to `model`, and gives the sectors it may have changed. Goes
++/// block by block, on purpose not the way the engine rounds.
++fn model(model: &mut [u8], step: &Step) -> Vec<u64> {
++    match step {
++        Step::Write(at, bytes) => {
++            let from = (at * SECTOR) as usize;
++            model[from..from + bytes.len()].copy_from_slice(bytes);
++            (*at..at + bytes.len() as u64 / SECTOR).collect()
++        }
++        Step::Discard(ranges) => {
++            let mut changed = Vec::new();
++            for (at, len) in ranges {
++                for block in 0..model.len() as u64 / BLOCK {
++                    let mut sectors = block * SECTORS_PER_BLOCK..(block + 1) * SECTORS_PER_BLOCK;
++                    if sectors.all(|sector| (*at..at + len).contains(&sector)) {
++                        model[(block * BLOCK) as usize..((block + 1) * BLOCK) as usize].fill(0);
++                        changed.extend(block * SECTORS_PER_BLOCK..(block + 1) * SECTORS_PER_BLOCK);
++                    }
++                }
++            }
++            changed
++        }
++        Step::Read(..) | Step::Flush => Vec::new(),
++    }
++}
++
++/// The device on a data disk, as Android has it.
++struct Guest {
++    block: Block,
++    memory: Arc<GuestMemory>,
++    /// The first sector of userdata.
++    start: u64,
++}
++
++impl Guest {
++    fn new(path: &Path, punch: discard::Punch) -> Guest {
++        let (disk, start) = userdata_disk(path, false);
++        assert_eq!(u64::from(disk.userdata().unwrap().discard_block), BLOCK);
++        Guest::on(Box::new(disk), start, punch)
++    }
++
++    fn on(disk: Box<dyn Disk>, start: u64, punch: discard::Punch) -> Guest {
++        let memory = Arc::new(GuestMemory::new(GuestRegion::new(RAM, 1 << 20).unwrap()));
++        let mut block = Block::new(disk, "test").on_discard(punch);
++        block.activate(memory.clone(), vec![Ring::queue()], Interrupt::new(|_| {}), F_DISCARD);
++        Guest { block, memory, start }
++    }
++
++    fn run(&self, kind: u32, sector: u64, data: Vec<Descriptor>) -> u8 {
++        run(&self.block, &self.memory, kind, sector, data).0
++    }
++
++    fn write(&self, at: u64, bytes: &[u8]) -> u8 {
++        self.memory.write(DATA, bytes);
++        self.run(T_OUT, self.start + at, vec![readable(DATA, bytes.len() as u32)])
++    }
++
++    fn read(&self, at: u64, sectors: u64) -> Vec<u8> {
++        let mut bytes = vec![0; (sectors * SECTOR) as usize];
++        assert_eq!(self.run(T_IN, self.start + at, vec![writable(DATA, bytes.len() as u32)]), S_OK);
++        self.memory.read(DATA, &mut bytes);
++        bytes
++    }
++
++    fn discard(&self, ranges: &[(u64, u64)]) -> u8 {
++        for (i, (at, len)) in ranges.iter().enumerate() {
++            self.memory.write(LIST + i as u64 * 16, &range(self.start + at, *len as u32, 0));
++        }
++        self.run(T_DISCARD, 0, vec![readable(LIST, ranges.len() as u32 * 16)])
++    }
++
++    /// Does `step`. A read has to find what `expected` has.
++    fn does(&self, step: &Step, expected: Option<&[u8]>) {
++        match step {
++            Step::Write(at, bytes) => assert_eq!(self.write(*at, bytes), S_OK),
++            Step::Discard(ranges) => assert_eq!(self.discard(ranges), S_OK),
++            Step::Flush => assert_eq!(self.run(T_FLUSH, 0, vec![]), S_OK),
++            Step::Read(at, len) => {
++                let found = self.read(*at, *len);
++                if let Some(expected) = expected {
++                    assert!(found == expected[(at * SECTOR) as usize..((at + len) * SECTOR) as usize], "read {len} at {at}");
++                }
++            }
++        }
++    }
++}
++
++fn pattern(len: usize) -> Vec<u8> {
++    (0..len).map(|i| (i % 251 + 1) as u8).collect()
++}
++
++/// Random steps on the disk at `path`, compared with a model all along.
++fn compare(path: &Path, seed: u64, rounds: u32, mut also: impl FnMut()) {
++    let mut expected = fs::read(path).unwrap();
++    let sectors = expected.len() as u64 / SECTOR;
++    let guest = Guest::new(path, discard::punch);
++    let punched = STATS.punched_bytes.load(Ordering::Relaxed);
++    let mut random = Random::new(seed);
++    for round in 0..rounds {
++        for step in next(&mut random, sectors) {
++            guest.does(&step, Some(&expected));
++            model(&mut expected, &step);
++        }
++        if round % 100 == 99 {
++            assert!(fs::read(path).unwrap() == expected, "seed {seed}, round {round}");
++            also();
++        }
++    }
++    assert!(STATS.punched_bytes.load(Ordering::Relaxed) > punched);
++    drop(guest);
++    assert!(fs::read(path).unwrap() == expected, "seed {seed}, opened again");
++    assert_eq!(fs::read(path.with_file_name("metadata")).unwrap(), [9; 4096]);
++}
++
++#[test]
++fn random_punches_match_a_model() {
++    let _timed = timed("the model");
++    let dir = folder("punch-model");
++    fs::write(dir.join("metadata"), [9; 4096]).unwrap();
++    // The second one ends within a sector.
++    for (seed, len) in [(1, 4 << 20), (2, (4 << 20) + 4609)] {
++        let path = dir.join(format!("data-{seed}"));
++        fs::write(&path, pattern(len)).unwrap();
++        compare(&path, seed, 2500, || {});
++    }
++    fs::remove_dir_all(dir).unwrap();
++}
++
++#[test]
++fn random_punches_in_a_clone_never_reach_the_original() {
++    use std::os::unix::ffi::OsStrExt;
++    let _timed = timed("the clone");
++    let dir = folder("punch-clone");
++    fs::write(dir.join("metadata"), [9; 4096]).unwrap();
++    let (old, new) = (dir.join("old"), dir.join("new"));
++    fs::write(&old, pattern(4 << 20)).unwrap();
++    // The one from before an update has holes of its own.
++    compare(&old, 3, 500, || {});
++    let kept = fs::read(&old).unwrap();
++    let c_path = |path: &Path| std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
++    // SAFETY: both NUL-terminated paths live through clonefile.
++    let result = unsafe { libc::clonefile(c_path(&old).as_ptr(), c_path(&new).as_ptr(), 0) };
++    assert_eq!(result, 0, "clonefile: {}", io::Error::last_os_error());
++    // Every byte of it, which says more than a hash.
++    compare(&new, 4, 2000, || assert!(fs::read(&old).unwrap() == kept, "the original changed"));
++    fs::remove_file(new).unwrap();
++    assert!(fs::read(&old).unwrap() == kept);
++    fs::remove_dir_all(dir).unwrap();
++}
++
++const JOB: &str = "AVO_PUNCH_JOB";
++
++/// This test program again, for one job of `child`.
++fn spawn(job: &str) -> std::process::Child {
++    let name = format!("{}::child", module_path!().split_once("::").unwrap().1);
++    Command::new(std::env::current_exe().unwrap())
++        .args([&name, "--exact", "--nocapture", "--test-threads=1"])
++        .env(JOB, job)
++        .stdout(Stdio::null())
++        .stderr(Stdio::piped())
++        .spawn()
++        .unwrap()
++}
++
++/// Not a test. The two below run it in a process of its own.
++#[test]
++fn child() {
++    let Ok(job) = std::env::var(JOB) else { return };
++    match job.split_once(' ').unwrap() {
++        ("log", path) => fail_in_every_way(Path::new(path)),
++        (seed, path) => {
++            let guest = Guest::new(Path::new(path), discard::punch);
++            let sectors = fs::metadata(path).unwrap().len() / SECTOR;
++            let mut random = Random::new(seed.parse().unwrap());
++            let mut done = 0;
++            // Until the parent kills it, or is gone itself.
++            loop {
++                for step in next(&mut random, sectors) {
++                    guest.does(&step, None);
++                    done += 1;
++                    // One write: `writeln!` makes several, and a kill can
++                    // come between them.
++                    io::stderr().write_all(format!("done {done}\n").as_bytes()).unwrap();
++                }
++            }
++        }
++    }
++}
++
++/// The next step that the child says is done. A last line without its end is
++/// no report: `done 12` may be the start of `done 123`.
++fn next_report(lines: &mut impl BufRead) -> Option<u64> {
++    loop {
++        let mut line = String::new();
++        lines.read_line(&mut line).unwrap();
++        if let Some(done) = line.strip_suffix('\n')?.strip_prefix("done ") {
++            return Some(done.parse().unwrap());
++        }
++    }
++}
++
++#[test]
++fn a_report_cut_short_by_a_kill_does_not_count() {
++    let reports = |mut log: &[u8]| std::iter::from_fn(|| next_report(&mut log)).collect::<Vec<_>>();
++    assert_eq!(reports(b"running 1 test\ndone 1\ndone 12\n"), [1, 12]);
++    for cut in ["", "d", "done ", "done 1", "done 13"] {
++        assert_eq!(reports(format!("done 1\ndone 12\n{cut}").as_bytes()), [1, 12], "{cut:?}");
++    }
++}
++
++/// Every request that got its answer is there after the process was killed,
++/// also without a flush. This is about the engine and the kernel: it passes
++/// with flushes that do nothing.
++#[test]
++fn a_killed_process_leaves_every_answered_request() {
++    let _timed = timed("the kills");
++    let dir = folder("punch-kill");
++    let path = dir.join("data");
++    fs::write(dir.join("metadata"), [9; 4096]).unwrap();
++    fs::write(&path, pattern(4 << 20)).unwrap();
++    let sectors = (4 << 20) / SECTOR;
++    let mut when = Random::new(99);
++    for seed in 100..125 {
++        let mut now = fs::read(&path).unwrap();
++        let mut child = spawn(&format!("{seed} {}", path.display()));
++        let mut lines = BufReader::new(child.stderr.take().unwrap());
++        // Once some steps are through, at any moment after that.
++        let mut answered = 0;
++        for _ in 0..1 + when.below(150) {
++            answered = next_report(&mut lines).expect("the child goes on until it is killed");
++        }
++        std::thread::sleep(Duration::from_micros(when.below(20_000)));
++        child.kill().unwrap();
++        while let Some(done) = next_report(&mut lines) {
++            answered = done;
++        }
++        child.wait().unwrap();
++
++        // All of what it reported counts. It may have been in the middle of
++        // one more step: a sector of that is as before it or as
++        // after it, and nothing else.
++        let mut random = Random::new(seed);
++        let mut steps = std::iter::from_fn(|| Some(next(&mut random, sectors))).flatten();
++        for step in steps.by_ref().take(answered as usize) {
++            model(&mut now, &step);
++        }
++        let sector_of = |bytes: &[u8], sector: u64| bytes[(sector * SECTOR) as usize..][..SECTOR as usize].to_vec();
++        let mut after = now.clone();
++        let touched = model(&mut after, &steps.next().unwrap());
++        // Through a disk that is opened again, as the next start does.
++        let guest = Guest::new(&path, discard::punch);
++        for sector in 0..sectors {
++            let found = guest.read(sector, 1);
++            assert!(
++                found == sector_of(&now, sector) || touched.contains(&sector) && found == sector_of(&after, sector),
++                "seed {seed}: sector {sector} after {answered} steps"
++            );
++        }
++    }
++    assert_eq!(fs::read(dir.join("metadata")).unwrap(), [9; 4096]);
++    fs::remove_dir_all(dir).unwrap();
++}
++
++/// A disk whose writes fail with an error, or 0 for none.
++struct Failing {
++    disk: CompositeDisk,
++    error: Arc<AtomicI32>,
++    tries: Arc<AtomicU32>,
++}
++
++impl Disk for Failing {
++    fn userdata(&self) -> Option<&Partition> {
++        self.disk.userdata()
++    }
++    fn size(&self) -> u64 {
++        self.disk.size()
++    }
++    fn read_only(&self) -> bool {
++        false
++    }
++    fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<()> {
++        self.disk.read_at(buf, offset)
++    }
++    fn write_at(&self, buf: &[u8], offset: u64) -> io::Result<()> {
++        self.tries.fetch_add(1, Ordering::SeqCst);
++        match self.error.load(Ordering::SeqCst) {
++            0 => self.disk.write_at(buf, offset),
++            code => Err(io::Error::from_raw_os_error(code)),
++        }
++    }
++    fn flush(&self) -> io::Result<()> {
++        self.disk.flush()
++    }
++}
++
++// A `Punch` has no state of its own. Only `answers` uses these, in one test
++// and in a process of its own.
++static ANSWER: AtomicI32 = AtomicI32::new(0);
++static ASKED: AtomicU32 = AtomicU32::new(0);
++
++fn answer(_: &File, _: i64, _: i64) -> io::Result<()> {
++    ASKED.fetch_add(1, Ordering::SeqCst);
++    Err(io::Error::from_raw_os_error(ANSWER.load(Ordering::SeqCst)))
++}
++
++/// What three discards of the third block get if the Mac answers `code`, and
++/// how often it was asked.
++fn answers(guest: &Guest, code: i32) -> ([u8; 3], u32) {
++    ANSWER.store(code, Ordering::SeqCst);
++    ASKED.store(0, Ordering::SeqCst);
++    let got = [(); 3].map(|_| guest.discard(&[(2 * SECTORS_PER_BLOCK, SECTORS_PER_BLOCK)]));
++    (got, ASKED.load(Ordering::SeqCst))
++}
++
++#[test]
++fn a_volume_that_cannot_punch_is_asked_once() {
++    let _timed = timed("the unsupported errors");
++    let dir = folder("punch-never");
++    let path = dir.join("data");
++    fs::write(dir.join("metadata"), [9; 4096]).unwrap();
++    fs::write(&path, pattern(1 << 20)).unwrap();
++    for code in [libc::EINVAL, libc::EIO, libc::EINTR, libc::ENOSPC] {
++        let guest = Guest::new(&path, answer);
++        assert_eq!(answers(&guest, code), ([S_IOERR; 3], 3), "error {code} stays one");
++        assert!(!guest.block.shared.cannot_punch.load(Ordering::Relaxed));
++    }
++    for code in [libc::ENOTSUP, libc::EOPNOTSUPP, libc::ENOTTY, libc::ENODEV] {
++        let guest = Guest::new(&path, answer);
++        assert_eq!(answers(&guest, code), ([S_OK; 3], 1), "error {code}");
++        assert_eq!(STATS.punch_unsupported.load(Ordering::Relaxed), 1);
++        // Still a disk, and still strict about what it is asked.
++        assert_eq!(guest.write(0, &[5; 512]), S_OK);
++        assert_eq!(guest.run(T_FLUSH, 0, vec![]), S_OK);
++        assert_eq!(guest.discard(&[(1 << 40, 8)]), S_IOERR);
++    }
++    let mut expected = pattern(1 << 20);
++    expected[..512].fill(5);
++    assert!(fs::read(&path).unwrap() == expected);
++    fs::remove_dir_all(dir).unwrap();
++}
++
++#[test]
++fn a_request_is_timed_with_all_its_parts() {
++    let dir = folder("punch-time");
++    let path = dir.join("data");
++    fs::write(dir.join("metadata"), [9; 4096]).unwrap();
++    fs::write(&path, pattern(1 << 20)).unwrap();
++    let guest = Guest::new(&path, |_, _, _| {
++        std::thread::sleep(Duration::from_millis(2));
++        Ok(())
++    });
++    let before = STATS.punch_us.load(Ordering::Relaxed);
++    for _ in 0..2 {
++        assert_eq!(guest.discard(&[(0, 8), (16, 8), (32, 8)]), S_OK);
++    }
++    // Other tests count here too. Whichever request was the longest, the
++    // total has at least one of these two on top of it.
++    let longest = STATS.punch_max_us.load(Ordering::Relaxed);
++    let total = STATS.punch_us.load(Ordering::Relaxed);
++    assert!(longest >= 6000, "{longest}");
++    assert!(total >= before + 12_000, "{total}");
++    assert!(total >= longest + 6000, "the longest is not the total: {longest} of {total}");
++    fs::remove_dir_all(dir).unwrap();
++}
++
++/// For the log: a volume that cannot punch, then one that fails punches and
++/// writes in turn.
++fn fail_in_every_way(path: &Path) {
++    answers(&Guest::new(path, answer), libc::ENOTSUP);
++    let (disk, start) = userdata_disk(path, false);
++    let error = Arc::new(AtomicI32::new(libc::EIO));
++    let guest = Guest::on(Box::new(Failing { disk, error, tries: Arc::default() }), start, answer);
++    answers(&guest, libc::EIO);
++    assert_eq!(guest.write(0, &[5; 512]), S_IOERR);
++    answers(&guest, libc::EIO);
++    assert_eq!(guest.write(0, &[5; 512]), S_IOERR);
++}
++
++#[test]
++fn failed_punches_and_failed_writes_do_not_hide_each_other() {
++    let _timed = timed("the log");
++    let dir = folder("punch-log");
++    let path = dir.join("data");
++    fs::write(dir.join("metadata"), [9; 4096]).unwrap();
++    fs::write(&path, pattern(1 << 20)).unwrap();
++    let output = spawn(&format!("log {}", path.display())).wait_with_output().unwrap();
++    let log = String::from_utf8(output.stderr).unwrap();
++    assert!(output.status.success(), "{log}");
++    let lines: Vec<_> = log.lines().filter(|line| line.starts_with("[vmm] disk:")).collect();
++    assert_eq!(lines.len(), 3, "{log}");
++    assert!(lines[0].contains("this volume cannot take back free space"), "{log}");
++    assert!(lines[1].contains("giving back 4096 bytes of userdata.img at 8192 failed"), "{log}");
++    assert!(lines[2].contains("a write at"), "{log}");
++    fs::remove_dir_all(dir).unwrap();
++}
++
++/// The longest that one `hdiutil` may take. It needs a few seconds.
++const HDIUTIL_LIMIT: Duration = Duration::from_secs(60);
++
++/// Runs `command`, and after `limit` ends it with everything it started.
++/// Its messages go to a file and not a pipe: something it leaves running
++/// may hold a pipe open, and nobody waits for that.
++fn bounded(command: &mut Command, limit: Duration) -> Result<(), String> {
++    use std::os::unix::process::CommandExt;
++    static NEXT: AtomicU32 = AtomicU32::new(0);
++    let name = format!("avo-messages-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
++    let path = std::env::temp_dir().join(name);
++    let messages = File::create_new(&path).unwrap();
++    let mut child = command.process_group(0).stdin(Stdio::null()).stdout(Stdio::null()).stderr(messages).spawn().unwrap();
++    let began = Instant::now();
++    let status = loop {
++        if let Some(status) = child.try_wait().unwrap() {
++            break Some(status);
++        }
++        if began.elapsed() > limit {
++            // SAFETY: the child leads this group and is not waited for yet,
++            // so the number is still its own.
++            unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
++            child.wait().unwrap();
++            break None;
++        }
++        std::thread::sleep(Duration::from_millis(20));
++    };
++    let error = String::from_utf8_lossy(&fs::read(&path).unwrap()).into_owned();
++    fs::remove_file(&path).unwrap();
++    match status {
++        Some(status) if status.success() => Ok(()),
++        Some(status) => Err(format!("{command:?}: {status}: {error}")),
++        None => Err(format!("{command:?} took longer than {limit:?}: {error}")),
++    }
++}
++
++/// A folder that a volume may be mounted on. Made before the volume is, so
++/// that no way out of a test leaves the volume behind.
++struct MountPoint {
++    path: PathBuf,
++    /// `hdiutil`, or for a detach that fails something else.
++    tool: &'static str,
++}
++
++impl MountPoint {
++    fn new(path: PathBuf) -> MountPoint {
++        fs::create_dir(&path).unwrap();
++        MountPoint { path, tool: "/usr/bin/hdiutil" }
++    }
++
++    fn hdiutil(&self, arguments: &[&str], paths: &[&Path]) -> Result<(), String> {
++        bounded(Command::new(self.tool).args(arguments).args(paths), HDIUTIL_LIMIT)
++    }
++
++    /// Also true if nobody can tell. This runs while a test panics too.
++    fn mounted(&self) -> bool {
++        let volume = |path: &Path| fs::metadata(path).map(|found| found.dev()).ok();
++        let (here, around) = (volume(&self.path), self.path.parent().and_then(volume));
++        here.is_none() || here != around
++    }
++
++    /// Ok only once nothing is mounted here any more.
++    fn detach(&self) -> Result<(), String> {
++        if self.mounted() {
++            self.hdiutil(&["detach", "-force", "-quiet"], &[&self.path])?;
++        }
++        if self.mounted() { Err(format!("{} is still mounted", self.path.display())) } else { Ok(()) }
++    }
++}
++
++impl Drop for MountPoint {
++    fn drop(&mut self) {
++        if let Err(error) = self.detach() {
++            let _ = writeln!(io::stderr(), "[punch tests] {error}");
++        }
++    }
++}
++
++#[test]
++fn a_command_that_hangs_is_ended_with_all_it_started() {
++    let dir = folder("punch-bounded");
++    let shell = |script: &str| {
++        let mut command = Command::new("/bin/sh");
++        command.args(["-c", script, "sh"]).arg(dir.join("late"));
++        command
++    };
++    let began = Instant::now();
++    // The one that hangs is a child of the child, and holds its messages open.
++    let error = bounded(&mut shell("(sleep 1; echo late > \"$1\"; sleep 30) & wait"), Duration::from_millis(200)).unwrap_err();
++    assert!(error.contains("took longer than") && began.elapsed() < Duration::from_secs(10), "{error}");
++    // One that is left running does not keep a command that has ended, as
++    // `hdiutil attach` may leave what serves the image.
++    let began = Instant::now();
++    assert_eq!(bounded(&mut shell("sleep 20 & exit 0"), HDIUTIL_LIMIT), Ok(()));
++    assert!(began.elapsed() < Duration::from_secs(10));
++    assert!(bounded(&mut shell("echo no >&2; exit 3"), HDIUTIL_LIMIT).unwrap_err().contains("no"));
++    std::thread::sleep(Duration::from_millis(1500));
++    assert!(!dir.join("late").exists(), "what it started went on");
++    fs::remove_dir_all(dir).unwrap();
++}
++
++/// What macOS really answers for a volume that cannot punch: exFAT, in a
++/// disk image.
++#[test]
++fn an_exfat_volume_gives_nothing_back() {
++    let _timed = timed("exFAT");
++    let dir = folder("punch-exfat");
++    let image = dir.join("image.dmg");
++    let mut volume = MountPoint::new(dir.join("volume"));
++    volume.hdiutil(&["create", "-quiet", "-size", "32m", "-fs", "ExFAT", "-volname", "PUNCH"], &[&image]).unwrap();
++    volume.hdiutil(&["attach", "-quiet", "-nobrowse", "-mountpoint"], &[&volume.path, &image]).unwrap();
++    assert!(volume.mounted());
++    let path = volume.path.join("data");
++    let bytes = pattern(4 << 20);
++    fs::write(volume.path.join("metadata"), [9; 4096]).unwrap();
++    fs::write(&path, &bytes).unwrap();
++    let (disk, start) = userdata_disk(&path, false);
++    let length = disk.userdata().unwrap().discard_block as i64;
++    let error = discard::punch(&File::options().write(true).open(&path).unwrap(), 0, length).unwrap_err();
++    let _ = writeln!(io::stderr(), "[punch tests] exFAT answers {error}");
++    assert!(discard::unsupported(&error), "{error}");
++    let guest = Guest::on(Box::new(disk), start, discard::punch);
++    assert_eq!(guest.discard(&[(0, bytes.len() as u64 / SECTOR)]), S_OK);
++    assert!(guest.block.shared.cannot_punch.load(Ordering::Relaxed));
++    assert!(fs::read(&path).unwrap() == bytes);
++    drop(guest);
++    // The folder goes only once the volume has. A detach that fails says so,
++    // and so does one that only claims to have worked.
++    for tool in ["/usr/bin/false", "/usr/bin/true"] {
++        volume.tool = tool;
++        assert!(volume.detach().is_err() && volume.mounted(), "{tool}");
++    }
++    volume.tool = "/usr/bin/hdiutil";
++    volume.detach().unwrap();
++    drop(volume);
++    fs::remove_dir_all(dir).unwrap();
++}
++
++#[test]
++fn a_discard_waits_behind_a_write_that_has_no_room() {
++    static PUNCHED: AtomicU32 = AtomicU32::new(0);
++    let _timed = timed("the full disk");
++    let dir = folder("punch-full");
++    let path = dir.join("data");
++    let mut expected = pattern(1 << 20);
++    fs::write(dir.join("metadata"), [9; 4096]).unwrap();
++    fs::write(&path, &expected).unwrap();
++    let (disk, start) = userdata_disk(&path, false);
++    let (error, tries) = (Arc::new(AtomicI32::new(libc::ENOSPC)), Arc::new(AtomicU32::new(0)));
++    let mut guest = Guest::on(Box::new(Failing { disk, error: error.clone(), tries: tries.clone() }), start, |file, offset, length| {
++        PUNCHED.fetch_add(1, Ordering::SeqCst);
++        discard::punch(file, offset, length)
++    });
++    guest.memory.write(LIST, &range(start, SECTORS_PER_BLOCK as u32, 0));
++    guest.memory.write(DATA, &[7; 512]);
++    guest.memory.write(DATA + 0x1000, &[8; 512]);
++    let mut ring = Ring { next_descriptor: 0, next_available: 0 };
++    let requests = [
++        ring.publish(&guest.memory, RAM + 0x30000, T_OUT, start, readable(DATA, 512)),
++        ring.publish(&guest.memory, RAM + 0x31000, T_DISCARD, 0, readable(LIST, 16)),
++        ring.publish(&guest.memory, RAM + 0x32000, T_OUT, start + 1, readable(DATA + 0x1000, 512)),
++    ];
++    guest.block.notify(0);
++    // The discard would make room, and still waits its turn.
++    assert!(eventually(|| tries.load(Ordering::SeqCst) >= 3));
++    assert_eq!((PUNCHED.load(Ordering::SeqCst), Ring::used(&guest.memory).len()), (0, 0));
++    error.store(0, Ordering::SeqCst);
++    assert!(eventually(|| Ring::used(&guest.memory).len() == 3));
++    assert_eq!(Ring::used(&guest.memory), requests);
++    // The write before it is gone, and the one after it is there.
++    expected[..BLOCK as usize].fill(0);
++    expected[512..1024].fill(8);
++    assert!(fs::read(&path).unwrap() == expected);
++    fs::remove_dir_all(dir).unwrap();
++}
