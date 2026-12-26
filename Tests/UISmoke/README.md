@@ -372,6 +372,10 @@ from one trace, including input on the wrong display.
   targets on the canvas and removes Tap and all seven macro handles. The
   saved file stays unchanged. Focus returns to **Starting Layout…** after
   each dismissal. One Command-Z restores Tap and all four macros.
+* Before undoing the layout, the driver selects **Button 1** and chooses
+  **Game > Align Controls > Match Row With > Button 2**. It reads both marker
+  centers before and after the command. Only Button 1’s row may change,
+  and it must match Button 2’s. Command-Z restores both positions.
 * On the second boot, Apple and Berry are in Games. Lime and Plum are in
   Other. The driver checks every app name after excluding known controls.
   It logs the static text, groups and headings on the Applications page once
