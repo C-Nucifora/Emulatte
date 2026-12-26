@@ -17,7 +17,8 @@
               + #"{"package":"com.example.notes","activity":".Scan","label":"Scan"}]}"#)
         },
         test: { client in
-          let (sdk, apps) = try await client.list()
+          let (sdk, apps, installPrompt) = try await client.list()
+          #expect(!installPrompt)
           #expect(sdk == 37)
           let expected = [
             GuestApp(
