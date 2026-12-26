@@ -139,6 +139,8 @@ In SuperTuxKart, choose **Game > Edit Game Controls…**. Check that the blank c
 
 With the mapping on, click a text field in the game and type the bound key. It should type. Leave the field and check that the key touches again.
 
+Give two tap controls the same key. Check that both markers show a warning triangle and VoiceOver announces the warning. Change one key and check that both warnings disappear.
+
 Move and resize the editor. Change a label and check that the close button shows a dot. Save and check that the dot disappears. Close the editor and reopen it. Check that its size and position match.
 
 Change a control and close the editor. Check that **Discard** appears as a destructive action. Click **Cancel** and check that the edit remains.
