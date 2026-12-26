@@ -443,7 +443,6 @@ public struct InstanceStore: Sendable {
   /// A live instance or a second copy can still use the same Mac preferences.
   /// Check again under Manager.lock, even if the list looked empty earlier.
   private func sharesPreferences(_ entry: InstanceEntry) throws -> Bool {
-    guard entry.setAside != nil else { return false }
     let names = try FileManager.default.contentsOfDirectory(atPath: root.path)
     for name in names where name != entry.folder.lastPathComponent {
       guard InstanceFolderName(name)?.id == entry.originalID else { continue }
