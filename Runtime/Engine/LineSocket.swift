@@ -56,11 +56,15 @@ final class LineSocket: Sendable {
   }
 
   /// Queues a line without waiting. Lines go out in the order of the calls.
-  /// Does nothing once the connection has ended.
-  func send(_ line: String) {
+  /// Does nothing once the connection has ended. `onSent` runs once the line no
+  /// longer waits here.
+  func send(_ line: String, onSent: (@Sendable () -> Void)? = nil) {
     end.withLock { end in
       guard end == nil else { return }
-      writes.async { self.write(Array("\(line)\n".utf8)) }
+      writes.async {
+        self.write(Array("\(line)\n".utf8))
+        onSent?()
+      }
     }
   }
 
