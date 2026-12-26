@@ -142,7 +142,7 @@ or keyboard cancels permission. A mouse click still works independently.
 | hint, help, state | Placeholder, help and value description |
 | checked, expanded, selected, enabled | Numeric value 0, 1 or 2, expansion, selection and enabled state |
 | selection | UTF-16 offsets converted to a location and length |
-| text navigation | Lines end at explicit newlines. The visible range covers the supplied text. Every valid range uses the element frame because Android sends no character positions. |
+| text navigation | Lines end at explicit newlines. Android sends the control frame but no visible character range or character bounds, so the bridge omits both text geometry attributes. |
 | click, longClick, increment, decrement | AXPress, AXShowMenu, AXIncrement, AXDecrement |
 | focus, a11yFocus | Keyboard focus and AXScrollToVisible respectively. Neither cursor action grants typing. |
 | scroll actions | Page actions and named custom actions for VoiceOver |

@@ -246,15 +246,14 @@ final class AndroidElement: NSAccessibilityElement {
     return accessibilityLine(for: selection.location)
   }
 
+  // Android supplies neither the text viewport nor character bounds. AppKit
+  // documents no unknown result for either method. Deny both selectors below
+  // and return no characters or area if called directly.
   override func accessibilityVisibleCharacterRange() -> NSRange {
-    guard let text = textValue else { return NSRange(location: NSNotFound, length: 0) }
-    return NSRange(location: 0, length: text.utf16.count)
+    NSRange(location: NSNotFound, length: 0)
   }
 
-  override func accessibilityFrame(for range: NSRange) -> NSRect {
-    guard textValue != nil, valid(range) else { return .zero }
-    return accessibilityFrame()
-  }
+  override func accessibilityFrame(for range: NSRange) -> NSRect { .zero }
 
   override func accessibilitySelectedTextRange() -> NSRange {
     guard let ends = cached?.selection, ends.count == 2,
@@ -402,6 +401,7 @@ final class AndroidElement: NSAccessibilityElement {
     case "isAccessibilityExpanded": return cached?.expanded != nil
     // A web dialog can be nonmodal. The guest doesn't report modality.
     case "isAccessibilityModal": return false
+    case "accessibilityVisibleCharacterRange", "accessibilityFrameForRange:": return false
     default: return super.isAccessibilitySelectorAllowed(selector)
     }
   }

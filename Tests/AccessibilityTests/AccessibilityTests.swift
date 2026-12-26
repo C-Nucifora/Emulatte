@@ -433,7 +433,7 @@ struct AccessibilityTests {
        "value":"📖\r\n\nab\n","selection":[5,5]}
       """#))
     let text = try #require(tree.roots.first as? AndroidElement)
-    #expect(text.accessibilityVisibleCharacterRange() == NSRange(location: 0, length: 8))
+    #expect(text.accessibilityNumberOfCharacters() == 8)
     #expect(text.accessibilityLine(for: 1) == 0)
     #expect(text.accessibilityLine(for: 3) == 0)
     #expect(text.accessibilityLine(for: 4) == 1)
@@ -444,8 +444,6 @@ struct AccessibilityTests {
     #expect(text.accessibilityRange(forLine: 3) == NSRange(location: 8, length: 0))
     let line = text.accessibilityRange(forLine: 2)
     #expect(text.accessibilityString(for: line) == "ab\n")
-    #expect(text.accessibilityFrame(for: line) == text.accessibilityFrame())
-    #expect(text.accessibilityFrame(for: NSRange(location: 1, length: Int.max)) == .zero)
     #expect(text.accessibilityLine(for: -1) == NSNotFound)
     #expect(text.accessibilityLine(for: 9) == NSNotFound)
     #expect(text.accessibilityRange(forLine: 4).location == NSNotFound)
@@ -505,6 +503,23 @@ struct AccessibilityTests {
     #expect(!dialog.isAccessibilitySelectorAllowed(modal))
     #expect(scroll.accessibilityContents() == nil)
     #expect(tabs.accessibilityTabs() == nil)
+  }
+
+  @Test func omitsUnknownTextGeometryWhileKeepingTheControlFrame() throws {
+    let tree = makeTree()
+    tree.apply(try snapshot(#"""
+      {"id":1,"role":"textArea","bounds":[0,0,80,20],"children":[],
+       "value":"One\nTwo\nThree\nFour","selection":[8,8],"actions":["scrollUp","scrollDown"]}
+      """#))
+    let text = try #require(tree.roots.first as? AndroidElement)
+    for name in ["accessibilityVisibleCharacterRange", "accessibilityFrameForRange:"] {
+      #expect(!text.isAccessibilitySelectorAllowed(NSSelectorFromString(name)))
+    }
+    #expect(text.accessibilityVisibleCharacterRange() == NSRange(location: NSNotFound, length: 0))
+    #expect(text.accessibilityFrame(for: NSRange(location: 8, length: 5)) == .zero)
+    #expect(text.accessibilityFrame(for: NSRange(location: 1, length: Int.max)) == .zero)
+    #expect(!text.accessibilityFrame().isEmpty)
+    #expect(text.accessibilityInsertionPointLineNumber() == 2)
   }
 
   @Test func mapsTablesRangesAndState() throws {
