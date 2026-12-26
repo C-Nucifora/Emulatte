@@ -85,7 +85,7 @@ final class ControlsEditorWindow: NSObject, NSWindowDelegate, NSMenuItemValidati
       alert.informativeText = "Discard removes the unsaved changes."
       alert.addButton(withTitle: "Save")
       alert.addButton(withTitle: "Cancel")
-      alert.addButton(withTitle: "Discard")
+      alert.addButton(withTitle: "Discard").hasDestructiveAction = true
       switch alert.runModal() {
       case .alertFirstButtonReturn: model.save()
       case .alertThirdButtonReturn: model.revert()
