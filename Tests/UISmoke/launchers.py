@@ -181,7 +181,8 @@ def walk(driver, program, output, home, stack):
     ask_to_replace("first", "Android 2")
     launch("other", first, LIME)
     ask_to_replace("other", "Android 2", "Lime")
-    tool("press", running["first"].pid, "Stop and Open")
+    # The question is a sheet of the waiting window.
+    tool("click", running["first"].pid, "Stop and Open")
     observe("The second instance stops", active, lambda name: name != second)
     running["first"].kill()
     ended("first")

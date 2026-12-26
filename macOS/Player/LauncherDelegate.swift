@@ -26,8 +26,6 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     case switching(to: UUID)
   }
   private var wakeReply: AsyncStream<Reply>.Continuation?
-  /// A question is on screen in place of the waiting window.
-  private var isAsking = false
   /// When the manager last heard a request. Time that the Mac sleeps doesn't count.
   private var lastHeard = SuspendingClock.now
   private var waitingText: NSTextField?
@@ -103,7 +101,7 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     // Keep validation cancellable even if the app list or display query stalls.
     let spinner = Task { [weak self] in
       do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
-      guard let self, self.controller == nil, !self.terminating, !self.isAsking else { return }
+      guard let self, self.controller == nil, !self.terminating else { return }
       self.showWaiting()
     }
     pending = Task { [self] in
@@ -201,7 +199,6 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
           try Task.checkCancellation()
           // From here on the manager sees to it, even if this launcher closes.
           request = RuntimeManager.WakeRequest(session: nil, replacing: boot)
-          showWaiting()
           reply = try await wake(request)
         case .overtaken(let news):
           try Task.checkCancellation()
@@ -219,21 +216,21 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     case overtaken(Reply)
   }
 
-  @MainActor private final class News { var reply: Reply? }
-
   /// Another launcher can bring this instance up, or the Android in the question
   /// can stop or restart. So keep asking the manager meanwhile, without consent
-  /// to stop anything, and close the question once it is out of date.
+  /// to stop anything, and close the question once it is out of date. A sheet
+  /// leaves the event loop alone, so that news arrives as it does without one.
   private func confirmReplacing(_ running: UUID, boot: UUID, with own: UUID) async -> Decision {
     let store = InstanceStore()
     let alert = Self.alert(
       LauncherText.replace(
         app: app.label, own: store.shownName(of: own), running: store.shownName(of: running)))
-    isAsking = true
-    defer { isAsking = false }
-    dismissWaiting()
-    let news = News()
-    let watch = Task {
+    showWaiting()
+    guard let waiting else { return .declined }
+    // The manager can quit during the question, and then this has to quit too.
+    alert.window.preventsApplicationTerminationWhenModal = false
+    NSApp.activate()
+    let watch = Task { () -> Reply? in
       let reply = try? await wake(
         RuntimeManager.WakeRequest(session: nil),
         ignoring: { reply in
@@ -244,37 +241,15 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
           default: false
           }
         })
-      guard let reply, !Task.isCancelled else { return }
-      news.reply = reply
-      Self.close(alert)
+      guard let reply, !Task.isCancelled else { return nil }
+      alert.endSheet()
+      return reply
     }
-    let agreed = await withCheckedContinuation { continuation in
-      RunLoop.main.perform {
-        MainActor.assumeIsolated {
-          // The news can come before the question.
-          continuation.resume(returning: news.reply == nil && Self.run(alert))
-        }
-      }
-    }
+    let response = await alert.beginSheetModal(for: waiting)
     watch.cancel()
     // It uses the same notifications as the next request.
-    await watch.value
-    if let reply = news.reply { return .overtaken(reply) }
-    return agreed ? .agreed : .declined
-  }
-
-  /// Ends the modal loop from outside its own buttons. AppKit notices that only
-  /// after another event.
-  private static func close(_ alert: NSAlert) {
-    guard NSApp.modalWindow === alert.window else { return }
-    NSApp.stopModal(withCode: .abort)
-    alert.window.orderOut(nil)
-    if let event = NSEvent.otherEvent(
-      with: .applicationDefined, location: .zero, modifierFlags: [], timestamp: 0,
-      windowNumber: 0, context: nil, subtype: 0, data1: 0, data2: 0)
-    {
-      NSApp.postEvent(event, atStart: true)
-    }
+    if let reply = await watch.value { return .overtaken(reply) }
+    return response == .alertFirstButtonReturn ? .agreed : .declined
   }
 
   private static func alert(_ question: LauncherText.Question) -> NSAlert {
