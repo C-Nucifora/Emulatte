@@ -449,6 +449,9 @@ case "reopen":
     let file = children(bar as! AXUIElement).first(where: { title($0) == "File" })
   else { fail("Cannot find the launcher's File menu at pid \(pid)") }
   let menu = openMenu(file)
+  let capture = ["Save Screenshot", "Copy Screenshot", "Start Recording"]
+  guard Set(children(menu).map(title)).isDisjoint(with: capture)
+  else { fail("Capture requires a source that removes private content") }
   guard let item = children(menu).first(where: { title($0) == "Reopen App" }),
     attribute(item, kAXEnabledAttribute) as? Bool == true,
     let trace = FileHandle(forReadingAtPath: args[4]), let offset = try? trace.seekToEnd(),
@@ -595,7 +598,7 @@ case "texts":
   }
   let found = appWindows(pid_t(args[2])!).flatMap(texts)
   print(String(decoding: try JSONEncoder().encode(found), as: UTF8.self))
-case "bar", "disabled":
+case "bar":
   // The titles in one menu of an app's menu bar. Empty until the app has built it.
   guard AXIsProcessTrusted() else { fail("Window smoke test requires Accessibility") }
   let app = AXUIElementCreateApplication(pid_t(args[2])!)
@@ -611,9 +614,7 @@ case "bar", "disabled":
     }),
     let list = children(menu).first
   {
-    titles = children(list).filter {
-      args[1] == "bar" || attribute($0, kAXEnabledAttribute) as? Bool == false
-    }.map(title)
+    titles = children(list).map(title)
   }
   print(String(decoding: try JSONEncoder().encode(titles), as: UTF8.self))
 case "quit":

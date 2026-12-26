@@ -54,6 +54,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
   var canToggleGameControls: Bool { canEditGameControls && controls.hasControls }
   var canShake: Bool { canEditGameControls && controls.canShake }
   var showsMetrics: Bool { status.showsRates }
+  var hasCaptureSource: Bool { frames.captureSource != nil }
   var canCapture: Bool {
     !closing && hasFrame && input.sourceSize != .zero && frames.captureSource != nil
   }
