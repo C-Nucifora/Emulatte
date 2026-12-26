@@ -46,7 +46,9 @@ func withVirtualSimulator(
 
     input.fileHandleForWriting.closeFile()
     // A cancelled test would stop iterating the stream before the child exits.
-    let status = try await bounded { await statuses.first { _ in true } }
+    let status = try await bounded(throughCancellation: true) {
+      await statuses.first { _ in true }
+    }
     if let failure { throw failure }
     try Task.checkCancellation()
     #expect(simulator.terminationReason == .exit)

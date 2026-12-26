@@ -257,7 +257,7 @@ struct ImageSourceTests {
       let (gate, release) = AsyncStream<Void>.makeStream()
       entered.yield(release)
       // The server ignores cancellation until the test releases its late error.
-      do { try await bounded { for await _ in gate {} } }
+      do { try await bounded(throughCancellation: true) { for await _ in gate {} } }
       catch { Issue.record(error) }
     }
 
