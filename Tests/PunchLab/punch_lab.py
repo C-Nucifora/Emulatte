@@ -801,8 +801,14 @@ class Lab:
         connection.sendall(line.encode() + b"\n")
         return connection
 
+    def mark(self):
+        """What was punched before the step that `stats` is about. The engine
+        counts from its start, and Android also discards while it boots."""
+        self.punched = self.disk_stats()["punched_bytes"]
+
     def stats(self):
-        """Discard may run after trim returns. Keep checking the live engine."""
+        """Discard may run after trim returns. Keep checking the live engine
+        until it has punched more than `mark` saw."""
         started = time.monotonic()
         deadline = started + 120
         while True:
@@ -810,10 +816,10 @@ class Lab:
             now = time.monotonic()
             waited = round(now - started, 3)
             self.note("punch check", wait_seconds=waited, **found)
-            if found["punched_bytes"]:
-                return dict(found, wait_seconds=waited)
+            if found["punched_bytes"] > self.punched:
+                return dict(found, wait_seconds=waited, punched_before=self.punched)
             if now >= deadline:
-                raise Failed(f"nothing was punched after {waited} seconds")
+                raise Failed(f"nothing more was punched after {waited} seconds")
             self.pause(min(5, deadline - now))
 
     def disk_stats(self):
@@ -836,6 +842,7 @@ class Lab:
 
     def churn(self):
         """Writes, deletes most of it, and puts kept files where others were."""
+        self.mark()
         half, small = self.args.churn_mib // 2, f"{self.guest}/small"
         self.sh(f"rm -rf {small}; mkdir {small}; i=0; while [ $i -lt {half // 4} ]; do "
                 f"head -c 4194304 /dev/urandom > {self.guest}/gone$i; head -c 65536 /dev/urandom > {small}/$i; "
@@ -923,6 +930,7 @@ class Lab:
                 raise Failed("no file was synced before the kill")
             self.boot()
             self.verify()
+            self.mark()
             self.sh(f"rm -f {self.guest}/run*")
             self.sums = {name: total for name, total in self.sums.items() if name.startswith("keep")}
             self.trim()

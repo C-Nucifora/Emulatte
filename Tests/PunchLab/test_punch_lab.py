@@ -519,6 +519,64 @@ class RecordTests(unittest.TestCase):
         self.assertTrue((photos / "one").exists())
 
 
+class PunchCheckTests(unittest.TestCase):
+    """The wait for discards that come later, with a clock that only `pause` moves."""
+
+    def wait(self, punched, before=0, errors=0):
+        """`punched` gives the counter at a time. Returns what `stats` says and when it looked."""
+        now, looks, lines = [1000.0], [], []
+        here = lab.Lab.__new__(lab.Lab)
+        here.punched, here.note = before, lambda what, **more: lines.append(more)
+
+        def pause(seconds):
+            now[0] += seconds
+
+        @contextlib.contextmanager
+        def control(command):
+            self.assertEqual(command, "stats")
+            looks.append(now[0] - 1000)
+            words = {"discards": 3, "punched_bytes": punched(looks[-1]), "punch_errors": errors, "punch_unsupported": 0,
+                     "punch_us": 1, "punch_max_us": 1}
+            connection = mock.Mock()
+            connection.makefile.return_value.__enter__ = lambda _: io.StringIO(
+                "ok " + " ".join(f"disk.{name}={value}" for name, value in words.items()) + "\n")
+            connection.makefile.return_value.__exit__ = lambda *_: None
+            yield connection
+        here.pause, here.control = pause, control
+        with mock.patch.object(lab.time, "monotonic", lambda: now[0]):
+            try:
+                return here.stats(), looks, lines
+            except lab.Failed as why:
+                return str(why), looks, lines
+
+    def test_a_punch_that_is_there_needs_no_wait(self):
+        found, looks, _ = self.wait(lambda at: 4096)
+        self.assertEqual((found["punched_bytes"], found["wait_seconds"], looks), (4096, 0, [0]))
+
+    def test_a_late_punch_is_waited_for(self):
+        found, looks, lines = self.wait(lambda at: 8192 if at >= 47 else 0)
+        self.assertEqual((found["wait_seconds"], looks), (50, list(range(0, 51, 5))))
+        self.assertEqual([line["wait_seconds"] for line in lines], looks, "each look is written down")
+
+    def test_the_last_look_is_at_120_seconds(self):
+        found, looks, _ = self.wait(lambda at: 1 if at >= 120 else 0)
+        self.assertEqual((found["wait_seconds"], looks[-1]), (120, 120))
+        for never in (lambda at: 0, lambda at: 1 if at > 120 else 0):
+            why, looks, _ = self.wait(never)
+            self.assertEqual((why, looks[-1]), ("nothing more was punched after 120.0 seconds", 120))
+
+    def test_what_was_punched_before_the_step_proves_nothing(self):
+        why, looks, _ = self.wait(lambda at: 4096, before=4096)
+        self.assertRegex(why, "nothing more was punched")
+        found, looks, _ = self.wait(lambda at: 4097 if at >= 5 else 4096, before=4096)
+        self.assertEqual((found["punched_before"], looks), (4096, [0, 5]))
+
+    def test_a_punch_error_fails_at_once(self):
+        why, looks, _ = self.wait(lambda at: 0, errors=1)
+        self.assertRegex(why, "punches failed")
+        self.assertEqual(looks, [0])
+
+
 class MeterTests(unittest.TestCase):
     def meter(self, *reports):
         """What it reads for each report, in GB. Each is {disk: GB written}."""

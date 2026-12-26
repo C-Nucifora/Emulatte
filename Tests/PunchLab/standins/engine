@@ -85,12 +85,17 @@ def adbd(connection):
     connection.close()
 
 
+punched = [0]
+
+
 def control(connection):
     with connection.makefile("rw") as stream:
         line = stream.readline().strip()
         if line == "stats":
             errors = 1 if os.environ.get("HURT") == "punch" else 0
-            stream.write("ok cpu0.mmio=1 disk.flushes=2 disk.discards=5 disk.punched_bytes=4096 "
+            punched[0] += 4096
+            stream.write("ok cpu0.mmio=1 disk.flushes=2 disk.discards=5 "
+                         f"disk.punched_bytes={punched[0]} "
                          f"disk.punch_errors={errors} disk.punch_unsupported=0 disk.punch_us=9 disk.punch_max_us=3\n")
             return
         assert line == "subscribe none", "nobody may watch a display"

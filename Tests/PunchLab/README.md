@@ -30,10 +30,12 @@ lab soak "${use[@]}" --cycles 1 --churn-mib 64 --keep-mib 32 --cap-gb 5 --hours 
 | The Mac's counters rise | `gb` is larger at `cycle` than at `baseline is clean`. If it stays at 0, stop. The cap can't work then |
 | The method works without any punch | `baseline is clean` |
 | Punches happen and none fails | At `cycle`, `punched_bytes` is above 0, and `punch_errors` and `punch_unsupported` are 0 |
-| Android starts again with its files | `PASSED`. It comes only after another start, the sums and `fsck.f2fs` |
+| Android starts again with its files | `PASSED`. It comes only after another start, the sums and the check that Android makes as it boots |
 | Nothing is left | No line with `STILL THERE`. `lab cleanup --home ~/punch-lab-first` prints nothing |
 
 If it fails before `baseline is clean`, the method is at fault and not the punching.
+
+**Don't run `full` for now.** It takes room on its volume with `F_PREALLOCATE`. On 26 December 2026 one such call wrote about 16 GB to the Mac's disk, because the volume is a disk image. The plan gets another way to fill its volume first.
 
 The second run needs at least 44 GB free. It uses the default volume of 24 GB.
 
@@ -68,7 +70,7 @@ Run them like the two above, with `--home` left out or another folder. The times
 | `clone` | Clones the data disks with `clonefile`, as an update does, and fails if macOS makes a copy instead. Punches the ones in use, checks the SHA-256 of the clones, goes back to them and checks Android |
 | `full` | Fills its own small volume while Android writes. Once it frees the space, once it kills the engine first |
 
-The punch check used to fail immediately at zero bytes. It now polls every 5 seconds for up to 120 seconds and records elapsed seconds and counters at each check. Punch errors still fail immediately.
+Android sends discards up to a minute after a delete, without being asked. So the punch check looks every 5 seconds for up to 120 seconds, until more is punched than before the step, and records the seconds and the counters each time. Punch errors fail at once.
 
 Each verification compares SHA-256 sums before and after a clean shutdown and cold boot. It requires an unmount checkpoint and Android's "No error was reported" message. Android can skip a full F2FS scan. A pass establishes that the tracked files survived and the boot check accepted the checkpoint. It cannot rule out damage elsewhere or repairs during an earlier recovery boot.
 
@@ -102,7 +104,7 @@ The cap counts what the whole Mac writes to all its disks, also other programs. 
 - **Your adb devices stay out of reach.** The script has its own adb server on a socket in its own folder. USB, emulators and network discovery are off. It stops unless that server says that it has no device. It reaches Android through a port that it binds itself, and stops if it can't.
 - **Only its own volume is detached.** It asks which device its image has before every try, and names that device and not the folder. Another volume in the same place stays.
 - **No folder is removed across a mount.** The script looks at every folder below first, without asking `hdiutil`. If any is on another file system, nothing goes.
-- **The filler can't land on the Mac's disk.** `full` checks a marker on its volume before each start and each fill. It makes the filler through the open folder of the volume, not through its path. The filler takes room without writing it, and the script checks that the room is gone.
+- **The filler can't land on the Mac's disk.** `full` checks a marker on its volume before each start and each fill. It makes the filler through the open folder of the volume, not through its path. The script checks that the room is gone. The filler does write to the Mac's disk, see [above](#start-with-these-two-runs).
 
 While a run lasts, other programs on this Mac can reach the test Android through that port. It has no data of yours and no shared folder.
 
