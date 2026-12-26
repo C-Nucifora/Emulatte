@@ -230,6 +230,10 @@ A lease ends when the launcher closes its window, quits or crashes. The kernel f
 3. Unplug the panel if the launcher didn't.
 4. Only then answer kind 2 for that number on another link. Until then that launcher waits.
 
+The manager's own work for a window ends with its lease too. Launches, drops and imports are cancelled first, and the panel is free only when they have stopped or their time is over. After Android has named the display, the manager checks that the lease is still the same one before it acts. Otherwise a late answer could name the next window's display.
+
+Three waits have no limit on purpose. The first connection of a start waits until the engine has set up Android. A file takes as long as it is large. A display watch and a text session last as long as their window. The end of the link ends all of them.
+
 #### An image without the window port
 
 The manager reads the features of `image.info` over its own connection on port 5701. If they don't include `window-port`, it asks the engine for guest connections with the manager role for its windows, and shows the missing isolation in diagnostics. Launches and drops go through the manager either way.
@@ -286,6 +290,18 @@ Everything else is refused there, including `list`, `launch`, `content.offer`, `
 | --- | --- | --- | --- | --- |
 | Time for the panel byte and the first request on port 5702 | 5 seconds in total | Guest | A connection that says nothing must not hold a thread | Nothing. The Mac writes both at once |
 | Requests of one launcher waiting at the manager | 64 | Manager | One that misbehaves must not use up the manager's memory. A launcher has 13 at most when everything happens at once. Answers that it hasn't read yet count too, and at 128 the manager closes the link | An error that says to wait, or to quit the app and open it again. After a closed link the window closes |
+| The engine takes a window's connection | 10 seconds | Manager | A stalled engine must not hold a launcher's request | "Android isn't ready. Wait a moment and try again." |
+| A launcher waits for a connection | 20 seconds | Launcher | Longer than the manager's own wait, so that its reason arrives | An error for that request |
+| A launcher waits for its panel | 45 seconds | Launcher | The window before has to end first, which takes 25 seconds at worst | "Emulatte didn't answer in time" |
+| A launcher waits for a launch, a delivery or the free panels | 130 seconds | Launcher | Two requests to Android, which may take 60 seconds each | The same |
+| Work of a closed window | 5 seconds | Manager | It is cancelled, and a stuck call must not keep the panel. Whatever still comes back does nothing | Nothing |
+| The engine ends a lease | 5 seconds | Manager | A stalled engine must not keep the panel. It takes records in order, so it can't accept the next window before it has ended the last one | Nothing |
+| Each command that unplugs a panel | 5 seconds, before 30 | Manager | Same | Nothing |
+| A link that nobody reads | 10 seconds without one byte leaving | Both ends | Nobody may keep the writer busy | The app's window closes |
+| The engine's channel that nobody reads | 60 seconds without one byte leaving | Manager | Same. It is long because closing the channel stops Android | Android stops |
+| The handshake with the manager | 30 seconds, 10 for `--diagnostics` | Launcher, command | The manager reads the launcher's files first | "Emulatte didn't answer in time" |
+| The diagnostics report | 10 seconds to send and to read | Both ends | A command must end | The ZIP says "reply took too long" |
+| Offering a drop to an app | 60 seconds | Manager | As for other requests to Android | An error for that drop |
 | Open guest connections for each window | 32 | Engine | A window that is taken over must not use up the guest's threads. A window normally holds three long ones | An error for that request. The window stays |
 | Open passed connections in all | The smaller of an eighth of the engine's file limit and a quarter of the Mac's thread limit | Engine | Android's disks and network need files too | An error for that request. It must allow 15 windows, so the engine first raises its own file limit. An app opened from the Finder starts with 256. The engine logs the result |
 | One command line from a window | 64 KiB | Engine | A window must not fill the engine's memory | The connection closes and the window reconnects |
