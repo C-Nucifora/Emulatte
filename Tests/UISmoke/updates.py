@@ -615,7 +615,7 @@ def walk(driver, program, output, home, stack):
     reading = "کتاب\u200cها"
     tool("instance-name", manager, "👨‍👩‍👧" * 90)
     tool("dismiss-alert", manager, rename, "Rename")
-    message = "Choose a shorter name. This name takes more than 1,024 bytes."
+    message = "Choose a shorter name. This name is too long to store because emoji and accented letters take up extra space."
     wait("Rename explains the byte limit", lambda: message in texts())
     tool("dismiss-alert", manager, message, "OK")
     check(record(folder) == before, "Rename saved only part of the name")
