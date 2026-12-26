@@ -1,5 +1,6 @@
 """Pause a snapshot and a write to a synthetic Mac file across a manual PIN lock."""
 
+from contextlib import nullcontext
 import json
 import struct
 import sys
@@ -96,37 +97,34 @@ def check_lock(stack, guest, args, emit, driver=None):
     stream = trees[1]
     size = reply_size(stream)
     emit(event="paused", snapshot_bytes=size, write_bytes=count)
-    if driver:
-        driver.lock()
-    else:
-        prompt("Lock Android. Leave the PIN screen visible and press Return.")
-    refused(lambda: guest.call("clipboard.get"), "locked")
-    read_exact(folder[1], count)
-    answer(folder[0], size=count)
-    seq, nodes, _, _ = validate_snapshot(receive_body(stream, size), 0)
-    require(nodes, "Expected a populated tree before locking")
-    event(stream, "locked")
-    require(event(posts[1], "removed")["id"] == token, "Wrong notification withdrawn")
-    refused(lambda: guest.call("folder.attach", root=ROOT), "locked")
-    refused(lambda: guest.call("a11y.action", display=args.display, grant=grant,
-                               node=next(iter(nodes)), action="focus"), "locked")
-    emit(event="locked", drained_seq=seq)
-    if driver:
-        driver.retry()
-        driver.post(2)
-    else:
-        prompt("Retry the open handle and post a notification while locked. Keep it open. Press Return.")
-    refused(lambda: guest.call("clipboard.get"), "locked")
-    for pair in (folder, trees, posts):
-        StateChecks.quiet(pair)
-    if driver:
-        driver.wake()
-        trees[0].settimeout(None)
-        resumed, _, _, _ = validate_snapshot(event(stream, "snapshot"), seq)
-        driver.post(3)
-    else:
+    with driver.locked() if driver else nullcontext():
+        if not driver:
+            prompt("Lock Android. Leave the PIN screen visible and press Return.")
+        refused(lambda: guest.call("clipboard.get"), "locked")
+        read_exact(folder[1], count)
+        answer(folder[0], size=count)
+        seq, nodes, _, _ = validate_snapshot(receive_body(stream, size), 0)
+        require(nodes, "Expected a populated tree before locking")
+        event(stream, "locked")
+        require(event(posts[1], "removed")["id"] == token, "Wrong notification withdrawn")
+        refused(lambda: guest.call("folder.attach", root=ROOT), "locked")
+        refused(lambda: guest.call("a11y.action", display=args.display, grant=grant,
+                                   node=next(iter(nodes)), action="focus"), "locked")
+        emit(event="locked", drained_seq=seq)
+        if driver:
+            driver.retry()
+            driver.post(2)
+        else:
+            prompt("Retry the open handle and post a notification while locked. Keep it open. Press Return.")
+        refused(lambda: guest.call("clipboard.get"), "locked")
+        for pair in (folder, trees, posts):
+            StateChecks.quiet(pair)
+    if not driver:
         prompt("Unlock Android, post one fresh test notification and press Return.")
-        resumed, _, _, _ = snapshot(trees, time.monotonic() + guest.timeout, seq)
+    resumed, _, _, _ = snapshot(trees, time.monotonic() + guest.timeout, seq)
+    if driver:
+        emit(event="credential-cleared")
+        driver.post(3)
     fresh = event(posts[1], "posted")
     if driver:
         driver.verify(fresh, 3)

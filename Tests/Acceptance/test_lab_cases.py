@@ -1,6 +1,6 @@
 """Drive the automatic fixture runner over simulator sockets with synthetic Android callbacks."""
 
-from contextlib import ExitStack, nullcontext, redirect_stdout
+from contextlib import contextmanager, ExitStack, nullcontext, redirect_stdout
 import io
 import json
 from pathlib import Path
@@ -40,7 +40,7 @@ class CasesTest(unittest.TestCase):
         output = io.StringIO()
         with redirect_stdout(output):
             lab.main(["--runtime", str(self.root), "--adb", "test", "cases",
-                      *args, "--allow-accessibility", "--allow-notifications"])
+                      *args, "--allow-accessibility", "--allow-notifications", "--allow-temporary-pin"])
         return [json.loads(line) for line in output.getvalue().splitlines()]
 
     def tree(self, peer):
@@ -99,6 +99,10 @@ class CasesTest(unittest.TestCase):
 
     def adb(self, args, _, *parts):
         self.commands.append(parts)
+        if parts[:2] == ("am", "get-current-user"):
+            return "0"
+        if parts[:2] == ("locksettings", "verify"):
+            return "Lock credential verified successfully"
         if parts[0] == "getprop":
             return self.props[parts[1]]
         if parts[:2] == ("pm", "path"):
@@ -183,8 +187,17 @@ class CasesTest(unittest.TestCase):
             peer.read()
             peer.rfile.read(1)
 
-        with patch.object(Service, "stream", file), patch("builtins.input", side_effect=AssertionError):
+        @contextmanager
+        def pin(args):
+            try:
+                yield
+            finally:
+                self.sim.locked = False
+
+        with patch.object(Service, "stream", file), patch("lab_pin.temporary_pin", pin), \
+                patch("builtins.input", side_effect=AssertionError):
             rows = self.run_cases("lock")
+        self.assertIn("credential-cleared", [r.get("event") for r in rows])
         self.assertIn("resumed", [r.get("event") for r in rows])
         self.assertFalse(self.sim.screens)
 
@@ -218,6 +231,10 @@ class CasesTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "allow-notifications"):
             lab.main(["--runtime", str(self.root), "--adb", "test", "cases", "--allow-accessibility"])
         self.assertNotIn("a11y.connect", self.sim.operations)
+        with self.assertRaisesRegex(ValueError, "allow-temporary-pin"):
+            lab.main(["--runtime", str(self.root), "--adb", "test", "cases", "lock",
+                      "--allow-accessibility", "--allow-notifications"])
+        self.assertNotIn(("input", "keyevent", "KEYCODE_WAKEUP"), self.commands)
         with patch.object(lab_cases.Cases, "run", side_effect=ValueError("case failed")):
             with self.assertRaisesRegex(ValueError, "case failed"):
                 self.run_cases("fields")

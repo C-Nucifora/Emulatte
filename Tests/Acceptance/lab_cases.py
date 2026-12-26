@@ -280,6 +280,13 @@ def run_cases(lab, args, emit):
     require(adb(args, "shell", "pm", "path", PACKAGE).startswith("package:"),
             "Install the standalone EmulatteLab APK first")
     require(lab.guest.call("a11y.status")["revoked"] is False, "Sharing was revoked")
+    require(adb(args, "shell", "am", "get-current-user") == "0", "Use Android user 0")
+    if args.case in ("all", "lock"):
+        require(args.allow_temporary_pin, "The lock fixture needs --allow-temporary-pin")
+        require(adb(args, "shell", "locksettings", "verify", "--user", "0")
+                == "Lock credential verified successfully", "Start with no lock credential")
+    adb(args, "shell", "input", "keyevent", "KEYCODE_WAKEUP")
+    adb(args, "shell", "wm", "dismiss-keyguard")
     panels = lab.screens()
     port = next((n for n in range(1, 16) if n not in panels), None)
     require(port, "No available app panel")
