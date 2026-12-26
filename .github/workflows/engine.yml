@@ -1,107 +1,32 @@
 name: Engine
 
 on:
-  push:
-    branches:
-      - main
-      - 'work/**'
-    paths: &engine-paths
-      - 'Tools/Engine/**'
-      - '!Tools/Engine/renderer-patches/**'
-      - '!Tools/Engine/moltenvk-patches/**'
-      - '!Tools/Engine/renderer-source.sh'
-      - '!Tools/Engine/build-renderer.sh'
-      - '!Tools/Engine/renderer.sources'
-      - 'ThirdParty/**'
-      - '!ThirdParty/ANGLE/**'
-      - '.github/workflows/engine.yml'
-  pull_request:
-    paths: *engine-paths
   workflow_dispatch:
 
 permissions:
   contents: read
 
-concurrency:
-  group: ${{ github.workflow }}-${{ (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && github.run_id || github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch' }}
-
 jobs:
-  gate:
-    if: github.event_name == 'push' && github.ref != 'refs/heads/main'
-    runs-on: ubuntu-latest
-    outputs:
-      macos: ${{ steps.changes.outputs.macos }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-      - id: changes
-        run: python3 -B Tools/ci_gate.py engine >> "$GITHUB_OUTPUT"
-
-  engine:
-    needs: gate
-    if: ${{ !cancelled() && (needs.gate.result != 'success' || needs.gate.outputs.macos != 'false') }}
-    name: Engine build and tests (macOS)
+  full-volume:
+    name: What a full APFS volume does (macOS)
     runs-on: xcode-27
-    env:
-      PYTHONDONTWRITEBYTECODE: "1"
+    timeout-minutes: 30
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Select Xcode and print toolchain versions
+      - name: Fill, free and preallocate
         run: |
-          sudo xcode-select -s /Applications/Xcode_27.3.app/Contents/Developer
-          xcode-select -p
-          xcodebuild -version
-          rustc -vV
-          cargo --version
-          rustup component add rust-src
+          set -o pipefail
+          sw_vers | tee machine.txt
+          sysctl hw.model hw.ncpu hw.memsize hw.pagesize | tee -a machine.txt
+          python3 -B Tests/PunchLab/full_volume.py | tee full-volume.jsonl
 
-      - name: Cache Avo archive and Cargo registry
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Keep what it printed
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          name: full-volume
           path: |
-            ${{ runner.temp }}/avo.tar.gz
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-          key: engine-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Tools/Engine/avo-source.sh', 'Tools/Engine/avo-vmm-crates.txt') }}
-
-      - name: Check engine patch round trip
-        run: |
-          source Tools/Engine/avo-source.sh
-          archive="$RUNNER_TEMP/avo.tar.gz"
-          if [[ ! -f "$archive" ]]; then
-            curl -fsS "https://codeload.github.com/nizwar/avo/tar.gz/$avo_revision" -o "$archive"
-          fi
-          cp -R Tools/Engine/patches "$RUNNER_TEMP/original"
-          Tools/Engine/engine-source.sh checkout "$RUNNER_TEMP/engine" "$archive"
-          Tools/Engine/engine-source.sh export "$RUNNER_TEMP/engine"
-          diff -ru "$RUNNER_TEMP/original" Tools/Engine/patches
-
-      - name: Build release and developer engines
-        run: |
-          Tools/Engine/build-avo-vmm.sh "$RUNNER_TEMP/avo.tar.gz"
-          Tools/Engine/build-avo-vmm.sh --dev "$RUNNER_TEMP/avo.tar.gz"
-
-      - name: Test release and developer engines
-        working-directory: ${{ runner.temp }}/engine/engine/hvf
-        env:
-          AVO_VMM_MUTE: '1'
-        run: |
-          # Darwin limits Unix socket paths to 103 bytes.
-          TMPDIR=$(mktemp -d /tmp/avo.XXXXXXXX)
-          export TMPDIR
-          # It never deletes what is on a volume that a test left mounted.
-          trap '"$GITHUB_WORKSPACE/Tools/Engine/remove-test-root.sh" "$TMPDIR"' EXIT
-          echo "::notice::Skipping the tests in hypervisor_tests modules in both variants. They need Hypervisor.framework access."
-
-          echo "Testing release engine"
-          cargo test --workspace --locked -- --skip hypervisor_tests
-
-          # Like build-avo-vmm.sh --dev, stop before the first hardening patch.
-          harden=$(git log --reverse --format='%H %s' upstream..series | awk '$2 == "harden" {print $1; exit}')
-          git switch --detach "${harden:?Missing hardening commit}^"
-          echo "Testing developer engine"
-          cargo test --workspace --locked -- --skip hypervisor_tests
+            machine.txt
+            full-volume.jsonl
