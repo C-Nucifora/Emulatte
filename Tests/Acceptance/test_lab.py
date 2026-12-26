@@ -47,11 +47,17 @@ class LabTests(unittest.TestCase):
         self.run_lab("remove", 1, display)
         self.assertFalse(self.sim.screens)
 
+    COMMANDS = (("displays",), ("create", 1, 720, 1280, 60), ("remove", 1, 8),
+                ("launch", 0, "app"), ("log",), ("watch", 0, "--allow-accessibility"),
+                ("field", 0, "--allow-accessibility"),
+                ("lock", 0, "--bytes", 4096, "--allow-accessibility"))
+
     def test_refuses_release_and_unknown_engines_before_guest_access(self):
         for answer in ("stats subscribe-displays verified-boot", "stats", ""):
             with patch.object(self.sim, "command", return_value=answer):
-                with self.assertRaisesRegex(ValueError, "developer engine"):
-                    self.run_lab("displays")
+                for args in self.COMMANDS:
+                    with self.subTest(args=args), self.assertRaisesRegex(ValueError, "developer engine"):
+                        self.run_lab(*args)
         self.assertFalse(self.sim.operations)
 
     def test_every_command_refuses_a_release_instance(self):
@@ -64,10 +70,7 @@ class LabTests(unittest.TestCase):
             return reply
 
         with patch.object(self.sim, "request", side_effect=release):
-            for args in (("displays",), ("create", 1, 720, 1280, 60), ("remove", 1, 8),
-                         ("launch", 0, "app"), ("log",), ("watch", 0, "--allow-accessibility"),
-                         ("field", 0, "--allow-accessibility"),
-                         ("lock", 0, "--bytes", 4096, "--allow-accessibility")):
+            for args in self.COMMANDS:
                 with self.subTest(args=args), self.assertRaisesRegex(ValueError, "development"):
                     self.run_lab(*args)
         self.assertEqual(set(self.sim.operations), {"image.info"})
@@ -166,13 +169,15 @@ class LabTests(unittest.TestCase):
 
         trace = ["9 focus 1", "0 start 5"]
         focused = 2
+        masking = False
 
         def tree(peer):
             bounds = [0, 0, 100, 100]
             nodes = [dict(id=1, role="window", bounds=bounds, children=[2, 3, 4])]
             for node in (2, 3, 4):
                 nodes.append(dict(id=node, role="button" if node == 4 else "textField",
-                                  bounds=bounds, children=[], focused=node == focused))
+                                  bounds=bounds, children=[], focused=node == focused,
+                                  password=masking and node == 3))
             peer.sequence += 1
             peer.reply(dict(event="snapshot", seq=peer.sequence, roots=[1], focus=focused,
                             truncated=False, nodes=nodes))
@@ -193,7 +198,9 @@ class LabTests(unittest.TestCase):
             return {}
 
         def commands():
+            nonlocal masking
             yield '{"measure":"focus","password":2,"next":3,"button":4}'
+            masking = True
             yield '{"measure":"form","password":2,"next":3,"ordinary":[3]}'
             yield '{"measure":"form-end"}'
             trace.append("0 marks 20")
@@ -216,13 +223,13 @@ class LabTests(unittest.TestCase):
         self.assertEqual([row["finish_ms"] for row in moves], [1] * 50)
         forms = [row for row in rows if row["event"] == "form"]
         self.assertEqual([(r["phase"], r["masked"]) for r in forms],
-                         [("one-second", 0), ("end", 0)])
+                         [("one-second", 1), ("end", 1)])
         self.assertEqual([r["new"] for r in rows if r["event"] == "marks"], [0, 1000])
         self.assertEqual(rows[-1]["restarts_per_key"], 0.2)
         self.assertEqual(rows[-1]["restarts"], 2)
 
     def test_page_focus_interval_ends_when_the_input_also_claims_focus(self):
-        with patch("lab_timing.time") as clock:
+        with patch("lab_watch.time", wraps=lab.time) as clock:
             clock.monotonic_ns.side_effect = [1_000_000, 31_000_000, 84_000_000]
 
             def tree(peer):

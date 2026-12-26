@@ -40,12 +40,11 @@ class Timing:
         self.mark_start = None
         self.page_start = None
 
-    def observe(self, nodes):
+    def observe(self, nodes, now):
         # Receipt times only. A transition coalesced on the guest is unobservable here.
         fields = [n["id"] for n in nodes.values()
                   if n.get("focused") and n["role"] in ("textArea", "textField")]
         pages = [n["id"] for n in nodes.values() if n.get("focused") and n["role"] == "web"]
-        now = time.monotonic_ns()
         if fields and self.page_start is not None:
             self.watch.emit(event="page-focus", fields=fields,
                             observed_ms=(now - self.page_start) / 1_000_000)
@@ -98,9 +97,13 @@ class Timing:
                 and type(target) is int and target in ordinary and len(set(ordinary)) == len(ordinary),
                 "Select distinct ordinary fields including the next field")
         require(self.ordinary is None, "Finish the previous form first")
-        self.focus(request.get("password"))
+        password = request.get("password")
         with self.watch.changed:
-            require(self.watch.focus not in ordinary, "Exclude the password from ordinary fields")
+            require(type(password) is int and password not in ordinary
+                    and self.watch.nodes.get(password, {}).get("role") in ("textField", "textArea"),
+                    "Choose a password field separate from the ordinary fields")
+        self.focus(password)
+        with self.watch.changed:
             self.ordinary = ordinary
             self.locks = self.watch.locks
         self.focus(target, settle=1)
