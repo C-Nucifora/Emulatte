@@ -24,9 +24,9 @@ served on loopback by the runner.
 
 ## Check the guest limits
 
-[Guest limits](guest-limits.md) has two manual checks. One breaks the loop that
-serves shared Mac files while files are open. The other measures how long about
-6,000 views take to read.
+[Guest limits](guest-limits.md) has the manual checks. They break the loop that
+serves shared Mac files, also during a save, measure how long about 6,000 views
+take to read and try a long text and a long table with VoiceOver.
 
 ## Check Android storage
 

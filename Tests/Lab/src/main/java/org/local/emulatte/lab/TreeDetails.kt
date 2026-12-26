@@ -84,3 +84,14 @@ fun treeDetails(context: Context) = LinearLayout(context).apply {
         }
     })
 }
+
+/** One text view with more text than a link near its start could once have. */
+fun longText(context: Context) = TextView(context).apply {
+    val start = "Read the Terms first. "
+    val content = SpannableString(start + "word ".repeat(1_800))
+    val link = start.indexOf("Terms")
+    content.setSpan(object : ClickableSpan() {
+        override fun onClick(widget: View) { text = "Opened terms" }
+    }, link, link + "Terms".length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+    text = content
+}
