@@ -667,7 +667,10 @@ case "library-visible":
         unavailable()
       }
       if row || !matches.isEmpty || labels.contains("Get F-Droid") {
-        guard let rect = frame(element), bounds.contains(rect) else { return }
+        guard let rect = frame(element) else {
+          unavailable(["Unavailable frame for \(describeElement(element))"])
+        }
+        guard bounds.contains(rect) else { return }
         if row { rows += 1 }
         else if let name = matches.first { tiles.append(name) }
         else { guide = true }
@@ -676,10 +679,10 @@ case "library-visible":
       children(element).forEach(visit)
     }
     let (_, errors) = scan { visit(window) }
+    // A skipped row or duplicate tile would change the exact counts.
+    if !errors.isEmpty { unavailable(errors) }
     if guide && rows == 4 && tiles.count == apps.count && Set(tiles) == apps {
       print("Visible sidebar and \(tiles.count) system apps")
-    } else if !errors.isEmpty {
-      unavailable(errors)
     }
   }
 case "app-grid":
