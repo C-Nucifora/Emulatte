@@ -60,7 +60,7 @@ class Android:
 
     def deny(self, op, req):
         if self.locked:
-            if (op in PERSONAL or op.startswith("obb.")
+            if (op == "install" or op in PERSONAL or op.startswith("obb.")
                     or op in {"content.offer", "settings.open"} | (MANAGE - {"app.info"})):
                 return error("Unlock Android", "locked")
         if op in MANAGE or op.startswith("obb."):

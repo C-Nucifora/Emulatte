@@ -323,43 +323,55 @@ class CasesTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, message):
                     self.run_cases("tree")
 
-    def test_install_waits_for_confirmation_and_abandons_before_pin_cleanup(self):
+    def test_lock_before_install_and_during_confirmation(self):
         self.assertIn("dumpsys package installs", self.preview("install-locked"))
+        self.assertIn("KEYCODE_BACK", self.preview("install-lock-pending"))
         apk = self.root / "EmulatteProbe.apk"
         apk.write_bytes(b"probe")
         original = lab.Guest.request
         active = prompt = installed = False
+        peer = None
 
         @contextmanager
         def pin(args):
             try:
                 yield
             finally:
-                self.assertFalse(active or prompt or installed)
                 self.sim.locked = False
 
         @contextmanager
         def request(guest, op, **fields):
-            nonlocal active, prompt, installed
-            if op != "install":
+            nonlocal active, prompt, peer
+            if op != "install" or self.sim.locked:
                 with original(guest, op, **fields) as pair:
                     yield pair
                 return
-            self.assertTrue(self.sim.locked)
-            self.assertEqual(fields, dict(package=lab_install.PROBE, parts=[dict(name="base.apk", size=5)]))
+            self.assertEqual(fields, dict(package=lab_install.PROBE, parts=[dict(name="base.apk", size=5)],
+                                          installPrompt=True))
             active = prompt = True
-            installed = broken
             host, peer = socket.socketpair()
             try:
                 with host, peer, host.makefile("rb") as stream:
+                    reply(ok=True, event="installPrompt")
                     yield host, stream
-                    self.assertEqual(peer.recv(5), b"probe")
             finally:
-                self.assertTrue(self.sim.locked)
                 active = False
 
+        def reply(**fields):
+            data = json.dumps(dict(v=1, **fields)).encode()
+            peer.sendall(len(data).to_bytes(4, "big") + data)
+
         def shell(args, command, *parts):
-            nonlocal prompt, installed
+            nonlocal prompt, installed, active
+            if parts == ("input", "keyevent", "KEYCODE_SLEEP") and active:
+                self.assertEqual(peer.recv(5), b"probe")
+                installed = broken
+            if parts == ("input", "keyevent", "KEYCODE_BACK"):
+                self.assertFalse(self.sim.locked)
+                self.assertTrue(active and prompt)
+                active = prompt = False
+                reply(ok=False, code="aborted")
+                return ""
             if parts[:3] == ("pm", "list", "packages"):
                 return "package:" + lab_cases.PACKAGE + ("\npackage:" + lab_install.PROBE if installed else "")
             if parts == ("dumpsys", "package", "installs"):
@@ -381,10 +393,12 @@ class CasesTest(unittest.TestCase):
                 patch.object(lab.Guest, "request", request):
             broken = False
             rows = self.run_cases("install-locked", "--probe", str(apk))
-            self.assertTrue(any(r.get("abandoned") for r in rows))
+            self.assertTrue(any(r.get("code") == "locked" for r in rows))
+            rows = self.run_cases("install-lock-pending", "--probe", str(apk))
+            self.assertTrue(any(r.get("code") == "aborted" for r in rows))
             broken = True
             with self.assertRaisesRegex(ValueError, "installed under the PIN"):
-                self.run_cases("install-locked", "--probe", str(apk))
+                self.run_cases("install-lock-pending", "--probe", str(apk))
         self.assertFalse(self.sim.locked)
 
     def test_pin_and_picker(self):

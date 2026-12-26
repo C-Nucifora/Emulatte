@@ -1,5 +1,6 @@
 """Check that Android waits for confirmation under a PIN lock on a disposable guest."""
 
+from contextlib import ExitStack
 import re
 import shutil
 
@@ -7,7 +8,7 @@ from device_common import refused
 from device_state import StateChecks
 from lab_cases import PACKAGE
 from lab_pin import Worker, temporary_pin
-from protocol import Rejected, require
+from protocol import Rejected, receive, require
 
 PROBE = "org.local.emulatte.probe"
 INSTALLER = "com.android.packageinstaller"
@@ -48,31 +49,53 @@ def install_locked(cases):
             "Use a clean guest without the probe or a pending install")
     size = args.probe.stat().st_size
     require(size > 0, "Empty probe APK")
-    with args.probe.open("rb") as source, temporary_pin(args):
+    parts = [dict(name="base.apk", size=size)]
+
+    def lock():
         shell("input", "keyevent", "KEYCODE_SLEEP")
         worker.wait(locked, "Android did not lock")
         shell("input", "keyevent", "KEYCODE_WAKEUP")
         refused(lambda: guest.call("clipboard.get"), "locked")
-        try:
-            parts = [dict(name="base.apk", size=size)]
-            with guest.request("install", package=PROBE, parts=parts) as pair:
-                with pair[0].makefile("wb") as stream:
+
+    try:
+        if args.case == "install-locked":
+            with temporary_pin(args):
+                lock()
+                # No body should be needed for a refusal at the start.
+                refused(lambda: guest.call("install", package=PROBE, parts=parts), "locked")
+                require(not active() and not prompt() and not installed(),
+                        "A locked install created a session, prompt or package")
+            cases.emit(event=args.case, installed=False, code="locked")
+            return
+
+        with ExitStack() as stack:
+            with temporary_pin(args):
+                pair = stack.enter_context(guest.request("install", package=PROBE, parts=parts,
+                                                         installPrompt=True))
+                with args.probe.open("rb") as source, pair[0].makefile("wb") as stream:
                     shutil.copyfileobj(source, stream)
+                require(receive(pair[1]).get("event") == "installPrompt", "Missing install prompt")
                 worker.wait(lambda: active() and prompt(), "No pending display 0 install confirmation")
-                StateChecks.quiet(pair)
-                require(not installed() and active(), "Install completed under the PIN lock")
+                lock()
+                # Span a full one-second connection check in the guest.
+                for _ in range(5):
+                    StateChecks.quiet(pair)
+                require(not installed() and active() and prompt(), "Install changed under the PIN lock")
                 refused(lambda: guest.call("clipboard.get"), "locked")
+            # PIN cleanup wakes and unlocks Android. Decline the original question.
+            worker.wait(lambda: not locked() and active() and prompt(), "Install did not survive unlock")
+            shell("input", "keyevent", "KEYCODE_BACK")
+            refused(lambda: receive(pair[1]), "aborted")
+        worker.wait(lambda: not active() and not prompt(), "The declined install remained open")
+        require(not installed(), "Probe installed after refusal")
+        cases.emit(event=args.case, display=0, installed=False, code="aborted")
+    finally:
+        try:
+            worker.wait(lambda: not active(), "Android did not abandon the install session")
         finally:
-            # Closing the request makes Installer abandon this session. Never confirm it.
-            try:
-                worker.wait(lambda: not active(), "Android did not abandon the install session")
-            finally:
-                if prompt():
-                    shell("am", "force-stop", "--user", "0", INSTALLER)
-                if installed():
-                    shell("pm", "uninstall", PROBE)
-                    require(not installed(), "Could not remove the unexpected installation")
-                    raise ValueError("The probe was installed under the PIN lock")
-        worker.wait(lambda: not prompt(), "The install prompt remained after cancellation")
-        require(not installed(), "Probe remained installed")
-    cases.emit(event="install-locked", display=0, installed=False, abandoned=True)
+            if prompt():
+                shell("am", "force-stop", "--user", "0", INSTALLER)
+            if installed():
+                shell("pm", "uninstall", PROBE)
+                require(not installed(), "Could not remove the unexpected installation")
+                raise ValueError("The probe was installed under the PIN lock")
