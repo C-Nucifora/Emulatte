@@ -82,6 +82,11 @@ def build_mirror(output):
     Path("packages").mkdir(exist_ok=True)
     helper = {"name": "Mirror", "source": source / "Mirror"}
     packages.build_one(helper, packages.certificate("framework-res.apk"))
+    classes = "Mirror/classes:android.jar"
+    subprocess.run(["javac", "--release", "17", "-cp", classes, "-d", "tests",
+                    source / "Mirror/ShadeTest.java"], check=True)
+    subprocess.run(["java", "-ea", "-cp", f"tests:{classes}",
+                    "org.local.emulatte.mirror.ShadeTest"], check=True)
     apk = Path("packages/Mirror.apk")
     report = subprocess.check_output(["aapt2", "dump", "badging", apk], text=True)
     if re.findall(r"uses-permission: name='([^']+)'", report) != ["android.permission.CAPTURE_VIDEO_OUTPUT"]:

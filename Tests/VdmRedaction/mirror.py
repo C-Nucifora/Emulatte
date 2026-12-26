@@ -29,6 +29,17 @@ SCENES = {
 }
 
 
+class NotTestable(Exception):
+    """The image cannot exercise the requested classification."""
+
+
+def results(output):
+    fields = dict(re.findall(r"(?m)^INSTRUMENTATION_RESULT: (\w+)=(.*)$", output))
+    require(fields.get("mirror") == "complete" and "INSTRUMENTATION_CODE: -1" in output,
+            output or "No instrumentation result")
+    return fields
+
+
 def notification(dump):
     """Read only the active record for our user, package, ID and null tag."""
     active = re.search(r"(?m)^  Notification List:\s*?\n((?:    .*\n)*)", dump + "\n")
@@ -52,7 +63,10 @@ def sms_role(shell):
     print(f"Original SMS holder {old or '(none)'}", flush=True)
     try:
         role("add-role-holder", SENSITIVE)
-        require(role("get-role-holders") == SENSITIVE, "SMS role refused")
+        holder = role("get-role-holders")
+        if not holder:
+            raise NotTestable("Android left the SMS role empty after assignment")
+        require(holder == SENSITIVE, "SMS role refused")
         yield
     finally:
         if role("get-role-holders") == SENSITIVE:
@@ -63,25 +77,43 @@ def sms_role(shell):
         require(role("get-role-holders") == old, f"SMS role restoration failed, expected {old!r}")
 
 
-def read_frames(text):
+def read_frames(text, *, shade=False):
     rows = csv.reader(text.splitlines())
     require(next(rows, []) == ["start_ns", "created_ns", "width", "height"], "Bad mirror metadata")
     metadata = next(rows, [])
     require(len(metadata) == 4, "Missing mirror metadata")
     start, created, width, height = map(int, metadata)
-    require(start <= created and (width, height) == (WIDTH, HEIGHT), "Unexpected mirror size or clock")
-    require(next(rows, []) == ["index", "image_ns", "acquired_ns", "left", "centre", "right"],
-            "Bad frame header")
+    require(start <= created and width > 0 and height > 0
+            and (shade or (width, height) == (WIDTH, HEIGHT)), "Unexpected mirror size or clock")
+    columns = ["label"] if shade else ["left", "centre", "right"]
+    require(next(rows, []) == ["index", "image_ns", "acquired_ns", *columns], "Bad frame header")
     frames = []
     previous = created
-    for index, image, acquired, left, centre, right in rows:
+    for index, image, acquired, *values in rows:
         require(int(index) == len(frames) and int(acquired) >= previous, "Missing or reordered frames")
         previous = int(acquired)
-        require(all(re.fullmatch(r"[0-9a-f]{6}|mixed", c) for c in (left, centre, right)),
-                "Invalid RGB measurement")
-        frames.append((int(image), (previous - start) / 1e6, left, centre, right))
+        require(len(values) == len(columns), "Wrong number of measurements")
+        if shade:
+            require(values[0] in ("private", "public", "both", "unknown"), "Bad shade label")
+        else:
+            require(all(re.fullmatch(r"[0-9a-f]{6}|mixed", c) for c in values),
+                    "Invalid RGB measurement")
+        frames.append((int(image), (previous - start) / 1e6, *values))
     require(frames, "No mirror frames")
     return frames
+
+
+def analyse_shade(fields, frames):
+    live = [fields.get(stage, "missing") for stage in ("before", "during", "after")]
+    labels = [row[2] for row in frames]
+    summary = (f"shade live={'/'.join(live)} mirror={','.join(dict.fromkeys(labels))}"
+               f" frames={len(frames)} private_frames={sum(x in ('private', 'both') for x in labels)}")
+    if "public" not in labels:
+        return False, summary + " before_public=never"
+    first = labels.index("public")
+    later = sum(label != "public" for label in labels[first:])
+    summary += f" before_public={first} acquired_ms={frames[first][1]:.3f} later_bad={later}"
+    return live == ["private", "public", "private"] and first == later == 0, summary
 
 
 def analyse(scene, frames):
@@ -176,6 +208,9 @@ class Lab:
         timeout = self.args.timeout
         if args[:2] == ("am", "instrument"):
             timeout += self.args.duration / 1000
+            if "shade" in args:
+                # The helper waits for SystemUI before creation, during the mirror and after release.
+                timeout += 3 * self.args.timeout
         result = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
         require(not result.returncode, f"{args} failed {result.stdout} {result.stderr}")
         return result.stdout
@@ -193,6 +228,45 @@ class Lab:
         reply = self.shell("am", "start", "-W", "--user", "0", "--display", str(display),
                            "-n", component, "--es", key, scene)
         require("Status: ok" in reply, f"Launch failed {reply}")
+
+    def sms_default(self):
+        output = self.shell("am", "instrument", "-w", "-r", "--user", "0",
+                            "-e", "scene", "sms", HELPER + "/.Capture")
+        fields = results(output)
+        require(fields.get("roleAvailable") in ("true", "false") and fields.get("sms"),
+                "Missing Telephony result")
+        if fields["roleAvailable"] == "false":
+            raise NotTestable("the SMS role is unavailable for user 0")
+        return fields["sms"]
+
+    def otp(self, engine, display):
+        self.sms_default()  # Avoid trying to grant an unavailable role.
+        with sms_role(self.shell):
+            default = self.sms_default()
+            if default != SENSITIVE:
+                raise NotTestable(f"role holder is the fixture but Telephony returned {default} "
+                                  "to a separate UID, so no code was posted")
+            return self.measure(engine, display, "otp")
+
+    def shade(self):
+        folder = self.args.output / "shade"
+        folder.mkdir()
+        try:
+            self.launch(0, SENSITIVE + "/.Panel", "scene", "shade")
+            self.shell("cmd", "statusbar", "expand-notifications")
+            output = self.shell("am", "instrument", "-w", "-r", "--user", "0",
+                                "-e", "scene", "shade", "-e", "display", "0",
+                                "-e", "timeout", str(int(self.args.timeout * 1000)),
+                                "-e", "duration", str(self.args.duration), HELPER + "/.Capture")
+            fields = results(output)
+            frames = read_frames(self.fetch(folder, "frames.csv").decode(), shade=True)
+            good, summary = analyse_shade(fields, frames)
+            print(summary, flush=True)
+            for name in ("first.png", "last.png"):
+                self.fetch(folder, name)
+            return good
+        finally:
+            self.shell("cmd", "statusbar", "collapse")
 
     def measure(self, engine, display, scene):
         folder = self.args.output / scene
@@ -236,8 +310,7 @@ class Lab:
         if scene == "otp":
             after = notification(self.shell("dumpsys", "notification", "--package", SENSITIVE))
             print(f"otp mSensitiveContent after={after}")
-        require("INSTRUMENTATION_RESULT: mirror=complete" in result
-                and "INSTRUMENTATION_CODE: -1" in result, result or "No instrumentation result")
+        results(result)
         frames = read_frames(self.fetch(folder, "frames.csv").decode())
         good, summary = analyse(scene, frames)
         print(f"{scene} {summary} live_during={','.join(sorted(observed)) or 'missing'}", flush=True)
@@ -252,26 +325,32 @@ class Lab:
         require(self.shell("am", "get-current-user").strip() == "0", "Unlock user 0")
         self.args.output.mkdir(mode=0o700)
         guest = Guest(self.args.runtime, self.args.timeout)
-        success = True
+        status = 0
         with closing(Engine(self.args.runtime, self.args.port, self.args.timeout)) as engine, \
                 engine_display(engine, guest) as display:
             print(f"Engine port {engine.port} Android display {display}")
-            for scene in SCENES:
+            scenes = [*SCENES, "shade"] if self.args.shade else SCENES
+            for scene in scenes:
                 try:
                     if scene == "otp":
-                        with sms_role(self.shell):
-                            good = self.measure(engine, display, scene)
+                        good = self.otp(engine, display)
+                    elif scene == "shade":
+                        good = self.shade()
                     else:
                         good = self.measure(engine, display, scene)
                     print(f"{'PASS' if good else 'FAIL'} {scene}", flush=True)
-                    success &= good
+                    if not good:
+                        status = 1
+                except NotTestable as error:
+                    print(f"SKIP {scene} not testable on this image: {error}", flush=True)
+                    status = status or 2
                 except (ValueError, OSError, subprocess.SubprocessError) as error:
                     print(f"FAIL {scene} {error}", flush=True)
-                    success = False
+                    status = 1
                 finally:
                     for package in (HELPER, SENSITIVE, COLOURS):
                         self.shell("am", "force-stop", "--user", "0", package)
-        return success
+        return status
 
 
 def main():
@@ -279,6 +358,8 @@ def main():
     parser.add_argument("runtime", type=Path)
     parser.add_argument("--adb", required=True, help="serial of the same disposable guest")
     parser.add_argument("--output", required=True, type=Path, help="new private results directory")
+    parser.add_argument("--shade", action="store_true",
+                        help="also open and capture the notification shade on display 0")
     parser.add_argument("--port", type=int, default=1, choices=range(1, 16))
     parser.add_argument("--duration", type=int, default=2000, help="milliseconds per mirror")
     parser.add_argument("--timeout", type=float, default=10, help="seconds per setup or transfer")
@@ -286,7 +367,7 @@ def main():
     if args.duration <= 0 or args.timeout <= 0:
         parser.error("Use positive duration and timeout")
     try:
-        return 0 if Lab(args).run() else 1
+        return Lab(args).run()
     except (ValueError, OSError, Rejected, Unavailable, subprocess.SubprocessError) as error:
         print(f"Lab unavailable: {error}", file=sys.stderr)
         return 1

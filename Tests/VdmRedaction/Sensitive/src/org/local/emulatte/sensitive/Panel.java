@@ -12,13 +12,13 @@ import android.graphics.Color;
 import android.graphics.Rect;
 import android.os.Bundle;
 import android.os.IBinder;
-import android.provider.Telephony;
 import android.text.InputType;
 import android.view.Display;
 import android.view.Gravity;
 import android.view.WindowManager.LayoutParams;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.RemoteViews;
 
 /** A separate package keeps the green background visible under package-wide OTP protection. */
 public final class Panel extends Activity {
@@ -46,6 +46,12 @@ public final class Panel extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         String scene = getIntent().getStringExtra("scene");
+        if ("shade".equals(scene) && getDisplay().getDisplayId() == Display.DEFAULT_DISPLAY) {
+            // Leave a drawn activity for am start -W until the runner closes the shade.
+            setContentView(new FrameLayout(this));
+            postShade();
+            return;
+        }
         if (getDisplay().getDisplayId() == Display.DEFAULT_DISPLAY
                 || !("password".equals(scene) || "otp".equals(scene))) {
             finish();
@@ -73,9 +79,8 @@ public final class Panel extends Activity {
     }
 
     private void postCode() {
-        if (!getPackageName().equals(Telephony.Sms.getDefaultSmsPackage(this))) {
-            throw new IllegalStateException("Fixture is not the default SMS app");
-        }
+        // The runner checks Telephony from another UID, as ExtServices does. A
+        // self-query also checks exclusive SMS app-ops that can be missing here.
         NotificationManager notifications = getSystemService(NotificationManager.class);
         notifications.createNotificationChannel(new NotificationChannel(
                 "codes", "Lab codes", NotificationManager.IMPORTANCE_LOW));
@@ -85,5 +90,26 @@ public final class Panel extends Activity {
                 .setContentTitle("Emulatte lab")
                 .setContentText("Your verification code is 482619. Do not share this code.")
                 .build());
+    }
+
+    private void postShade() {
+        NotificationManager notifications = getSystemService(NotificationManager.class);
+        notifications.createNotificationChannel(new NotificationChannel(
+                "shade", "Lab shade", NotificationManager.IMPORTANCE_DEFAULT));
+        Notification replacement = shade("Lab public", Color.CYAN)
+                .setVisibility(Notification.VISIBILITY_PUBLIC).build();
+        notifications.notify(38, shade("Lab private", Color.MAGENTA)
+                .setVisibility(Notification.VISIBILITY_PRIVATE)
+                .setPublicVersion(replacement).build());
+    }
+
+    private Notification.Builder shade(String title, int colour) {
+        RemoteViews row = new RemoteViews(getPackageName(), R.layout.shade);
+        row.setTextViewText(R.id.title, title);
+        row.setInt(R.id.title, "setBackgroundColor", colour);
+        return new Notification.Builder(this, "shade")
+                .setSmallIcon(android.R.drawable.ic_dialog_email)
+                .setContentTitle(title).setShowWhen(false)
+                .setCustomContentView(row).setCustomBigContentView(row.clone());
     }
 }

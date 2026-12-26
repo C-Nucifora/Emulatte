@@ -171,3 +171,88 @@ class Mirror(unittest.TestCase):
                 self.assertTrue(lab.measure(engine, 7, "otp"))
             self.assertEqual([args[0][1] for args in lab.fetch.call_args_list],
                              ["frames.csv", "first.png", "last.png", "black.png"])
+
+    def test_sms_observer_distinguishes_no_role_from_no_default(self):
+        lab = mirror.Lab(SimpleNamespace(adb="guest"))
+        reply = ("INSTRUMENTATION_RESULT: mirror=complete\n"
+                 "INSTRUMENTATION_RESULT: roleAvailable=true\n"
+                 "INSTRUMENTATION_RESULT: sms=none\nINSTRUMENTATION_CODE: -1\n")
+        lab.measure = mock.Mock(return_value=True)
+        lab.shell = mock.Mock(return_value=reply.replace("true", "false"))
+        with self.assertRaisesRegex(mirror.NotTestable, "SMS role is unavailable"):
+            lab.otp(None, 7)
+        self.assertEqual(lab.shell.call_count, 1)
+
+        lab.shell.side_effect = [reply, "", "", "", "", ""]
+        with self.assertRaisesRegex(mirror.NotTestable, "left the SMS role empty"):
+            lab.otp(None, 7)
+
+        # cmd role reports the fixture but a separate UID cannot resolve it.
+        lab.shell.side_effect = [reply, "", "", mirror.SENSITIVE, reply, mirror.SENSITIVE, "", ""]
+        with self.assertRaisesRegex(mirror.NotTestable, "Telephony returned none"):
+            lab.otp(None, 7)
+        lab.measure.assert_not_called()
+        self.assertIn(mock.call("cmd", "role", "remove-role-holder", "--user", "0",
+                                mirror.SMS, mirror.SENSITIVE), lab.shell.call_args_list)
+
+        lab.shell.side_effect = [reply, "", "", mirror.SENSITIVE,
+                                 reply.replace("sms=none", "sms=" + mirror.SENSITIVE),
+                                 mirror.SENSITIVE, "", ""]
+        self.assertTrue(lab.otp(None, 7))
+        lab.measure.assert_called_once_with(None, 7, "otp")
+        lab.shell.side_effect = [reply.replace("sms=none", "other=none")]
+        with self.assertRaisesRegex(ValueError, "Missing Telephony"):
+            lab.sms_default()
+
+    def test_shade_needs_both_the_live_transition_and_public_frames(self):
+        trace = """start_ns,created_ns,width,height
+1000000000,1009000000,1080,2400
+index,image_ns,acquired_ns,label
+0,8000001,1012000000,public
+1,24666667,1028500000,public
+"""
+        fields = dict(before="private", during="public", after="private")
+        frames = mirror.read_frames(trace, shade=True)
+        self.assertTrue(mirror.analyse_shade(fields, frames)[0])
+        for key in fields:
+            self.assertFalse(mirror.analyse_shade({**fields, key: "missing"}, frames)[0])
+        for label in ("private", "unknown", "both"):
+            bad = mirror.read_frames(trace.replace("public", label, 1), shade=True)
+            passed, report = mirror.analyse_shade(fields, bad)
+            self.assertFalse(passed)
+            self.assertIn("before_public=1 acquired_ms=28.500", report)
+            self.assertIn("later_bad=1", mirror.analyse_shade(fields, bad[::-1])[1])
+            self.assertIn("before_public=never", mirror.analyse_shade(fields, bad[:1])[1])
+        with self.assertRaises(ValueError):
+            mirror.read_frames(trace.replace("public", "garbage"), shade=True)
+        with self.assertRaises(ValueError):
+            mirror.read_frames(trace)
+
+    def test_unavailable_otp_still_runs_shade_and_preserves_failures(self):
+        for passed in (True, False):
+            with tempfile.TemporaryDirectory() as tmp:
+                lab = mirror.Lab(SimpleNamespace(output=Path(tmp) / "out", adb="guest", runtime=None,
+                                                port=1, timeout=10, shade=True))
+                lab.shell = mock.Mock(side_effect=["1", "0"] + [""] * 18)
+                lab.measure = mock.Mock(return_value=passed)
+                lab.otp = mock.Mock(side_effect=mirror.NotTestable("no default SMS app"))
+                lab.shade = mock.Mock(return_value=True)
+                with mock.patch.object(mirror, "Guest"), mock.patch.object(mirror, "Engine"), \
+                        mock.patch.object(mirror, "engine_display"), mock.patch("builtins.print") as log:
+                    self.assertEqual(lab.run(), 2 if passed else 1)
+                log.assert_any_call("SKIP otp not testable on this image: no default SMS app",
+                                    flush=True)
+                lab.shade.assert_called_once()
+
+    def test_shade_collapses_after_failed_instrumentation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lab = mirror.Lab(SimpleNamespace(output=Path(tmp), adb="guest", duration=2000, timeout=10))
+            lab.launch = mock.Mock()
+            lab.shell = mock.Mock(side_effect=["", "INSTRUMENTATION_CODE: 0", ""])
+            lab.fetch = mock.Mock()
+            with self.assertRaises(ValueError):
+                lab.shade()
+            lab.launch.assert_called_once_with(0, mirror.SENSITIVE + "/.Panel", "scene", "shade")
+            self.assertEqual(lab.shell.call_args_list[0], mock.call("cmd", "statusbar", "expand-notifications"))
+            self.assertEqual(lab.shell.call_args_list[-1], mock.call("cmd", "statusbar", "collapse"))
+            lab.fetch.assert_not_called()
