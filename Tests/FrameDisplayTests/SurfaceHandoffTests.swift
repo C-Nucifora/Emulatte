@@ -2,6 +2,7 @@ import Foundation
 import FrameMemory
 import Metal
 import Testing
+import TestSupport
 
 /// Some launchd sessions refuse to register names from ordinary processes.
 private let canRegister: Bool = {
@@ -22,19 +23,28 @@ struct SurfaceHandoffTests {
   /// exits with 0 only if the intruder got nothing, the consumer found the
   /// service by name and saw the right pixels, and refresh, fallback to the ring
   /// and late commands for the retired pool all worked.
-  @Test func probeCompletesTheProtocolAcrossProcesses() throws {
+  @Test func probeCompletesTheProtocolAcrossProcesses() async throws {
     let products = Bundle(for: TestBundle.self).bundleURL.deletingLastPathComponent()
     let probe = products.appending(path: "SurfaceProbe")
     try #require(FileManager.default.isExecutableFile(atPath: probe.path), "No \(probe.path)")
     let process = Process()
-    let output = Pipe()
+    // A child can inherit the probe's output. Neither a full pipe nor a
+    // missing EOF should keep the test waiting after the probe exits.
+    let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try Data().write(to: file)
+    defer { try? FileManager.default.removeItem(at: file) }
+    let output = try FileHandle(forWritingTo: file)
+    defer { try? output.close() }
+    let (exited, exit) = AsyncStream.makeStream(of: Void.self)
+    process.terminationHandler = { _ in exit.finish() }
     process.executableURL = probe
     process.arguments = ["check"]
     process.standardOutput = output
     process.standardError = output
     try process.run()
-    let data = output.fileHandleForReading.readDataToEndOfFile()
-    process.waitUntilExit()
+    defer { if process.isRunning { process.terminate() } }
+    try await bounded { for await _ in exited {} }
+    let data = try Data(contentsOf: file)
     #expect(
       process.terminationReason == .exit && process.terminationStatus == 0,
       "\(String(decoding: data, as: UTF8.self))")

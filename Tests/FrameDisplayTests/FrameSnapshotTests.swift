@@ -3,6 +3,7 @@ import EngineClient
 import IOSurface
 import Metal
 import Testing
+import TestSupport
 
 @testable import FrameDisplay
 
@@ -101,32 +102,34 @@ struct FrameSnapshotTests {
       var onMainThread: Bool
     }
     let view = FrameDisplayView(frame: .zero)
-    func lent() async -> Copy? {
-      await withCheckedContinuation { continuation in
-        view.lendNewestFrame { frame in
-          continuation.resume(
-            returning: frame.map {
-              Copy(
-                pixels: [UInt8](
-                  UnsafeRawBufferPointer(start: $0.pixels, count: $0.bytesPerRow * $0.height)),
-                width: $0.width, height: $0.height, onMainThread: Thread.isMainThread)
-            })
+    func lent() async throws -> Copy? {
+      try await bounded { @MainActor in
+        await withCheckedContinuation { continuation in
+          view.lendNewestFrame { frame in
+            continuation.resume(
+              returning: frame.map {
+                Copy(
+                  pixels: [UInt8](
+                    UnsafeRawBufferPointer(start: $0.pixels, count: $0.bytesPerRow * $0.height)),
+                  width: $0.width, height: $0.height, onMainThread: Thread.isMainThread)
+              })
+          }
         }
       }
     }
     // No layout is mapped, and then nothing is published.
-    #expect(await lent() == nil)
+    #expect(try await lent() == nil)
     try withFrameMemory(layout) { name, _ in
       try view.map(sharedMemoryName: name, layout: layout)
     }
-    #expect(await lent() == nil)
+    #expect(try await lent() == nil)
 
     // The view keeps its own mapping after the test's side is gone.
     try withFrameMemory(layout) { name, base in
       try view.map(sharedMemoryName: name, layout: layout)
       publish(at: base)
     }
-    let copy = try #require(await lent())
+    let copy = try #require(try await lent())
     #expect(copy.pixels == [3, 2, 1, 255, 6, 5, 4, 255, 9, 8, 7, 255, 12, 11, 10, 255])
     #expect(copy.width == 2 && copy.height == 2)
     #expect(!copy.onMainThread)

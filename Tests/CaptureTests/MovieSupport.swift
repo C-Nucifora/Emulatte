@@ -2,6 +2,7 @@ import AVFoundation
 import Foundation
 import Synchronization
 import Testing
+import TestSupport
 import VideoToolbox
 
 @testable import WindowCapture
@@ -25,6 +26,10 @@ struct Movie {
   let frames: [Frame]
 
   static func read(_ url: URL) async throws -> Movie {
+    try await bounded { try await decode(url) }
+  }
+
+  private static func decode(_ url: URL) async throws -> Movie {
     let asset = AVURLAsset(url: url)
     // A thrown error leaves callers free to try an unfinished file again.
     guard let track = try await asset.loadTracks(withMediaType: .video).first else {
@@ -190,6 +195,10 @@ func makeRecorder(
 }
 
 extension WindowRecorder {
+  func stopAndWait(at time: TimeInterval? = nil) async throws -> RecordingSummary {
+    try await bounded { try await self.stop(at: time) }
+  }
+
   /// Appends and waits until the encoder has taken the frame, so that the
   /// speed of the machine cannot turn it into a drop.
   func appendAndSettle(_ pixels: Pixels, at time: TimeInterval) async throws {
@@ -204,7 +213,7 @@ extension WindowRecorder {
       try await Task.sleep(for: .milliseconds(5))
     }
     // A recorder that failed says why.
-    if frameCount < count, !isRecording { _ = try await stop() }
+    if frameCount < count, !isRecording { _ = try await stopAndWait() }
     try #require(frameCount >= count, "the encoder did not take the frame")
   }
 }
