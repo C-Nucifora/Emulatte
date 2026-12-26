@@ -14,7 +14,7 @@ Such a program can send touches and keys through `control.sock`. Through `vsock.
 - Launchers get their connections from the manager, through a Mach service with a random name for each run, registered with `bootstrap_register`.
 - Stage 1 ships before the new guest image. Until that image runs, launchers can still reach every guest operation.
 - Development builds use the hardened runtime by default. A separate debug variant allows a debugger.
-- `--diagnostics` asks the running app for live data.
+- `--diagnostics` asks the running app for live data in a development build only. In every other build the command line reads files and asks nobody.
 - The names of the shared frame memory are a separate task afterwards.
 - A window gets no guest connection before it holds a panel. The manager checks the app and the free panels itself.
 - The manager launches apps and delivers drops. A window can do neither.
@@ -27,7 +27,7 @@ Such a program can send touches and keys through `control.sock`. Through `vsock.
 | Manager, `Emulatte` | The person, login or a launcher | Main connection and events ([RuntimeManager.swift](../../macOS/Player/RuntimeManager.swift)), update confirmation ([InstanceUpdates.swift](../../macOS/Player/InstanceUpdates.swift)), camera ([CameraSocket.swift](../../macOS/Player/CameraSocket.swift)), the Android System window | Everything, through [GuestSocket.swift](../../Shared/PlayerCore/GuestSocket.swift) |
 | Launcher, `PlayerLauncher`. A copy of the manager's program with its own ad hoc signature | The Dock, the Finder or the manager | Input, surfaces and frame rates ([DisplayWindow.swift](../../macOS/Player/DisplayWindow.swift), [WindowStatus.swift](../../macOS/Player/WindowStatus.swift)), events ([WindowEvents.swift](../../macOS/Player/WindowEvents.swift)) | App list, displays, launch, density, typing, accessibility, clipboard, drops |
 | Diagnostics in the app | The manager itself | Counters and events ([DiagnosticsBundle.swift](../../Shared/PlayerCore/DiagnosticsBundle.swift)) | App list and the Android log |
-| `--diagnostics` and `--probe` | A shell, as a second `Emulatte` process | Counters and events, `--diagnostics` only | App list. `--probe` also reads displays |
+| `--diagnostics` and `--probe` | A shell, as a second `Emulatte` process | Counters and events, `--diagnostics` in a development build only | App list. `--probe` also reads displays |
 | The engine | The manager | None | Its own `vsock.sock`, to ask Android to shut down |
 | Acceptance runner, device suite and lab | A shell, `python3` | [protocol.py](../../Tests/Acceptance/protocol.py), [device_suite.py](../../Tests/Acceptance/device_suite.py), [lab.py](../../Tests/Acceptance/lab.py) | [protocol.py](../../Tests/Acceptance/protocol.py) |
 | Surface probe | A shell or a test | [RealGuest.swift](../../Tests/SurfaceProbe/RealGuest.swift). Otherwise its own stand-in for the engine | None |
@@ -167,7 +167,7 @@ A window's event stream carries only `frames`, `frame` and `frames-off` for its 
 8. When the launcher exits, close the link and follow the [end of a lease](#end-of-a-lease).
 9. Run the checks off the main thread. They read whole files.
 
-The message has a version, a kind and a reply port. Kind 1 asks for a link. Kind 2 is for `--diagnostics` and is answered with data only, never with a connection. It is accepted only from a process that runs the manager's own code.
+The message has a version, a kind and a reply port. Kind 1 asks for a link. Kind 2 is for `--diagnostics` in a development build and is answered with data only, never with a connection. It is accepted only from a process that runs the manager's own code. In any other build the command line never sends it and the manager refuses it as well, so the rule doesn't rest on the program that asks.
 
 `fileport_makeport` appears to have no public documentation, but the public SDK header has it from macOS 10.7. A test with two processes passed on macOS 15.8.3, 26.7.3 and 27.0.1. The socket works both ways after the sender closes its copy, more descriptors can follow over it, and an answer that nobody reads leaves nothing open. `LOCAL_PEERTOKEN` on a passed socket names the process that last used the other end, so read the engine's token after its first answer.
 
@@ -298,11 +298,23 @@ The missing word is the only reason. If the word is there, a connection to port 
 
 Never use a ticket that a launcher presents on a named socket. A program in the middle could pass it on.
 
+### Our own programs started by somebody else
+
+A signature says whose code runs, not who started it. Any program of the same user can start the app, a launcher or the engine with arguments and environment variables of its choice, and the process still passes every check here. So a check of the code is enough only if that code does nothing for whoever started it.
+
+- **Arguments choose between things that any program may ask for.** `--wake` and `--second-copy` only change how the app opens. A launcher's `--session` can only make it quit, because its app comes from its bundle and its session from the manager. An argument must never return data from the engine or Android, name another engine or file to trust, or answer a question that is meant for the person.
+- **Environment variables count as the starter's words.** Outside development the app ignores the ones that choose another image source, and passes the engine only what `RuntimeChecks.inheritedEnvironment` lets through. The hardened runtime makes macOS ignore `DYLD_` variables.
+- **Saved settings are no safer than either.** macOS reads an argument such as `-key value` as a setting that comes before the saved one, and the environment can name another home folder. That gives a program nothing new, because it can also edit the files. So outside development a saved setting never counts as the person's consent, for example to share the camera or the location.
+- **Development builds are not protected against this.** They accept `--probe`, `--inspect`, kind 2 and the test variables.
+- **What remains:** a program can open one of our launchers, which starts Android and shows the app as a click in the Dock would. It gets no connection and no data from that.
+
+Whoever adds an argument or a variable has to check it against this list.
+
 ### Rest of the Mac app
 
 1. Add one type that returns a connected descriptor, with one form for the manager and one for a launcher. Use it in `LineSocket`, `GuestSocket` and `CameraSocket` in place of paths.
 2. Make the pair before the engine starts, pass one end as standard input and mark the other close-on-exec.
-3. Remove `--probe` from release builds. `--diagnostics` sends kind 2 and collects only files if the app is not running or does not answer.
+3. Refuse `--probe` and `--inspect` outside development builds. `--diagnostics` collects only files there. In a development build it sends kind 2, and collects only files if the app is not running or does not answer.
 4. Sign with the hardened runtime in [build-macos.sh](../../Tools/build-macos.sh). Without it a `DYLD_` variable can load code into the manager. The debug variant leaves it out, allows a debugger and says so in the Runtime page. Its launchers are its own, because they name the exact build that made them.
 5. When Android closes a display watch, ask for a new connection at once. Today the window waits 2 seconds, which would show after a resize that gives the panel a new Android ID.
 6. Attaching to a running engine stays a development feature for `avo-vmm-dev` and the lab starter.
