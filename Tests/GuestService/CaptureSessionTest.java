@@ -1,0 +1,97 @@
+package org.local.emulatte.guest;
+
+import java.nio.ByteBuffer;
+
+/** Capture invariants independent of the Android display stack. */
+final class CaptureSessionTest {
+    public static void main(String[] args) throws RequestException {
+        refused("refused", () -> CaptureSession.open(0, 0, 100));
+        refused("refused", () -> CaptureSession.open(1L << 32, 0, 100));
+        refused("refused", () -> CaptureSession.open(1, 0, 0));
+        String old;
+        try (CaptureSession first = CaptureSession.open(1, 10, 10_000);
+                CaptureSession other = CaptureSession.open(2, 10, 50)) {
+            old = first.token;
+            refused("busy", () -> CaptureSession.open(1, 10, 100));
+            refused("locked", () -> first.remaining(20, SharingState.LOCKED));
+            refused("unavailable", () -> first.remaining(20, SharingState.UNAVAILABLE));
+            refused("unavailable", () -> first.remaining(5_010, SharingState.ALLOWED));
+            check(other.remaining(59, SharingState.ALLOWED) == 1);
+            refused("unavailable", () -> other.remaining(60, SharingState.ALLOWED));
+            CaptureSession.stop(1, other.token);
+            check(first.remaining(20, SharingState.ALLOWED) == 100);
+            CaptureSession.stop(1, old);
+            refused("unavailable", () -> first.remaining(21, SharingState.ALLOWED));
+            refused("busy", () -> CaptureSession.open(1, 22, 100));
+        }
+
+        try (CaptureSession session = CaptureSession.open(1, 10, 10_000)) {
+            CaptureSession.stop(1, old);
+            check(session.remaining(20, SharingState.ALLOWED) == 100);
+            proof(session);
+            check(session.remaining(5_010, SharingState.ALLOWED) == 100);
+            refused("locked", () -> session.remaining(5_020, SharingState.LOCKED));
+            refused("unavailable", () -> session.remaining(10_010, SharingState.ALLOWED));
+            pixels(session);
+        }
+        System.out.println("Capture session tests passed");
+    }
+
+    private static void proof(CaptureSession session) throws RequestException {
+        ByteBuffer blank = ByteBuffer.allocate(16 * 16 * 4);
+        ByteBuffer hidden = panel(0);
+        check(!session.observe(blank, 16));
+        check(!session.observe(hidden, 16)); // No visible control yet.
+        refused("unavailable", session::start);
+        check(session.observe(panel(0xffff00), 16));
+        check(!session.observe(panel(0xffff00), 16));
+        check(!session.observe(blank, 16));
+        check(!session.observe(panel(1), 16));
+        hidden.put((8 * 16 + 5) * 4, (byte) 1); // One visible red pixel.
+        check(!session.observe(hidden, 16));
+        refused("unavailable", session::start);
+        check(!session.started());
+        session.observe(panel(0), 16);
+        session.start();
+        check(session.started());
+    }
+
+    private static ByteBuffer panel(int colour) {
+        ByteBuffer data = ByteBuffer.allocate(16 * 16 * 4);
+        for (int y = 0; y < 16; y++) {
+            for (int x = 0; x < 16; x++) {
+                int rgb = x >= 4 && x < 12 && y >= 4 && y < 12 ? colour : 0x00ff00;
+                data.putInt(rgb << 8 | 255);
+            }
+        }
+        return data.flip();
+    }
+
+    private static void pixels(CaptureSession session) throws RequestException {
+        ByteBuffer padded = ByteBuffer.allocateDirect(16);
+        padded.putInt(-1).putInt(1).putInt(-1).putInt(2).flip().position(4);
+        ByteBuffer packed = session.pixels(padded, 1, 2, 8);
+        check(packed.isDirect() && packed.remaining() == 8);
+        check(packed.getInt() == 1 && packed.getInt() == 2);
+        check(session.pixels(padded, 1, 2, 8) == packed);
+        ByteBuffer borrowed = session.pixels(padded, 1, 2, 4);
+        padded.putInt(4, 1234);
+        check(borrowed.remaining() == 8 && borrowed.getInt() == 1234);
+        refused("unavailable", () -> session.pixels(padded, 1, 2, 9));
+        refused("unavailable", () -> session.pixels(padded, 2, 1, 4));
+        refused("unavailable", () -> session.pixels(padded, Integer.MAX_VALUE, 1, 4));
+    }
+
+    private static void refused(String code, Wire.AccessCheck action) {
+        try {
+            action.check();
+            throw new AssertionError("expected " + code);
+        } catch (RequestException e) {
+            check(code.equals(e.getCode()));
+        }
+    }
+
+    private static void check(boolean condition) {
+        if (!condition) throw new AssertionError();
+    }
+}
