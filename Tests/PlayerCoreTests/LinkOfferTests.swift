@@ -5,9 +5,11 @@ import Testing
 
 struct LinkOfferTests {
   let session = UUID()
-  let sender = UUID()
 
-  var source: LinkOffers.Source { .init(session: session, watch: sender, display: 4) }
+  private func begin(_ state: inout LinkOffers) throws -> LinkOffers.Source {
+    let source = state.begin(display: 4)
+    return try #require(source)
+  }
 
   func offer(_ seq: Int64) throws -> LinkWire.Reply {
     .offer(seq: seq, display: 4, link: try #require(GuestLink("https://example.org/\(seq)")))
@@ -17,8 +19,9 @@ struct LinkOfferTests {
     var state = LinkOffers(session: session)
     let first = try offer(1)
     let second = try offer(2)
-    #expect(state.offer(first, from: source) == false)
-    state.begin(source)
+    let inactive = LinkOffers.Source(session: session, watch: 1, display: 4)
+    #expect(state.offer(first, from: inactive) == false)
+    let source = try begin(&state)
     #expect(state.offer(first, from: source) == true)
     #expect(state.offer(second, from: source) == false)
     #expect(state.take(seq: 2, from: source) == nil)
@@ -29,12 +32,30 @@ struct LinkOfferTests {
     #expect(state.offer(newer, from: source) == true)
   }
 
+  @Test func replacingAWatchInvalidatesItsOfferWithoutAnEndEvent() throws {
+    var state = LinkOffers(session: session)
+    let event = try offer(1)
+    let old = try begin(&state)
+    #expect(state.offer(event, from: old) == true)
+    let new = try begin(&state)
+    #expect(old.watch != new.watch)
+    #expect(state.take(seq: 1, from: old) == nil)
+    #expect(state.take(seq: 1, from: new) == nil)
+    #expect(state.offer(event, from: old) == false)
+    #expect(state.offer(event, from: new) == true)
+    state.end(.disconnected, from: new)
+    let third = try begin(&state)
+    #expect(third.watch != old.watch && third.watch != new.watch)
+    #expect(state.offer(event, from: old) == false)
+    #expect(state.offer(event, from: new) == false)
+  }
+
   @Test(arguments: LinkOffers.End.allCases)
   func clearsPendingOffer(_ reason: LinkOffers.End) throws {
     var state = LinkOffers(session: session)
-    state.begin(source)
+    let source = try begin(&state)
     let event = try offer(1)
-    let other = LinkOffers.Source(session: UUID(), watch: sender, display: 4)
+    let other = LinkOffers.Source(session: UUID(), watch: source.watch, display: 4)
     #expect(state.offer(event, from: other) == false)
     #expect(state.offer(event, from: source) == true)
     #expect(state.take(seq: 1, from: other) == nil)
@@ -43,8 +64,7 @@ struct LinkOfferTests {
     let next = try offer(2)
     #expect(state.offer(next, from: source) == (reason == .dismissed))
     if reason == .dismissed { return }
-    let fresh = LinkOffers.Source(session: session, watch: UUID(), display: 4)
-    state.begin(fresh)
+    let fresh = try begin(&state)
     #expect(state.offer(next, from: source) == false)
     #expect(state.offer(event, from: fresh) == true)
     state.end(.disconnected, from: source)
