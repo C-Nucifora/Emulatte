@@ -83,6 +83,27 @@ public struct InstanceEntry: Equatable, Sendable, Identifiable {
   /// Nil if the folder has no record that this app can read, as with an
   /// instance from before the `disks-<n>` layout.
   public let record: InstanceRecord?
+  let recordFile: InstanceRecord.FileState
+
+  var needsRecordSetAside: Bool {
+    if case .present = recordFile { return record == nil }
+    return false
+  }
+
+  func checkRemovalRecord() throws {
+    guard recordFile != .unsafe else { throw PlayerError(InstanceText.unsafeRecord) }
+    // Readable records can be rewritten atomically without changing their
+    // contents, including when restoring settings after a failed move.
+    guard stillPresent(), record != nil || InstanceRecord.FileState.inspect(folder) == recordFile,
+      (try? InstanceRecord.read(in: folder)) == record
+    else { throw PlayerError(InstanceText.changedInstance) }
+    if needsRecordSetAside {
+      var info = stat()
+      guard lstat(folder.appending(path: InstanceRecord.setAsideName).path, &info) != 0,
+        errno == ENOENT else { throw PlayerError(InstanceText.recordConflict) }
+    }
+  }
+
   /// When the folder was set aside, as its name says.
   public let setAside: String?
   fileprivate let device: dev_t
@@ -219,7 +240,8 @@ public struct InstanceStore: Sendable {
       guard lstat(folder.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else { return nil }
       if let id = UUID(uuidString: name) {
         return InstanceEntry(
-          folder: folder, instance: id, record: try? InstanceRecord.read(in: folder), setAside: nil,
+          folder: folder, instance: id, record: try? InstanceRecord.read(in: folder),
+          recordFile: .inspect(folder), setAside: nil,
           device: info.st_dev, inode: info.st_ino)
       }
       guard let mark = name.range(of: Self.setAsideMark),
@@ -229,7 +251,8 @@ public struct InstanceStore: Sendable {
       let record = (try? Data(contentsOf: folder.appending(path: InstanceRecord.fileName)))
         .flatMap(InstanceRecord.decode)
       return InstanceEntry(
-        folder: folder, instance: nil, record: record, setAside: String(name[mark.upperBound...]),
+        folder: folder, instance: nil, record: record, recordFile: .inspect(folder),
+        setAside: String(name[mark.upperBound...]),
         device: info.st_dev, inode: info.st_ino)
     }.sorted {
       ($0.instance == nil ? 1 : 0, $0.folder.path) < ($1.instance == nil ? 1 : 0, $1.folder.path)
@@ -351,9 +374,7 @@ public struct InstanceStore: Sendable {
   /// Check twice, before asking and again under both locks after confirmation.
   func checkRemoval(_ entry: InstanceEntry, state: InstanceState) throws {
     try check(entry)
-    guard try InstanceRecord.read(in: entry.folder) == entry.record else {
-      throw PlayerError("This Android instance changed. Choose it again from the updated list.")
-    }
+    try entry.checkRemovalRecord()
     guard state.held != true else { throw Self.engineBusy }
     if state.kind == .pending {
       throw PlayerError("An Android update is waiting. Start Android to finish the update or go back to the previous version before removing this instance.")
@@ -379,6 +400,12 @@ public struct InstanceStore: Sendable {
       do {
         // Recheck after the preference write, immediately before the move.
         try check(entry)
+        if entry.record == nil {
+          let expected: InstanceRecord.FileState = entry.needsRecordSetAside ? .setAside : entry.recordFile
+          guard InstanceRecord.FileState.inspect(folder) == expected else {
+            throw PlayerError(InstanceText.changedInstance)
+          }
+        }
         try Self.requireIdleEngine(in: folder)
         return try move(folder)
       } catch {
