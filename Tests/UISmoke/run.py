@@ -250,11 +250,17 @@ def exercise(driver, output, home, stack, send_input):
         tool("hid", "focus", pid)
         wait("Plum is key", lambda: tool("hid", "focused", pid) == "yes")
         expected = "enabled on" if enabled else "enabled off"
-        state = tool("command-state", pid, "Window", "Always on Top")
-        check(state == expected, f"Expected Always on Top {expected}, got {state}")
-        plum, lime = inspect("Plum", "Lime")
-        check(plum.get("floating") is enabled and lime.get("floating") is False, (plum, lime))
-        print("Always on Top", state, "Plum floating", plum["floating"], "Lime", lime["floating"])
+
+        # Focus can return before the menu and window levels reflect the new Space.
+        def matches():
+            state = tool("command-state", pid, "Window", "Always on Top")
+            plum, lime = inspect("Plum", "Lime")
+            print("Always on Top", state, "Plum floating", plum.get("floating"),
+                  "Lime", lime.get("floating"))
+            return (state == expected and plum.get("floating") is enabled
+                    and lime.get("floating") is False)
+
+        wait(f"Always on Top {expected} with matching window levels", matches)
 
     def state():
         found = json.loads(tool("state", manager))
@@ -533,9 +539,11 @@ def exercise(driver, output, home, stack, send_input):
                 wait(command, lambda: command in commands()[start:])
             turns.extend(expected)
 
-        def placed(w, h, locked):
+        def placed(w, h, locked, corner=None):
             row, = inspect("Plum")
             size = [w, h + bar]
+            if corner is not None and row.get("corner") != corner:
+                return False
             if row.get("frame") != size or not snapshot.exists():
                 return False
             saved = json.loads(snapshot.read_text())
@@ -547,8 +555,8 @@ def exercise(driver, output, home, stack, send_input):
         # Hold the previous picture after the engine receives the new mode.
         simulator.call("test.hold", port=port)
         rotate(landscape)
-        state_during_resize = tool("command-state", pid, "Window", "Rotate")
-        check(state_during_resize == "disabled off", state_during_resize)
+        wait("Rotate disabled while the old picture is held",
+             lambda: tool("command-state", pid, "Window", "Rotate") == "disabled off")
         simulator.call("test.resize")
         wait("Plum saved landscape", lambda: placed(height, width, False))
         wait("Landscape is drawn", ready_to_rotate)
@@ -563,9 +571,8 @@ def exercise(driver, output, home, stack, send_input):
         wait("Plum kept its portrait lock", lambda: placed(width, height, True))
         simulator.call("test.portrait")
         tool("command", pid, "Window", "Lock Aspect Ratio")
-        wait("Plum restored its unlocked placement", lambda: placed(width, height, False))
-        restored, = inspect("Plum")
-        check(restored["corner"] == places["Plum"], restored)
+        wait("Plum restored its unlocked placement",
+             lambda: placed(width, height, False, corner=places["Plum"]))
 
     # Restoring starts a new frame stream. The old picture stays visible but
     # cannot take touches until a new frame has been presented.
@@ -719,10 +726,10 @@ def exercise(driver, output, home, stack, send_input):
         wait("Plum entered full screen",
              lambda: any(line.startswith(prefix) and line != windowed
                          for line in commands()[start_mode:]))
-        state_in_space = tool("command-state", pid, "Window", "Always on Top")
-        check(state_in_space == "disabled on", state_in_space)
-        rotate_in_space = tool("command-state", pid, "Window", "Rotate")
-        check(rotate_in_space == "disabled off", rotate_in_space)
+        wait("Always on Top disabled and checked in full screen",
+             lambda: tool("command-state", pid, "Window", "Always on Top") == "disabled on")
+        wait("Rotate disabled in full screen",
+             lambda: tool("command-state", pid, "Window", "Rotate") == "disabled off")
         start_mode = len(commands())
         tool("full-screen", pid, "off")
         wait("Plum left full screen", lambda: windowed in commands()[start_mode:])
