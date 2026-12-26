@@ -220,6 +220,9 @@ from one trace, including input on the wrong display.
 * With the editor still open, switching windows and clicking a side margin
   leaves typing disabled. A click in the picture activates Plum and reaches
   Android. Only the letter typed after that click reaches the editor.
+* The driver logs AppKit's Keyboard navigation setting without changing it.
+  With the **a** selected in the control label **Tap**, Command-Delete leaves
+  **Tp** and Command-Z restores **Tap**.
 * The driver selects Lime, moves to Plum with Right Arrow and presses Return.
   When it opens the library again, it chooses **File > Uninstall…**. Space
   followed by Escape must leave the library open without opening Android System.

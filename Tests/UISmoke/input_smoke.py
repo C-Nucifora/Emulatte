@@ -1,9 +1,11 @@
 """Post system events on the hosted Mac and check what reached the two sockets."""
 
+from contextlib import contextmanager
 import json
 from pathlib import Path
 import select
 import sys
+import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Acceptance"))
 from protocol import Guest
@@ -24,6 +26,18 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
 
     def hid(*args):
         return tool("hid", *args)
+
+    elapsed = {}
+
+    @contextmanager
+    def measure(name):
+        start = time.monotonic()
+        yield
+        elapsed[name] = round(time.monotonic() - start, 3)
+
+    with measure("keyboard navigation setting"):
+        navigation = hid("keyboard-navigation")
+        print("AppKit keyboard navigation", navigation)
 
     def focus(label):
         pid = running[label].pid
@@ -268,6 +282,12 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     wait("Command-Delete kept the suffix", lambda: hid("label-text", pid) == "p")
     tap(6, "command")
     wait("Field Undo restored Tap", lambda: hid("label-text", pid) == "Tap")
+    with measure("delete selection and undo"):
+        wait("Selected the a in Tap", lambda: hid("label-selection", pid) == "Tap")
+        tap(51, "command")
+        wait("Command-Delete kept both sides", lambda: hid("label-text", pid) == "Tp")
+        tap(6, "command")
+        wait("Field Undo restored the selection text", lambda: hid("label-text", pid) == "Tap")
     tool("click", pid, "Delete")
     wait("Deleted the control", lambda: "Tap" not in buttons() and "Save" in buttons())
     tool("command", pid, "Edit", "Undo")
@@ -319,3 +339,4 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
          lambda: not confirming() and json.loads(tool("state", manager))["titles"] == ["Applications"])
     tool("close", manager, "Applications")
     focus("Plum")
+    print("Additional keyboard checks in seconds", elapsed, "total", round(sum(elapsed.values()), 3))
