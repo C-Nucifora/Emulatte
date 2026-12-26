@@ -19,7 +19,7 @@ final class A11yIds {
      */
     static final int MAX_KEPT = 100_000;
 
-    /** About 512 KiB of keys per host window. Embedded views share the host's budget. */
+    /** Limit exact marks per host window. Embedded views share the host's budget. */
     static final int MAX_SECRETS = 8_192;
     static final int MAX_TOTAL_SECRETS = 65_536;
 
@@ -27,16 +27,33 @@ final class A11yIds {
     private final Map<A11yNode.Key, Integer> mIds = new HashMap<>();
     private final Map<Integer, Set<A11yNode.Key>> mShown = new HashMap<>();
 
-    // Only keys survive a reconnect. All sessions synchronize on the same store.
+    // Only numeric marks survive a reconnect. All sessions synchronize on the same store.
     private static final Secrets SECRET_FIELDS = new Secrets();
     private final Secrets mSecret;
+    private final long mSession;
 
     private static final class Secrets {
         private record Size(int count, long window) {}
 
+        private record Origin(long session, int window) {
+            // Two known password windows with the same numbers, or a registration from
+            // before the service reconnected. Never guess which one is still showing.
+            static final Origin AMBIGUOUS = new Origin(-1, -1);
+
+            boolean matches(long current, int registration) {
+                return session != current || window == registration;
+            }
+        }
+
+        private long mLastSession;
+
+        synchronized long newSession() {
+            return ++mLastSession;
+        }
+
         // A covered window can return with the same ID. Keep its marks, even after a removal
-        // event. An empty set stands for a collapsed window and costs one record.
-        private final Map<Long, Set<A11yNode.Mark>> mWindows = new HashMap<>();
+        // event. An empty map stands for a collapsed window and costs one record.
+        private final Map<Long, Map<A11yNode.Field, Origin>> mWindows = new HashMap<>();
         // At most eight full sets fit. Keep their keys for views that turn into labels.
         private final Set<Long> mOverflow = new HashSet<>();
         // Only sets of at least two can free space. Avoid scanning thousands of windows on
@@ -50,9 +67,9 @@ final class A11yIds {
             return mWindows.size();
         }
 
-        synchronized boolean add(A11yNode.Mark key) {
+        synchronized boolean add(A11yNode.Mark key, long session) {
             long id = key.host();
-            Set<A11yNode.Mark> keys = mWindows.get(id);
+            Map<A11yNode.Field, Origin> keys = mWindows.get(id);
             if (keys == null) {
                 if (mWindows.size() == MAX_TOTAL_SECRETS) {
                     // Every record already belongs to a different window.
@@ -60,9 +77,17 @@ final class A11yIds {
                     mMaskUnknown = true;
                     return changed;
                 }
-                keys = new HashSet<>();
+                keys = new HashMap<>();
                 mWindows.put(id, keys);
-            } else if (keys.isEmpty() || keys.contains(key)) {
+            } else if (keys.isEmpty()) {
+                return false;
+            }
+            Origin old = keys.get(key.field());
+            if (old != null) {
+                if (!old.matches(session, key.window())) {
+                    keys.put(key.field(), Origin.AMBIGUOUS);
+                    return true;
+                }
                 return false;
             }
             if (keys.size() == MAX_SECRETS) {
@@ -71,7 +96,7 @@ final class A11yIds {
             if (keys.size() >= 2) {
                 mSizes.remove(new Size(keys.size(), id));
             }
-            keys.add(key);
+            keys.put(key.field(), new Origin(session, key.window()));
             if (keys.size() >= 2) {
                 mSizes.add(new Size(keys.size(), id));
             }
@@ -84,16 +109,17 @@ final class A11yIds {
 
         private void collapse(long id) {
             mOverflow.remove(id);
-            mCount -= mWindows.put(id, Set.of()).size() - 1;
+            mCount -= mWindows.put(id, Map.of()).size() - 1;
         }
 
-        synchronized boolean contains(A11yNode node) {
+        synchronized boolean contains(A11yNode node, long session) {
             if (node.isWindow()) {
                 return false;
             }
             long id = node.mark.host();
-            Set<A11yNode.Mark> keys = mWindows.get(id);
-            if (keys != null && keys.contains(node.mark)) {
+            Map<A11yNode.Field, Origin> keys = mWindows.get(id);
+            Origin origin = keys == null ? null : keys.get(node.mark.field());
+            if (origin != null && origin.matches(session, node.mark.window())) {
                 return true;
             }
             boolean allFields = keys == null ? mMaskUnknown : keys.isEmpty() || mOverflow.contains(id);
@@ -118,6 +144,7 @@ final class A11yIds {
     private A11yIds(int maxKept, Secrets secret) {
         mMaxKept = maxKept;
         mSecret = secret;
+        mSession = secret.newSession();
     }
 
     synchronized int of(A11yNode.Key key) {
@@ -130,15 +157,15 @@ final class A11yIds {
      */
     boolean isSecret(A11yNode node) {
         if (node.hasPasswordSignal()) {
-            mSecret.add(node.mark);
+            mSecret.add(node.mark, mSession);
             return true;
         }
-        return mSecret.contains(node);
+        return mSecret.contains(node, mSession);
     }
 
-    /** True when this mark changes the policy for the rest of the window. */
+    /** True when a newly masked field might already have been encoded. */
     boolean markSecret(A11yNode.Mark key) {
-        return mSecret.add(key);
+        return mSecret.add(key, mSession);
     }
 
     int markedWindows() {

@@ -34,7 +34,7 @@ public final class A11yBridge extends AccessibilityService {
     /** The connected service, or null. Guarded by {@link #LOCK}. */
     private static A11yBridge sBridge;
 
-    final A11yIds ids = A11yIds.forSession();
+    volatile A11yIds ids;
     final Set<A11yWatch> watches = new CopyOnWriteArraySet<>();
     /** By display, the nodes of the last snapshot sent, by ID. */
     final Map<Integer, Map<Integer, A11yNode>> nodes = new ConcurrentHashMap<>();
@@ -92,6 +92,8 @@ public final class A11yBridge extends AccessibilityService {
             return;
         }
         synchronized (LOCK) {
+            // One registration epoch per connection, even if Android rebinds this object.
+            ids = A11yIds.forSession();
             sBridge = this;
             LOCK.notifyAll();
         }

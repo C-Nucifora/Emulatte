@@ -33,7 +33,13 @@ final class A11yNode {
     }
 
     /** Only for masking. A window registration can change without the views changing. */
-    record Mark(long host, long leash, long view) {}
+    record Field(long leash, long view) {}
+
+    record Mark(long host, Field field, int window) {
+        Mark(long host, long leash, long view) {
+            this(host, new Field(leash, view), (int) host);
+        }
+    }
 
     record Range(float min, float max, float current) {}
 
