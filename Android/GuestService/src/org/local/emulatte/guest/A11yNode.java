@@ -117,6 +117,8 @@ final class A11yNode {
     final List<CustomAction> customActions = new ArrayList<>();
     final List<InlineLink> links = new ArrayList<>();
     int offeredLinks;
+    /** The Mac got only part of this node's text, or none, for lack of space. */
+    boolean partial;
 
     /** This node comes directly before {@code before}, or directly after {@code after}. */
     Key before;

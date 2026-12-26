@@ -300,7 +300,7 @@ final class A11yTree {
         if (node.isSecret()) {
             // Any app-supplied string can contain part of the password, even an action label.
             if (text != null && !text.isEmpty()) {
-                item.value = cut(item, "\u2022".repeat(text.length()));
+                item.value = cutText(item, "\u2022".repeat(text.length()));
             }
         } else {
             describeNonSecret(item, text);
@@ -324,9 +324,9 @@ final class A11yTree {
         A11yNode node = item.node;
         item.label = nonBlank(item, node.description);
         if (A11yRole.isText(item.role)) {
-            item.value = text == null || text.isEmpty() ? null : cut(item, text);
+            item.value = text == null || text.isEmpty() ? null : cutText(item, text);
         } else if (item.label == null) {
-            item.label = nonBlank(item, text);
+            item.label = isBlank(text) ? null : cutText(item, text);
         }
         if (item.label == null) {
             item.label = nonBlank(item, node.title);
@@ -371,6 +371,13 @@ final class A11yTree {
         }
         mTruncated = item.truncated = true;
         return false;
+    }
+
+    /** The text that an edit would replace. Remembers whether the Mac has seen all of it. */
+    private String cutText(Item item, String text) {
+        String kept = cut(item, text);
+        item.node.partial = kept == null || kept.length() < text.length();
+        return kept;
     }
 
     private String nonBlank(Item item, String value) {
