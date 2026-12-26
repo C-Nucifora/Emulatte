@@ -1202,11 +1202,13 @@ def exercise(driver, output, home, stack, send_input, failures):
     if hosted:
         # Never confirm removal in the home used for the other walks, or on
         # a developer Mac. Verify the manager took its lock in the new home.
-        # The preferences service can use the account home independently
-        # of the paths Foundation sees in the child process.
-        account = Path(pwd.getpwuid(os.getuid()).pw_dir)
-        real_plist = account / "Library/Preferences/org.local.emulatte.plist"
-        before_removal = preference_snapshot(real_plist)
+        with removal_check(failures, "First manager"):
+            first_plist = home / "Library/Preferences/org.local.emulatte.plist"
+            check(first_plist.is_file(), f"Missing preferences in the first test home: {first_plist}")
+            print("First manager saved preferences in its test home")
+        verify_marker = None
+        with removal_check(failures, "Runner preferences setup"):
+            verify_marker = runner_preference(stack, failures)
         disposable = home / "removal"
         temporary = disposable / "tmp"
         temporary.mkdir(parents=True, mode=0o700)
@@ -1253,17 +1255,45 @@ def exercise(driver, output, home, stack, send_input, failures):
         wait("Removed test data", report)
         tool("open-dialog", manager, "Quit Emulatte")
         gone("manager", 20)
-        with removal_check(failures, "Runner preferences"):
-            after_removal = preference_snapshot(real_plist)
-            check(before_removal == after_removal,
-                  f"Runner preferences changed during removal: {before_removal} to {after_removal}")
-            print("Runner preferences unchanged after removal")
+        if verify_marker:
+            with removal_check(failures, "Runner preferences after quit"):
+                verify_marker()
+                print("Runner preferences marker survived removal")
         for path in (instance, preferences, runtime):
             if path is not None:
                 with removal_check(failures, "Removal"):
                     check(not path.exists() and not path.is_symlink(), f"Removal left {path}")
         with removal_check(failures, "After quit"):
             check_removed(disposable, runtime)
+
+
+def runner_preference(stack, failures):
+    # Ask the service directly. Its writes to disk can lag behind the app.
+    account = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    real_env = dict(os.environ, HOME=str(account))
+    real_env.pop("CFFIXED_USER_HOME", None)
+    domain = "org.local.emulatte"
+    marker = "removalSmoke" + uuid4().hex
+    value = uuid4().hex
+    with removal_check(failures, "Runner preferences snapshot"):
+        snapshot = preference_snapshot(account / f"Library/Preferences/{domain}.plist")
+        print("Runner preferences before marker", snapshot)
+
+    def defaults(action, *args):
+        return subprocess.run(["/usr/bin/defaults", action, domain, marker, *args],
+                              env=real_env, capture_output=True, text=True, timeout=30, check=True)
+
+    def verify():
+        check(defaults("read").stdout.strip() == value, "The runner preferences marker changed")
+
+    def cleanup():
+        with removal_check(failures, "Runner preferences cleanup"):
+            defaults("delete")
+
+    stack.callback(cleanup)
+    defaults("write", "-string", value)
+    verify()
+    return verify
 
 
 def preference_snapshot(path):
