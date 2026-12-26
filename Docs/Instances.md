@@ -137,17 +137,19 @@ The same Android app in two instances has two launchers, with two bundle identif
 | Nothing runs | Selects its instance, whichever was selected before, and starts it |
 | Another instance runs | Asks before it stops that one and starts its own |
 | Emulatte is already switching to another instance | Says so. Open the launcher again afterwards |
-| Its instance was removed or set aside | Offers to move the launcher to the Trash |
+| Its instance was removed or set aside | Offers to move the launcher to the Trash. A duplicate beside it in the same folder stays. If the instance has come back or the launcher was replaced while the question was open, nothing is moved |
 | The launcher is a copy, or was moved out of its folder | Says so and quits. It never touches the original |
 | Emulatte is set to use the other kind of engine | Says which connection to choose in **Android Runtime**. A launcher made for a running engine opens normally while Emulatte is connected to one |
 
 ### Switching to another instance
 
-The app carries out one switch at a time. Once you agree, the switch no longer needs the launcher that asked. It ends early if you quit Emulatte, cancel a question of the app, or the Android that runs restarts by itself. In the last case the launcher asks again. Before the other Android stops, the app takes the lock of the launcher's instance, checks everything that a start checks and asks its questions. It asks if the instance needs an empty data disk, or if stopping would cut off an installation or a file copy. If a check fails, the other Android goes on running.
+The app carries out one switch at a time. Once you agree, the switch no longer needs the launcher that asked. It ends early if you quit Emulatte or cancel a question of the app. Before the other Android stops, the app takes the lock of the launcher's instance, checks everything that a start checks and asks its questions. It asks if the instance needs an empty data disk, or if stopping would cut off an installation or a file copy. If a check fails, the other Android goes on running.
 
 This can't show that Android will boot. If the engine then fails, the app says that it stopped the one and couldn't start the other. It doesn't start the first one again.
 
-Agreeing to stop an Android counts for that boot only. If it has restarted since, the launcher asks again.
+If the other Android stops by itself during those checks, the switch goes on and starts the launcher's instance. That also holds if Android wanted to restart, because the switch takes the place of that restart. Emulatte doesn't start the other one again.
+
+Agreeing to stop an Android counts for that boot only. If it had already restarted when you answered, the launcher asks again about the Android that runs now.
 
 Several launchers can ask at the same time. When their own instance runs, the others close their questions and open their apps. If the Android named in a question has stopped or restarted, the launcher closes it. It then asks about the one that runs now, or starts its own if nothing runs.
 
