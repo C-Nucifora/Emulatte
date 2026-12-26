@@ -584,7 +584,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
         "Unlock Android System to open \(window.title).\nChoose Window > Show Android System to return to it."
     } else if streamFailing {
       message.stringValue =
-        "The engine keeps closing this window's connection, so the picture has stopped.\nEmulatte is trying again."
+        "This window lost its connection to Android.\nEmulatte is trying again."
     } else if !launched && waitingForPort {
       message.stringValue =
         "Opening \(window.title)…\nCheck Android System for prompts."
@@ -799,7 +799,8 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     let engineAnswers =
       (try? await control.perform(.touch(display: index, contacts: []))) != nil
     if engineAnswers {
-      present(PlayerError("The engine stopped sending updates for this window."))
+      present(PlayerError(
+        "Android stopped sending updates to this window. This window will close. Try opening it again."))
     } else {
       close()
     }
