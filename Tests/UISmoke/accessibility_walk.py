@@ -30,13 +30,43 @@ def snapshot(sequence, *, headers):
         dict(id=7, role="text", bounds=[0, 120, 480, 240], children=[], value=TEXT,
              links=[dict(start=15, end=20, action=1)], actions=[dict(id=1, label="guide")]),
         dict(id=8, role="textField", bounds=[0, 240, 480, 320], children=[], label="Email",
-             value="alex", error="Missing domain", actions=["setText"]),
+             value="alex", error="Missing domain", focused=True, actions=["setText"]),
     ]
     if not headers:
         for node in nodes:
             for key in ("header", "rowHeader", "columnHeader"):
                 node.pop(key, None)
-    return dict(seq=sequence, roots=[1], nodes=nodes, truncated=False)
+    return dict(seq=sequence, roots=[1], nodes=nodes, focus=8, truncated=False)
+
+
+def check_layout(reply, fixture):
+    # Both AX and the guest use top-left origins. The picture is in screen
+    # points, while the guest describes edges in Android pixels.
+    x, y, width, height = reply["picture"]
+    check([width, height] == [720, 480], reply["picture"])
+    bounds = {node["id"]: node["bounds"] for node in fixture["nodes"]}
+    _, _, pixels_wide, pixels_high = bounds[1]
+
+    def frame(left, top, right, bottom):
+        return [x + left * width / pixels_wide, y + top * height / pixels_high,
+                (right - left) * width / pixels_wide, (bottom - top) * height / pixels_high]
+
+    def axis(role, index, *ids):
+        left, top, right, bottom = zip(*(bounds[i] for i in ids))
+        return dict(role=role, index=index, children=[f"android-{i}" for i in ids],
+                    frame=frame(min(left), min(top), max(right), max(bottom)))
+
+    # The sparse snapshot contains two of the twelve rows. Both columns
+    # covered by the spanning cell must include it.
+    check(reply["rowCount"] == 12 and reply["columnCount"] == 4, reply)
+    check(reply["rows"] == [axis("AXRow", 0, 4), axis("AXRow", 2, 3, 5, 6)], reply["rows"])
+    check(reply["columns"] == [
+        axis("AXColumn", 0, 3), axis("AXColumn", 1, 4, 5),
+        axis("AXColumn", 2, 4, 5), axis("AXColumn", 3, 6)], reply["columns"])
+    check(reply["frames"] == [frame(*bounds[i]) for i in sorted(bounds)], reply["frames"])
+    check(reply["linkFrame"] == frame(*bounds[7]), reply["linkFrame"])
+    check(reply["focused"] == f"android-{fixture['focus']}", reply["focused"])
+    check(reply["hit"] == "android-5", reply["hit"])
 
 
 def check_current(current):
@@ -50,6 +80,8 @@ def check_current(current):
           and single["row"] == [2, 1] and single["column"] == [3, 1]
           and single["headers"] == [["android-3"], []], single)
 
+    check(current["characterCount"] == 21 and current["attributedText"] == TEXT, current)
+    check(current["linkRanges"] == [[15, 5]], current["linkRanges"])
     check(current["text"] == TEXT and current["word"] == "guide", current)
     check(current["characters"] == [
         dict(range=[1, 5], text="👩‍💻"), dict(range=[6, 2], text="e\u0301"),
@@ -58,7 +90,7 @@ def check_current(current):
     check(current["lines"] == [
         dict(range=[0, 10], text="a👩‍💻e\u0301\r\n"), dict(range=[10, 11], text="Read guide\n"),
         dict(range=[21, 0], text="")], current["lines"])
-    check(current["boundsUnsupported"], "The guest sent no character geometry")
+    check(current["noRangeBounds"], "The guest sent no character geometry")
     check(current["link"] == dict(role="AXLink", title="guide", enabled=True), current["link"])
     field = current["field"]
     check(field["role"] == "AXTextField" and field["label"] == "Email" and field["value"] == "alex"
@@ -94,14 +126,22 @@ def walk(home, start, running, wait, tool, gone):
         control.listen()
         pid = start("accessibility", binary, path, stdin=subprocess.PIPE)
         with running["accessibility"].stdin as pipe:
-            wait("Accessibility window opened", lambda: tool("android-snapshot", pid, 0) == "ready")
+            def opened():
+                if tool("android-snapshot", pid, 0) == "ready":
+                    return dict(focused=tool("hid", "focused", pid) == "yes")
+
+            if not wait("Accessibility window opened", opened)["focused"]:
+                tool("hid", "focus", pid)
+                wait("Accessibility window is key", lambda: tool("hid", "focused", pid) == "yes")
 
             def publish(sequence, *, headers):
                 data = snapshot(sequence, headers=headers)
                 pipe.write((json.dumps(data) + "\n").encode())
                 pipe.flush()
-                return json.loads(wait(f"Read Android snapshot {sequence}",
-                                       lambda: tool("android-snapshot", pid, sequence)))
+                reply = json.loads(wait(f"Read Android snapshot {sequence}",
+                                        lambda: tool("android-snapshot", pid, sequence)))
+                check_layout(reply, data)
+                return reply
 
             current = publish(1, headers=True)
             check_current(current)

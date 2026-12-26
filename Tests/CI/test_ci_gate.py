@@ -276,10 +276,33 @@ class DependencyTests(unittest.TestCase):
                      "Tests/SurfaceProbe/WindowCheck.swift", "Tests/AccessibilityWindowProbe/Probe.swift"):
             self.assertTrue(ci_gate.depends_on("ui-smoke", path), path)
 
+    def test_app_does_not_construct_an_accessibility_tree(self):
+        # The player must go through AccessibilityWatch and its sharing checks.
+        for path in (ROOT / "macOS").rglob("*"):
+            if path.is_file() and b"AccessibilityTree" in path.read_bytes():
+                self.fail(f"{path} mentions AccessibilityTree")
+
+    def check_bridge_declarations(self, visibility, allowed):
+        bridge = ROOT / "Runtime/Accessibility"
+        for path in bridge.rglob("*.swift"):
+            source = re.sub(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"', "", path.read_text(), flags=re.S)
+            declarations = re.findall(
+                rf"\b(?:{visibility})(?:(?:final|static|convenience|private\(set\))\s+)*"
+                r"(?:(?:class|struct|enum|var|let|func)\s+)?(\w+)", source)
+            self.assertCountEqual(declarations, allowed.get(path.name, []), path)
+
+    def test_accessibility_package_api(self):
+        self.check_bridge_declarations(r"package(?:\(set\))?\s+", {
+            "AccessibilityTree.swift": [
+                "DisplayGeometry", "init", "AccessibilityTree", "truncated", "roots",
+                "focusedElement", "init", "inputFocusLost", "pictureChanged", "hitTest", "apply",
+            ],
+            "AccessibilityWatch.swift": ["init"],
+        })
+
     def test_accessibility_probe_does_not_expand_the_public_api(self):
         # Only the session and watch expose an API outside this package.
-        bridge = ROOT / "Runtime/Accessibility"
-        allowed = {
+        self.check_bridge_declarations(r"public\s+|open[ \t]+", {
             "AccessibilitySession.swift": [
                 "AccessibilitySession", "State", "state", "explanation", "init", "setPaused",
                 "stop", "canTurnOff", "canRequest", "inspectPermission", "requestPermission", "turnOff",
@@ -287,13 +310,7 @@ class DependencyTests(unittest.TestCase):
             "AccessibilityWatch.swift": [
                 "AccessibilityWatch", "display", "sessionPublished", "setPaused", "stop",
             ],
-        }
-        for path in bridge.rglob("*.swift"):
-            source = re.sub(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"', "", path.read_text(), flags=re.S)
-            declarations = re.findall(
-                r"\b(?:public\s+|open[ \t]+)(?:(?:final|static|convenience|private\(set\))\s+)*"
-                r"(?:(?:class|enum|var|let|func)\s+)?(\w+)", source)
-            self.assertCountEqual(declarations, allowed.get(path.name, []), path)
+        })
 
     def test_push_paths_match_gate(self):
         for workflow, rules in ci_gate.PATHS.items():

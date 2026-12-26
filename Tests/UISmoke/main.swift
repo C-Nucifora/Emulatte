@@ -90,6 +90,8 @@ func attribute(
   let status: AXError
   if let parameter {
     status = AXUIElementCopyParameterizedAttributeValue(element, key as CFString, parameter, &result)
+    // AppKit reports no value when AndroidElement denies range geometry.
+    if !required && key == kAXBoundsForRangeParameterizedAttribute && status == .noValue { return nil }
     if !required && status == .parameterizedAttributeUnsupported { return nil }
     guard status != .success || result != nil else { unavailable(["Empty reply for \(key)"]) }
   } else {
