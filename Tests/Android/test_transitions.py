@@ -54,6 +54,144 @@ def trace():
     return b"".join(frame(i, ms * 1_000_000, data) for i, (ms, data) in enumerate(samples, 1))
 
 
+def display_dump(state):
+    panel = "" if state == "absent" else f"""
+  Display 9:
+    mDisplayId=9
+    mPrimaryDisplayDevice=Built-in Screen(local:3)
+    mIsEnabled={str(state == "enabled").lower()}
+    mIsInTransition=false"""
+    return f"""Logical Displays: size={2 if panel else 1}
+  Display 0:
+    mDisplayId=0
+    mPrimaryDisplayDevice=Built-in Screen(local:0)
+    mIsEnabled=true
+    mIsInTransition=false
+{panel}
+Display Groups: size=1
+"""
+
+
+class SourceLoss(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.folder = Path(work.name)
+        args = SimpleNamespace(runtime=Path("/missing"), adb="lab", timeout=2, port=1, losses=1, stall_seconds=6)
+        self.lab = transitions.Lab(args)
+        self.lab.row = Mock(return_value=ROW)
+        self.lab.component = Mock()
+        self.lab.await_colour = Mock(return_value=42)
+        self.engine = Mock(port=1)
+
+    def test_server_distinguishes_disable_unplug_and_wrong_identity(self):
+        for state in ("enabled", "disabled", "absent"):
+            self.assertEqual(transitions.source_state(display_dump(state), 9, "local:3"), state)
+        dump = display_dump("enabled")
+        for bad in ("", dump.partition("Display Groups")[0], dump.replace("local:3", "local:6"),
+                    dump.replace("size=2", "size=3"), dump.replace("9", "10")):
+            with self.subTest(dump=bad), self.assertRaises(ValueError):
+                transitions.source_state(bad, 9, "local:3")
+
+    def test_primary_check_ignores_queued_frames(self):
+        self.engine.event.side_effect = [(1, ["frame", "0", "1"]), (3, ["frame", "0", "2"])]
+        self.engine.layout = SimpleNamespace(width=32, height=32)
+        self.engine.ring.snapshot.return_value = COLOURS["primary"] * 1024
+        self.assertEqual(transitions.live_colour(self.engine, float("inf"), since=2), COLOURS["primary"])
+        self.engine.ring.snapshot.assert_called_once_with(2, exact=True)
+
+    def test_clock_failure_keeps_the_exposed_frame(self):
+        data = picture()
+        data[:3] = COLOURS["primary"]
+        wire = packet(event="ready", display=9, session="s") + frame(1, 2, picture()) + frame(2, 1, data)
+        guest = Mock()
+        guest.request.return_value = nullcontext((None, io.BytesIO(wire)))
+        capture = Capture(guest, ROW, self.folder, 5000)
+        with self.assertRaisesRegex(ValueError, "clock went backwards"):
+            capture.read()
+        self.assertEqual(capture.report()["colours"], {"primary": 1})
+        last = (self.folder / "frames.jsonl").read_text().splitlines()[-1]
+        self.assertEqual(json.loads(last)["hits"], ["primary"])
+
+    @patch("builtins.print")
+    def test_read_through_eof_before_restore_and_count_a_single_purple_pixel(self, output):
+        for name, state in (("disable", "disabled"), ("unplug", "absent")):
+            changed, eof = threading.Event(), threading.Event()
+            prefix = packet(event="ready", display=9, session="s")
+            prefix += b"".join(frame(i, i, picture()) for i in range(1, 4))
+            leak = picture()
+            leak[-4:-1] = COLOURS["primary"]
+
+            class Stream(io.BytesIO):
+                def read(self, size):
+                    if self.tell() == len(prefix) and not changed.wait(2):
+                        raise TimeoutError("No source change")
+                    data = super().read(size)
+                    if not data:
+                        eof.set()
+                    return data
+
+            @contextmanager
+            def request(op, **args):
+                yield None, Stream(prefix + frame(4, 4, leak) + frame(5, 5, picture()))
+
+            def command(*args):
+                if args == ("dumpsys", "display"):
+                    return display_dump(state if changed.is_set() else "enabled")
+                if not changed.is_set():
+                    self.assertEqual(args, ("cmd", "display", "disable-display", "9") if name == "disable"
+                                     else ("display 1 off",))
+                    changed.set()
+                else:
+                    self.assertTrue(eof.is_set())
+                    self.assertEqual(args, ("cmd", "display", "enable-display", "9") if name == "disable"
+                                     else ("display 1 720 1280 60",))
+                    changed.clear()
+
+            self.lab.guest = Mock(request=request, timeout=2)
+            self.lab.shell = self.engine.send = command
+            folder = self.folder / name
+            folder.mkdir()
+            with self.subTest(name=name), patch.object(transitions, "Engine"):
+                result = self.lab.measure(name, self.engine, folder)
+                self.lab.guest.call.assert_not_called()
+                self.assertFalse(changed.is_set())
+                self.assertEqual(result, dict(trials=1, exposed_frames=1, primary_frames=1))
+                self.assertEqual(transitions.verdict(name, result), "FAIL")
+                record = json.loads((folder / "trial-1/loss.json").read_text())
+                self.assertEqual((record["observed"], record["natural_eof"], record["frames"]), (state, True, 5))
+                self.assertEqual(record["colours"], {"primary": 1})
+
+    @patch("builtins.print")
+    def test_noop_disable_and_missing_eof_fail_and_preserve_evidence(self, output):
+        for state in ("enabled", "disabled"):
+            capture = Capture(Mock(), ROW, self.folder, 5000)
+            capture.frames = [Frame(i, i, i, "clear", ()) for i in (1, 2, 3)]
+            capture.frames.append(Frame(4, 4, 4, "clear", ("primary",)))
+            capture.running = nullcontext
+            capture.task = Mock()
+            capture.task.done.return_value = False
+            capture.wait_end = Mock(side_effect=TimeoutError("missing EOF"))
+            self.lab.capture = Mock(return_value=capture)
+            self.lab.timeout = 0.03
+            current = "enabled"
+
+            def shell(*args):
+                nonlocal current
+                if args[:2] == ("cmd", "display"):
+                    current = state if args[2] == "disable-display" else "enabled"
+                return display_dump(current)
+
+            self.lab.shell = Mock(side_effect=shell)
+            reason = "missing EOF" if state == "disabled" else "never became disabled"
+            with self.subTest(state=state), self.assertRaisesRegex(TimeoutError, reason):
+                self.lab.loss(self.engine, Mock(), "disable", self.folder)
+            self.lab.shell.assert_any_call("cmd", "display", "enable-display", "9")
+            record = json.loads((self.folder / "loss.json").read_text())
+            self.assertFalse(record["natural_eof"])
+            self.assertEqual(record["primary_frames"], 1)
+
+
 class Transitions(unittest.TestCase):
     def test_sampler_failure_cannot_replace_capture_failure(self):
         lab = SimpleNamespace(args=SimpleNamespace(port=1), guest=Mock())

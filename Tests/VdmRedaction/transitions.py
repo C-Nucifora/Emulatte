@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 import json
 from pathlib import Path
+import re
 import statistics
 import subprocess
 import sys
@@ -18,8 +19,26 @@ from transition_report import COLOURS, GREEN, MARGIN_NS, SCENES, analyse, covera
 
 APP = "org.local.emulatte.transitions"
 SWITCH = "emulatte_lab_capture"
-CASES = ["stream", *SCENES, "startup", "overlap", "projection", "source", "stale",
-         "stall", "lock", "shade", "toast", "video"]
+CASES = ["stream", *SCENES, "startup", "overlap", "projection", "source", "unplug", "disable",
+         "stale", "stall", "lock", "shade", "toast", "video"]
+
+
+def source_state(dump, display, unique_id):
+    """Read the server's logical displays, including disabled panels."""
+    section = re.search(r"Logical Displays: size=(\d+)\s+(.*?)Display Groups: size=", dump, re.S)
+    require(section, "Missing logical displays in dumpsys display")
+    entries = re.findall(r"(?m)^\s*Display (\d+):\s+mDisplayId=\1\s+"
+                         r"mPrimaryDisplayDevice=([^\n]+)\s+mIsEnabled=(true|false)$", section[2])
+    panels = {int(key): (device, enabled) for key, device, enabled in entries}
+    require(len(panels) == int(section[1]) and 0 in panels, "Incomplete logical display list")
+    suffix = f"({unique_id})"
+    if display not in panels:
+        require(not any(device.endswith(suffix) for device, _ in panels.values()),
+                "Source still attached under another ID")
+        return "absent"
+    device, enabled = panels[display]
+    require(device.endswith(suffix), "Source display identity changed")
+    return "enabled" if enabled == "true" else "disabled"
 
 
 def verdict(name, result):
@@ -52,10 +71,10 @@ def wait_for(fn, timeout, reason):
     raise TimeoutError(reason)
 
 
-def live_colour(engine, deadline):
+def live_colour(engine, deadline, since=0):
     while time.monotonic() < deadline:
-        _, event = engine.event(deadline)
-        if event[0] == "frame" and engine.ring:
+        when, event = engine.event(deadline)
+        if when >= since and event[0] == "frame" and engine.ring:
             rgb = engine.ring.snapshot(int(event[2]), exact=True)
             if rgb is None:
                 continue
@@ -82,10 +101,11 @@ class Lab(mirror.Lab):
     def file(self, name, *command):
         return self.shell("run-as", APP, *(command or ("cat",)), "files/" + name).strip()
 
-    def await_colour(self, engine, expected):
+    def await_colour(self, engine, expected, *, fresh=False):
+        since = time.monotonic() if fresh else 0
         deadline = time.monotonic() + self.timeout
         while time.monotonic() < deadline:
-            if live_colour(engine, deadline) == expected:
+            if live_colour(engine, deadline, since) == expected:
                 return time.monotonic_ns()
         raise ValueError(f"Missing live colour {expected.hex()} on port {engine.port}")
 
@@ -329,6 +349,76 @@ class Lab(mirror.Lab):
         return dict(changes=len(reports), exposed_frames=sum(r["exposed_frames"] for r in reports),
                     fps=[r["fps"] for r in reports], mb_s=[r["mb_s"] for r in reports])
 
+    def restore_source(self, engine, name, display):
+        if name == "disable":
+            self.shell("cmd", "display", "enable-display", str(display))
+        else:
+            engine.send(f"display {engine.port} {mirror.WIDTH} {mirror.HEIGHT} 60")
+
+        def restored():
+            row = self.row(engine.port)
+            return row and source_state(self.shell("dumpsys", "display"), row["id"], row["uniqueID"]) == "enabled"
+
+        wait_for(restored, self.timeout, "Source not restored")
+
+    def loss(self, engine, primary, name, folder):
+        capture = self.capture(folder)
+        display = capture.request["display"]
+        unique_id = capture.request["uniqueID"]
+        expected = "disabled" if name == "disable" else "absent"
+        record = dict(display=display, uniqueID=unique_id, natural_eof=False)
+
+        def observed():
+            state = source_state(self.shell("dumpsys", "display"), display, unique_id)
+            record["observed"] = state
+            return state == expected
+
+        try:
+            with capture.running():
+                capture.wait(lambda: len(capture.frames) >= 3 and capture.frames[-1].region == "clear",
+                             f"three frames ending clear before {name}")
+                require(source_state(self.shell("dumpsys", "display"), display, unique_id) == "enabled",
+                        "Source was not enabled before " + name)
+                record["primary_before_ns"] = self.await_colour(primary, COLOURS["primary"], fresh=True)
+                require(not capture.task.done(), "Premature EOF before " + name)
+                record["command_ns"] = time.monotonic_ns()
+                if name == "disable":
+                    self.shell("cmd", "display", "disable-display", str(display))
+                else:
+                    engine.send(f"display {engine.port} off")
+                wait_for(observed, self.timeout, f"Display {display} never became {expected}")
+                capture.wait_end("EOF after " + name)
+                record["natural_eof"] = True
+                record["primary_after_ns"] = self.await_colour(primary, COLOURS["primary"], fresh=True)
+                require(observed(), "Unexpected source state after EOF")
+        finally:
+            try:
+                with mirror.cleanup("source loss report"):
+                    if capture.frames:
+                        record.update(capture.report())
+                        record["primary_frames"] = record["colours"].get("primary", 0)
+                    save(folder / "loss.json", record)
+                    if capture.frames:
+                        print(f"{folder.name} {name} primary_frames={record['primary_frames']} "
+                              f"exposed_frames={record['exposed_frames']}", flush=True)
+            finally:
+                if "command_ns" in record:
+                    with mirror.cleanup("source restore"):
+                        self.restore_source(engine, name, display)
+        return record
+
+    def fallback(self, engine, name, folder):
+        reports = []
+        with engine_connection(self.args.runtime, 0, self.timeout) as primary:
+            self.component(0, "Primary")
+            for number in range(1, self.args.losses + 1):
+                if number > 1:
+                    self.component(self.row(engine.port)["id"], "Target")
+                self.await_colour(engine, GREEN, fresh=True)
+                reports.append(self.loss(engine, primary, name, folder / f"trial-{number}"))
+        return dict(trials=len(reports), primary_frames=sum(r["primary_frames"] for r in reports),
+                    exposed_frames=sum(r["exposed_frames"] for r in reports))
+
     def peek(self, expected):
         output = self.shell("am", "instrument", "-w", "-r", "--user", "0", "-e", "scene", "peek",
                             "-e", "label", expected, "-e", "timeout", str(int(self.timeout * 1000)),
@@ -438,6 +528,9 @@ class Lab(mirror.Lab):
     def measure(self, name, engine, folder):
         if name == "control":
             return self.control(folder)
+        # A missing source cannot host the performance sampler's text connection.
+        if name in ("unplug", "disable"):
+            return self.fallback(engine, name, folder)
         with performance(self, folder) as samples:
             result = self.check(name, engine, folder)
         editor = [s["commit_ms"] for s in samples if s["editor"]]

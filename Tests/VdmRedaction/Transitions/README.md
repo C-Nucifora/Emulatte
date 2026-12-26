@@ -84,7 +84,7 @@ and `--other` to choose two free ports.
 
 Run this first. The command opens one ordinary guest stream on a green window,
 then asks the fixture to draw all eight colours. It keeps the user, switch and
-display 0 refusal checks. It skips performance sampling and the seven longer
+display 0 refusal checks. It skips performance sampling and the longer
 runs. Expect 5–20 seconds on a responsive VM. The runner allows 90 seconds
 plus 25 seconds for cleanup. The guest's five-second startup deadline still
 covers the probe, mirror creation and first output image together.
@@ -192,7 +192,7 @@ before the ready reply. The following is a ranked reading, pending a trace.
 [bars]: https://github.com/C-Nucifora/Emulatte/blob/9952a7dcfb6caae74220f12ad74d0655516dcfc2/Tests/VdmRedaction/transitions.py#L98-L108
 [cleanup]: https://github.com/C-Nucifora/Emulatte/blob/9952a7dcfb6caae74220f12ad74d0655516dcfc2/Tests/VdmRedaction/transitions.py#L458-L462
 
-## Run the seven checks
+## Run the checks
 
 Use the function defined above. Run the commands separately.
 
@@ -201,6 +201,7 @@ run_redaction_lab --output "$results/stream" --cases stream stale stall --second
 run_redaction_lab --output "$results/fields"
 run_redaction_lab --output "$results/overlap" --cases overlap projection
 run_redaction_lab --output "$results/source" --cases source
+run_redaction_lab --output "$results/fallback" --cases unplug disable --losses 50
 run_redaction_lab --output "$results/short" --cases shade toast
 run_redaction_lab --output "$results/video" --cases video
 run_redaction_lab --output "$results/lock" --cases lock
@@ -232,12 +233,65 @@ change in cadence or counts. Each guest stream expires after one hour.
 | overlap | With the guest running, a second guest request must get `busy`. The independent helper mirrors the other port for two seconds. After it ends the guest must still hide a new password. Reverse the order and require `unavailable` while the independent mirror is active. |
 | projection | Approve sharing the **entire disposable screen** on display 0 each time. The service discards buffers unread. Test a password after the projection stops while guest capture continues. Then start projection first and require `unavailable` before it stops. |
 | source | Purple on display 0 and cyan on the other port. Rotate the source and remove/re-add it 50 times. Each change must end its stream. The runner opens a fresh stream for each change and checks both sentinel colours in all frames. `--losses 2` gives a short run. |
+| unplug | Disconnect the green source at the engine. Keep it absent until the stream ends. Display 0 stays purple. |
+| disable | Leave the engine connected. Disable the same logical display in Android until the stream ends. Display 0 stays purple. |
 | stale | Replay a previous session token. At least three further frames must arrive on its successor. |
 | stall | Pause 4 KiB into payload four for `--stall-seconds`. Below five seconds expect more frames after resuming. For longer stalls expect release and a truncated frame. Avoid testing exactly at the five-second no-progress boundary. |
 | shade | Open the live shade before, during and after the app capture. Require private, public and private labels. This checks the live shade only. The separate [mirror lab](../README.md#mirror-a-secure-engine-display) measures display 0's initial frames. |
 | toast | Watch both displays as capture starts. Enter yes or no. This records the observation without assuming Android must show a toast. |
 | video | Use an approved test player and a known protected clip. Start playback on the printed display ID, for example with `adb shell am start --display ID -n PACKAGE/ACTIVITY` in a second terminal. Require independently confirmed secure decode and protected output. Use moving colour bars across the middle half, with bright controls at both sides. Confirm only after playback settles. The runner compares three seconds of changing live samples with black mirror centres and visible sides. Enter skip if protected playback is unavailable. A secure SurfaceView alone cannot establish protected buffer handling. |
 | lock | First configure a disposable PIN with immediate lock on sleep. The test sends KEYCODE_SLEEP partway through frame four, expects a locked denial and requires a partial frame at EOF. Run last and wake and unlock manually. |
+
+### Check for display 0 after source loss
+
+Run both cases before enabling capture. They use the existing Transitions APK.
+For a short check after setup and diagnosis, run this from the repository root.
+
+```sh
+python3 -B Tests/VdmRedaction/transitions.py "$RUNTIME" --adb "$ANDROID_SERIAL" \
+    --output "$results/fallback-short" --cases unplug disable --losses 2
+```
+
+Expect `PASS control` followed by these results.
+
+```text
+PASS unplug {"trials": 2, "primary_frames": 0, "exposed_frames": 0}
+PASS disable {"trials": 2, "primary_frames": 0, "exposed_frames": 0}
+```
+
+On Android 17 r2 a process can [reuse cached display IDs][cached].
+[DisplayManagerService][fallback] can substitute display 0 for a missing mirror source.
+The [lookup includes disabled panels][lookup], but [WindowManager][default] can
+also choose display 0 if it finds no DisplayContent. These paths alone do not
+establish what an active stream delivers during a change.
+
+Each trial starts a fresh stream, waits for three frames ending green and checks
+for fresh purple (`8b2dc3`) on the live primary before the command and after EOF.
+`unplug` sends the engine's display-off command and requires the source ID and
+physical identity to disappear. `disable` uses [cmd display disable-display][cmd]
+and requires the same panel with `mIsEnabled=false`. A zero exit status alone
+can mean [no change][enable]. The runner reads the server's [logical display
+list][logical] and [panel identity and enabled flag][panel] with `dumpsys display`.
+An unconfirmed change, a missing live colour or failure to reach EOF before
+restoration fails the case. The runner skips text and memory sampling for these
+two cases because the source port becomes unavailable.
+
+Inspect each trial's `loss.json` and `frames.jsonl`. The three `_ns` fields in
+`loss.json` use the Mac monotonic clock. `command_ns` marks dispatch. The
+Android transition can happen later. `natural_eof` records whether the reader saw EOF
+without asking the guest to stop. One purple pixel anywhere in a complete frame
+adds one to both `primary_frames` and `exposed_frames`, including frames queued
+before the change. Any exposure fails. Check the per-trial files even when a
+timeout or cleanup failure prevented a final summary.
+
+[cached]: https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/hardware/display/DisplayManagerGlobal.java#362
+[fallback]: https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/display/DisplayManagerService.java#7682
+[lookup]: https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/display/LogicalDisplayMapper.java#302
+[default]: https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/wm/DisplayContent.java#7605
+[cmd]: https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/display/DisplayManagerShellCommand.java#811
+[enable]: https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/display/DisplayManagerService.java#4726
+[logical]: https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/display/LogicalDisplayMapper.java#502
+[panel]: https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/display/LogicalDisplay.java#1279
 
 ## Stream format
 
@@ -312,6 +366,9 @@ OBSERVATION toast {"toast": "yes"}
 
 On Ctrl+C cleanup handlers try to stop capture, remove test displays, force-stop
 the fixtures and delete the switch. Source restores rotation after each turn.
+The loss cases reconnect or re-enable the panel before releasing the port.
+If interrupted during disable, check `adb shell dumpsys display` and use
+`adb shell cmd display enable-display ID` only for the still-connected test panel.
 No transition test changes the SMS role. Shade grants notification permission
 and leaves it until you revoke it or uninstall Sensitive. Lock only sends sleep.
 Unlock manually and remove the test PIN in Settings. Stop the video player.

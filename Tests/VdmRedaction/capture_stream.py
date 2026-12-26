@@ -89,10 +89,11 @@ class Capture:
                     return
                 if frame is None:
                     return
-                if self.frames:
-                    require(frame.image_ns > self.frames[-1].image_ns, "Image clock went backwards")
+                # Keep colour evidence even if a source change also broke the image clock.
                 log.write(json.dumps(asdict(frame)) + "\n")
                 self.frames.append(frame)
+                if len(self.frames) > 1:
+                    require(frame.image_ns > self.frames[-2].image_ns, "Image clock went backwards")
                 self.started.set()
 
     def pending(self, condition, start):
