@@ -263,21 +263,35 @@ def exercise(driver, output, home, stack, send_input):
     def commands():
         return [event["command"] for event in events() if "command" in event]
 
-    def wait(description, test):
+    def wait(description, test, *, requires=()):
+        # Check every prerequisite again on each poll, under the same deadline.
+        checks = (*requires, (description, test))
+        failed = description
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
             for name, process in running.items():
                 check(process.poll() is None, f"{name} exited early with {process.returncode}")
             sample_reads.clear()
-            try:
-                result = test()
-            except observations.Unavailable:
-                result = None
-            if result:
+            for failed, read in checks:
+                try:
+                    result = read()
+                except observations.Unavailable:
+                    break
+                if not result:
+                    break
+            else:
                 print(description, result)
                 return result
             time.sleep(0.1)
-        print("Last driver observations", sample_reads)
+        print("Last driver observations", failed, sample_reads)
+        if requires and "manager" in running:
+            try:
+                row, = inspect("manager")
+                if row["count"] == 1:
+                    capture(row["window"], output / "library-at-timeout.png")
+                print("Library text at timeout", texts("manager"))
+            except (subprocess.SubprocessError, observations.Unavailable) as error:
+                print("Library unavailable at timeout", error)
         try:
             if send_input and "Plum" in running:
                 print(tool("hid", "input-state"))
@@ -288,7 +302,7 @@ def exercise(driver, output, home, stack, send_input):
                 print("Menu at timeout", tool("items", running["manager"].pid))
         except (KeyError, subprocess.SubprocessError, observations.Unavailable) as error:
             print(f"Menu unavailable: {error}")
-        raise TimeoutError(description)
+        raise TimeoutError(failed)
 
     def inspect(*names):
         return observations.windows(tool, *(running[name].pid for name in names))

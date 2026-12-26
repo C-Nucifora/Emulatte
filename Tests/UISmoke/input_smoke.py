@@ -478,9 +478,14 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     manager = running["manager"].pid
     apps = {"Apple", "Berry", "Lime", "Plum"}
 
+    def library_focused():
+        return hid("focused", manager) == "yes"
+
+    def applications_page():
+        return json.loads(tool("state", manager))["titles"] == ["Applications"]
+
     def library():
-        return (hid("focused", manager) == "yes" and
-                json.loads(tool("state", manager))["titles"] == ["Applications"])
+        return library_focused() and applications_page()
 
     def selected(label):
         return hid("selected-app", manager, label) == label
@@ -504,14 +509,16 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     tool("select-row", manager, "Applications")
 
     def grouped_rows():
-        if not library() or visible_apps() != apps:
-            return None
         points = json.loads(tool("app-grid", manager, *sorted(apps)))
         if (len(points) == len({tuple(point) for point in points}) == 4
                 and len({x for x, _ in points}) == len({y for _, y in points}) == 2):
             return points
 
-    points = wait("Games and Other each have two tiles", grouped_rows)
+    points = wait("Games and Other each have two tiles", grouped_rows, requires=(
+        ("Library window has keyboard focus", library_focused),
+        ("Applications is the only library window", applications_page),
+        ("Apple, Berry, Lime and Plum buttons are visible", lambda: visible_apps() == apps),
+    ))
     lime = min(x for x, _ in points), max(y for _, y in points)
     wait("Lime at the start of Other",
          lambda: hid("button-point", manager, "Lime") == f"{lime[0]} {lime[1]}")
