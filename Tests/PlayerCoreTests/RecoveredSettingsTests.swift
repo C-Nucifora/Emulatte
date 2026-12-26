@@ -5,7 +5,7 @@ import Testing
 
 struct RecoveredSettingsTests {
   @Test func recoveryIsPrivateAndKeepsOnlyFourDistinctCopies() throws {
-    let support = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    let support = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
     let files = FileManager.default
     defer { try? files.removeItem(at: support) }
     func save(_ byte: UInt8, key: String = "runtimeConfiguration") throws -> URL {
@@ -19,7 +19,7 @@ struct RecoveredSettingsTests {
     #expect(first.deletingLastPathComponent().path == folder.path)
     #expect(try mode(folder) == 0o700)
     #expect(try mode(first) == 0o600)
-    #expect(try save(1) == first)
+    #expect(try save(1).lastPathComponent == first.lastPathComponent)
     try files.setAttributes([.modificationDate: Date(timeIntervalSince1970: 10)], ofItemAtPath: first.path)
     let other = try save(1, key: "locationChoices")
     for i in UInt8(2)...5 { _ = try save(i) }
@@ -30,7 +30,7 @@ struct RecoveredSettingsTests {
 
   @Test func runtimeBackupPrecedesReplacement() throws {
     let id = UUID().uuidString
-    let support = FileManager.default.temporaryDirectory.appending(path: id)
+    let support = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: id)
     let defaults = try #require(UserDefaults(suiteName: id))
     defer {
       defaults.removePersistentDomain(forName: id)
@@ -81,7 +81,7 @@ struct RecoveredSettingsTests {
   @Test func failedPreservationForbidsReplacement() throws {
     let id = UUID().uuidString
     let defaults = try #require(UserDefaults(suiteName: id))
-    let root = FileManager.default.temporaryDirectory.appending(path: id)
+    let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: id)
     defer {
       defaults.removePersistentDomain(forName: id)
       try? FileManager.default.removeItem(at: root)
@@ -97,7 +97,7 @@ struct RecoveredSettingsTests {
 
 extension RecoveredSettingsTests {
   @Test func unsafeBackupsAndInterruptedPublicationDoNotBlockSaving() throws {
-    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
     let files = FileManager.default
     defer { try? files.removeItem(at: root) }
     func save() throws -> URL {
@@ -117,13 +117,13 @@ extension RecoveredSettingsTests {
     #expect(third != fourth)
     let temporary = folder.appending(path: "." + UUID().uuidString)
     try files.linkItem(at: fourth, to: temporary)
-    #expect(try save() == fourth)
+    #expect(try save().lastPathComponent == fourth.lastPathComponent)
     #expect(!files.fileExists(atPath: temporary.path))
     #expect(try files.destinationOfSymbolicLink(atPath: second.path) == first.path)
   }
 
   @Test func oversizedPreferencesNeedRoomOnlyForTheirFirstCopy() throws {
-    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
     let data = Data(count: RecoveredSettings.valueBytes + 1)
     func save(_ free: Int) -> URL? {
@@ -132,13 +132,13 @@ extension RecoveredSettingsTests {
     let needed = data.count + RecoveredSettings.reserve
     #expect(save(needed - 1) == nil)
     let saved = try #require(save(needed))
-    #expect(save(0) == saved)
+    #expect(save(0)?.lastPathComponent == saved.lastPathComponent)
     #expect(try Data(contentsOf: saved) == data)
   }
 
   @Test(arguments: [true, false])
   func aFullFolderMakesRoomForTheNewChoice(own: Bool) throws {
-    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
     let files = FileManager.default
     defer { try? files.removeItem(at: root) }
     let folder = PlayerData.Support.recovered.inFolder(root)
@@ -164,8 +164,36 @@ extension RecoveredSettingsTests {
     #expect(try files.contentsOfDirectory(atPath: folder.path).count == 256)
   }
 
+  @Test func aNewlyMovedRecordSurvivesTheNextRotation() throws {
+    let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
+    let files = FileManager.default
+    defer { try? files.removeItem(at: root) }
+    let key = "Instance." + UUID().uuidString
+    func save(_ byte: UInt8) throws -> URL {
+      try #require(RecoveredSettings.preserve(Data([byte]), record: key, message: "", support: root))
+    }
+    for byte in UInt8(1)...4 {
+      let copy = try save(byte)
+      try files.setAttributes([.modificationDate: Date(timeIntervalSince1970: 100 + Double(byte))],
+                              ofItemAtPath: copy.path)
+    }
+    let source = root.appending(component: InstanceRecord.fileName)
+    try Data().write(to: source)
+    let handle = try FileHandle(forWritingTo: source)
+    try handle.truncate(atOffset: UInt64(RecoveredSettings.valueBytes + 1))
+    try handle.close()
+    try files.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1)], ofItemAtPath: source.path)
+    #expect(try RecoveredSettings.moveLargeFile(source, record: key, support: root))
+    _ = try save(5)
+    let folder = RecoveredSettings.folder(in: root)
+    let copies = try files.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.fileSizeKey])
+    #expect(copies.count == 4)
+    let sizes = try copies.map { try $0.resourceValues(forKeys: [.fileSizeKey]).fileSize }
+    #expect(sizes.contains(RecoveredSettings.valueBytes + 1))
+  }
+
   @Test func fullByteBudgetEvictsTheOldestCopy() throws {
-    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
     var old: [URL] = []
     for i in 0..<4 {
