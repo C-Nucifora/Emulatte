@@ -12,12 +12,13 @@ import time
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Acceptance"))
+from device_suite import displays
 from footprint_metrics import counters
 from frames import Unavailable
 from lab import Lab, emit
 from lab_cases import PACKAGE
 from launch import adb
-from protocol import Rejected, command, connect, require
+from protocol import Rejected, command, connect, receive, require
 
 GAME = PACKAGE + ".game"
 STEPS = (120, 30, 60, 120)
@@ -209,6 +210,44 @@ def route(lab, args, screen, package, session, subscription, method):
         emit(event="verdict", route=method, package=package, **verdict(rows))
 
 
+def create_panel(stack, lab, args, port):
+    line = f"display {port} 320 480 120"
+    if args.dry_run:
+        print(line)
+        stack.callback(print, f"display {port} off  # pending or Android ID still matches")
+        return dict(port=port, id=f"<id-{port}>")
+
+    screen = None
+
+    def remove():
+        if screen is None:
+            # The engine can own the port before Android reports an ID. The
+            # interrupted control stream may still have an unread reply.
+            with ExitStack() as pending:
+                sock = connect(pending, args.runtime / "control.sock", args.timeout)
+                stream = pending.enter_context(sock.makefile("rb"))
+                command(sock, stream, f"display {port} off")
+        else:
+            lab.change(argparse.Namespace(command="remove", port=port, display=screen["id"],
+                                          timeout=args.timeout))
+
+    with lab.guest.request("displays.watch") as (sock, stream):
+        require(port not in displays(receive(stream)), "That port is already in use")
+        emit(event="creating", port=port)
+        stack.callback(remove)
+        lab.send(line)
+        deadline = time.monotonic() + args.timeout
+        while screen is None:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise TimeoutError(f"Waiting for Android on port {port}")
+            sock.settimeout(left)
+            screen = displays(receive(stream)).get(port)
+        require(lab.screens().get(port) == screen, "Stale display event")
+        emit(port=port, display=screen)
+        return screen
+
+
 def run(args):
     with ExitStack() as stack:
         if args.dry_run:
@@ -219,24 +258,19 @@ def run(args):
             lab, ports = None, [1, 2]
         else:
             lab = Lab(stack, args)
-            screens = lab.screens()
-            ports = [p for p in range(1, 16) if p not in screens]
-            require(0 in screens and len(ports) >= 2, "Need primary display and two free app ports")
         user = shell(args, "am", "get-current-user")
         require(args.dry_run or user == "0", "Use the disposable guest's user 0")
 
-        def create(port):
-            if args.dry_run:
-                print(f"display {port} 320 480 120")
-                stack.callback(print, f"display {port} off  # if Android ID still matches")
-                return dict(port=port, id=f"<id-{port}>")
-            screen = lab.change(argparse.Namespace(command="create", port=port, width=320,
-                                                   height=480, hz=120, timeout=args.timeout))
-            stack.callback(lab.change, argparse.Namespace(command="remove", port=port,
-                                                          display=screen["id"], timeout=args.timeout))
-            return screen
-
-        screen, control = map(create, ports[:2])
+        # Register each action separately so failure of one cannot skip the rest.
+        stack.callback(shell, args, "pm", "uninstall", PACKAGE)
+        stack.callback(shell, args, "pm", "uninstall", GAME)
+        stack.callback(shell, args, "cmd", "game", "reset", GAME)
+        if not args.dry_run:
+            screens = lab.screens()
+            ports = [p for p in range(1, 16) if p not in screens]
+            require(0 in screens and len(ports) >= 2, "Need primary display and two free app ports")
+        screen = create_panel(stack, lab, args, ports[0])
+        control = create_panel(stack, lab, args, ports[1])
         line = f"subscribe {screen['port']}"
         if args.dry_run:
             print(line)

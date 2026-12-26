@@ -310,14 +310,16 @@ Use a normal run with the queue test switch unset and a safe listening level.
 Use a disposable, awake development guest with its stock service, user 0
 unlocked and automatic pause off. Keep Emulatte closed. Run the developer
 engine headlessly with gfxstream and connect adb first. Leave two app ports
-free. Set `SOURCE` to this checkout, `RUNTIME` to the private engine socket
-directory, `SERIAL` to that guest and `BUNDLE` to the matching extracted
+free and disconnect other display managers for the whole run. Set `SOURCE`
+to this checkout, `RUNTIME` to the private engine socket directory, `SERIAL`
+to that guest and `BUNDLE` to the matching extracted
 [lab bundle](#collect-binaries-on-a-builder). Check the serial carefully.
 Two instances can share a build fingerprint.
 
-Preview without a device. Install both test APKs once, before measurement.
-Skip installation for a matching APK already on this guest. No guest
-replacement, reboot, accessibility grant or notification grant is needed.
+Preview without a device. Install both test APKs before every run.
+**The runner uninstalls both packages and deletes their app data**, including
+any data from earlier lab cases. It needs no guest service replacement,
+reboot, accessibility grant or notification grant.
 
 ```sh
 python3 -B "$SOURCE/Tests/Lab/pacing.py" --dry-run
@@ -333,9 +335,9 @@ python3 -B "$SOURCE/Tests/Lab/pacing.py" --dry-run
 
 Allow about two minutes. The runner writes only JSON lines to stdout.
 Expect **9–12 KiB** for a complete log. It opens no Mac window and saves no
-pixels, traces or temporary files. This estimate excludes installation and
-the guest's own writes. Android can persist game settings, including resets,
-and update its normal app and system data during the run.
+pixels, traces or temporary files. This estimate excludes installation,
+uninstallation and the guest's own writes. Android can persist game settings,
+including resets, and update app and system data during the run.
 
 ```sh
 umask 077
@@ -390,10 +392,28 @@ idle guest. The runner rejects missing ticks and guest and host durations
 that disagree by more than 10%. The usual lab timeout is 10 seconds per
 command or report. Set `--timeout` for slower guests.
 
-The case resets the fixture game's overrides and selects standard mode.
-It stops both fixtures and removes only panels whose IDs still match.
-Discard the guest if interrupted before cleanup. Replay the socket tests
-without Android using `python3 -B -m unittest discover -s Tests/Lab -v`.
+### Clean up after frame pacing
+
+After the developer guest and user checks pass, the runner attempts cleanup
+on success, failure and Ctrl-C. It cancels pending panel requests, removes
+confirmed panels by port and Android ID, resets the game override and
+uninstalls both packages. An adb disconnect can prevent cleanup.
+
+Killing the runner or closing the terminal can skip all cleanup. Reconnect
+to the same disposable guest and run the first command below once. Repeat
+the second for each remaining test panel. Set `PORT` and `DISPLAY_ID` from
+the display rows in `pacing.jsonl`. Check them against the current list with
+`python3 -B "$SOURCE/Tests/Acceptance/lab.py" --runtime "$RUNTIME" displays`.
+If only a `creating` row remains, confirm which panel appeared on that port
+before removing it. Discard the guest if ownership is uncertain.
+
+```sh
+adb -s "$SERIAL" shell 'cmd game reset org.local.emulatte.lab.game; pm uninstall org.local.emulatte.lab.game; pm uninstall org.local.emulatte.lab'
+python3 -B "$SOURCE/Tests/Acceptance/lab.py" --runtime "$RUNTIME" remove "$PORT" "$DISPLAY_ID"
+```
+
+Replay the socket tests without Android using
+`python3 -B -m unittest discover -s Tests/Lab -v`.
 
 ## Observe installer access on first boot
 

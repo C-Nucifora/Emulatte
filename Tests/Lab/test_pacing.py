@@ -94,7 +94,15 @@ class Pacing(unittest.TestCase):
                           "drops frames after rendering", "no effect"])
         self.assertEqual(rows[-1]["event"], "complete")
         self.assertEqual(list(self.sim.screens), [1])
+        self.assert_cleaned()
+
+    def assert_cleaned(self):
         self.assertIsNone(self.fps)
+        self.assertEqual(self.commands[-3:], [
+            ("shell", "cmd", "game", "reset", pacing.GAME),
+            ("shell", "pm", "uninstall", pacing.GAME),
+            ("shell", "pm", "uninstall", pacing.PACKAGE),
+        ])
 
     def test_lost_reply_resets_game_and_removes_own_panels(self):
         def lost(args, *cmd):
@@ -107,7 +115,52 @@ class Pacing(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "adb lost"):
                 pacing.run(self.args)
         self.assertEqual(list(self.sim.screens), [1])
-        self.assertIsNone(self.fps)
+        self.assert_cleaned()
+
+    def test_interrupted_creation_cancels_a_pending_display(self):
+        send = pacing.Lab.send
+        for port, failure in ((2, KeyboardInterrupt), (3, TimeoutError)):
+            def interrupted(lab, line):
+                result = send(lab, line)
+                if line == f"display {port} 320 480 120":
+                    raise failure
+                return result
+
+            with self.subTest(port=port), patch.object(pacing.Lab, "send", interrupted), \
+                    redirect_stdout(self.output), self.assertRaises(failure):
+                pacing.run(self.args)
+            self.assertEqual(list(self.sim.screens), [1])
+            self.assert_cleaned()
+
+    def test_missing_display_event_cancels_engine_request(self):
+        self.args.timeout = 0.5
+        with patch.object(self.sim, "display_event"), redirect_stdout(self.output):
+            with self.assertRaises(TimeoutError):
+                pacing.run(self.args)
+        self.assertEqual(list(self.sim.screens), [1])
+        self.assert_cleaned()
+
+    def test_replaced_panel_is_left_alone(self):
+        with redirect_stdout(self.output), self.assertRaisesRegex(ValueError, "Display ID"):
+            with ExitStack() as panels:
+                lab = pacing.Lab(panels, self.args)
+                pacing.create_panel(panels, lab, self.args, 2)
+                lab.send("display 2 off")
+                lab.send("display 2 640 960 120")
+        self.assertEqual(self.sim.screens[2].width, 640)
+
+    def test_failed_reset_still_uninstalls_both_packages(self):
+        def failed(args, *cmd):
+            result = self.adb(args, *cmd)
+            if cmd[2:4] == ("game", "reset"):
+                raise ValueError("reset failed")
+            return result
+
+        with patch("pacing.adb", failed), redirect_stdout(self.output):
+            with self.assertRaisesRegex(ValueError, "reset failed"):
+                pacing.run(self.args)
+        self.assertEqual(list(self.sim.screens), [1])
+        self.assert_cleaned()
 
     def test_no_claim_without_headroom_or_recovery(self):
         def step(target, actual):
@@ -151,4 +204,5 @@ class Pacing(unittest.TestCase):
         with patch("pacing.Lab", side_effect=AssertionError), redirect_stdout(self.output):
             pacing.run(self.args)
         self.assertEqual(self.output.getvalue().count("logcat -b main"), 16)
+        self.assertEqual(self.output.getvalue().count("pm uninstall"), 2)
         self.assertEqual(self.commands, [])
