@@ -33,19 +33,34 @@ struct LauncherCleanupTests {
     while !condition() { try await Task.sleep(for: .milliseconds(1)) }
   }
 
+  /// The app's side: a saved ledger that lists from Android also change.
+  @MainActor
+  private final class Saved {
+    var ledger: LauncherLedger
+    var saves = 0
+    init(_ ledger: LauncherLedger) { self.ledger = ledger }
+
+    func keep(_ gone: [String], _ updated: LauncherLedger, _ snapshot: LauncherLedger) {
+      saves += 1
+      for instance in gone { ledger.adopt(instance, from: updated, since: snapshot) }
+    }
+  }
+
   @Test func aCleanUpSavesOnlyWhatIsGone() async {
     let cleanup = LauncherCleanup()
-    var saved = ledger()
+    let saved = Saved(ledger())
     let moved = Mutex<Set<String>>([])
     await cleanup.run(
-      saved, within: .seconds(20), isDeleted: { $0 == "/gone" },
-      removeLauncher: { instance, id in moved.withLock { _ = $0.insert(instance + " " + id) } },
-      keep: { gone, updated in
-        #expect(gone == ["/gone"])
-        for instance in gone { saved.adopt(instance, from: updated) }
-      })
+      within: .seconds(20), latest: { saved.ledger },
+      .init(
+        isDeleted: { $0 == "/gone" },
+        remove: { instance, id, _ in moved.withLock { _ = $0.insert(instance + " " + id) } },
+        keep: { gone, updated, snapshot in
+          #expect(gone == ["/gone"])
+          saved.keep(gone, updated, snapshot)
+        }))
     #expect(moved.withLock { $0 } == ["/gone a/a.A", "/gone b/b.B"])
-    #expect(saved.deleted(where: { _ in true }) == ["/kept"] && !cleanup.isRunning)
+    #expect(saved.ledger.deleted(where: { _ in true }) == ["/kept"] && !cleanup.isRunning)
   }
 
   /// The three places where the disk can stall: finding what is gone, moving a
@@ -55,71 +70,152 @@ struct LauncherCleanupTests {
     let cleanup = LauncherCleanup()
     let gate = Gate()
     let hasMoved = Mutex(false)
-    var saves = 0
+    let saved = Saved(ledger(["a/A"]))
     let start = SuspendingClock.now
     await cleanup.run(
-      ledger(["a/A"]), within: .milliseconds(100),
-      isDeleted: { path in
-        let moved = hasMoved.withLock { $0 }
-        if place == "finding" && !moved || place == "confirming" && moved { gate.pass() }
-        return path == "/gone"
-      },
-      removeLauncher: { _, _ in
-        if place == "moving" { gate.pass() }
-        hasMoved.withLock { $0 = true }
-      },
-      keep: { _, _ in saves += 1 })
+      within: .milliseconds(100), latest: { saved.ledger },
+      .init(
+        isDeleted: { path in
+          let moved = hasMoved.withLock { $0 }
+          if place == "finding" && !moved || place == "confirming" && moved { gate.pass() }
+          return path == "/gone"
+        },
+        remove: { _, _, _ in
+          if place == "moving" { gate.pass() }
+          hasMoved.withLock { $0 = true }
+        }, keep: saved.keep))
     #expect(SuspendingClock.now - start < .seconds(5))
     // Whoever removes the same files has to wait for the operation itself.
     #expect(gate.isReached && cleanup.isRunning)
     gate.open()
     try await waitUntil { !cleanup.isRunning }
     // The result came too late. Another copy may have cleared the claims by now.
-    #expect(saves == 0)
+    #expect(saved.saves == 0)
+    // A look that ends after the deadline is not followed by a move.
+    #expect(hasMoved.withLock { $0 } == (place != "finding"))
   }
 
-  @Test func anAttemptThatIsNotWantedMovesNothingMore() async throws {
+  /// The last look before each move is the app's own, inside `remove`.
+  @Test func anExpiredAttemptBeginsNoOtherMove() async throws {
     let cleanup = LauncherCleanup()
     let gate = Gate()
     let moved = Mutex(0)
-    var saves = 0
-    let running = Task {
-      await cleanup.run(
-        ledger(), isDeleted: { $0 == "/gone" },
-        removeLauncher: { _, _ in
-          moved.withLock { $0 += 1 }
-          gate.pass()
-        }, keep: { _, _ in saves += 1 })
-    }
-    try await waitUntil { gate.isReached }
-    // All data is about to be removed.
-    cleanup.invalidate()
+    let saved = Saved(ledger())
+    await cleanup.run(
+      within: .milliseconds(50), latest: { saved.ledger },
+      .init(
+        isDeleted: { $0 == "/gone" },
+        remove: { _, _, isWanted in
+          // Two bundles of one launcher, each with a look at the disk before it.
+          for _ in 0..<2 {
+            gate.pass()
+            guard isWanted() else { throw CancellationError() }
+            moved.withLock { $0 += 1 }
+          }
+        }, keep: saved.keep))
     gate.open()
-    await running.value
-    #expect(moved.withLock { $0 } == 1 && saves == 0)
+    try await waitUntil { !cleanup.isRunning }
+    #expect(moved.withLock { $0 } == 0 && saved.saves == 0)
   }
 
-  @Test func quittingWaitsForTheAttemptFromTheStart() async throws {
+  /// The reviewer's case: the first instance is restored and lists another app
+  /// while the look at the second one stalls.
+  @Test func aRestoredInstanceKeepsItsNewClaims() async throws {
     let cleanup = LauncherCleanup()
     let gate = Gate()
-    var saves = 0
-    let first = Task {
+    var start = LauncherLedger()
+    _ = start.update(["a/A"], instance: "/first")
+    _ = start.update(["b/B"], instance: "/second")
+    let saved = Saved(start)
+    let looks = Mutex(0)
+    let running = Task {
       await cleanup.run(
-        ledger(["a/A"]), isDeleted: { $0 == "/gone" }, removeLauncher: { _, _ in gate.pass() },
-        keep: { _, _ in saves += 1 })
+        latest: { saved.ledger },
+        .init(
+          isDeleted: { path in
+            // Both are looked at before and after their move. Stall the last look.
+            if path == "/second", looks.withLock({ $0 += 1; return $0 }) == 3 { gate.pass() }
+            return true
+          }, remove: { _, _, _ in }, keep: saved.keep))
     }
     try await waitUntil { gate.isReached }
-    let second = Task {
+    _ = saved.ledger.update(["a/A", "new/N"], instance: "/first")
+    let restored = saved.ledger
+    gate.open()
+    await running.value
+    #expect(saved.saves == 1)
+    var expected = restored
+    expected.adopt("/second", from: LauncherLedger(), since: restored)
+    #expect(saved.ledger == expected)
+  }
+
+  @Test func allDataCanGoOnceAnAttemptHasStopped() async throws {
+    let cleanup = LauncherCleanup()
+    let gate = Gate()
+    let moved = Mutex(0)
+    let saved = Saved(ledger())
+    let running = Task {
       await cleanup.run(
-        ledger(["a/A"]), within: .seconds(20), isDeleted: { _ in true },
-        removeLauncher: { _, _ in Issue.record("Only one attempt at a time") },
-        keep: { _, _ in Issue.record("Only one attempt at a time") })
+        latest: { saved.ledger },
+        .init(
+          isDeleted: { $0 == "/gone" },
+          remove: { _, _, _ in
+            moved.withLock { $0 += 1 }
+            gate.pass()
+          }, keep: saved.keep))
     }
-    await Task.yield()
+    try await waitUntil { gate.isReached }
+    let stopping = Task { await cleanup.stop() }
+    for _ in 0..<20 { await Task.yield() }
+    #expect(cleanup.isRunning)
+    gate.open()
+    await stopping.value
+    #expect(!cleanup.isRunning)
+    await running.value
+    #expect(moved.withLock { $0 } == 1 && saved.saves == 0)
+    await cleanup.stop()
+  }
+
+  /// The attempt from the start is busy when another instance goes and the person
+  /// quits. That instance needs an attempt of its own, in the same time.
+  @Test func quittingAlsoTakesWhatWentMeanwhile() async throws {
+    let cleanup = LauncherCleanup()
+    let gate = Gate()
+    let saved = Saved(ledger(["a/A"]))
+    let gone = Mutex<Set<String>>(["/gone"])
+    let moved = Mutex<[String]>([])
+    let work = LauncherCleanup.Work(
+      isDeleted: { path in gone.withLock { $0.contains(path) } },
+      remove: { instance, _, _ in
+        gate.pass()
+        moved.withLock { $0.append(instance) }
+      }, keep: saved.keep)
+    let first = Task { await cleanup.run(latest: { saved.ledger }, work) }
+    try await waitUntil { gate.isReached }
+    gone.withLock { _ = $0.insert("/kept") }
+    let quit = Task { await cleanup.run(within: .seconds(20), latest: { saved.ledger }, work) }
+    for _ in 0..<20 { await Task.yield() }
     gate.open()
     await first.value
-    await second.value
-    #expect(saves == 1 && !cleanup.isRunning)
+    await quit.value
+    #expect(moved.withLock { $0 } == ["/gone", "/kept"])
+    #expect(!LauncherCleanup.mayBeNeeded(saved.ledger) && !cleanup.isRunning)
+  }
+
+  @Test func bothAttemptsShareOneDeadline() async throws {
+    let cleanup = LauncherCleanup()
+    let gate = Gate()
+    let saved = Saved(ledger(["a/A"]))
+    let work = LauncherCleanup.Work(
+      isDeleted: { $0 == "/gone" }, remove: { _, _, _ in gate.pass() }, keep: saved.keep)
+    let first = Task { await cleanup.run(latest: { saved.ledger }, work) }
+    try await waitUntil { gate.isReached }
+    let start = SuspendingClock.now
+    await cleanup.run(within: .milliseconds(100), latest: { saved.ledger }, work)
+    #expect(SuspendingClock.now - start < .seconds(5) && cleanup.isRunning)
+    gate.open()
+    await first.value
+    #expect(saved.saves == 0)
   }
 
   @Test func nothingToDoEndsAtOnce() async {
@@ -128,8 +224,10 @@ struct LauncherCleanupTests {
     empty.replaceAttached(["a/A"])
     #expect(!LauncherCleanup.mayBeNeeded(empty))
     await cleanup.run(
-      empty, isDeleted: { _ in true }, removeLauncher: { _, _ in Issue.record("Moved") },
-      keep: { _, _ in Issue.record("Saved") })
+      latest: { empty },
+      .init(
+        isDeleted: { _ in true }, remove: { _, _, _ in Issue.record("Moved") },
+        keep: { _, _, _ in Issue.record("Saved") }))
     #expect(!cleanup.isRunning)
   }
 }

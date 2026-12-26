@@ -28,55 +28,86 @@ public final class LauncherCleanup {
     !ledger.deleted(where: { _ in true }).isEmpty
   }
 
-  /// Returns when the attempt has ended or after `limit`. An attempt that is under
-  /// way is waited for instead of starting another.
-  ///
-  /// - Parameters:
-  ///   - isDeleted: Whether an instance is certainly gone. Runs in the background.
-  ///   - keep: Saves the claims of the given instances from the given ledger. It
-  ///     runs on the main actor and must not look at files.
+  /// What the callbacks of one attempt get.
+  public struct Work: Sendable {
+    /// Moves one launcher. Ask `isWanted` after every look at the disk and right
+    /// before every move, because a look can stall past the deadline.
+    public typealias Remove =
+      @Sendable (_ instance: String, _ id: String, _ isWanted: @Sendable () -> Bool) throws -> Void
+    /// Saves the claims of these instances. It runs on the main actor and must not
+    /// look at files. `snapshot` is the ledger that the attempt started from.
+    public typealias Keep =
+      @MainActor (_ gone: [String], _ updated: LauncherLedger, _ snapshot: LauncherLedger) -> Void
+
+    let isDeleted: @Sendable (String) -> Bool
+    let remove: Remove
+    let keep: Keep
+
+    /// `isDeleted` says whether an instance is certainly gone, in the background.
+    public init(
+      isDeleted: @escaping @Sendable (String) -> Bool, remove: @escaping Remove,
+      keep: @escaping Keep
+    ) {
+      self.isDeleted = isDeleted
+      self.remove = remove
+      self.keep = keep
+    }
+  }
+
+  /// Returns when everything that is gone by now has had its attempt, or after
+  /// `limit`. An attempt that is under way ends first. It can have started before
+  /// the last instance went, so another one follows with the latest claims.
   public func run(
-    _ ledger: LauncherLedger, within limit: Duration? = nil,
-    isDeleted: @escaping @Sendable (String) -> Bool,
-    removeLauncher: @escaping @Sendable (_ instance: String, _ id: String) throws -> Void,
-    keep: @escaping @MainActor ([String], LauncherLedger) -> Void
+    within limit: Duration? = nil, latest: @MainActor () -> LauncherLedger, _ work: Work
   ) async {
-    guard Self.mayBeNeeded(ledger) || isRunning else { return }
-    if current == nil { start(ledger, isDeleted, removeLauncher, keep) }
+    let deadline = limit.map { SuspendingClock.now + $0 }
+    if isRunning {
+      await waitForEnd(until: deadline)
+      guard !isRunning else { return }
+    }
+    let ledger = latest()
+    guard Self.mayBeNeeded(ledger) else { return }
+    if let deadline, deadline <= SuspendingClock.now { return }
+    // Somebody else can have started one while this waited.
+    if !isRunning { start(ledger, work) }
+    await waitForEnd(until: deadline)
+  }
+
+  /// For whoever is about to remove what an attempt works on. Returns once no file
+  /// operation of it is left.
+  public func stop() async {
+    current?.invalidate()
+    await waitForEnd(until: nil)
+  }
+
+  private func waitForEnd(until deadline: SuspendingClock.Instant?) async {
     guard let attempt = current else { return }
     let (ended, end) = AsyncStream.makeStream(of: Void.self)
     waiting.append { end.finish() }
-    let deadline = limit.map { limit in
+    let timer = deadline.map { deadline in
       Task {
-        do { try await Task.sleep(for: limit) } catch { return }
+        do { try await Task.sleep(until: deadline, clock: .suspending) } catch { return }
         attempt.invalidate()
         end.finish()
       }
     }
     for await _ in ended {}
-    deadline?.cancel()
+    timer?.cancel()
   }
 
-  /// For whoever is about to remove what an attempt works on. Check `isRunning`
-  /// too, because one file operation may still be going on.
-  public func invalidate() { current?.invalidate() }
-
-  private func start(
-    _ ledger: LauncherLedger, _ isDeleted: @escaping @Sendable (String) -> Bool,
-    _ removeLauncher: @escaping @Sendable (String, String) throws -> Void,
-    _ keep: @escaping @MainActor ([String], LauncherLedger) -> Void
-  ) {
+  private func start(_ snapshot: LauncherLedger, _ work: Work) {
     let attempt = Attempt()
     current = attempt
     DispatchQueue.global(qos: .userInitiated).async {
-      var updated = ledger
-      let tried = updated.retryCleanup(
-        where: { attempt.isWanted && isDeleted($0) }, removeLauncher: removeLauncher)
-      // An instance that is back can have listed its apps since, and then the
-      // current ledger knows better.
-      let gone = tried.filter { attempt.isWanted && isDeleted($0) }
+      // The look comes first, so that one that stalls can't be followed by a move.
+      let isGone: @Sendable (String) -> Bool = { work.isDeleted($0) && attempt.isWanted }
+      var updated = snapshot
+      let tried = updated.retryCleanup(where: isGone) { instance, id in
+        try work.remove(instance, id) { attempt.isWanted }
+      }
+      let gone = tried.filter(isGone)
       Task { @MainActor [updated] in
-        if attempt.isWanted, !gone.isEmpty { keep(gone, updated) }
+        if attempt.isWanted, !gone.isEmpty { work.keep(gone, updated, snapshot) }
         self.current = nil
         let waiting = self.waiting
         self.waiting = []
