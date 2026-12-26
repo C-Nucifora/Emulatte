@@ -74,7 +74,7 @@ struct RuntimeView: View {
       {
         ImageSetupView(session: session, updates: updates, setup: setup) {
           choose(
-            Self.acceptsOwnParts ? "Android image folder" : "Android system files",
+            Self.acceptsOwnParts ? "Android image folder" : RuntimeLabels.current.systemFiles,
             value: imageFolder, folder: true)
         }
         if needsImage {
@@ -83,7 +83,7 @@ struct RuntimeView: View {
       } else if needsImage {
         AndroidImageSetup {
           choose(
-            Self.acceptsOwnParts ? "Android image folder" : "Android system files",
+            Self.acceptsOwnParts ? "Android image folder" : RuntimeLabels.current.systemFiles,
             value: imageFolder, folder: true)
         }.disabled(!session.canChangeInstance)
       }
@@ -173,7 +173,7 @@ struct RuntimeView: View {
           }
           .id(ObjectIdentifier(accessibility))
       } else {
-        Section("Android accessibility") {
+        Section(RuntimeLabels.accessibility) {
           if let id = stoppedInstance, savedSharing == id {
             Text("Android is stopped. You can withdraw this instance’s saved permission now.")
             Button("Stop Sharing Android Text and Controls") {
@@ -202,7 +202,7 @@ struct RuntimeView: View {
             get: { session.settings.mode },
             set: { if session.canChangeInstance { session.settings.mode = $0 } }
           )) {
-            Text("Local engine").tag(RuntimeConfiguration.Mode.managed)
+            Text(RuntimeLabels.local).tag(RuntimeConfiguration.Mode.managed)
             Text("Running engine").tag(RuntimeConfiguration.Mode.attach)
           }.pickerStyle(.segmented)
         }
@@ -210,14 +210,14 @@ struct RuntimeView: View {
           engineRow
           if let key = bundled?.avbKey {
             builtIn(
-              Self.acceptsOwnParts ? "Android public key" : "Android verification",
+              RuntimeLabels.current.verification,
               value: $session.settings.avbKey, folder: false,
               version: nil, detail: key.path, canOverride: Self.acceptsOwnParts)
           } else if Self.acceptsOwnParts {
             path("Android public key", value: $session.settings.avbKey, folder: false)
           }
           if !Self.acceptsOwnParts, let bundled, bundled.avbKey == nil {
-            Text("Emulatte can’t verify Android. Reinstall Emulatte.")
+            Text(RuntimeLabels.cannotVerify)
           } else if Self.acceptsOwnParts,
             session.engineIdentity.map({ $0.variant == "developer" }) ?? session.settings.isDeveloperEngine
           {
@@ -408,7 +408,7 @@ struct RuntimeView: View {
       if session.settings.mode == .attach {
         return "Choose Local engine to let Emulatte start Android on this Mac."
       }
-      if bundled == nil { return "This copy of Emulatte is incomplete. Reinstall Emulatte." }
+      if bundled == nil { return RuntimeLabels.incomplete }
       return "If an app shows a blank screen or distorted graphics, stop Android and click Use Software next to Graphics. Click Use Built-in to switch back."
     }
     if session.settings.mode == .attach {
@@ -425,7 +425,7 @@ struct RuntimeView: View {
   @ViewBuilder private var engineRow: some View {
     if let bundled {
       builtIn(
-        Self.acceptsOwnParts ? "Engine" : "Android support",
+        RuntimeLabels.current.support,
         value: $session.settings.executable, folder: false,
         version: bundled.version.map { "Emulatte \($0)" }, canOverride: Self.acceptsOwnParts)
     } else if Self.acceptsOwnParts {
@@ -462,7 +462,7 @@ struct RuntimeView: View {
           }
           .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.secondary)
         }
-        Button("Choose…") { choose(title, value: value, folder: folder) }
+        Button(RuntimeLabels.choose) { choose(title, value: value, folder: folder) }
       }
     }
   }
@@ -481,12 +481,12 @@ struct RuntimeView: View {
           .lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
           .help(chosen?.path ?? detail ?? title)
         if chosen != nil || usesSoftware {
-          Button("Use Built-in") {
+          Button(RuntimeLabels.builtIn) {
             value.wrappedValue = nil
             software?.wrappedValue = false
           }
         } else if let software {
-          Button("Use Software") { software.wrappedValue = true }
+          Button(RuntimeLabels.software) { software.wrappedValue = true }
         }
         if canOverride {
           Button("Override…") { choose(title, value: value, folder: folder) }
@@ -611,7 +611,7 @@ private struct AndroidImageSetup: View {
           "Choose the folder that contains the Android system files. The guide shows developers how to prepare these files."
         ).font(.callout).foregroundStyle(.secondary)
         HStack(spacing: 14) {
-          Button("Choose Android Folder…", action: chooseFolder)
+          Button(RuntimeLabels.chooseFolder, action: chooseFolder)
           .buttonStyle(.borderedProminent).controlSize(.large)
           Link("Developer guide", destination: Self.guide)
         }
@@ -639,7 +639,7 @@ private struct AndroidAccessibilitySettings: View {
         }
       }
     } header: {
-      Text("Android accessibility")
+      Text(RuntimeLabels.accessibility)
     } footer: {
       Text(AccessibilitySession.explanation)
     }

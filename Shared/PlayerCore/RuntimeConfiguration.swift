@@ -131,10 +131,7 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
   ) throws -> Files? {
     let isRelease = try signing.appTeam() != nil
     if mode == .attach {
-      guard !isRelease else {
-        throw PlayerError(
-          "This copy of Emulatte only uses the engine it starts itself. Choose Local engine in Runtime. To connect to a running engine, run a development build of Emulatte.")
-      }
+      guard !isRelease else { throw PlayerError(RuntimeLabels.localOnly) }
       guard let activeRuntime else { throw PlayerError("Choose a running engine's socket folder.") }
       var status = stat()
       guard lstat(activeRuntime.path, &status) == 0, status.st_uid == getuid(),
@@ -148,15 +145,18 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
       }
       return nil
     }
+    if isRelease && bundled == nil { throw PlayerError(RuntimeLabels.incomplete) }
     guard let engine = engine(with: bundled) else {
       throw PlayerError("Choose a trusted, executable copy of avo-vmm or avo-vmm-dev.")
     }
     if isRelease, let bundled { try refuseReplacements(of: bundled) }
-    try RuntimeChecks.engine(engine, bundled: bundled)
+    try RuntimeChecks.engine(engine, bundled: bundled, isRelease: isRelease)
     guard forRemoval || images != nil || selection != nil else {
-      throw PlayerError("Choose the folder containing the Android images.")
+      throw PlayerError(isRelease ? RuntimeLabels.needsSetup : "Choose the folder containing the Android images.")
     }
-    if let images, !images.isFileURL { throw PlayerError("Choose an image folder on this Mac.") }
+    if let images, !images.isFileURL {
+      throw PlayerError(RuntimeLabels(development: !isRelease).chooseFiles)
+    }
     try InstanceStore.validateDataSize(dataSizeGiB)
     let renderer = rendererFolder(with: bundled)
     var code = [engine]
@@ -171,11 +171,11 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
     try RuntimeChecks.signatures(code, signing: signing)
     let system = ProcessInfo.processInfo
     guard let maximum = Self.maximumCPUs else {
-      throw PlayerError("This Mac does not support the Apple Silicon hypervisor.")
+      throw PlayerError("Emulatte can’t start Android on this Mac. Use a Mac with Apple silicon that supports virtualization.")
     }
     guard cpus > 0, cpus <= maximum else {
       throw PlayerError(
-        "The hypervisor supports between 1 and \(maximum) virtual CPUs on this Mac.")
+        "Set Virtual CPUs to a number between 1 and \(maximum) on this Mac.")
     }
     let memory = system.physicalMemory >> 20
     guard memoryMiB > 0, memoryMiB <= memory else {
@@ -184,12 +184,12 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
     }
     // The engine maps RAM at 2 GiB and the GPU's 64-bit PCI window at 32 GiB.
     if renderer != nil, memoryMiB > 30 * 1024 {
-      throw PlayerError("The GPU engine supports up to 30,720 MiB of guest memory.")
+      throw PlayerError("When Android uses this Mac’s graphics hardware, set Memory to 30,720 MiB or less.")
     }
     guard (64...8192).contains(displayWidth), (64...8192).contains(displayHeight),
       (24...240).contains(refreshRate)
     else {
-      throw PlayerError("The engine accepts 64 to 8192 pixels per side and 24 to 240 Hz.")
+      throw PlayerError("Choose a width and height between 64 and 8,192 pixels and a refresh rate between 24 and 240 Hz.")
     }
     return Files(
       engine: engine, boot: try bootMode(engine: engine, bundled: bundled, signing: signing),
@@ -207,7 +207,7 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
     chosen.images = nil
     chosen.selection = InstanceSelection(id: id)
     guard let files = try chosen.checkedFiles(bundled: BundledRuntime.current, signing: SystemSignatures())
-    else { throw PlayerError("The engine is not configured.") }
+    else { throw PlayerError(RuntimeLabels.needsSetup) }
     let state = try InstanceTools(files: files).validateSelection(
       entry, boot: files.boot.state, canChooseKey: files.canChooseKey,
       downloaded: source?.knownReleases.first)
@@ -232,7 +232,7 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
         runtime: activeRuntime, selection: nil, process: nil, camera: nil, identity: nil, log: nil,
         snapshot: nil, lock: nil)
     }
-    guard let files else { throw PlayerError("The engine is not configured.") }
+    guard let files else { throw PlayerError(RuntimeLabels.needsSetup) }
     let tools = try InstanceTools(files: files)
     let features = tools.features
     try files.boot.checkEngine(identity: tools.identity, features: features)
@@ -289,13 +289,13 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
       // Only a first start reads the images, the label and the size.
       guard let images, FileManager.default.fileExists(atPath: images.path) else {
         throw PlayerError(
-          "The Android image folder is gone. Choose it again in Runtime, or download Android again.")
+          "Emulatte can’t find the Android system files. \(RuntimeLabels(development: !files.isRelease).chooseFiles)")
       }
       try InstanceEngine.requireImages(in: images)
       let release = try ImageSource.release(of: images, source: source)
       if let expected = snapshot.record.release, release?.identity != expected.identity {
         throw PlayerError(
-          "The downloaded Android release changed before its first start. Check for updates and choose the release to install.")
+          "The Android download changed before the first start. Check for updates again in \(RuntimeLabels.page).")
       }
       snapshot = try tools.willInstall(release.map { InstanceRecord.Release($0) }, in: snapshot)
       recorded(snapshot.record.release)
@@ -323,10 +323,10 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
         guard let directory = mkdtemp(chars.baseAddress!) else { return nil }
         return URL(fileURLWithPath: String(cString: directory), isDirectory: true)
       })
-    else { throw PlayerError("Could not create a private socket folder.") }
+    else { throw PlayerError("Emulatte couldn’t create the temporary folder it needs to start Android. Restart your Mac and try again.") }
     guard runtime.appending(path: "vsock.sock_4294967295").path.utf8.count < 104 else {
       try? FileManager.default.removeItem(at: runtime)
-      throw PlayerError("This Mac's temporary folder path is too long for Unix sockets.")
+      throw PlayerError("The path to this Mac’s temporary folder is too long to start Android. \(RuntimeLabels.report)")
     }
     // The command still takes IMAGES for an installed instance but ignores it.
     let images = images ?? instance

@@ -483,7 +483,7 @@ func installMenus(name: String, library: LibraryDelegate? = nil) {
   ).target = NSApp.delegate
   if let library {
     help.addItem(
-      withTitle: "Collect Diagnostics…", action: #selector(LibraryDelegate.collectDiagnostics),
+      withTitle: RuntimeLabels.diagnostics, action: #selector(LibraryDelegate.collectDiagnostics),
       keyEquivalent: ""
     ).target = library
   }

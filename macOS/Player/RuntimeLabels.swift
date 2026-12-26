@@ -1,19 +1,15 @@
 import PlayerCore
 
 /// The page and errors from menu or Dock starts must name the same controls.
-struct RuntimeLabels: Sendable {
+extension RuntimeLabels {
   static let current = RuntimeLabels(development: SystemSignatures().isDevelopmentBuild)
 
-  let development: Bool
-  var graphics: String { development ? "GPU renderer" : "Graphics" }
-  var systemFiles: String { development ? "Android images" : "Android system files" }
-
   var graphicsFailure: String {
-    "Click Use Software next to \(graphics) in Android Runtime."
+    "Click \(Self.software) next to \(graphics) in \(Self.page)."
   }
 
   var missingFolder: String {
-    "To start fresh, click Choose… next to \(systemFiles) in Android Runtime and select the folder."
+    "To start fresh, click \(Self.choose) next to \(systemFiles) in \(Self.page) and select the folder."
   }
 
   enum Field: CaseIterable {
