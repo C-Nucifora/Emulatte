@@ -384,6 +384,21 @@ case "inspect":
     result.append(row)
   }
   print(String(decoding: try JSONSerialization.data(withJSONObject: result), as: UTF8.self))
+case "placement":
+  // Read the launcher's defaults before WindowHost.prepare can overwrite them.
+  struct Placement: Decodable {
+    let frame: CGRect
+  }
+  let key = "Display." + args[3] + "/" + args[4]
+  if let data = UserDefaults(suiteName: args[2])?.data(forKey: key) {
+    if let placement = try? JSONDecoder().decode(Placement.self, from: data) {
+      print(String(decoding: try JSONEncoder().encode(placement.frame), as: UTF8.self))
+    } else {
+      print("invalid frame")
+    }
+  } else {
+    print("missing")
+  }
 case "place":
   let window = appWindow(pid_t(args[2])!)
   var point = CGPoint(x: Int(args[3])!, y: args.count > 4 ? Int(args[4])! : 70)

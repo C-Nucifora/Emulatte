@@ -241,7 +241,7 @@ class WindowSimulator(Simulator):
             self.app = match
             reply = super().request(op, req)
             screen = next(s for s in self.screens.values() if s.display == req["display"])
-            self.log(launched=self.app["label"], **screen.describe())
+            self.log(launched=self.app["label"], paused=self.paused is not None, **screen.describe())
             return reply
         return super().request(op, req)
 

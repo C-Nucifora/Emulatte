@@ -32,6 +32,26 @@ def check(condition, message):
         raise RuntimeError(message)
 
 
+def window_history(events, reopening):
+    """Show the current boot's events in engine.jsonl line order."""
+    order = []
+    paused = False
+    for number, event in enumerate(events, 1):
+        command = event.get("command", "")
+        if command in ("pause", "resume") or command.startswith("display "):
+            if command in ("pause", "resume"):
+                paused = command == "pause"
+            order.append(f"{number} {command}")
+        elif "apps" in event:
+            order.append(f"{number} listed {[app['label'] for app in event['apps']]}")
+        elif "launched" in event:
+            order.append(f"{number} {event['launched']} on port {event['port']} "
+                         f"{event['width']}x{event['height']} paused={event.get('paused', paused)}")
+        if number == reopening:
+            order.append(f"open Lime and Plum paused={paused}")
+    return " -> ".join(order)
+
+
 def crashes(home):
     return {path for folder in (Path.home(), home, Path("/"))
             for path in (folder / REPORTS).glob("*")
@@ -501,20 +521,29 @@ def exercise(driver, output, home, stack, send_input):
     wait("Library closed", lambda: state()[0] == [system])
     time.sleep(1)
     check(state() == ([system], True), "Closing the library hid the menus of Android System")
+    # Read the saved frames before reopening can overwrite them. Keep the two
+    # driver calls out of the interval between the pause and the wake requests.
+    saved = {label: tool("placement", bundle, library[label]["package"], library[label]["activity"])
+             for label, bundle in bundles.items()}
     tool("close", manager, system)
     wait("Android System closed", lambda: state() == ([], False))
     wait("Closing Android System paused Android", lambda: commands().count("pause") == 5)
-    # Quitting with windows open must take every launcher along.
-    opened = sum("launched" in e for e in events())
+    before_open = events()
+    opened = sum("launched" in e for e in before_open)
     for label in ("Lime", "Plum"):
         open_app(label, launch_services=label == "Plum")
     wait("Both apps opened again", lambda: sum("launched" in e for e in events()) == opened + 2)
-    windows = {label: inspect(label)[0] for label in places}
-    corners = {label: row["corner"] for label, row in windows.items()}
-    check(corners == places, f"Windows forgot their places: {corners}")
+    windows = {label: next(iter(inspect(label)), {}) for label in places}
+    corners = {label: row.get("corner") for label, row in windows.items()}
+    history = events()
+    if corners != places or (hosted and windows["Plum"].get("frame") != resized["frame"]):
+        raise RuntimeError(
+            f"Windows forgot their places. Expected corners {places}, actual {corners}.\n"
+            f"Expected Plum frame {resized['frame']}, reopened windows {windows}.\n"
+            f"Saved AppKit frames before reopening {saved}.\n"
+            f"engine.jsonl\n{window_history(history, len(before_open))}")
     if hosted:
-        check(windows["Plum"]["frame"] == resized["frame"], (windows["Plum"], resized))
-        reopened = [e for e in events() if "launched" in e][opened:]
+        reopened = [e for e in history if "launched" in e][opened:]
         plum, = (e for e in reopened if e["launched"] == "Plum")
         check((plum["width"], plum["height"]) == (width, height), (plum, width, height))
 
@@ -548,6 +577,7 @@ def exercise(driver, output, home, stack, send_input):
     library["Fig"] = dict(package="local.emulatte.fig", activity="local.emulatte.fig.Main")
     open_app("Fig")
     wait("Fig reported its error", lambda: "Cannot open Fig" in texts("Fig"))
+    # Quitting with windows open must take every launcher along.
     tool("quit", manager)
     try:
         tool("press", manager, "Quit Emulatte")
