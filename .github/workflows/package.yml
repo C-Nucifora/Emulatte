@@ -90,7 +90,7 @@ jobs:
           from pathlib import Path
 
           sys.path.insert(0, "Tests/Android")
-          from test_release_scripts import avb_key, image_fixture, image_package, write_manifest
+          from test_release_scripts import avb_key, image_fixture, image_package, pin_digest, write_manifest
 
           folder = Path(os.environ["RUNNER_TEMP"])
           key = folder / "test.avbpubkey"
@@ -101,6 +101,8 @@ jobs:
               write_manifest(folder / "manifest.json", private, key=avb_key.file_digest(key))
           finally:
               private.unlink()
+          with open(os.environ["GITHUB_ENV"], "a") as env:
+              print("PIN_DIGEST=" + pin_digest(folder / "download.pub"), file=env)
           PY
 
       - name: Package and verify the ad hoc app
@@ -108,15 +110,16 @@ jobs:
           exec </dev/null
           key="$RUNNER_TEMP/test.avbpubkey"
           digest=$(python3 Tools/Release/avb-key.py "$key")
-          oldest=(--min-image-sequence 12 --min-rollback-index 1796428801 --newest-release "$RUNNER_TEMP/manifest.json")
-          Tools/Release/package.sh --identity - --avb-key "$key" "${oldest[@]}" \
+          checks=(--min-image-sequence 12 --min-rollback-index 1796428801 --newest-release "$RUNNER_TEMP/manifest.json")
+          checks+=(--expected-manifest-url https://images.example.invalid/manifest.json --public-key-digest "$PIN_DIGEST")
+          Tools/Release/package.sh --identity - --avb-key "$key" "${checks[@]}" \
             --manifest-url https://images.example.invalid/manifest.json --public-key "$RUNNER_TEMP/download.pub"
-          Tools/Release/verify.sh --avb-digest "$digest" "${oldest[@]}" build/release/Emulatte.app
+          Tools/Release/verify.sh --avb-digest "$digest" "${checks[@]}" build/release/Emulatte.app
           resources=build/release/Emulatte.app/Contents/Resources
           python3 -I Tools/Release/check-licenses.py --renderer-sources Tools/Engine/renderer.sources \
             --renderer-properties "$resources/Renderer/source.properties" "$resources/Licenses"
 
-      - name: Create unsigned disk image and list the artifact files
+      - name: Create and verify the unsigned disk image
         run: |
           exec </dev/null
           Tools/Release/dmg.sh --adhoc build/release/Emulatte.app
@@ -124,6 +127,23 @@ jobs:
           mount="$RUNNER_TEMP/image"
           hdiutil attach -readonly -nobrowse -mountpoint "$mount" build/release/*.dmg
           trap 'hdiutil detach "$mount"' EXIT
+          digest=$(python3 Tools/Release/avb-key.py "$RUNNER_TEMP/test.avbpubkey")
+          Tools/Release/verify.sh --avb-digest "$digest" --min-image-sequence 12 --min-rollback-index 1796428801 \
+            --newest-release "$RUNNER_TEMP/manifest.json" --expected-manifest-url https://images.example.invalid/manifest.json \
+            --public-key-digest "$PIN_DIGEST" "$mount/Emulatte.app"
+          swift - "$mount/Emulatte.app/Contents/Info.plist" <<'SWIFT'
+          import CryptoKit
+          import Foundation
+          let data = try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1]))
+          let plist = try PropertyListSerialization.propertyList(from: data, format: nil) as! [String: Any]
+          let pins = plist["EmulatteImagePublicKeys"] as! [String]
+          let key = try P256.Signing.PublicKey(pemRepresentation: pins[0])
+          let bytes = key.derRepresentation + Data("extra".utf8)
+          let body = bytes.base64EncodedString(options: [.lineLength64Characters, .endLineWithLineFeed])
+          let dirty = "-----BEGIN PUBLIC KEY-----\n" + body + "\n-----END PUBLIC KEY-----\n"
+          let parsed = try? P256.Signing.PublicKey(pemRepresentation: dirty)
+          print("CryptoKit accepted the bundled key. With trailing DER bytes:", parsed == nil ? "rejected" : "accepted")
+          SWIFT
           ls -l "$mount" "$mount/Emulatte.app/Contents"
 
       - name: Save unsigned packaging check
