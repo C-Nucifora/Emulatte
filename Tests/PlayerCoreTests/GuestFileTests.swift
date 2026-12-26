@@ -34,6 +34,61 @@
       }
     }
 
+    /// Sends an empty file and returns the time that the guest got with it.
+    private func sentTime(
+      _ name: String, _ attributes: [FileAttributeKey: Any]
+    ) async throws -> Int64? {
+      let time = Mutex<Int64?>(nil)
+      try await withTemporaryFolder { folder in
+        let source = folder.appending(path: name)
+        try Data().write(to: source)
+        try FileManager.default.setAttributes(attributes, ofItemAtPath: source.path)
+        try await withGuest(
+          script: { guest in
+            let request = try guest.request()
+            guard request["op"] as? String == "file.import", request["name"] as? String == name
+            else { throw GuestPeerError("Unexpected request: \(request)") }
+            // A null would be a value too.
+            guard request["modified"] == nil || request["modified"] is NSNumber else {
+              throw GuestPeerError("The time is not a number: \(request)")
+            }
+            time.withLock { $0 = (request["modified"] as? NSNumber)?.int64Value }
+            try guest.reply(#"{"v":1,"ok":true,"name":"file"}"#)
+          },
+          test: { client in _ = try await GuestFiles(socketPath: client.socketPath).send(source) })
+      }
+      return time.withLock { $0 }
+    }
+
+    private static let old = Date(timeIntervalSince1970: 1_609_556_645)
+
+    @Test(arguments: [
+      "photo.jpg", "PHOTO.JPG", "photo.heic", "screen.png", "clip.mov", "clip.mp4",
+    ])
+    func photosAndVideosKeepTheirTime(_ name: String) async throws {
+      #expect(try await sentTime(name, [.modificationDate: Self.old]) == 1_609_556_645_000)
+    }
+
+    /// Or Android would hide an old one from Recents right after it arrived.
+    @Test(arguments: ["paper.pdf", "notes.txt", "song.mp3", "backup.zip", "unknown", "photo.jpg.txt"])
+    func otherFilesArriveWithoutATime(_ name: String) async throws {
+      #expect(try await sentTime(name, [.modificationDate: Self.old]) == nil)
+    }
+
+    /// macOS also knows types that are not in the name.
+    @Test func theTypeIsNotOnlyTheExtension() async throws {
+      let jpeg = NSNumber(value: UInt32(0x4A50_4547))  // "JPEG"
+      let time = try await sentTime("photo", [.modificationDate: Self.old, .hfsTypeCode: jpeg])
+      #expect(time == 1_609_556_645_000)
+    }
+
+    @Test(arguments: [
+      Date.now + 86_400, Date(timeIntervalSince1970: -86_400), Date(timeIntervalSince1970: 0),
+    ])
+    func aPhotoWithoutAUsableTimeArrivesWithoutOne(_ date: Date) async throws {
+      #expect(try await sentTime("photo.jpg", [.modificationDate: date]) == nil)
+    }
+
     @Test func rejectionInterruptsABlockedUpload() async throws {
       try await withTemporaryFolder { folder in
         let source = folder.appending(path: "report.bin")

@@ -4,7 +4,7 @@ Start Android and unlock it. Choose what to send each time. A transfer makes a c
 
 ## Send files to Android
 
-In the library, open **Sharing** and click **Send Files…**, or drop files on that page. Find the copies in **Downloads** in Android. Dropping on another library page opens the package inspector.
+In the library, open **Sharing** and click **Send Files…**, or drop files on that page. Find the copies in **Downloads** in Android. Photos and videos keep the date of the file on your Mac, so old ones don’t appear under **Recents**. Dropping on another library page opens the package inspector.
 
 To open files in a particular Android app, drop them on its Mac window. Use ordinary files saved on the Mac. Folders, packages, aliases and links won't work. If the app can't open a file, check **Downloads** before sending it again.
 

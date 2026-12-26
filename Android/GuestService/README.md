@@ -608,8 +608,8 @@ like the time in a shared folder entry. The guest accepts zero through
 its wall clock at request time, inclusive. Missing, non-integer, negative
 and future values leave the normal download time in place.
 
-The Mac encoder declares `modified` and will send it only for photos and
-videos. Android's [file picker](https://android.googlesource.com/platform/packages/apps/DocumentsUI/+/android-17.0.0_r2/src/com/android/documentsui/RecentsLoader.java#40)
+The Mac sends `modified` only for files that macOS reports as an image or a
+movie, and leaves it out if the file has no usable time. Android's [file picker](https://android.googlesource.com/platform/packages/apps/DocumentsUI/+/android-17.0.0_r2/src/com/android/documentsui/RecentsLoader.java#40)
 hides files modified more than 45 days ago from Recents. A two-year-old
 PDF keeps its import time and appears in Recents. A two-year-old photo
 keeps its file time and drops out of Recents. It remains in Downloads

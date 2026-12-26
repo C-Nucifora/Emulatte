@@ -2,6 +2,7 @@ import APKInspector
 import CoreServices
 import Darwin
 import Foundation
+import UniformTypeIdentifiers
 
 public struct GuestFiles: Sendable {
   private static let chunkSize = 1 << 20
@@ -75,7 +76,9 @@ public struct GuestFiles: Sendable {
           throw PlayerError("Choose a regular file to send to Android.")
         }
         try socket.connect(path: socketPath)
-        let request = Request(op: "file.import", name: source.lastPathComponent, size: info.st_size)
+        let request = Request(
+          op: "file.import", name: source.lastPathComponent, size: info.st_size,
+          modified: Self.captureTime(of: source, info))
         try request.write(to: socket)
         return (input, info.st_size)
       }
@@ -86,6 +89,25 @@ public struct GuestFiles: Sendable {
       guard case .name(let name, _) = reply else { throw GuestError.invalidReply }
       return name
     }
+  }
+
+  /// When a photo or video was made, as far as the file knows. Nil for anything else.
+  ///
+  /// Android's galleries go by this time. A capture time inside the photo wins only
+  /// if the two are within 24 hours. But the file picker also hides whatever is older
+  /// than 45 days from Recents. A document that somebody has just sent has to be
+  /// there, however old it is, and so it gets the time of the transfer.
+  ///
+  /// macOS decides what the file is. An image or a movie of any format counts.
+  private static func captureTime(of source: URL, _ info: stat) -> Int64? {
+    var file = source
+    // A URL remembers what it was asked before.
+    file.removeAllCachedResourceValues()
+    guard let type = try? file.resourceValues(forKeys: [.contentTypeKey]).contentType,
+      type.conforms(to: .image) || type.conforms(to: .movie)
+    else { return nil }
+    return FileDate.milliseconds(
+      seconds: info.st_mtimespec.tv_sec, nanoseconds: info.st_mtimespec.tv_nsec)
   }
 
   func sendExpansion(
