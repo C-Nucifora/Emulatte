@@ -387,6 +387,30 @@ def walk(driver, program, output, home, stack):
     check(any(e.get("command") == "resume" for e in events()[before_stop:]),
           "Losing the confirmation reply disconnected the manager")
 
+    # A matching guest cannot confirm an update if its data milestone never comes.
+    fixture = Path(f"{trace}.instance")
+    fixture.write_text("missing")
+    install_update(6)
+    wait("An image without a data milestone keeps both versions",
+         lambda: any("didn’t report reaching its data disk" in text for text in texts()))
+    check(state(instance)["state"] == "pending" and GO_BACK in buttons(), state(instance))
+    stop()
+
+    fixture.write_text("replace-on-confirm")
+    tool("menu", manager, "Start Android")
+    wait("Changing a disk folder stops Android",
+         lambda: not session.exists() and any("disk folders changed" in text for text in texts()))
+    check(state(instance)["state"] == "pending", state(instance))
+
+    # A new boot may confirm after both early answers have cleared.
+    fixture.write_text("early")
+    previous = len(events())
+    tool("menu", manager, "Start Android")
+    wait("The engine catches up to the guest", lambda: session.exists() and runs(6, instance))
+    confirms = [e for e in events()[previous:] if e.get("command", "").startswith("update-confirm ")]
+    check(len(confirms) == 3, confirms)
+    fixture.unlink()
+    stop()
     quit_manager()
     starts = [event for event in events() if "pid" in event]
     for event in starts:
@@ -400,9 +424,10 @@ def walk(driver, program, output, home, stack):
     # Release 1, release 2 as an update, release 2 again after the refused one,
     # release 4 as an update and release 2 after the way back. The refused
     # release never got as far as running. Then come the second instance,
-    # the original one again, and the update recovered from the manifest.
+    # the original one again, the update recovered from the manifest and
+    # three starts of the last update, including the two refused confirms.
     check([event["pending"] for event in starts] ==
-          [False, True, False, True, False, False, False, True], starts)
+          [False, True, False, True, False, False, False, True, True, True, True], starts)
 
     # Keep the selection and permission in the same persistent domain.
     # Launch arguments take precedence over changes made in the library.

@@ -304,10 +304,13 @@ public enum ConfirmAnswer: Equatable, Sendable {
   case cannotConnect
   /// The engine may have saved the confirmation before the reply was lost.
   case noReply
+  case notStarted
+  case noDataMilestone
+  case replaced
   /// Any other refusal, such as an engine without the command.
   case refused(reason: String)
 
-  public init(_ result: Result<Void, EngineError>) {
+  public init(_ result: Result<Void, EngineError>, features: Set<String> = []) {
     switch result {
     case .success: self = .confirmed
     case .failure(.rejected(_, let reason)):
@@ -315,6 +318,14 @@ public enum ConfirmAnswer: Equatable, Sendable {
         self = .notSaved(reason: reason)
       } else if reason.hasPrefix("the current disks are ") {
         self = .otherDisks
+      } else if features.contains(EngineWord.instanceHeld) {
+        // Only the first part is stable. Never show engine details or paths.
+        switch reason.components(separatedBy: ": ").first {
+        case "Android has not started from these disks yet": self = .notStarted
+        case "no data milestone": self = .noDataMilestone
+        case "replaced": self = .replaced
+        default: self = .refused(reason: reason)
+        }
       } else {
         self = .refused(reason: reason)
       }
