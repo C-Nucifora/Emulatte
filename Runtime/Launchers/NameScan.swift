@@ -20,20 +20,22 @@ final class NameScan: Sendable {
   }
 
   private final class Run: Sendable {
-    let start = SuspendingClock.now
+    let start: SuspendingClock.Instant
     let found = Mutex(Found(names: [], isComplete: false))
+    init(start: SuspendingClock.Instant) { self.start = start }
   }
   private let current = Mutex<Run?>(nil)
 
   /// Blocks this thread until the search ends, for `limit` since it began, or while
-  /// `isWanted`. The search calls `add` for every name as soon as it has it.
+  /// `isWanted`. Tests bring a clock of their own. The search calls `add` for every name as soon as it has it.
   func names(
     within limit: Duration, isWanted: () -> Bool = { true },
+    now: () -> SuspendingClock.Instant = { .now },
     search: @escaping @Sendable (_ add: (String) -> Void) -> Void
   ) -> Found {
     let (run, isNew) = current.withLock { current in
       if let current { return (current, false) }
-      let run = Run()
+      let run = Run(start: now())
       current = run
       return (run, true)
     }
@@ -45,8 +47,9 @@ final class NameScan: Sendable {
       }
     }
     while true {
+      let isOver = !isWanted() || now() >= run.start + limit
       let found = run.found.withLock { $0 }
-      if found.isComplete || !isWanted() || SuspendingClock.now >= run.start + limit { return found }
+      if found.isComplete || isOver { return found }
       usleep(5000)
     }
   }
