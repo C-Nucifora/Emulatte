@@ -474,9 +474,8 @@ final class RuntimeManager: NSObject, ObservableObject {
     alert.messageText = "Set up Android with an empty data disk?"
     alert.informativeText =
       "Your existing Android instances keep their apps and data. To return to one, stop Android and choose it under Android instance."
-    alert.addButton(withTitle: "Cancel")
-    alert.addButton(withTitle: "Set Up Android")
-    return alert.runModal() == .alertSecondButtonReturn
+    alert.addActions(primary: "Set Up Android")
+    return alert.runModal() == .alertFirstButtonReturn
   }
 
   func start() {
@@ -592,9 +591,8 @@ final class RuntimeManager: NSObject, ObservableObject {
     alert.messageText = "Set \(InstanceText.name(of: folder)) aside?"
     alert.informativeText =
       "Emulatte renames its folder and starts a new Android with an empty data disk. Your apps and data stay in the renamed folder. Nothing is deleted, so both take up space."
-    alert.addButton(withTitle: "Cancel")
-    alert.addButton(withTitle: "Set Aside and Start Fresh")
-    guard alert.runModal() == .alertSecondButtonReturn, canChangeInstance,
+    alert.addActions(primary: "Set Aside and Start Fresh")
+    guard alert.runModal() == .alertFirstButtonReturn, canChangeInstance,
       damagedInstance == folder, settings.selection?.folder == folder, settings.images == images
     else { return }
     do {
@@ -616,11 +614,9 @@ final class RuntimeManager: NSObject, ObservableObject {
     // The engine calls leftovers the old layout too, so say what is there.
     alert.informativeText =
       "\(InstanceStore.summary(of: folder)) This version of Emulatte can't open an Android in it. The folder stays in the Trash until you empty it, and its space is freed then. Start Android afterwards to set up a new one."
-    alert.addButton(withTitle: "Cancel")
-    alert.addButton(withTitle: "Move to Trash").hasDestructiveAction = true
-    alert.addButton(withTitle: "Show in Finder")
+    alert.addActions(primary: "Show in Finder", destructive: "Move to Trash")
     let choice = alert.runModal()
-    if choice == .alertThirdButtonReturn { NSWorkspace.shared.activateFileViewerSelecting([folder]) }
+    if choice == .alertFirstButtonReturn { NSWorkspace.shared.activateFileViewerSelecting([folder]) }
     guard choice == .alertSecondButtonReturn, canChangeInstance, damagedInstance == folder,
       settings.selection?.folder == folder
     else { return }
@@ -992,11 +988,10 @@ final class RuntimeManager: NSObject, ObservableObject {
     alert.alertStyle = .warning
     alert.messageText = warning.title
     alert.informativeText = warning.detail
-    alert.addButton(withTitle: warning.cancel)
-    alert.addButton(withTitle: warning.proceed).hasDestructiveAction = true
+    alert.addActions(destructive: warning.proceed, cancel: warning.cancel)
     // The request can come from the menu bar while another app is in front.
     NSApp.activate()
-    guard alert.runModal() == .alertSecondButtonReturn else { return false }
+    guard alert.runModal() == .alertFirstButtonReturn else { return false }
     // Android can end or restart under the question. A quit covers the new session too.
     return ending == .quit || identifier == token
   }
@@ -1083,11 +1078,10 @@ final class RuntimeManager: NSObject, ObservableObject {
     alert.messageText = "Force Android to stop?"
     alert.informativeText =
       "Android may still be saving data. Forcing it to stop can lose changes or damage the Android disk."
-    alert.addButton(withTitle: "Keep Waiting")
-    alert.addButton(withTitle: "Force Stop").hasDestructiveAction = true
+    alert.addActions(destructive: "Force Stop", cancel: "Keep Waiting")
     let result = alert.runModal()
     guard phase == .stopping, plan?.process === process, process.isRunning else { return }
-    if result == .alertSecondButtonReturn {
+    if result == .alertFirstButtonReturn {
       stopReason = .requested
       stopping?.cancel()
       EngineExit.request(process)

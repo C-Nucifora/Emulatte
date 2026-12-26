@@ -183,7 +183,7 @@ A clean shutdown can also leave `attempts=0` after days of use. For an automatic
 
 "Go Back to the Previous Android Version…" is on the Runtime page and in the menu bar menu while the state is `pending`. Android need not answer, boot or unlock. Going back loses everything done in Android since the update.
 
-The default button keeps both versions. If the engine confirms the update while Android is stopping for a requested revert, Emulatte explains why it can no longer go back and restarts the same release.
+When Emulatte offers **Try Again**, press Return to retry or Escape to keep both versions without starting Android. If the only choices are **Go Back** and **Not Now**, Return does nothing and Escape chooses **Not Now**. If the engine confirms the update while Android is stopping for a requested revert, Emulatte explains why it can no longer go back and restarts the same release.
 
 Choosing **Go Back** turns off accessibility sharing for this instance. An older disk can still hold permission that you withdrew in Android. If the engine refuses and confirms that the same disks are still in place, Emulatte keeps your existing choice. If it cannot confirm the outcome, sharing stays off. To allow it again, open **Emulatte > Settings > Android accessibility**. An automatic return from an update that never started leaves your choice alone.
 

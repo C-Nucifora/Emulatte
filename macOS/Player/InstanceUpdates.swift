@@ -220,10 +220,9 @@ final class InstanceUpdates: ObservableObject {
     alert.alertStyle = .warning
     alert.messageText = "Go back to the previous Android version for \(record.displayName)?"
     alert.informativeText = UpdateText.goBackWarning
-    alert.addButton(withTitle: "Cancel")
-    alert.addButton(withTitle: "Go Back").hasDestructiveAction = true
+    alert.addActions(destructive: "Go Back")
     NSApp.activate()
-    guard alert.runModal() == .alertSecondButtonReturn, !busy, target == id,
+    guard alert.runModal() == .alertFirstButtonReturn, !busy, target == id,
       snapshot?.id == id, flow.waiting?.current == current else { return }
     perform(flow.handle(.goBack))
   }
@@ -334,17 +333,7 @@ final class InstanceUpdates: ObservableObject {
     alert.alertStyle = .warning
     alert.messageText = text.title
     alert.informativeText = text.detail
-    var choices: [UpdateFlow.Choice] = [.later]
-    let canRetry = question != .erase
-    alert.addButton(withTitle: previousTooOld && !canRetry ? "OK" : "Not Now")
-    if canRetry {
-      alert.addButton(withTitle: "Try Again")
-      choices.append(.tryAgain)
-    }
-    if !previousTooOld {
-      alert.addButton(withTitle: "Go Back").hasDestructiveAction = true
-      choices.append(.goBack)
-    }
+    let choices = alert.addUpdateActions(for: question, previousTooOld: previousTooOld)
     session.onShowLibrary?()
     NSApp.activate()
     let index = alert.runModal().rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
