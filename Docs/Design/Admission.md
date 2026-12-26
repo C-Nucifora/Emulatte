@@ -201,7 +201,11 @@ The answer is 16 bytes in the engine's answer format, with the connected descrip
 - The same holds for the engine's channel, where the engine's answer is the sign.
 - Only sockets are harmed. A regular file or shared memory in transit is found by the same search, but nothing is flushed, and it arrives intact.
 - A port made with `fileport_makeport` holds the file open by itself, so the Mach service may close its copy at once.
-- A launcher that never sends kind 9 keeps its connections counted among its 64 waiting requests. It runs out of requests itself, and no other launcher notices. There is no time limit. The manager holds up to 64 descriptors for it until its link ends.
+- A launcher that never sends kind 9 keeps its connections counted among its 64 waiting requests, so it runs out of requests itself. There is no time limit. The manager holds up to 64 descriptors for it until its link ends.
+- Apart from a fault of ours, a launcher can be connected and not send kind 9 in two cases. A window that hangs is not one of them, because kind 9 goes out from the link's own queue, also for an answer that nobody waits for any more.
+  - Its process is stopped, by a debugger or a stop signal. It can't ask for more either, so the manager holds only what it had already asked for, 13 at most. That ends when the process continues or is force quit.
+  - Android content has taken it over and it stays silent on purpose. It can reach 64. That ends when its process ends, when Android stops or when the manager closes the link, which request 129 also causes.
+- One such launcher leaves the manager enough open files. Two can use them up in an app opened from the Finder, which may have 256, if Android also has 128 files of the shared folder open. New connections then fail for every window until one of the two is quit. We accept that, because it takes two launchers that were taken over.
 - Kind 9 for a connection that nobody sent, or a second time, ends the link.
 
 | Result | Meaning |
