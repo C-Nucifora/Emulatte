@@ -123,6 +123,23 @@ struct InstanceStorageTests {
     _ = try store.setAside(entry.folder)
     let missing = await InstanceStorageReader.usageForRemoval(entry, state: state)
     #expect(missing == nil)
+    let question = InstanceText.removal(kind: state.kind, usage: missing)
+    #expect(question.contains("Emulatte couldn't measure the space"))
+    #expect(question.contains("Trash"))
+    #expect(!question.contains("Uses "))
+  }
+
+  @Test func theRemovalQuestionExplainsHowToRecoverAnInstance() throws {
+    try withInstance { entry, _, _ in
+      let usage = try #require(InstanceStorage.measure(entry, state: nil))
+      for kind in [InstanceState.Kind.damaged(reason: "disks"), .newLayout] {
+        let advice = try #require(InstanceText.cannotStart(kind))
+        let measured = InstanceText.removal(kind: kind, usage: usage)
+        #expect(measured.contains(advice) && measured.contains(usage.summary))
+        let unknown = InstanceText.removal(kind: kind, usage: nil)
+        #expect(unknown.contains(advice) && unknown.contains("couldn't measure"))
+      }
+    }
   }
 
   @Test func capacityAlsoShowsTheSetupValueInGiB() {

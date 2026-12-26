@@ -8,6 +8,21 @@ public enum InstanceText {
     return record?.displayName ?? "Android · \(folder.lastPathComponent.prefix(8))"
   }
 
+  /// Even when a disk cannot be measured, the person can still decide
+  /// whether to keep it or move it to the Trash.
+  package static func removal(
+    kind: InstanceState.Kind, usage: InstanceStorage?, contents: String? = nil
+  ) -> String {
+    let advice: String?
+    switch kind {
+    case .damaged, .newLayout: advice = cannotStart(kind)
+    default: advice = nil
+    }
+    let space = usage.map { $0.summary + "." } ?? "Emulatte couldn't measure the space this Android instance uses."
+    let effects = "The folder and its data stay in the Trash until you empty it. Putting the folder back won’t restore settings, sharing permissions or app launchers."
+    return [advice, contents, space, usage?.sharingNote, effects].compactMap { $0 }.joined(separator: " ")
+  }
+
   static let noDisks =
     "The engine found no Android disks in this folder. Restore the whole folder from a backup, or set up a new Android instance with an empty data disk."
 

@@ -35,17 +35,20 @@ extension LibraryModel {
         throw PlayerError("Emulatte couldn’t lock the app launchers. Close any other copy of Emulatte and try again.")
       }
       let requested = session.settings
-      let (tools, state, detail) = try await Task.detached(priority: .userInitiated) {
+      let (tools, state) = try await Task.detached(priority: .userInitiated) {
         guard let tools = try requested.instanceTools() else { throw PlayerError("The engine is not configured.") }
-        let state = try tools.checkRemoval(entry)
-        let detail = state.kind == .oldLayout ? InstanceStore.summary(of: entry.folder) : nil
-        return (tools, state, detail)
+        return (tools, try tools.checkRemoval(entry))
       }.value
-      guard let usage = await InstanceStorageReader.usageForRemoval(entry, state: state) else {
-        throw PlayerError("Emulatte couldn’t measure the space this Android instance uses.")
+      let usage = await InstanceStorageReader.usageForRemoval(entry, state: state)
+      var contents: String?
+      if state.kind == .oldLayout, usage != nil {
+        contents = await Task.detached(priority: .userInitiated) {
+          InstanceStore.summary(of: entry.folder)
+        }.value
       }
+      let detail = InstanceText.removal(kind: state.kind, usage: usage, contents: contents)
       guard session.settings == requested,
-        Self.confirmRemoval(entry, named: name, usage: usage, detail: detail),
+        Self.confirmRemoval(entry, named: name, detail: detail),
         session.settings == requested
       else { return }
       try await session.removeInstance(entry, tools: tools, library: self)
@@ -53,14 +56,12 @@ extension LibraryModel {
   }
 
   private static func confirmRemoval(
-    _ entry: InstanceEntry, named name: String, usage: InstanceStorage, detail: String?
+    _ entry: InstanceEntry, named name: String, detail: String
   ) -> Bool {
     let alert = NSAlert()
     alert.alertStyle = .warning
     alert.messageText = "Move \(name) to the Trash?"
-    let effects = "The folder and its data stay in the Trash until you empty it. Putting the folder back won’t restore settings, sharing permissions or app launchers."
-    alert.informativeText = [detail, usage.summary + ".", usage.sharingNote, effects]
-      .compactMap { $0 }.joined(separator: " ")
+    alert.informativeText = detail
     alert.addActions(primary: "Show in Finder", destructive: "Move to Trash")
     let choice = alert.runModal()
     if choice == .alertFirstButtonReturn { NSWorkspace.shared.activateFileViewerSelecting([entry.folder]) }
