@@ -225,7 +225,8 @@ def main(argv):
         with remix.step("Assemble images"):
             assemble(cache / stock)
         with remix.step("Read the images back"):
-            signed = audit.verify("signed.zip", directory, manifest, patterns, removed, index, args.other)
+            signed = audit.verify("signed.zip", directory, manifest, patterns, removed, index, args.other,
+                                  lab_log_stream="seriallogging" in args.keep)
             sums = [f"{remix.sha256(p)}  {p.name}" for p in sorted(Path("result").glob("*.img"))]
             print("\n".join(sums))
             verify_composer(manifest["composer"])

@@ -162,9 +162,7 @@ class Reader:
             release["fstab"][f"odm/etc/{FSTAB}"] = parse_fstab((fs / f"odm/etc/{FSTAB}").read_text())
         self.boot(folder, work, release)
         self.packages(fs, work, release)
-        # An APEX keeps its scripts in etc.
-        scripts = [p for p in fs.rglob("etc/init/**/*.rc")] + list((work / "apex").glob("*/etc/*.rc"))
-        release["services"] = sorted(set().union(*(services.names(p.read_text()) for p in scripts if p.is_file())))
+        release["services"] = sorted(services.in_image(fs, work / "apex"))
         return release
 
     def boot(self, folder, work, release):

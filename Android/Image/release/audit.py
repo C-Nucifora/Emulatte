@@ -7,11 +7,13 @@ import os
 import re
 from pathlib import Path
 from subprocess import DEVNULL, check_output, run
+from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
 import engine
 import images
 import packages
+import services
 import system_other
 import target
 
@@ -177,7 +179,63 @@ def verify_avb(key, other):
     return hashlib.sha256(Path("release.avbpubkey").read_bytes()).hexdigest()
 
 
-def verify(archive, keys, manifest, patterns, removed, index, other=True):
+def check_lab_features(fs, apex, *, lab_log_stream=False):
+    """Only an explicit lab build may pair the log service with its marker."""
+    features = set()
+    for path in target.property_files(fs):
+        for line in path.read_text().splitlines():
+            key, sep, value = line.partition("=")
+            if sep and key.strip().rstrip("? ") == "ro.emulatte.features":
+                features.update(value.split())
+    if "vdm" in features:
+        raise ValueError("ro.emulatte.features includes the lab-only vdm feature")
+
+    logging = "seriallogging" in services.in_image(fs, apex)
+    marked = services.LAB_LOG_STREAM in features
+    if lab_log_stream:
+        if not logging or not marked:
+            raise ValueError("a lab log build needs both seriallogging and the lab-log-stream marker")
+    elif logging:
+        raise ValueError("release image contains seriallogging, which sends Android logs to the Mac")
+    elif marked:
+        raise ValueError("ro.emulatte.features marks this image as lab-log-stream")
+
+    check_vdm_permissions(fs)
+
+
+def check_vdm_permissions(fs):
+    """Look for the lab grants even if the image does not advertise vdm."""
+    supplement = Path(__file__).resolve().parents[2] / "GuestService/vdm/AndroidManifest.xml"
+    denied = {item.attrib["{http://schemas.android.com/apk/res/android}name"]
+              for item in ET.parse(supplement).findall("uses-permission")}
+    apk = fs / "system_ext/priv-app" / packages.GUEST / f"{packages.GUEST}.apk"
+    report = check_output(["aapt2", "dump", "badging", apk], text=True)
+    requested = set(re.findall(r"uses-permission(?:-sdk-\d+)?: name='([^']+)'", report))
+    if not requested:
+        raise ValueError(f"could not read the permissions of {apk}")
+    if extra := requested & denied:
+        raise ValueError(f"{apk} requests lab-only vdm permissions: {', '.join(sorted(extra))}")
+
+    for path in fs.rglob("etc/permissions/*.xml"):
+        if not path.is_file():
+            continue
+        data = path.read_bytes()
+        if b"privapp-permissions" not in data:
+            continue
+        try:
+            root = ET.fromstring(data)
+        except ET.ParseError as error:
+            raise ValueError(f"cannot check permissions in {path}: {error}") from error
+        for item in root.findall("privapp-permissions[@package='org.local.emulatte.guest']/permission"):
+            if item.get("name") in denied:
+                raise ValueError(f"{path} grants the lab-only vdm permission {item.get('name')}")
+
+    policy = fs / "system_ext/etc/selinux/system_ext_sepolicy.cil"
+    if re.search(r"\(allow\s+player_guest_app\s+gpu_device\s+\(", policy.read_text()):
+        raise ValueError(f"{policy} grants lab-only vdm access to gpu_device")
+
+
+def verify(archive, keys, manifest, patterns, removed, index, other=True, *, lab_log_stream=False):
     images.call(images.VERIFY, "result", archive)
     images.extract("result/super.img", Path("audit"))
     fingerprint = verify_avb(keys / "avb.pem", other)
@@ -188,6 +246,8 @@ def verify(archive, keys, manifest, patterns, removed, index, other=True):
     print(f"The engine's checks pass. vbmeta {size} bytes, digest {digest}, rollback index {index}")
     fs = Path("audit/fs")
     system_other.verify(fs, key, other)
+    signed = signers(fs, keys)
+    check_lab_features(fs, Path("audit/apex"), lab_log_stream=lab_log_stream)
     # The signer changed the composer APEX. release.verify_composer compares what is inside.
     images.verify_settings(fs, {**manifest, "composer": None})
     for name in removed:
@@ -196,7 +256,6 @@ def verify(archive, keys, manifest, patterns, removed, index, other=True):
             raise ValueError(f"{name} is still in the image")
     if (fs / "odm/etc/selinux/precompiled_sepolicy").read_bytes() != Path("policy").read_bytes():
         raise ValueError("the image does not carry the checked SELinux policy")
-    signed = signers(fs, keys)
     platform = signed["system/system/framework/framework-res.apk"]
     for app in manifest["apps"] + manifest["overlays"]:
         name = app["name"]

@@ -32,7 +32,13 @@ SECTION = re.compile(r"(service|on|import)\s")
 
 def names(script):
     """The services an init script defines."""
-    return set(re.findall(r"^service\s+(\S+)", script, re.M))
+    return set(re.findall(r"^[ \t]*service[ \t]+(\S+)", script, re.M))
+
+
+def in_image(fs, apex):
+    """Read service declarations from the unpacked partitions and APEXes."""
+    return {name for root in (fs, apex) for path in root.rglob("*.rc") if path.is_file()
+            for name in names(path.read_text())}
 
 
 def strip(script, name):

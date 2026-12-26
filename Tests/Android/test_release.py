@@ -400,6 +400,87 @@ class Plan(Scratch):
             target.register(path, manifest)
 
 
+class LabFeatures(Scratch):
+    def setUp(self):
+        super().setUp()
+        self.fs = self.work / "fs"
+        self.apex = self.work / "apex"
+        self.props = self.write("fs/system_ext/etc/build.prop", "ro.emulatte.features=keyboard milestones\n")
+        self.policy = self.write("fs/system_ext/etc/selinux/system_ext_sepolicy.cil",
+                                 "(allow player_guest_app self (vsock_socket (read)))\n")
+        self.write("fs/vendor/etc/init/other.rc", "# service seriallogging /bin/x\nservice seriallogging2 /bin/y\n")
+        self.write("fs/system_ext/etc/permissions/guest.xml",
+                   (IMAGE.parent / "GuestService/privapp-permissions-org.local.emulatte.guest.xml").read_text())
+        apk = self.write("fs/system_ext/priv-app/EmulatteGuestService/EmulatteGuestService.apk")
+        self.badging = "uses-permission: name='android.permission.REBOOT'\n"
+
+        def dump(command, text):
+            self.assertEqual(command, ["aapt2", "dump", "badging", apk])
+            return self.badging
+
+        mock = patch("audit.check_output", side_effect=dump)
+        mock.start()
+        self.addCleanup(mock.stop)
+
+    def check(self, **options):
+        audit.check_lab_features(self.fs, self.apex, **options)
+
+    def test_clean_image(self):
+        self.write("fs/product/etc/permissions/other.xml", """
+            <permissions><privapp-permissions package="other">
+                <permission name="android.permission.CREATE_VIRTUAL_DEVICE"/>
+            </privapp-permissions></permissions>""")
+        self.check()
+
+    def test_seriallogging_in_any_init_script(self):
+        for name in ("fs/vendor/etc/init/renamed.rc", "apex/service.apex!/etc/init.rc"):
+            with self.subTest(name=name):
+                path = self.write(name, "  service seriallogging /system/bin/logcat -b all\n")
+                with self.assertRaisesRegex(ValueError, "seriallogging"):
+                    self.check()
+                with self.assertRaisesRegex(ValueError, "marker"):
+                    self.check(lab_log_stream=True)
+                path.unlink()
+
+    def test_lab_log_stream_needs_explicit_option_and_matching_image(self):
+        self.props.write_text("ro.emulatte.features=milestones lab-log-stream\n")
+        with self.assertRaisesRegex(ValueError, "lab-log-stream"):
+            self.check()
+        with self.assertRaisesRegex(ValueError, "seriallogging"):
+            self.check(lab_log_stream=True)
+        self.write("fs/vendor/etc/init/seriallogging.rc", "service seriallogging /system/bin/logcat\n")
+        self.check(lab_log_stream=True)
+        with self.assertRaisesRegex(ValueError, "seriallogging"):
+            self.check()
+        self.write("fs/product/etc/build.prop", "ro.emulatte.features=keyboard vdm milestones\n")
+        with self.assertRaisesRegex(ValueError, "vdm"):
+            self.check(lab_log_stream=True)
+
+    def test_vdm_feature_without_permissions(self):
+        self.props.write_text("ro.emulatte.features=keyboard\tvdm milestones\n")
+        with self.assertRaisesRegex(ValueError, "ro.emulatte.features.*vdm"):
+            self.check()
+
+    def test_vdm_allowlist_without_feature(self):
+        grants = IMAGE.parent / "GuestService/vdm/privapp-permissions-org.local.emulatte.guest-vdm.xml"
+        self.write("fs/system_ext/etc/permissions/renamed.xml", grants.read_text())
+        with self.assertRaisesRegex(ValueError, "vdm permission android.permission.REQUEST_COMPANION_SELF_MANAGED"):
+            self.check()
+
+    def test_vdm_apk_permissions_without_feature_or_grants(self):
+        for name in ("REQUEST_COMPANION_SELF_MANAGED", "REQUEST_COMPANION_PROFILE_NEARBY_DEVICE_STREAMING",
+                     "CREATE_VIRTUAL_DEVICE", "ADD_TRUSTED_DISPLAY", "SUBSCRIBE_TO_KEYGUARD_LOCKED_STATE"):
+            with self.subTest(name=name):
+                self.badging = f"uses-permission: name='android.permission.{name}'\n"
+                with self.assertRaisesRegex(ValueError, "vdm permissions.*" + name):
+                    self.check()
+
+    def test_vdm_gpu_rule_without_feature(self):
+        self.policy.write_text("(allow player_guest_app gpu_device (chr_file (open read write ioctl)))\n")
+        with self.assertRaisesRegex(ValueError, "vdm.*gpu_device"):
+            self.check()
+
+
 class Search(Scratch):
     def test_finds_every_form_of_a_published_key(self):
         modulus = bytes(range(17, 17 + 200)) + os.urandom(56)
