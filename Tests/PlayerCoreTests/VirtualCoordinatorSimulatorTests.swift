@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import TestSupport
 
 @testable import PlayerCore
 
@@ -275,10 +276,14 @@ struct VirtualCoordinatorSimulatorTests {
     }
     if endByEOF {
       try input.write(contentsOf: Data("\n".utf8))
-      await #expect(throws: VirtualDeviceError.disconnected) { try await session.value }
     } else {
       session.cancel()
-      await #expect(throws: CancellationError.self) { try await session.value }
+    }
+    let result = try await bounded { await session.result }
+    if endByEOF {
+      #expect(throws: VirtualDeviceError.disconnected) { try result.get() }
+    } else {
+      #expect(throws: CancellationError.self) { try result.get() }
     }
     try await expect([.control(.disconnected)])
     #expect(await iterator.next(isolation: MainActor.shared) == nil)
