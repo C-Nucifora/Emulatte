@@ -50,11 +50,10 @@ struct ResourceConfig {
     // mcc, mnc, screen sizes and dp widths, then the single-byte qualifiers
     // (orientation, touchscreen, keyboard, navigation, input flags, screen
     // layout, layout direction, color mode) and the ui mode type.
-    var others: [UInt16] = [mcc, mnc]
-    for offset in [20, 22, 30, 32, 34] { others.append(try u16(offset)) }
-    for offset in [12, 13, 16, 17, 18, 28, 48, 49] { others.append(UInt16(try u8(offset))) }
-    others.append(UInt16(uiMode & 0x0F))
-    if others.contains(where: { $0 != 0 }) { hasOtherQualifiers = true }
+    var others = mcc | mnc | UInt16(uiMode & 0x0F)
+    for offset in [20, 22, 30, 32, 34] { others |= try u16(offset) }
+    for offset in [12, 13, 16, 17, 18, 28, 48, 49] { others |= UInt16(try u8(offset)) }
+    hasOtherQualifiers = others != 0
   }
 }
 
