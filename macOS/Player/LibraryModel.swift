@@ -54,6 +54,7 @@ final class LibraryModel: ObservableObject {
   @Published var page: LibraryPage? = .apps
   @Published var packages: [PackageItem] = []
   @Published var selectedPackage: UUID?
+  private var reportedLargeLibrary = false
   @Published private(set) var refreshState: RefreshState = .idle
   @Published private(set) var installing: UUID?
   @Published private(set) var gameDataBytes: UInt64?
@@ -72,7 +73,7 @@ final class LibraryModel: ObservableObject {
   private var systemDisplay: DisplayWindow? { didSet { systemWindowChanged?() } }
   private var systemPresentation = UUID()
   private var installTask: Task<Void, Never>?
-  private var refreshTask: Task<Void, Never>?
+  private(set) var refreshTask: Task<Void, Never>?
   private var launchTasks: [GuestApp: Task<Void, Never>] = [:]
   // LibraryLaunchers.swift looks after these.
   var syncTask: Task<Void, Never>?
@@ -445,7 +446,10 @@ final class LibraryModel: ObservableObject {
 
   func refresh() { refresh(reportsFailure: true) }
 
-  func refresh(reportsFailure: Bool, confirming missing: Set<String>? = nil) {
+  func refresh(
+    reportsFailure: Bool, confirming missing: Set<String>? = nil,
+    read: @escaping @MainActor (RuntimeManager) async throws -> Void = { try await $0.refresh() }
+  ) {
     refreshTask?.cancel()
     if missing == nil, launcherRecheck?.confirming == true { launcherRecheck = nil }
     refreshState = .refreshing
@@ -465,7 +469,8 @@ final class LibraryModel: ObservableObject {
       }
       do {
         try Task.checkCancellation()
-        try await session.refresh()
+        try await read(session)
+        reportedLargeLibrary = false
         try Task.checkCancellation()
         cancelLaunches { !session.library.contains($0) }
         // Ask Android again for the icons of the apps that changed.
@@ -481,7 +486,12 @@ final class LibraryModel: ObservableObject {
       } catch {
         if !Task.isCancelled {
           refreshState = .failed
-          if reportsFailure {
+          if case GuestError.replyTooLarge = error {
+            if !reportedLargeLibrary {
+              reportedLargeLibrary = true
+              self.error = LibraryFailure("Couldn’t refresh Applications", "The app list was too large. Your apps are still listed. Click Refresh to try again.")
+            }
+          } else if reportsFailure {
             self.error = LibraryFailure(
               "Couldn’t refresh Applications", "Check Android System and try again.", recovery: .system)
           }

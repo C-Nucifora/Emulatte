@@ -8,15 +8,22 @@ extension GuestClient {
   }
 
   package func watchDisplays(
+    onFailure: @escaping @Sendable (GuestError) async -> Void,
     _ receive: @escaping @Sendable ([GuestDisplayState]) async -> Void
   ) async throws {
     try await displayRequest(DisplayRequest(op: "displays.watch")) { socket in
       while true {
-        let reply = try await DisplayReply.read(socket)
-        guard reply.event == "displays" else { throw GuestError.invalidReply }
-        let states = try reply.states()
-        guard states.allSatisfy(\.supportsChanges) else { throw GuestError.invalidReply }
-        await receive(states)
+        do {
+          let reply = try await DisplayReply.read(socket, watching: true)
+          guard reply.event == "displays" else { throw GuestError.invalidReply }
+          let states = try reply.states()
+          guard states.allSatisfy(\.supportsChanges) else { throw GuestError.invalidReply }
+          await receive(states)
+        } catch GuestError.replyTooLarge {
+          await onFailure(.replyTooLarge)
+        } catch GuestError.invalidReply {
+          await onFailure(.invalidReply)
+        }
       }
     }
   }
@@ -66,12 +73,23 @@ private struct DisplayReply: Decodable, Sendable {
   let event: String?
   let displays: [GuestDisplayState]?
 
-  static func read(_ socket: GuestSocket) async throws -> Self {
+  static func read(_ socket: GuestSocket, watching: Bool = false) async throws -> Self {
     try await displayIO {
       let count = try socket.read(4).reduce(0) { ($0 << 8) | Int($1) }
-      guard (1...16 << 20).contains(count) else { throw GuestError.invalidReply }
+      guard count > 0 else { throw GuestError.invalidReply }
+      guard count <= 16 << 20 else {
+        // Only the watch needs the next frame on this connection.
+        if watching {
+          var left = count
+          while left > 0 {
+            left -= try socket.read(min(left, 64 << 10)).count
+          }
+        }
+        throw GuestError.replyTooLarge
+      }
       let body = try socket.read(count)
-      guard let reply = try? CheckedJSON(body, bytes: 16 << 20).decode(Self.self), reply.v == 1 else {
+      let document = try GuestClient.checkReply(body, operation: "displays")
+      guard let reply = try? document.decode(Self.self), reply.v == 1 else {
         throw GuestError.invalidReply
       }
       guard reply.ok else {

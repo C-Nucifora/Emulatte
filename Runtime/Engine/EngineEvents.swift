@@ -30,7 +30,7 @@ public final class EngineEvents: AsyncSequence, Sendable {
     let mailbox = EventMailbox(command: command)
     self.mailbox = mailbox
     socket = try LineSocket(
-      path: socketPath,
+      path: socketPath, keepLine: { mailbox.keepLine(bytes: $0) },
       onLine: { line throws(EngineError) in try mailbox.receive(line) },
       onEnd: { mailbox.end($0) })
     socket.send(command)
@@ -81,12 +81,25 @@ final class EventMailbox: Sendable {
 
   private struct State {
     var isSubscribed = false
+    var reportedSize = false
     var unread: [EngineEvent] = []
     var end: EngineError?
     var reader: Reader?
   }
 
   private let state = Mutex(State())
+
+  func keepLine(bytes: Int) -> Bool {
+    guard bytes > LineSocket.lineBytes else { return true }
+    let report = state.withLock { state in
+      // The first line belongs to the subscribe request, even when discarded.
+      state.isSubscribed = true
+      defer { state.reportedSize = true }
+      return !state.reportedSize
+    }
+    if report { add(.replyTooLarge) }
+    return false
+  }
 
   func receive(_ line: String) throws(EngineError) {
     let isFirst = state.withLock { state in

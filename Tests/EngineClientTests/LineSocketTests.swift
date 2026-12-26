@@ -65,6 +65,50 @@ struct LineSocketTests {
     #expect(commands == ["output-level", "pause"])
   }
 
+  @Test func rejectedControlLineConsumesExactlyOneRequest() async throws {
+    let listener = try openControlSocket(at: path)
+    defer {
+      close(listener)
+      unlink(path)
+    }
+    let control = try EngineControl(socketPath: path)
+    defer { control.close() }
+    let peer = try acceptPeer(listener)
+    defer { close(peer) }
+
+    let (answers, sink) = AsyncStream.makeStream(of: EngineError?.self)
+    for _ in 0..<3 {
+      control.post(.pause) { answer in
+        if case .failure(let error) = answer { sink.yield(error) } else { sink.yield(nil) }
+      }
+    }
+    let full = "ok " + String(repeating: "x", count: (1 << 20) - 3)
+    try writeAll(Data("\(full)\n\(full)x".utf8), to: peer)
+    var iterator = answers.makeAsyncIterator()
+    #expect(await iterator.next() == .some(nil))
+    #expect(await iterator.next() == .some(.replyTooLarge))
+    try writeAll(Data("discard this too\nok\n".utf8), to: peer)
+    #expect(await iterator.next() == .some(nil))
+  }
+
+  @Test func oversizedEventsReportOnceAndLeaveTheStreamUsable() async throws {
+    let listener = try openControlSocket(at: path)
+    defer {
+      close(listener)
+      unlink(path)
+    }
+    let events = try EngineEvents(socketPath: path)
+    defer { events.close() }
+    let peer = try acceptPeer(listener)
+    defer { close(peer) }
+    let full = String(repeating: "x", count: 1 << 20)
+    try writeAll(Data("ok\n\(full)\n\(full)x\n\(full)x\npaused\n".utf8), to: peer)
+    var iterator = events.makeAsyncIterator()
+    #expect(try await iterator.next() == .other(full))
+    #expect(try await iterator.next() == .replyTooLarge)
+    #expect(try await iterator.next() == .paused)
+  }
+
   @Test func aMalformedFeatureReplyFailsTheQuery() async throws {
     let listener = try openControlSocket(at: path)
     defer {

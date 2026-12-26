@@ -37,6 +37,7 @@ public enum BootFailure {
       return "Another program answered in place of Android. Emulatte sent it nothing. Stop Android and start it again."
     case .cannotConnect:
       return "Emulatte couldn’t connect to Android. Restart Android and try again."
+    case .replyTooLarge: return failure.localizedDescription
     case .noReply:
       return "Android didn’t respond in time. Restart Android and try again."
     case .disconnected, .closed, .transport:

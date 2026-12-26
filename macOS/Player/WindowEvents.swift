@@ -29,7 +29,7 @@ final class WindowEvents {
       let path = window.controlPath
       events = Task { [control = window.control] in
         do {
-          let features = try await control.features()
+          let features = try await readFeatures(control)
           try Task.checkCancellation()
           let subscription = FrameSubscription.requesting([], features: features)
           filtered = subscription != .all
@@ -120,6 +120,9 @@ final class WindowEvents {
           guard !Task.isCancelled else { return }
           var isSurface = false
           switch event {
+          case .replyTooLarge:
+            windows.values.first?.present(EngineError.replyTooLarge)
+            continue
           case .surfacePool, .surfaceFrame: isSurface = true
           case .frame, .layout, .framesOff: break
           default: if framesOnly { continue }
@@ -141,7 +144,15 @@ final class WindowEvents {
       if health[kind, default: StreamHealth()].fail(at: .now) { setFailing(kind, true) }
       try await Task.sleep(for: .milliseconds(150))
       guard let window = windows.values.first else { return }
-      _ = try await window.control.features()
+      _ = try await readFeatures(window.control)
+    }
+  }
+
+  private func readFeatures(_ control: EngineControl) async throws -> Set<String> {
+    do { return try await control.features() }
+    catch EngineError.replyTooLarge {
+      windows.values.first?.present(EngineError.replyTooLarge)
+      return []
     }
   }
 
