@@ -12,7 +12,7 @@ diff --git a/Android/GuestService/src/org/local/emulatte/guest/A11yWatch.java b/
 index 9abbe25d..891f9e6a 100644
 --- a/Android/GuestService/src/org/local/emulatte/guest/A11yWatch.java
 +++ b/Android/GuestService/src/org/local/emulatte/guest/A11yWatch.java
-@@ -121,2 +121,19 @@ final class A11yWatch {
+@@ -121,2 +121,20 @@ final class A11yWatch {
  
 +    static void trace(int display, String kind, long uptime) {
 +        String tag = "EmulatteLab";
@@ -23,8 +23,9 @@ index 9abbe25d..891f9e6a 100644
 +        A11yBridge bridge = A11yBridge.current();
 +        if (bridge != null) {
 +            for (A11yWatch watch : bridge.watches) {
-+                if (watch.display == display && watch.canSend()) {
-+                    android.util.Log.d(tag, display + " " + kind + " " + uptime);
++                if ((watch.display == display || (display < 0 && "passwordDisplay".equals(kind)))
++                        && watch.canSend()) {
++                    android.util.Log.d(tag, watch.display + " " + kind + " " + uptime);
 +                    return;
 +                }
 +            }
@@ -36,11 +37,18 @@ diff --git a/Android/GuestService/src/org/local/emulatte/guest/TextInputService.
 index dcee982b..afe301a9 100644
 --- a/Android/GuestService/src/org/local/emulatte/guest/TextInputService.java
 +++ b/Android/GuestService/src/org/local/emulatte/guest/TextInputService.java
-@@ -440,2 +440,3 @@ public final class TextInputService extends InputMethodService {
+@@ -440,2 +440,6 @@ public final class TextInputService extends InputMethodService {
          super.onStartInput(info, restarting);
-+        A11yWatch.trace(getDisplayId(), restarting ? "restart" : "start", SystemClock.uptimeMillis());
++        A11yWatch.trace(display, restarting ? "restart" : "start", SystemClock.uptimeMillis());
++        if (mAccessibilityEditor != null && mAccessibilityEditor.on(display) != A11yEditor.State.NONE) {
++            A11yWatch.trace(display, "passwordDisplay", display < 0 ? 1 : 0);
++        }
          try {
-@@ -453,2 +454,3 @@ public final class TextInputService extends InputMethodService {
+@@ -453,2 +457,7 @@ public final class TextInputService extends InputMethodService {
          super.onFinishInput();
-+        A11yWatch.trace(getDisplayId(), "finish", SystemClock.uptimeMillis());
++        try {
++            A11yWatch.trace(getDisplayId(), "finish", SystemClock.uptimeMillis());
++        } catch (RuntimeException ignored) {
++            // There may be no display for this editor.
++        }
          credential(NONE);

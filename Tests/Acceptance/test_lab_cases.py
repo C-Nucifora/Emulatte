@@ -36,6 +36,10 @@ class CasesTest(unittest.TestCase):
         self.original = self.sim.operation
         self.status = "ready"
         self.restart_masked = False
+        self.restart_numbers = (12, 34, -4294967250)
+        self.fresh_task = 13
+        self.removed = False
+        self.unknown_display = False
         self.background_killed = False
         self.picker = False
         self.swipe = False
@@ -74,15 +78,26 @@ class CasesTest(unittest.TestCase):
             add("button", "lab.bin" if self.picker else "Worker", actions=["click"])
         elif self.kind in ("blank", "large"):
             add("text", "Lab ready")
-        elif self.kind == "restart":
+        elif self.kind in ("restart", "fresh"):
             if self.status == "ready":
                 add("textField", "", password=True)
                 add("button", "Sign in", actions=["click"])
+            elif self.status == "removed":
+                pass
             elif self.status == "covered":
                 add("button", "Reopen", actions=["click"])
             else:
-                add("text", "" if self.restart_masked else "Send", password=self.restart_masked)
-                add("text", "Restored")
+                masked = self.restart_masked or (self.kind == "restart" and self.reconnected)
+                add("text", "" if masked else "Send", password=masked)
+                add("button", "Restored", actions=["click"])
+            if self.status == "covered" and not peer.sequence:
+                self.reconnected = True
+            if self.status not in ("covered", "removed"):
+                task, root, view = self.restart_numbers if self.status != "ready" else (12, 34, -4294967250)
+                if self.kind == "fresh":
+                    task = self.fresh_task
+                pid = {"ready": 123, "restored": 456, "fresh": 789}[self.status]
+                self.trace.append(f"{peer.display} identity {peer.sequence + 1} 2 {pid} {task} {root} {view}")
         elif self.kind == "tree":
             add("heading", "", value="Address", heading=True, paneTitle="Checkout",
                 containerTitle="Contact details")
@@ -133,6 +148,9 @@ class CasesTest(unittest.TestCase):
         elif self.kind == "restart":
             if self.status == "ready":
                 self.status = "covered"
+            elif self.status == "restored":
+                self.removed = True
+                self.status = "removed"
             elif self.background_killed:
                 self.status = "restored"
         elif self.kind == "tree":
@@ -140,6 +158,8 @@ class CasesTest(unittest.TestCase):
                 self.status = "Opened terms"
         elif request["action"] == "focus":
             self.focus = request["node"]
+            if self.focus == 3:
+                self.trace.append(f"{request['display']} passwordDisplay {int(self.unknown_display)}")
             self.trace.append(f"{request['display']} focus {len(self.trace)}")
             if self.focus != 6:
                 self.trace.append(f"{request['display']} start {len(self.trace)}")
@@ -202,6 +222,12 @@ class CasesTest(unittest.TestCase):
                 self.number = int(parts[parts.index("form") + 1])
                 self.focus = 3 if self.kind not in ("blank", "large") else None
                 self.start = 1
+                if self.kind == "restart":
+                    self.status = "ready"
+                    self.background_killed = self.reconnected = self.removed = False
+                if self.kind == "fresh":
+                    self.assertTrue(self.removed)
+                    self.status = "fresh"
                 if self.kind == "blank":
                     self.trace = [f"{args.display} marks 0"]
                 self.sim.refresh_trees()
@@ -313,7 +339,15 @@ class CasesTest(unittest.TestCase):
                                     for animated in (False, True)])
         self.assertEqual([r["fixture"] for r in rows if r.get("event") == "unavailable"], ["browser"])
         self.assertTrue(self.background_killed)
-        self.assertEqual([r["masked"] for r in rows if r.get("event") == "process-restart"], [[]])
+        restarts = [r for r in rows if r.get("event") == "process-restart"]
+        self.assertEqual([(r["reconnect"], r["masked"]) for r in restarts], [(False, []), (True, [2])])
+        for row in restarts:
+            for key in ("task", "root", "view"):
+                self.assertEqual(row["before"][key], row["after"][key])
+            self.assertNotEqual(row["before"]["pid"], row["after"]["pid"])
+        recovery, = [r for r in rows if r.get("event") == "fresh-task"]
+        self.assertTrue(recovery["readable"] and not recovery["masked"])
+        self.assertNotEqual(recovery["before"]["task"], recovery["after"]["task"])
 
         reconnect = [r for r in rows if r.get("event") == "reconnect"]
         self.assertEqual([r["animated"] for r in reconnect], [False, True])
@@ -334,6 +368,27 @@ class CasesTest(unittest.TestCase):
         self.restart_masked = True
         with self.assertRaisesRegex(ValueError, "Reopened task"):
             self.run_cases("revealed")
+
+    def test_restart_needs_the_same_task_root_and_view(self):
+        for i in range(3):
+            numbers = list(self.restart_numbers)
+            numbers[i] += 1
+            with patch.object(self, "restart_numbers", numbers), self.assertRaisesRegex(
+                    ValueError, "numbers differ, nothing proven"):
+                self.run_cases("revealed")
+
+    def test_recovery_needs_a_new_task(self):
+        self.fresh_task = 12
+        with self.assertRaisesRegex(ValueError, "same task"):
+            self.run_cases("revealed")
+
+    def test_unknown_display_counts_only_new_password_reports(self):
+        for unknown in (True, False):
+            self.unknown_display = unknown
+            rows = self.run_cases("fields")
+            row, = [r for r in rows if r.get("event") == "unknown-display"]
+            self.assertGreater(row["reports"], 0)
+            self.assertEqual(row["unknown"], row["reports"] if unknown else 0)
 
     def test_samples_identify_ambiguous_masking_and_time_since_first_snapshot(self):
         rows = self.run_cases("nested")
