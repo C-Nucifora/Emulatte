@@ -212,7 +212,7 @@ Change a control and close the editor. Check that **Discard** appears as a destr
 
 Change a control in the editor without saving, then click **Stop** in **Android Runtime**. Check that Emulatte warns you about closing apps. Click **Cancel** and check that the editor stays open. Click **Stop** again and confirm with **Stop Android**. Start Android, open the app and the editor again. The change should be back as an unsaved change, with a line that says so. **Revert** drops it and **Save** keeps it.
 
-In a game that steers by tilting, open the editor and choose **Presets > Tilt with A, D and the arrow keys**, then **Save**. Hold A and D and check that the game leans left and right, and that it returns upright when you let go. Choose **Game > Shake** and check that the game notices one shake. Both need an engine that lists `motion`. Without it **Shake** stays disabled.
+In a game that steers by tilting, open the editor, click **Starting Layout…** and choose **Tilt Steering**. Click **Use Layout** or **Replace Controls**, then **Save**. Hold A and D in turn and check that the game leans left and right, and that it returns upright when you let go. Choose **Game > Shake** and check that the game notices one shake. Both need an engine that lists `motion`. Without it, the list omits **Tilt Steering** and **Shake** stays disabled.
 
 ### Record a macro
 
