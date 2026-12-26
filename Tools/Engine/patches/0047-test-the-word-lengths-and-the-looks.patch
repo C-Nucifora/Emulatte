@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Sat, 26 Dec 2026 15:50:57 +1000
+Subject: [PATCH] test the word lengths and the looks
+
+---
+ engine/hvf/vmm/src/instance/tests/updates.rs | 56 ++++++++++++++++++++
+ 1 file changed, 56 insertions(+)
+
+diff --git a/engine/hvf/vmm/src/instance/tests/updates.rs b/engine/hvf/vmm/src/instance/tests/updates.rs
+index 6cac29d096b74f2be3dede464523785e22befca3..d0f8c463c1eb9be48fd120e11e94ef0caf4bfee3 100644
+--- a/engine/hvf/vmm/src/instance/tests/updates.rs
++++ b/engine/hvf/vmm/src/instance/tests/updates.rs
+@@ -1203,3 +1203,59 @@ fn a_start_keeps_the_disks_it_opened() {
+     Manifest { last: 5, ..manifest }.write(&opened(&place.instance)).unwrap();
+     assert!(matches!(engine.check(), Err(Problem::Refused("damaged", _))));
+ }
++
++/// The reviewer relaxed each of these lengths, and every test still passed.
++#[test]
++fn a_word_in_a_manifest_has_its_longest_length() {
++    let place = Place::installed("lengths");
++    let manifest = Manifest::parse(&place.manifest()).unwrap().unwrap();
++    let takes = |change: &dyn Fn(&mut Ready)| {
++        let mut manifest = manifest.clone();
++        change(manifest.ready.as_mut().unwrap());
++        Manifest::parse(&manifest.text()).unwrap().is_some()
++    };
++    let facts = |android: String, patch: &str| Some(Facts { android, patches: [patch; 3].map(String::from) });
++    for (length, good) in [(0, false), (1, true), (32, true), (33, false), (64, false)] {
++        assert_eq!(takes(&|ready| ready.current.facts = facts("1".repeat(length), "2026-12-05")), good, "an Android version of {length}");
++    }
++    for (patch, good) in [("2026-12-05", true), ("2026-12-5", false), ("2026-12-050", false), ("02026-12-05", false), ("2026-12-05-", false), ("20261205", false), ("", false)] {
++        assert_eq!(takes(&|ready| ready.current.facts = facts("17".into(), patch)), good, "a patch level {patch:?}");
++    }
++    for (length, good) in [(0, false), (1, true), (64, true), (65, false), (128, false)] {
++        assert_eq!(takes(&|ready| ready.rollback = [("a".repeat(length), 1)].into()), good, "a location of {length}");
++    }
++    for (length, good) in [(0, false), (1, true), (128, true), (129, false), (256, false)] {
++        assert_eq!(takes(&|ready| ready.current.label = "a".repeat(length)), good, "a label of {length}");
++        assert_eq!(is_label(&"a".repeat(length)), good, "a label of {length}");
++    }
++    for (length, good) in [(0, false), (63, false), (64, true), (65, false), (128, false)] {
++        assert_eq!(takes(&|ready| ready.current.vbmeta = "a".repeat(length)), good, "a digest of {length}");
++        assert_eq!(takes(&|ready| ready.boot = Boot::Green("a".repeat(length))), good, "a key of {length}");
++    }
++}
++
++/// The reviewer took the bound away, and every test still passed.
++#[test]
++fn a_look_gives_up_after_64_manifests() {
++    let look = |settles_at: u32| {
++        let mut reads = 0u32;
++        let found = settled(
++            || {
++                reads += 1;
++                // Without a bound in `settled` this would never end.
++                if reads > 1000 {
++                    return Err(io::Error::other("the test's own end"));
++                }
++                Ok(Some(reads.min(settles_at).to_be_bytes().to_vec()))
++            },
++            |text| Ok(text.map(<[u8]>::to_vec)),
++        );
++        (found.map_err(|e| e.to_string()), reads)
++    };
++    // 64 manifests are judged. The 65th read would be for a 65th.
++    assert_eq!(look(u32::MAX), (Err("instance.manifest keeps changing".into()), 65));
++    assert_eq!(look(65), (Err("instance.manifest keeps changing".into()), 65));
++    // One that holds still for the last of them gets its answer.
++    assert_eq!(look(64), (Ok(Some(64u32.to_be_bytes().to_vec())), 65));
++    assert_eq!(look(1), (Ok(Some(1u32.to_be_bytes().to_vec())), 2));
++}

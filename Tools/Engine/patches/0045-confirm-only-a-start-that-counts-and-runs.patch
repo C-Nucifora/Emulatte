@@ -1,0 +1,217 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Sat, 26 Dec 2026 15:44:43 +1000
+Subject: [PATCH] confirm only a start that counts and runs
+
+---
+ engine/hvf/vmm/src/cuttlefish.rs             |  6 ++-
+ engine/hvf/vmm/src/instance.rs               | 16 ++++---
+ engine/hvf/vmm/src/instance/tests/updates.rs | 50 +++++++++++++-------
+ 3 files changed, 48 insertions(+), 24 deletions(-)
+
+diff --git a/engine/hvf/vmm/src/cuttlefish.rs b/engine/hvf/vmm/src/cuttlefish.rs
+index c2128526543daa6d957da9e5fe1b957afa9214a3..0155197bd629a9fdbff1dccef9d923c4225d1b5a 100644
+--- a/engine/hvf/vmm/src/cuttlefish.rs
++++ b/engine/hvf/vmm/src/cuttlefish.rs
+@@ -129,9 +129,11 @@ fn vbmeta_digest(images: &Folder) -> Result<(usize, String), String> {
+     android::vbmeta_digest(&read("vbmeta")?, |name| if images.has(format!("{name}.img")) { read(name).map(Some) } else { Ok(None) })
+ }
+ 
+-/// `update-confirm` on the control socket.
++/// `update-confirm` on the control socket. It listens before Android runs,
++/// so the instance also hears whether a processor of Android's has run.
+ pub fn confirm_update(number: u32) -> Result<(), String> {
+-    INSTANCE.get().ok_or("there is no instance")?.confirm(number)
++    let runs = crate::machine::VCPUS_RAN.load(std::sync::atomic::Ordering::SeqCst);
++    INSTANCE.get().ok_or("there is no instance")?.confirm(number, runs)
+ }
+ 
+ /// What `avo-vmm update` was asked for.
+diff --git a/engine/hvf/vmm/src/instance.rs b/engine/hvf/vmm/src/instance.rs
+index e1206335857f1cedd1679701a6f19421bde43ad2..166dbeb76733b54151c7741ce8e9cc268e989b9e 100644
+--- a/engine/hvf/vmm/src/instance.rs
++++ b/engine/hvf/vmm/src/instance.rs
+@@ -992,7 +992,8 @@ struct Held {
+     counted: bool,
+     /// Whether somebody asked for its end.
+     asked: bool,
+-    /// Whether `begin` came: Android runs, and `running` says from what.
++    /// Whether `begin` is through: the disks are marked, the start is counted
++    /// on the disk, and `running` says from what Android runs.
+     begun: bool,
+ }
+ 
+@@ -1061,9 +1062,11 @@ impl Instance {
+         // From here on the folder holds somebody's data.
+         mark_started(&self.disks)?;
+         let mut held = self.held.lock().unwrap();
+-        (held.running, held.begun) = (running, true);
+         let counts = !held.asked;
+-        held.count(&self.folder, counts)
++        held.count(&self.folder, counts)?;
++        // Only now: a start that is not on the disk confirms nothing.
++        (held.running, held.begun) = (running, true);
++        Ok(())
+     }
+ 
+     /// Somebody wants this start to end, or Android itself did. However it
+@@ -1076,8 +1079,9 @@ impl Instance {
+         }
+     }
+ 
+-    /// The new release works. From here on there is no way back.
+-    pub fn confirm(&self, number: u32) -> Result<(), String> {
++    /// The new release works. From here on there is no way back. `runs` says
++    /// whether Android's processors have run in this start.
++    pub fn confirm(&self, number: u32, runs: bool) -> Result<(), String> {
+         let mut held = self.held.lock().unwrap();
+         let ready = held.ready();
+         if ready.current.number != number {
+@@ -1088,7 +1092,7 @@ impl Instance {
+         }
+         // The control socket listens before Android runs. A confirm from then
+         // would raise no index, and throw the old release away for nothing.
+-        if !held.begun {
++        if !held.begun || !runs {
+             return Err("Android has not started from these disks yet".into());
+         }
+         let running = held.running.clone();
+diff --git a/engine/hvf/vmm/src/instance/tests/updates.rs b/engine/hvf/vmm/src/instance/tests/updates.rs
+index 4d6f09474477d5ed1937733c1256d0808f9b2e12..34e827f9245eeeba73b028b1a0d51cf8a2bf811c 100644
+--- a/engine/hvf/vmm/src/instance/tests/updates.rs
++++ b/engine/hvf/vmm/src/instance/tests/updates.rs
+@@ -149,14 +149,14 @@ fn an_update_waits_until_somebody_confirms_it() {
+     assert_eq!((place.says("attempts"), place.data(2)), ("1".into(), "written by 2".into()));
+     assert_eq!(fs::read(old.join("userdata.img")).unwrap(), untouched);
+     // Android may have answered for other disks than the app thinks.
+-    assert_eq!(running.confirm(1), Err("the current disks are 2".into()));
++    assert_eq!(running.confirm(1, true), Err("the current disks are 2".into()));
+     assert_eq!(place.says("state"), "pending");
+-    running.confirm(2).unwrap();
++    running.confirm(2, true).unwrap();
+     assert_eq!(place.folders(), [2]);
+     let confirmed = place.state();
+     assert!(confirmed.starts_with("state=confirmed current=2 label=second ") && confirmed.contains(" rollback=8 "), "{confirmed}");
+     assert!(!running.is_pending());
+-    running.confirm(2).unwrap();
++    running.confirm(2, true).unwrap();
+     running.asked_to_stop();
+     assert_eq!((place.state(), first.contains(" rollback=7 ")), (confirmed, true));
+     drop(running);
+@@ -338,7 +338,7 @@ fn only_starts_that_nobody_ended_count() {
+     instance.asked_to_stop();
+     instance.begin(Indexes::new()).unwrap();
+     attempts("1");
+-    instance.confirm(2).unwrap();
++    instance.confirm(2, true).unwrap();
+     attempts("");
+ }
+ 
+@@ -349,12 +349,12 @@ fn a_confirm_that_cannot_be_saved_changes_nothing() {
+     let instance = place.run("written by 2");
+     let (state, way) = (place.state(), place.instance.join(".instance.manifest"));
+     fs::create_dir(&way).unwrap();
+-    let refused = instance.confirm(2).unwrap_err();
++    let refused = instance.confirm(2, true).unwrap_err();
+     assert!(refused.starts_with("not saved: "), "{refused}");
+     assert_eq!((place.state(), place.folders()), (state, vec![1, 2]));
+     assert!(instance.is_pending());
+     fs::remove_dir(&way).unwrap();
+-    instance.confirm(2).unwrap();
++    instance.confirm(2, true).unwrap();
+     assert_eq!((place.says("state"), place.says("rollback"), place.folders()), ("confirmed".into(), "8".into(), vec![2]));
+ }
+ 
+@@ -441,7 +441,7 @@ fn copied(from: &Place, name: &str) -> Place {
+ fn a_crash_at_any_moment_leaves_one_release_with_its_own_data() {
+     type Step = fn(&Place);
+     let (new, run): (Step, Step) = (|place| place.update_to(&SECOND).unwrap(), |place| drop(place.run("written by 2")));
+-    let confirm: Step = |place| place.begin().confirm(2).unwrap();
++    let confirm: Step = |place| place.begin().confirm(2, true).unwrap();
+     let back: Step = |place| place.revert().unwrap();
+     let base = Place::installed("cuts");
+     for (name, before, step, changes) in [
+@@ -500,7 +500,7 @@ fn an_older_manifest_never_costs_data_that_android_wrote() {
+         }
+     }
+     place.set_manifest(&pending);
+-    place.begin().confirm(2).unwrap();
++    place.begin().confirm(2, true).unwrap();
+     for text in &history {
+         place.set_manifest(text);
+         // The one from the first start does not know folder 2, and misses 1.
+@@ -959,7 +959,7 @@ fn whatever_takes_the_folders_place_is_never_touched() {
+     let indexes = |engine: &Instance| check(engine.disks(), &Indexes::new()).unwrap().rollback;
+     // An engine that holds the instance. The reviewer's first finding: the
+     // confirm answered success, and the other instance lost its disks.
+-    swapped("confirm", &running, Place::begin, |_, engine| engine.confirm(2).unwrap(), "state=confirmed current=2 ", &[2]);
++    swapped("confirm", &running, Place::begin, |_, engine| engine.confirm(2, true).unwrap(), "state=confirmed current=2 ", &[2]);
+     swapped("begin", &waiting, Place::hold, |_, engine| engine.begin(indexes(&engine)).unwrap(), "state=pending attempts=1 started=yes ", &[1, 2]);
+     swapped("stop", &running, Place::begin, |_, engine| engine.asked_to_stop(), "state=pending attempts=1 started=yes ", &[1, 2]);
+     // Whoever changes it without an engine. The second finding.
+@@ -1004,7 +1004,7 @@ fn a_link_in_place_of_disks_is_never_followed() {
+     let base = Place::installed("links");
+     base.update_to(&SECOND).unwrap();
+     drop(base.run("written by 2"));
+-    let confirm: Work = |place| place.begin().confirm(2).is_ok();
++    let confirm: Work = |place| place.begin().confirm(2, true).is_ok();
+     let back: Work = |place| place.revert().is_ok();
+     for (name, work, number) in [("confirm", confirm, 1), ("go back", back, 2)] {
+         for at in 0.. {
+@@ -1039,16 +1039,34 @@ fn a_link_in_place_of_disks_is_never_followed() {
+ 
+ #[test]
+ fn a_confirm_waits_until_android_runs() {
++    let refused = "Android has not started from these disks yet";
+     let place = Place::installed("early");
+     place.update_to(&SECOND).unwrap();
+     // The control socket listens before the start is counted.
+     let instance = place.hold();
+-    assert_eq!(instance.confirm(2).unwrap_err(), "Android has not started from these disks yet");
++    let indexes = check(instance.disks(), &Indexes::new()).unwrap().rollback;
++    assert_eq!(instance.confirm(2, true).unwrap_err(), refused);
+     assert!(place.state().starts_with("state=pending attempts=0 started=no "), "{}", place.state());
+-    assert_eq!(place.folders(), [1, 2], "the release from before is still there");
++    // A start whose mark did not get to the disk has not begun, and stays
++    // that way when whatever was in its way is gone: Android never ran.
++    SYNC_FAILS.set(true);
++    let begun = instance.begin(indexes.clone());
++    SYNC_FAILS.set(false);
++    assert!(begun.is_err());
++    assert_eq!(instance.confirm(2, true).unwrap_err(), refused);
++    // Nor has one that could not be counted. The reviewer's third finding.
++    fs::create_dir(place.instance.join(".instance.manifest")).unwrap();
++    assert!(instance.begin(indexes.clone()).is_err());
++    fs::remove_dir(place.instance.join(".instance.manifest")).unwrap();
++    assert_eq!(instance.confirm(2, true).unwrap_err(), refused);
++    assert_eq!((place.says("state"), place.says("attempts"), place.folders()), ("pending".into(), "0".into(), vec![1, 2]));
++    // Counted, and on the disk. No processor of Android's has run yet.
++    instance.begin(indexes).unwrap();
++    assert_eq!(place.says("attempts"), "1");
++    assert_eq!(instance.confirm(2, false).unwrap_err(), refused);
++    assert_eq!((place.says("state"), place.folders()), ("pending".into(), vec![1, 2]), "the release from before is still there");
+     // Once it runs, the same confirm raises the indexes as it should.
+-    instance.begin(check(instance.disks(), &Indexes::new()).unwrap().rollback).unwrap();
+-    instance.confirm(2).unwrap();
++    instance.confirm(2, true).unwrap();
+     assert_eq!((place.says("state"), place.says("rollback"), place.folders()), ("confirmed".into(), "8".into(), vec![2]));
+ }
+ 
+@@ -1060,7 +1078,7 @@ fn a_confirm_that_reached_the_disk_is_saved() {
+     // The rename is done, and the sync of the folder after it fails. The next
+     // start would go by the disk, so the answer does too.
+     SYNC_FAILS.set(true);
+-    let done = instance.confirm(2);
++    let done = instance.confirm(2, true);
+     SYNC_FAILS.set(false);
+     assert_eq!((done, instance.is_pending()), (Ok(()), false));
+     assert_eq!((place.says("state"), place.says("rollback")), ("confirmed".into(), "8".into()));
+@@ -1074,7 +1092,7 @@ fn a_confirm_that_reached_the_disk_is_saved() {
+     let instance = place.run("written by 2");
+     fs::create_dir(place.instance.join(".instance.manifest")).unwrap();
+     SYNC_FAILS.set(true);
+-    let done = instance.confirm(2);
++    let done = instance.confirm(2, true);
+     SYNC_FAILS.set(false);
+     assert!(done.unwrap_err().starts_with("not saved: "));
+     assert!(instance.is_pending() && place.state().starts_with("state=pending "));

@@ -1,0 +1,104 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Sat, 26 Dec 2026 15:47:50 +1000
+Subject: [PATCH] remove nothing before a sync has worked
+
+---
+ engine/hvf/vmm/src/instance.rs               | 13 ++++++++----
+ engine/hvf/vmm/src/instance/tests/updates.rs | 21 +++++++++++++++++---
+ 2 files changed, 27 insertions(+), 7 deletions(-)
+
+diff --git a/engine/hvf/vmm/src/instance.rs b/engine/hvf/vmm/src/instance.rs
+index 166dbeb76733b54151c7741ce8e9cc268e989b9e..f3091f9c3d41bbfab131533eb018e481cbb8959b 100644
+--- a/engine/hvf/vmm/src/instance.rs
++++ b/engine/hvf/vmm/src/instance.rs
+@@ -670,7 +670,8 @@ impl Manifest {
+ 
+     /// Writes it as what counts from now on. The rename may be done, and only
+     /// the sync after it failed. Then the disk has the change, and whoever
+-    /// looks goes by the disk, so the answer does too.
++    /// looks goes by the disk, so the answer does too. `clear` removes nothing
++    /// before a sync has worked.
+     fn save(&self, instance: &Folder) -> io::Result<()> {
+         let written = self.write(instance);
+         match written {
+@@ -1186,7 +1187,7 @@ fn add(instance: &Folder, images: &Images, update: &Update, manifest: &mut Manif
+     let current = Release { number: new, label: update.label.into(), vbmeta: found.vbmeta, facts: found.facts };
+     let waiting = Some(Waiting { previous: ready.current, attempts: 0 });
+     *manifest = Manifest { last: new, ready: Some(Ready { current, waiting, ..ready }), ..Manifest::default() };
+-    Ok(manifest.write(instance)?)
++    Ok(manifest.save(instance)?)
+ }
+ 
+ /// Makes the release from before the update the current one again, and throws
+@@ -1220,7 +1221,7 @@ pub fn revert(instance: &Path, boot: &Boot, check: Check, if_unstarted: Option<u
+     let dropping = Some(ready.current.number);
+     let ready = Some(Ready { current: previous, waiting: None, ..ready });
+     let manifest = Manifest { dropping, ready, ..clear(&instance, manifest)? };
+-    manifest.write(&instance)?;
++    manifest.save(&instance)?;
+     // It is done. The next start clears up otherwise.
+     if let Err(e) = clear(&instance, manifest) {
+         eprintln!("[vmm] the new disks are still there: {e}");
+@@ -1369,12 +1370,16 @@ fn same_boot_state(manifest: &Manifest, is: &Boot) -> Result<(), Problem> {
+     Err(Problem::BootState(format!("its disks were made {how}. Start it with the engine and image it was made with, or make a new instance")))
+ }
+ 
+-/// Removes the folders that `manifest` gives up, and then says so.
++/// Removes the folders that `manifest` gives up, and then says so. Not before
++/// that manifest is on the disk for good: it may have come by a rename whose
++/// sync failed, and then a power cut can still bring the one from before
++/// back, which needs these folders.
+ fn clear(instance: &Folder, manifest: Manifest) -> io::Result<Manifest> {
+     let gone: Vec<u32> = [manifest.making, manifest.dropping].into_iter().flatten().collect();
+     if gone.is_empty() {
+         return Ok(manifest);
+     }
++    instance.sync()?;
+     for number in gone {
+         let name = disks(number);
+         // Only a folder, held open, and what is in that. A link under the
+diff --git a/engine/hvf/vmm/src/instance/tests/updates.rs b/engine/hvf/vmm/src/instance/tests/updates.rs
+index 34e827f9245eeeba73b028b1a0d51cf8a2bf811c..6cac29d096b74f2be3dede464523785e22befca3 100644
+--- a/engine/hvf/vmm/src/instance/tests/updates.rs
++++ b/engine/hvf/vmm/src/instance/tests/updates.rs
+@@ -1071,7 +1071,7 @@ fn a_confirm_waits_until_android_runs() {
+ }
+ 
+ #[test]
+-fn a_confirm_that_reached_the_disk_is_saved() {
++fn nothing_goes_before_a_sync_has_worked() {
+     let place = Place::installed("half-saved");
+     place.update_to(&SECOND).unwrap();
+     let instance = place.run("written by 2");
+@@ -1079,13 +1079,28 @@ fn a_confirm_that_reached_the_disk_is_saved() {
+     // start would go by the disk, so the answer does too.
+     SYNC_FAILS.set(true);
+     let done = instance.confirm(2, true);
+-    SYNC_FAILS.set(false);
+     assert_eq!((done, instance.is_pending()), (Ok(()), false));
+     assert_eq!((place.says("state"), place.says("rollback")), ("confirmed".into(), "8".into()));
+-    // Nor could the old disks go for good then. The next start sees to it.
++    // A power cut could still bring the manifest from before back, and that
++    // one needs the old disks. So they stay, for this engine and the next.
++    assert_eq!((place.folders(), place.data(1)), (vec![1, 2], "written by 1".into()));
+     drop(instance);
++    assert!(prepare(&Request { boot: green(), check: &check, ..place.request() }).is_err());
++    assert_eq!((place.folders(), place.data(1)), (vec![1, 2], "written by 1".into()));
++    SYNC_FAILS.set(false);
+     drop(place.hold());
+     assert_eq!(place.folders(), [2]);
++    // Going back is the same the other way around.
++    let place = Place::installed("half-back");
++    place.update_to(&SECOND).unwrap();
++    drop(place.run("written by 2"));
++    SYNC_FAILS.set(true);
++    let back = place.revert();
++    assert!(back.is_ok() && place.state().starts_with("state=confirmed current=1 "), "{}", place.state());
++    assert_eq!((place.folders(), place.data(2)), (vec![1, 2], "written by 2".into()));
++    SYNC_FAILS.set(false);
++    drop(place.hold());
++    assert_eq!(place.folders(), [1]);
+     // A write that never got as far as the rename is still not saved.
+     let place = Place::installed("unsaved-early");
+     place.update_to(&SECOND).unwrap();
