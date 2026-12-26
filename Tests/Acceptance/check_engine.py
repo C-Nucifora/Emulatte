@@ -50,8 +50,7 @@ class EngineTests(unittest.TestCase):
         cls.stages = ENGINES[:ENGINES.index(ENGINE) + 1]
 
     def entries(self, group):
-        return ((name, item) for name, item in CONTRACT[group].items()
-                if item["status"] in self.stages and item.get("until", ENGINE) not in self.stages[:-1])
+        return ((name, item) for name, item in CONTRACT[group].items() if item["status"] in self.stages)
 
     def test_series(self):
         for binary, files in self.builds.items():
