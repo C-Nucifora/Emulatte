@@ -467,7 +467,7 @@ def exercise(driver, output, home, stack, send_input):
         wait(f"{label} Android menu", lambda: "Back" in menu_titles("Android"))
         wait(f"{label} View menu", lambda: "Show Frame Rates" in menu_titles("View"))
         wait(f"{label} Window menu",
-             lambda: {"Bring All to Front", "Rotate", "Always on Top"} <= menu_titles("Window"))
+             lambda: {"Bring All to Front", "Size", "Rotate", "Always on Top"} <= menu_titles("Window"))
         wait(f"{label} Help menu", lambda: "Get Apps" in menu_titles("Help"))
         wait(f"{label} game menu", lambda: controls <= menu_titles("Game"))
         check("Show Frame Rates" not in menu_titles("Game"), "Frame rates still in Game")
@@ -684,7 +684,7 @@ def exercise(driver, output, home, stack, send_input):
     tool("menu", manager, "Show Android System")
     wait("Android System opened alone", lambda: state() == ([system], True))
     system_menu = json.loads(tool("bar", manager, "Window"))
-    check({"Always on Top", "Rotate"}.isdisjoint(system_menu), system_menu)
+    check({"Always on Top", "Rotate", "Size"}.isdisjoint(system_menu), system_menu)
     # The manager's own window shows display 0 and asks like any other.
     wait("Android System asked for surface frames",
          lambda: f"surface-enable 1 0 {record['id']}" in commands())
@@ -734,12 +734,23 @@ def exercise(driver, output, home, stack, send_input):
              lambda: tool("command-state", pid, "Window", "Always on Top") == "disabled on")
         wait("Rotate disabled in full screen",
              lambda: tool("command-state", pid, "Window", "Rotate") == "disabled off")
+        wait("Size disabled in full screen",
+             lambda: tool("command-state", pid, "Window", "Size") == "disabled off")
         start_mode = len(commands())
         tool("full-screen", pid, "off")
         wait("Plum left full screen", lambda: windowed in commands()[start_mode:])
         check_on_top(True)
         tool("command", pid, "Window", "Always on Top")
         check_on_top(False)
+
+        # The Dev Phone 1 fits the hosted desktop at its native pixel size.
+        start_mode = len(commands())
+        subprocess.run(["swift", HERE / "preset.swift", str(pid), "Android Dev Phone 1 – 320 × 480 px"],
+                       check=True, env=env)
+        wait("Plum requested the preset display mode",
+             lambda: f"{prefix}320 480 60" in commands()[start_mode:])
+        wait("Plum reached the preset frame",
+             lambda: inspect("Plum")[0].get("frame") == [320, 480 + bar])
 
     # Cover Lime with Android System, which is opaque and made larger than it.
     def look(name):
