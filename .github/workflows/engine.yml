@@ -85,6 +85,12 @@ jobs:
           Tools/Engine/build-avo-vmm.sh "$RUNNER_TEMP/avo.tar.gz"
           Tools/Engine/build-avo-vmm.sh --dev "$RUNNER_TEMP/avo.tar.gz"
 
+          if LC_ALL=C grep -aq AVO_VMM_OUTPUT_WAV build/Engine/avo-vmm; then
+            echo "Developer WAV capture leaked into the release engine"
+            exit 1
+          fi
+          LC_ALL=C grep -aq AVO_VMM_OUTPUT_WAV build/Engine/avo-vmm-dev
+
       - name: Test release and developer engines
         working-directory: ${{ runner.temp }}/engine/engine/hvf
         env:
@@ -97,11 +103,10 @@ jobs:
           trap '"$GITHUB_WORKSPACE/Tools/Engine/remove-test-root.sh" "$TMPDIR"' EXIT
           echo "::notice::Skipping the tests in hypervisor_tests modules in both variants. They need Hypervisor.framework access."
 
+          git switch --detach release
           echo "Testing release engine"
           cargo test --workspace --locked -- --skip hypervisor_tests
 
-          # Like build-avo-vmm.sh --dev, stop before the first hardening patch.
-          harden=$(git log --reverse --format='%H %s' upstream..series | awk '$2 == "harden" {print $1; exit}')
-          git switch --detach "${harden:?Missing hardening commit}^"
+          git switch --detach developer
           echo "Testing developer engine"
           cargo test --workspace --locked -- --skip hypervisor_tests

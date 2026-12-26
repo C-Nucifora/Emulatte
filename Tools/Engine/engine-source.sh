@@ -52,6 +52,20 @@ checkout() {
         exit 1
     fi
     tree_git tag series
+    # Keep the editable history linear. Tag the exact inputs to each build.
+    local first release
+    first=$(tree_git log --reverse --format='%H %s' upstream..series | awk '$2 == "harden" && !seen++ {print $1}')
+    release=$(tree_git log --reverse --format='%H %s' upstream..series | awk '$2 == "developer" && !seen++ {print $1}')
+    if [[ -n $release ]]; then
+        tree_git tag release "$release^"
+        tree_git switch -q --detach "${first:?Missing hardening patch}^"
+        tree_git am -q --committer-date-is-author-date "$patches"/????-developer-*.patch
+        tree_git tag developer
+        tree_git switch -q engine
+    else
+        tree_git tag release series
+        tree_git tag developer "${first:?Missing hardening patch}^"
+    fi
     echo "Engine source is in $tree/engine/hvf"
 }
 
@@ -73,10 +87,11 @@ export_patches() {
         echo "$patches changed after this tree was made. Move your work to a new tree." >&2
         exit 1
     fi
-    # build-avo-vmm.sh --dev stops at the first hardening patch.
+    # Common patches, then release hardening, then developer instrumentation.
     if ! tree_git log --reverse --format=%s upstream..HEAD | awk '
-        /^harden / { hardening = 1; next }
-        hardening { print "Move this commit before the hardening commits: " $0; bad = 1 }
+        /^developer / { developer = 1; next }
+        /^harden / && !developer { hardening = 1; next }
+        hardening || developer { print "Out of order engine patch: " $0; bad = 1 }
         END { exit bad }' >&2; then
         exit 1
     fi
