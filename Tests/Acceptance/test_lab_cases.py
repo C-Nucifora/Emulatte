@@ -285,6 +285,28 @@ class CasesTest(unittest.TestCase):
                                     for animated in (False, True)])
         self.assertEqual([r["fixture"] for r in rows if r.get("event") == "unavailable"], ["browser"])
 
+    def test_samples_identify_ambiguous_masking_and_time_since_first_snapshot(self):
+        rows = self.run_cases("nested")
+        samples = [r for r in rows if r.get("event") == "sample"]
+        self.assertTrue(samples)
+        for sample in samples:
+            self.assertIs(sample["ordinary_masked"], False)
+            self.assertIs(sample["truncated"], False)
+            self.assertGreaterEqual(sample["since_first_snapshot_ms"], 0)
+        self.assertNotIn("email", json.dumps(samples))
+
+    def test_sample_reports_cut_tree_and_masked_ordinary_field(self):
+        emit = Mock()
+        watch = lab.Watch(Mock(), Namespace(command="field", adb="test"), emit)
+        watch.first_snapshot_ns = 10_000_000
+        watch.seq, watch.cut, watch.focus = 3, True, 3
+        watch.nodes = {i: dict(id=i, role="textField", password=True) for i in (3, 5)}
+        with patch("lab_watch.time.monotonic_ns", return_value=512_000_000):
+            watch.sample("revealed-focused", 3, 5)
+        row = emit.call_args.kwargs
+        self.assertTrue(row["ordinary_masked"] and row["truncated"])
+        self.assertEqual(row["since_first_snapshot_ms"], 502)
+
     def test_fixture_steps_exclude_other_runs_displays_and_text(self):
         trace = ("7 fixture compose\n7 fixture hidden\n7 fixture compose\n7 fixture revealed\n"
                  "7 fixture click\n8 fixture hidden\n7 fixture LabOnly729\n7 start 700")
