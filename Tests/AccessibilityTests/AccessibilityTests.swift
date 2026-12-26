@@ -180,6 +180,34 @@ struct AccessibilityTests {
     #expect(replacement.accessibilityTitle() == nil && !replacement.accessibilityPerformPress())
   }
 
+  @Test func postsLinkRemovalAfterReplacingTheTree() throws {
+    let tree = makeTree()
+    let paragraph = """
+      {"id":1,"role":"text","bounds":[0,0,80,20],"children":[],"value":"Read help",
+       "links":[{"start":5,"end":9,"action":1}],"actions":[{"id":1,"label":"help"}]}
+      """
+    var removed: [InlineLink] = []
+    tree.post = { [weak tree] element, name in
+      guard name == .uiElementDestroyed, let link = element as? InlineLink else { return }
+      #expect(!link.isAccessibilityElement())
+      #expect(tree?.element(id: 1)?.state.links.first !== link)
+      removed.append(link)
+    }
+    tree.apply(try snapshot(paragraph))
+    let first = try #require(tree.element(id: 1)?.state.links.first)
+    tree.apply(try snapshot(paragraph, seq: 2))
+    #expect(removed.isEmpty)
+    tree.apply(try snapshot(paragraph.replacingOccurrences(of: "help", with: "more"), seq: 3))
+    let second = try #require(tree.element(id: 1)?.state.links.first)
+    #expect(removed.count == 1 && removed.first === first)
+    tree.apply(try snapshot("", roots: [], seq: 4))
+    #expect(removed.count == 2 && removed.last === second)
+    tree.apply(try snapshot(paragraph, seq: 5))
+    let third = try #require(tree.element(id: 1)?.state.links.first)
+    tree.clear()
+    #expect(removed.count == 3 && removed.last === third)
+  }
+
   @Test func aWholeTextLinkHasOneNavigationStop() throws {
     let tree = makeTree()
     tree.apply(try snapshot("""

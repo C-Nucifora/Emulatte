@@ -180,7 +180,11 @@ final class AccessibilityTree: InputAccessibility {
       } else {
         layoutChanged = true
       }
+      let previousLinks = element.state.links
       element.state.node = node
+      for link in previousLinks where link.target.owner == nil {
+        changes.append((link, .uiElementDestroyed))
+      }
       element.state.children = []
       element.state.parent = parent
       if let parent { parent.state.children.append(element) } else { rootElements.append(element) }
@@ -200,8 +204,7 @@ final class AccessibilityTree: InputAccessibility {
     // Inactive Android windows can remember their own focused descendants.
     // Only the display's focus id identifies the current input target.
     focusedElement = snapshot.focus.flatMap { next[$0] }
-    for element in removed { element.state.detach() }
-    for element in removed { post(element, .uiElementDestroyed) }
+    detach(removed)
     for (element, name) in changes { post(element, name) }
     if let host, layoutChanged || !removed.isEmpty || previousRoots != rootElements.map(\.state.id) {
       post(host, .layoutChanged)
@@ -213,6 +216,13 @@ final class AccessibilityTree: InputAccessibility {
     }
   }
 
+  private func detach(_ removed: Dictionary<Int, AndroidElement>.Values) {
+    let links = removed.flatMap { $0.state.links }
+    for element in removed { element.state.detach() }
+    for link in links { post(link, .uiElementDestroyed) }
+    for element in removed { post(element, .uiElementDestroyed) }
+  }
+
   func clear() {
     sequence = nil
     truncated = false
@@ -222,8 +232,7 @@ final class AccessibilityTree: InputAccessibility {
     rootElements = []
     let hadFocus = focusedElement != nil
     focusedElement = nil
-    for element in removed { element.state.detach() }
-    for element in removed { post(element, .uiElementDestroyed) }
+    detach(removed)
     if let host, !removed.isEmpty {
       post(host, .layoutChanged)
       if hadFocus, canAct(false) { post(host, .focusedUIElementChanged) }
