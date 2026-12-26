@@ -243,7 +243,7 @@ A panel changes hands only when nothing of its last window can still arrive. The
 
 The manager times its commands to the engine on the control connection and on the channel. On both, the engine finishes one before it reads the next, so only the oldest without an answer can be late. Its time starts when it has been written and everything before it has an answer. The engine counts as not answering exactly while such a command is older than 10 seconds. Otherwise fifteen windows that close together could look like a stall.
 
-A command that the Mac hasn't written yet is not the engine's time. It has a limit of its own, 60 seconds, because nothing reaches Android then either.
+A command that the Mac hasn't written yet is not the engine's time. The first command without an answer has 60 seconds to be written, because nothing reaches Android before that. After that the warning appears. This doesn't limit how long a command can wait in line: the time of the next one starts only when the one before it has its answer.
 
 All unplugs share one connection, so more of them would only queue behind one that stalls, and handing out other panels would use those up too. While the engine doesn't answer, no window gets a panel, and a new one is refused at once with result 24. Open windows go on. The library names the oldest overdue operation and shows its button to Android Runtime:
 
@@ -254,7 +254,7 @@ All unplugs share one connection, so more of them would only queue behind one th
 | Microphone | "Android hasn’t confirmed the microphone change. If it still doesn’t respond, restart Android." |
 | Anything else, and every refused window | "Android isn’t responding. Wait a moment or restart Android to open more windows." |
 
-All that ends by itself with the answer. The manager doesn't open more connections to get around an engine that doesn't answer.
+All that ends by itself with the answer, or when Android stops. The manager doesn't open more connections to get around an engine that doesn't answer.
 
 A launch or drop that waits for Android doesn't count for this. Its panel is listed as occupied until then, so the next launcher takes another one.
 
@@ -321,11 +321,11 @@ Everything else is refused there, including `list`, `launch`, `content.offer`, `
 | Limit | Value | Where | Why | What a person sees |
 | --- | --- | --- | --- | --- |
 | Time for the panel byte and the first request on port 5702 | 5 seconds in total | Guest | A connection that says nothing must not hold a thread | Nothing. The Mac writes both at once |
-| Requests of one launcher waiting at the manager | 64 | Manager | One that misbehaves must not use up the manager's memory. A launcher has 13 at most when everything happens at once. Answers that it hasn't read yet count too, and at 128 the manager closes the link | An error that says to wait, or to quit the app and open it again. After a closed link the window closes |
+| Requests of one launcher waiting at the manager | 64 | Manager | One that misbehaves must not use up the manager's memory. A launcher has 13 at most when everything happens at once. Answers that it hasn't read yet count too. The manager refuses requests 65 to 128, and request 129 closes the link | An error that says to wait, or to quit the app and open it again. After a closed link the window closes |
 | The engine takes a window's connection | 10 seconds | Manager | A stalled engine must not hold a launcher's request | "Android isn't ready. Wait a moment and try again." |
 | A launcher waits for a connection | 20 seconds | Launcher | The manager gives up 2 seconds sooner, whatever its own steps took, so that its reason arrives | "Android isn't ready. Wait a moment and try again." |
 | The engine answers a command from the manager | 10 seconds for each, from when it can begin | Manager | Each takes moments, also under load. An engine that needs longer would use up all panels | The sentence for that operation, see above. It goes away when the engine answers |
-| The Mac writes a command to the engine | 60 seconds | Manager | Nothing reaches Android until then. It is the same time as for a channel that nobody reads | The same |
+| Writing the first command without an answer to the engine | 60 seconds. A warning, not a bound on the time in line | Manager | Nothing reaches Android until then. It is the same time as for a channel that nobody reads | The same |
 | A window waits for a panel whose last window hasn't settled | 10 seconds | Manager | That takes moments, or never ends if the engine stalls | "The last window on this Android display hasn't closed yet. Quit this app and open it again." It then gets another panel |
 | A launcher waits for its panel | 20 seconds | Launcher | Longer than the manager's own wait | "Emulatte didn't answer in time" |
 | Asking Android what its image can do | 5 seconds | Manager | A start must not wait longer for it. A window's first connection asks again | Nothing at a start. Later "Android isn't ready. Wait a moment and try again." |
