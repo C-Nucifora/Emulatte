@@ -70,10 +70,12 @@ class Pacing(unittest.TestCase):
         r, w = os.pipe()
         with os.fdopen(w, "w") as pipe:
             print("oldsession 1", file=pipe)
-            for tick in range(6):
+            for tick in range(7):
+                # The replay and the following live report can both predate the new mode.
+                hz = 120 if tick < 2 else screen.hz
                 count = (self.fps or 120) * tick
                 print(self.session, tick, tick * 10**9, count, count, screen.display,
-                      str(self.game).lower(), screen.hz, self.fps or screen.hz, control.hz, file=pipe)
+                      str(self.game).lower(), hz, self.fps or hz, control.hz, file=pipe)
         reader = MagicMock(stdout=os.fdopen(r, "rb"))
         reader.__enter__.return_value = reader
         reader.terminate.side_effect = reader.stdout.close
@@ -110,12 +112,24 @@ class Pacing(unittest.TestCase):
     def test_no_claim_without_headroom_or_recovery(self):
         def step(target, actual):
             return dict(target=target, callbacks_s=actual, posts_s=actual, engine_fps=actual,
-                        override=None)
+                        override=None, panel_hz=target)
 
         rows = [step(120, 60), step(30, 30), step(60, 60), step(120, 60)]
         self.assertEqual(pacing.verdict(rows)["by_fps"][60], "insufficient headroom")
         rows[-1] = step(120, 40)
         self.assertIsNone(pacing.verdict(rows)["verdict"])
+
+    def test_stuck_panel_and_stalled_engine_cannot_confirm_a_cap(self):
+        rows = [dict(target=target, panel_hz=120, callbacks_s=120, posts_s=120,
+                     engine_fps=120, override=None) for target in pacing.STEPS]
+        self.assertEqual(pacing.verdict(rows)["verdict"], "panel didn't change")
+        for row in rows[1:3]:
+            row.update(panel_hz=row["target"], callbacks_s=row["target"],
+                       posts_s=row["target"], engine_fps=1)
+        self.assertIsNone(pacing.verdict(rows)["verdict"])
+        for row in rows[1:3]:
+            row.update(panel_hz=120, override="accepted", engine_fps=row["target"])
+        self.assertEqual(pacing.verdict(rows)["verdict"], "caps rendering")
 
     def test_wrong_category_and_inactive_control_abort_the_run(self):
         for wrong_category in (True, False):

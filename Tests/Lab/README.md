@@ -230,8 +230,9 @@ in the declared game and then the ordinary lab package. Each runs two routes.
    A successful command with unchanged rates means Android ignored it.
    Other command failures stop the run.
 
-Each step discards the first log report, then measures four full one-second
-intervals. The activity logs cumulative Choreographer callbacks and successful
+Each step skips two reports because logcat can replay a line and Android
+can still be switching modes at the next tick. It then measures four full
+one-second intervals. The activity logs cumulative Choreographer callbacks and successful
 `unlockCanvasAndPost` calls with a monotonic timestamp. Each post changes the
 colour. The runner checks the session, category, display ID and control mode,
 and reads engine `stats` at the tick boundaries. The target subscription
@@ -247,11 +248,16 @@ elapsed guest milliseconds, callbacks, posts and published frames.
 
 | Verdict | Evidence at the requested rate, with ±10% tolerance |
 | --- | --- |
-| caps rendering | Both callbacks and posts fall to the target. |
+| caps rendering | Callbacks, posts and engine output all fall to the target. |
 | drops frames after rendering | Callbacks and posts stay near baseline while engine output falls to the target. |
 | no effect | All three rates stay near baseline. |
+| panel didn't change | Android never reported the requested physical mode for the panel step. |
 
-Read `by_fps` alongside each verdict. The two baseline readings must agree.
+Check `override` in the game steps. A refused request with steady rates
+also yields `no effect`. Only `accepted` means Android took the command.
+
+Check `by_fps` before applying a verdict to both targets. A single target
+can decide the verdict. The two baseline readings must agree.
 A target counts only if its tolerance band lies below both baseline bands,
 except for explicit refusals with unchanged rates. A game already running at
 60 fps can show a 30 cap while leaving 60 unproven. A null verdict means
