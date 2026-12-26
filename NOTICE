@@ -17,7 +17,8 @@ The GPU renderer is built from gfxstream, the Vulkan loader, the Vulkan headers
 and MoltenVK with cereal, SPIRV-Cross, SPIRV-Tools and SPIRV-Headers. Emulatte
 contributors changed gfxstream, which also carries one fix from Avo. A gfxstream
 shader adapts code from ANGLE. Copyright 2019 The ANGLE Project Authors.
-See the ANGLE licence and notice in the renderer licences.
+See the ANGLE licence and notice in ThirdParty/ANGLE in the source or in
+the renderer licences under angle/.
 
 A release application carries the engine and renderer, with their licence texts
 in the application resources under Licenses/Engine and Licenses/Renderer. A
