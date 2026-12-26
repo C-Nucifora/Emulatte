@@ -147,9 +147,15 @@ final class NotificationRelay: NSObject, ObservableObject, UNUserNotificationCen
       } catch {
         guard run == self.run else { return }
         let denied = (error as? UNError)?.code == .notificationsNotAllowed
-        turnOff(
-          denied ? Self.macAccess : "Could not turn on notifications. \(error.localizedDescription)"
-        )
+        if denied {
+          turnOff(Self.macAccess)
+        } else {
+          if let session, session.refreshRate != nil {
+            EngineLog.recordWindowFailure(error, in: session.runtime)
+          }
+          let reason = BootFailure.connection(error, labels: .current)
+          turnOff("Could not turn on notifications. \(reason)")
+        }
       }
     }
   }
