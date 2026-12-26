@@ -8,6 +8,9 @@ public struct DiagnosticsBundle: Sendable {
   public static let logBytes = 512 * 1024
   public static let requestTimeout: Duration = .seconds(1)
   static let androidLogTimeout: Duration = .seconds(60)
+  public static let releaseNotice = """
+    When available, the zip lists the current and pending Android versions, release IDs and sequence numbers, build fingerprints, signing key hashes, security patch dates and rollback indexes. It also records the last release you or Emulatte went back from and when.
+    """
   public static let androidLogNotice = """
     The zip skips the continuous logs in the instance folder (logcat.log and logcat.1.log) because they can contain private app data. It includes up to five minutes of Android logs only if you tick the box and approve Android's prompt. Android remembers your answer for one minute.
     """
@@ -133,7 +136,8 @@ public struct DiagnosticsBundle: Sendable {
     let maximumCrashBytes = DiagnosticsBundle.crashBytes
     var files: [String: Int] = [:]
     var omitted = [
-      "Images, disks and Android user data stay private. The zip includes Android release metadata and rollback history when available.",
+      "Images, disks and Android user data stay private.",
+      DiagnosticsBundle.releaseNotice,
       "Clipboard, notifications and shared folders are private.",
       "Emulatte does not keep a log of the Mac app.",
       DiagnosticsBundle.androidLogNotice,

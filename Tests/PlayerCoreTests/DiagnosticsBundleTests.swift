@@ -381,6 +381,7 @@ struct DiagnosticsBundleTests {
         android: AndroidFacts(
           avbKeySha256: hash, fingerprint: "emulatte/player/player_arm64:17/TEST/1:user/release-keys",
           rollbackIndex: 7, securityPatch: .init(system: "2026-12-05", vendor: "2026-12-05", boot: "2026-12-05")))
+      record.wentBack = .init(identity: "previous-update", version: "43", date: .now, automatic: true)
       try record.set(["private"], for: "other")
       try record.write(in: instance)
       let disk = instance.appending(path: "userdata.img")
@@ -401,6 +402,12 @@ struct DiagnosticsBundleTests {
       try await bundle.save(to: archive)
       let optIn = root.appending(path: "opt-in")
       try extract(archive, to: optIn)
+      // A new file needs a matching explanation on the diagnostics sheet.
+      let described: Set<String> = [
+        "host.json", "runtime.json", "engine.json", "session.json", "manifest.json",
+        "kernel.log", "release.json",
+      ]
+      #expect(try Set(files.contentsOfDirectory(atPath: optIn.path)) == described.union(["packages.json"]))
       #expect(try contents(optIn, "packages.json").contains("net.example.reader"))
 
       bundle.includeApps = false
@@ -410,7 +417,13 @@ struct DiagnosticsBundleTests {
       let manifest = try JSONDecoder().decode(
         Manifest.self, from: Data(contentsOf: folder.appending(path: "manifest.json")))
       let names = try files.contentsOfDirectory(atPath: folder.path)
+      #expect(Set(names) == described)
       #expect(Set(names) == Set(manifest.files.keys))
+      #expect(manifest.omitted.contains(DiagnosticsBundle.releaseNotice))
+      for phrase in ["release IDs", "sequence numbers", "build fingerprints", "signing key hashes",
+        "security patch dates", "rollback indexes", "went back"] {
+        #expect(DiagnosticsBundle.releaseNotice.contains(phrase))
+      }
       #expect(manifest.logTailBytes == size)
       let omissions = manifest.omitted.joined(separator: "\n")
       #expect(omissions.contains("Android log not requested"))
@@ -440,6 +453,7 @@ struct DiagnosticsBundleTests {
       let release = try contents(folder, "release.json")
       #expect(release.contains(hash))
       #expect(release.contains("42"))
+      #expect(release.contains("previous-update"))
       #expect(release.contains("2026-12-05"))
       #expect(!release.contains("private"))
     }

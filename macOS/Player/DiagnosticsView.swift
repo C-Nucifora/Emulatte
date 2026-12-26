@@ -9,7 +9,7 @@ extension LibraryDelegate {
     let sheet = NSAlert()
     sheet.messageText = "Collect diagnostics"
     sheet.informativeText = """
-      Save a zip with Mac and display details, runtime settings, engine and session state, and up to \(DiagnosticsBundle.logBytes / 1024) KiB per log. The zip includes Android release metadata and rollback history when available.
+      Save a zip with Mac and display details, runtime settings, engine and session state, and up to \(DiagnosticsBundle.logBytes / 1024) KiB per log. \(DiagnosticsBundle.releaseNotice)
 
       \(DiagnosticsBundle.androidLogNotice)
 
