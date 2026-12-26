@@ -17,6 +17,7 @@ javac --release 17 -encoding UTF-8 -Xlint:all -cp "$work" -d "$work" \
     "$guest/LogReader/src/org/local/emulatte/logreader/LogRead.java" \
     "$guest/LogReader/src/org/local/emulatte/logreader/LogSlice.java" "$tests/LogSliceTest.java" \
     "$source/LogRequests.java" "$tests/LogRequestsTest.java" \
+    "$source/GuestLink.java" "$tests/GuestLinkTest.java" \
     "$source/Wire.java" "$source/Arguments.java" "$source/RequestException.java" \
     "$source/WindowRequest.java" "$source/GuestAccess.java" "$tests/GuestAccessTest.java" \
     "$source/NotificationMirror.java" "$source/GuestLimits.java" "$source/MacFolderUsage.java" \
@@ -49,6 +50,7 @@ java -cp "$work" org.local.emulatte.guest.A11yStatusTest
 java -cp "$work" org.local.emulatte.logreader.LogSliceTest
 java -cp "$work" org.local.emulatte.guest.LogRequestsTest
 java -cp "$work" org.local.emulatte.guest.WireTest
+java -cp "$work" org.local.emulatte.guest.GuestLinkTest "$tests/../Fixtures/links.tsv"
 java -cp "$work" org.local.emulatte.guest.GuestAccessTest
 java -cp "$work" org.local.emulatte.guest.WifiRetryTest
 java -cp "$work" org.local.emulatte.guest.ArgumentsTest
