@@ -10,6 +10,8 @@ struct LibraryView: View {
   @State private var search = ""
   @FocusState private var searchFocused: Bool
   @FocusState private var focusedApp: String?
+  @Environment(\.layoutDirection) private var layoutDirection
+  @State private var columns = 1
   @AppStorage("groupLibraryByCategory") private var grouped = true
   @State private var shownError: LibraryFailure?
   @State private var showingError = false
@@ -249,27 +251,53 @@ struct LibraryView: View {
     let results = results
     let shared = sharedLabels
     let groups = grouped ? AndroidCategory.group(results, by: \.category) : []
-    return ScrollView {
-      LazyVGrid(
-        columns: [GridItem(.adaptive(minimum: 112, maximum: 152), spacing: 16)],
-        alignment: .leading, spacing: 18
-      ) {
-        // One heading over everything would only say "Other" on most images.
-        if groups.count > 1 {
-          ForEach(groups, id: \.category) { group in
-            Section {
-              ForEach(group.items) { tile($0, showsPackage: shared.contains($0.label)) }
-            } header: {
-              Text(group.category.title).font(.headline).foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityAddTraits(.isHeader)
+    let gap: CGFloat = 16
+    let minimum: CGFloat = 112
+    let column = GridItem(.flexible(minimum: minimum, maximum: 152), spacing: gap)
+    return ScrollViewReader { scroll in
+      ScrollView {
+        LazyVGrid(
+          columns: Array(repeating: column, count: columns),
+          alignment: .leading, spacing: 18
+        ) {
+          // One heading over everything would only say "Other" on most images.
+          if groups.count > 1 {
+            ForEach(groups, id: \.category) { group in
+              Section {
+                ForEach(group.items) { tile($0, showsPackage: shared.contains($0.label)) }
+              } header: {
+                Text(group.category.title).font(.headline).foregroundStyle(.secondary)
+                  .frame(maxWidth: .infinity, alignment: .leading)
+                  .accessibilityAddTraits(.isHeader)
+              }
             }
+          } else {
+            ForEach(results) { tile($0, showsPackage: shared.contains($0.label)) }
           }
-        } else {
-          ForEach(results) { tile($0, showsPackage: shared.contains($0.label)) }
+        }
+        .frame(maxWidth: .infinity)
+        .onGeometryChange(for: Int.self) { geometry in
+          max(1, Int((geometry.size.width + gap) / (minimum + gap)))
+        } action: { columns = $0 }
+        .padding(24)
+        .onMoveCommand { direction in
+          guard let focusedApp else { return }
+          let step: AppGridNavigation.Direction
+          switch direction {
+          case .left: step = layoutDirection == .leftToRight ? .left : .right
+          case .right: step = layoutDirection == .leftToRight ? .right : .left
+          case .up: step = .up
+          case .down: step = .down
+          @unknown default: return
+          }
+          let sections = groups.isEmpty ? [results.map(\.id)] : groups.map { $0.items.map(\.id) }
+          let grid = AppGridNavigation(sections: sections, columns: columns)
+          if let next = grid.neighbor(of: focusedApp, toward: step) {
+            scroll.scrollTo(next)
+            self.focusedApp = next
+          }
         }
       }
-      .padding(24)
     }
     .onChange(of: results.map(\.id)) {
       if let id = model.appManagement.selectedID, !results.contains(where: { $0.id == id }) {
@@ -322,6 +350,7 @@ struct LibraryView: View {
           .strokeBorder(Color.accentColor, lineWidth: 2).padding(-5)
       }
     }
+    .focusable(true, interactions: .edit)
     .focused($focusedApp, equals: app.id)
     .simultaneousGesture(TapGesture(count: 2).onEnded { model.launch(app) })
     .onKeyPress(.return) {
