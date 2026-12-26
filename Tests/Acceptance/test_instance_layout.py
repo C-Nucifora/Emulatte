@@ -199,18 +199,18 @@ class InstanceLayoutTests(unittest.TestCase):
         self.assertEqual(self.update(self.images(1002))[0], 0)
         pending = self.state()
         old = instances.disks(self.instance, int(pending["previous"]))
-        is_file = Path.is_file
+        lstat = Path.lstat
         confirmed = False
 
         def confirm_after_last_name(path):
             nonlocal confirmed
-            found = is_file(path)
+            found = lstat(path)
             if path == old / instances.DATA[-1] and not confirmed:
                 confirmed = True
                 instances.confirm(self.instance, int(pending["current"]))
             return found
 
-        with patch.object(Path, "is_file", confirm_after_last_name):
+        with patch.object(Path, "lstat", confirm_after_last_name):
             line = instances.state_line(self.instance)
         self.assertFalse(old.exists())
         self.assertTrue(line.startswith("state=confirmed "), line)
@@ -271,6 +271,36 @@ class InstanceLayoutTests(unittest.TestCase):
                 self.assertFalse(retired.exists())
                 instances.confirm(self.instance, int(self.state()["current"]))
                 self.assertEqual(self.state()["state"], "confirmed")
+
+    def test_interrupted_cleanup_keeps_old_disks_while_an_active_file_has_another_link(self):
+        self.start(self.images(1001))
+        self.assertEqual(self.update(self.images(1002))[0], 0)
+        _, pending, _ = instances.read(self.instance)
+        current = pending["current"]
+        active = instances.disks(self.instance, current)
+        old = instances.disks(self.instance, pending["previous"])
+        with patch.object(Path, "unlink", side_effect=PermissionError):
+            instances.confirm(self.instance, current)
+        manifest = self.instance / instances.MANIFEST
+        before = manifest.read_bytes()
+        saved = set(old.iterdir())
+        for name in instances.SYSTEM + instances.DATA:
+            with self.subTest(name=name):
+                link = self.root / name
+                os.link(active / name, link)
+                with self.assertRaises(instances.Refusal) as refused:
+                    self.start(self.images(1002))
+                self.assertEqual(refused.exception.code, 81)
+                with self.assertRaises(instances.Refusal):
+                    instances.update(self.instance, self.images(1003), self.key, "third")
+                with self.assertRaises(instances.Refusal):
+                    instances.confirm(self.instance, current)
+                self.assertEqual(manifest.read_bytes(), before)
+                self.assertEqual(set(old.iterdir()), saved)
+                link.unlink()
+        self.start(self.images(1002))
+        self.assertFalse(old.exists())
+        self.assertNotIn("dropping", instances.read(self.instance)[1])
 
     def test_cleanup_waits_for_a_verified_current_release(self):
         self.start(self.images(1001))
@@ -524,10 +554,17 @@ class InstanceLayoutTests(unittest.TestCase):
         self.start(self.images(1001))
         self.assertEqual(self.update(self.images(1002))[0], 0)
         current = int(self.state()["current"])
-        with patch.object(Path, "lstat", side_effect=PermissionError):
+        folder = instances.disks(self.instance, current)
+        lstat = Path.lstat
+
+        def deny_marker(path):
+            if path == folder / "started":
+                raise PermissionError
+            return lstat(path)
+
+        with patch.object(Path, "lstat", deny_marker):
             with self.assertRaisesRegex(instances.Refusal, "update: not-unused"):
                 instances.revert(self.instance, self.key, if_unstarted=current)
-        folder = instances.disks(self.instance, current)
         (folder / "started").symlink_to("missing")
         self.assert_guard_refused(current)
 

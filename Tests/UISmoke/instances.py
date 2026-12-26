@@ -131,6 +131,22 @@ def valid_manifest(manifest):
     return manifest["boot"] == "green" and isinstance(key, str) and bool(re.fullmatch(r"[0-9a-f]{64}", key))
 
 
+def whole(folder, data_size):
+    """Like the engine, require each disk to be a regular file with just one name."""
+    try:
+        if not stat.S_ISDIR(folder.lstat().st_mode):
+            return False
+        for name in SYSTEM + DATA:
+            info = (folder / name).lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size == 0:
+                return False
+            if name in DATA and info.st_size != (data_size if name == "userdata.img" else 1 << 20):
+                return False
+    except FileNotFoundError:
+        return False
+    return True
+
+
 def read(instance):
     """The state word, the manifest if it is readable, and the reason for damage."""
     if (instance / "disks.manifest").exists() or (instance / "userdata.img").exists():
@@ -153,17 +169,8 @@ def read(instance):
     named = [number for number in (current, previous) if number]
     dropping = manifest.get("dropping")
     for number in named:
-        folder = disks(instance, number)
-        if not all((folder / name).is_file() for name in SYSTEM + DATA):
+        if not whole(disks(instance, number), manifest["data_size"]):
             return "damaged", None, "disks"
-        if folder.is_symlink() or any((folder / name).is_symlink() for name in SYSTEM + DATA):
-            return "damaged", None, "disks"
-        if any((folder / name).stat().st_size == 0 for name in SYSTEM):
-            return "damaged", None, "disks"
-        for name in DATA:
-            size = manifest["data_size"] if name == "userdata.img" else 1 << 20
-            if (folder / name).stat().st_size != size:
-                return "damaged", None, "disks"
     # During cleanup the retired folder can still exist. The manifest names
     # exactly which one may go away while a reader is inspecting the others.
     if dropping is not None:
