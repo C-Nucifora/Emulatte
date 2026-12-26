@@ -467,16 +467,33 @@ node IDs can repeat across sessions. Check every `clear-text` row, including
 sequence 1, even if the following sample is masked. On a toggle timeout,
 `uncached` in the fixture steps means the guest accepted an uncached read.
 
-The last app in `revealed` before the browser is a synthetic sign-in form.
-The runner starts the fixture afresh, checks the password, clicks **Sign in**
-and waits for **Reopen** in a separate process in the same task. It asks
-Android to kill the background fixture package and checks its main PID
-every 100 ms for up to `--timeout`. **Reopen** returns to the stopped
-activity without closing the accessibility session. The app checks its saved
-task ID and requires a new PID before showing **Restored**. The password's
-place now holds **Send**. Expect `process-restart` with `readable: true`
-and an empty `masked` list. A timeout at **Restored** leaves process or
-task continuity unverified. No account or network sign-in is involved.
+The `unknown-display` rows in `fields` and `revealed` count password editor
+reports while the authorised watch is open. Compare `unknown` with `reports`.
+Zero reports give no evidence. Use just one watch. A keyboard callback with
+no display cannot identify which panel it belongs to.
+
+Before the browser, `revealed` runs a synthetic sign-in twice. No account
+or network sign-in is involved. Each run starts in a separate task. The
+runner checks the password, clicks **Sign in** and waits for **Reopen**
+in another process in the same task. Android kills the background fixture.
+The runner checks its PID every 100 ms for up to `--timeout`. On **Reopen**
+the app requires the saved task and a new PID before showing **Restored**.
+The former password’s place now holds **Send**.
+
+1. On the same watch, expect a `process-restart` row with `reconnect` false,
+   `readable` true and an empty `masked` list. Compare `before` and `after`.
+   The PID must change and the task, root and full source view numbers must
+   match. A failure with “numbers differ, nothing proven” means the fixture
+   did not reproduce the collision.
+2. In the second run the runner reconnects while **Reopen** is showing.
+   Expect the same number checks and a stale mark on **Send**. The
+   `process-restart` row must show `reconnect` true, `readable` false and
+   one masked node. Stop Sharing cannot discard a mark safely because a
+   revealed password can still be on screen when sharing resumes.
+3. The runner clicks **Restored** to remove the task from recent apps. It
+   stops the fixture to reset the view counter and opens the same screen
+   again. The `fresh-task` row must show a different task, unchanged root
+   and view numbers, readable **Send** and no masked nodes.
 
 Each sample reports `truncated`, `ordinary_masked` and
 `since_first_snapshot_ms` (host monotonic time from the first snapshot

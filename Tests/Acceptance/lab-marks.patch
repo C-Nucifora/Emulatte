@@ -21,7 +21,7 @@
      int markedWindows() {
 --- a/Android/GuestService/src/org/local/emulatte/guest/A11yWatch.java
 +++ b/Android/GuestService/src/org/local/emulatte/guest/A11yWatch.java
-@@ -157,2 +157,10 @@
+@@ -157,2 +157,23 @@
          mBridge.ids.shown(display, keys);
 +        trace(display, "marks", mBridge.ids.additions());
 +        if (mSeq == 0) {
@@ -30,5 +30,18 @@
 +        }
 +        if (work == A11ySchedule.Work.REREAD) {
 +            trace(display, "uncached", mSeq);
++        }
++        if (!body.equals(mSent)) {
++            nodes.forEach((id, node) -> {
++                if (node.handle instanceof android.view.accessibility.AccessibilityNodeInfo info
++                        && "org.local.emulatte.lab".equals(info.getPackageName())) {
++                    int pid = info.getExtras().getInt("org.local.emulatte.lab.restartPid");
++                    if (pid > 0) {
++                        long host = node.mark.host();
++                        trace(display, "identity " + (mSeq + 1) + " " + id + " " + pid + " "
++                                + (int) (host >> 32) + " " + (int) host, node.mark.field().view());
++                    }
++                }
++            });
 +        }
          if (!body.equals(mSent)) {

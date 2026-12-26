@@ -40,6 +40,20 @@ def fixture_trace(args, kind):
     return trace
 
 
+def identities(args):
+    lines = adb(args, "logcat", "-d", "-v", "raw", "-s", "EmulatteLab:D")
+    pattern = rf"(?m)^{args.display} identity (\d+) (\d+) (\d+) (-?\d+) (-?\d+) (-?\d+)$"
+    return [tuple(map(int, row)) for row in re.findall(pattern, lines)]
+
+
+def identity(args, start, seq, target):
+    rows = identities(args)
+    require(rows[:len(start)] == start, "Restart trace rotated or was cleared")
+    matches = [row[2:] for row in rows[len(start):] if row[:2] == (seq, target)]
+    require(len(matches) == 1, "Missing or ambiguous restart numbers. Check the lab bundle.")
+    return dict(zip(("pid", "task", "root", "view"), matches[0]))
+
+
 class BrowserUnavailable(Exception):
     """The browser never fetched the page, for example during first-run setup."""
 
@@ -120,6 +134,10 @@ def browser_page(args):
 def launch_command(display, kind, revealed=False, animated=False, signup=False, form=0, page=None):
     command = ["shell", "am", "start", "-W", "--display", str(display),
                "-f", "0x10008000"]
+    if kind == "restart":
+        command[-1] = "0x18000000"  # Isolate each collision from marks in earlier tasks.
+    if kind == "fresh":
+        command[-1] = "0x10000000"  # A normal launch after removal from recent apps.
     if kind == "browser":
         browser, url = page
         flags = f"form-{revealed}-{animated}-{signup}-{form}".lower()
@@ -259,15 +277,22 @@ class Cases:
             password, ordinary = self.form(watch)
             watch.sample("hidden-again", password, ordinary)
 
-    def restart(self):
-        # Start both processes with a fresh view counter. Keep a single accessibility grant.
+    def restart(self, reconnect):
+        # Start with a fresh view counter. Compare Android numbers, never wire IDs across watches.
         adb(self.args, "shell", "am", "force-stop", PACKAGE)
         self.launch("restart")
+        self.context["reconnect"] = reconnect
+        start = identities(self.args)
         with self.live() as watch:
             watch.wait_for(lambda: named(watch.nodes, "Sign in")
                            and any(n.get("password") for n in watch.nodes.values()),
                            "synthetic sign-in password")
-            watch.command(dict(node=named(watch.nodes, "Sign in"), action="click"))
+            with watch.changed:
+                password, = [n["id"] for n in watch.nodes.values() if n.get("password")]
+                seq = watch.seq
+                sign_in = named(watch.nodes, "Sign in")
+            before = identity(self.args, start, seq, password)
+            watch.command(dict(node=sign_in, action="click"))
             watch.wait_for(lambda: named(watch.nodes, "Reopen"), "cover in another process")
             # am kill affects background processes only. The old activity may still be stopping.
             deadline = time.monotonic() + self.args.timeout
@@ -278,13 +303,51 @@ class Cases:
                 if time.monotonic() >= deadline:
                     raise TimeoutError("Waiting for sign-in process to stop, last still running")
                 time.sleep(0.1)
-            watch.command(dict(node=named(watch.nodes, "Reopen"), action="click"))
-            watch.wait_for(lambda: named(watch.nodes, "Restored"), "new process in the same task")
-            with watch.changed:
-                masked = [n["id"] for n in watch.nodes.values() if n.get("password")]
-                readable = bool(named(watch.nodes, "Send"))
-                self.record(event="process-restart", masked=masked, readable=readable)
-                require(not masked and readable, "Reopened task lost an ordinary label")
+            if not reconnect:
+                self.reopen(watch, before, reconnect)
+                return
+        with self.live() as watch:
+            watch.wait_for(lambda: named(watch.nodes, "Reopen"), "cover after reconnect")
+            self.reopen(watch, before, reconnect)
+
+    def reopen(self, watch, before, reconnect):
+        start = identities(self.args)
+        watch.command(dict(node=named(watch.nodes, "Reopen"), action="click"))
+        after, masked, readable = self.restored(watch, start, before, "process-restart")
+        require(before["pid"] != after["pid"], "Sign-in process did not change")
+        require(before["task"] == after["task"] and before["task"] >= 0,
+                "numbers differ, nothing proven")
+        if reconnect:
+            require(masked and not readable, "No stale mark to test after reconnect")
+        else:
+            require(not masked and readable, "Reopened task lost an ordinary label")
+        watch.command(dict(node=named(watch.nodes, "Restored"), action="click"))
+        watch.wait_for(lambda: not named(watch.nodes, "Restored"), "removal from recent apps")
+        if not reconnect:
+            return
+        # Reset the view counter so that only the task number distinguishes the new label.
+        adb(self.args, "shell", "am", "force-stop", PACKAGE)
+        start = identities(self.args)
+        self.launch("fresh")
+        fresh, masked, readable = self.restored(watch, start, after, "fresh-task")
+        require(fresh["task"] >= 0 and fresh["task"] != after["task"], "Reopened in the same task")
+        require(not masked and readable, "Fresh task did not recover the label")
+
+    def restored(self, watch, start, before, event):
+        watch.wait_for(lambda: named(watch.nodes, "Restored"), "restored fixture")
+        with watch.changed:
+            seq = watch.seq
+            masked = [n["id"] for n in watch.nodes.values() if n.get("password")]
+            target = named(watch.nodes, "Send")
+            readable = bool(target)
+            if not readable:
+                require(len(masked) == 1, "Expected Send or one masked control")
+                target, = masked
+        after = identity(self.args, start, seq, target)
+        self.record(event=event, before=before, after=after, masked=masked, readable=readable)
+        require(before["root"] == after["root"] and before["view"] == after["view"],
+                "numbers differ, nothing proven")
+        return after, masked, readable
 
     def timing(self):
         self.launch("native")
@@ -338,7 +401,8 @@ class Cases:
             for kind in ("native", "compose", "web"):
                 for animated in (False, True):
                     self.inspect(kind, True, animated)
-            self.restart()
+            self.restart(False)
+            self.restart(True)
             self.run("browser")
         elif selected == "browser":
             with browser_page(self.args) as self.browser:
@@ -411,5 +475,9 @@ def run_cases(lab, args, emit):
                 else:
                     service_off(cases)
             else:
+                before = events(args) if name in ("fields", "revealed") else None
                 cases.run(name)
+                if before is not None:
+                    reports = [v for k, v in since(args, before) if k == "passwordDisplay"]
+                    emit(event="unknown-display", case=name, reports=len(reports), unknown=sum(reports))
             emit(event="complete", case=name)
