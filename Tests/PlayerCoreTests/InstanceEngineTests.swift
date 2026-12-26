@@ -379,6 +379,67 @@ struct InstanceEngineTests {
     }
   }
 
+  @Test(arguments: ["readable", "damaged", "newer", "wrong instance"])
+  func movingSetAsideSettingsOutLetsGoodDisksOpenWithDefaults(kind: String) throws {
+    try withInstance { tools, first, _, release in
+      let store = tools.store
+      let folder = store.directory(first.id)
+      let active = folder.appending(path: InstanceRecord.fileName)
+      let saved = folder.appending(path: InstanceRecord.setAsideName)
+      var camera = CameraSettings()
+      camera.enabled = true
+      try camera.save(first.id, store: store)
+      var features = InstanceFeatures()
+      features.allowLocalNetwork = true
+      try features.save(first.id, store: store)
+      #expect(CameraSettings.load(first.id, store: store).enabled)
+      #expect(InstanceFeatures.load(first.id, store: store).allowLocalNetwork)
+      switch kind {
+      case "damaged": try Data("{".utf8).write(to: active)
+      case "newer": try InstanceRecord.update(in: folder) { $0.format += 1 }
+      case "wrong instance": try InstanceRecord(name: "Another").write(in: folder)
+      default: break
+      }
+      try FileManager.default.moveItem(at: active, to: saved)
+      func select() throws -> InstanceState {
+        let entry = try #require(store.entries().first)
+        return try tools.validateSelection(
+          entry, boot: .green(key: release.android.avbKeySha256), canChooseKey: true, downloaded: nil)
+      }
+      let blocked = #expect(throws: PlayerError.self) { try select() }
+      #expect(blocked?.message.contains("move Instance.json.set-aside out of the folder") == true)
+      #expect(blocked?.message.contains("Trash") == false)
+      try FileManager.default.moveItem(at: saved, to: store.support.appending(path: "saved"))
+      #expect(try select().kind == .confirmed)
+      let reopened = try tools.snapshot(of: first.id, holding: nil, requiresDisks: true)
+      #expect(reopened.record.settings.isEmpty)
+      #expect(try InstanceRecord.read(in: folder) == reopened.record)
+      #expect(!CameraSettings.load(first.id, store: store).enabled)
+      #expect(!InstanceFeatures.load(first.id, store: store).allowLocalNetwork)
+    }
+  }
+
+  @Test func movingSettingsOutDoesNotBypassDiskChecks() throws {
+    try withInstance { tools, first, images, release in
+      let store = tools.store
+      let folder = store.directory(first.id)
+      let saved = folder.appending(path: InstanceRecord.setAsideName)
+      try FileManager.default.moveItem(at: folder.appending(path: InstanceRecord.fileName), to: saved)
+      try FileManager.default.moveItem(at: saved, to: store.support.appending(path: "saved"))
+      let entry = try #require(store.entries().first)
+      #expect(throws: PlayerError.self) {
+        try tools.validateSelection(entry, boot: .orange, canChooseKey: true, downloaded: nil)
+      }
+      try first.write(in: folder)
+      let update = try tools.update(first.id, images: images, release: release)
+      #expect(update.after.state.kind == .pending)
+      try FileManager.default.moveItem(at: folder.appending(path: InstanceRecord.fileName), to: saved)
+      try FileManager.default.moveItem(at: saved, to: store.support.appending(path: "pending"))
+      let reopened = try tools.snapshot(of: first.id)
+      #expect(reopened.state.kind == .pending && reopened.record.waiting == nil)
+    }
+  }
+
   @Test func pickingAnInstanceChecksTheOriginalFolderRecordAndBootKey() throws {
     try withInstance { tools, first, images, release in
       let store = tools.store

@@ -85,6 +85,10 @@ public struct InstanceEntry: Equatable, Sendable, Identifiable {
   public let record: InstanceRecord?
   let recordFile: InstanceRecord.FileState
 
+  package var recoveryAdvice: String? {
+    recordFile == .setAside ? InstanceText.recordSetAside : nil
+  }
+
   var needsRecordSetAside: Bool {
     if case .present = recordFile { return record == nil }
     return false

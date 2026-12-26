@@ -43,7 +43,12 @@ To restore an instance before emptying the Trash, stop Android. In the Finder, o
 
 Emulatte can’t safely clear individual choices in an unreadable or newer `Instance.json`. Before moving the folder to the Trash, it renames that file to `Instance.json.set-aside` without changing its contents. If that name is already taken, removal stops without replacing either file. If the move fails, Emulatte tries to restore the original name and tells you if it can’t. A folder with no settings file needs no rename. If you remove a folder again after putting it back, the set-aside file stays as it is.
 
-**Put Back** alone won’t make an instance with only `Instance.json.set-aside` usable again. Emulatte never reads that file as settings. To recover the original settings, stop Android, put back the whole folder and check that the file belongs to this instance. Keep a backup. If there is no `Instance.json`, rename `Instance.json.set-aside` to `Instance.json` in the Finder. **This also restores the permissions saved in the file, including camera and local network access.** Use a version of Emulatte that understands the file and check these choices before starting Android. Renaming the file can’t repair damage or convert an old disk layout. Restore a working backup if needed.
+A folder with only the set-aside file can also be the result of an interrupted move. **Put Back** alone won’t make this Android usable. Emulatte never reads the set-aside file as settings. Stop Android and put the folder back if it’s in the Trash.
+
+- To use this Android without its old settings, move `Instance.json.set-aside` out of the folder. If the disks are intact and compatible, choose the instance in **Android Runtime**. Emulatte creates a new settings file when it opens the disks. Camera and local network access start off. The old file still contains the old permissions. If the move to the Trash was interrupted, check the other sharing choices too. Emulatte may not have cleared the preferences it keeps outside the folder.
+- To recover the old settings, check that the file belongs to this instance. Keep a backup. If there is no `Instance.json`, rename `Instance.json.set-aside` to `Instance.json` in the Finder. **This also restores the permissions saved in the file, including camera and local network access.** Use a version of Emulatte that understands the file and check these choices before starting Android.
+
+Neither option repairs damaged disks, converts an old layout or changes the key the instance needs. Without a record of the installed release, Emulatte may need the matching download before it can update Android or confirm a pending update.
 
 ## Space on this Mac
 
