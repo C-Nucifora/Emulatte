@@ -46,6 +46,7 @@ final class WindowHost: NSWindow, NSWindowRestoration {
     let key = WindowStateKeys.placement(for: appID)
     identifier = NSUserInterfaceItemIdentifier(key)
     isRestorable = true
+    disableSnapshotRestoration()
     restorationClass = WindowHost.self
     if let data = UserDefaults.standard.data(forKey: key),
       let saved = try? JSONDecoder().decode(WindowPlacement.self, from: data),
