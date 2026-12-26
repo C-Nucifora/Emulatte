@@ -580,9 +580,7 @@ final class RuntimeManager: NSObject, ObservableObject {
       do {
         // The Android that runs has this lock. Otherwise hold it from here on.
         if sessionLock == nil { sessionLock = try SessionLock() }
-        if let field = RuntimeLabels.Field.allCases.first(where: {
-          $0 != .newDisk && invalidNumbers[$0] != nil
-        }) {
+        if let field = RuntimeLabels.Field.allCases.first(where: { invalidNumbers[$0] != nil }) {
           throw PlayerError(RuntimeLabels.current.invalidNumber(field))
         }
         let outcome = try await SwitchPreflight.run(
@@ -648,7 +646,6 @@ final class RuntimeManager: NSObject, ObservableObject {
     else { return }
     prepared = nil
     let token = beginStart()
-    invalidNumbers[.newDisk] = nil
     settings = chosen
     launch(.success(plan), token: token)
   }
