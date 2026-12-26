@@ -621,8 +621,8 @@ If storage cannot set the time, the import still completes. Android
 and reads the file time in whole seconds. The [photo picker](https://android.googlesource.com/platform/packages/providers/MediaProvider/+/android-17.0.0_r2/src/com/android/providers/media/photopicker/data/ExternalDbFacade.java#108)
 uses the capture time when Android can determine it. Without an EXIF time
 zone or usable GPS time, [Android infers the offset](https://android.googlesource.com/platform/packages/providers/MediaProvider/+/android-17.0.0_r2/src/com/android/providers/media/scan/ModernMediaScanner.java#1936)
-only if the file time differs from the capture time by less than 24 hours.
-Otherwise the picker uses the file time.
+only if the file time is within 24 hours of the capture time read as UTC.
+At 24 hours or more, the picker uses the file time.
 
 Downloads and the image or video collection share one row. The guest leaves type
 detection to Android. See the [import date check](../../Tests/Lab/README.md#check-import-dates).
