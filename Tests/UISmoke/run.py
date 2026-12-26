@@ -1452,7 +1452,7 @@ def main():
                 # Leave the marker untouched through the update walk to catch late writes.
                 try:
                     with ExitStack() as stack:
-                        updates.walk(driver, PROGRAM, output, second, stack)
+                        updates.walk(driver, PROGRAM, output, second, stack, hosted=hosted_runner())
                 finally:
                     if (home / "removal").exists():
                         with removal_check(failures, "After updates"):
