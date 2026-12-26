@@ -8,6 +8,46 @@
 
   @Suite("Guest installation", .timeLimit(.minutes(1)))
   struct InstallProtocolTests {
+    @Test(arguments: ["success", "locked", "aborted"])
+    func promptIsNotAReceipt(_ outcome: String) async throws {
+      let base = try makeAPK()
+      let calls = Mutex(0)
+      try await withTemporaryFolder { folder in
+        let url = folder.appending(path: "example.apk")
+        try base.write(to: url)
+        let archive = try PackageArchive(url: url)
+        try await withGuest(
+          script: { guest in
+            let parts: [[String: Any]] = [["name": "base.apk", "size": base.count]]
+            try guest.expectRequest([
+              "v": 1, "op": "install", "package": playerPackage, "parts": parts,
+              "installPrompt": true,
+            ])
+            _ = try guest.read(base.count)
+            if outcome != "locked" {
+              try guest.reply(#"{"v":1,"ok":true,"event":"installPrompt"}"#)
+              try guest.reply(#"{"v":1,"ok":true,"event":"installPrompt"}"#)
+            }
+            if outcome == "success" {
+              try guest.reply(#"{"v":1,"ok":true}"#)
+            } else {
+              try guest.reply(#"{"v":1,"ok":false,"code":"\#(outcome)"}"#)
+            }
+          },
+          test: { client in
+            let prompt = GuestClient.InstallPrompt(supported: true) { calls.withLock { $0 += 1 } }
+            if outcome == "success" {
+              try await client.install(archive, prompt: prompt)
+            } else {
+              await expectError(outcome == "locked" ? GuestError.locked : GuestError.installAborted) {
+                try await client.install(archive, prompt: prompt)
+              }
+            }
+            #expect(calls.withLock { $0 } == (outcome == "locked" ? 0 : 1))
+          })
+      }
+    }
+
     @Test func canCancelAPendingInstallAfterInspectingAnotherPackage() async throws {
       let base = try makeAPK()
       let (received, signal) = AsyncStream.makeStream(of: Void.self)
@@ -25,13 +65,13 @@
               "v": 1, "op": "install", "package": playerPackage, "parts": parts,
             ])
             _ = try guest.read(base.count)
-            signal.yield()
             try guest.waitForClose()
           },
           test: { client in
             let install = Task {
               defer { signal.finish() }
-              try await client.install(archive)
+              let prompt = GuestClient.InstallPrompt(supported: false) { signal.yield() }
+              try await client.install(archive, prompt: prompt)
             }
             defer { install.cancel() }
             var requests = received.makeAsyncIterator()
