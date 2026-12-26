@@ -8,6 +8,7 @@ struct LibraryView: View {
   @ObservedObject var session: RuntimeManager
   @State private var dropping = false
   @State private var search = ""
+  @FocusState private var searchFocused: Bool
   @AppStorage("groupLibraryByCategory") private var grouped = true
   @State private var shownError: String?
   @State private var showingError = false
@@ -253,6 +254,13 @@ struct LibraryView: View {
     }
     .overlay { if results.isEmpty { ContentUnavailableView.search(text: search) } }
     .searchable(text: $search, prompt: "Search apps")
+    .searchFocused($searchFocused)
+    .onChange(of: model.focusSearch, initial: true) {
+      if model.focusSearch {
+        searchFocused = true
+        model.focusSearch = false
+      }
+    }
   }
 
   private func tile(_ app: GuestApp, showsPackage: Bool) -> some View {
