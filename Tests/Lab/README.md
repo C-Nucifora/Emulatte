@@ -315,6 +315,7 @@ Discard the instance and delete the private report when done.
 | `forms` | Headless | 25 sign-ins and 25 sign-ups cycle through native, Compose and WebView. Compare ordinary fields masked one second after focus moves and at the end, out of 75 at each point. |
 | `revealed` | Headless | Compare first focus and exposure on still and animated forms. A tick every 300 ms keeps accessibility events active. WebView and an installed browser are recorded separately. `page-focus` measures a host-observed interval. Coalesced transitions are invisible. |
 | `lists` | Headless | Each list advances five rows at a time to 996–1,000. Compare new exact mark counts with 1,000. Android can reuse view IDs. |
+| `browser` | Headless | Run just the browser portion of `revealed`, even if another fixture timed out. This case is separate from the seven in `all`. |
 | `nested` | Headless | Compare the inner password and sibling before and after reconnect. Restarting accessibility can give the window a new ID. |
 | `lock` | Headless | The picker opens the synthetic Mac root. The worker holds a 16 MiB file open. The runner pauses the first write chunk and a 240-row snapshot, then checks a fresh read and write fail while locked. A frame can already be buffered when the reader pauses. |
 
@@ -411,6 +412,13 @@ python3 -B "$SOURCE/Tests/Acceptance/lab.py" --runtime "$RUNTIME" --adb "$SERIAL
 python3 -B "$SOURCE/Tests/Acceptance/lab.py" --runtime "$RUNTIME" --adb "$SERIAL" \
   cases service-off --allow-accessibility
 ```
+
+A watch timeout reports the pending step, sequence, focus, visible field
+IDs and bounds, password flags, truncation and the Reveal or Hide control.
+For Compose and nested fixtures the JSON row also lists the latest fixture
+steps on that display. A click followed by `hidden` means Compose applied
+the change. Both `outer` and `inner` mean the fixture set both surface
+packages. An empty trace is inconclusive. These observations omit app text.
 
 - **swipe** requires user 0 with no credential or SIM lock. The stock image
   normally disables swipe. The test guest alone includes `SwipeLock`, run
