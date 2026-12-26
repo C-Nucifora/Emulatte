@@ -13,12 +13,15 @@ private struct Wait<T: Sendable> {
 /// wait for the losing task before returning. Keep blocking work off Swift's
 /// cooperative pool so the test still has a thread on which to resume.
 ///
-/// Cancelling the caller, as a test's time limit does, ends the wait at once.
-/// Pass `throughCancellation` for work that has to finish then.
+/// The limit counts from when `work` gets its turn on its actor, so time spent
+/// queued behind other tests isn't charged to it. Cancelling the caller, as a
+/// test's time limit does, ends the wait at once. Pass `throughCancellation`
+/// for work that has to finish then.
 ///
 /// It cannot stop work that ignores cancellation, which stays suspended. It
 /// cannot report anything if every Swift worker is blocked, or if the caller's
-/// own actor is.
+/// own actor is. Work whose actor never frees up has no limit of its own, so
+/// only the caller's cancellation ends that wait. Give the suite a time limit.
 package func bounded<T: Sendable>(
   _ limit: DispatchTimeInterval = .seconds(45), throughCancellation: Bool = false,
   _ work: @escaping @isolated(any) @Sendable () async throws -> T
@@ -38,6 +41,11 @@ package func bounded<T: Sendable>(
     end(.failure(Unfinished()))
     task?.cancel()
   }
+  @Sendable func run(on actor: isolated (any Actor)?) async {
+    queue.asyncAfter(deadline: .now() + limit) { abandon() }
+    do { end(.success(try await work())) }
+    catch { end(.failure(error)) }
+  }
   return try await withTaskCancellationHandler {
     try await withCheckedThrowingContinuation { continuation in
       let abandoned = wait.withLock { state in
@@ -45,16 +53,12 @@ package func bounded<T: Sendable>(
         return state.abandoned
       }
       if abandoned { return continuation.resume(throwing: Unfinished()) }
-      let task = Task {
-        do { end(.success(try await work())) }
-        catch { end(.failure(error)) }
-      }
+      let task = Task { await run(on: work.isolation) }
       let late = wait.withLock { state in
         state.work = task
         return state.abandoned
       }
       if late { task.cancel() }
-      queue.asyncAfter(deadline: .now() + limit) { abandon() }
     }
   } onCancel: {
     if !throughCancellation { abandon() }

@@ -279,7 +279,7 @@ struct VirtualCoordinatorSimulatorTests {
     } else {
       session.cancel()
     }
-    let result = try await bounded { await session.result }
+    let result = try await bounded { @MainActor in await session.result }
     if endByEOF {
       #expect(throws: VirtualDeviceError.disconnected) { try result.get() }
     } else {

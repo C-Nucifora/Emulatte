@@ -241,9 +241,9 @@ struct ImageSourceTests {
         await model.check(instance: nil)
       }
       do {
-        let release = try await bounded {
+        let release = try await bounded { @MainActor in
           var iterator = requests.makeAsyncIterator()
-          return await iterator.next()
+          return await iterator.next(isolation: MainActor.shared)
         }
         return (check, try #require(release))
       } catch {
@@ -290,7 +290,7 @@ struct ImageSourceTests {
     #expect(message?.contains("Check again") == true)
     // The late answer changes nothing.
     release.finish()
-    try await bounded { await check.value }
+    try await bounded { @MainActor in await check.value }
     #expect(model.message == message)
     #expect(model.offer == nil && !model.checking)
 
@@ -299,7 +299,7 @@ struct ImageSourceTests {
     #expect(model.checking)
     closed.cancel()
     answer.finish()
-    try await bounded { await closed.value }
+    try await bounded { @MainActor in await closed.value }
     #expect(!model.checking && model.message == nil)
   }
 
@@ -533,7 +533,7 @@ struct ImageSourceTests {
   private func finishInstall(_ installation: Task<Void, Never>?) async throws {
     let task = try #require(installation)
     defer { task.cancel() }
-    try await bounded { await task.value }
+    try await bounded { @MainActor in await task.value }
   }
 
   private func install(_ source: ImageSource) async throws -> RuntimeConfiguration {

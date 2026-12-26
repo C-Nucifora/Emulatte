@@ -219,7 +219,7 @@ struct VirtualWindowFramesTests {
         guest.send(Data(count: 16))
         current.retire()
       })
-    try await bounded { try await reading.value }
+    try await bounded { @MainActor in try await reading.value }
     #expect(guest.closed && guest.releases == [67])
     #expect(newGuest.closed && newGuest.releases == [1])
   }
@@ -241,7 +241,7 @@ struct VirtualWindowFramesTests {
     try #require(try await guest.waitingFor() == 16)
     owner.retire()
     guest.send(Data(count: 16))
-    let result = try await bounded { await reading.result }
+    let result = try await bounded { @MainActor in await reading.result }
     #expect(throws: FrameGuest.Failure.disconnected) { try result.get() }
     #expect(guest.closed && guest.releases == [4])
   }
@@ -269,7 +269,7 @@ struct VirtualWindowFramesTests {
         socket: FrameGuest(id), path: "vsock.sock", onReady: {}, onFrame: { _ in })
     }
     reading.cancel()
-    let result = try await bounded { await reading.result }
+    let result = try await bounded { @MainActor in await reading.result }
     #expect(throws: CancellationError.self) { try result.get() }
     #expect(guest.closed && guest.releases.isEmpty)
   }

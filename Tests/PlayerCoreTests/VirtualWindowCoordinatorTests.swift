@@ -98,7 +98,7 @@ private final class WindowPeer: VirtualDeviceSocket, VirtualFrameSocket {
     #expect(release["generation"] as? Int == generation)
     // The next header read starts after the owner queues delivery on the main queue.
     try await waitForRead(4)
-    try await bounded {
+    try await bounded { @MainActor in
       await withCheckedContinuation { continuation in
         DispatchQueue.main.async { continuation.resume() }
       }
@@ -293,7 +293,7 @@ struct VirtualWindowCoordinatorTests {
     try await lab.expectPicture(lab.first, sequence: 4)
     window.disconnect()
     try await lab.expectBlank(lab.first)
-    try await bounded { try await task.value }
+    try await bounded { @MainActor in try await task.value }
   }
 
   @Test func systemHelpersAndReturnRequireFreshPixelsAndClick() async throws {
@@ -742,7 +742,7 @@ struct VirtualWindowCoordinatorTests {
     try await lab.expect(.retire(lab.second))
     try await lab.expect(.closed(lab.second))
     window.disconnect()
-    try await bounded { try await task.value }
+    try await bounded { @MainActor in try await task.value }
     #expect(lab.original.isCancelled && lab.replacement.isCancelled)
   }
 
@@ -792,7 +792,7 @@ struct VirtualWindowCoordinatorTests {
     try await lab.expectBlank(lab.first)
     try await lab.expect(.retire(lab.second))
     try await lab.expect(.disconnected)
-    try await bounded { try await task.value }
+    try await bounded { @MainActor in try await task.value }
   }
 
   enum PayloadFailure: CaseIterable {
@@ -1064,15 +1064,15 @@ struct VirtualWindowCoordinatorTests {
     switch end {
     case .locked:
       lab.control.reply(#""error":"locked""#, ok: false)
-      let result = try await bounded { await task.result }
+      let result = try await bounded { @MainActor in await task.result }
       #expect(throws: VirtualDeviceError.locked) { try result.get() }
     case .controlEOF:
       lab.control.cancel()
-      let result = try await bounded { await task.result }
+      let result = try await bounded { @MainActor in await task.result }
       #expect(throws: VirtualDeviceError.disconnected) { try result.get() }
     case .disconnect:
       windows.disconnect()
-      try await bounded { try await task.value }
+      try await bounded { @MainActor in try await task.value }
     }
 
     // Window order is unspecified. Only the two displayed copies should be blanked.
@@ -1121,7 +1121,7 @@ struct VirtualWindowCoordinatorTests {
     try await lab.expectBlank(lab.second)
     try await lab.expect(.retire(lab.second))
     try await lab.expect(.disconnected)
-    let result = try await bounded { await task.result }
+    let result = try await bounded { @MainActor in await task.result }
     if cancel {
       #expect(throws: CancellationError.self) { try result.get() }
     } else {
