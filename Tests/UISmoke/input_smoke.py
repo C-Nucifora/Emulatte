@@ -297,7 +297,9 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     move(lime)
     pointer("down", lime)
     pointer("up", lime)
+    wait("Click focused Lime", lambda: hid("focused-button", manager, "Lime"))
     tap(124)  # Right arrow selects Plum.
+    wait("Right arrow focused Plum", lambda: hid("focused-button", manager, "Plum"))
     tap(36)  # Return
     wait("Return opened Plum from the grid", lambda: hid("focused", pid) == "yes")
     library, = json.loads(tool("state", manager))["titles"]
