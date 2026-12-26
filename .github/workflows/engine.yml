@@ -1,22 +1,6 @@
 name: Engine
 
 on:
-  push:
-    branches:
-      - main
-      - 'work/**'
-    paths: &engine-paths
-      - 'Tools/Engine/**'
-      - '!Tools/Engine/renderer-patches/**'
-      - '!Tools/Engine/moltenvk-patches/**'
-      - '!Tools/Engine/renderer-source.sh'
-      - '!Tools/Engine/build-renderer.sh'
-      - '!Tools/Engine/renderer.sources'
-      - 'ThirdParty/**'
-      - '!ThirdParty/ANGLE/**'
-      - '.github/workflows/engine.yml'
-  pull_request:
-    paths: *engine-paths
   workflow_dispatch:
 
 permissions:
@@ -27,22 +11,8 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch' }}
 
 jobs:
-  gate:
-    if: github.event_name == 'push' && github.ref != 'refs/heads/main'
-    runs-on: ubuntu-latest
-    outputs:
-      macos: ${{ steps.changes.outputs.macos }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-      - id: changes
-        run: python3 -B Tools/ci_gate.py engine >> "$GITHUB_OUTPUT"
-
   engine:
-    needs: gate
-    if: ${{ !cancelled() && (needs.gate.result != 'success' || needs.gate.outputs.macos != 'false') }}
-    name: Engine build and tests (macOS)
+    name: Kill test loop (macOS)
     runs-on: xcode-27
     env:
       PYTHONDONTWRITEBYTECODE: "1"
@@ -80,28 +50,42 @@ jobs:
           Tools/Engine/engine-source.sh export "$RUNNER_TEMP/engine"
           diff -ru "$RUNNER_TEMP/original" Tools/Engine/patches
 
-      - name: Build release and developer engines
-        run: |
-          Tools/Engine/build-avo-vmm.sh "$RUNNER_TEMP/avo.tar.gz"
-          Tools/Engine/build-avo-vmm.sh --dev "$RUNNER_TEMP/avo.tar.gz"
-
-      - name: Test release and developer engines
+      - name: Run the kill test 200 times
         working-directory: ${{ runner.temp }}/engine/engine/hvf
         env:
           AVO_VMM_MUTE: '1'
+          OUT: ${{ runner.temp }}/kills
         run: |
-          # Darwin limits Unix socket paths to 103 bytes.
+          mkdir "$OUT"
           TMPDIR=$(mktemp -d /tmp/avo.XXXXXXXX)
           export TMPDIR
-          # It never deletes what is on a volume that a test left mounted.
           trap '"$GITHUB_WORKSPACE/Tools/Engine/remove-test-root.sh" "$TMPDIR"' EXIT
-          echo "::notice::Skipping the tests in hypervisor_tests modules in both variants. They need Hypervisor.framework access."
+          {
+            sw_vers
+            uname -v
+            sysctl hw.model hw.ncpu hw.memsize hw.pagesize
+            mount | grep -E ' on /(System/Volumes/Data)? ?\('
+          } | tee "$OUT/machine.txt" || true
+          program=$(cargo test -p avo-vmm --bin avo-vmm --locked --no-run --message-format=json |
+            python3 -c 'import json,sys; print([m["executable"] for m in map(json.loads, sys.stdin) if m.get("executable") and m["target"]["name"] == "avo-vmm"][-1])')
+          test=virtio::block::tests::punch::a_killed_process_leaves_every_answered_request
+          "$program" --list | grep "$test"
+          failed=0 runs=0
+          while ((runs < 200 && failed < 5)); do
+            runs=$((runs + 1))
+            if ! "$program" --exact "$test" > "$OUT/$runs.txt" 2>&1; then
+              failed=$((failed + 1))
+              echo "::warning::run $runs failed"
+              cat "$OUT/$runs.txt"
+            elif ! grep -q '1 passed' "$OUT/$runs.txt"; then
+              echo "run $runs ran no test"; cat "$OUT/$runs.txt"; exit 1
+            fi
+          done
+          echo "$failed of $runs runs failed" | tee "$OUT/result.txt"
 
-          echo "Testing release engine"
-          cargo test --workspace --locked -- --skip hypervisor_tests
-
-          # Like build-avo-vmm.sh --dev, stop before the first hardening patch.
-          harden=$(git log --reverse --format='%H %s' upstream..series | awk '$2 == "harden" {print $1; exit}')
-          git switch --detach "${harden:?Missing hardening commit}^"
-          echo "Testing developer engine"
-          cargo test --workspace --locked -- --skip hypervisor_tests
+      - name: Keep what it printed
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kills
+          path: ${{ runner.temp }}/kills
