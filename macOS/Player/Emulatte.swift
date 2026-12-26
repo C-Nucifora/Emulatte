@@ -146,12 +146,35 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
   }
 
   func validateMenuItem(_ item: NSMenuItem) -> Bool {
-    if item.action == #selector(sendFiles) || item.action == #selector(receiveFile) {
-      return model.session.ready && !model.transfers.busy
+    let session = model.session
+    switch item.action {
+    case #selector(start):
+      item.title = session.settings.isConfigured
+        ? (session.settings.mode == .managed ? "Start Android" : "Connect") : "Set Up Android…"
+      return session.canChangeInstance
+    case #selector(stop):
+      item.title = session.settings.mode == .managed ? "Stop Android" : "Disconnect"
+      return session.phase != .stopped && session.phase != .stopping
+    case #selector(togglePause):
+      item.title = session.phase == .paused ? "Resume Android" : "Pause Android"
+      return session.ready || session.phase == .paused
+    case #selector(openAndroidSettings(_:)):
+      return session.ready && model.appManagement.supported
+    case #selector(toggleReady):
+      item.state = session.background.keepReady ? .on : .off
+      return model.canChangeKeepReady
+    case #selector(toggleLogin):
+      item.state = BackgroundLogin.enabled ? .on : .off
+      return !model.changingLogin
+    case #selector(sendFiles), #selector(receiveFile):
+      return session.ready && !model.transfers.busy
+    default: return true
     }
-    return true
   }
   @objc func settings() { model.configure() }
+  @objc func toggleReady() { model.setKeepReady(!model.session.background.keepReady) }
+  @objc func toggleLogin() { model.setLogin(!BackgroundLogin.enabled) }
+  @objc func togglePause() { model.session.togglePauseByHand() }
   @objc func start() { model.start() }
   @objc func systemWindow() {
     model.openSystem()
@@ -334,6 +357,20 @@ func installMenus(name: String, library: LibraryDelegate? = nil) {
       keyEquivalent: ""
     )
     .target = NSApp.delegate
+  }
+  if let library {
+    let android = addMenu("Android")
+    func command(_ title: String, _ action: Selector) {
+      android.addItem(withTitle: title, action: action, keyEquivalent: "").target = library
+    }
+    command("Start Android", #selector(LibraryDelegate.start))
+    command("Pause Android", #selector(LibraryDelegate.togglePause))
+    command("Stop Android", #selector(LibraryDelegate.stop))
+    android.addItem(.separator())
+    android.addItem(library.androidSettingsMenu())
+    android.addItem(.separator())
+    command("Keep Android Ready", #selector(LibraryDelegate.toggleReady))
+    command("Open at Login", #selector(LibraryDelegate.toggleLogin))
   }
   let window = addMenu("Window")
   window.addItem(

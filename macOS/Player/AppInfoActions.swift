@@ -174,7 +174,7 @@ extension LibraryDelegate {
     return item
   }
 
-  @objc private func openAndroidSettings(_ sender: NSMenuItem) {
+  @objc func openAndroidSettings(_ sender: NSMenuItem) {
     guard let name = sender.representedObject as? String, let page = GuestSettingsPage(rawValue: name)
     else { return }
     model.showAndroidPage(.settings(page))
