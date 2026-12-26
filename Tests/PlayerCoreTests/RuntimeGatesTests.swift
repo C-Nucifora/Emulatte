@@ -206,14 +206,18 @@ struct RuntimeGatesTests {
     }
   }
 
+  // On a starved runner this test can wait longer than the probe deadline for
+  // its turn to cancel. Both the engine and the deadline outlast the time limit.
   @Test(.timeLimit(.minutes(2))) func cancelStopsAnEngineThatIsSlowToAnswer() async throws {
     try await withTemporaryFolder { folder in
       let script = """
         : > "$0.started"
-        exec sleep 50
+        exec sleep 300
         """
       let binary = try InstanceEngineTests.binary(in: folder, script: script)
-      let query = Task.detached { try EngineBinary.features(from: binary) }
+      let query = Task.detached {
+        try EngineBinary.features(from: binary, timeout: .seconds(300))
+      }
       while !FileManager.default.fileExists(atPath: binary.path + ".started") {
         try await Task.sleep(for: .milliseconds(10))
       }
