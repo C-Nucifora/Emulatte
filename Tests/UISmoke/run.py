@@ -744,7 +744,8 @@ def exercise(driver, output, home, stack, send_input):
           "Lime did not stay open and running")
     quit("Lime")
     wait("Last close paused Android", lambda: commands().count("pause") == 2)
-    lifecycle = [line for line in commands() if line in ("pause", "resume") or line.endswith(" off")]
+    lifecycle = [line for line in commands() if line in ("pause", "resume")
+                 or (line.startswith("display ") and line.endswith(" off"))]
     expected = ["pause", "resume", f"display {port} off",
                 f"display {launches['Lime']['port']} off", "pause"]
     check(lifecycle == expected, f"Unexpected display shutdown order {lifecycle}")
