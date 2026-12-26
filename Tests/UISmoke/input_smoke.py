@@ -5,7 +5,6 @@ import json
 import os
 from pathlib import Path
 import select
-import subprocess
 import sys
 import time
 
@@ -469,14 +468,14 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
         tap(51)
         wait("Clearing search restored the grid", lambda: len(visible_apps()) == 4 and selected("Plum"))
 
-    def open_plum(command):
-        tool(command, manager, "File", "Open")
+    def open_plum():
+        tool("command", manager, "File", "Open")
         wait("File > Open activated Plum", lambda: hid("focused", pid) == "yes")
         hid("focus", manager)
         wait("Plum remains selected in the library", lambda: selected("Plum"))
 
-    def check_cancel(action, command="command"):
-        tool(command, manager, "File", action + "…")
+    def check_cancel(action):
+        tool("command", manager, "File", action + "…")
 
         def confirming():
             return {"Cancel", action} <= set(json.loads(tool("buttons", manager)))
@@ -493,38 +492,20 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
              lambda: not confirming() and json.loads(tool("state", manager))["titles"] == ["Applications"])
 
     with measure("File > Open"):
-        open_plum("command")
+        open_plum()
     check_cancel("Uninstall")
     with measure("force stop"):
         check_cancel("Force Stop")
 
     if os.environ.get("GITHUB_REF") == "refs/heads/work/smoke-menu-close":
-        failures = []
         for trial in range(1, 31):
-            for command in ("baseline-command", "command"):
-                print("Menu trial", trial, command)
-                tap(3, "command")
-                wait("Search ready", lambda: search_focused() and selected("Plum"))
-                try:
-                    open_plum(command)
-                    check_cancel("Uninstall", command)
-                    check_cancel("Force Stop", command)
-                except subprocess.CalledProcessError as error:
-                    if command != "baseline-command" or error.returncode != 2:
-                        raise
-                    failures.append((trial, error.cmd[-1]))
-                    print("Baseline timeout", failures[-1])
-                    # The old driver has cancelled its stuck menu. Restore the
-                    # library only for the next independent comparison.
-                    if hid("focused", pid) == "yes":
-                        hid("focus", manager)
-                    if "Cancel" in json.loads(tool("buttons", manager)):
-                        tap(53)
-                    wait("Ready after failed trial", lambda: selected("Plum") and
-                         json.loads(tool("state", manager))["titles"] == ["Applications"])
-                else:
-                    print("Menu trial passed", trial, command)
-        print("Menu comparison baseline timeouts", failures)
+            print("Menu trial", trial)
+            tap(3, "command")
+            wait("Search ready", lambda: search_focused() and selected("Plum"))
+            open_plum()
+            check_cancel("Uninstall")
+            check_cancel("Force Stop")
+            print("Menu trial passed", trial)
     tool("close", manager, "Applications")
     focus("Plum")
     print("Additional keyboard checks in seconds", elapsed, "total", round(sum(elapsed.values()), 3))

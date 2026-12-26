@@ -164,11 +164,10 @@ func openStatusMenu(_ pid: pid_t) -> AXUIElement {
   openMenu(statusItem(pid))
 }
 
-func openMenu(_ item: AXUIElement, barPID: pid_t? = nil) -> AXUIElement {
-  // Main menus expose all their AX children even when closed (see "bar").
-  // Wait for AppKit to display this menu before reading its validated state,
-  // pressing an item or cancelling. Status and picker menus attach on demand.
-  let previous = barPID.map(menuWindows) ?? []
+func openMenu(_ item: AXUIElement, mainMenu: Bool = false) -> AXUIElement {
+  // Main menus expose their AX children even when closed (see "bar").
+  // Pressing a command before its menu is selected can dispatch it directly
+  // while AppKit is still tracking the menu bar.
   // AppKit can keep the first press pending while it tracks the menu.
   AXUIElementSetMessagingTimeout(item, 0.5)
   let result = press(item)
@@ -180,15 +179,12 @@ func openMenu(_ item: AXUIElement, barPID: pid_t? = nil) -> AXUIElement {
     if let menu = children(item).first(where: {
       attribute($0, kAXRoleAttribute) as? String == kAXMenuRole && !children($0).isEmpty
     }) {
-      if let barPID {
-        let selected = attribute(item, kAXSelectedAttribute) as? Bool
-        let current = menuWindows(barPID)
-        let line = "Menu opening \(args.dropFirst()) selected=\(String(describing: selected)) before=\(previous) now=\(current)\n"
-        FileHandle.standardError.write(Data(line.utf8))
-        if selected == true || !current.isSubset(of: previous) { return menu }
-      } else {
-        return menu
-      }
+      if !mainMenu || attribute(item, kAXSelectedAttribute) as? Bool == true { return menu }
+      let pid = pid_t(args[2])!
+      let bar = attribute(AXUIElementCreateApplication(pid), kAXMenuBarAttribute)!
+      let active = children(bar as! AXUIElement).filter { attribute($0, kAXSelectedAttribute) as? Bool == true }
+      let line = "Menu waiting \(args.dropFirst()) selected=\(active.map(title)) popups=\(menuWindows(pid))\n"
+      FileHandle.standardError.write(Data(line.utf8))
     }
     Thread.sleep(forTimeInterval: 0.1)
   } while Date() < deadline
@@ -215,21 +211,10 @@ func waitForMenuToClose(_ pid: pid_t, root: AXUIElement? = nil) {
   var remaining: Set<CGWindowID>
   repeat {
     remaining = menuWindows(pid)
-    if remaining.isEmpty { return }
+    let deselected = root.map { attribute($0, kAXSelectedAttribute) as? Bool == false } ?? true
+    if remaining.isEmpty && deselected { return }
     Thread.sleep(forTimeInterval: 0.05)
   } while Date() < deadline
-  if let root {
-    let selected = attribute(root, kAXSelectedAttribute) as? Bool
-    let buttons = appWindows(pid).flatMap(buttonNames)
-    let report = "Menu timeout \(args.dropFirst()) selected=\(String(describing: selected)) windows=\(remaining) buttons=\(buttons)\n"
-    FileHandle.standardError.write(Data(report.utf8))
-    if args[1] == "baseline-command", let menu = children(root).first {
-      // Only the comparison trials may clean up after logging a failed trial.
-      AXUIElementPerformAction(menu, kAXCancelAction as CFString)
-      waitForMenuToClose(pid)
-      exit(2)
-    }
-  }
   fail("The menu did not close for \(args.dropFirst()), still on screen: \(remaining)")
 }
 
@@ -571,7 +556,7 @@ case "status":
 case "menu":
   guard AXIsProcessTrusted() else { fail("Window smoke test requires Accessibility") }
   selectStatusItem(pid_t(args[2])!, title: args[3])
-case "command", "command-state", "baseline-command":
+case "command", "command-state":
   requireHostedRunner()
   let pid = pid_t(args[2])!
   guard NSRunningApplication(processIdentifier: pid)?.isActive == true,
@@ -579,8 +564,7 @@ case "command", "command-state", "baseline-command":
     let root = children(bar as! AXUIElement).first(where: { title($0) == args[3] })
   else { fail("Cannot find \(args[3]) in the active app at pid \(pid)") }
   let started = Date().timeIntervalSince1970
-  let comparison = args[1] == "command" && args[3] == "File"
-  let menu = openMenu(root, barPID: comparison ? pid : nil)
+  let menu = openMenu(root, mainMenu: true)
   let displayed = menuWindows(pid)
   let selected = attribute(root, kAXSelectedAttribute) as? Bool
   guard let item = children(menu).first(where: { title($0) == args[4] }),
@@ -606,7 +590,7 @@ case "reopen":
     let bar = attribute(AXUIElementCreateApplication(pid), kAXMenuBarAttribute),
     let file = children(bar as! AXUIElement).first(where: { title($0) == "File" })
   else { fail("Cannot find the launcher's File menu at pid \(pid)") }
-  let menu = openMenu(file)
+  let menu = openMenu(file, mainMenu: true)
   let capture = ["Save Screenshot", "Copy Screenshot", "Start Recording"]
   guard Set(children(menu).map(title)).isDisjoint(with: capture)
   else { fail("Capture requires a source that removes private content") }
@@ -616,7 +600,7 @@ case "reopen":
     press(item) == .success
   else { fail("Cannot select File > Reopen App") }
   print(offset)
-  waitForMenuToClose(pid)
+  waitForMenuToClose(pid, root: file)
 case "items":
   guard AXIsProcessTrusted() else { fail("Window smoke test requires Accessibility") }
   let items = readStatusMenu(pid_t(args[2])!)
