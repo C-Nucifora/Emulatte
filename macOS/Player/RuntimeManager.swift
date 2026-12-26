@@ -881,8 +881,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     case .other(let line) where BootMilestones(event: line) != nil:
       if let milestone = BootMilestones(event: line) { updates.milestone(milestone) }
     case .other("disk full on") where diskWarning == nil:
-      let message =
-        "Free up space on the Mac disk that holds this Android instance. Android will continue on its own when there's room. Don't force quit Emulatte. You'll lose any changes Android hasn't written to disk."
+      let message = InstanceStorage.diskFullMessage(stopping: phase == .stopping)
       diskWarning = message
       // While Android stops, the runtime page shows this. An alert could block a quit.
       if error == nil, phase != .stopping { error = message }

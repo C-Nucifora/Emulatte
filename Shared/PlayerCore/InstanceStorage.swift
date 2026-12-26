@@ -232,11 +232,23 @@ public struct InstanceStorage: Equatable, Sendable {
 
 extension InstanceStorage.Size {
   public var onDisk: String {
-    allocated.formatted(.byteCount(style: .file, spellsOutZero: false))
+    InstanceStorage.formatted(allocated)
   }
 }
 
 extension InstanceStorage {
+  /// Match the Finder for both capacity and allocated space.
+  public static func formatted(_ bytes: Int64) -> String {
+    bytes.formatted(.byteCount(style: .file, spellsOutZero: false))
+  }
+
+  public static func diskFullMessage(stopping: Bool) -> String {
+    if stopping {
+      return "Free up space on the Mac disk that holds this Android instance so Android can finish stopping."
+    }
+    return "Free up space on the Mac disk that holds this Android instance. Android will continue on its own when there's room. Don't force quit Emulatte. You could lose any changes Android hasn't written to disk."
+  }
+
   public var summary: String {
     mayOverlap ? "Uses up to \(total.onDisk) on this Mac" : "Uses \(total.onDisk) on this Mac"
   }
