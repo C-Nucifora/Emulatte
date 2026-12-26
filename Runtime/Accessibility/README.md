@@ -167,12 +167,13 @@ Counts and direct cell lookup still work. A high index alone costs one entry.
 
 ## Guest behavior
 
-- A truncated snapshot can contain a shortened value. The guest gives no
-  per-field flag. Disable `setText` on all fields in that snapshot and check
-  again before sending queued edits. A complete snapshot restores the setter
-  where Android offers it. Selection within the visible prefix and ordinary
-  keyboard input still work. A per-value flag from Android would let complete
-  fields stay writable when a different node caused truncation.
+- When a node reports truncation, AXHelp starts with “Some content was
+  omitted.” The guest might have cut a value, a label or an action. Keep
+  AXValue unchanged and refuse both replacement and selection on that node.
+  Older guests mark only the snapshot, so a truncated snapshot still disables
+  replacement on every field. Other fields allow selection within the
+  supplied text. Recheck queued edits before sending. Ordinary keyboard
+  input still works.
 - The guest masks recognised passwords and fields that use `textVisiblePassword`.
   It remembers password fields across reconnects while the guest process lives.
   A field first seen revealed can reach the Mac as plain text.

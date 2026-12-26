@@ -38,4 +38,24 @@ struct GuestAccessibilityNodeTests {
     #expect(old.containerTitle == nil)
     #expect(old.truncated == nil)
   }
+
+  @Test func keepsTruncationOutOfTheValueAndBlocksBothEdits() throws {
+    let partial = try node(
+      #""role":"textArea","value":"Prefix","help":"Notes","truncated":true"#)
+    #expect(partial.value == "Prefix")
+    #expect(partial.accessibilityHelp == "Some content was omitted. Notes")
+    for cut in [false, true] {
+      #expect(!partial.permits(.named("setText"), snapshotTruncated: cut))
+      #expect(!partial.permits(.named("setSelection"), snapshotTruncated: cut))
+      #expect(partial.permits(.named("focus"), snapshotTruncated: cut))
+    }
+    let old = try node(#""role":"textField","hint":"Name""#)
+    #expect(old.accessibilityHelp == nil)
+    #expect(!old.permits(.named("setText"), snapshotTruncated: true))
+    #expect(old.permits(.named("setSelection"), snapshotTruncated: true))
+    #expect(old.permits(.named("setText"), snapshotTruncated: false))
+    let text = try node(#""role":"text","value":"Prefix","truncated":true"#)
+    #expect(text.accessibilityHelp == "Some content was omitted.")
+    #expect(!text.permits(.named("setSelection"), snapshotTruncated: false))
+  }
 }

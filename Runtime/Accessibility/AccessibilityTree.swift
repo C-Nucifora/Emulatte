@@ -145,6 +145,7 @@ final class AccessibilityTree: InputAccessibility {
           || old.rows != node.rows || old.columns != node.columns || old.row != node.row
           || old.column != node.column || old.rowSpan != node.rowSpan || old.columnSpan != node.columnSpan
           || old.actions != node.actions || old.password != node.password
+          || old.truncated != node.truncated
           || element.state.parent !== parent
         {
           layoutChanged = true
@@ -154,7 +155,8 @@ final class AccessibilityTree: InputAccessibility {
         if titleChanged { changes.append((element, .titleChanged)) }
         if (node.role != .heading && old.value != node.value)
           || old.range != node.range || old.checked != node.checked
-          || old.state != node.state || old.expanded != node.expanded || old.isEnabled != node.isEnabled
+          || old.truncated != node.truncated || old.state != node.state
+          || old.expanded != node.expanded || old.isEnabled != node.isEnabled
           || (node.role == .text && old.label != node.label)
           || (node.role == .tab && old.selected != node.selected)
         {
