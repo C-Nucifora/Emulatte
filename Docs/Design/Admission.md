@@ -164,7 +164,7 @@ A window's event stream carries only `frames`, `frame` and `frames-off` for its 
 
 The message has a version, a kind and a reply port. Kind 1 asks for a link. Kind 2 is for `--diagnostics` and is answered with data only, never with a connection. It is accepted only from a process that runs the manager's own code.
 
-`fileport_makeport` appears to have no public documentation. Prove it first, on every supported macOS version. If it fails, stop and report, because the alternative is XPC with a `launchd` service.
+`fileport_makeport` appears to have no public documentation, but the public SDK header has it from macOS 10.7. A test with two processes passed on macOS 15.8.3, 26.7.3 and 27.0.1. The socket works both ways after the sender closes its copy, more descriptors can follow over it, and an answer that nobody reads leaves nothing open. `LOCAL_PEERTOKEN` on a passed socket names the process that last used the other end, so read the engine's token after its first answer.
 
 ### Private link
 
