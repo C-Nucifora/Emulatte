@@ -203,7 +203,7 @@ func menuWindows(_ pid: pid_t) -> Set<CGWindowID> {
 
 /// AppKit runs the chosen action once its menu has closed. Another press before
 /// then can replace that choice.
-func waitForMenuToClose(_ pid: pid_t) {
+func waitForMenuToClose(_ pid: pid_t, root: AXUIElement? = nil) {
   let deadline = Date(timeIntervalSinceNow: 5)
   var remaining: Set<CGWindowID>
   repeat {
@@ -211,6 +211,18 @@ func waitForMenuToClose(_ pid: pid_t) {
     if remaining.isEmpty { return }
     Thread.sleep(forTimeInterval: 0.05)
   } while Date() < deadline
+  if let root {
+    let selected = attribute(root, kAXSelectedAttribute) as? Bool
+    let buttons = appWindows(pid).flatMap(buttonNames)
+    let report = "Menu timeout \(args.dropFirst()) selected=\(String(describing: selected)) windows=\(remaining) buttons=\(buttons)\n"
+    FileHandle.standardError.write(Data(report.utf8))
+    if args[1] == "baseline-command", let menu = children(root).first {
+      // Only the comparison trials may clean up after logging a failed trial.
+      AXUIElementPerformAction(menu, kAXCancelAction as CFString)
+      waitForMenuToClose(pid)
+      exit(2)
+    }
+  }
   fail("The menu did not close for \(args.dropFirst()), still on screen: \(remaining)")
 }
 
@@ -552,17 +564,20 @@ case "status":
 case "menu":
   guard AXIsProcessTrusted() else { fail("Window smoke test requires Accessibility") }
   selectStatusItem(pid_t(args[2])!, title: args[3])
-case "command", "command-state":
+case "command", "command-state", "baseline-command":
   requireHostedRunner()
   let pid = pid_t(args[2])!
   guard NSRunningApplication(processIdentifier: pid)?.isActive == true,
     let bar = attribute(AXUIElementCreateApplication(pid), kAXMenuBarAttribute),
     let root = children(bar as! AXUIElement).first(where: { title($0) == args[3] })
   else { fail("Cannot find \(args[3]) in the active app at pid \(pid)") }
-  let menu = openMenu(root, barPID: pid)
+  let started = Date().timeIntervalSince1970
+  let menu = openMenu(root, barPID: args[1] == "baseline-command" ? nil : pid)
+  let displayed = args[3] == "File" ? menuWindows(pid) : []
   guard let item = children(menu).first(where: { title($0) == args[4] }),
     let enabled = attribute(item, kAXEnabledAttribute) as? Bool
   else { fail("Cannot select \(args[3]) > \(args[4]) in \(children(menu).map(title))") }
+  let sent = Date().timeIntervalSince1970
   if args[1] == "command-state" {
     let mark = attribute(item, "AXMenuItemMarkChar") as? String ?? ""
     print(enabled ? "enabled" : "disabled", mark.isEmpty ? "off" : "on")
@@ -570,7 +585,12 @@ case "command", "command-state":
   } else if !enabled || press(item) != .success {
     fail("Cannot select \(args[3]) > \(args[4])")
   }
-  waitForMenuToClose(pid)
+  let returned = Date().timeIntervalSince1970
+  if args[3] == "File" {
+    let line = "Menu press \(args[1]) \(args[4]) \(started) \(sent) \(returned) at lookup=\(displayed)\n"
+    FileHandle.standardError.write(Data(line.utf8))
+  }
+  waitForMenuToClose(pid, root: root)
 case "reopen":
   requireHostedRunner()
   guard AXIsProcessTrusted() else { fail("Window smoke test requires Accessibility") }
