@@ -267,17 +267,23 @@ case "hid":
       if selecting, attribute(field, kAXSelectedTextAttribute) as? String != "a" { exit(0) }
     }
     print(attribute(field, kAXValueAttribute) as? String ?? "")
-  case "selected-app", "button-point":
+  case "selected-app", "button-point", "text-point":
     let pid = pid_t(args[3])!
     guard NSRunningApplication(processIdentifier: pid)?.isActive == true,
-      let button = find(appWindows(pid), matching: { buttonLabels($0)?.contains(args[4]) == true })
+      let target = find(appWindows(pid), matching: { element in
+        if args[2] == "text-point" {
+          return attribute(element, kAXRoleAttribute) as? String == kAXStaticTextRole
+            && attribute(element, kAXValueAttribute) as? String == args[4]
+        }
+        return buttonLabels(element)?.contains(args[4]) == true
+      })
     else { exit(0) }
     if args[2] == "selected-app" {
-      if attribute(button, kAXIdentifierAttribute) as? String == "selected-app" { print(args[4]) }
+      if attribute(target, kAXIdentifierAttribute) as? String == "selected-app" { print(args[4]) }
       exit(0)
     }
-    guard let origin = attribute(button, kAXPositionAttribute),
-      let size = attribute(button, kAXSizeAttribute)
+    guard let origin = attribute(target, kAXPositionAttribute),
+      let size = attribute(target, kAXSizeAttribute)
     else { exit(0) }
     var point = CGPoint.zero
     var bounds = CGSize.zero
