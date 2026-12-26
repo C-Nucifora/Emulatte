@@ -118,6 +118,12 @@ Return to an app window. Choose **Window > Always on Top** to keep it above ordi
 The launcher remembers the choice for that app. Full screen and Split View
 suspend it until the window returns to the desktop. **Android System** has no such command.
 
+Choose **Window > Rotate** to switch between portrait and landscape. The app
+lays out its content for the new size. Android can turn the window back if
+the app requires one orientation. **Lock Aspect Ratio** turns with the window.
+Rotate is unavailable in full screen, in Split View, during a resize or when
+the content is square.
+
 ## Transfer a file with either connection
 
 1. Unlock Android. In Emulatte, use **File > Send Files to Android…** or drop a test clip on **Sharing**. Find it in Android **Downloads**. Drops elsewhere in the library inspect packages.
