@@ -55,4 +55,24 @@ struct GuestAccessibilityBudgetTests {
     #expect(tree.truncated == (count > 8))
     #expect(tree.nodes[0].selection?.count == (count == 8 ? 8 : nil))
   }
+
+  @Test(arguments: [105_000, 105_001])
+  func chargesRejectedSpansAcrossNodes(count: Int) throws {
+    let rejected = #"{"start":1,"end":1,"action":1}"#
+    let group = Array(repeating: rejected, count: 1000).joined(separator: ",")
+    var nodes = (1...104).map { node($0, fields: #","links":[\#(group)]"#) }
+    let last = Array(repeating: rejected, count: count - 104_001).joined(separator: ",")
+    nodes.append(node(105, fields: """
+      ,"value":"ab","links":[\(last),{"start":0,"end":1,"action":2}],
+      "actions":["expand",{"id":2,"label":"Link"},{"id":33554432,"label":"Save"}]
+      """))
+    let tree = try snapshot(nodes)
+    let tail = try #require(tree.nodes.last)
+    let offered = GuestAccessibilityActions(tail)
+    #expect(tree.truncated == (count > 105_000))
+    #expect(tail.omittedLinks == tree.truncated && tail.links?.count == 1000)
+    #expect(offered.links.map(\.text) == (tree.truncated ? [] : ["a"]))
+    #expect(offered.menu.map(\.name) == ["Expand", "Save"])
+    #expect(offered.incomplete == tree.truncated)
+  }
 }

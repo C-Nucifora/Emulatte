@@ -5,6 +5,7 @@ struct AccessibilityBudget {
   static let nodeLimit = 6_000
   static let levels = 128
   private var references = 6_000
+  var spans = 105_000
   var truncated = false
 
   mutating func readIDs(_ values: inout any UnkeyedDecodingContainer, cut: inout Bool) throws -> [Int] {
