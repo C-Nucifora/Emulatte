@@ -215,13 +215,15 @@ The driver uses the window position, title bar, screen scale and side margins
 to predict the touch coordinates. It reads all keys, touches and text frames
 from one trace, including input on the wrong display.
 
-* After Plum becomes key, a scroll, a bound A and an unbound S send nothing.
+* The driver waits for Plum's **Enable Game Controls** to be enabled and checked.
+  After Plum becomes key, a scroll, a bound A and an unbound S send nothing.
   The click prompt appears. The first input is the click itself.
 * The click, drag and lift match the expected positions on Plum. A wheel
   notch moves a finger vertically and lifts it.
 * S, Shift D and F reach the keyboard in order. Switching to Lime releases
   two held keys before the driver sends either key up. Plum needs a new click.
 * A now taps the profile target. With an editor open, the same key types.
+  The simulator identifies the live text connection and display for each editor change.
   The driver puts a `q` in the event for A. The password editor enables secure
   event input and types the layout's `a`. The ordinary editor ends secure
   input and gets `q` through the Mac text system.
@@ -232,17 +234,19 @@ from one trace, including input on the wrong display.
   leaves typing disabled. A click in the picture activates Plum and reaches
   Android. Only the letter typed after that click reaches the editor.
 * The driver logs AppKit's Keyboard navigation setting without changing it.
-  With the **a** selected in the control label **Tap**, Command-Delete leaves
-  **Tp** and Command-Z restores **Tap**.
+  It reads back the caret and selection in the control label **Tap**.
+  Command-Delete leaves **p** with the caret after **Ta** and **Tp** with
+  **a** selected. Command-Z restores **Tap** each time.
 * On the second boot, Apple and Berry are in Games. Lime and Plum are in
-  Other. Up and Down cross the heading. Tab leaves the last tile and returns
-  to the first. Return opens Plum at the end of the second row.
+  Other. Up and Down cross the heading. The driver checks each focus change
+  before sending another Tab. Return opens Plum at the end of the second row.
 * In **Search apps**, the arrow keys leave Plum selected. Typing **lu**
   leaves only Plum visible. Return leaves the library in front, and clearing
   the search restores all four tiles. Choosing **File > Open** activates Plum.
 * The driver chooses **Uninstall…** and **Force Stop…** from File. With
   Keyboard navigation on, it checks that Cancel has focus and Space dismisses
-  the sheet. With it off, the driver also sends Escape. The simulator records
+  the sheet. If the sheet itself has focus, the driver also sends Escape.
+  Both sheets must close and return focus to the library. The simulator records
   any attempt to stop or uninstall the app, even if Android would refuse it.
 
 Accessibility lists the commands in a closed main menu. To check a command's
