@@ -311,7 +311,7 @@ extension RuntimeConfiguration {
     -> (refusal: EngineRefusal?, after: InstanceSnapshot)
   {
     guard mode == .managed, let tools = try instanceTools() else {
-      throw PlayerError("The engine is not configured.")
+      throw PlayerError(RuntimeLabels.needsSetup)
     }
     return try tools.revert(id, automatic: automatic, current: current)
   }

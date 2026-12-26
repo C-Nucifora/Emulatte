@@ -5,7 +5,7 @@ extension RuntimeLabels {
   static let current = RuntimeLabels(development: SystemSignatures().isDevelopmentBuild)
 
   var graphicsFailure: String {
-    "Click \(Self.software) next to \(graphics) in \(Self.page)."
+    "Android graphics stopped working. Click \(Self.software) next to \(graphics) in \(Self.page)."
   }
 
   var missingFolder: String {
