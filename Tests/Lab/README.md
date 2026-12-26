@@ -19,6 +19,37 @@ the selected URI and never opens a Mac path. The web page uses no network
 resources. WebView loads it from APK assets. The browser uses the same page
 served on loopback by the runner.
 
+## Check Android storage
+
+Use the Mac app and a [development image](../../Android/Image/remix/README.md)
+with a 1,180,057,600-byte system image. The headless measurement below passes
+its own disk size and skips the app's chooser.
+
+1. [Set up a fresh instance](../../Docs/FirstRun.md#local-engine) with 64 GB.
+   After the first boot, open Android **Settings > Storage**. Check the total
+   against the table. Expect a few GB used for the system and setup.
+2. In the Android shell, run `df -k /data /system`. Add the two values in
+   the **1K-blocks** column and multiply by 1,024. Count each mount once.
+   The sum must be above half the chosen total and at or below the upper
+   bound below. Filesystem metadata can make it smaller than that bound.
+3. Check **Storage for apps and data** in **Android Runtime**. Choose
+   **Help > Collect Diagnostics** and compare `data-size` in `engine.json`
+   with the data file column. The allocated space on this Mac can be much
+   smaller. Restart the same instance and check that the size stays put.
+4. Repeat with a second fresh instance, choosing 128 GB. An older 64 GiB
+   data disk still gives Android a 128 GB total, so check both the ID and
+   the disk size.
+
+| Android total | Data file in bytes | Mac capacity | Upper bound for the sum in bytes | Room for system growth in bytes |
+| --- | ---: | ---: | ---: | ---: |
+| 64 GB | 61,203,283,968 | 61.20 GB | 62,383,341,568 | 1,616,658,432 |
+| 128 GB | 125,627,793,408 | 125.63 GB | 126,807,851,008 | 1,192,148,992 |
+
+The [sizing rule](../../Docs/Instances.md#android-storage) leaves at least
+1,000,000,000 bytes for system updates before rounding down to whole GiB.
+The two ceilings for Android's rounding are 64,000,000,000 and
+128,000,000,000 bytes.
+
 ## Measure a headless Android guest
 
 Use a quiet Apple silicon Mac with macOS 15 or newer, Python 3.9 or newer and
