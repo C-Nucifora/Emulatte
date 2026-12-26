@@ -1,6 +1,7 @@
-@testable import PlayerCore
+import Foundation
 import Testing
 
+@testable import PlayerCore
 @testable import Emulatte
 
 struct RuntimeLabelsTests {
@@ -10,6 +11,7 @@ struct RuntimeLabelsTests {
     #expect(RuntimeLabels.localOnly.contains("Choose Local engine in Android Runtime"))
     #expect(page.chooseFiles.contains("In Android Runtime, click Choose… next to Android system files"))
     #expect(RuntimeLabels.report.contains("Help > Collect Diagnostics… in the library"))
+    #expect(RuntimeLabels.download == "Download Android")
     #expect(RuntimeLabels.chooseFolder == "Choose Android Folder…")
     #expect(RuntimeLabels.accessibility == "Android accessibility")
     let rows = [page.support, page.verification, page.graphics]
@@ -17,6 +19,45 @@ struct RuntimeLabelsTests {
     for row in rows {
       #expect(page.restore(row) == "Click Use Built-in beside \(row) in Android Runtime.")
     }
+  }
+
+  @Test func packagedMessagesNeverSendPeopleToDevelopmentSettings() throws {
+    let page = RuntimeLabels.packaged
+    let signed = InstanceState.Boot.green(key: "current")
+    var messages = [
+      page.graphicsFailure, page.missingFolder, page.chooseFiles, RuntimeLabels.needsSetup,
+      RuntimeLabels.incomplete, RuntimeLabels.cannotVerify, InstanceText.engineTooOld,
+      UpdateText.goBackWarning, UpdateText.stage(.unidentified), UpdateText.stage(.otherRelease("")),
+      UpdateText.notice(.unknownFailure), UpdateDecision.Refusal.developer.explanation,
+      try #require(InstanceText.otherBoot(made: .orange, now: signed, canChooseKey: false)),
+      try #require(InstanceText.otherBoot(made: .green(key: "old"), now: signed, canChooseKey: false)),
+    ]
+    for word in EngineRefusal.imageErrors.union(["no-key", "unknown"]) {
+      let refusal = EngineRefusal(status: 78, subject: "verified boot", word: word)
+      messages.append(try #require(BootFailure.message(refusal, wasRunning: false)))
+      messages.append(UpdateText.explain(update: refusal))
+      messages.append(UpdateText.notice(.cannotGoBack(refusal)))
+    }
+    for status: Int32 in [-1, 79, 81, 99] {
+      let refusal = EngineRefusal(status: status)
+      messages.append(UpdateText.notice(.ownMistake(refusal)))
+      messages.append(UpdateText.explain(update: refusal))
+      messages.append(UpdateText.notice(.cannotGoBack(refusal)))
+    }
+    let development = RuntimeLabels(development: true)
+    let unavailable = [
+      "in Runtime", "Emulatte Settings", "Report a Problem", "public key", "avbtool", "avo-vmm",
+      development.support, development.graphics, development.systemFiles, "image folder", "Override…",
+    ]
+    for message in messages {
+      for label in unavailable {
+        #expect(!message.localizedCaseInsensitiveContains(label), "\(message)")
+      }
+      if message.contains("Help >") {
+        #expect(message.contains("Help > \(RuntimeLabels.diagnostics) in the library"))
+      }
+    }
+    #expect(UpdateText.goBackWarning.contains("under \(RuntimeLabels.accessibility) in \(RuntimeLabels.page)"))
   }
 
   @Test(arguments: [false, true])

@@ -751,6 +751,17 @@ struct UpdateFlowTests {
     #expect(!flow.isGoingBack && flow.waiting == nil)
   }
 
+  @Test func aMissingBuiltInKeyNeedsTheSameRepairThroughoutAnUpdate() {
+    let missing = EngineRefusal(status: 78, subject: "verified boot", word: "no-key")
+    for message in [
+      UpdateText.explain(update: missing), UpdateText.notice(.ownMistake(missing)),
+      UpdateText.notice(.cannotGoBack(missing)),
+    ] {
+      #expect(message.contains(RuntimeLabels.cannotVerify))
+    }
+    #expect(UpdateText.notice(.unknownFailure).contains(RuntimeLabels.report))
+  }
+
   @Test func everyRefusalOfAnUpdateSaysWhatToDo() {
     var app = Harness()
     app.engine.hasSpace = false
