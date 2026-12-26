@@ -124,8 +124,12 @@ def walk(driver, program, output, home, stack):
 
     def launchers(instance):
         """Label to plist. The app writes a launcher in one step, so each is complete."""
-        found = (plistlib.loads(path.read_bytes())
-                 for path in folder.glob("*/*.app/Contents/Info.plist"))
+        try:
+            found = [plistlib.loads(path.read_bytes())
+                     for path in folder.glob("*/*.app/Contents/Info.plist")]
+        except FileNotFoundError as error:
+            # Emulatte moved one between the listing and the read. Count again.
+            raise obs.Unavailable(str(error)) from error
         return {info["PlayerLabel"]: info for info in found if info.get("PlayerInstance") == instance}
 
     def launch(name, instance, app=PLUM):
@@ -245,7 +249,8 @@ def walk(driver, program, output, home, stack):
     ended("manager")
     manager = open_manager()
     observe("Opening Emulatte cleans up", lambda: launchers(second), lambda found: found == {})
-    check({"Lime", "Plum"} <= launchers(first).keys(), "The other instance lost its launchers")
+    observe("The other instance still has its launchers", lambda: launchers(first),
+            lambda found: {"Lime", "Plum"} <= found.keys())
     shutil.rmtree(support / "Instances" / first)
     tool("quit", manager)
     check(running["manager"].wait(timeout=20) == 0, "The manager failed to quit")

@@ -85,6 +85,7 @@ final class LibraryModel: ObservableObject {
   var launcherLock: LauncherLock?
   var repairedLaunchers = false
   var repairingLaunchers = false
+  let launcherCleanup = LauncherCleanup()
   /// Looked up again with every list of apps.
   var macNames: MacAppNames?
   /// Read with the Mac names, with the name of the instance that runs.

@@ -64,7 +64,10 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
   private static let systemQuitLimit = Duration.seconds(60)
   /// Leftover launchers take moments to move. A disk that hangs must not keep the app open.
   private static let cleanupLimit = Duration.seconds(5)
-  private var cleanedLaunchers = false
+  /// The clean-up is done and nothing is left to ask.
+  private var isReadyToQuit = false
+  /// macOS waits for a reply, so quitting must end with one.
+  private var repliesToSystem = false
   private var status: MenuBar?
   private var muteWatch: AnyCancellable?
 
@@ -257,31 +260,45 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
     }
     session.onTermination = { [self] allowed in
       deadline.cancel()
-      replyToSystem(allowed, sender)
+      if allowed { finishQuit(sender, replies: true) } else { sender.reply(toApplicationShouldTerminate: false) }
     }
     // A stop that is already under way only needs time.
     if session.phase != .stopping { Task { session.stopToQuit() } }
     return .terminateLater
   }
 
-  private func replyToSystem(_ allowed: Bool, _ sender: NSApplication) {
-    guard allowed, model.hasLauncherCleanup else {
-      return sender.reply(toApplicationShouldTerminate: allowed)
-    }
+  /// Every quit that goes ahead ends here, once Android has stopped. Until it is
+  /// over, nothing may start Android again.
+  private func finishQuit(_ sender: NSApplication, replies: Bool) {
+    let session = model.session
+    if replies { repliesToSystem = true }
+    guard !session.quitPending else { return }
+    session.quitPending = true
     Task {
       await model.retryLauncherCleanup(within: Self.cleanupLimit)
-      sender.reply(toApplicationShouldTerminate: true)
+      confirmedDownload = nil
+      if repliesToSystem { return sender.reply(toApplicationShouldTerminate: true) }
+      isReadyToQuit = true
+      sender.terminate(nil)
+      // Only reached if something called the quit off.
+      isReadyToQuit = false
+      session.quitPending = false
     }
   }
 
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
     let session = model.session
-    if session.removingAllData { return .terminateCancel }
-    // The person has already confirmed this quit.
-    if cleanedLaunchers, session.phase == .stopped, !session.removingInstance { return .terminateNow }
-    let download = GetApps.shared.downloadID
-    // Read the event before the alert, which handles events of its own.
+    // Read the event before any alert, which handles events of its own.
     let isSystemQuit = isSystemQuit
+    if session.removingAllData { return .terminateCancel }
+    if isReadyToQuit, session.phase == .stopped { return .terminateNow }
+    if session.quitPending {
+      // Already confirmed, and only the clean-up is left.
+      guard isSystemQuit else { return .terminateCancel }
+      finishQuit(sender, replies: true)
+      return .terminateLater
+    }
+    let download = GetApps.shared.downloadID
     if AndroidLifecycle.needsQuitConfirmation(
       phase: session.phase, installingImage: session.imageSetup?.installing == true,
       download: download, confirmedDownload: confirmedDownload
@@ -289,26 +306,18 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
       guard session.confirm(.quit) else { return .terminateCancel }
     }
     if session.removingInstance {
-      session.onTermination = { sender.reply(toApplicationShouldTerminate: $0) }
+      session.onTermination = { [self] allowed in
+        if allowed { finishQuit(sender, replies: true) } else { sender.reply(toApplicationShouldTerminate: false) }
+      }
       return .terminateLater
     }
     if session.phase == .stopped {
       session.dropSwitch()
-      guard model.hasLauncherCleanup else { return .terminateNow }
-      if isSystemQuit {
-        replyToSystem(true, sender)
-        return .terminateLater
-      }
-      // Quit again afterwards. This can be running inside a task, and waiting in
-      // here would then hold up the main queue that the clean-up needs.
-      Task {
-        await model.retryLauncherCleanup(within: Self.cleanupLimit)
-        cleanedLaunchers = true
-        sender.terminate(nil)
-        // Only reached if something called the quit off.
-        cleanedLaunchers = false
-      }
-      return .terminateCancel
+      guard model.mayHaveLauncherCleanup else { return .terminateNow }
+      // A normal quit is asked for again afterwards. It can come from inside a
+      // task, and waiting in here would then hold up the main queue.
+      finishQuit(sender, replies: isSystemQuit)
+      return isSystemQuit ? .terminateLater : .terminateCancel
     }
     if isSystemQuit {
       confirmedDownload = nil
@@ -318,14 +327,7 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
     // can still reach the status menu and the explicit force-stop warning.
     confirmedDownload = download
     session.onTermination = { [weak self] allowed in
-      guard allowed else {
-        self?.confirmedDownload = nil
-        return
-      }
-      Task { @MainActor in
-        sender.terminate(nil)
-        self?.confirmedDownload = nil
-      }
+      if allowed { self?.finishQuit(sender, replies: false) } else { self?.confirmedDownload = nil }
     }
     Task {
       if session.phase == .stopping { session.forceStop() } else { session.stopToQuit() }

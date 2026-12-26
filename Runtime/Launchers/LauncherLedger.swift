@@ -105,14 +105,6 @@ public struct LauncherLedger: Codable, Equatable, Sendable {
     return left
   }
 
-  /// Takes the results of `retryCleanup` from a copy. An instance that is back can
-  /// have listed its apps since, and then this one knows better.
-  public mutating func adopt(
-    _ instances: [String], from other: LauncherLedger, where isDeleted: (String) -> Bool
-  ) {
-    for instance in instances where isDeleted(instance) { adopt(instance, from: other) }
-  }
-
   /// Takes one instance's claims from a copy that removed launchers meanwhile.
   public mutating func adopt(_ instance: String, from other: LauncherLedger) {
     apps[instance] = other.apps[instance]

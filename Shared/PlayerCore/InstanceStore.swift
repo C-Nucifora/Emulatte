@@ -321,6 +321,11 @@ public struct InstanceStore: Sendable {
 
   /// False only if the folder is certainly gone, such as after a removal or
   /// after setting the instance aside. Any other failure is no proof of that.
+  ///
+  /// A missing folder further up looks the same. This assumes that the support
+  /// folder is on the disk that holds the home folder, where the app always puts
+  /// it. If somebody moves it to another disk, an unmounted disk looks like
+  /// instances that are gone.
   public func exists(_ id: UUID) -> Bool {
     var info = stat()
     return lstat(directory(id).path, &info) == 0 || errno != ENOENT

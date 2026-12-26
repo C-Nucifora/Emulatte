@@ -103,7 +103,8 @@ extension LibraryDelegate {
             if session.phase != .stopping { session.requestStop() }
             return
           }
-          guard model.launcherLock != nil, !model.repairingLaunchers, model.syncTask == nil,
+          guard model.launcherLock != nil, !model.repairingLaunchers,
+            !model.launcherCleanup.isRunning, model.syncTask == nil,
             !model.changingLogin, model.opening.isEmpty,
             !model.sharedFolder.active, !model.transfers.busy, GetApps.shared.downloadID == nil,
             session.beginDataRemoval()
