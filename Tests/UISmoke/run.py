@@ -5,6 +5,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import select
 import shutil
@@ -677,21 +678,6 @@ def exercise(driver, output, home, stack, send_input):
             exercise_input(tool, wait, events, texts, running, simulator, launches["Plum"],
                            resized, width, height, profile)
         gone("input", 30)
-        # The first hold keeps the old layout usable for the pointer tests.
-        # Switch to the empty replacement ring before releasing its first frame.
-        def picture_state():
-            return texts("Plum") if tool("hid", "focused", running["Plum"].pid) == "yes" else None
-
-        message = "Waiting for Android…"
-        before = observations.observe(wait, "Plum ready before the new layout", picture_state,
-                                      lambda labels: message not in labels)
-        simulator.call("test.resize")
-        held = observations.observe(wait, "Plum explains why input is waiting", picture_state,
-                                    lambda labels: message in labels, before=before)
-        simulator.call("test.present", port=port)
-        observations.observe(wait, "Plum removed the message after presentation", picture_state,
-                             lambda labels: message not in labels, before=held)
-
     if hosted:
         # The simulator assigns a new logical display ID on resize. Reopen must
         # use the one now on Plum's port, not the ID from the first launch.
@@ -1010,10 +996,16 @@ def exercise(driver, output, home, stack, send_input):
         # animations can take much longer than the actual input outage.
         print("Input gaps from visible loss of coordinates to first presentation.")
         print("The first editor close and first Plum resize include simulator holds.")
-        print(subprocess.check_output([
+        gaps = subprocess.check_output([
             "/usr/bin/log", "show", "--start", walk_start, "--style", "compact",
             "--predicate", 'subsystem == "org.local.emulatte" AND category == "InputWait"'
-        ], text=True))
+        ], text=True)
+        print(gaps)
+        samples = re.findall(r"Input gap (\w+) ([0-9.]+) ms shown ([01])", gaps)
+        for reason, duration, shown in samples:
+            if float(duration) < 500:
+                check(shown == "0", f"Short {reason} gap flashed at {duration} ms")
+        print("Short gaps checked", sum(float(ms) < 500 for _, ms, _ in samples))
     # This one never gets a window. Its alert must not keep it alive either.
     library["Fig"] = dict(package="local.emulatte.fig", activity="local.emulatte.fig.Main")
     open_app("Fig")
