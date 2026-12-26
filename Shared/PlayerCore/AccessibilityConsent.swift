@@ -24,6 +24,7 @@ package final class AccessibilityConsent {
 
   /// Keep a Settings click and an affirmative answer separate. Neither survives cancellation.
   private enum Pending {
+    case requestManaged
     case request(instance: UUID, revision: UUID?)
     case approved(GuestAccessibilityStatus)
   }
@@ -182,7 +183,13 @@ package final class AccessibilityConsent {
   }
 
   package func requestPermission() {
-    guard let status, decision == .denied || decision == .revoked else { return }
+    guard decision == .denied || decision == .revoked else { return }
+    guard let status else {
+      // Settings can withdraw a managed choice before the first status succeeds.
+      // A later click may ask about this instance, never grant it directly.
+      if managedInstance != nil { pending = .requestManaged }
+      return
+    }
     // A live revocation event identifies the guest but omits its replacement revision.
     pending = .request(instance: status.instance, revision: needsRevision ? nil : status.revision)
   }
@@ -218,6 +225,8 @@ package final class AccessibilityConsent {
     let choices = reconcile(status)
     let saved = defaults.string(forKey: key)
     switch pending {
+    case .requestManaged:
+      pending = nil
     case .request(let instance, let revision):
       pending = nil
       guard instance == status.instance, revision == nil || revision == status.revision else {

@@ -206,7 +206,9 @@ An image set says in `init_boot.img` how it behaves, such as `behaviour=refuse`.
   permission sheet. The manager publishes no grant. The only accessibility
   operation the guest sees is `a11y.status`. The driver checks that both
   local decisions survived. This walk
-  leaves VoiceOver and Switch Control off, so it cannot test the first prompt.
+  leaves VoiceOver and Switch Control off. A build that always treated both as
+  off would also pass. Check detection and the permission prompt on a Mac
+  with VoiceOver on.
 * **Managing instances.** The running Android has a disabled Remove Instance
   button. With Android stopped, the driver renames an instance and checks the
   rest of its record. It cancels removal, then confirms it. The other instance
