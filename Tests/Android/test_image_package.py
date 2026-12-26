@@ -435,6 +435,62 @@ class ImagePackageTests(unittest.TestCase):
         with self.assertRaisesRegex(image_package.PackageError, "PEM public key"):
             image_package.verify(self.package, [public, key])
 
+    @unittest.skipUnless(shutil.which("swift"), "Foundation needs Swift")
+    def test_download_hosts_match_foundation(self):
+        hosts = ("<h>", "a%", "h|x", "images.example.org", "a-b.test:443", "[2001:db8::1]:8443")
+        urls = ["https://%s/manifest.json" % host for host in hosts]
+        # ImageSource uses URL(string:) and requires a host and this last path component.
+        swift = """
+import Foundation
+for text in CommandLine.arguments.dropFirst() {
+    if let url = URL(string: text), url.host() != nil, url.lastPathComponent == "manifest.json",
+       url.query == nil, url.fragment == nil {
+        print(text)
+    }
+}
+"""
+        accepted = subprocess.check_output(["swift", "-", *urls], input=swift, text=True).splitlines()
+        for url in urls:
+            with self.subTest(url):
+                if url in accepted:
+                    image_package.check_manifest_url(url)
+                else:
+                    with self.assertRaises(image_package.PackageError):
+                        image_package.check_manifest_url(url)
+
+    def test_keygen_checks_the_rounds_on_disk(self):
+        key, public = self.folder / "new.pem", self.folder / "new.pub"
+        password = self.folder / "password"
+        password.write_text("test passphrase for encrypted key\n")
+        real = image_package.run_openssl
+
+        def ignores_iterations(openssl, arguments, *args):
+            if arguments[0] == "pkcs8":
+                i = arguments.index("-iter")
+                arguments = arguments[:i] + ["-iter", "2048"] + arguments[i + 2:]
+            return real(openssl, arguments, *args)
+
+        with mock.patch.object(image_package, "run_openssl", ignores_iterations):
+            with self.assertRaisesRegex(image_package.PackageError, "600000 PBKDF2"):
+                image_package.keygen(key, public, passphrase_file=password)
+        self.assertFalse(key.exists() or public.exists())
+
+    def test_passphrase_file_encoding_and_size(self):
+        key, public = self.folder / "new.pem", self.folder / "new.pub"
+        password = self.folder / "password"
+        for line, error in ((b"\xef\xbb\xbf" + b"x" * 20, "byte order mark"),
+                            (b"x" * 1023, "1022 UTF-8 bytes"), ("é".encode() * 512, "1022 UTF-8 bytes"),
+                            (b"x" * 20 + b"\nextra", "one line")):
+            password.write_bytes(line + b"\n")
+            with self.assertRaisesRegex(image_package.PackageError, error):
+                image_package.keygen(key, public, passphrase_file=password)
+            self.assertFalse(key.exists() or public.exists())
+        password.write_bytes(b"x" * 1022 + b"\n")
+        image_package.keygen(key, public, passphrase_file=password)
+        restored = subprocess.check_output(["openssl", "pkey", "-in", str(key), "-passin", "stdin", "-pubout"],
+                                           input=password.read_bytes())
+        self.assertEqual(restored, public.read_bytes())
+
     def test_failed_public_write_leaves_no_private_key(self):
         key = self.folder / "new.pem"
         for public in (self.folder / "missing/new.pub", key):

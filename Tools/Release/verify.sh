@@ -229,6 +229,22 @@ fi
 if [[ $kind == developerid ]]; then record+=(--require-record); fi
 if [[ -z $newest ]] && (( ${#record[@]} )); then
     fail "a release needs --newest-release to check the download settings"
+elif [[ -z $newest && $kind == adhoc ]]; then
+    if ! answer=$(python3 -I -c '
+import plistlib, sys
+from xml.parsers.expat import ExpatError
+try:
+    info = plistlib.load(open(sys.argv[1], "rb"))
+except (OSError, plistlib.InvalidFileException, ExpatError, ValueError, TypeError, OverflowError):
+    sys.exit("Cannot read the app plist.")
+if not isinstance(info, dict) or not isinstance(info.get("CFBundleShortVersionString"), str):
+    sys.exit("CFBundleShortVersionString must be text.")
+if not info.get("EmulatteImageManifestURL") or not info.get("EmulatteImagePublicKeys"):
+    print("No Android download settings. This ad hoc app cannot download Android.")' "$contents/Info.plist" 2>&1); then
+        fail "$answer"
+    elif [[ -n $answer ]]; then
+        warn "$answer"
+    fi
 elif [[ -n $newest && -n $key_digest && $min_sequence$min_index != *wrong* ]]; then
     if [[ $min_sequence == missing ]]; then min_sequence=1; fi
     if [[ $min_index == missing ]]; then min_index=0; fi
