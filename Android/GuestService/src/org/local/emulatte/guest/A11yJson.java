@@ -223,7 +223,9 @@ final class A11yJson {
             if (c == '"' || c == '\\') {
                 mOut.append('\\').append(c);
             } else if (c < 0x20) {
-                mOut.append(String.format("\\u%04x", (int) c));
+                // A formatter would allocate hundreds of bytes for each one.
+                mOut.append("\\u00").append(Character.forDigit(c >> 4, 16))
+                        .append(Character.forDigit(c & 0xf, 16));
             } else {
                 mOut.append(c);
             }
