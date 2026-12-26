@@ -2,6 +2,15 @@
 
 `WindowCapture` saves screenshots of a window and records it to an `.mp4` file. The current Android displays do not provide frames safe for capture. The File menu omits these actions.
 
+## What the Mac side must do
+
+Keep capture off until the [guest mirror](../../Android/GuestService/README.md#protected-display-capture) passes the device tests and the Mac meets all four requirements.
+
+1. Only the manager may ask the guest to start or stop capture. It must verify which window is asking and which app owns it.
+2. Take the display ID and unique ID from that window's lease. Ignore any display supplied in a request. Stop capture when the lease ends.
+3. Android shows no recording prompt on this path. Ask on the Mac for each app and each capture, name the app and show when capture is active.
+4. Warn people before they agree that one-time codes in ordinary apps and notifications can still appear in screenshots and recordings.
+
 ## Frames
 
 A `CaptureFrame` is one BGRA8 picture. The fourth byte is ignored, so captures are opaque.

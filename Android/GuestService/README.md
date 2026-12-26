@@ -255,6 +255,14 @@ Neither exists here. Today any program running as the same Mac user can reach th
 This permission gives no Android recording prompt. It covers the whole display, including
 other windows that open there. Permission approval and device tests are still outstanding.
 
+Reserve both operations for the [Mac manager](../../Runtime/Capture/README.md#what-the-mac-side-must-do).
+Neither belongs on the window port.
+
+| Operation | 5702 | Mac call site |
+| --- | --- | --- |
+| `capture.frames` | No | No caller yet. The manager must verify the window and use its lease. |
+| `capture.stop` | No | No caller yet. The manager must stop capture when the lease ends. |
+
 Only the [development manifest](vdm/AndroidManifest.xml) requests `CAPTURE_VIDEO_OUTPUT`.
 The release audit rejects this permission. On an isolated, disposable userdebug VM
 with that development APK, use
@@ -317,11 +325,13 @@ seconds relative to a Mac `CACurrentMediaTime()` sample at the first frame. Do t
 | --- | --- | --- | --- |
 | Captures | One across all displays | Another mirror can activate the global block | A second request gets `busy`. |
 | Lifetime | Up to 3,600,000 ms including startup | Bound unattended use even if the client stays connected | Requests over an hour get `refused`. |
-| Startup | 5 seconds | Bound the wait for proof and the first frame | Failure leaves capture off. |
+| Startup | 5 seconds or the requested lifetime, whichever is shorter | Bound the wait for proof and the first usable image before writing `ready` | Failure leaves capture off. |
 | Socket stall | 5 seconds without write progress | Release a mirror if the Mac stops reading | A stuck recording ends. |
-| Idle and blocked checks | Once per frame and every 100 ms while idle or writing | Avoid repeated Binder calls on partial writes | Lock detection during a write can lag by 100 ms plus scheduling time. |
+| Streaming checks | Before each frame and after 100 ms without an image | Check lock, policy, source and mirror together | A static scene still gets checked. |
+| Blocked writes | Check lock and peer every 100 ms | Avoid repeated Binder calls on partial writes | Policy and display changes are checked again before the next frame. |
 | Reader | Two acquired images per reader | Let Android discard stale images | Slow readers skip frames. No fixed frame-rate cap. |
 
+Scheduling delays and Android calls can delay checks beyond 100 ms.
 One session holds at most one packed scratch frame, `4 × width × height` bytes
 (3,686,400 bytes at 720 × 1280, 256 MiB at the engine's 8192 × 8192 maximum
 at native scale). A padded probe can also allocate 65,536 bytes before streaming.
