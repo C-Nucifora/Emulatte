@@ -180,9 +180,22 @@ public enum InstanceText {
   private static let restore =
     "Emulatte changed nothing, so no data is lost. Restore the instance's whole folder from a backup."
 
+  static let changedFolders =
+    "The Android instance or its disk folders changed. Check them in the Finder and try again."
+
+  package static func recovery(_ issue: InstanceRecovery) -> String {
+    switch issue {
+    case .replaced:
+      "This Android instance was copied, restored or changed outside Emulatte. Check its folder in the Finder. Use it only if you recognise the instance and its disks."
+    case .leftover:
+      "An interrupted update left a disk folder in this Android instance. In the Finder, move the leftover folder out of the instance so Android can start. If you’re unsure which folder to move, leave the folders in place."
+    }
+  }
+
   /// Nil for a state that starts.
   public static func cannotStart(_ kind: InstanceState.Kind) -> String? {
-    switch kind {
+    if let issue = InstanceRecovery(kind) { return recovery(issue) }
+    return switch kind {
     case .none, .confirmed, .pending: nil
     case .oldLayout:
       "An earlier test version of Emulatte made this Android instance, or left files behind in its folder. No version of Emulatte opens it now, and it can't be converted. Move it to the Trash or set it aside, then set up Android again. Emulatte shows what the folder holds before it moves anything."
@@ -210,6 +223,7 @@ public enum InstanceText {
   /// For exit 81 from a start. Nil for another code.
   public static func refusedStart(_ refusal: EngineRefusal) -> String? {
     guard refusal.status == 81 else { return nil }
+    if let issue = InstanceRecovery(refusal) { return recovery(issue) }
     switch refusal.word(of: "instance") {
     case "busy":
       return "Another engine or an update is still using this Android instance. Wait a moment and start Android again. If it stays this way, restart the Mac."

@@ -398,9 +398,15 @@ def walk(driver, program, output, home, stack):
     wait("An image without a data milestone keeps both versions",
          lambda: any("didn’t report reaching its data disk" in text for text in texts()))
     check(state(instance)["state"] == "pending" and GO_BACK in buttons(), state(instance))
+    fixture.write_text("held")
     stop()
-
+    wait("Another engine holds the waiting update",
+         lambda: any("The engine is using this Android instance" in text for text in texts()))
+    check(GO_BACK not in buttons() and GO_BACK not in json.loads(tool("items", manager)),
+          "Go Back was offered for an instance in use")
     fixture.write_text("replace-on-confirm")
+    click("Check Again")
+    wait("The waiting update is available again", lambda: GO_BACK in buttons())
     tool("menu", manager, "Start Android")
     wait("Changing a disk folder stops Android",
          lambda: not session.exists() and any("disk folders changed" in text for text in texts()))
@@ -539,11 +545,32 @@ def walk(driver, program, output, home, stack):
          lambda: any("The engine is using this Android instance" in text for text in texts()))
     for action in ("Rename Instance…", "Remove Instance…"):
         check(not tool("enabled-button", manager, action), f"{action} available while held")
-    fixture.unlink()
-    click("Check Again")
-    wait("Rename is available", lambda: tool("enabled-button", manager, "Rename Instance…"))
     folder = sharing_session.parent / "Instances" / first
     before = record(folder)
+    fixture.write_text("leftover")
+    click("Check Again")
+    wait("An interrupted update offers the Finder",
+         lambda: "Show in Finder" in buttons()
+         and any("move the leftover folder" in text for text in texts()))
+    check("Use This Android…" not in buttons(), "Offered to accept a leftover folder")
+    fixture.write_text("replaced")
+    click("Check Again")
+    wait("A restored instance offers adoption", lambda: "Use This Android…" in buttons())
+    question = f"Use \u2068{before['name']}\u2069 · {first[:8]} with these disk folders?"
+    for choice in ("Cancel", "Use This Android"):
+        tool("open-dialog", manager, "Use This Android…")
+        wait("The question identifies the instance and disk folders",
+             lambda: question in texts()
+             and first in " ".join(texts()) and "disks-1" in " ".join(texts()))
+        tool("dismiss-alert", manager, question, choice)
+        if choice == "Cancel":
+            check(fixture.read_text() == "replaced", "Cancel accepted the disk folders")
+    wait("Acceptance clears the warning without starting Android",
+         lambda: fixture.read_text() == "adopted" and "Use This Android…" not in buttons()
+         and not sharing_session.exists())
+    check(record(folder) == before, "Accepting the folders changed the instance record")
+    fixture.unlink()
+    wait("Rename is available", lambda: tool("enabled-button", manager, "Rename Instance…"))
 
     def still_selected():
         return (tool("instance", manager) == "enabled"

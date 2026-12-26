@@ -166,7 +166,7 @@ class SwiftSourceTests(unittest.TestCase):
         if self.held:
             words.update(quoted(self.files["InstanceState"].split("public struct InstanceState")[0]))
         # The Mac app recognises these optional words ahead of the engine release.
-        self.assertEqual(words, self.expected("features") | {"instance-held"})
+        self.assertEqual(words, self.expected("features") | {"instance-held", "instance-adopt"})
 
     def test_local_network_consent(self):
         if not self.network:
@@ -224,7 +224,10 @@ class SwiftSourceTests(unittest.TestCase):
         flags = set(re.findall(r'"(--[\w-]+)"', text))
         verbs = set(re.findall(r'argument: "(--[\w-]+)"', text))
         verbs.update(re.findall(r'\[\s*"([a-z]+)",\s*(?:\w+\.path|"--)', text))
-        self.assertEqual(verbs, self.expected("verbs"))
+        self.assertEqual(verbs, self.expected("verbs") | {"adopt"})
+        self.assertIn('["adopt", "--instance", instance.path] '
+                      '+ BootMode.arguments(key: key, minimumRollback: minimumRollback)',
+                      " ".join(self.files["InstanceEngine"].split()))
         self.assertEqual(flags - verbs, self.expected("flags"))
         for flag in flags - verbs:
             values = re.findall(rf'"{flag}"\s*,\s*([^\s,\]]+)', text)
@@ -330,6 +333,10 @@ class SwiftSourceTests(unittest.TestCase):
                 if number == "80" and self.guarded:
                     words += re.findall(r'refusal\.status == 80,\s*refusal\.word\(of: "update"\) == "([\w-]+)"', update)
                 extra = entry.get("guardedWords", []) if self.guarded else []
+                if number == "81":
+                    recovery = state.split("enum InstanceRecovery:")[1].split("package init?")[0]
+                    self.assertCountEqual(re.findall(r"case (\w+)", recovery),
+                                          entry.get("lockedWords", ["replaced", "leftover"]))
                 self.assertEqual(set(words), set(entry["words"] + entry.get("updateWords", []) + extra))
             fixture = (ROOT / "Tests/UISmoke/instances.py").read_text()
             wipe = CONTRACT["exits"]["82"]
@@ -361,6 +368,8 @@ class SwiftSourceTests(unittest.TestCase):
         self.assertCountEqual(re.findall(r'\.damaged\(reason: "([\w-]+)"\)', self.files["InstanceText"]),
                               CONTRACT["state"]["reason"]["values"])
         self.assertIn('fields["clone"] != "no"', parser)
+        self.assertCountEqual(re.findall(r'\.damaged\(reason: "([\w-]+)"\)', state),
+                              CONTRACT["state"]["reason"].get("lockedValues", ["replaced-disks", "leftover-disks"]))
         for name, item in CONTRACT["state"].items():
             if item.get("type") in ("positive", "unsigned") and name not in ("current", "previous"):
                 minimum = int(item["type"] == "positive")

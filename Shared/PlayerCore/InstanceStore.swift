@@ -140,6 +140,27 @@ public struct InstanceEntry: Equatable, Sendable, Identifiable {
       ? id : String(short)
   }
 
+  /// Capture directory identities, never disk contents. Reject a switch
+  /// of disk folders while the person is reading the adoption question.
+  struct DiskFolder: Equatable, Sendable {
+    let device: dev_t
+    let inode: ino_t
+  }
+
+  func diskFolders() throws -> [String: DiskFolder] {
+    var result = [String: DiskFolder]()
+    for name in try FileManager.default.contentsOfDirectory(atPath: folder.path) {
+      guard name.hasPrefix("disks-"), let number = UInt64(name.dropFirst(6)),
+        name == "disks-" + String(number) else { continue }
+      var info = stat()
+      guard lstat(folder.appending(path: name).path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else {
+        throw PlayerError(InstanceText.changedFolders)
+      }
+      result[name] = DiskFolder(device: info.st_dev, inode: info.st_ino)
+    }
+    return result
+  }
+
   /// The menu can stay open while someone restores or replaces a folder.
   func stillPresent() -> Bool {
     var info = stat()

@@ -34,7 +34,6 @@ In **Android Runtime**, click **Manage Instances** to see when each folder was c
 
 When the engine reports that another process is using the instance, Emulatte waits to change its name, move its folder, install an update or go back. Choose **Check Again** after the other process finishes.
 
-
 To rename or remove the selected instance, use the buttons below the picker or the **Android** menu.
 
 - **Rename Instance…** changes the display name. Enter a different name. Adding or removing spaces alone doesn't count. A name can have up to 100 characters and 1,024 UTF-8 bytes. Some characters, such as emoji, take more space than others. If the name is too long, Emulatte asks for a shorter one and keeps the original. Older names over the limit are shortened at a character boundary for display and editing. Opening an instance leaves its saved name alone. Emulatte keeps up to 16 combining marks per character so a stack of accents can’t make a label impractically large. Line breaks become spaces. Emulatte keeps the joiners and emoji tags used in names and flags. It removes other formatting characters and control characters. A name needs at least one visible character. The picker and alerts shorten names longer than 40 characters with an ellipsis to leave room for the ID and buttons. Rename shows up to 100 characters within the byte limit. Two instances can share a name. The picker shows the first eight characters of each UUID, or the full UUID if those characters match.
@@ -147,6 +146,8 @@ State queries name the instance UUID. A passive read can see an update in progre
 | `pending` | Starts the new release and follows [the update](#an-update-that-waits) |
 | `old-layout` | Doesn't start. Offers to set the instance aside or to move it to the Trash, and shows what the folder holds before it moves anything. Return chooses **Show in Finder** in the removal alert. Click **Move to Trash** to remove the folder |
 | `new-layout` | Doesn't start. Says to update Emulatte |
+| `damaged reason=replaced-disks` or exit 81 `replaced` | The instance was copied, restored or changed outside Emulatte. Choose **Show in Finder** to inspect it. With an engine that lists `instance-adopt`, **Use This Android…** asks whether to accept the instance folder and its disk folders. Return shows the folder and Escape cancels. Click **Use This Android** only if you recognise this copy. The engine checks the disks and records the folders. Android stays stopped |
+| `damaged reason=leftover-disks` or exit 81 `leftover` | An interrupted update left a folder behind. Choose **Show in Finder**. Move only the leftover folder outside the instance, then choose **Check Again**. The engine doesn’t identify it by name. Leave the folders alone if you’re unsure |
 | `damaged` | Doesn't start. Says to restore the whole folder from a backup. Never offers removal as the repair. Setting aside stays on offer, which deletes nothing |
 | Another word | Doesn't start. Says to update Emulatte |
 

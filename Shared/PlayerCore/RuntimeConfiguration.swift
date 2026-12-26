@@ -274,7 +274,7 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
     guard !snapshot.inUse else { throw InstanceStore.engineBusy }
     if let message = InstanceText.cannotStart(snapshot.state.kind) {
       throw PlayerError(
-        message, damagedInstance: instance,
+        message, damagedInstance: InstanceRecovery(snapshot.state.kind) == nil ? instance : nil,
         offersRemoval: InstanceText.offersRemoval(snapshot.state.kind))
     }
     if let made = snapshot.state.boot,

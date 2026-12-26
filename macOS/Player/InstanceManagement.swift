@@ -34,6 +34,31 @@ extension LibraryModel {
     return field.stringValue
   }
 
+  func useThisAndroid() {
+    session.manageInstance { [self] entry, name in
+      let requested = session.settings
+      let (tools, adoption) = try await Task.detached(priority: .userInitiated) {
+        guard let tools = try requested.instanceTools() else { throw PlayerError("The engine is not configured.") }
+        return (tools, try tools.checkAdoption(entry))
+      }.value
+      guard session.settings == requested else { return }
+      let alert = NSAlert()
+      alert.alertStyle = .warning
+      alert.messageText = "Use \(name) with these disk folders?"
+      alert.informativeText = adoption.detail
+      alert.addActions(primary: "Show in Finder", destructive: "Use This Android")
+      let choice = alert.runModal()
+      if choice == .alertFirstButtonReturn { NSWorkspace.shared.activateFileViewerSelecting([entry.folder]) }
+      guard choice == .alertSecondButtonReturn, session.settings == requested else { return }
+      try await Task.detached(priority: .userInitiated) {
+        try tools.adopt(adoption)
+      }.value
+      guard session.settings == requested else { return }
+      session.error = nil
+      session.checkInstanceAgain()
+    }
+  }
+
   func removeInstance() { removeInstanceFromList(nil) }
 
   func removeInstanceFromList(_ row: InstanceEntry?) {
