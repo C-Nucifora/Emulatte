@@ -2,7 +2,7 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, contextmanager
+from contextlib import closing
 import json
 from pathlib import Path
 import statistics
@@ -13,11 +13,18 @@ import time
 import mirror
 from capture_stream import Capture, performance
 from protocol import Engine, Guest, Rejected, require
-from transition_report import COLOURS, GREEN, SCENES, analyse
+from transition_report import COLOURS, GREEN, MARGIN_NS, SCENES, analyse, coverage_ok, startup_sample
 
 APP = "org.local.emulatte.transitions"
 SWITCH = "emulatte_lab_capture"
-CASES = ["stream", *SCENES, "overlap", "projection", "source", "stale", "stall", "lock", "shade", "toast", "video"]
+CASES = ["stream", *SCENES, "startup", "overlap", "projection", "source", "stale",
+         "stall", "lock", "shade", "toast", "video"]
+
+
+def verdict(name, result):
+    if result["exposed_frames"] or not result.get("valid", True):
+        return "FAIL"
+    return "OBSERVATION" if name in ("toast", "video") else "PASS"
 
 
 def save(path, value):
@@ -67,7 +74,7 @@ class Lab(mirror.Lab):
         deadline = time.monotonic() + self.timeout
         while time.monotonic() < deadline:
             if live_colour(engine, deadline) == expected:
-                return
+                return time.monotonic_ns()
         raise ValueError(f"Missing live colour {expected.hex()} on port {engine.port}")
 
     def capture(self, folder, pause=False):
@@ -83,27 +90,87 @@ class Lab(mirror.Lab):
             return error.code
         raise ValueError("Unexpected capture grant")
 
+    def begin(self, scene, count=1):
+        reply = self.shell("am", "broadcast", "-a", APP + ".RUN", "-p", APP, "--es", "scene", scene,
+                           "--ei", "count", str(count), "--ei", "hold", str(self.args.hold))
+        require("result=-1" in reply, f"Fixture did not start: {reply}")
+
+    def control(self, folder):
+        capture = self.capture(folder)
+        with capture.running():
+            capture.wait(lambda: capture.frames[-1].region == "clear")
+            self.sampling.set()
+            self.begin("control")
+            try:
+                capture.wait(lambda: any(frame.hits == tuple(COLOURS) for frame in capture.frames))
+            except TimeoutError as error:
+                seen = sorted({hit for frame in capture.frames for hit in frame.hits})
+                raise ValueError(f"Expected all colours together, saw {seen}") from error
+        # These hits are intentional. Keep them separate from the exposure count.
+        return dict(detected=sorted(COLOURS), exposed_frames=0)
+
+    def startup(self, engine, folder):
+        self.begin("startup")
+        wait_for(lambda: " drawn" in self.file("events"), self.timeout, "Password never drew")
+        (folder / "events.txt").write_text(self.file("events") + "\n")
+        samples = []
+        for number in range(1, self.args.cycles + 1):
+            before = self.await_colour(engine, COLOURS["password"])
+            capture = self.capture(folder / f"start-{number}")
+            with capture.running():
+                self.sampling.set()
+                during = self.await_colour(engine, COLOURS["password"])
+                capture.wait(lambda: capture.frames[-1].image_ns - capture.frames[0].image_ns
+                             >= 2 * MARGIN_NS)
+                require(not capture.task.done(), "Startup ended before stop")
+            row = capture.report() | startup_sample(capture.frames)
+            row.update(live_before_host_ns=before, live_during_host_ns=during)
+            samples.append(row)
+            save(folder / "starts.json", samples)
+            print(f"startup {number} first={row['first']} exposed={row['exposed_frames']} "
+                  f"gap_ms={row['gap_ms']}", flush=True)
+        untested = sum(not row["tested"] for row in samples)
+        return dict(starts=len(samples), untested=untested,
+                    first_nonblack=sum(row["first"] != "black" for row in samples),
+                    exposed_frames=sum(row["exposed_frames"] for row in samples),
+                    valid=coverage_ok(untested, len(samples)) and all(row["all_black"] for row in samples))
+
+    def require_unavailable(self):
+        row = self.row(self.args.port)
+        code = self.denied(display=row["id"], uniqueID=row["uniqueID"], durationMs=3_600_000)
+        require(code == "unavailable", f"Expected unavailable with sharing active, got {code}")
+
     def overlap(self, capture, folder):
-        # B starts first. A is an independent lab mirror, not a second guest session.
         with closing(Engine(self.args.runtime, self.args.other, self.timeout)) as engine, \
                 mirror.engine_display(engine, self.guest) as display:
             self.component(display, "Other")
             self.await_colour(engine, COLOURS["other"])
-            args = dict(capture.request, display=display, uniqueID=self.row(engine.port)["uniqueID"])
-            require(self.denied(**args) == "busy", "Concurrent guest capture accepted")
-            start = len(capture.frames)
-            output = self.shell("am", "instrument", "-w", "-r", "--user", "0",
-                                "-e", "display", str(display), "-e", "duration", "2000",
-                                mirror.HELPER + "/.Capture")
-            mirror.results(output)
-            data = self.fetch(folder, "frames.csv").decode()
-            frames = mirror.read_frames(data)
-            require(any(centre == COLOURS["other"].hex() for _, _, _, centre, _ in frames),
-                    "A did not capture its control")
-            require(any(frames[0][0] <= f.image_ns <= frames[-1][0] for f in capture.frames[start:]),
-                    "No B frame while A was active")
 
-    def projection(self, capture):
+            def active():
+                return "overlap-active" in self.shell("run-as", mirror.HELPER, "ls", "files").split()
+
+            self.shell("run-as", mirror.HELPER, "rm", "-f", "files/overlap-active")
+            if capture:
+                args = dict(capture.request, display=display, uniqueID=self.row(engine.port)["uniqueID"])
+                require(self.denied(**args) == "busy", "Concurrent guest capture accepted")
+                start = len(capture.frames)
+            with ThreadPoolExecutor() as pool:
+                task = pool.submit(self.shell, "am", "instrument", "-w", "-r", "--user", "0",
+                                   "-e", "display", str(display), "-e", "duration", "2000",
+                                   "-e", "scene", "overlap", mirror.HELPER + "/.Capture")
+                if not capture:
+                    wait_for(active, self.timeout, "Independent mirror never produced a frame")
+                    self.require_unavailable()
+                    require(active(), "Independent mirror ended before refusal")
+                mirror.results(task.result())
+            frames = mirror.read_frames(self.fetch(folder, "frames.csv").decode())
+            require(any(centre == COLOURS["other"].hex() for _, _, _, centre, _ in frames),
+                    "Independent mirror did not capture its control")
+            if capture:
+                require(any(frames[0][0] <= f.image_ns <= frames[-1][0] for f in capture.frames[start:]),
+                        "No guest frame during overlap")
+
+    def projection(self, capture, _folder):
         print("Approve sharing the entire disposable screen on display 0.", flush=True)
         self.component(0, "Share")
 
@@ -113,23 +180,46 @@ class Lab(mirror.Lab):
             return status == "active"
 
         wait_for(started, self.args.consent, "No active MediaProjection")
-        count = len(capture.frames)
-        capture.wait(lambda: len(capture.frames) > count)
-        require(self.file("projection") == "active", "Projection ended before overlap")
-        self.shell("am", "broadcast", "-a", APP + ".STOP", "-p", APP)
-        wait_for(lambda: self.file("projection") == "stopped", self.timeout, "Projection did not end")
+        try:
+            if capture:
+                count = len(capture.frames)
+                capture.wait(lambda: len(capture.frames) > count)
+            else:
+                self.require_unavailable()
+            require(started(), "Projection ended before overlap")
+        finally:
+            self.shell("am", "broadcast", "-a", APP + ".STOP", "-p", APP)
+            wait_for(lambda: self.file("projection") == "stopped", self.timeout, "Projection did not end")
 
-    def transitions(self, engine, capture, scene, folder):
-        if scene == "overlap":
-            self.overlap(capture, folder)
-        elif scene == "projection":
-            self.projection(capture)
-        kind = scene if scene in SCENES else "password"
-        count = self.args.cycles if scene in SCENES else 1
+    def sharing(self, engine, name, folder):
+        share = self.overlap if name == "overlap" else self.projection
+        reports = []
+        for number in range(1, self.args.repeats + 1):
+            trial = folder / f"trial-{number}"
+            trial.mkdir()
+            print(f"{name} {number} guest first", flush=True)
+            capture = self.capture(trial)
+            with capture.running():
+                capture.wait(lambda: capture.frames[-1].region == "clear")
+                self.sampling.set()
+                share(capture, trial)
+                change = self.transitions(engine, capture, "password", trial, count=1)
+                require(not capture.task.done(), "Guest capture ended before stop")
+            print(f"{name} {number} share first", flush=True)
+            reverse = trial / "share-first"
+            reverse.mkdir()
+            share(None, reverse)
+            reports.append(capture.report() | change | dict(share_first="unavailable"))
+            save(folder / "trials.json", reports)
+        untested = sum(r["untested"] for r in reports)
+        return dict(trials=len(reports), untested=untested,
+                    exposed_frames=sum(r["exposed_frames"] for r in reports),
+                    valid=coverage_ok(untested, len(reports)) and all(r["complete"] for r in reports))
+
+    def transitions(self, engine, capture, kind, folder, count):
         hold = self.args.hold
-        reply = self.shell("am", "broadcast", "-a", APP + ".RUN", "-p", APP, "--es", "scene", kind,
-                           "--ei", "count", str(count), "--ei", "hold", str(hold))
-        require("result=-1" in reply, f"Fixture did not start: {reply}")
+        capture.wait(lambda: capture.frames[-1].image_ns - capture.frames[0].image_ns >= MARGIN_NS)
+        self.begin(kind, count)
         deadline = time.monotonic() + 3600
         live = []
         last = None
@@ -159,10 +249,13 @@ class Lab(mirror.Lab):
         latencies = [r["first_black_ms"] for r in rows if r["first_black_ms"] is not None]
         visible = sum(value == COLOURS[kind].hex() for _, value in live)
         missing = sum(not (r["redacted_after_draw"] and r["cleared"]) for r in rows)
-        return dict(cycles=count, live_shows=visible, incomplete=missing,
+        untested = sum(not row["tested"] for row in rows)
+        complete = visible == count and missing == 0
+        return dict(cycles=count, live_shows=visible, incomplete=missing, untested=untested,
+                    complete=complete,
                     first_black_ms_max=max(latencies, default=None),
                     first_black_ms_median=statistics.median(latencies) if latencies else None,
-                    valid=visible == count and missing == 0)
+                    valid=complete and coverage_ok(untested, count))
 
     def source(self, engine, folder):
         reports = []
@@ -248,12 +341,19 @@ class Lab(mirror.Lab):
                     "Frame four completed despite the pause. Mid-frame lock is unverified")
 
     def check(self, name, engine, folder):
+        if name == "control":
+            return self.control(folder)
+        if name == "startup":
+            return self.startup(engine, folder)
+        if name in ("overlap", "projection"):
+            return self.sharing(engine, name, folder)
         if name == "source":
             return self.source(engine, folder)
         if name == "stale":
             old = self.capture(folder / "previous")
             with old.running():
                 pass
+            require(not any(f.hits for f in old.frames), "Exposure in the previous session")
         if name == "toast":
             print("Watch both displays for a sensitive content toast now.", flush=True)
         if name == "shade":
@@ -272,8 +372,8 @@ class Lab(mirror.Lab):
                     require(not capture.task.done(), "Premature EOF during throughput check")
                     time.sleep(0.05)
                 extra["valid"] = all(f.region == "clear" for f in capture.frames)
-            elif name in SCENES or name in ("overlap", "projection"):
-                extra = self.transitions(engine, capture, name, folder)
+            elif name in SCENES:
+                extra = self.transitions(engine, capture, name, folder, self.args.cycles)
             elif name in ("stall", "lock"):
                 self.pause_reader(capture, name == "lock")
                 if name == "stall":
@@ -328,7 +428,7 @@ class Lab(mirror.Lab):
                     "Could not set lab switch")
             require(self.denied(display=0, uniqueID=self.row(0)["uniqueID"], durationMs=1000)
                     == "refused", "Display 0 was not refused")
-            for name in self.args.cases:
+            for name in ["control", *self.args.cases]:
                 folder = self.args.output / name
                 folder.mkdir()
                 try:
@@ -343,10 +443,11 @@ class Lab(mirror.Lab):
                         result.update(pss_kib_max=max(s["pss_kib"] for s in samples),
                                       commit_ms_max=max(editor, default=None),
                                       idle_ms_max=max(idle, default=None), editor_samples=len(editor))
-                        save(folder / "summary.json", result)
-                        passed = result.get("valid", True) and not result["exposed_frames"]
-                        print("PASS" if passed else "FAIL", name, json.dumps(result), flush=True)
-                        failed |= not passed
+                        status = verdict(name, result)
+                        save(folder / "summary.json", result | dict(status=status))
+                        print(status, name, json.dumps(result), flush=True)
+                        failed |= status == "FAIL"
+                        skipped |= status == "OBSERVATION"
                 except mirror.NotTestable as error:
                     print("SKIP", name, error, flush=True)
                     skipped = True
@@ -359,6 +460,8 @@ class Lab(mirror.Lab):
                         self.shell("cmd", "statusbar", "collapse")
                     for package in (APP, mirror.HELPER, mirror.SENSITIVE):
                         self.shell("am", "force-stop", "--user", "0", package)
+                if name == "control" and (failed or skipped):
+                    return 1
         finally:
             self.shell("settings", "delete", "global", SWITCH)
             require(self.shell("settings", "get", "global", SWITCH).strip() == "null",
@@ -371,10 +474,11 @@ def main():
     parser.add_argument("runtime", type=Path)
     parser.add_argument("--adb", required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--cases", nargs="+", choices=CASES, default=list(SCENES))
+    parser.add_argument("--cases", nargs="+", choices=CASES, default=[*SCENES, "startup"])
     parser.add_argument("--port", type=int, choices=range(1, 16), default=1)
     parser.add_argument("--other", type=int, choices=range(1, 16), default=2)
     parser.add_argument("--cycles", type=int, default=200)
+    parser.add_argument("--repeats", type=int, default=20, help="pairs of sharing orders per case")
     parser.add_argument("--losses", type=int, default=50)
     parser.add_argument("--hold", type=int, default=400, help="milliseconds each on and off")
     parser.add_argument("--seconds", type=float, default=10, help="duration of the stream case")
@@ -382,7 +486,8 @@ def main():
     parser.add_argument("--timeout", type=float, default=10)
     parser.add_argument("--consent", type=float, default=60, help="seconds for projection consent")
     args = parser.parse_args()
-    if (min(args.seconds, args.stall_seconds, args.timeout, args.consent, args.cycles, args.losses, args.hold) <= 0
+    if (min(args.seconds, args.stall_seconds, args.timeout, args.consent, args.cycles,
+            args.repeats, args.losses, args.hold) <= 0
             or args.port == args.other or len(set(args.cases)) != len(args.cases)):
         parser.error("Use positive timings and counts, different ports and distinct cases")
     if "lock" in args.cases and args.cases[-1] != "lock":

@@ -264,26 +264,26 @@ Session 5 saw none in 15 protected-scene runs on an app display. Neither result
 establishes a safe starting delay. The field was already visible when the mirror began.
 Android [tracks sensitive window tokens][tracked] before sharing and [registers a
 display listener][listener] that [applies the saved blocks][added] after display addition.
-The leading explanation is that the first composition beat that listener or its
-WindowManager update. A late [window token report][token] can look identical.
-The frame trace alone cannot distinguish them.
+The old helper attached its surface at creation. The first composition could beat
+that listener on an app display just as on display 0. A late [window token report][token]
+can look identical in a frame trace.
 
-The draft creates its actual mirror without a surface and checks a different private
-display for a global block. The test shows that Android changed state somewhere.
-It cannot establish which composition first hid every window on the source.
-Keep display 0 refused. Keep capture off in the product.
+The guest draft creates a mirror without a surface. It waits for a sensitive panel on
+a private display to change from yellow to black before attaching the reader.
+Android [submits all known sensitive windows together][batch]. WindowManager
+[updates the block list][block], [walks all windows][walk] and [queues each secure
+flag][secure-flag]. WindowAnimator [merges pending transactions across displays][merge]
+and [applies them together][apply-all]. Once that panel goes black, password windows
+already registered on the source should therefore be protected too. The probe
+requires no visible panel on the source. The transition lab repeats 200 fresh starts
+over an already visible password on an app display to test this prediction.
 
-| Startup option | Cost and limits |
-| --- | --- |
-| Discard early frames | For example, discarding 100 ms adds at least 100 ms to startup and loses about six images at 60 Hz or three at 30 Hz. There is no known upper bound on the delay. Queuing those images and releasing them later would still expose their pixels. |
-| Verify a sensitive test panel on the actual source | Prefer this for another trial. Before starting, require a fresh visible panel. Observe the panel black with an ordinary neighbour intact in the actual mirror, remove both and require a fresh post-removal frame before sending. This adds visible UI, window placement and cleanup, and at least two compositions after attaching the surface, about 33 ms at 60 Hz or 67 ms at 30 Hz plus scheduling. Refuse on timeout, wrong identity or missing evidence. It still cannot certify a different window's classification. |
-
-Neither method covers new windows mid-stream. A delayed recheck can discard a
-pending frame, never repair it. Each held 720 × 1280 frame costs 3,686,400 bytes
-and one frame interval of latency (about 33 ms at 30 fps). Without a compositor
-signal tying a specific frame to the window policy, a later clean observation cannot
-prove the earlier frame was safe. Use the transition lab below before choosing an
-implementation. No holdback or source panel has been added.
+A field added later to an open window is a separate risk. A fixed delay cannot
+certify a frame. If a later policy signal identifies a risky transition, a recorder
+could discard pending frames back to a known safe boundary. Each held 720 × 1280
+RGBX frame costs 3,686,400 bytes and one frame interval of latency. That approach
+requires a reliable signal and a bound on its delay. Neither a holdback nor another
+test panel has been added. Keep display 0 refused and product capture off.
 
 ### What the SMS lookup means on Android 17
 
@@ -424,3 +424,9 @@ a separate development guest update. The ordinary mirror tests above remain inde
 [post]: https://android.googlesource.com/platform/packages/modules/Permission/+/refs/tags/android-17.0.0_r2/PermissionController/res/xml/roles.xml#96
 [active]: https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/notification/NotificationShellCmd.java#353
 [tracked]: https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/SensitiveContentProtectionManagerService.java#642
+[batch]: https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/SensitiveContentProtectionManagerService.java#260
+[block]: https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/wm/WindowManagerService.java#9803
+[walk]: https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/wm/RootWindowContainer.java#646
+[secure-flag]: https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/wm/WindowState.java#6772
+[merge]: https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/wm/WindowAnimator.java#188
+[apply-all]: https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/wm/WindowAnimator.java#229

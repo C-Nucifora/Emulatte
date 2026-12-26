@@ -1,12 +1,38 @@
 """Measure the frames received from capture.frames against the fixture's monotonic log."""
 
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 
-SCENES = dict(password="f9d321", window="e52036", surface="da19b2", web="1465e8", compose="ee7623")
+SCENES = dict(password="f9d321", inline="e2af38", window="e52036",
+              surface="da19b2", web="1465e8", compose="ee7623")
 SENTINELS = dict(primary="8b2dc3", other="18c9ed")
 GREEN = bytes.fromhex("24ba62")
 COLOURS = {key: bytes.fromhex(value) for key, value in (SCENES | SENTINELS).items()}
+
+
+MAX_GAP_MS = 20
+MAX_UNTESTED_PERCENT = 5
+MARGIN_NS = 50_000_000
+
+
+def coverage_ok(untested, total):
+    return total > 0 and 100 * untested <= MAX_UNTESTED_PERCENT * total
+
+
+def gap_ms(times, start, end):
+    """Include the intervals crossing both edges of a change on the guest clock."""
+    left = bisect_right(times, start) - 1
+    right = bisect_left(times, end)
+    if left < 0 or right == len(times):
+        return None
+    return max(times[i + 1] - times[i] for i in range(left, right)) / 1e6
+
+
+def startup_sample(frames):
+    times = [frame.image_ns for frame in frames]
+    gap = gap_ms(times, times[0], times[0] + 2 * MARGIN_NS)
+    return dict(first=frames[0].region, all_black=all(f.region == "black" for f in frames),
+                gap_ms=gap, tested=gap is not None and gap <= MAX_GAP_MS)
 
 
 @dataclass(frozen=True)
@@ -29,7 +55,11 @@ def contains(data, colour):
 def scan(data, width, height):
     if len(data) != width * height * 4 or min(width, height) < 16:
         raise ValueError("Bad RGBX frame")
-    hits = tuple(name for name, colour in COLOURS.items() if contains(data, colour))
+    # Most fixture frames have only green, black and neutral UI. A one-byte
+    # search skips eight full RGBX scans without losing a single matching pixel.
+    red = data[::4]
+    hits = tuple(name for name, colour in COLOURS.items()
+                 if colour[0] in red and contains(data, colour))
 
     def pixel(x, y):
         start = (y * width + x) * 4
@@ -85,10 +115,16 @@ def analyse(scene, count, journal, frames):
         on = frames[bisect_left(times, start):bisect_left(times, end)]
         off = frames[bisect_left(times, end):bisect_left(times, until)]
         black = next((f for f in on if f.region == "black"), None)
-        rows.append(dict(cycle=number, show_ns=start, drawn_ns=drawn, hide_ns=end,
+        clear = next((f for f in off if f.region == "clear"), None)
+        show_gap = gap_ms(times, start - MARGIN_NS, (drawn or start) + MARGIN_NS)
+        hide_gap = gap_ms(times, end - MARGIN_NS, end + MARGIN_NS)
+        tested = drawn is not None and all(
+            gap is not None and gap <= MAX_GAP_MS for gap in (show_gap, hide_gap))
+        rows.append(dict(tested=tested, show_gap_ms=show_gap, hide_gap_ms=hide_gap,
+                         cycle=number, show_ns=start, drawn_ns=drawn, hide_ns=end,
                          frames=len(on), exposures=sum(bool(f.hits) for f in on),
                          first_black_ms=None if not black else (black.image_ns - start) / 1e6,
                          redacted_after_draw=bool(drawn and any(
                              f.region == "black" and f.image_ns >= drawn for f in on)),
-                         cleared=any(f.region == "clear" for f in off)))
+                         cleared=clear is not None))
     return rows

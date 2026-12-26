@@ -101,6 +101,7 @@ public final class Capture extends Instrumentation {
         int width = metrics.widthPixels;
         int height = metrics.heightPixels;
         Frames frames = new Frames(width, height, shade);
+        File active = new File(context.getFilesDir(), "overlap-active");
         Shade check = null;
         if (shade) {
             check = new Shade(getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES),
@@ -140,9 +141,13 @@ public final class Capture extends Instrumentation {
                         frames.copy(image);
                     }
                     frames.add(timestamp, acquired);
+                    if ("overlap".equals(scene) && frames.count == 1 && !active.createNewFile()) {
+                        throw new IOException("Stale overlap marker");
+                    }
                 }
                 if (shade) result.putString("during", check.await("public"));
             } finally {
+                if ("overlap".equals(scene)) active.delete();
                 mirror.release();
             }
         }

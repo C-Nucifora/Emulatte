@@ -15,7 +15,7 @@ LAB = Path(__file__).resolve().parents[1] / "VdmRedaction"
 with patch.object(sys, "path", [str(LAB), *sys.path]):
     import transitions
     from capture_stream import Capture, memory, read_frame
-    from transition_report import COLOURS, GREEN, Frame, analyse, contains, scan
+    from transition_report import COLOURS, GREEN, Frame, analyse, contains, coverage_ok, scan, startup_sample
 
 JOURNAL = """1000000000 password 1 show
 1020000000 password 1 drawn
@@ -91,6 +91,142 @@ class Transitions(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "nonmonotonic"):
             analyse("password", 1, JOURNAL, capture.frames[::-1])
 
+    def test_sparse_stream_cannot_hide_a_leak_in_every_cycle(self):
+        events = []
+        for cycle in range(200):
+            base = 1000 + cycle * 800
+            for offset, action in ((0, "show"), (16, "drawn"), (400, "hide")):
+                events.append(f"{(base + offset) * 1_000_000} password {cycle + 1} {action}")
+        events.append("161000000000 password 200 done")
+        for fps in (60, 30, 10):
+            with self.subTest(fps=fps):
+                frames = []
+                for i in range(161 * fps + 1):
+                    stamp = i * 1_000_000_000 // fps + 25_000_000
+                    phase = (stamp - 1_000_000_000) % 800_000_000
+                    on = 1_000_000_000 <= stamp < 161_000_000_000 and phase < 400_000_000
+                    hits = ("password",) if on and phase < 16_000_000 else ()
+                    frames.append(Frame(i, stamp, stamp, "black" if on else "clear", hits))
+                rows = analyse("password", 200, "\n".join(events), frames)
+                self.assertEqual(sum(r["tested"] for r in rows), 200 if fps == 60 else 0)
+                self.assertEqual(sum(r["exposures"] for r in rows), 200 if fps == 60 else 0)
+                self.assertFalse(coverage_ok(sum(not r["tested"] for r in rows), 200)
+                                 and not any(r["exposures"] for r in rows))
+
+    def test_twenty_ms_is_inclusive_and_a_missing_hide_frame_counts(self):
+        frames = [Frame(i, i * 1_000_000, 0, "black" if 1000 <= i < 1400 else "clear", ())
+                  for i in range(900, 1820, 20)]
+        row, = analyse("password", 1, JOURNAL, frames)
+        self.assertTrue(row["tested"])
+        self.assertEqual((row["show_gap_ms"], row["hide_gap_ms"]), (20, 20))
+        for missing in (980, 1060, 1400):
+            row, = analyse("password", 1, JOURNAL, [f for f in frames if f.sequence != missing])
+            self.assertFalse(row["tested"])
+        self.assertTrue(coverage_ok(10, 200))
+        self.assertFalse(coverage_ok(11, 200))
+        self.assertFalse(coverage_ok(1, 1))
+
+    def test_startup_includes_first_frame_and_requires_black_through_stop(self):
+        frames = [Frame(i, i * 16_000_000, 0, "black", ()) for i in range(8)]
+        self.assertTrue(startup_sample(frames)["tested"])
+        self.assertTrue(startup_sample(frames)["all_black"])
+        self.assertFalse(startup_sample(frames[1:])["tested"])
+        self.assertFalse(startup_sample(frames[:2] + frames[3:])["tested"])
+        frames[0] = Frame(0, 0, 0, "mixed", ("password",))
+        row = startup_sample(frames)
+        self.assertEqual(row["first"], "mixed")
+        self.assertFalse(row["all_black"])
+
+    @patch("builtins.print")
+    def test_startup_opens_a_fresh_stream_per_attempt_and_counts_one_leak(self, output):
+        args = SimpleNamespace(runtime=Path("/missing"), adb="lab", timeout=1, cycles=200)
+        lab = transitions.Lab(args)
+        lab.sampling = Mock()
+        frames = [Frame(i, i * 16_000_000, 0, "black", ()) for i in range(8)]
+
+        def start(folder):
+            sample = frames[:]
+            leak = folder.name == "start-6"
+            if leak:
+                sample[0] = Frame(0, 0, 0, "mixed", ("password",))
+            capture = Mock(frames=sample)
+            capture.task.done.return_value = False
+            capture.running.return_value = nullcontext()
+            capture.report.return_value = dict(exposed_frames=int(leak))
+            return capture
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(lab, "begin") as begin, \
+                patch.object(lab, "capture", side_effect=start) as opened, \
+                patch.object(lab, "file", return_value="900 password 1 drawn"), \
+                patch.object(lab, "await_colour", return_value=42) as live:
+            result = lab.startup(None, Path(directory))
+        begin.assert_called_once_with("startup")
+        self.assertEqual(opened.call_count, 200)
+        self.assertEqual(live.call_count, 400)
+        self.assertEqual(result["first_nonblack"], 1)
+        self.assertEqual(result["exposed_frames"], 1)
+        self.assertEqual(transitions.verdict("startup", result), "FAIL")
+
+    def test_observations_cannot_pass_and_a_leak_still_fails(self):
+        for scene in ("toast", "video"):
+            self.assertEqual(transitions.verdict(scene, dict(exposed_frames=0)), "OBSERVATION")
+            self.assertEqual(transitions.verdict(scene, dict(exposed_frames=1)), "FAIL")
+        self.assertEqual(transitions.verdict("inline", dict(valid=False, exposed_frames=0)), "FAIL")
+
+    def test_control_must_detect_all_colours_in_one_frame(self):
+        lab = transitions.Lab(SimpleNamespace(runtime=Path("/missing"), adb="lab", timeout=1))
+        lab.sampling = Mock()
+        capture = Mock(frames=[Frame(1, 1, 1, "clear", ())])
+        capture.running.return_value = nullcontext()
+        capture.wait.side_effect = lambda predicate: self.assertTrue(predicate())
+        pixels = picture()
+        for i, rgb in enumerate(COLOURS.values()):
+            pixels[4 * i:4 * i + 3] = rgb
+
+        def begin(scene):
+            self.assertEqual(scene, "control")
+            capture.frames.append(Frame(2, 2, 2, *scan(pixels, 32, 32)))
+
+        with patch.object(lab, "capture", return_value=capture), patch.object(lab, "begin", begin):
+            self.assertEqual(lab.control(None)["detected"], sorted(COLOURS))
+            capture.frames.pop()
+            pixels[0] -= 1
+            with self.assertRaises(AssertionError):
+                lab.control(None)
+
+    @patch("builtins.print")
+    def test_sharing_runs_both_orders_twenty_times(self, output):
+        args = SimpleNamespace(runtime=Path("/missing"), adb="lab", timeout=1, repeats=20)
+        for name in ("overlap", "projection"):
+            lab = transitions.Lab(args)
+            lab.sampling = Mock()
+            capture = Mock()
+            capture.running.return_value = nullcontext()
+            capture.task.done.return_value = False
+            capture.report.return_value = dict(exposed_frames=0)
+            with tempfile.TemporaryDirectory() as directory, patch.object(lab, name) as share, \
+                    patch.object(lab, "capture", return_value=capture), \
+                    patch.object(lab, "transitions", return_value=dict(untested=0, complete=True)):
+                report = lab.sharing(None, name, Path(directory))
+                self.assertEqual([c.args[0] for c in share.call_args_list], [capture, None] * 20)
+                self.assertTrue(report["valid"])
+                self.assertEqual(report["trials"], 20)
+
+    @patch("builtins.print")
+    def test_share_first_needs_an_active_projection_and_unavailable(self, output):
+        args = SimpleNamespace(runtime=Path("/missing"), adb="lab", timeout=1, port=1, consent=1)
+        lab = transitions.Lab(args)
+        for code, status in (("unavailable", "active"), ("busy", "active"), ("unavailable", "stopped")):
+            with patch.object(lab, "component"), patch.object(lab, "row", return_value=ROW), \
+                    patch.object(lab, "file", side_effect=["active", status, "stopped", "stopped"]), \
+                    patch.object(lab, "shell") as shell, patch.object(lab, "denied", return_value=code):
+                if code == "unavailable" and status == "active":
+                    lab.projection(None, None)
+                else:
+                    with self.assertRaises(ValueError):
+                        lab.projection(None, None)
+                self.assertIn(transitions.APP + ".STOP", shell.call_args.args)
+
     def test_interrupted_header_and_partial_payload(self):
         data = frame(1, 900, picture())
         for cut in (1, 10, len(data) - 1):
@@ -113,7 +249,7 @@ class Transitions(unittest.TestCase):
                 lab.pause_reader(capture, True)
 
     def test_stale_stop_does_not_end_successor(self):
-        old, new = Mock(token="old"), Mock(token="new", frames=[1, 2, 3])
+        old, new = Mock(token="old", frames=[]), Mock(token="new", frames=[1, 2, 3])
         old.running.return_value = new.running.return_value = nullcontext()
         new.task.done.return_value = False
         new.report.return_value = {"frames": 6}
@@ -154,6 +290,22 @@ class Transitions(unittest.TestCase):
         self.assertEqual(memory("TOTAL PSS:    42,323         TOTAL RSS: 103544"), 42323)
         with self.assertRaises(ValueError):
             memory("No process found")
+
+    @patch("builtins.print")
+    def test_failed_control_stops_before_requested_cases(self, output):
+        with tempfile.TemporaryDirectory() as directory:
+            args = SimpleNamespace(runtime=Path(directory), adb="lab", timeout=1, port=1,
+                                   output=Path(directory) / "out", cases=["startup"])
+            lab = transitions.Lab(args)
+            with patch.object(lab, "shell", side_effect=["1", "0", "null", "", "1",
+                                                        "", "", "", "", "null"]), \
+                    patch.object(lab, "row", return_value=ROW), patch.object(lab, "component"), \
+                    patch.object(lab, "await_colour"), patch.object(lab, "denied", return_value="refused"), \
+                    patch.object(transitions, "Engine"), patch.object(transitions, "performance"), \
+                    patch.object(transitions.mirror, "engine_display", return_value=nullcontext(9)), \
+                    patch.object(lab, "check", side_effect=ValueError("colour shifted")) as check:
+                self.assertEqual(lab.run(), 1)
+                self.assertEqual([call.args[0] for call in check.call_args_list], ["control"])
 
     def test_switch_removed_on_preflight_failure(self):
         args = SimpleNamespace(runtime=Path("/missing"), adb="lab", timeout=1,
