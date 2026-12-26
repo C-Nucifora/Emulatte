@@ -24,7 +24,7 @@ def install_profile(folder, package):
     return file
 
 
-def exercise_input(tool, wait, events, texts, running, guest, launch, window, width, height, profile):
+def exercise_input(tool, wait, events, texts, running, guest, launch, window, width, height, profile, output):
     port = launch["port"]
     lift = f"touch {port}"
     driver = running["input"]
@@ -533,11 +533,20 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
                 and points["Lime"] == [left, bottom]):
             return points
 
-    points = wait("Games and Other each have two tiles", grouped_rows, requires=(
-        ("Library window has keyboard focus", library_focused),
-        ("Applications is the only library window", applications_page),
-        ("Apple, Berry, Lime and Plum buttons are visible", lambda: visible_apps() == apps),
-    ))
+    try:
+        points = wait("Games and Other each have two tiles", grouped_rows, requires=(
+            ("Library window has keyboard focus", library_focused),
+            ("Applications is the only library window", applications_page),
+            ("Apple, Berry, Lime and Plum buttons are visible", lambda: visible_apps() == apps),
+        ))
+    finally:
+        # Learn how SwiftUI exposes the group headers, even on a grid timeout.
+        try:
+            elements = tool("library-elements", manager)
+            print("Applications accessibility elements", elements)
+            (output / "library-elements.json").write_text(elements + "\n", encoding="utf-8")
+        except (OSError, subprocess.SubprocessError, obs.Unavailable) as error:
+            print("Cannot record Applications accessibility elements", error)
     lime = tuple(points["Lime"])
     wait("Lime at the start of Other",
          lambda: hid("button-point", manager, "Lime") == f"{lime[0]} {lime[1]}")
