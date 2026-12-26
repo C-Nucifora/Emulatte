@@ -5,7 +5,10 @@ package org.local.emulatte.guest;
  * Has no Android types.
  */
 final class A11ySchedule {
-    /** The least time from the end of one snapshot to the start of the next. */
+    /**
+     * The least time from the end of one snapshot to the start of the next. It folds a burst of
+     * events into one read and keeps a display to ten reads a second.
+     */
     static final long INTERVAL_MS = 100;
     /**
      * Android sends no event when an animation moves a view, so the bounds it cached can be wrong.

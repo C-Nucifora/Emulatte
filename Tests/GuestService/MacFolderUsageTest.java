@@ -33,10 +33,11 @@ final class MacFolderUsageTest {
         equal(191, GuestLimits.folderHandles((192 << 20) - 1));
         equal(192, GuestLimits.folderHandles((193 << 20) - 1));
         equal(193, GuestLimits.folderHandles(193 << 20));
-        equal(0, GuestLimits.folderHandles(1 << 20 >> 1));
+        equal(0, GuestLimits.folderHandles(1 << 19));
         // A runtime without a limit reports this.
         equal(Integer.MAX_VALUE, GuestLimits.folderHandles(Long.MAX_VALUE));
-        equal(GuestLimits.folderHandles(Runtime.getRuntime().maxMemory()), GuestLimits.FOLDER_HANDLES);
+        equal(GuestLimits.folderHandles(Runtime.getRuntime().maxMemory()),
+                GuestLimits.FOLDER_HANDLES);
     }
 
     private static void twoApps() {

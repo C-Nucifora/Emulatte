@@ -25,6 +25,7 @@ import java.nio.ByteBuffer;
 /** A single diagnostics connection owns the callback it gives to LogActivity. */
 final class DiagnosticLog extends Binder {
     private static final String READER = "org.local.emulatte.logreader";
+    /** The Mac accepts no more and keeps no more of any log in its bundle. */
     private static final int LIMIT = 512 * 1024;
     private static final int CHUNK = 32 * 1024;
     private static final String OK = "{\"v\":1,\"ok\":true}";

@@ -20,7 +20,10 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BooleanSupplier;
 
-/** The Mac opens the connection. Android then sends one file operation at a time. */
+/**
+ * The Mac opens the connection. Android then sends one file operation at a time. Replies carry no
+ * ID, so overlapping operations could hand one app's data to another.
+ */
 final class MacFolderSession {
     record Entry(String id, String name, boolean directory, long size, long modified,
             boolean writable) {}
