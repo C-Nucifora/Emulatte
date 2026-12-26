@@ -76,14 +76,14 @@ public struct InstanceEngine: Sendable {
     }
   }
 
-  func removalState(of instance: URL) throws -> InstanceState {
+  func removalState(of instance: URL, features: Set<String>) throws -> InstanceState {
     let result: Output
     do {
       result = try run(["state", "--instance", instance.path], timeout: Self.stateTimeout)
     } catch {
       throw PlayerError(InstanceText.cannotCheckRemoval)
     }
-    return try InstanceState.forRemoval(result)
+    return try InstanceState.forRemoval(result, features: features)
   }
 
   /// Makes the update. Nil means that it waits now. Whatever comes back, and
