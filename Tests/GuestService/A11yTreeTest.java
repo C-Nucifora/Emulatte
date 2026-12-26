@@ -248,23 +248,6 @@ final class A11yTreeTest {
             A11yNode address = view(9000);
             address.editable = true;
             check(!ids.isSecret(address));
-            ids.removed(1);
-            equal(0, ids.markedWindows());
-            // A covered window can return under its old ID with a revealed password.
-            check(ids.isSecret(view(1)) && !ids.isSecret(address));
-        });
-        test("ids: removal releases the window including its overflow state", () -> {
-            A11yIds ids = new A11yIds();
-            for (int i = 1; i <= A11yIds.MAX_SECRETS + 1; i++) {
-                ids.markSecret(new A11yNode.Key(1, i));
-            }
-            ids.removed(1);
-            equal(0, ids.markedWindows());
-            A11yNode next = new A11yNode(new A11yNode.Key(2, 1), null);
-            next.editable = true;
-            check(!ids.isSecret(next));
-            check(ids.isSecret(view(1)) && ids.isSecret(view(A11yIds.MAX_SECRETS + 1)));
-            check(!ids.isSecret(window()));
         });
         test("ids: overflow covers even earlier fields but only in one window", () -> {
             A11yIds ids = new A11yIds();
@@ -288,55 +271,60 @@ final class A11yTreeTest {
             other.editable = true;
             check(!ids.isSecret(other));
         });
-        test("ids: overflow preserves marks even when an input becomes a label", () -> {
+        test("ids: overflow masks fields and current password signals only", () -> {
             A11yIds ids = new A11yIds();
             for (int i = 1; i <= A11yIds.MAX_SECRETS + 1; i++) {
                 ids.markSecret(new A11yNode.Key(1, i));
             }
-            A11yNode label = text(1, "private");
-            String body = A11yJson.body(A11yTree.build(List.of(window(label)), ids, false));
-            check(!body.contains("private") && ids.isSecret(view(1)));
+            A11yNode label = text(1, "Now a label");
+            check(!ids.isSecret(label));
+            label.password = true;
+            check(ids.isSecret(label));
         });
-        test("ids: the global budget collapses the oldest window and keeps labels safe", () -> {
+        test("ids: the largest window collapses even when it is newer", () -> {
             A11yIds ids = new A11yIds();
-            int windows = A11yIds.MAX_TOTAL_SECRETS / A11yIds.MAX_SECRETS;
-            for (int w = 1; w <= windows; w++) {
-                for (int i = 1; i <= A11yIds.MAX_SECRETS; i++) {
+            // Keep 20,000 ordinary login windows exact. Fill the rest with one larger window.
+            for (int w = 1; w <= 20_000; w++) {
+                for (int i = 1; i <= 3; i++) {
                     ids.markSecret(new A11yNode.Key(w, i));
                 }
             }
-            A11yNode first = text(9000, "private");
+            int large = 20_001;
+            for (int i = 1; i <= A11yIds.MAX_TOTAL_SECRETS - 60_000; i++) {
+                check(!ids.markSecret(new A11yNode.Key(large, i)));
+            }
+            A11yNode first = new A11yNode(new A11yNode.Key(large, 9000), null);
+            first.text = "private";
             first.editable = true;
-            A11yNode last = new A11yNode(new A11yNode.Key(windows + 1, 1), null);
+            A11yNode root = new A11yNode(new A11yNode.Key(large, A11yNode.WINDOW), null);
+            root.children.add(first);
+            A11yNode last = view(4);
             last.password = true;
-            A11yNode root = new A11yNode(new A11yNode.Key(windows + 1, A11yNode.WINDOW), null);
-            root.children.add(last);
             check(!ids.isSecret(first));
-            String body = A11yJson.body(A11yTree.build(List.of(window(first), root), ids, false));
-            check(!body.contains("private") && ids.isSecret(view(1)));
-            equal(windows, ids.markedWindows());
-            A11yNode second = new A11yNode(new A11yNode.Key(2, 9000), null);
-            second.editable = true;
-            check(!ids.isSecret(second));
-            ids.removed(2);
-            ids.markSecret(new A11yNode.Key(windows + 2, 1));
-            equal(windows, ids.markedWindows());
+            String body = A11yJson.body(A11yTree.build(List.of(root, window(last)), ids, false));
+            check(!body.contains("private"));
+            equal(large, ids.markedWindows());
+            for (int w = 1; w <= 20_000; w++) {
+                A11yNode ordinary = new A11yNode(new A11yNode.Key(w, 5), null);
+                ordinary.editable = true;
+                check(!ids.isSecret(ordinary));
+                check(ids.isSecret(new A11yNode(new A11yNode.Key(w, 2), null)));
+            }
         });
-        test("ids: discarded keys from many windows leave fresh hosts alone", () -> {
+        test("ids: collapsed windows count towards the total", () -> {
             A11yIds ids = new A11yIds();
-            for (int w = 1; w <= 1000; w++) {
-                for (int i = 1; i <= 1025; i++) {
-                    ids.markSecret(new A11yNode.Key(w, i));
-                }
-                ids.removed(w);
+            for (int w = 1; w <= A11yIds.MAX_TOTAL_SECRETS; w++) {
+                ids.markSecret(new A11yNode.Key(w, 1));
+                ids.markSecret(new A11yNode.Key(w, 2));
             }
-            equal(0, ids.markedWindows());
-            for (int w = 1001; w <= 20000; w++) {
-                A11yNode next = new A11yNode(new A11yNode.Key(w, 50), null);
-                next.editable = true;
-                check(!ids.isSecret(next));
-            }
-            check(ids.isSecret(view(50)));
+            int extra = A11yIds.MAX_TOTAL_SECRETS + 1;
+            check(ids.markSecret(new A11yNode.Key(extra, 1)));
+            equal(A11yIds.MAX_TOTAL_SECRETS, ids.markedWindows());
+            A11yNode field = new A11yNode(new A11yNode.Key(extra, 2), null);
+            check(!ids.isSecret(field));
+            field.editable = true;
+            check(ids.isSecret(field));
+            check(!ids.markSecret(field.key));
         });
         test("ids: keyboard overflow discards the already encoded snapshot", () -> {
             A11yIds ids = new A11yIds();

@@ -1,11 +1,12 @@
 package org.local.emulatte.guest;
 
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 
 /**
  * Numbers nodes for one session. A number is never reused, so an old one is stale and cannot reach
@@ -31,73 +32,68 @@ final class A11yIds {
     private final Secrets mSecret;
 
     private static final class Secrets {
-        private static final class Window {
-            final Set<A11yNode.Key> keys = new HashSet<>();
-            boolean overflow;
-        }
+        private record Size(int count, int window) {}
 
-        private final Map<Integer, Window> mWindows = new LinkedHashMap<>();
+        // A covered window can return with the same ID. Keep its marks, even after a removal
+        // event. An empty set stands for a collapsed window and costs one record.
+        private final Map<Integer, Set<A11yNode.Key>> mWindows = new HashMap<>();
+        // Only sets of at least two can free space. Avoid scanning thousands of windows on
+        // every insertion when many windows have just one or two passwords.
+        private final TreeSet<Size> mSizes = new TreeSet<>(
+                Comparator.comparingInt(Size::count).thenComparingInt(Size::window));
         private int mCount;
-        private final A11yHistory mHistory = new A11yHistory();
-
-        synchronized void removed(int id) {
-            Window window = mWindows.remove(id);
-            if (window != null) {
-                mCount -= window.keys.size();
-                window.keys.forEach(mHistory::add);
-                if (window.overflow) {
-                    mHistory.add(new A11yNode.Key(id, A11yNode.WINDOW));
-                }
-            }
-        }
+        private boolean mMaskUnknown;
 
         synchronized int windowCount() {
             return mWindows.size();
         }
 
         synchronized boolean add(A11yNode.Key key) {
-            if (mHistory.contains(key)) {
+            int id = key.window();
+            Set<A11yNode.Key> keys = mWindows.get(id);
+            if (keys == null) {
+                if (mWindows.size() == MAX_TOTAL_SECRETS) {
+                    // Every record already belongs to a different window.
+                    boolean changed = !mMaskUnknown;
+                    mMaskUnknown = true;
+                    return changed;
+                }
+                keys = new HashSet<>();
+                mWindows.put(id, keys);
+            } else if (keys.isEmpty() || keys.contains(key)) {
                 return false;
             }
-            Window window = mWindows.get(key.window());
-            if ((window != null && window.overflow)
-                    || mHistory.contains(new A11yNode.Key(key.window(), A11yNode.WINDOW))) {
-                mHistory.add(key);
-                return false;
+            if (keys.size() >= 2) {
+                mSizes.remove(new Size(keys.size(), id));
             }
-            if (window == null) {
-                window = new Window();
-                mWindows.put(key.window(), window);
-            } else if (window.keys.contains(key)) {
-                return false;
-            }
-            if (window.keys.size() == MAX_SECRETS) {
-                window.overflow = true;
-                mHistory.add(key);
+            if (keys.size() == MAX_SECRETS) {
+                collapse(id);
                 return true;
             }
-            window.keys.add(key);
+            keys.add(key);
+            if (keys.size() >= 2) {
+                mSizes.add(new Size(keys.size(), id));
+            }
             if (++mCount <= MAX_TOTAL_SECRETS) {
                 return false;
             }
-            // Insertion order is the age of the window's first retained mark.
-            int oldest = mWindows.keySet().iterator().next();
-            mWindows.get(oldest).overflow = true;
-            removed(oldest);
+            collapse(mSizes.pollLast().window());
             return true;
         }
 
+        private void collapse(int id) {
+            mCount -= mWindows.put(id, Set.of()).size() - 1;
+        }
+
         synchronized boolean contains(A11yNode node) {
-            Window window = mWindows.get(node.key.window());
-            // A reveal can turn a formerly editable field into an ordinary label.
             if (node.isWindow()) {
                 return false;
             }
-            if ((window != null && window.keys.contains(node.key)) || mHistory.contains(node.key)) {
-                return true;
+            Set<A11yNode.Key> keys = mWindows.get(node.key.window());
+            if (keys != null && !keys.isEmpty()) {
+                return keys.contains(node.key);
             }
-            return A11yRole.isField(A11yRole.of(node)) && ((window != null && window.overflow)
-                    || mHistory.contains(new A11yNode.Key(node.key.window(), A11yNode.WINDOW)));
+            return (keys != null || mMaskUnknown) && A11yRole.isField(A11yRole.of(node));
         }
     }
 
@@ -126,11 +122,12 @@ final class A11yIds {
 
     /**
      * The node and the keyboard can both lose their password signals after a reveal. Remember
-     * the key for the life of the guest process.
+     * the key while the window still has an exact record.
      */
     boolean isSecret(A11yNode node) {
         if (node.hasPasswordSignal()) {
             mSecret.add(node.key);
+            return true;
         }
         return mSecret.contains(node);
     }
@@ -138,10 +135,6 @@ final class A11yIds {
     /** True when this mark changes the policy for the rest of the window. */
     boolean markSecret(A11yNode.Key key) {
         return mSecret.add(key);
-    }
-
-    void removed(int window) {
-        mSecret.removed(window);
     }
 
     int markedWindows() {

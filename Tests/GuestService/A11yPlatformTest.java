@@ -65,7 +65,17 @@ final class A11yPlatformTest {
         check(!read().contains("nested") && BRIDGE.ids.markedWindows() == 1);
         BRIDGE.onAccessibilityEvent(new AccessibilityEvent(7, 42,
                 AccessibilityEvent.TYPE_WINDOWS_CHANGED, AccessibilityEvent.WINDOWS_CHANGE_REMOVED));
-        check(BRIDGE.ids.markedWindows() == 0);
+        // Flood a different app while this one is covered. The returning window must
+        // keep its exact mark without hiding other controls or ordinary text fields.
+        for (int i = 1; i <= 20_000_000; i++) {
+            BRIDGE.ids.markSecret(new A11yNode.Key(99, i));
+        }
+        for (int i = 100; i < 20_100; i++) {
+            A11yNode other = new A11yNode(new A11yNode.Key(42, i), null);
+            other.editable = i % 2 == 0;
+            check(!BRIDGE.ids.isSecret(other));
+        }
+        check(BRIDGE.ids.markedWindows() == 2);
         nested.password = false;
         check(!read().contains("nested"));
     }
