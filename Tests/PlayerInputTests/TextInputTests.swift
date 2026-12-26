@@ -1130,12 +1130,25 @@
     }
 
     private final class Tree: InputAccessibility {
-      let roots = [NSAccessibilityElement()]
+      var roots = [NSAccessibilityElement()]
+      var truncated = false
       var focusedElement: NSAccessibilityElement? { nil }
       var pictures = 0
       func hitTest(_ point: NSPoint) -> NSAccessibilityElement? { nil }
       func inputFocusLost() {}
       func pictureChanged() { pictures += 1 }
+    }
+
+    @Test func warnsOnTheHostOnlyWhenNoRootCanReportTruncation() {
+      let tree = Tree()
+      view.guestAccessibility = tree
+      let standard = view.accessibilityRoleDescription()
+      tree.truncated = true
+      #expect(view.accessibilityRoleDescription() == standard)
+      tree.roots = []
+      #expect(view.accessibilityRoleDescription()?.hasPrefix("incomplete") == true)
+      tree.truncated = false
+      #expect(view.accessibilityRoleDescription() == standard)
     }
 
     @Test func onlyANewPictureSizeMovesTheAccessibilityTree() {

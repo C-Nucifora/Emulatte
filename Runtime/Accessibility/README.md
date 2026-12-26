@@ -302,6 +302,7 @@ The Mac spends each budget in guest order, starting with the roots, then
 nodes in the order sent. Windows share the budgets. The Mac keeps the
 prefix that fits. When it cuts a snapshot, VoiceOver says “incomplete” on
 affected nodes, or on the first retained root for omitted roots or nodes.
+If no root survives, the Mac view reports “incomplete” on its own group.
 Whole-field replacement stays off throughout that snapshot. The affected
 fields also refuse selection edits. Ordinary typing still works.
 
