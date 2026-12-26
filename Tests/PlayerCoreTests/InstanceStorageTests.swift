@@ -73,6 +73,14 @@ struct InstanceStorageTests {
     #expect(attempts == 1)
   }
 
+  // Keep the real measurements and the reader's deadline. A queued fixture
+  // scan can otherwise time out before it gets a worker.
+  @MainActor private func readerForFixtures(_ store: InstanceStore) -> InstanceStorageReader {
+    InstanceStorageReader(store: store) { entry, state, done in
+      done(InstanceStorage.measure(entry, state: state))
+    }
+  }
+
   @Test @MainActor func refreshSkipsOverlappingScansAndFollowsTheLastSelection() async throws {
     let support = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: support) }
@@ -86,7 +94,7 @@ struct InstanceStorageTests {
     try PlayerPaths.privateDirectory(previous)
     let disk = current.appending(path: "userdata.img")
     try Data(repeating: 4, count: 4096).write(to: disk)
-    let reader = InstanceStorageReader(store: store)
+    let reader = readerForFixtures(store)
     let state = try pending
     let result = await withCheckedContinuation { continuation in
       let started = reader.refresh(selected: first, state: nil) { _ in Issue.record("Stale selection") }
@@ -123,13 +131,14 @@ struct InstanceStorageTests {
     // Only Instance.json exists before first boot. Its allocated blocks can change
     // between scans even when the file's contents stay the same.
     let record = try Data(contentsOf: entry.folder.appending(path: InstanceRecord.fileName))
-    let measured = try #require(await InstanceStorageReader.usageForRemoval(entry, state: state))
+    let reader = readerForFixtures(store)
+    let measured = try #require(await reader.usage(entry, state: state))
     #expect(measured.total.apparent == Int64(record.count))
     #expect(measured.other == measured.total)
     #expect(measured.outsideDisks == measured.total)
     #expect(measured.disks.isEmpty)
     _ = try store.setAside(entry.folder)
-    let missing = await InstanceStorageReader.usageForRemoval(entry, state: state)
+    let missing = await reader.usage(entry, state: state)
     #expect(missing == nil)
     let question = InstanceText.removal(kind: state.kind, usage: missing)
     #expect(question.contains("Emulatte couldn't measure the space"))
@@ -148,7 +157,7 @@ struct InstanceStorageTests {
     try PlayerPaths.privateDirectory(live)
     try record.write(in: live)
     var entries: [InstanceEntry] = []
-    let reader = InstanceStorageReader(store: store)
+    let reader = readerForFixtures(store)
     let selected = await withCheckedContinuation { continuation in
       reader.refresh(selected: record.id, state: nil, list: { entries = $0 }) {
         continuation.resume(returning: $0)
@@ -175,7 +184,8 @@ struct InstanceStorageTests {
     try Data("damaged".utf8).write(to: folder.appending(path: InstanceRecord.fileName))
     try Data(repeating: 4, count: 65536).write(to: folder.appending(path: "userdata.img"))
     let entry = try #require(store.entries().first { $0.instance == other.id })
-    let measured = await InstanceStorageReader.usageForRow(entry)
+    let reader = readerForFixtures(store)
+    let measured = await reader.usage(entry, state: nil)
     let usage = try #require(measured)
     #expect(usage.total.apparent >= 65536)
     let old = PlayerError(InstanceText.oldFolder, offersRemoval: true)
