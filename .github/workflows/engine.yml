@@ -12,8 +12,14 @@ concurrency:
 
 jobs:
   engine:
-    name: Kill test loop (macOS)
+    name: Kill hunt, ${{ matrix.name }} (macOS)
     runs-on: xcode-27
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: holes punched, kinds: 'strict,strict,punched' }
+          - { name: never punched, kinds: 'fresh,fresh,fresh' }
     env:
       PYTHONDONTWRITEBYTECODE: "1"
     steps:
@@ -50,42 +56,15 @@ jobs:
           Tools/Engine/engine-source.sh export "$RUNNER_TEMP/engine"
           diff -ru "$RUNNER_TEMP/original" Tools/Engine/patches
 
-      - name: Run the kill test 200 times
-        working-directory: ${{ runner.temp }}/engine/engine/hvf
+      - name: Hunt for 25 minutes
         env:
-          AVO_VMM_MUTE: '1'
-          OUT: ${{ runner.temp }}/kills
-        run: |
-          mkdir "$OUT"
-          TMPDIR=$(mktemp -d /tmp/avo.XXXXXXXX)
-          export TMPDIR
-          trap '"$GITHUB_WORKSPACE/Tools/Engine/remove-test-root.sh" "$TMPDIR"' EXIT
-          {
-            sw_vers
-            uname -v
-            sysctl hw.model hw.ncpu hw.memsize hw.pagesize
-            mount | grep -E ' on /(System/Volumes/Data)? ?\('
-          } | tee "$OUT/machine.txt" || true
-          program=$(cargo test -p avo-vmm --bin avo-vmm --locked --no-run --message-format=json |
-            python3 -c 'import json,sys; print([m["executable"] for m in map(json.loads, sys.stdin) if m.get("executable") and m["target"]["name"] == "avo-vmm"][-1])')
-          test=virtio::block::tests::punch::a_killed_process_leaves_every_answered_request
-          "$program" --list | grep "$test"
-          failed=0 runs=0
-          while ((runs < 200 && failed < 5)); do
-            runs=$((runs + 1))
-            if ! "$program" --exact "$test" > "$OUT/$runs.txt" 2>&1; then
-              failed=$((failed + 1))
-              echo "::warning::run $runs failed"
-              cat "$OUT/$runs.txt"
-            elif ! grep -q '1 passed' "$OUT/$runs.txt"; then
-              echo "run $runs ran no test"; cat "$OUT/$runs.txt"; exit 1
-            fi
-          done
-          echo "$failed of $runs runs failed" | tee "$OUT/result.txt"
+          KINDS: ${{ matrix.kinds }}
+          OUT: ${{ runner.temp }}/hunt
+        run: Tools/Engine/hunt-kills.sh "$KINDS" 1500 6 "$RUNNER_TEMP/avo.tar.gz"
 
       - name: Keep what it printed
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: kills
-          path: ${{ runner.temp }}/kills
+          name: hunt ${{ matrix.name }}
+          path: ${{ runner.temp }}/hunt
