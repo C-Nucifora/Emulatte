@@ -199,9 +199,21 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     wait("Macro inspector", lambda: "Record macro" in buttons())
     tool("click", pid, "Record macro")
     wait("Recording in Plum", lambda: "Stop recording" in buttons())
-    target = point(0.28, 0.42)
+    location = wait("Recording label", lambda: hid("text-point", pid, "Recording"))
+    target = tuple(map(int, location.split()))
+    # Move two backing pixels before releasing. Android sees the drift, but
+    # the macro should store a single tap at the original press.
+    drift = target[0] + round(2 / scale), target[1]
     start, middle, end = point(0.7, 0.3), point(0.5, 0.5), point(0.3, 0.7)
-    click(target)
+    move(target)
+    pointer("down", target)
+    try:
+        expect("Click through the recording label", contact(target))
+        pointer("drag", drift)
+        expect("Small movement reached Android", contact(drift))
+    finally:
+        pointer("up", drift)
+    expect("Click through the label ended", contact(drift), lift)
     move(start)
     pointer("down", start)
     try:
