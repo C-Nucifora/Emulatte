@@ -58,8 +58,10 @@ adb -s "$SERIAL" reboot
 
 For **frame pacing only**, skip the seven-case setup. Use the normal
 development guest with adb already connected. From this bundle run the
-following on a fresh instance. Both activities use the same drawing code.
-See Tests/Lab/README.md for the measurements and disk budget.
+following on a fresh instance. The runner resets the game override and
+uninstalls both test apps and their data, including on failure. Reinstall
+both before repeating. See Tests/Lab/README.md for manual cleanup after
+a killed process, the measurements and the disk budget.
 
 ```sh
 python3 -B "$SOURCE/Tests/Lab/pacing.py" --dry-run
