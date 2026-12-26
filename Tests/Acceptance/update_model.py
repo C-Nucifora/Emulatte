@@ -156,7 +156,9 @@ class Violation:
 
     def key(self):
         """The same for everything that breaks in the same way."""
-        return self.rule, self.inside, re.sub(r"\d+", "#", re.sub(r" and changed .*", " and changed something", self.text))
+        text = re.sub(r" and changed .*", " and changed something", self.text)
+        text = re.sub(r"\b[ab]/disks-\d+", "a release", text)
+        return self.rule, self.inside, re.sub(r"\d+", "#", text)
 
 
 def said(state, name):

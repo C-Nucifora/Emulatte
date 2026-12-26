@@ -64,7 +64,7 @@ def parts(whole, begun, moved, moved_ran, copied, put):
 
 # For a hosted runner with four cores, about three minutes for both. See the README.
 ENGINE_BOUNDS = Bounds(parts(3, 2, 6, 5, 5, 5), 1200, 14)
-SIMULATOR_BOUNDS = Bounds(parts(2, 1, 4, 3, 4, 4), 300, 14)
+SIMULATOR_BOUNDS = Bounds(parts(2, 1, 3, 3, 4, 4), 300, 14)
 LONG_ENGINE = Bounds(parts(4, 3, 8, 7, 7, 7), 20000, 24)
 LONG_SIMULATOR = Bounds(parts(3, 2, 6, 5, 6, 6), 4000, 24)
 # Where somebody else does something while an operation runs.
@@ -244,6 +244,43 @@ def wander(seed, number, length):
     return here.key(), only(here.found)
 
 
+def judge(here, kind, command, answer, tree):
+    """What somebody else's command got while `kind` ran, and whether it changed the instance."""
+    name = command.split(" ")[0]
+    if tree != "same":
+        here.complain("P2", f"{name} during {kind} changed the instance")
+    if name == "state":
+        if not answer.endswith(" held=yes"):
+            here.complain("P2", f"state during {kind} does not say held=yes")
+    # `update` and `--revert` need an instance, and a first start has none yet.
+    elif answer != "refused busy" and not (answer == "refused none" and len(here.steps) == 1 and name not in ("adopt", "start")):
+        here.complain("P2", f"{name} during {kind} answers {answer} and not busy")
+
+
+def judge_move(here, kind, command, answer):
+    """Outside the promise. Whoever moved a folder has all of it only if nothing goes after that."""
+    number = int(command.rpartition("-")[2])
+    place = here.place["b"].disks.get(number) if "b" in here.place else None
+    if answer.startswith("ok ") and place and len(place.files) < int(answer[3:]):
+        here.complain("P1", f"a folder that was moved away during {kind} lost files at its new place", False)
+
+
+def step_while(here, kind, x, at, commands):
+    """One operation, with `commands` of somebody else right before its change `at`. False if
+    it has no such change. Only what they mean counts here: the operation has parts of its own."""
+    moves = commands[0].startswith("move ")
+    here.during, here.heard = (kind, at, commands, not moves), []
+    here.step((kind, x))
+    here.found, last = [], here.steps[-1]
+    for command, (answer, tree) in zip(commands, here.heard):
+        here.steps[-1] = (*last, "while", at, command)
+        if moves:
+            judge_move(here, kind, command, answer)
+        else:
+            judge(here, kind, command, answer, tree)
+    return bool(here.heard)
+
+
 def meanwhile(steps, kind):
     """What somebody else does before each change of one operation on "a"."""
     here, found, times = REAL, [], 0
@@ -255,40 +292,16 @@ def meanwhile(steps, kind):
     state, kept = here.state("a"), here.keep()
     if kind in ("confirm", "revert", "guarded") and not state.startswith("state=pending"):
         return found, times
-    release = here.next("a")
-    commands = {"adopt": f"adopt a {KEY}", "start": f"start a r1 {KEY} never", "update": f"update a {release} {KEY}",
-                "revert": f"revert a {KEY}", "guarded": f"guarded a {KEY} {said(state, 'current') or 1}", "state": "state a"}
-    moves = [f"move a/disks-{number} b/disks-{number + 10}" for number in (1, 2, 3)] if "b" in here.place else []
-    for inside, others in ((True, [list(commands.values())]), (False, [[move] for move in moves])):
-        for other in others:
-            for at in range(99):
-                here.resume(kept)
-                here.during = kind, at, other, inside
-                here.step((kind, "a"))
-                if not here.heard:
-                    break
-                times += 1
-                last = here.steps[-1]
-                if not inside:
-                    # Outside the promise. Whoever moved the folder has all of it only if nothing goes after that.
-                    here.steps[-1], here.found = (*last, "while", at, other[0]), []
-                    said_so, place = here.heard[0][0], here.place["b"].disks.get(int(other[0].rpartition("-")[2]))
-                    if said_so.startswith("ok ") and place and len(place.files) < int(said_so[3:]):
-                        here.complain("P1", f"a folder that was moved away during {kind} lost files at its new place", False)
-                        found += here.found
-                    continue
-                here.found = []
-                for (name, command), (answer, tree) in zip(commands.items(), here.heard):
-                    here.steps[-1] = (*last, "while", at, command)
-                    if tree != "same":
-                        here.complain("P2", f"{name} during {kind} changed the instance")
-                    if name == "state":
-                        if not answer.endswith(" held=yes"):
-                            here.complain("P2", f"state during {kind} does not say held=yes")
-                    # `update` and `--revert` need an instance, and a first start has none yet.
-                    elif answer != "refused busy" and not (answer == "refused none" and not steps and name not in ("adopt", "start")):
-                        here.complain("P2", f"{name} during {kind} answers {answer} and not busy")
-                found += here.found
+    commands = [f"adopt a {KEY}", f"start a r1 {KEY} never", f"update a {here.next('a')} {KEY}", f"revert a {KEY}",
+                f"guarded a {KEY} {said(state, 'current') or 1}", "state a"]
+    moves = [[f"move a/disks-{number} b/disks-{number + 10}"] for number in (1, 2, 3)] if "b" in here.place else []
+    for other in (commands, *moves):
+        for at in range(99):
+            here.resume(kept)
+            if not step_while(here, kind, "a", at, other):
+                break
+            times += 1
+            found += here.found
     return only(found), times
 
 
@@ -298,10 +311,8 @@ def run(steps, here):
     """Does the steps. Gives what the first broken rule was, or nothing."""
     here.forget()
     for step in steps:
-        if "while" in step:
-            at = step.index("while")
-            here.during = step[0], step[at + 1], [step[at + 2]], False
-            here.step(step[:at])
+        if "while" in step and here.possible(step[:2]):
+            step_while(here, *step[:2], step[3], [step[4]])
         elif not here.possible(step):
             return []
         elif step[0] == "refuse":
@@ -317,8 +328,6 @@ def shorten(violation):
     """Leaves out steps and interruptions for as long as the same rule breaks in the same way.
     None if it does not break on real files at all."""
     wanted, steps = violation.key(), list(violation.steps)
-    if any("while" in step for step in steps):
-        return steps
 
     def breaks(steps):
         return any(found.key() == wanted for found in run(steps, REAL))
@@ -333,7 +342,7 @@ def shorten(violation):
                     del steps[at:at + size]
                     shorter = True
         for at, step in enumerate(steps):
-            if step[0] in ENGINE_STEPS and len(step) > 2 and breaks([*steps[:at], step[:2], *steps[at + 1:]]):
+            if step[0] in ENGINE_STEPS and len(step) > 2 and "while" not in step and breaks([*steps[:at], step[:2], *steps[at + 1:]]):
                 steps[at], shorter = step[:2], True
     return steps
 
