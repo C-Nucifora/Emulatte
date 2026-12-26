@@ -1,6 +1,37 @@
+import EngineClient
 import Foundation
 
 public enum BootFailure {
+  /// A failed connection can also surface as a waiting update's notice.
+  /// Keep command text, paths and protocol replies in development builds.
+  package static func connection(_ error: any Error, labels: RuntimeLabels) -> String {
+    guard !labels.development else { return error.localizedDescription }
+    #if canImport(Darwin)
+      if let failure = error as? GuestError {
+        switch failure {
+        case .invalidReply:
+          return "Android sent a reply Emulatte couldn’t read. Update Emulatte and try again."
+        case .transport:
+          return "Emulatte lost its connection to Android. Restart Android and try again."
+        default: return failure.localizedDescription
+        }
+      }
+    #endif
+    guard let failure = error as? EngineError else { return error.localizedDescription }
+    switch failure {
+    case .untrustedPeer:
+      return "Another program answered in place of Android. Emulatte sent it nothing. Stop Android and start it again."
+    case .cannotConnect:
+      return "Emulatte couldn’t connect to Android. Restart Android and try again."
+    case .noReply:
+      return "Android didn’t respond in time. Restart Android and try again."
+    case .disconnected, .closed, .transport:
+      return "Emulatte lost its connection to Android. Restart Android and try again."
+    case .invalidCommand, .socketPathTooLong, .rejected, .protocolViolation:
+      return "Emulatte couldn’t communicate with Android. \(RuntimeLabels.report)"
+    }
+  }
+
   /// Only the word after the partition is stable. The reason can include local paths.
   public static func message(
     status: Int32, lastError: @autoclosure () -> String?, wasRunning: Bool, canChooseKey: Bool = false
