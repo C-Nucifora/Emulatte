@@ -32,17 +32,17 @@ final class A11yIds {
     private final Secrets mSecret;
 
     private static final class Secrets {
-        private record Size(int count, int window) {}
+        private record Size(int count, long window) {}
 
         // A covered window can return with the same ID. Keep its marks, even after a removal
         // event. An empty set stands for a collapsed window and costs one record.
-        private final Map<Integer, Set<A11yNode.Key>> mWindows = new HashMap<>();
+        private final Map<Long, Set<A11yNode.Mark>> mWindows = new HashMap<>();
         // At most eight full sets fit. Keep their keys for views that turn into labels.
-        private final Set<Integer> mOverflow = new HashSet<>();
+        private final Set<Long> mOverflow = new HashSet<>();
         // Only sets of at least two can free space. Avoid scanning thousands of windows on
         // every insertion when many windows have just one or two passwords.
         private final TreeSet<Size> mSizes = new TreeSet<>(
-                Comparator.comparingInt(Size::count).thenComparingInt(Size::window));
+                Comparator.comparingInt(Size::count).thenComparingLong(Size::window));
         private int mCount;
         private boolean mMaskUnknown;
 
@@ -50,9 +50,9 @@ final class A11yIds {
             return mWindows.size();
         }
 
-        synchronized boolean add(A11yNode.Key key) {
-            int id = key.window();
-            Set<A11yNode.Key> keys = mWindows.get(id);
+        synchronized boolean add(A11yNode.Mark key) {
+            long id = key.host();
+            Set<A11yNode.Mark> keys = mWindows.get(id);
             if (keys == null) {
                 if (mWindows.size() == MAX_TOTAL_SECRETS) {
                     // Every record already belongs to a different window.
@@ -82,7 +82,7 @@ final class A11yIds {
             return true;
         }
 
-        private void collapse(int id) {
+        private void collapse(long id) {
             mOverflow.remove(id);
             mCount -= mWindows.put(id, Set.of()).size() - 1;
         }
@@ -91,9 +91,9 @@ final class A11yIds {
             if (node.isWindow()) {
                 return false;
             }
-            int id = node.key.window();
-            Set<A11yNode.Key> keys = mWindows.get(id);
-            if (keys != null && keys.contains(node.key)) {
+            long id = node.mark.host();
+            Set<A11yNode.Mark> keys = mWindows.get(id);
+            if (keys != null && keys.contains(node.mark)) {
                 return true;
             }
             boolean allFields = keys == null ? mMaskUnknown : keys.isEmpty() || mOverflow.contains(id);
@@ -130,14 +130,14 @@ final class A11yIds {
      */
     boolean isSecret(A11yNode node) {
         if (node.hasPasswordSignal()) {
-            mSecret.add(node.key);
+            mSecret.add(node.mark);
             return true;
         }
         return mSecret.contains(node);
     }
 
     /** True when this mark changes the policy for the rest of the window. */
-    boolean markSecret(A11yNode.Key key) {
+    boolean markSecret(A11yNode.Mark key) {
         return mSecret.add(key);
     }
 

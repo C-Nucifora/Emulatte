@@ -7,7 +7,7 @@ final class A11yRead {
     private final int mDisplay;
     private final A11yEditor mEditor = A11yEditor.current();
     private final boolean mMaskAll;
-    private A11yNode.Key mMatch;
+    private A11yNode.Mark mMatch;
     private boolean mImmediate;
     private boolean mCut;
 
@@ -33,7 +33,7 @@ final class A11yRead {
             return A11yTree.build(windows, ids, cut);
         }
         A11yNode field = mEditor.mark(mDisplay, windows);
-        mMatch = field == null ? null : field.key;
+        mMatch = field == null ? null : field.mark;
         mImmediate = field != null && (field.compose || field.inputType == 0);
         mCut = cut;
         return A11yTree.build(windows, ids, cut);

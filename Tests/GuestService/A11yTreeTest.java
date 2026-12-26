@@ -236,14 +236,14 @@ final class A11yTreeTest {
             check(!embedded.accepts(parent, false, false, 0));
             check(!parent.accepts(root, false, false, 0));
             A11yIds ids = new A11yIds();
-            ids.markSecret(embedded);
+            ids.markSecret(new A11yNode(embedded, null).mark);
             check(!ids.isSecret(new A11yNode(foreign, null)));
             check(ids.of(embedded) != ids.of(foreign));
         });
         test("ids: a full page cannot exhaust the browser window", () -> {
             A11yIds ids = new A11yIds();
             for (int i = 1; i <= 6000; i++) {
-                ids.markSecret(new A11yNode.Key(1, i));
+                ids.markSecret(new A11yNode.Mark(1, 1, i));
             }
             A11yNode address = view(9000);
             address.editable = true;
@@ -252,9 +252,9 @@ final class A11yTreeTest {
         test("ids: overflow covers even earlier fields but only in one window", () -> {
             A11yIds ids = new A11yIds();
             for (int i = 1; i <= A11yIds.MAX_SECRETS; i++) {
-                ids.markSecret(new A11yNode.Key(1, i));
+                ids.markSecret(new A11yNode.Mark(1, 1, i));
             }
-            ids.markSecret(new A11yNode.Key(1, 1));
+            ids.markSecret(new A11yNode.Mark(1, 1, 1));
             A11yNode field = text(9000, "secret");
             field.editable = true;
             check(!ids.isSecret(field));
@@ -274,7 +274,7 @@ final class A11yTreeTest {
         test("ids: per-window overflow preserves earlier passwords even as labels", () -> {
             A11yIds ids = new A11yIds();
             for (int i = 1; i <= A11yIds.MAX_SECRETS + 1; i++) {
-                ids.markSecret(new A11yNode.Key(1, i));
+                ids.markSecret(new A11yNode.Mark(1, 1, i));
             }
             A11yNode first = text(1, "first password");
             A11yNode last = text(A11yIds.MAX_SECRETS, "last password");
@@ -287,7 +287,7 @@ final class A11yTreeTest {
             check(ids.isSecret(extra));
             // The full set is still eligible for collapse under global pressure.
             for (int i = 1; i <= A11yIds.MAX_TOTAL_SECRETS - A11yIds.MAX_SECRETS + 1; i++) {
-                ids.markSecret(new A11yNode.Key(i + 1, 1));
+                ids.markSecret(new A11yNode.Mark(i + 1, i + 1, 1));
             }
             check(!ids.isSecret(view(1)));
             A11yNode field = view(1);
@@ -299,12 +299,12 @@ final class A11yTreeTest {
             // Keep 20,000 ordinary login windows exact. Fill the rest with one larger window.
             for (int w = 1; w <= 20_000; w++) {
                 for (int i = 1; i <= 3; i++) {
-                    ids.markSecret(new A11yNode.Key(w, i));
+                    ids.markSecret(new A11yNode.Mark(w, w, i));
                 }
             }
             int large = 20_001;
             for (int i = 1; i <= A11yIds.MAX_TOTAL_SECRETS - 60_000; i++) {
-                check(!ids.markSecret(new A11yNode.Key(large, i)));
+                check(!ids.markSecret(new A11yNode.Mark(large, large, i)));
             }
             A11yNode first = new A11yNode(new A11yNode.Key(large, 9000), null);
             first.text = "private";
@@ -327,24 +327,24 @@ final class A11yTreeTest {
         test("ids: collapsed windows count towards the total", () -> {
             A11yIds ids = new A11yIds();
             for (int w = 1; w <= A11yIds.MAX_TOTAL_SECRETS; w++) {
-                ids.markSecret(new A11yNode.Key(w, 1));
-                ids.markSecret(new A11yNode.Key(w, 2));
+                ids.markSecret(new A11yNode.Mark(w, w, 1));
+                ids.markSecret(new A11yNode.Mark(w, w, 2));
             }
             int extra = A11yIds.MAX_TOTAL_SECRETS + 1;
-            check(ids.markSecret(new A11yNode.Key(extra, 1)));
+            check(ids.markSecret(new A11yNode.Mark(extra, extra, 1)));
             equal(A11yIds.MAX_TOTAL_SECRETS, ids.markedWindows());
             A11yNode field = new A11yNode(new A11yNode.Key(extra, 2), null);
             check(!ids.isSecret(field));
             field.editable = true;
             check(ids.isSecret(field));
-            check(!ids.markSecret(field.key));
+            check(!ids.markSecret(field.mark));
         });
         test("ids: keyboard overflow discards the already encoded snapshot", () -> {
             A11yIds ids = new A11yIds();
             for (int i = 1; i <= A11yIds.MAX_SECRETS; i++) {
-                ids.markSecret(new A11yNode.Key(1, i));
+                ids.markSecret(new A11yNode.Mark(1, 1, i));
             }
-            A11yNode.Key key = new A11yNode.Key(1, 9000);
+            A11yNode.Mark key = new A11yNode.Mark(1, 1, 9000);
             A11ySchedule schedule = new A11ySchedule(0);
             A11yEditor.State state = A11yEditor.State.PASSWORD;
             check(schedule.confirm(key, state, schedule.take(0), ids, 0));
