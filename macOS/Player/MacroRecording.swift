@@ -18,7 +18,8 @@ extension ControlsEditorModel {
   }
 }
 
-private final class RecordingIndicator: NSVisualEffectView {
+final class RecordingIndicator: NSVisualEffectView {
+  private let label = NSTextField(labelWithString: "Waiting for Android…")
   private let button = NSButton(title: "Stop", target: nil, action: nil)
   private var stop: (() -> Void)?
 
@@ -34,7 +35,6 @@ private final class RecordingIndicator: NSVisualEffectView {
     let dot = NSTextField(labelWithString: "●")
     dot.textColor = .systemRed
     dot.setAccessibilityElement(false)
-    let label = NSTextField(labelWithString: "Recording")
     label.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
     button.target = self
     button.action = #selector(finish)
@@ -49,6 +49,20 @@ private final class RecordingIndicator: NSVisualEffectView {
       row.topAnchor.constraint(equalTo: topAnchor, constant: 8),
       row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
     ])
+  }
+
+  func install(in content: NSView) {
+    self.translatesAutoresizingMaskIntoConstraints = false
+    // Keep Stop outside the guest view so Android cannot claim its VoiceOver hit test.
+    content.addSubview(self)
+    NSLayoutConstraint.activate([
+      self.topAnchor.constraint(equalTo: content.topAnchor, constant: 8),
+      self.centerXAnchor.constraint(equalTo: content.centerXAnchor),
+    ])
+  }
+
+  func setReady(_ ready: Bool) {
+    label.stringValue = ready ? "Recording" : "Waiting for Android…"
   }
 
   @objc private func finish() { stop?() }
@@ -68,7 +82,8 @@ final class MacroRecording {
   private weak var editor: ControlsEditorModel?
   private let input: InputView
   private let id: String
-  private var indicator: NSView?
+  private var indicator: RecordingIndicator?
+  private var announcedStart = false
   private var recorder = MacroRecorder(tapThreshold: 4)
 
   init(editor: ControlsEditorModel, input: InputView, id: String) {
@@ -79,13 +94,7 @@ final class MacroRecording {
 
   func start(in display: NSWindow, content: NSView) {
     let badge = RecordingIndicator { [weak self] in self?.finish() }
-    badge.translatesAutoresizingMaskIntoConstraints = false
-    // Keep Stop outside the guest view so Android cannot claim its VoiceOver hit test.
-    content.addSubview(badge)
-    NSLayoutConstraint.activate([
-      badge.topAnchor.constraint(equalTo: content.topAnchor, constant: 8),
-      badge.centerXAnchor.constraint(equalTo: content.centerXAnchor),
-    ])
+    badge.install(in: content)
     indicator = badge
     input.onPointerDown = { [weak self] contact, time in
       self?.recorder.begin(at: ControlPoint(x: contact.x, y: contact.y), time: time)
@@ -98,7 +107,18 @@ final class MacroRecording {
     }
     display.makeKeyAndOrderFront(nil)
     display.makeFirstResponder(input)
-    announce("Macro recording started.", in: display)
+    displaySizeChanged()
+  }
+
+  /// The editor can cover the whole window. Until the new frame appears,
+  /// InputView rejects touches on the old picture.
+  func displaySizeChanged() {
+    let ready = input.sourceSize.width > 0 && input.sourceSize.height > 0
+    indicator?.setReady(ready)
+    if ready && !announcedStart {
+      announcedStart = true
+      announce("Macro recording started.", in: input.window)
+    }
   }
 
   func finish(showEditor: Bool = true) {
