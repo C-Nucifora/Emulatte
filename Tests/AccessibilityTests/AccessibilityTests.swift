@@ -425,6 +425,50 @@ struct AccessibilityTests {
     #expect(row.accessibilityParent() == nil)
   }
 
+  @Test func countsExplicitLineBreaksAndCaretPositionsInUTF16() throws {
+    let tree = makeTree()
+    tree.apply(try snapshot(#"""
+      {"id":1,"role":"textArea","bounds":[0,0,80,40],"children":[],
+       "value":"📖\r\n\nab\n","selection":[5,5]}
+      """#))
+    let text = try #require(tree.roots.first as? AndroidElement)
+    #expect(text.accessibilityVisibleCharacterRange() == NSRange(location: 0, length: 8))
+    #expect(text.accessibilityLine(for: 1) == 0)
+    #expect(text.accessibilityLine(for: 3) == 0)
+    #expect(text.accessibilityLine(for: 4) == 1)
+    #expect(text.accessibilityInsertionPointLineNumber() == 2)
+    #expect(text.accessibilityLine(for: 8) == 3)
+    #expect(text.accessibilityRange(forLine: 0) == NSRange(location: 0, length: 4))
+    #expect(text.accessibilityRange(forLine: 1) == NSRange(location: 4, length: 1))
+    #expect(text.accessibilityRange(forLine: 3) == NSRange(location: 8, length: 0))
+    let line = text.accessibilityRange(forLine: 2)
+    #expect(text.accessibilityString(for: line) == "ab\n")
+    #expect(text.accessibilityFrame(for: line) == text.accessibilityFrame())
+    #expect(text.accessibilityFrame(for: NSRange(location: 1, length: Int.max)) == .zero)
+    #expect(text.accessibilityLine(for: -1) == NSNotFound)
+    #expect(text.accessibilityLine(for: 9) == NSNotFound)
+    #expect(text.accessibilityRange(forLine: 4).location == NSNotFound)
+    #expect(text.accessibilityRange(forLine: -1).location == NSNotFound)
+  }
+
+  @Test func readsOnlySuppliedStaticTextAndHandlesEmptyFields() throws {
+    let tree = makeTree()
+    tree.apply(try snapshot(#"""
+      {"id":1,"role":"text","bounds":[0,0,80,40],"children":[],"label":"One\nTwo"},
+      {"id":2,"role":"textField","bounds":[0,40,80,60],"children":[],"hint":"Name","selection":[0,0]}
+      """#, roots: [1, 2]))
+    let text = try #require(tree.roots.first as? AndroidElement)
+    #expect(text.accessibilityString(for: text.accessibilityRange(forLine: 1)) == "Two")
+    #expect(text.accessibilityInsertionPointLineNumber() == NSNotFound)
+    let field = try #require(tree.roots.last as? AndroidElement)
+    #expect(field.accessibilityInsertionPointLineNumber() == 0)
+    #expect(field.accessibilityRange(forLine: 0) == NSRange(location: 0, length: 0))
+    #expect(field.accessibilityVisibleCharacterRange().length == 0)
+    tree.clear()
+    #expect(text.accessibilityLine(for: 0) == NSNotFound)
+    #expect(text.accessibilityVisibleCharacterRange().location == NSNotFound)
+  }
+
   @Test func mapsTablesRangesAndState() throws {
     let tree = makeTree()
     tree.apply(

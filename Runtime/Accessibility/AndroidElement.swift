@@ -188,7 +188,61 @@ final class AndroidElement: NSAccessibilityElement {
   override func isAccessibilityExpanded() -> Bool { cached?.expanded == true }
 
   // Android and AppKit both count text offsets in UTF-16 code units.
-  override func accessibilityNumberOfCharacters() -> Int { cached?.value?.utf16.count ?? 0 }
+  private var textValue: String? {
+    guard let node = cached else { return nil }
+    switch node.role {
+    case .text: return node.value ?? node.label
+    case .textField, .textArea: return node.value ?? ""
+    default: return nil
+    }
+  }
+
+  override func accessibilityNumberOfCharacters() -> Int { textValue?.utf16.count ?? 0 }
+
+  // A CRLF forms one Swift Character. Count both code units and include
+  // the terminator in the preceding line, even for a final empty line.
+  private var lines: [NSRange] {
+    guard let text = textValue else { return [] }
+    var result: [NSRange] = []
+    var start = 0
+    var end = 0
+    for character in text {
+      end += character.utf16.count
+      if character.isNewline {
+        result.append(NSRange(location: start, length: end - start))
+        start = end
+      }
+    }
+    result.append(NSRange(location: start, length: end - start))
+    return result
+  }
+
+  override func accessibilityLine(for index: Int) -> Int {
+    guard index >= 0, index <= accessibilityNumberOfCharacters() else { return NSNotFound }
+    return lines.lastIndex { $0.location <= index } ?? NSNotFound
+  }
+
+  override func accessibilityRange(forLine line: Int) -> NSRange {
+    let ranges = lines
+    guard ranges.indices.contains(line) else { return NSRange(location: NSNotFound, length: 0) }
+    return ranges[line]
+  }
+
+  override func accessibilityInsertionPointLineNumber() -> Int {
+    let selection = accessibilitySelectedTextRange()
+    guard selection.length == 0 else { return NSNotFound }
+    return accessibilityLine(for: selection.location)
+  }
+
+  override func accessibilityVisibleCharacterRange() -> NSRange {
+    guard let text = textValue else { return NSRange(location: NSNotFound, length: 0) }
+    return NSRange(location: 0, length: text.utf16.count)
+  }
+
+  override func accessibilityFrame(for range: NSRange) -> NSRect {
+    guard textValue != nil, valid(range) else { return .zero }
+    return accessibilityFrame()
+  }
 
   override func accessibilitySelectedTextRange() -> NSRange {
     guard let ends = cached?.selection, ends.count == 2,
@@ -202,7 +256,7 @@ final class AndroidElement: NSAccessibilityElement {
   }
 
   override func accessibilityString(for range: NSRange) -> String? {
-    guard let value = cached?.value, valid(range) else { return nil }
+    guard let value = textValue, valid(range) else { return nil }
     return (value as NSString).substring(with: range)
   }
 
