@@ -65,13 +65,13 @@ struct ProfileFileTests {
       ])
   }
 
-  @Test(arguments: [0, 3, 99])
+  @Test(arguments: [0, 4, 99])
   func refusesOtherVersionsBeforeReadingTheRest(version: Int) {
     #expect(throws: ProfileError.unsupportedVersion(version)) {
       try load("{\"version\": \(version), \"controls\": \"something newer\"}")
     }
     let message = ProfileError.unsupportedVersion(version).errorDescription
-    #expect(message == "This profile is version \(version). This app reads versions 1 to 2.")
+    #expect(message == "This profile is version \(version). This app reads versions 1 to 3.")
   }
 
   @Test(
@@ -242,5 +242,54 @@ struct ProfileFileTests {
     #expect(uses(tapButton("a", 0, 0, .controller(.a))))
     #expect(uses(tapButton("a", 0, 0, .trigger(.left))))
     #expect(!uses(tapButton("a", 0, 0, .key(1))))
+  }
+}
+
+@Suite("Macro profile versions")
+struct MacroProfileTests {
+  private func file(_ version: Int, fields: String = "") -> Data {
+    Data("""
+      {"version":\(version),"name":"Game","controls":[
+        {"id":"a","label":"Tap","type":"macro","bindings":[{"key":49}],
+         "steps":[{"type":"tap","at":{"x":0.5,"y":0.5},"duration":0.12}]\(fields)}]}
+      """.utf8)
+  }
+
+  @Test(arguments: [1, 2])
+  func oldMacrosStillRunOnceAtRecordedSpeed(_ version: Int) throws {
+    let profile = try ControlProfile.load(from: file(version))
+    var rig = try Rig(profile.controls)
+    #expect(rig.send(.keyDown(49), at: 0).phases == [.down])
+    #expect(rig.tick(0.119).isEmpty)
+    #expect(rig.tick(0.12).phases == [.up])
+    #expect(!rig.engine.needsTicks)
+    let saved = String(decoding: try profile.fileData(), as: UTF8.self)
+    #expect(saved.contains("\"version\" : 2"))
+    #expect(!saved.contains("repeatCount"))
+    #expect(!saved.contains("speed"))
+  }
+
+  @Test(arguments: [1, 999], MacroSpeed.allCases)
+  func savesPlaybackSettings(count: Int, speed: MacroSpeed) throws {
+    let fields = ",\"speed\":\(speed.rawValue),\"repeatCount\":\(count)"
+    let profile = try ControlProfile.load(from: file(3, fields: fields))
+    guard case .macro(let body) = profile.controls[0].kind else {
+      Issue.record("Missing macro")
+      return
+    }
+    #expect(body.repeatCount == count)
+    #expect(body.speed == speed)
+    let data = try profile.fileData()
+    let version = count == 1 && speed == .normal ? 2 : 3
+    #expect(String(decoding: data, as: UTF8.self).contains("\"version\" : \(version)"))
+    #expect(try ControlProfile.load(from: data) == profile)
+  }
+
+  @Test(arguments: [
+    "\"repeatCount\":0", "\"repeatCount\":1000", "\"repeatCount\":1.5",
+    "\"speed\":0.49", "\"speed\":1.5", "\"speed\":4.01", "\"speed\":null",
+  ])
+  func refusesInvalidSettings(_ field: String) {
+    #expect(throws: ProfileError.self) { try ControlProfile.load(from: file(3, fields: "," + field)) }
   }
 }
