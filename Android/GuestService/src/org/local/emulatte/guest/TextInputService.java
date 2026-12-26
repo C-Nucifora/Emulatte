@@ -126,6 +126,7 @@ public final class TextInputService extends InputMethodService {
     private final TextInputTracker mTracker = new TextInputTracker();
     /** The port of the display whose editor has input, or NONE. */
     private int mPort = NONE;
+    private int mEditorDisplay = Display.INVALID_DISPLAY;
     /** A port whose sessions have yet to hear that its editor lost input, or NONE. */
     private int mIdlePort = NONE;
     /** The port of a screen lock password field, which takes raw keys only, or NONE. */
@@ -160,10 +161,14 @@ public final class TextInputService extends InputMethodService {
     };
 
     static void attached(Context context, TextInputSession session) {
+        if (!session.active()) {
+            return;
+        }
         sSessions.add(session);
         watchLockScreen(context.getApplicationContext());
         TextInputService service = sService;
-        if (service == null || service.mPort != session.port()) {
+        if (service == null || service.mPort != session.port()
+                || !session.accepts(service.mEditorDisplay)) {
             session.send(idle(session.port()));
             return;
         }
@@ -217,7 +222,8 @@ public final class TextInputService extends InputMethodService {
     static void detached(TextInputSession session) {
         sSessions.remove(session);
         TextInputService service = sService;
-        if (service != null && service.mComposer == session) {
+        if (service != null && service.mComposer == session
+                && session.accepts(service.mEditorDisplay)) {
             service.settle();
         }
     }
@@ -229,7 +235,8 @@ public final class TextInputService extends InputMethodService {
     static void submit(TextInputSession session, TextInputSession.Operation operation) {
         TextInputService service = sService;
         int port = session.port();
-        if (service == null || (service.mPort != port && service.mIdlePort != port)) {
+        if (!session.active() || service == null
+                || (service.mPort != port && service.mIdlePort != port)) {
             // No editor on this display, so there is nothing to put in order.
             session.taken(operation);
             session.applied(operation);
@@ -351,12 +358,14 @@ public final class TextInputService extends InputMethodService {
     /** Does nothing unless the session's display has the editor and Android is unlocked. */
     private static void apply(TextInputSession session, TextInputSession.Operation operation) {
         TextInputService service = sService;
-        if (service == null || service.mPort != session.port()) {
+        if (service == null || service.mPort != session.port()
+                || !session.accepts(service.mEditorDisplay)) {
             return;
         }
         try {
             InputConnection connection = service.editorConnection();
-            if (connection != null && GuestApplication.sharingAllowed(service)) {
+            if (connection != null && GuestApplication.sharingAllowed(service)
+                    && session.accepts(service.getDisplayId())) {
                 service.perform(connection, operation);
                 service.mComposer = service.mTracker.composing() ? session : null;
             }
@@ -549,7 +558,8 @@ public final class TextInputService extends InputMethodService {
             send(mPort, idle(mPort));
             flush();
         }
-        boolean same = restarting && mPort == port;
+        int display = getDisplayId();
+        boolean same = restarting && mPort == port && mEditorDisplay == display;
         boolean moved = same && mTracker.restart(info.initialSelStart, info.initialSelEnd);
         if (!same) {
             mTracker.start(info.initialSelStart, info.initialSelEnd);
@@ -557,6 +567,7 @@ public final class TextInputService extends InputMethodService {
         // A new editor has no composing text, and one that started over kept it as ordinary text.
         mComposer = null;
         mPort = port;
+        mEditorDisplay = display;
         mCaret = null;
         mEditor = editor(info, false);
         send(port, same ? editor(info, true) : mEditor);
@@ -639,7 +650,7 @@ public final class TextInputService extends InputMethodService {
     private String editor(EditorInfo info, boolean restart) {
         ArrayList<Object> fields = new ArrayList<>();
         fields.add("display");
-        fields.add(getDisplay().getDisplayId());
+        fields.add(mEditorDisplay);
         fields.add("package");
         fields.add(info.packageName == null ? "" : info.packageName);
         fields.add("inputType");
@@ -787,15 +798,17 @@ public final class TextInputService extends InputMethodService {
 
     private void moved(boolean composing) {
         for (TextInputSession session : sSessions) {
-            if (session.port() == mPort) {
+            if (session.port() == mPort && session.accepts(mEditorDisplay)) {
                 session.moved(composing);
             }
         }
     }
 
     private static void send(int port, String frame) {
+        TextInputService service = sService;
         for (TextInputSession session : sSessions) {
-            if (session.port() == port) {
+            if (session.port() == port && (service == null || service.mPort != port
+                    || session.accepts(service.mEditorDisplay))) {
                 session.send(frame);
             }
         }

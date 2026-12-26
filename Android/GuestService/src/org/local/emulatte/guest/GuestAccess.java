@@ -11,11 +11,8 @@ final class GuestAccess {
     static final int WINDOW_PORT = 5702;
     static final String FEATURE = "window-port";
 
-    private static final int BEFORE_LEASE = 255;
-    private static final Set<String> DISCOVERY = Set.of("list", "displays");
-    private static final Set<String> LEASED = Set.of("displays.watch", "display.density", "launch",
-            "text.attach", "clipboard.get", "clipboard.set", "content.offer", "file.import",
-            "a11y.watch", "a11y.action");
+    private static final Set<String> LEASED = Set.of("displays", "displays.watch", "display.density",
+            "text.attach", "clipboard.get", "clipboard.set", "a11y.watch", "a11y.action");
 
     static final GuestAccess MANAGER = new GuestAccess(-1);
     private final int mDisplayPort;
@@ -30,16 +27,16 @@ final class GuestAccess {
         }
         if (listener == WINDOW_PORT) {
             int port = in.read();
-            if (port == BEFORE_LEASE || (port > 0 && port < TextInputRules.PORTS)) {
+            if (port > 0 && port < TextInputRules.PORTS) {
                 return new GuestAccess(port);
             }
         }
-        // In particular, EOF must never select the manager or the pre-lease scope.
+        // In particular, EOF must never select the manager.
         throw denied();
     }
 
     boolean includes(int port) {
-        return this == MANAGER || mDisplayPort == BEFORE_LEASE || mDisplayPort == port;
+        return this == MANAGER || mDisplayPort == port;
     }
 
     interface Field {
@@ -47,10 +44,10 @@ final class GuestAccess {
     }
 
     void authorize(String op, Field field, LongToIntFunction enabledPort) throws RequestException {
-        if (this == MANAGER || DISCOVERY.contains(op)) {
+        if (this == MANAGER) {
             return;
         }
-        if (mDisplayPort == BEFORE_LEASE || !LEASED.contains(op)) {
+        if (!LEASED.contains(op)) {
             throw denied();
         }
         if ((op.equals("text.attach") || op.equals("display.density"))
@@ -58,7 +55,7 @@ final class GuestAccess {
             throw denied();
         }
         switch (op) {
-            case "launch", "display.density", "content.offer", "a11y.watch", "a11y.action" -> {
+            case "display.density", "a11y.watch", "a11y.action" -> {
                 if (enabledPort.applyAsInt(field.get("display")) != mDisplayPort) {
                     throw denied();
                 }
@@ -66,7 +63,7 @@ final class GuestAccess {
         }
     }
 
-    private static RequestException denied() {
+    static RequestException denied() {
         return new RequestException("unknown operation");
     }
 }

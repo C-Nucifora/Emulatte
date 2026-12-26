@@ -1,14 +1,16 @@
 package org.local.emulatte.guest;
 
 import java.io.ByteArrayInputStream;
+import java.net.SocketTimeoutException;
 import java.util.List;
 
 /** The first byte is the engine's assertion. Request fields are always untrusted. */
 final class GuestAccessTest {
-    private static final List<String> WINDOW = List.of("list", "displays", "displays.watch",
-            "display.density", "launch", "text.attach", "clipboard.get", "clipboard.set",
-            "content.offer", "file.import", "a11y.watch", "a11y.action");
-    private static final List<String> MANAGER_ONLY = List.of("image.info", "icon", "install",
+    private static final List<String> WINDOW = List.of("displays", "displays.watch",
+            "display.density", "text.attach", "clipboard.get", "clipboard.set",
+            "a11y.watch", "a11y.action");
+    private static final List<String> MANAGER_ONLY = List.of("list", "launch", "content.offer",
+            "file.import", "image.info", "icon", "install",
             "uninstall", "app.info", "app.stop", "app.settings", "app.clear.request",
             "settings.open", "location.set", "obb.list", "obb.import", "obb.remove",
             "clipboard.watch", "clock.set", "host.state", "diagnostics.log", "file.export",
@@ -49,43 +51,63 @@ final class GuestAccessTest {
         }, id -> id == 37 ? 3 : id == 51 ? 4 : -1);
     }
 
+    private static void deadline() throws Exception {
+        byte[] request = {3, 0, 0, 0, 2, '{', '}'};
+        long[] now = {100};
+        long[] timeout = {-1};
+        ByteArrayInputStream fragments = new ByteArrayInputStream(request) {
+            @Override public int read(byte[] bytes, int offset, int count) {
+                return super.read(bytes, offset, Math.min(1, count));
+            }
+        };
+        WindowRequest slow = new WindowRequest(fragments, () -> now[0],
+                left -> { timeout[0] = left; now[0] += 900; }, 100);
+        GuestAccess.read(5702, slow);
+        check(timeout[0] == 5_000);
+        try {
+            Wire.readRequest(slow);
+            throw new AssertionError("partial reads renewed the deadline");
+        } catch (SocketTimeoutException expected) {
+            check(timeout[0] == 500);
+        }
+        WindowRequest quick = new WindowRequest(new ByteArrayInputStream(request), () -> now[0],
+                left -> timeout[0] = left, now[0]);
+        GuestAccess.read(5702, quick);
+        now[0] += 4_999;
+        check(Wire.readRequest(quick).equals("{}") && timeout[0] == 1);
+        quick.finish();
+        check(timeout[0] == 0);
+    }
+
     public static void main(String[] args) throws Exception {
+        deadline();
         ByteArrayInputStream raw = new ByteArrayInputStream(Wire.frame("{}"));
         GuestAccess manager = GuestAccess.read(5701, raw);
         check(Wire.readRequest(raw).equals("{}"));
         check(manager.includes(0) && manager.includes(3));
         for (int i = 0; i <= 255; i++) {
             int port = i;
-            if (port == 255 || (port >= 1 && port <= 15)) {
-                check(window(port).includes(port == 255 ? 0 : port));
+            if (port >= 1 && port <= 15) {
+                check(window(port).includes(port));
             } else {
                 refused(() -> window(port));
             }
         }
         refused(() -> GuestAccess.read(5702, new ByteArrayInputStream(new byte[0])));
         refused(() -> GuestAccess.read(5703, raw));
-        GuestAccess early = window(255);
         GuestAccess leased = window(3);
-        check(early.includes(0) && early.includes(4));
         check(leased.includes(3) && !leased.includes(0) && !leased.includes(4));
         GuestAccess.Field unread = name -> { throw new AssertionError("read " + name); };
         for (String op : MANAGER_ONLY) {
             manager.authorize(op, unread, id -> -1);
             refused(() -> leased.authorize(op, unread, id -> -1));
-            refused(() -> early.authorize(op, unread, id -> -1));
         }
         refused(() -> leased.authorize("future.action", unread, id -> -1));
         for (String op : WINDOW) {
             manager.authorize(op, unread, id -> -1);
             authorize(leased, op, 37, 3);
-            if (op.equals("list") || op.equals("displays")) {
-                early.authorize(op, unread, id -> -1);
-            } else {
-                refused(() -> early.authorize(op, unread, id -> -1));
-            }
         }
-        for (String op : List.of("launch", "content.offer", "a11y.watch", "a11y.action",
-                "display.density")) {
+        for (String op : List.of("a11y.watch", "a11y.action", "display.density")) {
             refused(() -> authorize(leased, op, 51, 3));
             refused(() -> authorize(leased, op, 0, 3));
             refused(() -> authorize(leased, op, 37 + (1L << 32), 3));

@@ -34,6 +34,8 @@ final class A11yPlatformTest {
             watch();
             silentClick();
             announcements();
+            removal();
+            leaseEnds();
             leasedDisplay();
         } finally {
             BRIDGE.onDestroy();
@@ -363,6 +365,43 @@ final class A11yPlatformTest {
         check(wire.contains("Hide") && wire.contains("Reveal") && BRIDGE.clears == clears + 2);
     }
 
+    private static void removal() throws Exception {
+        int[] closed = {0};
+        Displays manager = new Displays(BRIDGE);
+        GuestAccess access = GuestAccess.read(5702, new ByteArrayInputStream(new byte[] {3}));
+        android.view.Display old = BRIDGE.displays.panels[1];
+        try (Displays window = manager.forAccess(access)) {
+            window.monitor(Runnable::run, () -> closed[0]++);
+            BRIDGE.displays.listener.onDisplayChanged(7);
+            BRIDGE.displays.listener.onDisplayRemoved(12);
+            check(window.active() && closed[0] == 0);
+            BRIDGE.displays.panels[1] = new android.view.Display(20, 3);
+            check(!window.active() && !window.owns(20));
+            JSONObject reply = new JSONObject();
+            window.list(reply);
+            check(((JSONArray) reply.opt("displays")).length() == 0);
+            BRIDGE.displays.listener.onDisplayRemoved(7);
+            check(closed[0] == 1 && !window.owns(7));
+            check(manager.forAccess(access).require(20) == 20);
+        } finally {
+            BRIDGE.displays.panels[1] = old;
+        }
+        check(BRIDGE.displays.listener == null);
+    }
+
+    private static void leaseEnds() throws Exception {
+        Displays window = new Displays(BRIDGE).forAccess(
+                GuestAccess.read(5702, new ByteArrayInputStream(new byte[] {3})));
+        check(window.require(7) == 7);
+        android.view.Display old = BRIDGE.displays.panels[1];
+        try {
+            BRIDGE.displays.panels[1] = new android.view.Display(20, 3);
+            check(!window.stillAllowed(20));
+        } finally {
+            BRIDGE.displays.panels[1] = old;
+        }
+    }
+
     private static void leasedDisplay() throws Exception {
         GuestAccess access = GuestAccess.read(5702, new ByteArrayInputStream(new byte[] {3}));
         Displays manager = new Displays(BRIDGE);
@@ -372,6 +411,12 @@ final class A11yPlatformTest {
         JSONArray rows = (JSONArray) reply.opt("displays");
         check(rows.length() == 1 && ((JSONObject) rows.opt(0)).opt("id").equals(7));
         check(window.require(7) == 7 && !window.stillAllowed(12));
+        try {
+            window.require(12);
+            throw new AssertionError("accepted another enabled panel");
+        } catch (RequestException expected) {
+            check(manager.require(12) == 12);
+        }
 
         AccessibilityNodeInfo node = new AccessibilityNodeInfo(42, 15, "window text");
         show(node);
