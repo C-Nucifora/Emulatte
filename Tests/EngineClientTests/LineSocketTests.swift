@@ -9,7 +9,7 @@ import Testing
 
 @testable import EngineClient
 
-@Suite("Engine control socket")
+@Suite("Engine control socket", .timeLimit(.minutes(1)))
 struct LineSocketTests {
   private let path = FileManager.default.temporaryDirectory
     .appending(path: "ctl-\(UUID().uuidString.prefix(8)).sock").path
