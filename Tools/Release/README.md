@@ -68,7 +68,7 @@ Then publish the [update feed](updates.md) and, when the Android image changes, 
 
 ### What the engine checks today
 
-The release engine checks the images against the supplied Android public key and enforces a minimum rollback index. `package.sh` requires both `verified-boot` and `min-rollback`. Two images signed with test keys passed [five command-line boots](../Engine/README.md#test-status), including an update and a manual rollback.
+The release engine checks the images against the supplied Android public key and enforces a minimum rollback index. `package.sh` requires `verified-boot`, `min-rollback` and `local-network-guard`. Two images signed with test keys passed [five command-line boots](../Engine/README.md#test-status), including an update and a manual rollback.
 
 An earlier engine entered a restart loop when dm-verity found damage it couldn't repair. The release engine now exits with code 78 in that case. We still need to verify this on a running guest.
 
@@ -237,7 +237,7 @@ Launchers copy the app's own program, which breaks once Sparkle is linked into i
 - The exact entitlements in the table above, the hardened runtime, and with Developer ID a timestamp and one team.
 - No unexpected Mach-O, arm64 code in each, and no newer minimum macOS than the app's.
 - The engine calls itself a release one when run with `--version`. `package.sh` checks this first and refuses a developer engine, whatever its file name.
-- The engine lists `verified-boot` and `min-rollback` when run with `--features`. A release engine without the first starts any image, and one without the second starts older ones.
+- The engine lists `verified-boot`, `min-rollback` and `local-network-guard` when run with `--features`. A release engine without the first starts any image, and one without the second starts older ones. The third blocks local network access by default.
 - The Android public key is there, is well formed and is on the list of files that the app's signature covers. Its SHA-256 is the one in `--avb-digest`. A Developer ID build fails without that option. An ad hoc build only warns.
 - `Info.plist` has the oldest image sequence and rollback index, as whole numbers that aren't swapped, and equal to `--min-image-sequence` and `--min-rollback-index`. A Developer ID build fails without those options. An ad hoc build without the two keys only warns.
 - With `--newest-release`, the app takes the newest image package. Its sequence, rollback index, Android key and app version all fit.

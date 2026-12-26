@@ -11,7 +11,7 @@
     "guest-shutdown": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"]},
     "instance-state": {"status": "instances", "variants": ["avo-vmm", "avo-vmm-dev"], "app": "held", "smoke": "held"},
     "live-microphone": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"]},
-    "local-network-guard": {"status": "extended", "variants": ["avo-vmm", "avo-vmm-dev"], "app": "network", "smoke": "network"},
+    "local-network-guard": {"status": "extended", "variants": ["avo-vmm", "avo-vmm-dev"], "app": "network", "smoke": "network", "releaseRequired": true},
     "loopback-guard": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"]},
     "milestones": {"status": "instances", "variants": ["avo-vmm", "avo-vmm-dev"], "app": "held", "smoke": "held"},
     "min-rollback": {"status": "updates", "variants": ["avo-vmm"], "app": "main", "smoke": "main", "releaseRequired": true},

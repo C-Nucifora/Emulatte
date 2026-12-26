@@ -121,7 +121,7 @@ def write(path, data="text"):
     path.write_bytes(data if isinstance(data, bytes) else data.encode())
 
 
-def write_engine(path, answer="avo-vmm 0.1.0 release", features="stats verified-boot min-rollback", data=b""):
+def write_engine(path, answer="avo-vmm 0.1.0 release", features="stats verified-boot min-rollback local-network-guard", data=b""):
     """Starts like a Mach-O file. The system can't load it, so the shell runs the rest."""
     script = '\necho $0 >> "$STUBS/ran"\ncase $1 in --version) echo %s ;; --features) echo %s ;; esac\nexit\n' % (answer, features)
     write(path, bytes.fromhex("cffaedfe") + script.encode() + data)
@@ -367,7 +367,9 @@ class VerifyTests(ScriptCase):
             ("avo-vmm 0.1.0 developer", "stats", "is not a release engine"),
             ("avo-vmm 0.1.0 release", "stats unverified-boot min-rollback", "does not list verified-boot"),
             ("avo-vmm 0.1.0 release", "verified-boot", "does not list min-rollback"),
-            ("avo-vmm 0.1.0 release", "min-rollback verified-boot", "The renderer is missing"),
+            ("avo-vmm 0.1.0 release", "min-rollback verified-boot", "does not list local-network-guard"),
+            ("avo-vmm 0.1.0 release", "min-rollback verified-boot no-local-network-guard", "does not list local-network-guard"),
+            ("avo-vmm 0.1.0 release", "min-rollback verified-boot local-network-guard", "The renderer is missing"),
         ):
             with self.subTest(answer):
                 write_engine(engine / "avo-vmm", answer, features)

@@ -163,10 +163,13 @@ class SwiftSourceTests(unittest.TestCase):
         words = re.search(r'for word in ([\w -]+); do', release)[1].split()
         required = {word for word, item in CONTRACT["features"].items() if item.get("releaseRequired")}
         self.assertCountEqual(words, required)
+        network = CONTRACT["flags"]["--allow-local-network"]["feature"]
+        self.assertIn(network, required)
+        boot_required = required - {network}
         boot = self.files["VerifiedBoot"]
-        self.assertEqual(set(re.findall(r'features\.contains\("([\w-]+)"\)', boot)), required)
+        self.assertEqual(set(re.findall(r'features\.contains\("([\w-]+)"\)', boot)), boot_required)
         self.assertEqual({item["feature"] for flag, item in CONTRACT["flags"].items()
-                          if flag.startswith("--avb-")}, required)
+                          if flag.startswith("--avb-")}, boot_required)
         flag = "--avb-min-rollback"
         feature = CONTRACT["flags"][flag]["feature"]
         self.assertIn(f'minimum == nil || features.contains("{feature}")', boot)
