@@ -9,7 +9,19 @@ enum GuestReplyScan {
     "activities": 4_096, "permissions": 4_096, "apps": 16_384,
   ]
 
-  static func check(_ data: Data) throws {
-    _ = try JSONScan.read(data, arrays: limits, wordBytes: ["features": 256])
+  // Each record and each field is one value. Include room for the envelope.
+  static func budget(_ operation: String) -> Int {
+    switch operation {
+    case "list": 16_384 * 8 + 16
+    case "obb.list": 16_384 * 3 + 16
+    case "app.info": 4_096 * 6 + 32
+    case "displays": 64 * 8 + 16
+    default: 256 + 16
+    }
+  }
+
+  static func check(_ data: Data, operation: String = "list") throws {
+    try JSONScan.read(data, arrays: limits, wordBytes: ["features": 256],
+                      maxValues: budget(operation), maxArray: 16_384)
   }
 }

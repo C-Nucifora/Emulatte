@@ -292,7 +292,7 @@ public struct GuestClient: Sendable {
       JSONEncoder().encode(request), archive: archive, prompt: prompt,
       timeout: archive == nil ? replyTimeout : nil)
     let reportsLock = request.op == "launch" || request.op == "install" || request.op.hasPrefix("obb.")
-    return try Self.decodeReply(body, reportsLock: reportsLock)
+    return try Self.decodeReply(body, operation: request.op, reportsLock: reportsLock)
   }
 
   /// Keep blocking I/O off Swift's cooperative pool. Pass no timeout for a request
@@ -375,14 +375,14 @@ public struct GuestClient: Sendable {
     return try socket.read(count)
   }
 
-  static func checkReply(_ body: Data) throws {
-    do { try GuestReplyScan.check(body) }
+  static func checkReply(_ body: Data, operation: String) throws {
+    do { try GuestReplyScan.check(body, operation: operation) }
     catch JSONScan.Failure.tooLarge { throw GuestError.replyTooLarge }
     catch { throw GuestError.invalidReply }
   }
 
-  private static func decodeReply(_ body: Data, reportsLock: Bool = false) throws -> Reply {
-    try checkReply(body)
+  private static func decodeReply(_ body: Data, operation: String = "install", reportsLock: Bool = false) throws -> Reply {
+    try checkReply(body, operation: operation)
     guard let reply = try? JSONDecoder().decode(Reply.self, from: body), reply.v == 1 else {
       throw GuestError.invalidReply
     }

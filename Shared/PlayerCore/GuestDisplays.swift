@@ -88,7 +88,7 @@ private struct DisplayReply: Decodable, Sendable {
         throw GuestError.replyTooLarge
       }
       let body = try socket.read(count)
-      try GuestClient.checkReply(body)
+      try GuestClient.checkReply(body, operation: "displays")
       guard let reply = try? JSONDecoder().decode(Self.self, from: body), reply.v == 1 else {
         throw GuestError.invalidReply
       }

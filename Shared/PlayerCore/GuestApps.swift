@@ -102,7 +102,7 @@ extension GuestClient {
   private func appRequest(_ request: AppRequest, asksUser: Bool = false) async throws -> Data {
     let body = try await exchange(
       JSONEncoder().encode(request), timeout: asksUser ? nil : replyTimeout)
-    try Self.checkReply(body)
+    try Self.checkReply(body, operation: request.op)
     guard let reply = try? JSONDecoder().decode(AppReply.self, from: body), reply.v == 1 else {
       throw GuestError.invalidReply
     }

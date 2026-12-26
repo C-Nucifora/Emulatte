@@ -53,6 +53,9 @@ package struct JSONScan {
       guard let byte = next() else { throw Failure.malformed }
       guard result.values < maxValues else { throw Failure.tooLarge }
       result.values += 1
+      // Optional guest collections can be absent or null. A named collection
+      // is a flat array of records (or feature strings), never an object.
+      if arrays[key] != nil, byte != 91 && byte != 110 { throw Failure.malformed }
       switch byte {
       case 34:
         _ = try string(limit: stringLimit)
@@ -62,13 +65,14 @@ package struct JSONScan {
         index += 1
         let array = byte == 91
         let end: UInt8 = array ? 93 : 125
-        let limit = depth == 0 ? maxArray : arrays[key] ?? .max
+        let limit = arrays[key] ?? maxArray
         let words = wordBytes[key] ?? .max
         var count = 0
         if next() != end {
           while true {
             if array {
               guard count < limit else { throw Failure.tooLarge }
+              if arrays[key] != nil, next() == 91 { throw Failure.malformed }
               guard remaining > 0 else { throw Failure.tooLarge }
               remaining -= 1
               try value(depth: depth + 1, stringLimit: words)

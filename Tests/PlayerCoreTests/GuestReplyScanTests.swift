@@ -31,6 +31,26 @@ struct GuestReplyScanTests {
     #expect(throws: JSONScan.Failure.tooLarge) { try GuestReplyScan.check(image(word + "x")) }
   }
 
+  @Test(arguments: ["list", "app.info", "obb.list", "displays", "image.info", "install"])
+  func unknownValuesUseTheOperationBudget(_ operation: String) throws {
+    let count = GuestReplyScan.budget(operation)
+    let fields = String(repeating: #""a":0,"#, count: count - 2)
+    let full = "{" + fields + #""b":0}"#
+    try GuestReplyScan.check(Data(full.utf8), operation: operation)
+    let extra = "{" + fields + #""b":0,"c":0}"#
+    #expect(throws: JSONScan.Failure.tooLarge) {
+      try GuestReplyScan.check(Data(extra.utf8), operation: operation)
+    }
+  }
+
+  @Test func wrongCollectionShapesAreRefused() {
+    for text in [#"{"apps":{}}"#, #"{"apps":[[]]}"#] {
+      #expect(throws: JSONScan.Failure.malformed) { try GuestReplyScan.check(Data(text.utf8)) }
+    }
+    let unknown = #"{"other":["# + String(repeating: "0,", count: 100_000) + "0]}"
+    #expect(throws: JSONScan.Failure.tooLarge) { try GuestReplyScan.check(Data(unknown.utf8)) }
+  }
+
   @Test func escapedAndDuplicateKeys() {
     let items = String(repeating: "0,", count: 16_384) + "0"
     let data = Data(#"{"apps":[],"\u0061pps":[\#(items)]}"#.utf8)
