@@ -217,6 +217,8 @@
       for part in summary.parts {
         var bytes: UInt64 = 0
         do { try archive.stream(part) { bytes += UInt64($0.count) } } catch {
+          // Inspection leaves a nested APK's outer checksum to streaming, which reads it all.
+          if let path = part.entryPath, error as? PackageError == .checksumMismatch(path) { continue }
           return .failed("accepted, then a part failed: \(shape(error))")
         }
         guard bytes == part.size else { return .failed("a part streamed the wrong length") }
@@ -224,6 +226,7 @@
       for file in summary.obbFiles where !loose {
         var bytes: UInt64 = 0
         do { try archive.stream(file) { bytes += UInt64($0.count) } } catch {
+          if error as? PackageError == .checksumMismatch(file.entryPath) { continue }
           return .failed("accepted, then game data failed: \(shape(error))")
         }
         guard bytes == file.size else { return .failed("game data streamed the wrong length") }
@@ -781,7 +784,7 @@
   // MARK: - Limits
 
   /// Ends the process when one case runs or grows too far. The status file names the case, also
-  /// after a trap.
+  /// after a trap. The memory limit works only on Linux.
   private final class Watchdog: Sendable {
     private let current = Mutex<(seed: UInt64, started: Double?)>((0, nil))
     private let descriptor: Int32

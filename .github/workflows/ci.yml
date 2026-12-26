@@ -107,6 +107,9 @@ jobs:
       - name: Test portable targets
         run: swift test -Xswiftc -warnings-as-errors
 
+      - name: Check that the JSON fuzzer builds
+        run: Tools/fuzz-json-scan.sh --check
+
   linux:
     name: Linux
     runs-on: ubuntu-latest

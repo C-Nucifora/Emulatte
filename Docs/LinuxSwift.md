@@ -8,6 +8,10 @@ swift build -Xswiftc -warnings-as-errors
 swift test -Xswiftc -warnings-as-errors
 ```
 
+Two seeded fuzzers are run by hand. `Tools/fuzz-json-scan.sh 0 1000000` compares the JSON
+scan with `JSONDecoder`, and `Tools/fuzz-inspector.sh xml 0 1000000 /tmp/fuzz` mutates
+packages. The second takes `xml`, `table`, `archive` or `batch`.
+
 The installer verifies Swift 6.4.4 with the [Swift 6 release key](https://www.swift.org/keys/active/)
 and installs it under `~/.local/share/emulatte/swift`. It needs Bash, curl, tar and
 either sqv or GnuPG. It supports Debian 12 and 13 and Ubuntu 22.04, 24.04 and

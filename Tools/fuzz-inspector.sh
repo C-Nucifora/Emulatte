@@ -4,12 +4,17 @@
 #
 #   Tools/fuzz-inspector.sh xml|table|archive|batch FIRST_SEED CASES LOG_DIR
 #
+# Linux only: it runs SwiftPM's Linux test runner by path. The per-case memory limit also
+# works only there, because it reads /proc. On a Mac, run the campaign with `swift test`.
+#
 # A crash, trap or limit ends the test process. The script records the seed, saves the input as
 # LOG_DIR/TARGET-SEED.bin and goes on with the next one.
 set -uo pipefail
+[[ $(uname -s) == Linux ]] || { echo "fuzz-inspector.sh runs on Linux only." >&2; exit 1; }
 
 target=$1 first=$2 cases=$3 logs=$4
 mkdir -p "$logs"
+swift build --build-tests -c release -Xswiftc -enable-testing >&2 || exit 1
 bin=$(swift build --show-bin-path -c release)
 runner=("$bin/PlayerCoreTests-test-runner" --testing-library swift-testing --filter RandomCampaignTests)
 batch=20000

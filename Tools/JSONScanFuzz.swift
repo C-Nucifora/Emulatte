@@ -4,7 +4,8 @@ import Foundation
 //
 // The property that matters: when the scan accepts a document under some array limits, the tree
 // that JSONDecoder builds from the same bytes has no more values, no more depth and no longer
-// limited array than the scan allowed.
+// limited array than the scan allowed. Accepted documents are decoded through CheckedJSON, as
+// the app decodes them, so a trap there ends the run and is a finding.
 
 private struct Random {
   var state: UInt64
@@ -191,6 +192,9 @@ private func document(_ random: inout Random) -> [UInt8] {
     for _ in 0..<depth { output += Array((object ? "{\"apps\":" : "[").utf8) }
     output += Array("1".utf8)
     for _ in 0..<depth { output.append(object ? 125 : 93) }
+  } else if random.below(200) == 0 {
+    // Many shallow containers, which must still be decoded.
+    output = Array(("[" + String(repeating: "[],{},", count: 300) + "0]").utf8)
   } else {
     value(&random, &output, depth: 0, budget: &budget)
   }
@@ -247,16 +251,25 @@ private struct JSONScanFuzz {
       var random = Random(seed)
       let bytes = document(&random)
       let data = Data(bytes)
-      // JSONDecoder on Linux traps on input that ends exactly where nesting passes its limit of
-      // 512, which would end the run. The scanner is still checked for these.
-      if bytes.count(where: { $0 == 91 || $0 == 123 }) > 500 {
-        _ = try? JSONScan.read(data, arrays: limits, wordBytes: words)
-        if (try? JSONScan.read(data)) != nil { note("accepted past depth 64", seed, bytes) }
+      let plain = try? JSONScan.read(data)
+      // The app never decodes a document the scan refuses. Comparing the two still needs the
+      // decoder's answer for one, but JSONDecoder can trap when nesting passes its limit of 512.
+      // A refused document with that many containers is left alone.
+      if plain == nil && bytes.count(where: { $0 == 91 || $0 == 123 }) > 512 {
         deep += 1
         continue
       }
-      let tree = try? decoder.decode(Tree.self, from: data)
-      let plain = try? JSONScan.read(data)
+      var tree: Tree?
+      if plain != nil {
+        do {
+          let checked = try CheckedJSON(data, bytes: data.count)
+          tree = try? checked.decode(Tree.self)
+        } catch {
+          note("GUARD refused a document the scan accepts", seed, bytes)
+        }
+      } else {
+        tree = try? decoder.decode(Tree.self, from: data)
+      }
       if let plain {
         if let tree {
           both += 1
