@@ -44,6 +44,7 @@ final class WindowHost: NSWindow, NSWindowRestoration {
   var guestPixels = CGSize.zero
   var resizeState = DisplayResize()
   var rotation = DisplayRotation()
+  var canRotateDisplay: (() -> Bool)?
 
   private var titleHeight: CGFloat { frame.height - contentRect(forFrameRect: frame).height }
 
@@ -196,23 +197,48 @@ final class WindowHost: NSWindow, NSWindowRestoration {
     onInterfaceSizeChange()
   }
 
+  private func turnedFrame() -> CGRect? {
+    guard let screen else { return nil }
+    return WindowGeometry.turnedFrame(
+      frame, in: screen.visibleFrame, titleHeight: titleHeight, lockedAspect: lockedAspect,
+      minimum: minSize, maximum: maxSize)
+  }
+
+  private var manualTurn: CGRect? {
+    guard !hasFixedDisplay, !styleMask.contains(.fullScreen), !isMiniaturized,
+      canRotateDisplay?() == true
+    else { return nil }
+    return turnedFrame()
+  }
+
+  @objc func rotateWindow(_ sender: Any?) {
+    updateLiveResize()
+    guard let target = manualTurn else { return }
+    // Let the normal resize path send the mode. A fixed-orientation app can
+    // still request one corrective turn through the display watch.
+    turn(to: target)
+  }
+
   func followRotation(mode: DisplayMode) -> Bool {
-    guard let screen else { return false }
+    guard screen != nil else { return false }
     var target: CGRect?
     let turned = rotation.takeTurn(mode: mode, resize: resizeState) {
-      target = WindowGeometry.turnedFrame(
-        frame, in: screen.visibleFrame, titleHeight: titleHeight, lockedAspect: lockedAspect)
+      target = turnedFrame()
       return target != nil
     }
     // Full screen changes the content inside the tile without moving the window.
     guard turned, let target else { return turned }
+    turn(to: target)
+    resizeState.stopSettling()
+    return true
+  }
+
+  private func turn(to target: CGRect) {
     if let aspect = lockedAspect {
       lockedAspect = CGSize(width: aspect.height, height: aspect.width)
       applyAspect()
     }
     setFrame(target, display: true)
-    resizeState.stopSettling()
-    return true
   }
 
   @objc func toggleAspectLock(_ sender: Any?) {
@@ -255,6 +281,8 @@ final class WindowHost: NSWindow, NSWindowRestoration {
     case #selector(toggleAspectLock(_:)):
       (item as? NSMenuItem)?.state = lockedAspect == nil ? .off : .on
       return resizeState.canSaveFrame
+    case #selector(rotateWindow(_:)):
+      return manualTurn != nil
     case #selector(toggleAlwaysOnTop(_:)):
       (item as? NSMenuItem)?.state = alwaysOnTop ? .on : .off
       return canToggleAlwaysOnTop

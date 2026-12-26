@@ -427,6 +427,8 @@ func installMenus(name: String, library: LibraryDelegate? = nil) {
     ).target = library
   } else {
     window.addItem(
+      withTitle: "Rotate", action: #selector(WindowHost.rotateWindow(_:)), keyEquivalent: "")
+    window.addItem(
       withTitle: "Lock Aspect Ratio", action: #selector(WindowHost.toggleAspectLock(_:)),
       keyEquivalent: "")
     window.addItem(
