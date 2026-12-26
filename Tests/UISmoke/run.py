@@ -163,6 +163,39 @@ def check_grid(manager, labels, tool, wait):
     wait("Restored library width", lambda: width() == original)
 
 
+def runtime_footer(home, manager, tool, wait):
+    probe = home / "runtime-footer"
+    subprocess.run(["swiftc", HERE / "runtime_footer.swift", "-o", probe], check=True)
+    check(tool("select-row", manager, "Android Runtime"), "Missing Android Runtime")
+    observations.observe(wait, "Android Runtime controls", lambda: tool("buttons", manager),
+                         lambda buttons: "Rename Instance…" in json.loads(buttons))
+
+    def read():
+        return json.loads(observations.invoke(probe, os.environ, manager))
+
+    def inside(box, rect):
+        return box[0] <= rect[0] < rect[2] <= box[2] and box[1] <= rect[1] < rect[3] <= box[3]
+
+    # A grouped form can create its rows lazily. Scroll between observations
+    # until both paragraphs fit in the visible part of the detail pane.
+    layout = observations.observe(wait, "Runtime scroll area", read, bool)
+    for step in range(11):
+        first, second = layout.get("runtime-help"), layout.get("runtime-data-help")
+        if first and second and all(inside(layout["pane"], r) for r in (first, second)):
+            check(all(inside(layout["window"], r) for r in (first, second)), layout)
+            check(abs(first[0] - second[0]) <= 1 and first[3] <= second[1], layout)
+            break
+        if step == 10:
+            raise RuntimeError(f"Runtime paragraphs never visible together: {layout}")
+        position = (step + 1) / 10
+        observations.invoke(probe, os.environ, manager, position)
+        layout = observations.observe(wait, f"Runtime scroll to {position}", read,
+                                      lambda row: abs(row["scroll"][0] - position) < 0.01)
+    check(tool("select-row", manager, "Applications"), "Missing Applications")
+    observations.observe(wait, "Back to Applications", lambda: tool("enabled-button", manager, "Refresh"),
+                         lambda state: state == "enabled")
+
+
 def app_info(driver, manager, tool, wait, texts, events, state):
     package = "local.emulatte.lime"
     point = wait("Lime tile in Applications", lambda: tool("hid", "button-point", manager, "Lime"))
@@ -415,6 +448,7 @@ def exercise(driver, output, home, stack, send_input):
         check_grid(manager, ["Lime", "Plum", *extra], tool, wait)
         if hosted:
             app_info(driver, manager, tool, wait, texts, events, state)
+            runtime_footer(home, manager, tool, wait)
         refuse_list = Path(str(trace) + ".refuse-list")
         refuse_list.touch()
         tool("click", manager, "Refresh")
