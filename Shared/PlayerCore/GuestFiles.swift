@@ -158,7 +158,7 @@ public struct GuestFiles: Sendable {
 
   private func withSocket<T: Sendable>(_ body: (GuestSocket) async throws -> T) async throws -> T {
     try Task.checkCancellation()
-    let socket = try GuestSocket()
+    let socket = GuestSocket()
     return try await withTaskCancellationHandler {
       defer { socket.cancel() }
       return try await body(socket)
