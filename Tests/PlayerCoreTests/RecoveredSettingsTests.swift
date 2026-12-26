@@ -120,6 +120,53 @@ struct RecoveryNoticeTests {
     #expect(messages.last?.contains("Your previous settings are in Recovered Settings.") == true)
   }
 
+  @Test(arguments: [true, false])
+  func failedReplacementRestoresOnlyToAnEmptyPath(conflict: Bool) throws {
+    let files = FileManager.default
+    let root = files.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
+    defer { try? files.removeItem(at: root) }
+    let store = InstanceStore(support: root)
+    let id = try store.create(release: nil).id
+    let folder = store.directory(id)
+    let file = folder.appending(path: InstanceRecord.fileName)
+    let handle = try FileHandle(forWritingTo: file)
+    try handle.truncate(atOffset: UInt64(RecoveredSettings.valueBytes + 1))
+    try handle.close()
+    var original = stat()
+    try #require(lstat(file.path, &original) == 0)
+    let notices = Mutex(0)
+    RecoveredSettings.onNotice { _, url in
+      if url.pathComponents.contains(root.lastPathComponent) { notices.withLock { $0 += 1 } }
+    }
+    defer { RecoveredSettings.onNotice(nil) }
+    let failure = #expect(throws: (any Error).self) {
+      _ = try InstanceRecord.update(in: folder, recoveringIn: root, writeReplacement: { _, _ in
+        #expect(!files.fileExists(atPath: file.path))
+        if conflict { try Data([7]).write(to: file) }
+        throw POSIXError(.ENOSPC)
+      }) { try $0.set(true, for: "camera") }
+    }
+    #expect(notices.withLock { $0 } == 0)
+    let copies = try files.contentsOfDirectory(
+      at: RecoveredSettings.folder(in: root), includingPropertiesForKeys: nil)
+    if conflict {
+      #expect((failure as? PlayerError)?.message.contains("Recovered Settings") == true)
+      #expect(try Data(contentsOf: file) == Data([7]))
+      #expect(copies.count == 1)
+    } else {
+      #expect((failure as? POSIXError)?.code == .ENOSPC)
+      #expect(copies.isEmpty)
+    }
+    let restored = conflict ? try #require(copies.first) : file
+    var actual = stat()
+    try #require(lstat(restored.path, &actual) == 0)
+    #expect(actual.st_dev == original.st_dev && actual.st_ino == original.st_ino)
+    if !conflict {
+      try store.save(true, as: "camera", of: id)
+      #expect(store.setting("camera", of: id, fallback: false))
+    }
+  }
+
   @Test func instanceMoveFailuresAppearOnlyInTheSaveError() throws {
     let files = FileManager.default
     let root = files.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)

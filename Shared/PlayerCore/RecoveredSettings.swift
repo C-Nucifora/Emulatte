@@ -231,11 +231,16 @@ package enum RecoveredSettings {
       && UUID(uuidString: String(parts[2])) != nil
   }
 
+  private struct ReplacementFailure: Error {
+    let cause: any Error
+  }
+
   /// Called only by a writer about to replace a record. Inventory and
   /// diagnostic reads must never move a file or manufacture a fresh record.
   @discardableResult
   package static func moveLargeFile(
     _ file: URL, record: String, support: URL, reportFailure: Bool = true,
+    replace: () throws -> Void = {},
     updateAttributes: (URL) throws -> Void = { target in
       // Rotation orders copies by recovery date. A rename keeps the source date.
       try FileManager.default.setAttributes(
@@ -264,6 +269,11 @@ package enum RecoveredSettings {
           throw CocoaError(.fileWriteInvalidFileName)
         }
         let previous = try copies(in: directory, record: record)
+        let parent = file.deletingLastPathComponent()
+        var folder = stat()
+        guard lstat(parent.path, &folder) == 0, folder.st_mode & S_IFMT == S_IFDIR else {
+          throw RecoveryError.verification
+        }
         var current = stat()
         guard lstat(file.path, &current) == 0, current.st_dev == original.st_dev,
           current.st_ino == original.st_ino, current.st_nlink == 1,
@@ -274,7 +284,21 @@ package enum RecoveredSettings {
         #else
           guard rename(file.path, target.path) == 0 else { throw fileError() }
         #endif
-        // The original is already safe. The caller must still write its replacement.
+        // Keep the recovery folder locked until the new record is in place.
+        // A failed save must neither prune older copies nor announce a reset.
+        do {
+          try replace()
+        } catch {
+          guard lstat(parent.path, &current) == 0, current.st_dev == folder.st_dev,
+            current.st_ino == folder.st_ino, lstat(target.path, &current) == 0,
+            current.st_dev == original.st_dev, current.st_ino == original.st_ino,
+            current.st_nlink == 1, InstanceRecord.renameExclusively(target, file)
+          else {
+            throw ReplacementFailure(cause: PlayerError(
+              "Emulatte couldn’t restore Instance.json. Check Recovered Settings before trying again."))
+          }
+          throw ReplacementFailure(cause: error)
+        }
         do {
           try updateAttributes(target)
         } catch {
@@ -285,6 +309,8 @@ package enum RecoveredSettings {
       }
       report(moveMessage(for: file) + warning + keepCopy, at: moved, record: record, support: support)
       return true
+    } catch let failure as ReplacementFailure {
+      throw failure.cause
     } catch {
       let message = "Emulatte couldn’t move \(file.path) to Recovered Settings. " + moveReason(error)
       if reportFailure {
