@@ -106,7 +106,12 @@ public struct LauncherLedger: Codable, Equatable, Sendable {
   }
 
   /// Takes one instance's claims from a copy that removed launchers meanwhile.
-  public mutating func adopt(_ instance: String, from other: LauncherLedger) {
+  /// `snapshot` is what the copy started from. If the claims have changed since,
+  /// the instance is back and has listed its apps, and then nothing is taken.
+  public mutating func adopt(
+    _ instance: String, from other: LauncherLedger, since snapshot: LauncherLedger
+  ) {
+    guard apps[instance] == snapshot.apps[instance] else { return }
     apps[instance] = other.apps[instance]
   }
 }

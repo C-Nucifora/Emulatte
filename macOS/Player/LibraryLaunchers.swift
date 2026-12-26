@@ -23,30 +23,36 @@ extension LibraryModel {
     guard launcherLock != nil else { return }
     repairedLaunchers = true
     repairingLaunchers = true
-    Task {
+    launcherRepair = Task {
+      defer {
+        repairingLaunchers = false
+        launcherRepair = nil
+      }
       // Before the repair, which would rebuild them.
       await retryLauncherCleanup()
-      repairLaunchers()
+      guard !stopsLauncherWork else {
+        // The next start of Android asks again.
+        repairedLaunchers = false
+        return
+      }
+      try? await Self.offPool { Self.repairLaunchers() }
     }
   }
 
-  private func repairLaunchers() {
-    DispatchQueue.global(qos: .utility).async { [self] in
-      defer { DispatchQueue.main.async { self.repairingLaunchers = false } }
-      guard let program = try? AppLauncher.program else { return }
-      // These could open any instance, so none of them is worth repairing.
-      let sweep = AppLauncher.trashUnbound(in: PlayerPaths.launchers) { bundleID, appID in
-        try Self.forgetPlacement(appID: appID, bundleID: bundleID)
-      }
-      if !sweep.left.isEmpty {
-        let names = sweep.left.map(\.lastPathComponent).sorted().joined(separator: ", ")
-        Logger(subsystem: PlayerPaths.identifier, category: "launchers")
-          .notice("Left alone in the launcher folder: \(names, privacy: .public)")
-      }
-      let mac = MacAppNames.installed(launchers: PlayerPaths.launchers)
-      AppLauncher.repairAll(in: PlayerPaths.launchers, executable: program, mac: mac)
-        .forEach(AppLauncher.announce)
+  private nonisolated static func repairLaunchers() {
+    guard let program = try? AppLauncher.program else { return }
+    // These could open any instance, so none of them is worth repairing.
+    let sweep = AppLauncher.trashUnbound(in: PlayerPaths.launchers) { bundleID, appID in
+      try Self.forgetPlacement(appID: appID, bundleID: bundleID)
     }
+    if !sweep.left.isEmpty {
+      let names = sweep.left.map(\.lastPathComponent).sorted().joined(separator: ", ")
+      Logger(subsystem: PlayerPaths.identifier, category: "launchers")
+        .notice("Left alone in the launcher folder: \(names, privacy: .public)")
+    }
+    let mac = MacAppNames.installed(launchers: PlayerPaths.launchers)
+    AppLauncher.repairAll(in: PlayerPaths.launchers, executable: program, mac: mac)
+      .forEach(AppLauncher.announce)
   }
 
   /// A finished task keeps its icon until the app changes.
@@ -286,7 +292,7 @@ extension LibraryModel {
     // Another list can have arrived for the instance that runs, or for this one
     // if it is back.
     var latest = Self.launcherLedger
-    if isGone { latest.adopt(folder.path, from: updated) }
+    if isGone { latest.adopt(folder.path, from: updated, since: ledger) }
     Self.launcherLedger = latest
     if !complete { throw PlayerError(LauncherText.leftover) }
   }
@@ -313,15 +319,31 @@ extension LibraryModel {
   func retryLauncherCleanup(within limit: Duration? = nil) async {
     guard launcherLock != nil, !session.removingAllData else { return }
     await launcherCleanup.run(
-      Self.launcherLedger, within: limit, isDeleted: { Self.isGone($0) },
-      removeLauncher: { folder, id in
-        try Self.trashLauncher(id, of: folder, isCurrent: { Self.isGone(folder) })
-      },
-      keep: { gone, updated in
-        var latest = Self.launcherLedger
-        for instance in gone { latest.adopt(instance, from: updated) }
-        Self.launcherLedger = latest
-      })
+      within: limit, latest: { Self.launcherLedger },
+      LauncherCleanup.Work(
+        isDeleted: { Self.isGone($0) },
+        remove: { folder, id, isWanted in
+          try Self.trashLauncher(id, of: folder, isCurrent: { Self.isGone(folder) && isWanted() })
+        },
+        keep: { [weak self] gone, updated, snapshot in
+          var latest = Self.launcherLedger
+          // One that runs again has its claims from Android.
+          for instance in gone where instance != self?.session.instance?.path {
+            latest.adopt(instance, from: updated, since: snapshot)
+          }
+          Self.launcherLedger = latest
+        }))
+  }
+
+  var hasLauncherWork: Bool { repairingLaunchers || launcherCleanup.isRunning }
+
+  /// Before all data goes. Tidying up is pointless then, so it stops at the next
+  /// launcher, and the repair is left for another time.
+  func stopLauncherWork() async {
+    stopsLauncherWork = true
+    defer { stopsLauncherWork = false }
+    await launcherCleanup.stop()
+    await launcherRepair?.value
   }
 
   private func removeUninstalled(
@@ -343,7 +365,7 @@ extension LibraryModel {
     // A new list may have named these apps again while removal was in flight.
     guard let updated, !Task.isCancelled, record.id == session.record?.id else { return }
     var latest = Self.launcherLedger
-    latest.adopt(instance, from: updated)
+    latest.adopt(instance, from: updated, since: ledger)
     Self.launcherLedger = latest
   }
 

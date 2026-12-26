@@ -75,8 +75,13 @@ extension LibraryDelegate {
     guard let window = model.libraryWindow, window.attachedSheet == nil else { return }
     removingData = true
     Task {
-      defer { removingData = false }
+      defer {
+        removingData = false
+        // Whatever stopped for this and is still wanted.
+        if !model.session.removingAllData { model.claimLaunchers() }
+      }
       do {
+        guard await launcherWorkStops(in: window) else { return }
         var changed = false
         var changedFile: URL?
         var keep = false
@@ -131,6 +136,30 @@ extension LibraryDelegate {
         _ = await NSAlert(error: error).beginSheetModal(for: window)
       }
     }
+  }
+
+  /// Removing everything must not depend on a tidy-up, so that stops first. It ends
+  /// at the next launcher, normally at once. False if the person cancelled.
+  private func launcherWorkStops(in window: NSWindow) async -> Bool {
+    let work = Task { await model.stopLauncherWork() }
+    for _ in 0..<30 where model.hasLauncherWork {
+      do { try await Task.sleep(for: .milliseconds(10)) } catch { return false }
+    }
+    guard model.hasLauncherWork else { return true }
+    // Something on the disk stalls. Say what this waits for.
+    let alert = NSAlert()
+    alert.messageText = "Waiting for Emulatte to stop tidying up app launchers…"
+    alert.informativeText =
+      "You can choose what to remove as soon as it has stopped. If this takes long, check whether your disk responds."
+    alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+    let news = Task {
+      await work.value
+      while alert.window.sheetParent == nil, !Task.isCancelled { await Task.yield() }
+      alert.endSheet()
+    }
+    let response = await alert.beginSheetModal(for: window)
+    news.cancel()
+    return response == .abort
   }
 
   private func finishRemoval(
