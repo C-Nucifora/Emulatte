@@ -182,6 +182,21 @@
       }
     }
 
+    @Test func theBadgeMarksOnlyNamedLaunchers() async throws {
+      let cache = LauncherIconCache(previewPixels: 32)
+      let icon = try sample("adaptive")
+      let plain = try await cache.render(icon, package: "a", version: 1)
+      let badged = try await cache.render(icon, package: "a", version: 1, badge: owner)
+      #expect(await cache.renderCount == 2)
+      try #expect(pixels(plain.preview) == pixels(badged.preview))
+      var app = notes()
+      #expect(badged.icns(for: app) == plain.icns)
+      app.instanceName = "Work"
+      #expect(badged.icns(for: app) != plain.icns)
+      #expect(plain.icns(for: app) == plain.icns)
+      try #expect(badged.icns(for: app) == LauncherIcon.icns(icon, badge: owner))
+    }
+
     @Test func theCacheFollowsVersionAndContent() async throws {
       let cache = LauncherIconCache(previewPixels: 32)
       let first = try sample("adaptive")

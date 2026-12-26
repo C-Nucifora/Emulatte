@@ -11,14 +11,15 @@ import Foundation
 /// activities.
 ///
 /// ```swift
-/// let app = LauncherApp(package: "com.example.notes", activity: ".Main", label: "Notes")
+/// let app = LauncherApp(
+///   owner: .instance(id), package: "com.example.notes", activity: ".Main", label: "Notes")
 /// let launcher = try AppLauncher.make(in: folder, executable: program, app: app, icns: nil)
 /// if launcher.changed { AppLauncher.announce(launcher.url) }
 /// ```
 ///
-/// Each package and activity pair gets its own folder in `directory`, holding
-/// one `.app`. Two apps with the same label therefore never meet. The bundle is
-/// signed ad hoc, which is for development on this Mac only.
+/// Each package and activity pair in each Android instance gets its own folder in
+/// `directory`, holding one `.app`. Two apps with the same label therefore never
+/// meet, and neither does one app in two instances. The bundle is signed ad hoc, which is for development on this Mac only.
 ///
 /// These calls block while they read, write and sign. Keep them off the main
 /// thread and off Swift's cooperative pool, which signature checks can starve.
@@ -51,12 +52,14 @@ public enum AppLauncher {
   ///   - executable: The manager's self-contained arm64 program.
   ///   - icns: The finished icon from `LauncherIconCache`, or nil if Android
   ///     could not supply one. The launcher then keeps any icon it has.
+  ///   - isAutomatic: Nobody asked for this launcher, so `LauncherAllowance` has
+  ///     the last word when a new one goes in place.
   ///   - isCurrent: Checked under the folder lock, before publishing a waiting
   ///     request that a newer installation may have superseded.
   /// - Throws: If the manager's notices are unavailable, the destination is
   ///   unsafe, or the launcher cannot be built and signed.
   public static func make(
-    in directory: URL, executable: URL, app: LauncherApp, icns: Data?,
+    in directory: URL, executable: URL, app: LauncherApp, icns: Data?, isAutomatic: Bool = false,
     isCurrent: @Sendable () -> Bool = { true }
   ) throws -> Launcher {
     let bundle = try LauncherBundle(
@@ -65,7 +68,33 @@ public enum AppLauncher {
     else { throw AppLauncherError.unsafeDirectory(directory) }
     defer { folder.unlock() }
     guard isCurrent() else { throw CancellationError() }
-    return try folder.publish(bundle)
+    do {
+      return try folder.publish(bundle, isAutomatic: isAutomatic)
+    } catch AppLauncherError.noRoom {
+      folder.removeIfEmpty()
+      throw AppLauncherError.noRoom
+    }
+  }
+
+  /// Whether the bundle at `url` is where `make` put it. macOS can start a copy
+  /// from anywhere, and that copy says the same about itself as the original.
+  public static func isInPlace(
+    _ url: URL, owner: LauncherOwner, package: String, activity: String, in directory: URL
+  ) -> Bool {
+    guard let identity = try? LauncherIdentity(owner: owner, package: package, activity: activity)
+    else { return false }
+    return isPlaced(url, in: directory, as: identity)
+  }
+
+  /// One at a time, so that two new launchers can't both take the last place.
+  fileprivate static func whileCounting<Value>(
+    in directory: URL, _ body: () throws -> Value
+  ) throws -> Value {
+    let descriptor = LockFile.open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+    guard descriptor >= 0 else { throw AppLauncherError.unsafeDirectory(directory) }
+    defer { close(descriptor) }
+    guard flock(descriptor, LOCK_EX) == 0 else { throw AppLauncherError.unsafeDirectory(directory) }
+    return try body()
   }
 
   /// Rebuilds a launcher from its own name, version and icon. This is for when
@@ -119,38 +148,33 @@ public enum AppLauncher {
   public static func repairAll(
     in directory: URL, executable: URL, mac: MacAppNames = .none
   ) -> [URL] {
-    let files = FileManager.default
-    func names(in folder: URL) -> [String] {
-      (try? files.contentsOfDirectory(atPath: folder.path)) ?? []
-    }
     lazy var program = try? LauncherProgram(contentsOf: executable)
     var changed: [URL] = []
-    for folder in names(in: directory).map({ directory.appending(path: $0) }) {
-      for name in names(in: folder) where name.hasSuffix(".app") && !name.hasPrefix(".") {
-        guard let program else { return [] }
-        let launcher = try? repair(
-          folder.appending(path: name), in: directory, program: program, mac: mac)
-        if let launcher, launcher.changed { changed.append(launcher.url) }
-      }
+    for url in bundles(in: directory) {
+      guard let program else { return [] }
+      let launcher = try? repair(url, in: directory, program: program, mac: mac)
+      if let launcher, launcher.changed { changed.append(launcher.url) }
     }
     return changed
   }
 
-  /// Whether this app has a launcher's folder, in whatever state.
+  /// Whether this app has a launcher, in whatever state.
   public static func exists(for app: LauncherApp, in directory: URL) -> Bool {
-    guard let identity = try? LauncherIdentity(package: app.package, activity: app.activity)
+    guard
+      let identity = try? LauncherIdentity(
+        owner: app.owner, package: app.package, activity: app.activity)
     else { return false }
-    return FileManager.default.fileExists(atPath: directory.appending(path: identity.key).path)
+    return !bundles(inFolder: directory.appending(path: identity.key)).isEmpty
   }
 
   /// Deletes the launcher of an uninstalled app. Leaves anything Emulatte did
-  /// not make where it is. A new instance can claim the launcher while we
-  /// wait for the lock, so check ownership again before deleting anything.
+  /// not make where it is. Android can list the app again while we wait for the
+  /// lock, so check that before deleting anything.
   public static func remove(
-    package: String, activity: String, in directory: URL,
+    owner: LauncherOwner, package: String, activity: String, in directory: URL,
     isCurrent: @Sendable () -> Bool = { true }
   ) throws {
-    let identity = try LauncherIdentity(package: package, activity: activity)
+    let identity = try LauncherIdentity(owner: owner, package: package, activity: activity)
     guard let folder = try LockedFolder(for: identity, in: directory, create: false)
     else { return }
     defer { folder.unlock() }
@@ -159,10 +183,10 @@ public enum AppLauncher {
 
   /// Removing an instance is reversible. Return the bundle ID even if the
   /// launcher has already gone, so its window placement can go with it.
-  public static func trash(package: String, activity: String, in directory: URL) throws
-    -> (bundleID: String, appID: String)
-  {
-    let identity = try LauncherIdentity(package: package, activity: activity)
+  public static func trash(
+    owner: LauncherOwner, package: String, activity: String, in directory: URL
+  ) throws -> (bundleID: String, appID: String) {
+    let identity = try LauncherIdentity(owner: owner, package: package, activity: activity)
     if let folder = try LockedFolder(for: identity, in: directory, create: false) {
       defer { folder.unlock() }
       try folder.removeLauncher(of: identity, trash: true, isCurrent: { true })
@@ -170,19 +194,96 @@ public enum AppLauncher {
     return (identity.bundleIdentifier, identity.package + "/" + identity.activity)
   }
 
-  /// Whether `process` is running the launcher at `url`, and that launcher is
-  /// one this copy of Emulatte would write. Its name and icon come from the
-  /// bundle itself, because Android may not be running to compare them with.
-  public static func isRunning(
-    _ process: pid_t, launcher url: URL, in directory: URL, executable: URL
-  ) -> Bool {
+  /// The launchers in `directory`, and how many bundles there are in all.
+  public static func installed(in directory: URL) -> InstalledLaunchers {
+    let bundles = bundles(in: directory).filter {
+      isKey($0.deletingLastPathComponent().lastPathComponent)
+    }
+    return InstalledLaunchers(
+      bundles.compactMap { try? LauncherBundle.item(at: $0) }, total: bundles.count)
+  }
+
+  public struct Sweep: Sendable {
+    public let removed: [URL]
+    /// Everything else that is no launcher of an instance. Emulatte can't tell
+    /// what it is, or couldn't move it.
+    public let left: [URL]
+  }
+
+  /// Moves launchers from before they belonged to an instance to the Trash.
+  ///
+  /// `forget` clears what is kept for a launcher elsewhere. It goes first, so
+  /// that after any failure the bundle is still there for the next try.
+  public static func trashUnbound(
+    in directory: URL, forget: (_ bundleID: String, _ appID: String) throws -> Void
+  ) -> Sweep {
+    var removed: [URL] = []
+    var left: [URL] = []
+    guard (try? FileStatus(directory))?.kind == S_IFDIR else { return Sweep(removed: [], left: []) }
+    for name in names(in: directory) where name != ".DS_Store" {
+      let folder = directory.appending(path: name)
+      let apps = bundles(inFolder: folder)
+      if apps.contains(where: { (try? LauncherBundle.item(at: $0)) != nil }) { continue }
+      var isDone = false
+      for app in apps {
+        guard let identity = try? LauncherBundle.unbound(at: app),
+          let locked = try? LockedFolder(for: identity, in: directory, create: false)
+        else { continue }
+        defer { locked.unlock() }
+        // Look again under the lock, which also proved that the folder is ours.
+        guard (try? LauncherBundle.unbound(at: app))?.key == identity.key,
+          (try? forget(identity.bundleIdentifier, identity.package + "/" + identity.activity))
+            != nil,
+          (try? FileManager.default.trashItem(at: app, resultingItemURL: nil)) != nil
+        else { continue }
+        removed.append(app)
+        locked.removeIfEmpty()
+        isDone = true
+      }
+      if !isDone { left.append(folder) }
+    }
+    return Sweep(removed: removed, left: left)
+  }
+
+  private static func isKey(_ name: String) -> Bool {
+    name.utf8.count == 32
+      && name.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+  }
+
+  private static func names(in folder: URL) -> [String] {
+    (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+  }
+
+  /// Never looks through a link, which could lead to anybody's apps.
+  private static func bundles(inFolder folder: URL) -> [URL] {
+    guard (try? FileStatus(folder))?.kind == S_IFDIR else { return [] }
+    return names(in: folder).filter { $0.hasSuffix(".app") && !$0.hasPrefix(".") }
+      .map { folder.appending(path: $0) }
+  }
+
+  private static func bundles(in directory: URL) -> [URL] {
+    guard (try? FileStatus(directory))?.kind == S_IFDIR else { return [] }
+    return names(in: directory).flatMap { bundles(inFolder: directory.appending(path: $0)) }
+  }
+
+  /// The Android that the launcher at `url` belongs to, if `process` is running
+  /// it and it is one this copy of Emulatte would write. Its name and icon come
+  /// from the bundle itself, because Android may not be running to compare them
+  /// with. The process can't change the answer: it is sealed in the code that
+  /// the kernel started, and in the folder and bundle ID made from it.
+  public static func owner(
+    ofProcess process: pid_t, launcher url: URL, in directory: URL, executable: URL
+  ) -> LauncherOwner? {
     guard let program = try? LauncherProgram(contentsOf: executable),
       let bundle = try? LauncherBundle(reading: url, program: program),
       isPlaced(url, in: directory, as: bundle.identity),
-      let hash = try? bundle.verify(url)
-    else { return false }
-    return CodeSignature.isRunning(process, hash: hash)
+      let hash = try? bundle.verify(url), CodeSignature.isRunning(process, hash: hash)
+    else { return nil }
+    return bundle.app.owner
   }
+
+  /// The key in a launcher's `Info.plist` for the Android it belongs to.
+  public static let instanceKey = "PlayerInstance"
 
   /// The key in a launcher's `Info.plist` for the requirement that its manager
   /// meets. The launcher's signature covers it, and a manager opens only launchers
@@ -326,7 +427,9 @@ private struct LockedFolder {
 
   /// Builds beside the destination, then moves the result into place in one
   /// step, so a failed build leaves the earlier launcher as it was.
-  func publish(_ bundle: LauncherBundle) throws -> AppLauncher.Launcher {
+  func publish(
+    _ bundle: LauncherBundle, isAutomatic: Bool = false
+  ) throws -> AppLauncher.Launcher {
     var bundle = bundle
     let files = FileManager.default
     let names = try files.contentsOfDirectory(atPath: url.path).sorted()
@@ -360,7 +463,14 @@ private struct LockedFolder {
     try bundle.write(to: built)
 
     guard previous != nil else {
-      try Self.move(built, to: destination, flags: RENAME_EXCL)
+      let directory = url.deletingLastPathComponent()
+      try AppLauncher.whileCounting(in: directory) {
+        // The list that chose this app may be from before the person opened others.
+        guard !isAutomatic
+          || LauncherAllowance.admits(bundle.app, in: AppLauncher.installed(in: directory))
+        else { throw AppLauncherError.noRoom }
+        try Self.move(built, to: destination, flags: RENAME_EXCL)
+      }
       return AppLauncher.Launcher(url: destination, changed: true)
     }
     // A Dock pin holds a bookmark to the bundle's folder. Swapping what is
@@ -380,6 +490,8 @@ private struct LockedFolder {
     return AppLauncher.Launcher(url: destination, changed: true)
   }
 
+  func removeIfEmpty() { FolderCleanup.removeIfEmpty(url) }
+
   func removeLauncher(of identity: LauncherIdentity, trash: Bool = false, isCurrent: () -> Bool) throws {
     let files = FileManager.default
     let names = try files.contentsOfDirectory(atPath: url.path)
@@ -395,7 +507,11 @@ private struct LockedFolder {
     }
     for name in owned {
       guard isCurrent() else { throw CancellationError() }
-      try files.removeItem(at: url.appending(path: name))
+      if name == ".DS_Store" {
+        FolderCleanup.removeFinderFile(in: url)
+      } else {
+        try files.removeItem(at: url.appending(path: name))
+      }
     }
     // Fails if something else is in the folder, which is then not ours to delete.
     rmdir(url.path)
