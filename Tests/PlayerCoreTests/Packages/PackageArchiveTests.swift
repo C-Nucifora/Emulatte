@@ -406,6 +406,26 @@
 
     // MARK: Guest compatibility
 
+    @Test(arguments: [222, 223, 224, 255])
+    func inspectsPackageNamesBeyondTheGuestInstallLimit(length: Int) throws {
+      let name = "a." + String(repeating: "b", count: length - 2)
+      let apk = try makeAPK(name)
+      try withFiles([("player.apk", apk)]) { urls in
+        let summary = try PackageArchive(url: urls[0]).summary
+        #expect(summary.packageName == name)
+        #expect(summary.isInstallable == (length <= 223))
+        #expect(summary.compatibility(forSDK: 38) == summary.compatibility)
+        if length > 223 {
+          let issue = try #require(summary.compatibility.first)
+          #expect(issue == .packageNameTooLong && issue.isBlocking)
+          #expect(
+            issue.message == "This package name is too long to install. Android accepts up to 223 characters.")
+        } else {
+          #expect(summary.compatibility.isEmpty)
+        }
+      }
+    }
+
     @Test(
       arguments: [
         ([], true), (["arm64-v8a", "x86_64"], true), (["armeabi-v7a", "x86_64"], false),
