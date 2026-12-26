@@ -36,9 +36,9 @@ var bar: AXUIElement?
 
 func visit(_ element: AXUIElement) {
   if let id = attribute(element, kAXIdentifierAttribute) as? String,
-    id == "runtime-help" || id == "runtime-data-help"
+    id.hasPrefix("runtime-footer-")
   {
-    layout[id] = frame(element)
+    layout[String(id.dropFirst("runtime-footer-".count))] = frame(element)
   }
   // The sidebar is also a scroll area. Only the detail pane spans the midpoint.
   if attribute(element, kAXRoleAttribute) as? String == kAXScrollAreaRole,
