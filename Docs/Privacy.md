@@ -96,7 +96,7 @@ Emulatte writes `kernel.log`, `console.log` and `engine.log` automatically, incl
 
 Release images do not copy Android's system and app logs to the Mac on their own. The engine can still create an empty `logcat.log`.
 
-Emulatte also writes to the macOS system log. Entries can include names found in the launcher folder, setup error codes and timing notes. Emulatte marks some of them public, so macOS does not hide them.
+Emulatte also writes to the macOS system log. Entries can include names found in the launcher folder, setup error codes and timing notes. Emulatte marks the names private, so macOS hides them by default. It does not hide the codes or timing notes.
 
 ## Diagnostics
 

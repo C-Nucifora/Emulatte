@@ -34,8 +34,13 @@ extension LibraryModel {
     }
     if !sweep.left.isEmpty {
       let names = sweep.left.map(\.lastPathComponent).sorted().joined(separator: ", ")
+      // The names are app names, so only the count is public.
       Logger(subsystem: PlayerPaths.identifier, category: "launchers")
-        .notice("Left alone in the launcher folder: \(names, privacy: .public)")
+        .notice(
+          """
+          Left \(sweep.left.count, privacy: .public) items alone in the launcher folder: \
+          \(names, privacy: .private)
+          """)
     }
     guard permit.isValid else { return }
     let mac = MacAppNames.installed(
