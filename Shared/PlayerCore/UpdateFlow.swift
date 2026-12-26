@@ -425,12 +425,12 @@ public enum UpdateText {
 
   /// Shown before going back, and beside the command.
   public static let goBackWarning =
-    "If the previous version passes its checks, Emulatte restores it. You lose everything you did in Android since the update, including new apps, messages, photos and settings. Going back turns off accessibility sharing for this instance. You can allow it again in Emulatte Settings."
+    "If the previous version passes its checks, Emulatte restores it. You lose everything you did in Android since the update, including new apps, messages, photos and settings. Going back turns off accessibility sharing for this instance. After Android starts, you can allow it again under \(RuntimeLabels.accessibility) in \(RuntimeLabels.page)."
 
   public static func stage(_ stage: UpdateFlow.Stage) -> String {
     switch stage {
     case .unidentified:
-      "Emulatte can't identify this update and has kept both versions. Stop Android and check for updates to find the matching release. If it stays unidentified, restore the whole instance from a backup."
+      "Emulatte can't identify this update and has kept both versions. Stop Android and check for updates in \(RuntimeLabels.page) if that option is available. If Emulatte still can’t identify the update, restore the whole instance from a backup."
     case .stopped:
       "The update is installed. Start Android to finish it."
     case .starting:
@@ -441,7 +441,7 @@ public enum UpdateText {
     case .locked: "Unlock Android in the Android System window to finish the update."
     case .unlocked: "Android is unlocked. The update finishes when its apps are ready."
     case .otherRelease:
-      "Android reported a different version than the update expected. Emulatte has kept both versions. Check the release details and restart Android."
+      "Android reported a different version than the update expected. Emulatte has kept both versions. Restart Android. \(RuntimeLabels.report)"
     case .confirming: "Finishing the update."
     case .unanswered:
       "Emulatte couldn't tell whether Android finished updating. If this message stays, stop Android and start it again."
@@ -487,14 +487,16 @@ public enum UpdateText {
     case .neitherRuns:
       return "Neither Android version passed verification. Nothing was erased. Keep both versions and restore the whole instance from a backup with a supported Android version."
     case .unknownFailure:
-      return "Emulatte couldn't tell why Android failed verification. It kept both versions. Check the public key in Runtime and try starting Android again."
+      return "Emulatte couldn’t verify the Android update. It kept both versions. \(RuntimeLabels.report)"
     case .cannotGoBack(let refusal):
       if refusal.imageFailure == "rollback" { return previousTooOld }
       return "Emulatte couldn't go back to the previous version. \(explain(revert: refusal)) The update is still waiting, and nothing was erased."
     case .tooLate:
       return "The update had already finished, so the previous version is gone. Android stays on the new version."
-    case .ownMistake:
-      return "Emulatte didn't go back, because the new version is not at fault. The update is still waiting."
+    case .ownMistake(let refusal):
+      let advice = BootFailure.message(refusal, wasRunning: false)
+        ?? InstanceText.refusedStart(refusal) ?? RuntimeLabels.report
+      return "The update is still waiting. \(advice)"
     case .connectionFailed(let message): return message
     case .startedAgain:
       return "The new Android version stopped by itself. Emulatte is starting it once more."
@@ -506,10 +508,12 @@ public enum UpdateText {
   /// Why `update` did not make the update. The state is as it was before.
   public static func explain(update refusal: EngineRefusal) -> String {
     switch (refusal.status, refusal.word) {
+    case (78, "no-key"):
+      return RuntimeLabels.cannotVerify
     case (78, let word):
-      return "The new Android images failed their check. Nothing changed, and your Android keeps working as it is. Wait for a newer release.\(engineWord(word))"
+      return "The Android update failed verification. Nothing changed. Wait for a newer release.\(engineWord(word))"
     case (79, _):
-      return "This copy of Emulatte uses another key or engine than the one this Android was made with, so it can't update it. Nothing changed."
+      return "Emulatte couldn’t verify this Android instance’s startup settings. Nothing changed. Try updating with the copy of Emulatte that created it."
     case (80, "no-clone"):
       return UpdateDecision.Refusal.noClone.explanation
     case (80, "no-space"):
@@ -531,9 +535,9 @@ public enum UpdateText {
     case (80, "not-pending"):
       return "No Android update is waiting, so there is nothing to finish or undo. Check for updates again."
     case (..<0, _):
-      return "The engine stopped before the update finished. Check the engine in Runtime."
+      return "Emulatte stopped installing the Android update before it finished. \(RuntimeLabels.report)"
     default:
-      return "The engine couldn't install the update. It stopped with status \(refusal.status). Nothing changed, and your Android keeps working as it is. Choose Help > Collect Diagnostics if it happens again."
+      return "Emulatte couldn’t install the Android update (status \(refusal.status)). Nothing changed. \(RuntimeLabels.report)"
     }
   }
 
@@ -552,18 +556,19 @@ public enum UpdateText {
   /// The engine's word for a failed check, for a report to the developers.
   private static func engineWord(_ word: String?) -> String {
     guard let word, word == "no-key" || EngineRefusal.imageErrors.contains(word) else { return "" }
-    return " The engine's word for the failure is \"\(word)\"."
+    return " Verification error “\(word)”."
   }
 
   static func explain(revert refusal: EngineRefusal) -> String {
     switch (refusal.status, refusal.word) {
-    case (..<0, _): "The engine stopped before it could go back. Check the engine in Runtime."
-    case (78, _): "The previous version failed its check."
-    case (79, _): "This copy of Emulatte uses another key or engine than the one this Android was made with."
+    case (..<0, _): "Emulatte stopped while restoring Android. \(RuntimeLabels.report)"
+    case (78, "no-key"): RuntimeLabels.cannotVerify
+    case (78, _): "The previous version failed verification. Restore the whole instance from a backup."
+    case (79, _): "Emulatte couldn’t verify this Android instance’s startup settings. Use the copy of Emulatte that created it."
     case (81, "busy"): "Android is still running or stopping. Stop Android and try again."
     case (80, "io"):
       "The Mac couldn't read or write a file. Check free space and make sure the instance folder belongs to this Mac account and is private to it."
-    default: "The engine stopped with status \(refusal.status)."
+    default: "Emulatte stopped restoring Android (status \(refusal.status)). \(RuntimeLabels.report)"
     }
   }
 }
