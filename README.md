@@ -44,11 +44,13 @@ We found five faults in this session.
 
 The same day, the [hosted window tests](Tests/UISmoke/README.md) and a review of the code revealed a separate fault. When a window is uncovered, for example when the game controls editor closes, the old picture stays visible until the first new frame appears. The app drops clicks in that gap. In one hosted run the window was ready 2.25 seconds after it became the key window. Nobody has timed the gap on a real Mac yet.
 
+A [later test run](Docs/FirstRun.md#third-window-session-on-26-december-2026) on the same Mac removed the older instance through the app. Android logged all 23 Mac key presses in Calculator. Resizing with the aspect ratio locked worked, and a recorded two-tap macro entered "86" four times out of four. Android Settings showed "128 GB total, 60 GB used" for a 64 GiB disk. The displayed size was wrong.
+
 The hosted tests use a simulated guest. These checks still need a Mac running a real Android guest.
 
 - VoiceOver
 - Downloading the Android image on first run
-- Game controls
+- Game controls beyond the two-tap macro
 
 ### Lab runs on 26 December 2026
 
@@ -60,7 +62,11 @@ We saw no crashes, "app not responding" messages, renderer errors or audio error
 
 Two engines ran side by side with separate runtime folders, adb servers and GPU caches. We saw no interference. We didn't try three.
 
-The [disk test](Tools/Engine/README.md#free-disk-space) failed its baseline check on a quota file before it could measure disk space returned to the Mac. The capture diagnostic failed before its first frame.
+The first [disk test](Tools/Engine/README.md#free-disk-space) checked a mounted file system. The revised check passed twice. It confirmed clean unmounts and matching file hashes after a cold boot. The lab has yet to measure the disk space returned to the Mac.
+
+The first capture diagnostic failed before its first frame. With a corrected guest, the mirror display delivered frames. The control detected all eight targets and reported zero exposed frames. It counts the expected targets separately. The stream stopped cleanly. The other capture cases still need testing. Capture in the app stays off.
+
+A separate lab run on the same Mac passed the revised `install-locked` test on a real Android guest. Android refused the install immediately while locked. It created no session, showed no prompt and installed no package.
 
 In a separate [memory test](Tests/Lab/README.md#memory-results-on-26-december-2026), the engine's median idle footprint was 5,262 MiB with memory return off and 5,201 MiB with it on. Both boots shared the Mac's file cache. One run on one Mac can't tell us what a second guest would cost.
 
