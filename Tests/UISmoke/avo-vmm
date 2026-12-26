@@ -124,6 +124,9 @@ class WindowSimulator(Simulator):
     def passed(self, kind, role, display, lease):
         self.log(passed=kind, role=role, display=display, lease=lease)
 
+    def named(self, kind):
+        self.log(named=kind)
+
     def reach(self, *milestones):
         """Android got this far. Every stream hears it, also one that opens later."""
         with self.lock:
