@@ -42,6 +42,9 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Report Mac CPU and memory
+        run: sysctl hw.activecpu hw.logicalcpu hw.physicalcpu hw.memsize
+
       - name: Select Xcode
         id: xcode
         run: |
@@ -64,7 +67,7 @@ jobs:
         run: swift build -Xswiftc -warnings-as-errors
 
       - name: Test Swift package
-        run: swift test -Xswiftc -warnings-as-errors
+        run: python3 -B Tools/sample_swift_tests.py swift test -Xswiftc -warnings-as-errors
 
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
