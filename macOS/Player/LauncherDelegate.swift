@@ -223,9 +223,10 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     try Task.checkCancellation()
     let session = record.id
     let link = ManagerLink(descriptor) { [weak self] _ in
+      guard let self else { return }
       Task { @MainActor in
         // Closed by the manager. One that this launcher closed is no longer its own.
-        guard let self, self.link != nil, self.sessionID == session else { return }
+        guard self.link != nil, self.sessionID == session else { return }
         self.quit()
       }
     }
