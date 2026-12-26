@@ -95,6 +95,30 @@ public struct GuestAccessibilityNode: Decodable, Sendable {
   private let enabled: Bool?
   public var isEnabled: Bool { enabled ?? true }
 
+  package var textValue: String? {
+    switch role {
+    case .text: value ?? label
+    case .textField, .textArea: value ?? ""
+    default: nil
+    }
+  }
+
+  /// Android sends UTF-16 text without the rendered glyphs. Use the whole
+  /// composed character containing this code unit, including either half of a pair.
+  package func characterRange(at index: Int) -> NSRange? {
+    guard index >= 0, let textValue else { return nil }
+    let text = textValue as NSString
+    guard index < text.length else { return nil }
+    // Foundation can split CRLF. Keep it together as in line navigation.
+    if text.character(at: index) == 0x0D, index + 1 < text.length, text.character(at: index + 1) == 0x0A {
+      return NSRange(location: index, length: 2)
+    }
+    if text.character(at: index) == 0x0A, index > 0, text.character(at: index - 1) == 0x0D {
+      return NSRange(location: index - 1, length: 2)
+    }
+    return text.rangeOfComposedCharacterSequence(at: index)
+  }
+
   package var displayLabel: String? {
     guard role == .group, password != true, label == nil,
       let containerTitle, !containerTitle.allSatisfy(\.isWhitespace) else { return label }

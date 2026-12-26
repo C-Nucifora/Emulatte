@@ -165,7 +165,7 @@ or keyboard cancels permission. A mouse click still works independently.
 | hint, help, state | Placeholder, help and value description. Help gives the field error first, then the tooltip if it differs |
 | checked, expanded, selected, enabled | Numeric value 0, 1 or 2, expansion, selection and enabled state |
 | selection | UTF-16 offsets converted to a location and length |
-| text navigation | Lines end at explicit newlines. Android sends the control frame but no visible character range or character bounds, so the bridge omits both text geometry attributes. |
+| text navigation | Each UTF-16 index maps to a whole composed character. Lines end at explicit newlines. Android sends the control frame but no visible character range or character bounds, so the bridge omits both text geometry attributes. |
 | click, longClick, increment, decrement | AXPress, AXShowMenu, AXIncrement, AXDecrement |
 | focus, a11yFocus | Keyboard focus and AXScrollToVisible respectively. Neither cursor action grants typing. |
 | scroll actions | Page actions and named custom actions for VoiceOver |
@@ -445,3 +445,7 @@ The test suites allow one minute per test to catch stalled reads.
     label should match in Text Fields. Jump to “terms” without opening it,
     then press VO-Space. In a WebView, check for missing or repeated entries
     with the corresponding Web Rotor options on and off.
+11. In a field containing “x👩🏽‍💻é”, read by character in both directions.
+    Check that the emoji and accented letter each take one step. Replace
+    the emoji with a single letter and repeat. In a password field check
+    that only the supplied bullets are available.

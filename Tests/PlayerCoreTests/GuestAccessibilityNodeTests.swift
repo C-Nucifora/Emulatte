@@ -61,6 +61,39 @@ struct GuestAccessibilityNodeTests {
     #expect(navigation.search(.formError, from: nil, backwards: false, filter: "")?.label == "Required")
   }
 
+  @Test(arguments: ["text", "textField", "textArea"])
+  func characterRangesIncludeEveryUTF16UnitInEachCharacter(role: String) throws {
+    let sample = "x📖e\u{301}👩🏽‍💻🇦🇺🇮🇹✌️\r\nz"
+    let escaped = sample.replacingOccurrences(of: "\r\n", with: #"\r\n"#)
+    let item = try node(#""role":"\#(role)","value":"\#(escaped)","truncated":true"#)
+    var start = 0
+    for character in sample {
+      let expected = NSRange(location: start, length: character.utf16.count)
+      for index in start..<NSMaxRange(expected) {
+        #expect(item.characterRange(at: index) == expected)
+      }
+      start = NSMaxRange(expected)
+    }
+    for index in [Int.min, -1, start, start + 1, NSNotFound] {
+      #expect(item.characterRange(at: index) == nil)
+    }
+  }
+
+  @Test func characterRangesUseOnlyAvailableText() throws {
+    let label = try node(#""role":"text","label":"📖""#)
+    #expect(label.characterRange(at: 1) == NSRange(location: 0, length: 2))
+    let password = try node(#""role":"textField","password":true,"value":"••""#)
+    #expect(password.characterRange(at: 1) == NSRange(location: 1, length: 1))
+    for fields in [
+      #""role":"textField","label":"Name","hint":"Enter name""#,
+      #""role":"textArea","value":"""#,
+      #""role":"button","label":"Go""#,
+    ] {
+      let item = try node(fields)
+      #expect(item.characterRange(at: 0) == nil)
+    }
+  }
+
   @Test func keepsTheFullErrorAndTooltipInHelp() throws {
     let field = try node(
       #""role":"textField","roleDescription":"Code","error":"Too short","help":"Too short. Enter four digits""#)
