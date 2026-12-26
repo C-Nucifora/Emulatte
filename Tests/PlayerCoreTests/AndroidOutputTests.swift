@@ -21,48 +21,59 @@ struct AndroidOutputTests {
     #expect(AndroidOutput.load(other, defaults: defaults) == loud)
   }
 
-  @Test func onlyEnginesWithSpeakerControlsGetTheSavedLevel() {
+  @Test func onlyEnginesWithSpeakerControlsGetTheSavedLevel() throws {
     let id = UUID()
-    defer { UserDefaults.standard.removeObject(forKey: AndroidOutput.key(id)) }
+    let name = "output-\(id)"
+    let defaults = try #require(UserDefaults(suiteName: name))
+    defer { defaults.removePersistentDomain(forName: name) }
     func arguments(_ engine: Set<String>) -> [String] {
-      RuntimeGates.bootOptions(for: id, engine: engine, cameraAuthorized: false).arguments
+      RuntimeGates.bootOptions(for: id, engine: engine, cameraAuthorized: false, defaults: defaults).arguments
     }
-    AndroidOutput.save(OutputLevel(gain: 0.5, muted: true), for: id)
+    AndroidOutput.save(OutputLevel(gain: 0.5, muted: true), for: id, defaults: defaults)
     #expect(arguments(["microphone"]).isEmpty)
     #expect(arguments(["output-gain"]) == ["--output-gain", "0.5", "--output-muted"])
-    AndroidOutput.save(OutputLevel(gain: 0), for: id)
+    AndroidOutput.save(OutputLevel(gain: 0), for: id, defaults: defaults)
     #expect(arguments(["output-gain"]) == ["--output-gain", "0.0"])
   }
 
-  @Test func aDamagedFieldDoesNotDiscardTheOtherChoice() {
+  @Test(arguments: [#"{"muted":true}"#, #"{"gain":2,"muted":true}"#, #"{"gain":"bad","muted":true}"#])
+  func aDamagedGainDoesNotUnmute(_ json: String) throws {
     let id = UUID()
-    let key = AndroidOutput.key(id)
-    defer { UserDefaults.standard.removeObject(forKey: key) }
-    for json in [#"{"muted":true}"#, #"{"gain":2,"muted":true}"#, #"{"gain":"bad","muted":true}"#] {
-      UserDefaults.standard.set(Data(json.utf8), forKey: key)
-      #expect(AndroidOutput.load(id).arguments.contains("--output-muted"))
-    }
-    UserDefaults.standard.set(Data(#"{"gain":0.25,"muted":4}"#.utf8), forKey: key)
-    #expect(AndroidOutput.load(id) == OutputLevel(gain: 0.25))
+    let name = "output-\(id)"
+    let defaults = try #require(UserDefaults(suiteName: name))
+    defer { defaults.removePersistentDomain(forName: name) }
+    defaults.set(Data(json.utf8), forKey: AndroidOutput.key(id))
+    #expect(AndroidOutput.load(id, defaults: defaults).arguments.contains("--output-muted"))
   }
 
-  @Test func onlyAnExplicitRefusalRollsBackTheSavedChoice() {
+  @Test func aDamagedMuteDoesNotDiscardTheGain() throws {
     let id = UUID()
-    defer { UserDefaults.standard.removeObject(forKey: AndroidOutput.key(id)) }
+    let name = "output-\(id)"
+    let defaults = try #require(UserDefaults(suiteName: name))
+    defer { defaults.removePersistentDomain(forName: name) }
+    defaults.set(Data(#"{"gain":0.25,"muted":4}"#.utf8), forKey: AndroidOutput.key(id))
+    #expect(AndroidOutput.load(id, defaults: defaults) == OutputLevel(gain: 0.25))
+  }
+
+  @Test func onlyAnExplicitRefusalRollsBackTheSavedChoice() throws {
+    let id = UUID()
+    let name = "output-\(id)"
+    let defaults = try #require(UserDefaults(suiteName: name))
+    defer { defaults.removePersistentDomain(forName: name) }
     var output = AndroidOutput(OutputLevel())
-    output.select(.mute(!output.wanted.muted), for: id)
-    #expect(AndroidOutput.load(id).muted)
-    output.select(.mute(!output.wanted.muted), for: id)
-    #expect(!AndroidOutput.load(id).muted)
-    output.finish(.accepted, for: id)
-    #expect(!AndroidOutput.load(id).muted)
-    output.finish(.refused, for: id)
-    #expect(AndroidOutput.load(id).muted)
-    output.select(.volume(0.3), for: id)
-    output.finish(.unknown, for: id)
-    #expect(AndroidOutput.load(id) == OutputLevel(gain: 0.3, muted: true))
+    output.select(.mute(!output.wanted.muted), for: id, defaults: defaults)
+    #expect(AndroidOutput.load(id, defaults: defaults).muted)
+    output.select(.mute(!output.wanted.muted), for: id, defaults: defaults)
+    #expect(!AndroidOutput.load(id, defaults: defaults).muted)
+    output.finish(.accepted, for: id, defaults: defaults)
+    #expect(!AndroidOutput.load(id, defaults: defaults).muted)
+    output.finish(.refused, for: id, defaults: defaults)
+    #expect(AndroidOutput.load(id, defaults: defaults).muted)
+    output.select(.volume(0.3), for: id, defaults: defaults)
+    output.finish(.unknown, for: id, defaults: defaults)
+    #expect(AndroidOutput.load(id, defaults: defaults) == OutputLevel(gain: 0.3, muted: true))
     output.refresh(OutputLevel(gain: 0.3, muted: true))
-    #expect(output.selected == AndroidOutput.load(id))
+    #expect(output.selected == AndroidOutput.load(id, defaults: defaults))
   }
 
   @Test func readsEngineAnswers() {
