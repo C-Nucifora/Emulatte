@@ -51,8 +51,9 @@ jobs:
           key=$(python3 -B Android/Image/remix/check_guest.py "$RUNNER_TEMP/guest" --vdm --cache-key)
           echo "key=$key" >> "$GITHUB_OUTPUT"
 
-      - name: Cache guest build inputs
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore guest build inputs
+        id: guest_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/guest/cache
           key: guest-${{ steps.inputs.outputs.key }}
@@ -88,3 +89,11 @@ jobs:
           name: emulatte-vdm-gate-apk
           path: ${{ runner.temp }}/guest/gate/
           if-no-files-found: error
+
+      # Let Android guest finish on main after a key change so branches can restore the new inputs.
+      - name: Save guest build inputs
+        if: github.ref == 'refs/heads/main' && steps.guest_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/guest/cache
+          key: ${{ steps.guest_cache.outputs.cache-primary-key }}
