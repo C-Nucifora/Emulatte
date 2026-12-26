@@ -14,8 +14,10 @@ final class InlineLinkTarget {
 
 /// A span has an action and a text range but no character geometry. Leave hit
 /// testing on the Android view, which owns the only bounds the guest supplies.
-final class InlineLink: NSAccessibilityElement {
+final class InlineLink: NSAccessibilityElement, NSAccessibilityElementProtocol {
   let target: InlineLinkTarget
+  // Android can reuse a span's action ID. Give each live rotor target its own identity.
+  private let linkID = UUID()
 
   @MainActor
   init(owner: ElementState, span: GuestAccessibilityActions.Link) {
@@ -34,6 +36,7 @@ final class InlineLink: NSAccessibilityElement {
   }
 
   override func isAccessibilityElement() -> Bool { onMain(false) { _, _ in true } }
+  override func accessibilityIdentifier() -> String { linkID.uuidString }
   override func accessibilityRole() -> NSAccessibility.Role? { isAccessibilityElement() ? .link : nil }
   override func accessibilityTitle() -> String? { onMain(nil) { _, link in link.span.text } }
   override func accessibilityParent() -> Any? { onMain(nil) { owner, _ in owner.proxy } }
