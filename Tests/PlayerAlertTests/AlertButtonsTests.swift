@@ -21,6 +21,13 @@ struct AlertButtonsTests {
     }
   }
 
+  @Test func diagnosticsNamesTheActionAndLeavesExtrasOff() {
+    _ = NSApplication.shared
+    let (sheet, apps, crashes, android) = LibraryDelegate.diagnosticsSheet()
+    #expect(sheet.buttons.map { $0.title } == ["Collect", "Cancel"])
+    #expect(apps.state == .off && crashes.state == .off && android.state == .off)
+  }
+
   @Test func theSafeActionComesFirst() {
     _ = NSApplication.shared
     for title in ["Set Up Android", "Set Aside and Start Fresh"] {

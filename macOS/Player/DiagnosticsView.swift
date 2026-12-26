@@ -3,9 +3,7 @@ import PlayerCore
 import UniformTypeIdentifiers
 
 extension LibraryDelegate {
-  @objc func collectDiagnostics() {
-    showLibrary()
-    guard let window = NSApp.keyWindow, window.attachedSheet == nil else { return }
+  static func diagnosticsSheet() -> (sheet: NSAlert, apps: NSButton, crashes: NSButton, android: NSButton) {
     let sheet = NSAlert()
     sheet.messageText = "Collect diagnostics"
     sheet.informativeText = """
@@ -29,8 +27,15 @@ extension LibraryDelegate {
     options.alignment = .leading
     options.setFrameSize(options.fittingSize)
     sheet.accessoryView = options
-    sheet.addButton(withTitle: "Continue")
+    sheet.addButton(withTitle: "Collect")
     sheet.addButton(withTitle: "Cancel")
+    return (sheet, apps, crashes, android)
+  }
+
+  @objc func collectDiagnostics() {
+    showLibrary()
+    guard let window = NSApp.keyWindow, window.attachedSheet == nil else { return }
+    let (sheet, apps, crashes, android) = Self.diagnosticsSheet()
     Task {
       guard await sheet.beginSheetModal(for: window) == .alertFirstButtonReturn else { return }
       var bundle = Diagnostics.snapshot(
