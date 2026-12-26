@@ -41,6 +41,7 @@ final class LibraryModel: ObservableObject {
   private var installPresentation: UUID?
   @Published private(set) var opening: Set<String> = []
   @Published var icons: [String: CGImage] = [:]
+  @Published private(set) var changingLogin = false
   @Published var error: String?
   var bringForward: (() -> Void)?
   private var notificationWatch: AnyCancellable?
@@ -181,6 +182,28 @@ final class LibraryModel: ObservableObject {
       self?.rebuilt.remove(launcher.path)
     }
     claimLaunchers()
+  }
+
+  var canChangeKeepReady: Bool {
+    session.settings.mode == .managed || session.background.keepReady
+  }
+
+  func setKeepReady(_ enabled: Bool) {
+    let background = session.background
+    guard canChangeKeepReady, background.keepReady != enabled else { return }
+    objectWillChange.send()
+    background.keepReady = enabled
+    if enabled && !session.settings.isConfigured { configure() }
+    background.handle(enabled ? .prepare : .activityChanged, session: session)
+  }
+
+  func setLogin(_ enabled: Bool) {
+    guard !changingLogin else { return }
+    changingLogin = true
+    Task {
+      await BackgroundLogin.setEnabled(enabled)
+      changingLogin = false
+    }
   }
 
   func configure() {
