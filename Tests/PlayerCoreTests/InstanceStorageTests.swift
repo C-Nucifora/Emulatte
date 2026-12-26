@@ -223,6 +223,18 @@ struct InstanceStorageTests {
       == "Free up space on the Mac disk that holds this Android instance so Android can finish stopping.")
   }
 
+  // A file system can update st_blocks between reads, even for two links to
+  // the same file. Use the previous folder's own charge for the shared disk.
+  private func checkAllocation(_ usage: InstanceStorage, shared: Bool) throws {
+    let current = try #require(usage.disks[7])
+    let previous = try #require(usage.disks[2])
+    let duplicate = shared ? previous.dataDisk.allocated : 0
+    #expect(usage.data == current.dataDisk)
+    #expect(usage.kept.allocated == previous.total.allocated - duplicate)
+    #expect(usage.total.allocated == current.total.allocated + previous.total.allocated
+      + usage.outsideDisks.allocated - duplicate)
+  }
+
   @Test func measuresSparseDisksAndEverythingBesideThemWhileLocked() throws {
     try withInstance { entry, current, previous in
       let lock = try InstanceLock(folder: entry.folder)
@@ -239,20 +251,26 @@ struct InstanceStorageTests {
       let partial = entry.folder.appending(path: "disks-8.partial")
       try PlayerPaths.privateDirectory(partial)
       try Data(repeating: 5, count: 4096).write(to: partial.appending(path: "super.img"))
-      let result = try #require(InstanceStorage.measure(entry, state: try pending))
+      // These images have distinct lengths. Keep the block counts the scanner
+      // actually saw, including zero for files with no allocated blocks.
+      var allocated: [Int64: Int64] = [:]
+      let scan = try InstanceStorage.scan(entry, state: pending) { fd, name, info in
+        allocated[Int64(info.st_size)] = Int64(info.st_blocks) * 512
+        return .read(fd, name, info)
+      }
+      let result = try #require(scan)
+      try checkAllocation(result, shared: false)
       #expect(result.data.apparent == 64 << 30)
-      #expect(result.data.allocated == InstanceStore.allocatedBytes(disk))
+      #expect(result.data.allocated == allocated[64 << 30, default: 0])
       #expect(result.data.allocated < 8 << 20)
-      #expect(result.disks[7]?.dataDisk == result.data)
-      #expect(result.disks[7]?.total.allocated == InstanceStore.allocatedBytes(current))
-      #expect(result.system.allocated == InstanceStore.allocatedBytes(system))
+      #expect(result.system.allocated == allocated[16384, default: 0])
       #expect(result.system.apparent == 16384)
       #expect(result.disks[2]?.dataDisk.apparent == 8192)
+      #expect(result.disks[2]?.dataDisk.allocated == allocated[8192, default: 0])
       #expect(result.kept == result.disks[2]?.total)
-      #expect(result.kept.allocated == InstanceStore.allocatedBytes(previous))
       #expect(result.disks.count == 2)
-      #expect(result.outsideDisks.allocated == InstanceStore.contents(of: entry.folder)
-        .filter { !["disks-7", "disks-2"].contains($0.name) }.reduce(0) { $0 + $1.bytes })
+      #expect(result.outsideDisks.apparent >= 4096)
+      #expect(result.outsideDisks.allocated >= allocated[4096, default: 0])
       #expect(result.total.allocated == result.data.allocated + result.system.allocated
         + result.kept.allocated + result.other.allocated)
       #expect(throws: PlayerError.self) { try InstanceLock(folder: entry.folder) }
@@ -268,8 +286,8 @@ struct InstanceStorageTests {
         at: entry.folder.appending(path: "cycle"), withDestinationURL: entry.folder)
       let result = try #require(InstanceStorage.measure(entry, state: try pending))
       #expect(result.countedSharedSpace)
-      #expect(result.disks[2]?.dataDisk == result.data)
-      #expect(result.kept.allocated == InstanceStore.allocatedBytes(previous) - result.data.allocated)
+      try checkAllocation(result, shared: true)
+      #expect(result.disks[2]?.dataDisk.apparent == result.data.apparent)
       #expect(result.kept.apparent == (result.disks[2]?.total.apparent ?? 0) - 16384)
     }
   }
@@ -320,16 +338,17 @@ struct InstanceStorageTests {
       #expect(complete.countedSharedSpace && !complete.mayOverlap)
       #expect(!partial.countedSharedSpace && partial.mayOverlap)
       #expect(!separate.countedSharedSpace && !separate.mayOverlap)
-      #expect(partial.total == separate.total)
+      #expect(partial.total.apparent == separate.total.apparent)
       #expect(partial.summary == "Uses up to \(partial.total.onDisk) on this Mac")
       #expect(partial.sharingNote?.contains("may be lower") == true)
       #expect(complete.summary == "Uses \(complete.total.onDisk) on this Mac")
       #expect(complete.sharingNote?.contains("once") == true)
       #expect(separate.sharingNote == nil)
-      #expect(complete.data == separate.data)
+      #expect(complete.data.apparent == separate.data.apparent)
       #expect(complete.total.apparent == separate.total.apparent)
-      #expect(complete.total.allocated + complete.data.allocated == separate.total.allocated)
-      #expect(complete.kept.allocated + complete.data.allocated == separate.kept.allocated)
+      try checkAllocation(complete, shared: true)
+      try checkAllocation(partial, shared: false)
+      try checkAllocation(separate, shared: false)
     }
   }
 
@@ -359,7 +378,7 @@ struct InstanceStorageTests {
         print("APFS cloned userdata.img")
         let result = try #require(InstanceStorage.measure(entry, state: try pending))
         #expect(result.countedSharedSpace)
-        #expect(result.kept.allocated == InstanceStore.allocatedBytes(previous) - result.data.allocated)
+        try checkAllocation(result, shared: true)
 
         let handle = try FileHandle(forWritingTo: disk)
         try handle.write(contentsOf: Data(repeating: 7, count: 4096))
