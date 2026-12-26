@@ -72,6 +72,7 @@ public struct GuestAccessibilityNode: Decodable, Sendable {
   public let error, roleDescription: String?
   public let labeledBy: Int?
   public let links: [Link]?
+  package let omittedLinks: Bool
   public let heading: Bool?
   public internal(set) var truncated: Bool?
   public let paneTitle, containerTitle: String?
@@ -84,9 +85,6 @@ public struct GuestAccessibilityNode: Decodable, Sendable {
   public let actions: [GuestAccessibilityAction]?
   private let enabled: Bool?
   public var isEnabled: Bool { enabled ?? true }
-
-  // Bound both snapshot comparisons and action lookup before sorting or validating spans.
-  package var linkSpans: ArraySlice<Link> { (links ?? []).prefix(1024) }
 
   package var displayLabel: String? {
     guard role == .group, password != true, label == nil,
@@ -193,7 +191,21 @@ extension GuestAccessibilityNode {
     expanded = try fields.decodeIfPresent(Bool.self, forKey: .expanded)
     enabled = try fields.decodeIfPresent(Bool.self, forKey: .enabled)
     range = try fields.decodeIfPresent(Range.self, forKey: .range)
-    links = try fields.decodeIfPresent([Link].self, forKey: .links)
+    if fields.contains(.links), try !fields.decodeNil(forKey: .links) {
+      var spans = try fields.nestedUnkeyedContainer(forKey: .links)
+      var kept: [Link] = []
+      // Charge every examined span, including rejected ones, before sorting.
+      while !spans.isAtEnd && spans.currentIndex < 1024 && budget.spans > 0 {
+        kept.append(try spans.decode(Link.self))
+        budget.spans -= 1
+      }
+      links = kept
+      omittedLinks = !spans.isAtEnd
+      if omittedLinks { cut = true }
+    } else {
+      links = nil
+      omittedLinks = false
+    }
     actions = try fields.decodeIfPresent([GuestAccessibilityAction].self, forKey: .actions)
 
     if fields.contains(.selection), try !fields.decodeNil(forKey: .selection) {

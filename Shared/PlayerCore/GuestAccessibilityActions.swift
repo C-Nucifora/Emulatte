@@ -29,9 +29,8 @@ package struct GuestAccessibilityActions: Sendable {
 
   package init(_ node: GuestAccessibilityNode? = nil) {
     guard let node, node.password != true, node.role != .window else { return }
-    let spans = node.linkSpans
-    let omittedSpans = spans.count < (node.links?.count ?? 0)
-    incomplete = omittedSpans
+    let spans = node.links ?? []
+    incomplete = node.omittedLinks
     guard let actions = node.actions else { return }
     let linkIDs = Set(spans.map(\.action))
     var targets: [Int: GuestAccessibilityAction] = [:]
@@ -51,7 +50,7 @@ package struct GuestAccessibilityActions: Sendable {
     }
     for case let .custom(id, label) in actions where !linkIDs.contains(id) && !label.isEmpty {
       // An omitted link must not reappear under its action label.
-      if omittedSpans && (1..<Self.firstAppActionID).contains(id) { continue }
+      if node.omittedLinks && (1..<Self.firstAppActionID).contains(id) { continue }
       guard menu.count < Self.menuLimit else {
         incomplete = true
         break
