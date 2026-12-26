@@ -432,7 +432,7 @@ struct LauncherNotice {
       case .needsBundle:
         "Run Tools/build-macos.sh and open Emulatte.app to create launchers."
       case .invalid(let url):
-        "Emulatte cannot copy its licence notices. Check \(url.path)."
+        "Emulatte cannot copy its licence notices. Check this file or folder.\n\n\(url.path)"
       }
     }
   }

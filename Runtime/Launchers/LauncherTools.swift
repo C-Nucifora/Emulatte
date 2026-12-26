@@ -198,7 +198,7 @@ public enum AppLauncherError: LocalizedError, Equatable {
     case .invalidExecutable(let url): "\(url.path) is not a launcher program."
     case .invalidIcon: "The app icon is not a usable PNG image."
     case .unsafeDirectory(let url): "\(url.path) is not a folder that can safely hold launchers."
-    case .occupied(let url): "Another app is already at \(url.path). Move it, then try again."
+    case .occupied(let url): "Another app is already at this path. Move it, then try again.\n\n\(url.path)"
     case .noRoom: "There are already as many launchers as Emulatte makes by itself."
     case .changed:
       "The launcher or its Android instance changed in the meantime. Nothing was moved. Open the launcher again."

@@ -86,5 +86,5 @@ func removeLockedFile(_ file: URL, descriptor: Int32) throws {
     lstat(file.path, &current) == 0,
     held.st_dev == current.st_dev, held.st_ino == current.st_ino,
     unlink(file.path) == 0
-  else { throw PlayerError("Emulatte couldn’t remove the lock at \(file.path).") }
+  else { throw PlayerError("Emulatte couldn’t remove the lock at this path.\n\n\(file.path)") }
 }
