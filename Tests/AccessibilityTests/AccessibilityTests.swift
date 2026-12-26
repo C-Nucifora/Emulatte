@@ -73,18 +73,20 @@ struct AccessibilityTests {
     let window = try #require(tree.roots.first as? AndroidElement)
     var actions: [GuestAccessibilityAction] = []
     tree.send = { actions.append($0.action) }
-    #expect(window.actions.isEmpty)
+    #expect(window.accessibilityActionNames().isEmpty)
     #expect(window.accessibilityCustomActions() == nil)
     #expect(!window.accessibilityPerformPress())
     window.setAccessibilityFocused(true)
     let field = try #require(window.state.children.first)
     field.setAccessibilityFocused(true)
     #expect(actions.isEmpty)
-    #expect(field.actions.first?.0.rawValue == "AXScrollToVisible")
-    #expect(field.actions.first?.1 == .named("a11yFocus"))
+    let reveal = NSAccessibility.Action(rawValue: "AXScrollToVisible")
+    #expect(field.accessibilityActionNames() == [reveal])
+    field.accessibilityPerformAction(reveal)
+    #expect(actions == [.named("a11yFocus")])
     let button = try #require(window.state.children.last)
     button.setAccessibilityFocused(true)
-    #expect(actions == [.named("focus")])
+    #expect(actions == [.named("a11yFocus"), .named("focus")])
     #expect(tree.focusedElement == nil)
   }
 
@@ -115,7 +117,7 @@ struct AccessibilityTests {
     #expect(sent == 1)
   }
 
-  @Test func cursorFocusNeverClicksButEitherPressMethodCanActivateAField() throws {
+  @Test func cursorFocusNeverClicksButPressCanActivateAField() throws {
     let tree = makeTree()
     tree.apply(
       try snapshot(
@@ -140,14 +142,13 @@ struct AccessibilityTests {
 
     #expect(click.accessibilityPerformPress())
     #expect(focus.accessibilityPerformPress())
-    focus.accessibilityPerformAction(.press)
-    #expect(asked == [false, true, true, true])
-    #expect(requests.map(\.action) == [.named("click"), .named("focus"), .named("focus")])
-    #expect(requests.map(\.pressed) == [true, true, true])
+    #expect(asked == [false, true, true])
+    #expect(requests.map(\.action) == [.named("click"), .named("focus")])
+    #expect(requests.map(\.pressed) == [true, true])
     tree.canAct = { _ in true }
     click.setAccessibilityFocused(true)
     focus.setAccessibilityFocused(true)
-    #expect(requests.count == 4)
+    #expect(requests.count == 3)
     #expect(requests.last?.pressed == false)
   }
 
@@ -533,7 +534,7 @@ struct AccessibilityTests {
     #expect(slider.accessibilityValue() as? Double == 0.5)
   }
 
-  @Test func listsPressFirstAndRoutesOnlyOfferedActions() throws {
+  @Test func advertisesStandardActionsOnlyThroughAllowedSelectors() throws {
     let tree = makeTree()
     tree.apply(
       try snapshot("""
@@ -543,7 +544,15 @@ struct AccessibilityTests {
     let button = try #require(tree.roots.first as? AndroidElement)
     var actions: [GuestAccessibilityAction] = []
     tree.send = { actions.append($0.action) }
-    #expect(button.actions.first?.0 == .press)
+    let page = NSAccessibility.Action(rawValue: "AXScrollDownByPage")
+    #expect(button.accessibilityActionNames() == [page])
+    #expect(button.isAccessibilitySelectorAllowed(NSSelectorFromString("accessibilityPerformPress")))
+    #expect(button.isAccessibilitySelectorAllowed(NSSelectorFromString("accessibilityPerformShowMenu")))
+    #expect(button.isAccessibilitySelectorAllowed(NSSelectorFromString("accessibilityPerformIncrement")))
+    #expect(!button.isAccessibilitySelectorAllowed(NSSelectorFromString("accessibilityPerformDecrement")))
+    button.accessibilityPerformAction(page)
+    #expect(actions == [.named("scrollForward")])
+    actions = []
     #expect(button.accessibilityPerformPress())
     #expect(button.accessibilityPerformShowMenu())
     #expect(button.accessibilityPerformIncrement())

@@ -143,14 +143,16 @@ or keyboard cancels permission. A mouse click still works independently.
 | checked, expanded, selected, enabled | Numeric value 0, 1 or 2, expansion, selection and enabled state |
 | selection | UTF-16 offsets converted to a location and length |
 | text navigation | Lines end at explicit newlines. The visible range covers the supplied text. Every valid range uses the element frame because Android sends no character positions. |
-| click, longClick, increment, decrement | AXPress first, AXShowMenu, AXIncrement, AXDecrement |
+| click, longClick, increment, decrement | AXPress, AXShowMenu, AXIncrement, AXDecrement |
 | focus, a11yFocus | Keyboard focus and AXScrollToVisible respectively. Neither cursor action grants typing. |
 | scroll actions | Page actions and named custom actions for VoiceOver |
 | setText, setSelection | AXValue and AXSelectedTextRange setters on fields |
 | expand, collapse, dismiss, custom | Expansion setter and named actions. Custom requests carry only the id. |
 
-See Chromium's [Mac accessibility implementation](https://github.com/chromium/chromium/blob/main/ui/accessibility/platform/ax_platform_node_cocoa.mm)
-for the press order, table role and naming conventions.
+AppKit [gives method-based actions precedence](https://developer.apple.com/library/archive/documentation/Accessibility/Conceptual/AccessibilityMacOSX/index.html).
+Use the action methods and selector checks for standard actions. Only reveal
+and page scrolling need the older action names because AppKit has no matching
+methods.
 
 Android sends visible items with their positions, but no table header flags.
 Expose rows and columns for the positions present in the snapshot. Keep the

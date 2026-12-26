@@ -318,16 +318,12 @@ final class AndroidElement: NSAccessibilityElement {
     names.lazy.map(GuestAccessibilityAction.named).first { self.offers($0) }
   }
 
-  // VoiceOver expects AXPress first, even when Android lists click last.
-  var actions: [(NSAccessibility.Action, GuestAccessibilityAction)] {
+  // AppKit has no NSAccessibilityProtocol methods for reveal or page scrolling.
+  private var scrollActions: [(NSAccessibility.Action, GuestAccessibilityAction)] {
     var result: [(NSAccessibility.Action, GuestAccessibilityAction)] = []
     func add(_ name: NSAccessibility.Action, _ action: GuestAccessibilityAction?) {
       if let action { result.append((name, action)) }
     }
-    add(.press, press)
-    add(.showMenu, showMenu)
-    add(.increment, firstAction("increment"))
-    add(.decrement, firstAction("decrement"))
     add(.init(rawValue: "AXScrollToVisible"), firstAction("a11yFocus"))
     add(.init(rawValue: "AXScrollDownByPage"), firstAction("scrollDown", "scrollForward"))
     add(.init(rawValue: "AXScrollUpByPage"), firstAction("scrollUp", "scrollBackward"))
@@ -410,13 +406,13 @@ final class AndroidElement: NSAccessibilityElement {
     }
   }
 
-  // AppKit has no method-based equivalent for the page scroll actions.
+  // Standard actions use the methods above and their selector checks alone.
   override func accessibilityActionNames() -> [NSAccessibility.Action] {
-    actions.map(\.0)
+    scrollActions.map(\.0)
   }
 
   override func accessibilityPerformAction(_ action: NSAccessibility.Action) {
-    perform(actions.first { $0.0 == action }?.1, pressed: action == .press)
+    perform(scrollActions.first { $0.0 == action }?.1)
   }
 
   override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
