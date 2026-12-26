@@ -17,11 +17,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Acceptance"))
 import sim
 from sim import Simulator
 
-FEATURES = "min-rollback stats subscribe-displays verified-boot instance-state updates-in-place milestones guarded-revert local-network-guard return-free-space"
+FEATURES = "min-rollback stats subscribe-displays verified-boot instance-state updates-in-place milestones guarded-revert local-network-guard return-free-space output-gain"
 
 # A real engine exits while clients are still connected. The manager keeps its event
 # subscription until then, so shutdown must not wait for that connection to close.
 socketserver.ThreadingUnixStreamServer.daemon_threads = True
+
+
+def speaker_gain(value):
+    gain = float(value)
+    if not 0 <= gain <= 1:
+        raise ValueError("Expected a gain from 0 to 1")
+    return gain
 
 
 class Watching(Exception):
@@ -158,6 +165,15 @@ class WindowSimulator(Simulator):
             offers = Path(self.trace.name).with_name("offer-surfaces").exists()
             words = " surfaces surface-subscriptions" if offers else ""
             return FEATURES + words
+        if line == "output-level":
+            return f"gain={self.gain} mute={'on' if self.muted else 'off'}"
+        if line.startswith("output-gain ") or line in ("output-mute on", "output-mute off"):
+            if line.startswith("output-gain "):
+                self.gain = speaker_gain(line.split(" ", 1)[1])
+            else:
+                self.muted = line == "output-mute on"
+            self.log(outputGain=self.gain, outputMuted=self.muted)
+            return
         if line.startswith("surface-enable 1 "):
             return
         if line.startswith("update-confirm "):
@@ -332,6 +348,8 @@ def main():
     parser.add_argument("--avb-min-rollback", type=int, default=0)
     parser.add_argument("--label", type=instances.disk_label)
     parser.add_argument("--data-size-gib", type=int, default=1)
+    parser.add_argument("--output-gain", type=speaker_gain, default=1.0)
+    parser.add_argument("--output-muted", action="store_true")
     parser.add_argument("--allow-local-network", action="store_true")
     parser.add_argument("--return-free-space", action="store_true")
     args, _ = parser.parse_known_args()
@@ -347,6 +365,8 @@ def main():
     with held, open(os.environ.get("SMOKE_TRACE", os.devnull), "a") as trace:
         engine = WindowSimulator(args.runtime)
         engine.trace = trace
+        engine.gain = args.output_gain
+        engine.muted = args.output_muted
         grid = Path(trace.name + ".grid")
         if grid.exists():
             engine.apps = engine.apps.copy()
@@ -357,6 +377,7 @@ def main():
         engine.instance = args.instance
         engine.release = release
         engine.log(pid=os.getpid(), runtime=str(args.runtime), instance=str(args.instance),
+                   outputGain=engine.gain, outputMuted=engine.muted,
                    returnFreeSpace=args.return_free_space,
                    images=str(args.images), allowLocalNetwork=args.allow_local_network, pending=pending,
                    state=instances.state_line(args.instance), behaviour=release["behaviour"])

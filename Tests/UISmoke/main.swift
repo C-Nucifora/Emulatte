@@ -417,11 +417,15 @@ case "select-row":
     guard result == .success else { fail("Selecting \(args[3]) failed with \(result.rawValue)") }
     print("selected")
   }
-case "toggle":
+case "toggle", "toggle-state":
   let windows = appWindows(pid_t(args[2])!)
   if let control = find(windows, matching: {
     attribute($0, kAXIdentifierAttribute) as? String == args[3]
   }) {
+    if args[1] == "toggle-state" {
+      if let value = attribute(control, kAXValueAttribute) as? Int { print(value) }
+      break
+    }
     guard attribute(control, kAXValueAttribute) as? Int == 0 else { fail("Expected \(args[3]) off") }
     let result = press(control)
     guard result == .success else { fail("Pressing \(args[3]) failed with \(result.rawValue)") }
