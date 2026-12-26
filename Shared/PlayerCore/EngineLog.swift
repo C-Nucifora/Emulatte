@@ -103,6 +103,7 @@ public final class EngineLog: @unchecked Sendable {  // Every property is immuta
       case .socketPathTooLong: return "Socket path too long"
       case .cannotConnect(_, let code): return "Connection failed (errno \(code))"
       case .untrustedPeer: return "Untrusted peer"
+      case .connectionRefused(let result): return "Connection refused with result \(result)"
       case .rejected(let command, let why):
         return "Request rejected\(commandName(command)): \(reason(why))"
       case .replyTooLarge: return "Engine reply too large"
