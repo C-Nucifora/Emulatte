@@ -5,6 +5,8 @@ public enum InstanceText {
   // Count extended grapheme clusters. Keep room for the ID in menus
   // and for the actions in alerts, even with records from older versions.
   static let maximumNameLength = 100
+  // Joiners and emoji tags can make one character arbitrarily large.
+  private static let maximumNameBytes = 1024
   private static let shownNameLength = 40
   // A single character can contain an arbitrary number of stacked accents.
   private static let maximumMarksPerCharacter = 16
@@ -29,15 +31,10 @@ public enum InstanceText {
       default: scalars.append(scalar)
       }
     }
-    // Combining marks and invisible selectors alone are not a name.
-    guard scalars.contains(where: { scalar in
-      switch scalar.properties.generalCategory {
-      case .format, .spaceSeparator, .nonspacingMark, .spacingMark, .enclosingMark, .unassigned: return false
-      default: return !scalar.properties.isDefaultIgnorableCodePoint
-      }
-    }) else { return "" }
     var result = String.UnicodeScalarView()
-    for character in String(scalars).trimmingCharacters(in: .whitespacesAndNewlines) {
+    var bytes = 0
+    characters: for character in String(scalars).trimmingCharacters(in: .whitespacesAndNewlines) {
+      let start = result.endIndex
       var marks = 0
       for scalar in character.unicodeScalars {
         switch scalar.properties.generalCategory {
@@ -47,16 +44,30 @@ public enum InstanceText {
         default: break
         }
         result.append(scalar)
+        bytes += scalar.utf8.count
+        if bytes > maximumNameBytes {
+          result.removeSubrange(start...)
+          break characters
+        }
       }
     }
-    return String(result)
+    // Combining marks and invisible selectors alone are not a name.
+    guard result.contains(where: { scalar in
+      switch scalar.properties.generalCategory {
+      case .format, .spaceSeparator, .nonspacingMark, .spacingMark, .enclosingMark, .unassigned: return false
+      default: return !scalar.properties.isDefaultIgnorableCodePoint
+      }
+    }) else { return "" }
+    return String(result).trimmingCharacters(in: .whitespacesAndNewlines)
   }
 
   static func shortName(_ name: String) -> String {
     let clean = cleanedName(name)
     guard !clean.isEmpty else { return "Android" }
     guard clean.count > shownNameLength else { return clean }
-    return String(clean.prefix(shownNameLength - 1)) + "…"
+    var prefix = clean.prefix(shownNameLength - 1)
+    while prefix.utf8.count + "…".utf8.count > maximumNameBytes { prefix.removeLast() }
+    return prefix + "…"
   }
 
   /// Let the name choose its own direction without reordering the ID,
