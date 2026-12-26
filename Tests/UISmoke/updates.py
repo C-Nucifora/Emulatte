@@ -172,7 +172,7 @@ def walk(driver, program, output, home, stack):
         def cleanup():
             if child.poll() is None:
                 child.kill()
-                child.wait(timeout=5)
+            child.wait(timeout=5)
 
         stack.callback(cleanup)
         return child
