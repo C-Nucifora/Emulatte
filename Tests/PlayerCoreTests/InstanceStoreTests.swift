@@ -41,6 +41,49 @@ struct InstanceStoreTests {
     }
   }
 
+  @Test func renamingChangesOnlyTheNameOfTheLockedInstance() throws {
+    try withStore { store in
+      var record = try store.create(release: TestRelease.make(1))
+      let entry = try #require(store.entries().first)
+      let other = try store.create(release: nil)
+      let lock = try InstanceLock(folder: entry.folder)
+      #expect(throws: PlayerError.self) { try store.rename(entry, to: "Games") }
+      lock.unlock()
+      for name in ["", "   ", "\t\n", " Android ", "A n d r o i d"] {
+        #expect(throws: PlayerError.self) { try store.rename(entry, to: name) }
+      }
+      #expect(try InstanceRecord.read(in: entry.folder) == record)
+      try store.save(true, as: "camera", of: record.id)
+      try store.rename(entry, to: "  " + other.name + "  ")
+      try record.set(true, for: "camera")
+      record.name = other.name
+      #expect(try InstanceRecord.read(in: entry.folder) == record)
+      #expect(throws: PlayerError.self) { try store.rename(entry, to: "Stale") }
+      let entries = store.entries()
+      #expect(Set(entries.map { $0.identifier(in: entries) }).count == 2)
+      let changed = try #require(entries.first { $0.instance == record.id })
+      _ = try store.setAside(entry.folder)
+      try PlayerPaths.privateDirectory(entry.folder)
+      try record.write(in: entry.folder)
+      #expect(throws: PlayerError.self) { try store.rename(changed, to: "Replacement") }
+    }
+  }
+
+  @Test func identicalShortIDsExpandInThePicker() throws {
+    try withStore { store in
+      for suffix in ["1", "2"] {
+        let id = try #require(UUID(uuidString: "12345678-0000-0000-0000-00000000000" + suffix))
+        try PlayerPaths.privateDirectory(store.directory(id))
+        try InstanceRecord(id: id, name: "Work").write(in: store.directory(id))
+      }
+      let entries = store.entries()
+      #expect(entries.count == 2)
+      for entry in entries {
+        #expect(entry.identifier(in: entries) == entry.instance?.uuidString)
+      }
+    }
+  }
+
   @Test func failedPreparationDiscardsOnlyItsOwnUnusedFolder() throws {
     try withStore { store in
       let empty = try store.create(release: nil)
