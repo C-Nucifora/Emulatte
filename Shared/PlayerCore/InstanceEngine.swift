@@ -138,8 +138,7 @@ public struct InstanceEngine: Sendable {
   /// is killed after `grace`.
   func run(_ arguments: [String], timeout: Duration?, grace: Duration = endGrace) throws -> Output {
     let files = FileManager.default
-    let scratch = files.temporaryDirectory.appending(
-      path: "emulatte-engine-\(UUID().uuidString)", directoryHint: .isDirectory)
+    let scratch = PlayerData.Scratch.engine.makeURL(in: PlayerData.current.temporary)
     try files.createDirectory(
       at: scratch, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
     defer { try? files.removeItem(at: scratch) }

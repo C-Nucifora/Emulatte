@@ -26,7 +26,8 @@ let package = Package(
     .target(name: "AppLaunchers", dependencies: ["FileLocks"], path: "Runtime/Launchers"),
     .target(name: "Lifecycle", path: "Runtime/Lifecycle"),
     .target(
-      name: "PlayerCore", dependencies: ["APKInspector", "EngineClient", "FileLocks", "ImageStore"],
+      name: "PlayerCore", dependencies: ["APKInspector", "EngineClient", "FileLocks", "ImageStore",
+        "PlayerWindows", "AppLaunchers"],
       path: "Shared/PlayerCore"),
     .executableTarget(
       name: "Emulatte",
@@ -88,7 +89,7 @@ let package = Package(
         "Transport.swift", "XZ.swift",
       ]
     case "PlayerCore":
-      target.dependencies = ["APKInspector", "EngineClient", "ImageStore"]
+      target.dependencies = ["APKInspector", "EngineClient", "ImageStore", "PlayerWindows", "AppLaunchers"]
       target.exclude = [
         "AppSource.swift", "AppSourceDownload.swift", "AppSourceSignature.swift",
         "BundledRuntime.swift", "DiagnosticsBundle.swift", "EngineLog.swift", "FolderAccess.swift",
