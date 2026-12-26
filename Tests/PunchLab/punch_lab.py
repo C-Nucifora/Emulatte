@@ -2,6 +2,7 @@
 """Tests hole punching in Android's data disk with a real guest on a Mac.
 
   punch_lab.py soak|kill|clone|full --engine FILE --images DIR --adb FILE
+  punch_lab.py probe
   punch_lab.py cleanup [--disks]
   punch_lab.py memory PID [--remove]
 
@@ -36,6 +37,8 @@ LEAVE = 200 << 20  # what `full` leaves free on its volume
 START = 'echo $$ > "$0" && exec "$@"'  # writes the number of a process down before it is one of ours
 STRANGER = 97  # exit status of a guest command that did not find the token
 GB = 10 ** 9
+WRITER = Path(__file__).resolve().parent / "writer.py"
+PROBE_MB = 250  # the volume of `probe`, which it fills twice
 
 
 class Failed(Exception):
@@ -403,7 +406,7 @@ class Limits:
         self.cap, self.hours, self.floor, self.folder, self.stop = args.cap_gb, args.hours, args.floor_gb, folder, stop
         self.began, self.meter, self.why = time.monotonic(), Meter(), None
         # Data that macOS has not written yet does not count yet, so stop early.
-        self.margin = min(1.0, self.cap / 10)
+        self.margin, self.budget = min(1.0, self.cap / 10), None
         self.end = threading.Event()
         self.thread = threading.Thread(target=self.watch, daemon=True)
         self.thread.start()
@@ -414,6 +417,10 @@ class Limits:
     def reached(self, used, margin=0):
         if used > self.cap - margin:
             return f"{used:.1f} GB written, the cap is {self.cap:g} GB"
+        budget = self.budget  # once, because the step can end meanwhile
+        if budget and used > budget[1]:
+            name, most, start = budget
+            return f"{name}: {(used - start) * 1000:.0f} MB written, its budget is {(most - start) * 1000:.0f} MB"
         if time.monotonic() - self.began > self.hours * 3600:
             return f"it took longer than {self.hours:g} hours"
         if free_bytes(self.folder) < self.floor * GB:
@@ -433,6 +440,27 @@ class Limits:
     def check(self):
         if self.why:
             raise Over(self.why)
+
+    def look(self):
+        """The same as the watchdog does each second, now. Whoever writes
+        in steps asks before each one."""
+        self.check()
+        self.why = self.reached(self.used(), self.margin)
+        self.check()
+
+    @contextlib.contextmanager
+    def step(self, name, megabytes):
+        """What this Mac may write until the end of the block. The cap still
+        counts too. Gives a function that says how many bytes it was so far."""
+        os.sync()
+        start = self.used()
+        self.budget = (name, start + megabytes / 1000, start)
+        try:
+            yield lambda: round((self.used() - start) * GB)
+            os.sync()
+            self.look()
+        finally:
+            self.budget = None
 
     def last_word(self):
         """What was reached and how much was written, from one last look, now
@@ -509,19 +537,19 @@ class Volume:
         folder = lab.disks
         room = free_bytes(folder)
         if room < (size_gb + lab.args.floor_gb) * GB:
-            raise Refused(f"full needs {size_gb + lab.args.floor_gb:g} GB free, and {room / GB:.0f} GB are")
+            raise Refused(f"{lab.args.plan} needs {size_gb + lab.args.floor_gb:g} GB free, and {room / GB:.0f} GB are")
         self.lab, self.image, self.point = lab, folder / "volume.sparseimage", folder / "volume"
         self.point.mkdir(mode=0o700)
         self.around = device(folder)
         # The image cannot grow past its size, whatever is written into it.
-        lab.run(["hdiutil", "create", "-quiet", "-size", f"{size_gb * GB // 512}b", "-type", "SPARSE", "-fs", "APFS",
+        lab.run(["hdiutil", "create", "-quiet", "-size", f"{round(size_gb * GB) // 512}b", "-type", "SPARSE", "-fs", "APFS",
                  "-volname", "PUNCHLAB", self.image], 120)
         lab.home.will_make("mount", image=os.path.realpath(self.image), point=str(self.point))
         before = set(block_devices())
         lab.run(["hdiutil", "attach", "-quiet", "-nobrowse", "-mountpoint", self.point, self.image], 120)
         if mounted_image(self.point) != os.path.realpath(self.image) or device(self.point) == self.around:
             raise Failed("the volume is not mounted where it should be")
-        lab.limits.meter.adopt(before, size_gb * GB // 512 * 512)
+        lab.limits.meter.adopt(before, round(size_gb * GB) // 512 * 512)
         self.device = device(self.point)
         self.folder = os.open(self.point, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         self.marker = "marker-" + lab.token
@@ -570,13 +598,47 @@ class Volume:
     def close(self):
         os.close(self.folder)
 
+    def make(self, name):
+        self.check()
+        return os.open(name, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=self.folder)
+
+
+class Writer:
+    """writer.py on an open file. It ends with us, whatever happens to us, and
+    the watchdog ends it at a limit."""
+
+    def __init__(self, lab, what, file):
+        self.child = subprocess.Popen([sys.executable, "-B", str(WRITER), what, str(file)], pass_fds=[file],
+                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
+        lab.writers.append(self.child)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.child.kill()
+        self.child.wait()
+        self.child.stdin.close()
+        self.child.stdout.close()
+
+    def answer(self):
+        words = self.child.stdout.readline().split()
+        if len(words) != 2 or words[0] == "failed":
+            raise Failed(f"the writer ended: {' '.join(words) or 'without a word'}")
+        return words[0], int(words[1])
+
+    def ask(self):
+        with contextlib.suppress(BrokenPipeError):  # `answer` says that it ended
+            self.child.stdin.write("\n")
+        return self.answer()
+
 
 class Lab:
     def __init__(self, home, args):
         self.home, self.args = home, args
         self.token = secrets.token_hex(8)
         self.engine = self.adb_server = self.volume = self.bridge = self.limits = None
-        self.started, self.sums, self.lock = 0, {}, threading.Lock()
+        self.started, self.sums, self.lock, self.writers = 0, {}, threading.Lock(), []
         self.guest = f"/data/local/tmp/punchlab-{self.token}"
         self.results = open(home.path / "results.jsonl", "a")
         self.random = random.Random(args.seed)
@@ -649,6 +711,8 @@ class Lab:
         with self.lock:
             if self.engine and self.engine.poll() is None:
                 self.engine.kill()
+        for writer in self.writers:
+            writer.kill()
 
     def run(self, command, timeout, check=True, **more):
         """A command that ends when a limit is reached or its time is up."""
@@ -1074,8 +1138,53 @@ class Lab:
                 self.cycle(number, "full", end=end, **stats)
         self.power_off()
 
+    def probe(self):
+        """Whether a volume in a disk image can be filled and freed again for
+        a known price. There is no Android in it."""
+        self.volume = Volume(self, PROBE_MB / 1000)
+        for number, end in enumerate(("while it waits", "after a kill"), 1):
+            with self.limits.step(f"fill {number}", PROBE_MB * 1.2) as written:
+                late, name = self.volume.make(f"late-{number}"), f"filler-{secrets.token_hex(8)}"
+                filler, began = self.volume.make(name), time.monotonic()
+                with Writer(self, "fill", filler) as writer:
+                    asked = 0
+                    while True:
+                        self.limits.look()
+                        what, count = writer.ask()
+                        if what == "full":
+                            break
+                        asked += count
+                        if asked > PROBE_MB * 10 ** 6:
+                            raise Failed(f"{asked} bytes went into a volume of {PROBE_MB} MB")
+                    took, left = round(time.monotonic() - began, 1), free_bytes(self.volume.point)
+                    self.note("the volume is full", n=number, asked=asked, host=written(), seconds=took, left=left)
+                with Writer(self, "wait", late) as waiter:
+                    refused = [waiter.answer() for _ in range(20)]
+                    if any(what != "refused" for what, _ in refused):
+                        raise Failed(f"a block went onto the full volume after {len(refused)} tries: {refused[-1]}")
+                    if end == "after a kill":
+                        waiter.child.kill()
+                        waiter.child.wait()
+                    os.close(filler)
+                    try:
+                        os.unlink(name, dir_fd=self.volume.folder)
+                    except OSError as why:
+                        raise Failed(f"the full volume does not let go of a file: {why}")
+                    freed = time.monotonic()
+                    with Writer(self, "wait", late) if end == "after a kill" else contextlib.nullcontext(waiter) as waiter:
+                        while (answer := waiter.answer())[0] == "refused":
+                            self.limits.check()
+                            if time.monotonic() - freed > 60:
+                                raise Failed("no room came back within a minute after the delete")
+                    self.note("there is room again", n=number, end=end, seconds=round(time.monotonic() - freed, 2),
+                              left=free_bytes(self.volume.point))
+                os.close(late)
+            self.note("probed", n=number, gb=round(self.limits.used(), 3))
+
     def planned_gb(self):
         """What the plan writes in the guest. `kill` writes as fast as it can."""
+        if self.args.plan == "probe":
+            return 2 * PROBE_MB / 1000
         each = {"soak": self.args.churn_mib, "clone": self.args.churn_mib, "full": 2 * (self.args.churn_mib + LATE), "kill": 0}
         return (self.args.keep_mib + self.args.cycles * each[self.args.plan]) * (1 << 20) / GB
 
@@ -1083,8 +1192,14 @@ class Lab:
         code, why = 1, None
         try:
             self.note("started", planned_gb=round(self.planned_gb(), 1), cap_gb=self.args.cap_gb, hours=self.args.hours)
-            self.start()
-            {"soak": self.soak, "kill": self.kills, "clone": self.clone, "full": self.full}[self.args.plan]()
+            if self.args.plan == "probe":
+                self.home.will_make("disks", path=str(self.disks))
+                self.disks.mkdir(mode=0o700)
+                self.limits = Limits(self.args, self.home.path, self.stop_writing)
+                self.probe()
+            else:
+                self.start()
+                {"soak": self.soak, "kill": self.kills, "clone": self.clone, "full": self.full}[self.args.plan]()
         except KeyboardInterrupt:
             why = "interrupted"
         except Refused as refusal:
@@ -1147,11 +1262,14 @@ class Lab:
 def arguments():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     plans = parser.add_subparsers(dest="plan", required=True)
-    for plan in ("soak", "kill", "clone", "full", "cleanup"):
+    for plan in ("soak", "kill", "clone", "full", "probe", "cleanup"):
         sub = plans.add_parser(plan)
         sub.add_argument("--home", default="~/punch-lab", help="the private folder for everything (default: %(default)s)")
         if plan == "cleanup":
             sub.add_argument("--disks", action="store_true", help="also remove the disks of runs that failed")
+            continue
+        if plan == "probe":
+            sub.set_defaults(cap_gb=0.7, hours=0.25, floor_gb=20.0, seed=0)
             continue
         for name in ("engine", "images", "adb"):
             sub.add_argument("--" + name, required=True)
@@ -1164,7 +1282,7 @@ def arguments():
     sub.add_argument("pid", type=int)
     sub.add_argument("--remove", action="store_true")
     args = parser.parse_args()
-    if args.plan not in ("cleanup", "memory"):
+    if args.plan not in ("cleanup", "memory", "probe"):
         for name in ("cycles", "churn_mib", "keep_mib", "cap_gb", "hours", "floor_gb", "image_gb"):
             if not getattr(args, name) > 0:
                 parser.error(f"--{name.replace('_', '-')} must be more than 0")

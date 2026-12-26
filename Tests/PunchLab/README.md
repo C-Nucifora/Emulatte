@@ -12,6 +12,29 @@ It works in a private folder in your own account. It needs no second Mac user an
 - `adb` from platform-tools that know `--one-device`.
 - Python 3.9 or later, as in Xcode's command line tools.
 
+## Before anything else: the probe
+
+`full` needs a volume that it can fill and free again without surprising the Mac. This asks for that alone, without Android, an engine or `adb`.
+
+```sh
+python3 -B Tests/PunchLab/punch_lab.py probe --home ~/punch-lab-probe
+```
+
+It makes a disk image of 250 MB in its private folder and does this twice.
+
+1. A process of its own writes 4 MiB at a time, and each piece goes to the drive before the next one. At the end it takes smaller ones, down to 4 KiB, until the volume says that there is no room.
+2. Another process tries to write one 4 KiB block every 100 ms, as the engine does. All of the first 20 tries have to be refused.
+3. The filler is deleted. The waiting write has to go through within a minute. The second time that process is killed first, and a new one has to manage it.
+
+| It tells you | In `results.jsonl` |
+| --- | --- |
+| What filling costs | `the volume is full`: `asked` is what was written, `host` what the Mac wrote for it, `left` what the volume still called free |
+| Whether a full volume lets go of a file, and how soon | `there is room again`, with `seconds` |
+
+**It writes about 500 MB to the Mac's disk.** Each fill has a budget of 300 MB, and the whole run stops at 700 MB. The script asks how much the Mac has written before each piece, and the watchdog also looks once a second and ends the writer. So no single call can write more than 4 MiB. The image can't grow past 250 MB either. All of the Mac's writes count, so quit what writes a lot.
+
+If it fails, `full` can't work on that Mac, and the reason is in the last line.
+
 ## Start with these two runs
 
 **Run nothing larger before both have passed.** Use a new private folder and a disposable Android image. Don't connect or eject a disk meanwhile. Stop at the first thing that differs from the tables, also if the script goes on, and keep the folder.
@@ -90,7 +113,7 @@ Outside there is only `/tmp/punchlab-<random>` for sockets, the mounted volume o
 
 | Limit | Default | When it is reached |
 | --- | --- | --- |
-| `--cap-gb` | 10 | The engine is killed within about a second, in the middle of a cycle. The run fails |
+| `--cap-gb` | 10, and always 0.7 for `probe` | The engine is killed within about a second, in the middle of a cycle. The run fails |
 | `--hours` | 1 | The same |
 | `--floor-gb`, free space on the Mac | 20 | The same |
 | `--image-gb`, the size of the volume for `full` | 24 | The volume is full. It can't grow |

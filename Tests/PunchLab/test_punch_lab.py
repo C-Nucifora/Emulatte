@@ -6,6 +6,7 @@ Run with: python3 -B -m unittest discover -s Tests/PunchLab
 """
 
 from concurrent.futures import ThreadPoolExecutor
+import concurrent.futures
 import contextlib
 import io
 import json
@@ -44,6 +45,7 @@ RUNS = {
     "kept": ("clone", "kept", ()),
     "unmounted": ("full", "unmounted", ()), "unmounted-late": ("full", "unmounted-late", ()),
     "small-mac": ("full", None, ("--image-gb", "490")),
+    "probe": ("probe", None, None), **{f"probe-{hurt}": ("probe", hurt, None) for hurt in ("tenfold", "hang", "stuck", "endless", "detach")},
     "die-full": ("full", "die", ()), "detach": ("full", "detach", ("--cycles", "1")),
 }
 # What changes the guest or needs root. `getprop` and `id` are questions.
@@ -59,7 +61,7 @@ class Run:
         self.home = self.folder / "home"
         plan, self.hurt, more = RUNS[name]
         self.begin = time.monotonic()
-        self.code, self.out = self.start(
+        self.code, self.out = self.start(plan, hurt=self.hurt) if more is None else self.start(
             plan, "--engine", HERE / "standins/engine", "--adb", HERE / "standins/adb", "--images", self.folder,
             "--churn-mib", 64, "--keep-mib", 64, "--cycles", 2, *more, hurt=self.hurt)
         self.seconds = time.monotonic() - self.begin
@@ -102,7 +104,8 @@ class PlanTests(unittest.TestCase):
         cls.root = Path(tempfile.mkdtemp(prefix="punch-lab-tests."))
         cls.addClassCleanup(shutil.rmtree, cls.root)
         with ThreadPoolExecutor(4) as pool:
-            cls.runs = dict(zip(RUNS, pool.map(lambda name: Run(cls.root, name), RUNS)))
+            names = [name for name in RUNS if not name.startswith("probe")]
+            cls.runs = dict(zip(names, pool.map(lambda name: Run(cls.root, name), names)))
         # Also when a test fails, no stand-in keeps running.
         for run in cls.runs.values():
             cls.addClassCleanup(run.start, "cleanup")
@@ -517,6 +520,60 @@ class RecordTests(unittest.TestCase):
         self.home.will_make("disks", path=str(link))
         self.assertFalse(self.clean(disks=True)[0])
         self.assertTrue((photos / "one").exists())
+
+
+class ProbeTests(unittest.TestCase):
+    """`probe` fills a small volume twice, with a stand-in for the volume's size."""
+
+    @classmethod
+    def setUpClass(cls):
+        folder = cls.enterClassContext(tempfile.TemporaryDirectory(prefix="probe."))
+        names = [name for name in RUNS if name.startswith("probe")]
+        with concurrent.futures.ThreadPoolExecutor(3) as pool:
+            cls.runs = dict(zip(names, pool.map(lambda name: Run(Path(folder), name), names)))
+
+    def test_it_fills_and_frees_twice_for_a_known_price(self):
+        run = self.runs["probe"]
+        self.assertEqual(run.code, 0, run.out)
+        full = [row for row in run.results() if row["what"] == "the volume is full"]
+        self.assertEqual([row["n"] for row in full], [1, 2])
+        for row in full:
+            self.assertGreater(row["asked"], 0.98 * lab.PROBE_MB * 10 ** 6)
+            self.assertLessEqual(row["asked"], row["host"])
+            self.assertLess(row["host"], 1.02 * lab.PROBE_MB * 10 ** 6)
+        room = [row for row in run.results() if row["what"] == "there is room again"]
+        self.assertEqual([row["end"] for row in room], ["while it waits", "after a kill"])
+        self.assertEqual(run.left(), [])
+
+    def test_what_costs_more_than_it_should_ends_at_the_budget(self):
+        run = self.runs["probe-tenfold"]
+        self.assertEqual(run.code, 1, run.out)
+        self.assertRegex(run.out, r"FAILED: fill 1: \d+ MB written, its budget is 300 MB")
+        self.assertLess(int((run.folder / "written").read_text()), 400 * 10 ** 6, "one piece more at most")
+        self.assertEqual(run.left(), [])
+
+    def test_a_write_that_never_comes_back_is_ended(self):
+        run = self.runs["probe-hang"]
+        self.assertEqual(run.code, 1, run.out)
+        self.assertRegex(run.out, "FAILED: 4.0 GB written, the cap is 0.7 GB")
+        self.assertLess(run.seconds, 30)
+        self.assertEqual(run.left(), [])
+
+    def test_a_full_volume_that_cannot_delete_is_said(self):
+        run = self.runs["probe-stuck"]
+        self.assertEqual(run.code, 1, run.out)
+        self.assertRegex(run.out, "FAILED: the full volume does not let go of a file")
+        self.assertEqual(run.left(), [])
+
+    def test_a_volume_without_an_end_is_not_filled(self):
+        run = self.runs["probe-endless"]
+        self.assertEqual(run.code, 1, run.out)
+        self.assertRegex(run.out, "bytes went into a volume of 250 MB|its budget is 300 MB")
+
+    def test_a_volume_that_stays_fails(self):
+        run = self.runs["probe-detach"]
+        self.assertEqual(run.code, 1, run.out)
+        self.assertRegex(run.out, "STILL THERE")
 
 
 class PunchCheckTests(unittest.TestCase):

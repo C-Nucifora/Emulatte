@@ -49,7 +49,7 @@ def block_devices():
     stays = HURT in ("unmounted", "unmounted-late") and (MAC / "came").exists()
     if stays or any(disk == OURS for _, disk in attached().values()):
         # Our image: what goes there also went to the disk below it.
-        found[7] = (100 * lab.GB, [24 * lab.GB])
+        found[7] = (100 * lab.GB, [int((MAC / "size").read_text()[:-1]) * 512])
     return found
 
 
@@ -67,6 +67,8 @@ def allocate(file, size):
 
 
 def free(path):
+    if device(path) == 77 and sys.argv[1] == "probe":
+        return lab.PROBE_MB * 10 ** 6 - sum(file.stat().st_size for file in Path(path).iterdir())
     if device(path) == 77:
         taken = (MAC / "taken").exists() and any(Path(path).glob("filler-*"))
         return 5 * lab.GB - (int((MAC / "taken").read_text()) if taken else 0)
@@ -143,9 +145,20 @@ real_run = subprocess.run
 subprocess.run, subprocess.Popen = run, start
 lab.block_devices, lab.device, lab.allocate, lab.free_bytes, lab.clone_file = block_devices, device, allocate, free, clone
 lab.executable = executable
+lab.WRITER = Path(__file__).with_name("writer.py")
 time.sleep = lambda seconds: sleep(min(seconds, 0.1))
 lab.Lab.pause = lambda self, seconds: (self.limits.check(), time.sleep(seconds))
 lab.random.Random.uniform = lambda self, low, high: 2 + self.random()
+
+if HURT == "stuck":
+    unlink = os.unlink
+
+    def full(path, **more):
+        if str(path).startswith("filler-") and more.get("dir_fd"):
+            os.unlink = unlink  # once, or the stand-in for detaching fails too
+            raise OSError(28, "No space left on device")
+        unlink(path, **more)
+    os.unlink = full
 
 # ---- what goes wrong between two starts of Android, or within a cycle
 power_off, fill, churn, clean = lab.Lab.power_off, lab.Volume.fill, lab.Lab.churn, lab.Home.clean
