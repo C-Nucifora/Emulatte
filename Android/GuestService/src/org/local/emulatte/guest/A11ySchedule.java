@@ -21,6 +21,8 @@ final class A11ySchedule {
     private long mFirstRejected = NEVER;
     private long mDue;
     private long mSettled = NEVER;
+    private boolean mUncached;
+    private long mAfterClick = NEVER;
     private long mEarliest;
     private long mConfirm = NEVER;
     private A11yNode.Mark mCandidate;
@@ -86,6 +88,13 @@ final class A11ySchedule {
         }
     }
 
+    /** A click may change a label asynchronously without a matching accessibility event. */
+    synchronized void clicked(long now) {
+        mUncached = true;
+        mAfterClick = now + SETTLE_MS;
+        request(now);
+    }
+
     /** Asks for a snapshot without counting it as a change on the screen. */
     synchronized void request(long now) {
         mDue = Math.min(mDue, now);
@@ -98,11 +107,15 @@ final class A11ySchedule {
             return Work.NONE;
         }
         mDue = NEVER;
+        boolean reread = mUncached || now >= mSettled || now >= mAfterClick || now >= mConfirm;
+        mUncached = false;
         if (now >= mSettled) {
             mSettled = NEVER;
-            return Work.REREAD;
         }
-        return now >= mConfirm ? Work.REREAD : Work.READ;
+        if (now >= mAfterClick) {
+            mAfterClick = NEVER;
+        }
+        return reread ? Work.REREAD : Work.READ;
     }
 
     synchronized void finished(long now) {
@@ -128,6 +141,7 @@ final class A11ySchedule {
 
     /** When the next work is due. Never sooner than the interval allows. */
     synchronized long next() {
-        return Math.max(mEarliest, Math.min(mDue, Math.min(mSettled, mConfirm)));
+        long reread = Math.min(mAfterClick, Math.min(mSettled, mConfirm));
+        return Math.max(mEarliest, Math.min(mDue, reread));
     }
 }

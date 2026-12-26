@@ -60,6 +60,19 @@ final class A11yStreamTest {
             }
             equal(100, reads);
         });
+        test("schedule: animation cannot postpone the post click reread", () -> {
+            A11ySchedule schedule = new A11ySchedule(0);
+            schedule.take(0);
+            schedule.finished(0);
+            schedule.clicked(10);
+            equal(A11ySchedule.Work.REREAD, schedule.take(100));
+            schedule.finished(100);
+            schedule.changed(400);
+            equal(A11ySchedule.Work.READ, schedule.take(400));
+            schedule.finished(400);
+            equal(A11ySchedule.Work.REREAD, schedule.take(510));
+            equal(900L, schedule.next());
+        });
         test("schedule: one full read follows once the screen settles", () -> {
             A11ySchedule schedule = new A11ySchedule(0);
             schedule.take(0);

@@ -101,7 +101,7 @@ public class AccessibilityNodeInfo {
     public void getBoundsInScreen(android.graphics.Rect rect) {}
     public Bundle getExtras() { return new Bundle(); }
     public List<String> getAvailableExtraData() { return List.of(); }
-    public List<AccessibilityAction> getActionList() { return List.of(AccessibilityAction.ACTION_SET_TEXT); }
+    public List<AccessibilityAction> getActionList() { return List.of(AccessibilityAction.ACTION_SET_TEXT, AccessibilityAction.ACTION_CLICK); }
     public String getText() { onRead.run(); return text; }
     public boolean isFocused() { return focused; }
     public boolean isPassword() { return password; }
