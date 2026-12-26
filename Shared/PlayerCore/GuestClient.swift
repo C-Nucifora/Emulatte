@@ -115,13 +115,21 @@ public struct GuestDisplay: Decodable, Sendable {
 }
 
 public struct GuestClient: Sendable {
-  public let socketPath: String
+  public let route: EngineRoute
   /// How long Android may take to answer a request that needs nobody's consent.
   /// A busy phone can take many seconds, so this only ends the wait for a dead one.
   var replyTimeout = GuestLimits.reply
 
   public init(runtime: URL) {
-    socketPath = runtime.appending(path: "vsock.sock").path
+    self.init(route: .runtime(runtime.path))
+  }
+
+  public init(route: EngineRoute) { self.route = route }
+
+  /// Lab images use this. Their engine is a development one, with named sockets.
+  var labSocketPath: String {
+    guard case .runtime(let folder) = route else { return "" }
+    return "\(folder)/vsock.sock"
   }
 
   public typealias Library = (sdk: Int, apps: [GuestApp], installPrompt: Bool)
@@ -310,7 +318,7 @@ public struct GuestClient: Sendable {
       try await withCheckedThrowingContinuation { continuation in
         DispatchQueue.global(qos: .userInitiated).async {
           do {
-            try socket.connect(path: socketPath)
+            try socket.connect(route)
             var size = UInt32(payload.count).bigEndian
             try socket.write(withUnsafeBytes(of: &size) { Data($0) })
             try socket.write(payload)

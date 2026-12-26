@@ -76,7 +76,7 @@ public struct DiagnosticsBundle: Sendable {
     bundle.androidLog = nil
     bundle.androidLogError = nil
     guard let runtime else { return bundle }
-    let files = GuestFiles(socketPath: GuestClient(runtime: runtime).socketPath)
+    let files = GuestFiles(route: .runtime(runtime.path))
     let reply: Result<String, GuestError>? = await sample(timeout: Self.androidLogTimeout) { output in
       do {
         let text = try await files.diagnosticLog()
@@ -643,7 +643,7 @@ extension DiagnosticsBundle {
   private func engineStats() async -> EngineStats? {
     guard let runtime else { return nil }
     return await sample { output in
-      guard let control = try? EngineControl(socketPath: runtime.appending(path: "control.sock").path)
+      guard let control = try? EngineControl(route: .runtime(runtime.path))
       else { return }
       defer { control.close() }
       if let stats = try? await control.stats() { output.yield(stats) }
@@ -654,7 +654,7 @@ extension DiagnosticsBundle {
     guard let runtime else { return nil }
     return await sample { output in
       do {
-        let events = try EngineEvents(socketPath: runtime.appending(path: "control.sock").path)
+        let events = try EngineEvents(route: .runtime(runtime.path))
         defer { events.close() }
         var state = Control()
         for try await event in events {

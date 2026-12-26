@@ -81,7 +81,7 @@ extension GuestClient {
         guard payload.count <= 1 << 20 else {
           throw PlayerError("The request exceeds the guest's 1 MiB limit.")
         }
-        try socket.connect(path: socketPath)
+        try socket.connect(route)
         var size = UInt32(payload.count).bigEndian
         try socket.write(withUnsafeBytes(of: &size) { Data($0) })
         try socket.write(payload)

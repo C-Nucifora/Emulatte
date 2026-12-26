@@ -8,7 +8,7 @@ import Foundation
     @MainActor
     public func virtualDeviceControl() -> VirtualDeviceControl {
       VirtualDeviceControl(
-        path: socketPath, features: { await imageFeatures() }, makeSocket: { try GuestSocket() })
+        path: labSocketPath, features: { await imageFeatures() }, makeSocket: { try GuestSocket() })
     }
   }
 #endif
