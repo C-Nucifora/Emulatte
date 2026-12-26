@@ -247,6 +247,12 @@ struct InstanceEngineTests {
     let entry = try #require(store.entries().first)
     let disk = entry.folder.appending(path: "disks-1")
     try FileManager.default.createDirectory(at: disk, withIntermediateDirectories: false)
+    let manifest = entry.folder.appending(path: "instance.manifest")
+    try Data("1".utf8).write(to: manifest)
+    for name in ["disks-2", "disks-9"] {
+      try FileManager.default.createDirectory(
+        at: entry.folder.appending(path: name), withIntermediateDirectories: false)
+    }
     let state = folder.appending(path: "state")
     let replaced = Data("state=damaged reason=replaced-disks".utf8)
     try replaced.write(to: state)
@@ -267,9 +273,21 @@ struct InstanceEngineTests {
       #expect(throws: PlayerError.self) { try current.adopt(proposal) }
     }
     try replaced.write(to: state)
+    try Data("9".utf8).write(to: manifest, options: .atomic)
+    #expect(throws: PlayerError.self) { try current.adopt(proposal) }
+
+    // Both versions and all three directories stay in place while the question is open.
+    let report = "state=damaged reason=replaced-disks current=9 previous=1"
+    try Data(report.utf8).write(to: state)
+    let numbered = try current.checkAdoption(entry)
+    for changed in ["current=2 previous=1", "current=9 previous=2"] {
+      try Data(("state=damaged reason=replaced-disks " + changed).utf8).write(to: state)
+      #expect(throws: PlayerError.self) { try current.adopt(numbered) }
+    }
+    try Data(report.utf8).write(to: state)
     try FileManager.default.moveItem(at: disk, to: folder.appending(path: "original"))
     try FileManager.default.createDirectory(at: disk, withIntermediateDirectories: false)
-    #expect(throws: PlayerError.self) { try current.adopt(proposal) }
+    #expect(throws: PlayerError.self) { try current.adopt(numbered) }
     #expect(try calls(folder).allSatisfy { !$0.hasPrefix("adopt ") })
     try current.adopt(current.checkAdoption(entry))
     let commands = try calls(folder).filter { $0.hasPrefix("adopt ") }

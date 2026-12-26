@@ -187,6 +187,8 @@ public struct InstanceTools: Sendable {
   /// The person accepts these directories for this instance, once.
   package struct Adoption: Equatable, Sendable {
     fileprivate let entry: InstanceEntry
+    fileprivate let state: InstanceState
+    fileprivate let manifest: InstanceEntry.ManifestStamp
     fileprivate let folders: [String: InstanceEntry.DiskFolder]
 
     package var detail: String {
@@ -202,14 +204,20 @@ public struct InstanceTools: Sendable {
     try boot.checkEngine(identity: identity, features: features)
     guard let id = entry.instance, entry.folder.path == store.directory(id).path, entry.stillPresent()
     else { throw PlayerError(InstanceText.changedFolders) }
+    let manifest = try entry.manifestStamp()
     let state = try engine.state(of: entry.folder)
     guard state.held != true else { throw InstanceStore.engineBusy }
     guard InstanceRecovery(state.kind) == .replaced, entry.stillPresent(),
       try InstanceRecord.read(in: entry.folder) == entry.record
     else { throw PlayerError(InstanceText.changedFolders) }
     let folders = try entry.diskFolders()
-    guard !folders.isEmpty else { throw PlayerError(InstanceText.changedFolders) }
-    return Adoption(entry: entry, folders: folders)
+    guard !folders.isEmpty, try entry.manifestStamp() == manifest else {
+      throw PlayerError(InstanceText.changedFolders)
+    }
+    for disks in [state.current, state.previous].compactMap({ $0 }) {
+      guard folders["disks-\(disks.number)"] != nil else { throw PlayerError(InstanceText.changedFolders) }
+    }
+    return Adoption(entry: entry, state: state, manifest: manifest, folders: folders)
   }
 
   package func adopt(_ accepted: Adoption) throws {
