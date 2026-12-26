@@ -2,11 +2,16 @@
 
 from argparse import Namespace
 from contextlib import ExitStack
+import socket
 import time
+from time import sleep as idle
+import uuid
 
-from accessibility import event, text_session
+from accessibility import event, session, snapshot, text_session, watch
 from device_suite import displays
-from protocol import Guest, Rejected, require, send_json
+from lab_cases import PACKAGE, named
+from launch import adb
+from protocol import Guest, Rejected, receive, require, send_json
 
 CASES = ("window-port", "window-display", "window-density", "window-replug")
 
@@ -20,8 +25,10 @@ def preview(case):
     if case == "window-density":
         print("# Change the panel's density, verify it and restore the original density.")
     elif case == "window-replug":
-        print("# Open display and idle typing streams. Resize, check the ID and send an empty commit.")
+        print("# Start WindowActivity via adb with accessibility allowed and an empty clipboard.")
+        print("# Check its synthetic clip through 5702. Idle for six seconds, resize and verify typed text.")
         print("# Remove and re-create the panel. Both original connections must end.")
+        print("# Refuse the old Android ID and force-stop the lab app.")
     else:
         print("# Check scoped display replies. Refuse manager and cross-display requests.")
     print("# Remove the temporary panel.")
@@ -88,13 +95,83 @@ def ended(stream, name, display):
     require(not data, f"{name} sent more data after removing display {display}")
 
 
+def fixture(stack, lab, window, display):
+    args = lab.args
+    stack.callback(adb, args, "shell", "am", "force-stop", PACKAGE)
+    result = adb(args, "shell", "am", "start", "-W", "--display", str(display),
+                 "-f", "0x10008000", "-n", PACKAGE + "/.WindowActivity")
+    require("Status: ok" in result, "Install the lab APK with WindowActivity first")
+    grant = str(uuid.uuid4())
+    session(stack, lab.guest, grant, lab.guest.call("a11y.status"))
+    pair = watch(stack, window, display, grant)
+    seq = 0
+
+    def wait_for(expected, predicate):
+        nonlocal seq
+        deadline = time.monotonic() + window.timeout
+        try:
+            while True:
+                seq, nodes, focus, cut = snapshot(pair, deadline, seq)
+                if not cut and predicate(nodes, focus):
+                    return nodes
+        except (TimeoutError, socket.timeout) as error:
+            raise TimeoutError(f"Waiting for {expected} on display {display}, last seq={seq}") from error
+
+    def click(nodes, title):
+        window.call("a11y.action", display=display, grant=grant, action="click", node=named(nodes, title))
+
+    start = wait_for("copy button", lambda nodes, _: named(nodes, "Copy sample"))
+    click(start, "Copy sample")
+    copied = wait_for("sample clip", lambda nodes, _: named(nodes, "Clear sample")
+                      or named(nodes, "Clipboard occupied"))
+    require(named(copied, "Clear sample"), "Use an empty clipboard on the disposable guest")
+    try:
+        require(window.call("clipboard.get")["text"] == "Window sample", "Wrong window clipboard")
+    finally:
+        click(copied, "Clear sample")
+    ready = wait_for("cleared clipboard", lambda nodes, _: named(nodes, "Sample cleared"))
+    field, = [n["id"] for n in ready.values() if n["role"] == "textField" and not n.get("password")]
+    window.call("a11y.action", display=display, grant=grant, action="focus", node=field)
+    return wait_for
+
+
+def applied(sock, stream, seq, display, timeout):
+    deadline = time.monotonic() + timeout
+    last = None
+    try:
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise TimeoutError
+            sock.settimeout(left)
+            row = receive(stream)
+            last = row["event"]
+            if last == "applied":
+                require(row["seq"] == seq, "Wrong typing acknowledgement")
+                return
+            if last == "editor":
+                require(row["display"] == display and row["package"] == PACKAGE
+                        and not row["password"], "Typing moved away from the fixture")
+            else:
+                require(last in ("busy", "caret", "moved", "idle"), "Unexpected typing event")
+    except (TimeoutError, socket.timeout) as error:
+        raise TimeoutError(f"Waiting for applied {seq}, last event={last}") from error
+    finally:
+        sock.settimeout(timeout)
+
+
 def replug(lab, window, screen, create, remove, emit):
     port, old = screen["port"], screen["id"]
     with ExitStack() as stack:
+        wait_for = fixture(stack, lab, window, old)
         sock, stream = stack.enter_context(window.request("displays.watch"))
         require(displays(event(stream, "displays")) == {port: screen}, "Wrong original display")
         keyboard, typing, state = text_session(stack, window, port)
-        require(state["event"] == "idle", "Expected an empty test panel")
+        if state["event"] == "idle":
+            state = event(typing, "editor")
+        require(state["display"] == old and state["package"] == PACKAGE and not state["password"],
+                "Expected the lab editor on this panel")
+        idle(6)  # Longer than the 5702 first-frame deadline.
         lab.send(f"display {port} 800 1280 60")
         deadline = time.monotonic() + window.timeout
         last = screen
@@ -111,8 +188,13 @@ def replug(lab, window, screen, create, remove, emit):
                 raise ValueError(f"Resize lost watch, last={last}, manager={lab.screens().get(port)}") from error
             require(last["id"] == old, f"Resize replaced display {old} with {last}")
         sock.settimeout(window.timeout)
-        send_json(keyboard, "commit", seq=1, text="")
-        require(event(typing, "applied")["seq"] == 1, "Typing did not survive resize")
+        sample = "Panel sample"
+        send_json(keyboard, "commit", seq=1, text=sample)
+        applied(keyboard, typing, 1, old, window.timeout)
+        wait_for("committed text", lambda nodes, focus: nodes.get(focus, {}).get("value") == sample)
+        # Drain editor and caret events from the first commit before testing removal.
+        send_json(keyboard, "commit", seq=2, text="")
+        applied(keyboard, typing, 2, old, window.timeout)
         emit(event="resized", port=port, display=old, width=last["width"], applied=True)
         remove()
         replacement = create()
@@ -120,12 +202,16 @@ def replug(lab, window, screen, create, remove, emit):
         ended(stream, "displays.watch", old)
         ended(typing, "text.attach", old)
         require(displays(window.call("displays")) == {port: replacement}, "Wrong replacement display")
-        return dict(replacement=replacement["id"], same_unique_id=screen["uniqueID"] == replacement["uniqueID"],
+        denied(window, "display.density", display=old, port=port)
+        return dict(typed=True, clipboard=True, accessibility=True, stale_refused=True,
+                    replacement=replacement["id"], same_unique_id=screen["uniqueID"] == replacement["uniqueID"],
                     display_closed=True, text_closed=True)
 
 
 def run(lab, args, emit):
     require("window-port" in lab.image.get("features", []), "Guest lacks window-port")
+    if args.case == "window-replug":
+        require(args.adb and args.allow_accessibility, "Use --adb SERIAL and --allow-accessibility")
     if args.case == "window-port":
         for byte in (0, 16, 255):
             denied(Guest(args.runtime, args.timeout, window_port=byte), "displays")
