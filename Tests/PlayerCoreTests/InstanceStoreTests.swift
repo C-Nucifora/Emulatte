@@ -746,6 +746,57 @@ struct InstanceStoreTests {
     }
   }
 
+  @Test(arguments: ["denied", "revoked", UUID().uuidString], [true, false])
+  func failedRemovalRestoresTheAccessibilityChoice(choice: String, unreadable: Bool) throws {
+    try withStore { store in
+      let record = try store.create(release: nil)
+      if unreadable {
+        let file = store.directory(record.id).appending(path: InstanceRecord.fileName)
+        try Data("damaged".utf8).write(to: file)
+      }
+      let entry = try #require(store.entries().first)
+      #expect(entry.needsRecordSetAside == unreadable)
+      let suite = UUID().uuidString
+      let defaults = try #require(UserDefaults(suiteName: suite))
+      defer { defaults.removePersistentDomain(forName: suite) }
+      let guest = UUID()
+      let key = "accessibilitySharing.\(record.id).\(guest)"
+      let attached = "accessibilitySharing.attached.\(guest)"
+      defaults.set(choice, forKey: key)
+      defaults.set("denied", forKey: attached)
+      let idle = InstanceState(kind: unreadable ? .oldLayout : .none)
+      var reachedMove = false
+      #expect(throws: PlayerError.self) {
+        try store.remove(entry, state: { idle }, defaults: defaults) { _ in
+          reachedMove = true
+          #expect(defaults.object(forKey: key) == nil && defaults.object(forKey: attached) == nil)
+          throw CocoaError(.fileWriteNoPermission)
+        }
+      }
+      #expect(reachedMove && defaults.string(forKey: key) == choice)
+      #expect(defaults.string(forKey: attached) == "denied")
+      // Setting aside and restoring an unreadable record changes its ctime.
+      // Each new confirmation must identify the current file.
+      let second = try #require(store.entries().first)
+      #expect(throws: PlayerError.self) {
+        try store.remove(second, state: { idle }, defaults: defaults) { _ in
+          defaults.set("revoked", forKey: key)
+          throw CocoaError(.fileWriteNoPermission)
+        }
+      }
+      #expect(defaults.string(forKey: key) == "revoked")
+      let third = try #require(store.entries().first)
+      #expect(throws: PlayerError.self) {
+        try store.remove(third, state: { idle }, defaults: defaults) { folder in
+          try FileManager.default.moveItem(at: folder, to: store.support.appending(path: "Moved"))
+          try PlayerPaths.privateDirectory(folder)
+          throw CocoaError(.fileWriteNoPermission)
+        }
+      }
+      #expect(defaults.object(forKey: key) == nil && defaults.object(forKey: attached) == nil)
+    }
+  }
+
   @Test func onlyAnIdleInstanceCanGoToTheTrash() throws {
     try withStore { store in
       let record = try store.create(release: nil)

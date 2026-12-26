@@ -419,7 +419,8 @@ public struct InstanceStore: Sendable {
     try checkRemoval(entry, state: state())
     try Self.requireIdleEngine(in: entry.folder, forRemoval: true)
     return try InstanceRecord.moveWithoutSettings(in: entry) { folder in
-      try InstancePreferences.forget(id, defaults: defaults)
+      let restoreAccessibility = try InstancePreferences.forget(
+        id, defaults: defaults, stillPresent: entry.stillPresent)
       do {
         // Recheck after the preference write, immediately before the move.
         try check(entry)
@@ -432,8 +433,9 @@ public struct InstanceStore: Sendable {
         try Self.requireIdleEngine(in: folder, forRemoval: true)
         return try move(folder)
       } catch {
+        if entry.stillPresent() { restoreAccessibility() }
         throw PlayerError(
-          "\(error.localizedDescription) Clipboard sharing, notifications, location and accessibility sharing are off. Match this Mac uses its defaults. Android sound is back at full volume and unmuted.")
+          "\(error.localizedDescription) Clipboard sharing, notifications and location sharing are off. Match this Mac uses its defaults. Android sound is back at full volume and unmuted.")
       }
     }
   }
