@@ -9,7 +9,7 @@ from protocol import require
 
 def events(args):
     lines = adb(args, "logcat", "-d", "-v", "raw", "-s", "EmulatteLab:D")
-    matches = re.findall(r"(?m)^(\d+) (focus|start|restart|finish|marks) (\d+)$", lines)
+    matches = re.findall(r"(?m)^(\d+) (focus|start|restart|finish|marks|withLabels|withoutLabels) (\d+)$", lines)
     return [(kind, int(uptime)) for display, kind, uptime in matches
             if int(display) == args.display]
 

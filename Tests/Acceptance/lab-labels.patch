@@ -1,0 +1,32 @@
+--- a/Android/GuestService/src/org/local/emulatte/guest/A11yReader.java
++++ b/Android/GuestService/src/org/local/emulatte/guest/A11yReader.java
+@@ -70,2 +70,3 @@
+     private boolean mCut;
++    boolean skipLabels;
+     /** The app of the window being read let a call time out. */
+@@ -193,2 +194,2 @@
+-            if (!node.isSecret()) {
++            if (!skipLabels && !node.isSecret()) {
+                 AccessibilityNodeInfo label = ask(info::getLabeledBy);
+--- a/Android/GuestService/src/org/local/emulatte/guest/A11yWatch.java
++++ b/Android/GuestService/src/org/local/emulatte/guest/A11yWatch.java
+@@ -30,2 +30,4 @@
+     private String mSent;
++    private final String mLabelMode = android.os.SystemProperties.get("log.tag.EmulatteLabLabels");
++    private long mReadStart;
+     private long mSeq;
+@@ -102,2 +104,4 @@
+                 A11yRead read = schedule.begin(display, SystemClock.elapsedRealtime());
++                reader.skipLabels = "without".equals(mLabelMode);
++                mReadStart = SystemClock.elapsedRealtimeNanos();
+                 A11yTree.Snapshot snapshot = reader.read(display, read);
+@@ -141,2 +145,3 @@
+         String body = A11yJson.body(snapshot);
++        long readNanos = SystemClock.elapsedRealtimeNanos() - mReadStart;
+         Map<Integer, A11yNode> nodes = new HashMap<>();
+@@ -158,2 +163,5 @@
+         if (!body.equals(mSent)) {
++            if (mSeq == 0 && ("with".equals(mLabelMode) || "without".equals(mLabelMode))) {
++                trace(display, mLabelMode + "Labels", readNanos);
++            }
+             Wire.writeReply(mOut, A11yJson.snapshot(++mSeq, body));
