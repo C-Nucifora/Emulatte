@@ -3,6 +3,8 @@ import Foundation
 /// Playback on the Mac. Muting leaves the selected gain alone.
 package struct OutputLevel: Codable, Equatable, Sendable {
   package static let feature = "output-gain"
+  static let query = "output-level"
+  static let replyBytes = 65_536
   package var gain: Double
   package var muted: Bool
 
@@ -43,13 +45,13 @@ package struct OutputLevel: Codable, Equatable, Sendable {
       let gain = Double(fields[0].dropFirst("gain=".count)), (0...1).contains(gain),
       fields[1] == "mute=on" || fields[1] == "mute=off"
     else { return nil }
-    self.init(gain: gain, muted: fields[1] == "mute=on")
+    self.init(gain: gain == 0 ? 0 : gain, muted: fields[1] == "mute=on")
   }
 }
 
 extension EngineControl {
   package func outputLevel() async throws -> OutputLevel {
-    let answer = try await reply(to: "output-level")
+    let answer = try await reply(to: OutputLevel.query)
     guard let level = OutputLevel(reply: answer) else {
       throw EngineError.protocolViolation(line: answer)
     }

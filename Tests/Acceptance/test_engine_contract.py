@@ -285,7 +285,7 @@ class SwiftSourceTests(unittest.TestCase):
         queries = self.files["EngineQuery"].split("package static func")[0]
         for cases in re.findall(r'\bcase ([\w, ]+)', queries):
             names.update(cases.split(", "))
-        names.update(re.findall(r'reply\(to: "([a-z-]+)"', self.files["OutputLevel"]))
+        names.update(re.findall(r'static let query = "([a-z-]+)"', self.files["OutputLevel"]))
         self.assertEqual(names, self.expected("commands") | {"output-gain", "output-mute", "output-level"})
 
     def test_event_dispatch(self):
