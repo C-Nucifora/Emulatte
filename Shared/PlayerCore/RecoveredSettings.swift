@@ -436,11 +436,9 @@ extension SavedRecord where Value: Decodable {
 
 extension SavedRecord where Value: Codable {
   package static func launcherLedger(_ key: String, defaults: UserDefaults = .standard,
-                                     support: URL = PlayerPaths.support, requiresAttached: Bool = false) -> Self {
-    let attached = requiresAttached ? " Connect to Running engine too." : ""
-    return .json(key, defaults: defaults,
-          message: "Emulatte couldn’t read the launcher list. Start each available Android instance to rebuild it."
-            + attached + " Older launchers may remain in ~/Applications/Emulatte.",
+                                     support: URL = PlayerPaths.support) -> Self {
+    .json(key, defaults: defaults,
+          message: "Emulatte couldn’t read the launcher list. Start an Android instance to rebuild its list. Older launchers may remain in ~/Applications/Emulatte.",
           bytes: 32 << 20, values: 131_074, associations: 65_536, support: support)
   }
 

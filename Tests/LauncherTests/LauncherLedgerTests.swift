@@ -6,31 +6,27 @@ import Testing
 struct LauncherLedgerTests {
   private let instance = "/instances/a"
 
-  @Test func aPartialInventoryCannotRemoveLaunchersOrPlacements() throws {
+  @Test func recoveryResumesForEachOwnerAfterItsFirstList() throws {
+    let other = "/instances/b"
     var ledger = LauncherLedger(rebuilding: true)
-    _ = ledger.record(["notes"], instance: instance, confirming: ["missing"])
-    #expect(ledger.deleted { _ in true }.isEmpty)
+    #expect(ledger.record(["notes"], instance: instance, confirming: ["missing"]) == .done)
     ledger = try JSONDecoder().decode(LauncherLedger.self, from: JSONEncoder().encode(ledger))
-    ledger.finishRecovery(managed: [instance], requiresAttached: true)
-    #expect(ledger.needsInventory)
-    #expect(!ledger.forget(instance: instance) { _ in Issue.record("Removed a launcher") })
-    _ = ledger.record(["notes"], instance: nil)
-    ledger.finishRecovery(managed: [instance, "/instances/b"], requiresAttached: true)
-    #expect(ledger.needsInventory)
-    _ = ledger.record([], instance: "/instances/b")
-    ledger.finishRecovery(managed: [instance, "/instances/b"], requiresAttached: true)
-    #expect(!ledger.needsInventory)
+    #expect(ledger.deleted { _ in true } == [instance])
+    #expect(!ledger.forget(instance: other) { _ in Issue.record("Removed an unknown launcher") })
+    var copy = ledger
     var removed: [String] = []
-    #expect(ledger.forget(instance: instance) { removed.append($0) })
+    #expect(copy.forget(instance: instance) { removed.append($0) })
     #expect(removed == ["notes"])
+    #expect(ledger.record([], instance: other) == .done)
+    ledger.adopt(instance, from: copy)
+    #expect(!ledger.canCleanUp(instance))
+    #expect(ledger.canCleanUp(other))
   }
 
-  @Test func releaseBuildsResumeWithoutAnExternalEngine() {
+  @Test func recoveryStillRequiresTwoListsAndAFreshClaim() {
     var ledger = LauncherLedger(rebuilding: true)
-    _ = ledger.record(["notes"], instance: instance)
-    _ = ledger.record([], instance: instance)
-    ledger.finishRecovery(managed: [instance], requiresAttached: false)
-    #expect(!ledger.needsInventory)
+    #expect(ledger.record(["notes"], instance: instance) == .done)
+    #expect(ledger.record([], instance: instance) == .recheck(["notes"]))
     let step = ledger.record([], instance: instance, confirming: ["notes", "unknown"])
     #expect(step == .remove(["notes"], instance: instance))
     var removed: [String] = []
