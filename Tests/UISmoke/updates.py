@@ -548,6 +548,12 @@ def walk(driver, program, output, home, stack):
         check(not tool("enabled-button", manager, action), f"{action} available while held")
     folder = sharing_session.parent / "Instances" / first
     before = record(folder)
+    held_row = f"Move \u2068{before['name']}\u2069 · {first[:8]} to Trash…"
+    click("Manage Instances")
+    wait("The held instance’s row also disables removal",
+         lambda: held_row in buttons() and not tool("enabled-button", manager, held_row))
+    click("Hide Instance List")
+    wait("The held row closed", lambda: "Manage Instances" in buttons() and held_row not in buttons())
     fixture.write_text("leftover")
     wait("Instance actions return automatically when the engine lets go",
          lambda: all(tool("enabled-button", manager, action)
