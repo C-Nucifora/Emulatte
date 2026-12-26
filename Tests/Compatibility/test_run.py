@@ -326,11 +326,26 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(self.sim.installed, {})
         self.assertEqual(self.sim.commands, [])
 
-    def test_locked_launch_releases_port_and_keeps_record(self):
-        self.need_ring()
+    def test_locked_install_never_reaches_launch(self):
         self.add("locked")
         self.sim.locked = True
         row = self.invoke("--all")["locked"]
+        self.assertEqual(row["outcome"], "install_failed")
+        self.assertIsNone(row["launch"])
+        self.assertEqual(self.sim.installed, {})
+
+    def test_locked_launch_releases_port_and_keeps_record(self):
+        self.need_ring()
+        self.add("locked")
+        launch = run.Guest.launch
+
+        def lock_then_launch(guest, **fields):
+            self.sim.locked = True
+            return launch(guest, **fields)
+
+        with patch.object(run.Guest, "launch", lock_then_launch):
+            row = self.invoke("--all")["locked"]
+        self.assertTrue(row["install"])
         self.assertEqual(row["outcome"], "launch_failed")
         self.assertFalse(row["launch"])
         self.assertGreater(row["launch_ms"], 0)
