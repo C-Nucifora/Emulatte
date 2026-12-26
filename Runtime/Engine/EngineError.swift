@@ -45,7 +45,7 @@ extension EngineError: LocalizedError {
     case .rejected(let command, let reason):
       "The engine refused \"\(command)\": \(reason)"
     case .replyTooLarge, .protocolViolation(line: "Reply too long"):
-      "The Android engine sent more information than Emulatte could read."
+      "The Android engine sent more information than Emulatte could read. Restart Android and try again."
     case .protocolViolation(let line):
       "The engine sent an unexpected line: \"\(line)\""
     case .disconnected:

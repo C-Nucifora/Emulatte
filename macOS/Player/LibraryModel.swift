@@ -488,7 +488,7 @@ final class LibraryModel: ObservableObject {
           if case GuestError.replyTooLarge = error {
             if !reportedLargeLibrary {
               reportedLargeLibrary = true
-              self.error = LibraryFailure("Couldn’t refresh Applications", error.localizedDescription)
+              self.error = LibraryFailure("Couldn’t refresh Applications", "The app list was too large. Click Refresh to try again.")
             }
           } else if reportsFailure {
             self.error = LibraryFailure(

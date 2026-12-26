@@ -33,7 +33,7 @@ final class AppGameData: ObservableObject {
     } catch {
       // Get Info asks about every app. A failed first list says nothing about game data.
       if case GuestError.replyTooLarge = error {
-        message = error.localizedDescription
+        message = "The game data list was too large. Close this window and choose Get Info again."
       } else if !files.isEmpty {
         message = Self.recovery(error)
       }

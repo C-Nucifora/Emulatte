@@ -113,7 +113,7 @@ struct AppGameDataTests {
     await guest.failList(.replyTooLarge)
     await data.remove(try #require(files.first), package: "com.game", guest: guest, running: false)
     #expect(data.files == files)
-    #expect(data.message == GuestError.replyTooLarge.localizedDescription)
+    #expect(data.message?.contains("Get Info") == true)
     #expect(await guest.requests == ["list com.game", "list com.game"])
   }
 

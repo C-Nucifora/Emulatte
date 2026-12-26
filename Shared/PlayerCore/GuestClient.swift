@@ -22,7 +22,7 @@ public enum GuestError: LocalizedError, Sendable {
     case .unavailable: "Android hasn't opened the guest service on port 5701."
     case .transport(ETIMEDOUT): "Android didn't answer in time. Try again, or restart Android."
     case .transport(let code): "Guest connection failed. \(String(cString: strerror(code)))"
-    case .replyTooLarge: "Android sent more information than Emulatte could read."
+    case .replyTooLarge: "Android sent more information than Emulatte could read. Restart Android and try again."
     case .invalidReply: "Android sent an invalid response. Check the guest service version."
     case .locked: "Unlock Android in the Android System window, then try again."
     case .gameDataRefused:

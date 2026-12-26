@@ -439,7 +439,8 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
   private func displayReadFailed(_ error: GuestError) {
     guard !reportedDisplayFailure, !Task.isCancelled else { return }
     reportedDisplayFailure = true
-    showError(error, title: "Couldn’t update Android displays")
+    showError(PlayerError("Emulatte couldn’t read the display list. It will try again automatically."),
+              title: "Couldn’t update Android displays")
   }
 
   private func watchDisplays(_ guest: GuestClient) {

@@ -56,10 +56,10 @@ struct EngineMetricsView: View {
               statsFailure = nil
             } catch EngineError.replyTooLarge {
               guard !Task.isCancelled else { return }
-              statsFailure = EngineError.replyTooLarge.localizedDescription
+              statsFailure = "The latest Android statistics were too large. Emulatte will try again."
             } catch EngineError.protocolViolation {
               guard !Task.isCancelled else { return }
-              statsFailure = "Emulatte couldn’t read the latest Android statistics."
+              statsFailure = "Emulatte couldn’t read the latest Android statistics. It will try again."
             } catch {
               return
             }

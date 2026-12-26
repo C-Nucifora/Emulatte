@@ -125,7 +125,7 @@ final class WindowStatus {
     // The answer can arrive after the line was switched off or replaced.
     guard !Task.isCancelled else { return }
     line.recordingSeconds = recordingSince.map { CACurrentMediaTime() - $0 }
-    let text = statsFailure ? line.text + "  " + EngineError.replyTooLarge.localizedDescription : line.text
+    let text = statsFailure ? line.text + "  Android statistics were too large. Retrying…" : line.text
     if window.subtitle != text { window.subtitle = text }
   }
 
