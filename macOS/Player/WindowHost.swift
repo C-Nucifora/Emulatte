@@ -12,6 +12,15 @@ extension NSScreen {
   }
 }
 
+private final class DensityField: NSTextField {
+  weak var applyButton: NSButton?
+
+  override func textDidChange(_ notification: Notification) {
+    super.textDidChange(notification)
+    applyButton?.isEnabled = InterfaceSize(dpi: stringValue) != nil
+  }
+}
+
 @MainActor
 final class WindowHost: NSWindow, NSWindowRestoration, NSMenuDelegate {
   private var placementStore: WindowPlacementStore?
@@ -36,6 +45,9 @@ final class WindowHost: NSWindow, NSWindowRestoration, NSMenuDelegate {
         keyEquivalent: ""
       ).representedObject = size
     }
+    menu.addItem(
+      withTitle: InterfaceSize.standard.customTitle, action: #selector(WindowHost.customDensity(_:)),
+      keyEquivalent: "")
     item.submenu = menu
     item.isHidden = true
     return item
@@ -74,6 +86,7 @@ final class WindowHost: NSWindow, NSWindowRestoration, NSMenuDelegate {
     restorationClass = WindowHost.self
     let saved = store.load()
     alwaysOnTop = saved?.alwaysOnTop ?? false
+    interfaceSize = saved?.interfaceSize ?? .standard
     if let saved, let main = NSScreen.main,
       let restored = saved.restoredFrame(
         screens: NSScreen.screens.map(\.placementScreen), main: main.placementScreen,
@@ -81,7 +94,6 @@ final class WindowHost: NSWindow, NSWindowRestoration, NSMenuDelegate {
     {
       setFrame(restored, display: false)
       lockedAspect = saved.lockedAspect
-      interfaceSize = saved.interfaceSize ?? .standard
       applyAspect()
     } else {
       // Pick up the previous launcher's AppKit autosave on the first run.
@@ -206,8 +218,35 @@ final class WindowHost: NSWindow, NSWindowRestoration, NSMenuDelegate {
   }
 
   @objc private func chooseInterfaceSize(_ sender: NSMenuItem) {
-    guard let size = sender.representedObject as? InterfaceSize, size != interfaceSize,
-      let onInterfaceSizeChange else { return }
+    guard let size = sender.representedObject as? InterfaceSize else { return }
+    applyInterfaceSize(size)
+  }
+
+  @objc private func customDensity(_ sender: NSMenuItem) {
+    guard onInterfaceSizeChange != nil, attachedSheet == nil else { return }
+    let alert = NSAlert()
+    let range = InterfaceSize.dpiRange
+    alert.messageText = "Custom interface size"
+    alert.informativeText = "Enter a whole number from \(range.lowerBound) to \(range.upperBound) dpi."
+    let field = DensityField(frame: NSRect(x: 0, y: 0, width: 240, height: 24))
+    field.cell?.usesSingleLineMode = true
+    field.cell?.isScrollable = true
+    field.stringValue = String(interfaceSize.density(scale: backingScaleFactor))
+    field.setAccessibilityLabel("Display density in dpi")
+    alert.accessoryView = field
+    alert.addActions(primary: "Apply")
+    field.applyButton = alert.buttons.first
+    field.applyButton?.isEnabled = InterfaceSize(dpi: field.stringValue) != nil
+    alert.window.initialFirstResponder = field
+    alert.beginSheetModal(for: self) { [weak self] response in
+      guard response == .alertFirstButtonReturn, let size = InterfaceSize(dpi: field.stringValue)
+      else { return }
+      self?.applyInterfaceSize(size)
+    }
+  }
+
+  private func applyInterfaceSize(_ size: InterfaceSize) {
+    guard size != interfaceSize, let onInterfaceSizeChange else { return }
     interfaceSize = size
     // In full screen the saved frame still belongs to the windowed Space.
     placement?.interfaceSize = size
@@ -323,6 +362,11 @@ final class WindowHost: NSWindow, NSWindowRestoration, NSMenuDelegate {
     case #selector(chooseSize(_:)):
       guard let preset = (item as? NSMenuItem)?.representedObject as? DisplayPreset else { return false }
       return presetFrame(for: preset) != nil
+    case #selector(customDensity(_:)):
+      guard let menuItem = item as? NSMenuItem else { return false }
+      menuItem.title = interfaceSize.customTitle
+      menuItem.state = interfaceSize.isCustom ? .on : .off
+      return onInterfaceSizeChange != nil && attachedSheet == nil
     case #selector(chooseInterfaceSize(_:)):
       guard let menuItem = item as? NSMenuItem else { return false }
       menuItem.state = (menuItem.representedObject as? InterfaceSize) == interfaceSize ? .on : .off
