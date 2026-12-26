@@ -58,3 +58,20 @@ public final class SessionLock: Sendable {
     close(descriptor)
   }
 }
+
+extension SessionLock {
+  func removeFile(in support: URL) throws {
+    try removeLockedFile(PlayerData.Support.manager.inFolder(support), descriptor: descriptor)
+  }
+}
+
+/// Never unlink a replacement lock or a lock another copy still shares.
+func removeLockedFile(_ file: URL, descriptor: Int32) throws {
+  var held = stat(), current = stat()
+  guard flock(descriptor, LOCK_EX | LOCK_NB) == 0,
+    fstat(descriptor, &held) == 0, held.st_mode & S_IFMT == S_IFREG,
+    lstat(file.path, &current) == 0,
+    held.st_dev == current.st_dev, held.st_ino == current.st_ino,
+    unlink(file.path) == 0
+  else { throw PlayerError("Emulatte couldn’t remove the lock at \(file.path).") }
+}
