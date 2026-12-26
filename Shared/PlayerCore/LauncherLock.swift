@@ -55,3 +55,9 @@ extension SessionLock {
 
   static func isTaken(support: URL) -> Bool { isLocked(.manager, in: support) }
 }
+
+extension LauncherLock {
+  package func removeFile() throws {
+    try removeLockedFile(PlayerData.Support.launchers.inFolder(PlayerPaths.support), descriptor: descriptor)
+  }
+}
