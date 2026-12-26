@@ -16,7 +16,7 @@ Open Emulatte and select **Android Runtime** in the library. If you see **Connec
 
 Under **Android storage**, choose 16, 32, 64, 128, 256 or 512 GB. The suggested size is 64 GB. The total includes Android itself and 1 GB for system updates. Leave room for games, downloads and updates.
 
-The files grow on your Mac as Android writes data. Choosing a large size doesn't reserve that much space. If the Mac fills up, Android waits for you to free space. You can't change this size for an existing instance. You can [start another one](Instances.md).
+The files grow on your Mac as Android writes data. Choosing a large size doesn't reserve that much space. Android can run out of room to write even when macOS shows free space. [Learn what to do if the disk fills up](Storage.md#when-the-mac-disk-is-full). You can't change this size for an existing instance. You can [start another one](Instances.md).
 
 ## Unlock Android
 
