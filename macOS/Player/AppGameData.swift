@@ -27,13 +27,10 @@ final class AppGameData: ObservableObject {
     do {
       files = try await guest.listObb(package: package)
       message = nil
-    } catch GuestError.rejected("unknown operation") {
-      // Older guests can still show the rest of App Info.
-      files = []
-      message = nil
     } catch {
+      // Get Info asks about every app. A failed first list says nothing about game data.
+      if !files.isEmpty { message = Self.recovery(error) }
       files = []
-      message = Self.recovery(error)
     }
   }
 
@@ -42,8 +39,30 @@ final class AppGameData: ObservableObject {
     return !running
   }
 
-  func remove(_ file: GuestObbFile, package: String, guest: any GameDataSource, running: Bool) async {
-    guard !Task.isCancelled, files.contains(file), canRemove(running: running) else { return }
+  private static let gone =
+    "The file is already gone. Check the updated list before removing another file."
+
+  private func fileNamed(_ name: String) -> GuestObbFile? {
+    files.first { $0.name.utf8.elementsEqual(name.utf8) }
+  }
+
+  func remove(
+    _ file: GuestObbFile, package: String, guest: any GameDataSource, running: @autoclosure () -> Bool
+  ) async {
+    guard !Task.isCancelled, fileNamed(file.name)?.size == file.size,
+      canRemove(running: running()) else { return }
+    // Recheck the exact name and size the person saw. The guest deletes by name alone.
+    await refresh(package: package, guest: guest)
+    guard !Task.isCancelled, message == nil else { return }
+    guard let current = fileNamed(file.name) else {
+      message = Self.gone
+      return
+    }
+    guard current.size == file.size else {
+      message = "The file changed. Check its new size before trying again."
+      return
+    }
+    guard canRemove(running: running()) else { return }
     var failure: (any Error)?
     do {
       try await guest.removeObb(package: package, name: file.name)
@@ -54,9 +73,7 @@ final class AppGameData: ObservableObject {
     guard !Task.isCancelled else { return }
     await refresh(package: package, guest: guest)
     if let failure, message == nil {
-      message = files.contains { $0.name == file.name }
-        ? Self.recovery(failure)
-        : "The file is already gone. Check the updated list before removing another file."
+      message = fileNamed(file.name) == nil ? Self.gone : Self.recovery(failure)
     }
   }
 
@@ -67,9 +84,9 @@ final class AppGameData: ObservableObject {
     case GuestError.gameDataNeedsRestart:
       "Restart Android to give Emulatte access to game data."
     case GuestError.locked:
-      "Unlock Android in the Android System window, then reopen App Info."
+      "Unlock Android in the Android System window, then choose Get Info again."
     default:
-      "Android couldn’t confirm the game data. Reopen App Info to check the files and try again."
+      "Android couldn’t confirm the game data. Choose Get Info again to check the files."
     }
   }
 }
