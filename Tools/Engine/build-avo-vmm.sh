@@ -65,7 +65,9 @@ if [[ -z ${RUSTC_WRAPPER:-} ]]; then
     export RUSTC_WRAPPER="$work/rustc-remap"
     cat > "$RUSTC_WRAPPER" <<'WRAPPER'
 #!/bin/sh
-exec "$@" "--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=cargo" "--remap-path-prefix=$TMPDIR=avo"
+# rustc uses the last matching prefix. Keep the specific paths last.
+exec "$@" "--remap-path-prefix=$HOME=home" \
+    "--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=cargo" "--remap-path-prefix=$TMPDIR=avo"
 WRAPPER
     chmod +x "$RUSTC_WRAPPER"
 fi
