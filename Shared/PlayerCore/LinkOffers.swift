@@ -5,7 +5,7 @@ import Foundation
 struct LinkOffers: Sendable {
   struct Source: Sendable, Equatable {
     let session: UUID
-    let watch: UUID
+    let watch: UInt64
     let display: Int32
   }
 
@@ -14,6 +14,7 @@ struct LinkOffers: Sendable {
   }
 
   let session: UUID
+  private var generation: UInt64 = 0
   private var source: Source?
   private var lastSequence: Int64 = 0
   private var pending: (seq: Int64, link: GuestLink)?
@@ -21,10 +22,14 @@ struct LinkOffers: Sendable {
   init(session: UUID) { self.session = session }
 
   /// Called after the owner has checked the lease, focus, lock and sharing choice.
-  mutating func begin(_ new: Source) {
-    guard new.session == session, new.display > 0, source == nil else { return }
-    source = new
+  mutating func begin(display: Int32) -> Source? {
+    pending = nil
+    source = nil
+    guard display > 0, generation < .max else { return nil }
+    generation += 1
+    source = Source(session: session, watch: generation, display: display)
     lastSequence = 0
+    return source
   }
 
   mutating func offer(_ event: LinkWire.Reply, from sender: Source) -> Bool {
