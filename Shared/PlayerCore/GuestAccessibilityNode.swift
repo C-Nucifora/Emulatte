@@ -36,6 +36,8 @@ public struct GuestAccessibilityNode: Decodable, Sendable {
     case image, link, slider, progress, popup, tab, tabs, list, grid, cell, scroll, dialog
     case menu, menuItem, toolbar, web, unknown
 
+    package var isField: Bool { self == .textField || self == .textArea }
+
     public init(from decoder: any Decoder) throws {
       let name = try decoder.singleValueContainer().decode(String.self)
       self = Self(rawValue: name) ?? .unknown
@@ -74,6 +76,28 @@ public struct GuestAccessibilityNode: Decodable, Sendable {
   public let actions: [GuestAccessibilityAction]?
   private let enabled: Bool?
   public var isEnabled: Bool { enabled ?? true }
+
+  package var accessibilityHelp: String? {
+    let detail = help ?? (role.isField ? nil : hint)
+    guard truncated == true else { return detail }
+    // A missing action or label can set the flag even if the value is complete.
+    let notice = "Some content was omitted."
+    guard let detail, !detail.isEmpty, password != true else { return notice }
+    return notice + " " + detail
+  }
+
+  package func permits(_ action: GuestAccessibilityAction, snapshotTruncated: Bool) -> Bool {
+    switch action {
+    case .named("setText"):
+      // Older guests can mark only the snapshot, so absence of the node
+      // flag cannot prove that a whole-value replacement is safe.
+      return role.isField && truncated != true && !snapshotTruncated
+    case .named("setSelection"):
+      return role.isField && truncated != true
+    default:
+      return true
+    }
+  }
 }
 
 public struct GuestAccessibilitySnapshot: Decodable, Sendable {

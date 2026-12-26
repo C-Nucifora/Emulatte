@@ -604,6 +604,36 @@ struct AccessibilityTests {
     #expect(cell as? AndroidElement === grid.state.children.first)
   }
 
+  @Test func truncationStopsQueuedAndNewEditsUntilTheFieldRecovers() throws {
+    let tree = makeTree()
+    func field(_ cut: Bool) -> String {
+      """
+      {"id":1,"role":"textField","bounds":[0,0,80,20],"children":[],"value":"abc",
+       "help":"Address","truncated":\(cut),"actions":["setText","setSelection"]}
+      """
+    }
+    var requests: [ElementAction] = []
+    tree.send = { requests.append($0) }
+    tree.apply(try snapshot(field(false)))
+    let item = try #require(tree.roots.first as? AndroidElement)
+    let selection = NSRange(location: 0, length: 1)
+    item.setAccessibilityValue("xyz")
+    item.setAccessibilitySelectedTextRange(selection)
+    #expect(requests.map { $0.canSend } == [true, true])
+    tree.apply(try snapshot(field(true), seq: 2))
+    #expect(requests.map { $0.canSend } == [false, false])
+    #expect(item.accessibilityValue() as? String == "abc")
+    #expect(item.accessibilityHelp() == "Some content was omitted. Address")
+    let setters = ["setAccessibilityValue:", "setAccessibilitySelectedTextRange:"]
+    for name in setters { #expect(!item.isAccessibilitySelectorAllowed(NSSelectorFromString(name))) }
+    item.setAccessibilityValue("abc")
+    item.setAccessibilitySelectedTextRange(selection)
+    #expect(requests.count == 2)
+    tree.apply(try snapshot(field(false), seq: 3))
+    #expect(item.accessibilityHelp() == "Address")
+    for name in setters { #expect(item.isAccessibilitySelectorAllowed(NSSelectorFromString(name))) }
+  }
+
   @Test func mapsTablesRangesAndState() throws {
     let tree = makeTree()
     tree.apply(
