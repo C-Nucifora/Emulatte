@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+"""What a full APFS volume does, on a hosted Mac that is thrown away afterwards.
+
+Never run this on a Mac that somebody uses. It has no limits of its own.
+
+For a small and a larger disk image: fills it, checks that a waiting write is
+refused, deletes the filler and times how soon the write goes through. Then again,
+but the waiting process is killed first. Last, how much room F_PREALLOCATE leaves
+to want, and what each step costs the disk below the image. Prints one JSON line
+for each finding and exits 0 whatever they are, so a finding is not a red job.
+"""
+import ctypes
+import errno
+import fcntl
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+MB, PIECE, BLOCK = 10 ** 6, 4 << 20, 4096
+NO_ROOM = (errno.ENOSPC, errno.EDQUOT)
+
+
+def say(what, **more):
+    print(json.dumps({"what": what, **more}), flush=True)
+
+
+def put(file, size, offset):
+    """None, or where there was no room."""
+    data, done, where = os.urandom(BLOCK) * (size // BLOCK), 0, "write"
+    try:
+        while done < size:
+            done += os.pwrite(file, data[done:], offset + done)
+        where = "fsync"
+        os.fsync(file)
+    except OSError as error:
+        if error.errno not in NO_ROOM:
+            raise
+        return where
+
+
+def waiter(path):
+    """Tries one block every 100 ms, as the engine does, and says each result."""
+    file = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    while True:
+        where = put(file, BLOCK, 0)
+        print(where or "written", time.time(), flush=True)
+        if not where:
+            return
+        time.sleep(0.1)
+
+
+def fill(path):
+    file, size, offset = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600), PIECE, 0
+    try:
+        while True:
+            where = put(file, size, offset)
+            if not where:
+                offset += size
+            elif size > BLOCK:
+                size = max(BLOCK, size // 16)
+            else:
+                return offset, where
+    finally:
+        os.close(file)
+
+
+def allocate(path, size):
+    """The error of F_PREALLOCATE with F_ALLOCATEALL, or None."""
+    class Store(ctypes.Structure):
+        _fields_ = [("flags", ctypes.c_uint32), ("mode", ctypes.c_int32), ("offset", ctypes.c_int64),
+                    ("length", ctypes.c_int64), ("allocated", ctypes.c_int64)]
+    with open(path, "wb") as file:
+        try:
+            fcntl.fcntl(file, 42, bytes(Store(4, 3, 0, size, 0)))
+            return None
+        except OSError as error:
+            return error.errno
+
+
+class Image:
+    def __init__(self, folder, size):
+        self.path, self.point = folder / f"{size // MB}.sparseimage", folder / f"at-{size // MB}"
+        self.point.mkdir()
+        subprocess.run(["hdiutil", "create", "-quiet", "-size", f"{size // 512}b", "-type", "SPARSE", "-fs", "APFS",
+                        "-volname", "FULL", self.path], check=True)
+        subprocess.run(["hdiutil", "attach", "-quiet", "-nobrowse", "-mountpoint", self.point, self.path], check=True)
+
+    def free(self):
+        space = os.statvfs(self.point)
+        return space.f_bavail * space.f_frsize
+
+    def taken(self):
+        """What the image takes on the disk below it."""
+        os.sync()
+        return self.path.stat().st_blocks * 512
+
+    def detach(self):
+        subprocess.run(["hdiutil", "detach", "-quiet", "-force", self.point])
+
+
+def start(late):
+    return subprocess.Popen([sys.executable, "-B", __file__, "waiter", late], stdout=subprocess.PIPE, text=True)
+
+
+def rounds(image, size):
+    for killed in (False, False, True, True):
+        late, filler = image.point / f"late-{time.time_ns()}", image.point / "filler"
+        free, below, began = image.free(), image.taken(), time.time()
+        asked, where = fill(filler)
+        say("full", volume=size, free_before=free, asked=asked, refused_at=where, says_free=image.free(),
+            seconds=round(time.time() - began, 2), image_grew=image.taken() - below)
+        child = start(late)
+        first = [child.stdout.readline().split()[0] for _ in range(20)]
+        say("a waiting block", volume=size, tries=first)
+        if killed:
+            child.send_signal(signal.SIGKILL)
+            child.wait()
+        began = time.time()
+        try:
+            os.unlink(filler)
+        except OSError as why:
+            say("THE FULL VOLUME KEEPS ITS FILE", volume=size, error=str(why))
+            child.kill()
+            return
+        gone = time.time()
+        if killed:
+            child = start(late)
+        tries, at = 0, None
+        while time.time() - gone < 60 and at is None:
+            word, when = child.stdout.readline().split()
+            tries += 1
+            at = float(when) if word == "written" else None
+        child.kill()
+        child.wait()
+        say("room again" if at else "NO ROOM WITHIN A MINUTE", volume=size, killed=killed, delete_seconds=round(gone - began, 3),
+            seconds=at and round(at - began, 3), tries=tries, says_free=image.free())
+
+
+def headroom(folder, size):
+    """The least that has to stay free for F_PREALLOCATE, on a new volume."""
+    image = Image(folder, size)
+    try:
+        for leave in (0, 1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048):
+            free, below = image.free(), image.taken()
+            if leave * MB >= free:
+                break
+            error = allocate(image.point / "all", free - leave * MB)
+            left, grew = image.free(), image.taken() - below
+            say("F_PREALLOCATE", volume=size, free=free, leave_mb=leave, error=error and errno.errorcode[error], says_free=left, image_grew=grew)
+            os.unlink(image.point / "all")
+            if not error:
+                break
+    finally:
+        image.detach()
+
+
+def main():
+    folder = Path(tempfile.mkdtemp(prefix="full."))
+    for size in (250 * MB, 4000 * MB):
+        image = Image(folder, size)
+        try:
+            rounds(image, size)
+        finally:
+            image.detach()
+        image.path.unlink()
+        headroom(folder, size + 12 * MB)
+    say("done")
+
+
+if __name__ == "__main__":
+    waiter(sys.argv[2]) if sys.argv[1:2] == ["waiter"] else main()
