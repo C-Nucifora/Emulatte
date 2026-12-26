@@ -6,8 +6,8 @@ Subject: [PATCH] prepare playback early and save opening audio
 ---
  engine/hvf/vmm/src/pause.rs                 |    9 +
  engine/hvf/vmm/src/virtio/sound.rs          | 1046 +++++++++++++++----
- engine/hvf/vmm/src/virtio/sound/playback.rs |  334 ++++++
- 3 files changed, 1161 insertions(+), 228 deletions(-)
+ engine/hvf/vmm/src/virtio/sound/playback.rs |  375 +++++++
+ 3 files changed, 1202 insertions(+), 228 deletions(-)
  create mode 100644 engine/hvf/vmm/src/virtio/sound/playback.rs
 
 diff --git a/engine/hvf/vmm/src/pause.rs b/engine/hvf/vmm/src/pause.rs
@@ -1539,10 +1539,10 @@ index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..00c8efd518e6a734ef77f3d897af6874
      }
 diff --git a/engine/hvf/vmm/src/virtio/sound/playback.rs b/engine/hvf/vmm/src/virtio/sound/playback.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..b3a29a09f2d60ddd1e157738bc19ac78ed1cb3b5
+index 0000000000000000000000000000000000000000..fdb6d129db76c71d188efa15eecf705947559db8
 --- /dev/null
 +++ b/engine/hvf/vmm/src/virtio/sound/playback.rs
-@@ -0,0 +1,334 @@
+@@ -0,0 +1,375 @@
 +//! Periods already acknowledged to the guest. The guest clock and device
 +//! callbacks can run at different rates. Never borrow a guest buffer here.
 +
@@ -1612,7 +1612,7 @@ index 0000000000000000000000000000000000000000..b3a29a09f2d60ddd1e157738bc19ac78
 +        &mut self, backlog: &mut Backlog, period: Duration, queued: usize, lead: usize, incoming: bool,
 +    ) -> Action {
 +        let Self::Grace(elapsed) = self else { return Action::Continue };
-+        if backlog.periods.is_empty() && (!incoming || queued < lead) {
++        if backlog.periods.is_empty() && queued < lead {
 +            backlog.catching_up = false;
 +            *self = Self::Idle;
 +            return Action::CaughtUp(0);
@@ -1725,6 +1725,39 @@ index 0000000000000000000000000000000000000000..b3a29a09f2d60ddd1e157738bc19ac78
 +
 +    #[test]
 +    fn continuous_audio_returns_to_normal_depth_in_one_cut() {
++        check_recovery(0);
++    }
++
++    #[test]
++    fn recovery_resumes_with_five_periods_queued() {
++        check_recovery(23);
++    }
++
++    #[test]
++    fn recovery_resumes_with_four_periods_queued() {
++        check_recovery(24);
++    }
++
++    #[test]
++    fn recovery_resumes_with_three_periods_queued() {
++        check_recovery(25);
++    }
++
++    #[test]
++    fn a_gap_restarts_the_grace_period() {
++        let mut backlog = Backlog::default();
++        let period = Duration::from_millis(20);
++        let mut recovery = Recovery::Grace(RECOVERY_GRACE - period);
++        assert!(matches!(recovery.tick(&mut backlog, period, 5, 2, false), Action::Continue));
++        let mut elapsed = Duration::ZERO;
++        while elapsed < RECOVERY_GRACE {
++            assert!(matches!(recovery.tick(&mut backlog, period, 5, 2, true), Action::Continue));
++            elapsed += period;
++        }
++        assert!(matches!(recovery.tick(&mut backlog, period, 5, 2, true), Action::Wait));
++    }
++
++    fn check_recovery(gap: u32) {
 +        let mut backlog = Backlog::default();
 +        let mut recovery = Recovery::default();
 +        let period = Duration::from_secs_f64(1024.0 / 48000.0);
@@ -1742,35 +1775,43 @@ index 0000000000000000000000000000000000000000..b3a29a09f2d60ddd1e157738bc19ac78
 +        assert_eq!((backlog.periods.len(), device.len()), (22, 6));
 +        let mut caught_up = None;
 +        recovery.installed(&backlog);
-+        for tick in 0..10_000u32 {
++        let mut samples = (28u32..).map(u32::to_le_bytes);
++        let resume = if gap == 0 { 0 } else { 31 + gap };
++        for tick in 0..resume + 10_000 {
++            if tick == resume && gap != 0 {
++                assert_eq!(device.len(), (28 - gap) as usize);
++            }
++            let incoming = !(31..resume).contains(&tick);
++            let sample = incoming.then(|| samples.next().unwrap());
++            let next = sample.as_ref().map(|n| n.as_slice());
 +            if let Some(n) = device.pop_front() {
 +                played.push(n);
 +            }
 +            if caught_up.is_none() {
-+                match recovery.tick(&mut backlog, period, device.len(), 2, true) {
++                match recovery.tick(&mut backlog, period, device.len(), 2, incoming) {
 +                    Action::Wait => {
-+                        assert!(period * tick >= RECOVERY_GRACE);
-+                        backlog.pump(Some(&(tick + 28).to_le_bytes()), 28, |_| Submission::Full);
++                        assert!(tick >= resume && period * (tick - resume) >= RECOVERY_GRACE);
++                        backlog.pump(next, 28, |_| Submission::Full);
 +                        continue;
 +                    }
 +                    Action::CaughtUp(total) => {
-+                        assert_eq!(total, 26);
++                        assert_eq!(total, (26 - gap) as usize);
 +                        caught_up = Some(tick);
 +                    }
 +                    Action::Continue => {}
 +                }
 +            }
-+            backlog.pump(Some(&(tick + 28).to_le_bytes()), 28, |data| {
++            backlog.pump(next, 28, |data| {
 +                if device.len() == 6 { return Submission::Full }
 +                device.push_back(u32::from_le_bytes(data.try_into().unwrap()));
 +                Submission::Queued
 +            });
-+            if tick > 94 {
++            if tick > resume + 94 {
 +                assert_eq!(backlog.bytes, 0);
 +                assert!(device.len() <= 2);
 +            }
 +        }
-+        assert!(period * caught_up.unwrap() < Duration::from_secs(2));
++        assert!(period * (caught_up.unwrap() - resume) < Duration::from_secs(2));
 +        assert!(played.iter().take(28).copied().eq(0..28));
 +        assert_eq!(played.windows(2).filter(|w| w[1] != w[0] + 1).count(), 1);
 +    }
