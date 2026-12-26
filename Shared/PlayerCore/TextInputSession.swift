@@ -246,7 +246,7 @@ final class TextInputConnection: Sendable {
 
   /// Connects and attaches to the display on `port`. Returns once the guest says it is ready.
   static func open(_ guest: GuestClient, port: Int) async throws -> TextInputConnection {
-    let connection = TextInputConnection(socket: try GuestSocket())
+    let connection = TextInputConnection(socket: GuestSocket())
     let request = try JSONEncoder().encode(Attach(port: port))
     let first = try await connection.io { [route = guest.route] socket in
       try socket.connect(route)
