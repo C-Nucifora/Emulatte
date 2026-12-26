@@ -176,6 +176,8 @@ row has no column or two-dimensional lookup. Counts use the greater of the
 guest total and the end of the last supplied range. Keep the original child
 order for ordinary navigation and leave table headers unset.
 
+Build rows and columns separately when AppKit first asks for each array.
+Update any axes VoiceOver may still hold when a new snapshot arrives.
 The guest can send one cell spanning billions of positions. If a table covers
 more than 1,500 distinct rows or columns, omit that array to avoid allocating
 an object per position. The threshold matches the guest snapshot node limit.
@@ -227,8 +229,8 @@ Keep up to 64 Actions menu entries per node, including on older guests.
 Reserve named commands first, then take app actions in guest order. Use
 spare slots for links without children first, then for the remaining links
 as a fallback. Native actions such as Press and Increment stay available.
-Password nodes have no Actions menu entries. If any limit omits entries,
-the role says “incomplete”. The value stays intact.
+Password nodes have no Actions menu entries. If a menu or link limit omits
+entries, the role says “incomplete”. These limits leave the value intact.
 
 ## Guest behavior
 
@@ -287,16 +289,46 @@ in order, one in flight per display, with no queue cap. Only snapshot changes
 trigger value notifications. A 150 ms debounce keeps the last announcement
 in a burst and retains high priority if any message requested it.
 
-The transport uses the existing 1 MiB request and 16 MiB reply bounds.
-Android reads up to 6,000 views at depth 100. Each snapshot holds up to
-1,500 nodes at depth 32, with 4 KiB per UTF-8 string and a 1 MiB text budget.
-Each custom action costs another 40 bytes. After 100,000 numbered views the
-guest keeps ids only for views still shown. It never reuses a number.
+## Snapshot limits
 
-Android waits at least 100 ms between reads and checks again after 500 ms
+Android reads up to 6,000 views at depth 100. It visits windows front to
+back, so a separate dialog on top comes before the app beneath it. Android
+sends up to 1,500 nodes at depth 32, with 4 KiB per UTF-8 string and a 1 MiB
+text budget. Each custom action costs another 40 bytes. After 100,000
+numbered views the guest keeps IDs only for views still shown. It never
+reuses a number.
+
+The Mac spends each budget in guest order, starting with the roots, then
+nodes in the order sent. Windows share the budgets. The Mac keeps the
+prefix that fits. When it cuts a snapshot, VoiceOver says “incomplete” on
+affected nodes, or on the first retained root for omitted roots or nodes.
+Whole-field replacement stays off throughout that snapshot. The affected
+fields also refuse selection edits. Ordinary typing still works.
+
+| Input or operation | Previous Mac limit | Current Mac limit | Reason and effect |
+| --- | --- | --- | --- |
+| Request and reply | 1 MiB and 16 MiB | Unchanged | Reject a frame outside the transport bounds before reading its body. |
+| Nodes | None | 6,000 | Bound the number of elements. Later nodes are unavailable. |
+| Root and child IDs combined | None | 6,000 | Repeated references also cost traversal work. Later branches may be missing. |
+| Reachable levels, root at one | None | 128 | Stop descending at the last retained parent and mark it incomplete. |
+| Display text and action labels | None | 16 KiB per string, 6 MiB total in UTF-8 | Keep whole Unicode scalars. Discard selections and links past a shortened value. |
+| Named actions | None | 60 per node, 90,000 total | Keep earlier commands. Names count toward the text budget and are never shortened into other commands. |
+| Custom actions including links | None | 105,000 total | Keep a separate allowance for app and link actions. |
+| Action entries examined | None | 195,000 total | Count rejected entries toward the sum of the two allowances. Later actions may be unavailable. |
+| Selection | Any length, only pairs used | Read up to 8 integers | Ignore an oversized selection instead of treating its first two numbers as a selection. |
+| Inline spans examined | 1,024 per node at presentation | 1,024 per node at decode, 105,000 total | Charge invalid spans too. Omitted links stay out of the menu. |
+| Linked value and link length | 8,192 and 4,096 UTF-16 units | Unchanged | Skip links in longer values and spans too long before or after widening. |
+| Link children and Actions menu | 64 each per node | Unchanged | Give named commands priority. Extra links may be available only in Actions. |
+| Spoken field error | 200 characters | Unchanged | Keep the rest of the retained error in Help. |
+| Table rows and columns | 1,500 occupied positions per dimension per table | Unchanged | Omit larger arrays. Numeric counts and direct cell lookup remain available. |
+
+Each watch decodes one reply off the main thread, then waits for the main
+thread to apply it before reading the next frame. Separate displays can
+decode concurrently. Android folds a burst of changes into one pending
+read, waits at least 100 ms between reads and checks again after 500 ms
 of quiet for animation changes. Idle watches check the lock and connection
 every second. The service waits up to 10 seconds to connect and 5 seconds
-to disconnect. The Mac adds no node cap, polling or snapshot throttle.
+to disconnect. The Mac adds no polling or snapshot throttle.
 The test suites allow one minute per test to catch stalled reads.
 
 ## Checks on a Mac
