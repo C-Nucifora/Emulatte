@@ -89,6 +89,8 @@ class WindowSimulator(Simulator):
         """Android got this far. Every stream hears it, also one that opens later."""
         with self.lock:
             for milestone in milestones:
+                if milestone == "data" and instance_reply(Path(self.trace.name + ".instance")) == "missing":
+                    continue
                 self.milestones.append(milestone)
                 self.event("milestone " + milestone)
 
@@ -433,9 +435,29 @@ if __name__ == "__main__":
     fixture = Path(os.environ.get("SMOKE_TRACE", os.devnull) + ".instance")
     reply = instance_reply(fixture)
     if reply:
-        FEATURES = " ".join(dict.fromkeys((FEATURES + " instance-held").split()))
-        if sys.argv[1:2] == ["state"] and reply == "held":
+        FEATURES = " ".join(dict.fromkeys((FEATURES + " instance-held instance-adopt").split()))
+        if sys.argv[1:2] == ["state"]:
             folder = Path(sys.argv[sys.argv.index("--instance") + 1])
-            print(instances.state_line(folder), "held=yes")
+            if reply == "held":
+                print(instances.state_line(folder), "held=yes")
+                sys.exit(0)
+            if reply in ("replaced", "leftover"):
+                print(f"state=damaged reason={reply}-disks")
+                sys.exit(0)
+        if sys.argv[1:2] == ["cuttlefish"] and reply in ("exit-replaced", "exit-leftover"):
+            issue = reply.removeprefix("exit-")
+            fixture.write_text(issue)
+            fail(instances.Refusal(81, "instance", issue))
+        if sys.argv[1:2] == ["adopt"]:
+            parser = argparse.ArgumentParser(allow_abbrev=False)
+            parser.add_argument("--instance", required=True, type=Path)
+            parser.add_argument("--avb-key", required=True, type=Path)
+            parser.add_argument("--avb-min-rollback", type=int, default=0)
+            args = parser.parse_args(sys.argv[2:])
+            check_smoke_settings(parser, args)
+            if reply != "replaced":
+                fail(instances.Refusal(81, "instance", "busy"))
+            fixture.write_text("adopted")
+            print(instances.state_line(args.instance))
             sys.exit(0)
     main()

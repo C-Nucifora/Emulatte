@@ -13,6 +13,7 @@ public enum EngineWord {
   public static let instanceState = "instance-state"
   /// The engine reports when an instance is in use and checks the start before confirmation.
   public static let instanceHeld = "instance-held"
+  public static let instanceAdopt = "instance-adopt"
   /// `update`, `--revert`, `update-confirm`, exit 80 and 82.
   public static let updatesInPlace = "updates-in-place"
   /// The engine can refuse to revert a release that has ever started.
@@ -29,7 +30,7 @@ public struct InstanceState: Equatable, Sendable {
     case pending
     case oldLayout
     case newLayout
-    /// `reason` is `no-manifest`, `manifest`, `disks` or `unknown-disks`.
+    /// The engine may give a specific recovery for a changed disk folder.
     case damaged(reason: String?)
     /// A word from an engine newer than this app.
     case other(String)
@@ -321,6 +322,26 @@ extension InstanceState {
     case "busy": throw InstanceStore.engineBusy
     default: throw refused
     }
+  }
+}
+
+/// A start can lose a race with a folder change after the last state query.
+/// The exit word and the state reason describe the same recovery.
+package enum InstanceRecovery: String, Sendable {
+  case replaced
+  case leftover
+
+  package init?(_ kind: InstanceState.Kind) {
+    switch kind {
+    case .damaged(reason: "replaced-disks"): self = .replaced
+    case .damaged(reason: "leftover-disks"): self = .leftover
+    default: return nil
+    }
+  }
+
+  package init?(_ refusal: EngineRefusal) {
+    guard refusal.status == 81, let word = refusal.word(of: "instance") else { return nil }
+    self.init(rawValue: word)
   }
 }
 

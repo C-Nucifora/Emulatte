@@ -37,6 +37,17 @@ final class InstanceUpdates: ObservableObject {
   // Our own engine normally holds the folder. Go Back stops it first.
   var inUse: Bool { boot == nil && snapshot?.id == target && snapshot?.inUse == true }
 
+  var recovery: InstanceRecovery? {
+    guard session.phase == .stopped, !inUse else { return nil }
+    if let snapshot, snapshot.id == target, let issue = InstanceRecovery(snapshot.state.kind) { return issue }
+    return session.exitRecovery
+  }
+
+  var canAdopt: Bool {
+    recovery == .replaced && snapshot?.id == target
+      && snapshot?.engine.contains(EngineWord.instanceAdopt) == true
+  }
+
   var isWaiting: Bool { flow.waiting != nil }
   var previousTooOld: Bool { flow.waiting?.previousTooOld == true }
 
@@ -114,7 +125,10 @@ final class InstanceUpdates: ObservableObject {
     boot = (plan, session.settings)
     milestones = []
     bootStarted = nil
-    if let found = plan.snapshot { take(found) }
+    if let found = plan.snapshot {
+      if found.state.kind == .pending { notice = nil }
+      take(found)
+    }
     perform(flow.handle(.started(token)))
   }
 
