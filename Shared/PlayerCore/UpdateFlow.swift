@@ -238,6 +238,9 @@ public struct UpdateFlow: Equatable, Sendable {
       }
       // A lost connection may be the first sign of an engine refusal.
       switch refusal.status {
+      case 75 where !androidRan:
+        // The renderer failed before Android could use the update.
+        return []
       case 78 where refusal.word(of: "verified boot") != "no-key":
         guard let word = refusal.imageFailure else { return [.tell(.unknownFailure)] }
         guard !androidRan, !update.previousTooOld, update.supportsGuardedRevert,
@@ -257,8 +260,8 @@ public struct UpdateFlow: Equatable, Sendable {
       default:
         // The engine can exit cleanly in response to our shutdown request.
         if case .failure(let message) = stop { return failedStart(update, message: message) }
-        // Android powered itself off, or the renderer failed before it ran.
-        if refusal.status == 0 || (refusal.status == 75 && !androidRan) { return [] }
+        // Android powered itself off.
+        if refusal.status == 0 { return [] }
         return failedStart(update)
       }
 

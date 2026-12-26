@@ -306,14 +306,18 @@ struct UpdateFlowTests {
     }
   }
 
-  @Test func aRendererFailureBeforeAndroidRanIsNotTheUpdatesFault() {
+  @Test(arguments: [nil, UpdateFlow.Stop.failure("Lost connection")])
+  func aRendererFailureBeforeAndroidRanIsNotTheUpdatesFault(stop: UpdateFlow.Stop?) {
     var app = Harness()
     _ = app.update(to: second)
     let state = app.engine.state
-    app.send(.started(UUID()))
-    app.send(.exited(EngineRefusal(status: 75, lastError: nil), stop: nil, androidRan: false, state: state))
-    #expect(app.told.isEmpty && app.asked.isEmpty && app.starts == 0)
-    #expect(app.flow.waiting != nil)
+    let failure = EngineRefusal(status: 75, lastError: nil)
+    for _ in 0..<2 {
+      app.send(.started(UUID()))
+      app.send(.exited(failure, stop: stop, androidRan: false, state: state))
+      #expect(app.told.isEmpty && app.asked.isEmpty && app.starts == 0)
+      #expect(app.flow.waiting != nil && app.reverts == 0)
+    }
   }
 
   @Test func aStopThatSomebodyAskedForLeavesTheUpdateWaiting() {

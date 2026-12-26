@@ -1131,6 +1131,8 @@ final class RuntimeManager: NSObject, ObservableObject {
     let updating = updates.isWaiting && ownedEngine
     let stop = onTermination == nil ? stopReason : .quit
     let androidRan = record != nil || updates.milestones.contains(.start)
+    // The connection can close before the renderer reports why startup failed.
+    let rendererFailedBeforeBoot = updating && status == 75 && !androidRan
     let restart =
       status == 77 && record != nil && phase != .stopping && onTermination == nil && !updating
     if let failure = BootFailure.message(refusal, wasRunning: record != nil) {
@@ -1139,7 +1141,7 @@ final class RuntimeManager: NSObject, ObservableObject {
       if status == 79 { damagedInstance = plan?.instance }
     } else if let refused = InstanceText.refusedStart(refusal) {
       error = refused
-    } else if !restart, phase != .stopping, status != 0 || record == nil {
+    } else if !restart, phase != .stopping || rendererFailedBeforeBoot, status != 0 || record == nil {
       switch status {
       case 0:
         error = "The engine stopped before Android was ready. Check the engine logs."
