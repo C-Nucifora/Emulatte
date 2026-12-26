@@ -17,7 +17,7 @@ package struct GuestAccessibilityActions: Sendable {
   }
 
   private static let linkLimit = 64
-  private static let linkValueLimit = 8192
+  static let linkValueLimit = 8192
   private static let linkLengthLimit = 4096
   // A11yTree.java:266 reserves positive IDs below this for links.
   private static let firstAppActionID = 0x02000000

@@ -152,7 +152,7 @@ struct GuestAccessibilityNodeTests {
 
   @Test(arguments: [8192, 8193])
   func limitsLinkedValuesInUTF16(_ length: Int) throws {
-    let value = String(repeating: "📖", count: 4096) + (length == 8192 ? "" : "x")
+    let value = String(repeating: "📖", count: 4095) + (length == 8192 ? "ab" : "abx")
     let text = try node("""
       "role":"text","value":"\(value)","links":[{"start":0,"end":2,"action":1}],
       "actions":[{"id":1,"label":"Book"},{"id":2,"label":"Save"}]

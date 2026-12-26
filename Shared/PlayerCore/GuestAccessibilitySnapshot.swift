@@ -4,12 +4,32 @@ import Foundation
 struct AccessibilityBudget {
   static let nodeLimit = 6_000
   static let levels = 128
+  static let stringBytes = 16 << 10
   private var references = 6_000
   var spans = 105_000
   private var named = 90_000
   private var custom = 105_000
   private var actionsToRead = 90_000 + 105_000
+  private var textBytes = 6 << 20
   var truncated = false
+
+  /// Match the guest's UTF-8 accounting. Never replace a partial scalar with invented text.
+  mutating func text(_ value: String?, cut: inout Bool, allowPrefix: Bool = true) -> String? {
+    guard let value else { return nil }
+    let bytes = value.utf8
+    let limit = min(Self.stringBytes, textBytes)
+    if bytes.count <= limit {
+      textBytes -= bytes.count
+      return value
+    }
+    cut = true
+    guard allowPrefix, limit > 0 else { return nil }
+    var end = bytes.index(bytes.startIndex, offsetBy: limit)
+    while end > bytes.startIndex && bytes[end] & 0xc0 == 0x80 { bytes.formIndex(before: &end) }
+    let prefix = bytes[..<end]
+    textBytes -= prefix.count
+    return prefix.isEmpty ? nil : String(decoding: prefix, as: UTF8.self)
+  }
 
   mutating func readActions(
     _ values: inout any UnkeyedDecodingContainer, cut: inout Bool
@@ -21,21 +41,23 @@ struct AccessibilityBudget {
       actionsToRead -= 1
       let action = try values.decode(GuestAccessibilityAction.self)
       switch action {
-      case .named:
+      case .named(let name):
         guard local > 0 && named > 0 else {
           cut = true
           continue
         }
         local -= 1
         named -= 1
-      case .custom:
+        // A shortened name could invoke a different command.
+        if let name = text(name, cut: &cut, allowPrefix: false) { result.append(.named(name)) }
+      case .custom(let id, let label):
         guard custom > 0 else {
           cut = true
           continue
         }
         custom -= 1
+        result.append(.custom(id: id, label: text(label, cut: &cut) ?? ""))
       }
-      result.append(action)
     }
     if !values.isAtEnd { cut = true }
     return result
