@@ -7,10 +7,7 @@ import java.util.function.Consumer;
 record A11yConsent(UUID instance, UUID revision, boolean active, boolean revoked) {
     /** What {@link #close} needs from Android. */
     interface Device {
-        /**
-         * Returns false, and changes nothing, if the entry has already gone. Throws if Android
-         * does not store the new list, so nothing is saved.
-         */
+        /** True only when we can confirm that we alone removed the entry. */
         boolean remove();
 
         void save(A11yConsent consent);
