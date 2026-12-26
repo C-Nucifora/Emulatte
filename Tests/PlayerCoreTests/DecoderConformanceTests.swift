@@ -103,7 +103,7 @@ struct DecoderConformanceTests {
     @Test func guestLibraryAndDisplay() throws {
       let app = try checkRequiredFields(
         GuestApp.self, ["package": "com.example", "activity": ".Main", "label": "Notes"])
-      #expect(app.id == "com.example/.Main" && app.category == -1)
+      #expect(app.id == "com.example/com.example.Main" && app.category == -1)
       #expect(app.versionName.isEmpty && app.versionCode == 0 && app.system == nil)
       let display = try checkRequiredFields(
         GuestDisplay.self, ["id": 0, "port": 0, "width": 720, "height": 1280, "uniqueID": "panel"])
