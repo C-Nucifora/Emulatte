@@ -174,7 +174,8 @@ package struct WindowPlacement: Codable, Equatable {
     frame = try values.decode(CGRect.self, forKey: .frame)
     screen = try values.decode(WindowScreen.self, forKey: .screen)
     lockedAspect = try values.decodeIfPresent(CGSize.self, forKey: .lockedAspect)
-    interfaceSize = try values.decodeIfPresent(InterfaceSize.self, forKey: .interfaceSize)
+    // A bad density should only reset the interface size.
+    interfaceSize = try? values.decode(InterfaceSize.self, forKey: .interfaceSize)
     alwaysOnTop = try values.decodeIfPresent(Bool.self, forKey: .alwaysOnTop) ?? false
   }
 

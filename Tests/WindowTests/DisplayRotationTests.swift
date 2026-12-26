@@ -280,6 +280,20 @@ struct InterfaceSizeTests {
     }
   }
 
+  @Test(arguments: [#""71""#, #""641""#, #""unknown""#, "1234"])
+  func invalidSizeKeepsTheRestOfThePlacement(_ value: String) throws {
+    let data = """
+      {"frame":[[10,30],[420,780]],"screen":{"id":"main","visible":[[0,0],[1200,900]]},
+       "lockedAspect":[420,752],"alwaysOnTop":true,"interfaceSize":\(value)}
+      """
+    let saved = try JSONDecoder().decode(WindowPlacement.self, from: Data(data.utf8))
+    let expected = WindowPlacement(
+      frame: CGRect(x: 10, y: 30, width: 420, height: 780),
+      screen: WindowScreen(id: "main", visible: CGRect(x: 0, y: 0, width: 1200, height: 900)),
+      lockedAspect: CGSize(width: 420, height: 752), alwaysOnTop: true)
+    #expect(saved == expected)
+  }
+
   @Test func placementAcceptsOldPreferencesAndSavesSizeWithFrame() throws {
     let frame = CGRect(x: 10, y: 30, width: 420, height: 780)
     let screen = WindowScreen(id: "main", visible: frame)
