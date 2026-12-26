@@ -123,6 +123,9 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
       } catch {
         spinner.cancel()
         if Task.isCancelled || terminating { return }
+        if let record = SessionRecord.current(), record.id == sessionID, record.refreshRate != nil {
+          EngineLog.recordWindowFailure(error, in: record.runtime)
+        }
         dismissWaiting()
         // A modal loop inside this task would hold up the main queue, and with it
         // the news that the manager has quit.

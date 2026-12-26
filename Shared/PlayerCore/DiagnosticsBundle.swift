@@ -513,6 +513,7 @@ extension DiagnosticsBundle {
 
   private struct Engine: Encodable {
     let setup: SetupDiagnostics
+    var windowFailure: String?
     var currentError: String?
     var lastExit: EngineExit?
     var variant: String?
@@ -521,15 +522,24 @@ extension DiagnosticsBundle {
     var dataSize: Int64?
 
     enum CodingKeys: String, CodingKey {
-      case setup, currentError, lastExit, variant, versionLine, configuredArguments
+      case setup, windowFailure, currentError, lastExit, variant, versionLine, configuredArguments
       case dataSize = "data-size"
     }
+  }
+
+  static func windowFailure(in runtime: URL) -> String? {
+    guard let file = read(runtime.appending(path: EngineLog.windowLog)),
+      let line = String(data: file.data, encoding: .utf8), !line.contains(where: \.isNewline)
+    else { return nil }
+    let safe = redact(line, excludePaths: true, android: true)
+    return safe.isEmpty ? nil : safe
   }
 
   private func engineInfo() -> Engine {
     var engine = Engine(setup: setup)
     guard settings.mode == .managed else { return engine }
     engine.dataSize = dataSize
+    if let runtime { engine.windowFailure = Self.windowFailure(in: runtime) }
     if let instance {
       if let data = Self.read(instance.appending(path: EngineExit.file))?.data,
         let exit = try? JSONDecoder().decode(EngineExit.self, from: data)
