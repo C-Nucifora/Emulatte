@@ -423,6 +423,42 @@
 
     // MARK: Guest compatibility
 
+    @Test(arguments: [245, 246])
+    func checksTheGeneratedSplitFileNameBeforeTransfer(length: Int) throws {
+      let name = String(repeating: "s", count: length)
+      let bundle = try zip([
+        ZipFile("base.apk", try makeAPK()),
+        ZipFile("feature.apk", try makeAPK(split: name)),
+      ])
+      try withFiles([("player.apks", bundle)]) { urls in
+        let summary = try PackageArchive(url: urls[0]).summary
+        #expect(summary.parts.last?.installName == "split_\(name).apk")
+        #expect(summary.isInstallable == (length == 245))
+        #expect(summary.compatibility(forSDK: 38) == summary.compatibility)
+        if length == 246 {
+          let issue = try #require(summary.compatibility.first)
+          #expect(issue == .splitNameTooLong && issue.isBlocking)
+          #expect(
+            issue.message == "A split APK name is too long to install. Android limits the full file name to 255 bytes.")
+        }
+      }
+    }
+
+    @Test func oversizedSkippedSplitDoesNotBlockInstallation() throws {
+      let feature = String(repeating: "s", count: 235)
+      let skipped = feature + ".config.x86"
+      let bundle = try zip([
+        ZipFile("base.apk", try makeAPK()),
+        ZipFile("feature.apk", try makeAPK(split: feature, abis: ["arm64-v8a"])),
+        ZipFile("x86.apk", try makeAPK(split: skipped, abis: ["x86"])),
+      ])
+      try withFiles([("player.apks", bundle)]) { urls in
+        let summary = try PackageArchive(url: urls[0]).summary
+        #expect(summary.skippedSplits == [skipped])
+        #expect(summary.isInstallable)
+      }
+    }
+
     @Test(arguments: [222, 223, 224, 255])
     func inspectsPackageNamesBeyondTheGuestInstallLimit(length: Int) throws {
       let name = "a." + String(repeating: "b", count: length - 2)

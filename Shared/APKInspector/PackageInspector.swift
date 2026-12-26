@@ -53,9 +53,11 @@ public enum PackageIcon: Sendable, Equatable {
 
 // Matches MAX_PACKAGE_NAME_LENGTH in the guest's Arguments.java.
 private let guestPackageNameLimit = 223
+private let installFileNameLimit = 255
 
 public enum CompatibilityIssue: Sendable, Equatable, Codable {
   case packageNameTooLong
+  case splitNameTooLong
   case missingRequiredSplits
   /// The guest cannot run any of the available native code.
   case noArm64Code(abis: [String])
@@ -70,6 +72,8 @@ public enum CompatibilityIssue: Sendable, Equatable, Codable {
     switch self {
     case .packageNameTooLong:
       "This package name is too long to install. Android accepts up to \(guestPackageNameLimit) characters."
+    case .splitNameTooLong:
+      "A split APK name is too long to install. Android limits the full file name to \(installFileNameLimit) bytes."
     case .missingRequiredSplits:
       "This app requires split APKs. Select the base APK and all matching splits together."
     case .noArm64Code(let abis):
@@ -777,6 +781,10 @@ public final class PackageArchive: Sendable {
     var issues = known
     if base.packageName.utf8.count > guestPackageNameLimit {
       issues.insert(.packageNameTooLong, at: 0)
+    }
+    // Android opens the selected parts under their generated names, including split_ and .apk.
+    if selected.dropFirst().contains(where: { $0.part.installName.utf8.count > installFileNameLimit }) {
+      issues.append(.splitNameTooLong)
     }
     if !incompatible.isEmpty { issues.append(.noArm64Code(abis: incompatible.sorted())) }
     let needsSplit = try manifest.flag("isSplitRequired", id: AndroidAttribute.isSplitRequired)
