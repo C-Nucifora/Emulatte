@@ -37,7 +37,7 @@ image after reading it. Away from the hosted runner it requires a positive
 Metal presentation time instead and captures nothing. Both layers must
 detach by the end. Falling back to the frame ring fails the check.
 
-With `--input`, [accessibility.py](accessibility.py) first opens
+With `--input`, [accessibility_walk.py](accessibility_walk.py) first opens
 [AccessibilityWindowProbe](../AccessibilityWindowProbe/Probe.swift). It feeds
 two synthetic snapshots to the same input view and accessibility tree as the
 player. The external [driver](AndroidWindow.swift) reads cells by coordinate,

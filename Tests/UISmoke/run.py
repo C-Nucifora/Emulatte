@@ -27,6 +27,7 @@ import installer
 import launchers
 import observations
 import updates
+import accessibility_walk
 
 PROGRAM = HERE.parents[1] / "build/Emulatte.app/Contents/MacOS/Emulatte"
 # Seconds a launcher has to exit once its window has closed or the manager has quit.
@@ -524,8 +525,7 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
 
     if send_input:
         wait("Core Graphics allows posting. Initial pointer", lambda: tool("hid", "pointer"))
-        import accessibility
-        accessibility.walk(home, start, running, wait, tool, gone)
+        accessibility_walk.walk(home, start, running, wait, tool, gone)
 
     # The development build has no bundled engine. Give a disposable copy
     # the two paths a packaged app uses to decide whether to show setup.
