@@ -108,6 +108,11 @@ class SchemaTests(unittest.TestCase):
         self.assertIn("UTF-16", watch["node_rules"]["links"])
         self.assertIn("same window", watch["node_rules"]["labeledBy"])
 
+    def test_import_accepts_an_optional_modification_time(self):
+        self.assertEqual(OPERATIONS["file.import"]["request"],
+                         {"name": "string", "size": "integer", "modified?": "integer"})
+        self.assertIn("var modified: Int64?", pc.Swift().files["GuestFiles"])
+
     def test_import_reserves_android_storage(self):
         self.assertEqual(OPERATIONS["file.import"]["size_rule"],
                          "usable_minus_storage_low_bytes_and_pending_imports")
