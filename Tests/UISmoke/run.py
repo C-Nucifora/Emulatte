@@ -275,7 +275,36 @@ def app_info(driver, manager, tool, wait, texts, events, state):
     wait("Back to the library", library_ready)
 
 
-def exercise(driver, output, home, stack, send_input):
+@contextmanager
+def removal_check(failures, label):
+    """Keep independent checks running through the second post-quit scan."""
+    try:
+        yield
+    except (RuntimeError, OSError, subprocess.SubprocessError) as error:
+        failures.append(f"{label}: {error}")
+        print("Removal check failed", failures[-1])
+
+
+def seed_runtime(tool, temporary, first_runtime, stack, failures):
+    root = Path(tool("temporary-directory")).resolve(strict=True)
+    check(root in (temporary.resolve(), Path(first_runtime).parent.resolve()),
+          f"Unexpected temporary directory {root}")
+    runtime = root / ("ap." + uuid4().hex[:6])
+    runtime.mkdir(mode=0o700)
+    marker = runtime / ".emulatte-runtime"
+
+    def cleanup():
+        with removal_check(failures, "Runtime cleanup"):
+            if runtime.exists() and not runtime.is_symlink():
+                marker.unlink(missing_ok=True)
+                runtime.rmdir()
+
+    stack.callback(cleanup)
+    marker.touch(exist_ok=False)
+    return runtime
+
+
+def exercise(driver, output, home, stack, send_input, failures):
     walk_start = time.strftime("%Y-%m-%d %H:%M:%S")
     trace = output / "engine.jsonl"
     env = dict(os.environ, HOME=str(home), CFFIXED_USER_HOME=str(home),
@@ -1186,9 +1215,9 @@ def exercise(driver, output, home, stack, send_input):
         cache = disposable / "Library/Caches/org.local.emulatte/GPU"
         cache.mkdir(parents=True)
         (cache / "pipeline").write_bytes(b"smoke")
-        runtime = temporary / "ap.Abc123"
-        runtime.mkdir(mode=0o700)
-        (runtime / ".emulatte-runtime").touch()
+        runtime = None
+        with removal_check(failures, "Runtime setup"):
+            runtime = seed_runtime(tool, temporary, first_boot["runtime"], stack, failures)
         preferences = disposable / "Library/Preferences/org.local.emulatte.plist"
         preferences.parent.mkdir()
         preferences.write_bytes(plistlib.dumps({"removalTest": True}))
@@ -1224,13 +1253,17 @@ def exercise(driver, output, home, stack, send_input):
         wait("Removed test data", report)
         tool("open-dialog", manager, "Quit Emulatte")
         gone("manager", 20)
-        after_removal = preference_snapshot(real_plist)
-        check(before_removal == after_removal,
-              f"Runner preferences changed during removal: {before_removal} to {after_removal}")
-        print("Runner preferences unchanged after removal")
+        with removal_check(failures, "Runner preferences"):
+            after_removal = preference_snapshot(real_plist)
+            check(before_removal == after_removal,
+                  f"Runner preferences changed during removal: {before_removal} to {after_removal}")
+            print("Runner preferences unchanged after removal")
         for path in (instance, preferences, runtime):
-            check(not path.exists(), f"Removal left {path.relative_to(disposable)}")
-        check_removed(disposable)
+            if path is not None:
+                with removal_check(failures, "Removal"):
+                    check(not path.exists() and not path.is_symlink(), f"Removal left {path}")
+        with removal_check(failures, "After quit"):
+            check_removed(disposable, runtime)
 
 
 def preference_snapshot(path):
@@ -1243,7 +1276,7 @@ def preference_snapshot(path):
         return info.st_size, info.st_mtime_ns, hashlib.sha256(file.read()).hexdigest()
 
 
-def check_removed(home):
+def check_removed(home, runtime=None):
     roots = [home / "Applications/Emulatte", home / "Library/Application Support/Emulatte"]
     for folder in ("Preferences", "Saved Application State", "Caches"):
         roots.extend((home / "Library" / folder).glob("org.local.emulatte*"))
@@ -1251,6 +1284,8 @@ def check_removed(home):
         roots.extend((home / "tmp").glob(pattern))
     remaining = sorted(str(item.relative_to(home)) for root in roots for item in (root, *root.rglob("*"))
                        if item.is_symlink() or item.is_file())
+    if runtime is not None and (runtime.exists() or runtime.is_symlink()):
+        remaining.append(str(runtime))
     check(not remaining, f"Emulatte files after removal and quit: {remaining}")
     print("No Emulatte files after removal and quit")
 
@@ -1289,11 +1324,14 @@ def main():
         before = crashes(home) | crashes(second) | crashes(home / "removal")
         try:
             with ExitStack() as stack:
-                exercise(driver, output, home, stack, bool(sys.argv[3:]))
+                failures = []
+                exercise(driver, output, home, stack, bool(sys.argv[3:]), failures)
             with ExitStack() as stack:
                 updates.walk(driver, PROGRAM, output, second, stack)
             if (home / "removal").exists():
-                check_removed(home / "removal")
+                with removal_check(failures, "After updates"):
+                    check_removed(home / "removal")
+            check(not failures, "Removal checks failed:\n" + "\n".join(failures))
         finally:
             # The app keeps the engine's output here, and the folder is about to go.
             for log in home.glob("Library/Application Support/Emulatte/Instances/*/engine.log"):

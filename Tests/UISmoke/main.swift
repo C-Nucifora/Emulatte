@@ -536,6 +536,9 @@ case "hid":
   default:
     fail("Unknown HID action")
   }
+case "temporary-directory":
+  requireHostedRunner()
+  print(FileManager.default.temporaryDirectory.path)
 case "image-key":
   print(P256.Signing.PrivateKey().publicKey.pemRepresentation)
 case "library-visible":
