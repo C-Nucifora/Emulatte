@@ -1,0 +1,42 @@
+import Foundation
+
+/// Setup chooses the total Android reports, in decimal GB. Only the engine
+/// argument for a new userdata.img is in whole GiB.
+package struct AndroidStorage {
+  package static let choicesGB = [16, 32, 64, 128, 256, 512]
+  package static let suggestedGB = 64
+  static let bytesPerGB: Int64 = 1_000_000_000
+
+  // The largest system image in the twelve lab sets was 1,180,057,600
+  // bytes. Leave room for development images without a usable descriptor.
+  static let fallbackBytes: Int64 = 2_000_000_000
+
+  let dataGiB: Int64
+  let diagnostic: String?
+
+  package static func label(_ gb: Int) -> String {
+    InstanceStorage.formatted(Int64(gb) * bytesPerGB)
+  }
+
+  static func validate(_ gb: Int) throws {
+    guard choicesGB.contains(gb) else {
+      throw PlayerError("Choose 16, 32, 64, 128, 256 or 512 GB for Android.")
+    }
+  }
+
+  init(totalGB: Int, systemBytes: Int64?) throws {
+    try Self.validate(totalGB)
+    let total = Int64(totalGB) * Self.bytesPerGB
+    // Android 17 rounds the sum of /data and /system up to a storage
+    // size. Use the image as an upper bound and round the disk down.
+    let system: Int64
+    if let systemBytes, systemBytes > 0, systemBytes <= total - (1 << 30) {
+      system = systemBytes
+      diagnostic = nil
+    } else {
+      system = Self.fallbackBytes
+      diagnostic = "No usable system image size in vbmeta_system.img. Allowed \(system) bytes for Android system files."
+    }
+    dataGiB = (total - system) >> 30
+  }
+}
