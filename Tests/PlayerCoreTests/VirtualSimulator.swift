@@ -60,8 +60,14 @@ func withVirtualSimulator(
 // only reader, with its own deadline in case a child keeps the pipe open.
 private func readReadySignal(_ reader: FileHandle) throws -> Data {
   var pipe = pollfd(fd: reader.fileDescriptor, events: Int16(POLLIN), revents: 0)
-  let ready = poll(&pipe, 1, 45_000)
-  guard ready != 0 else { throw POSIXError(.ETIMEDOUT) }
-  guard ready > 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
-  return reader.availableData
+  let deadline = DispatchTime.now() + .seconds(45)
+  while true {
+    let now = DispatchTime.now()
+    guard now < deadline else { throw POSIXError(.ETIMEDOUT) }
+    let remaining = deadline.uptimeNanoseconds - now.uptimeNanoseconds
+    let ready = poll(&pipe, 1, Int32((remaining + 999_999) / 1_000_000))
+    if ready > 0 { return reader.availableData }
+    if ready == 0 { throw POSIXError(.ETIMEDOUT) }
+    if errno != EINTR { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+  }
 }
