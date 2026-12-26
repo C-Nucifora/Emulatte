@@ -426,6 +426,23 @@ def exercise(driver, output, home, stack, send_input):
     if hosted:
         check(json.loads(session.read_text())["manager"] == manager, "Wrong session owner")
         installer.review(manager, tool, wait, texts)
+    record = json.loads(session.read_text())
+    library = {app["label"]: app for app in next(e["apps"] for e in events() if "apps" in e)}
+    open_app("Lime")
+    wait("Lime opened before mute", lambda: any(e.get("launched") == "Lime" for e in events()))
+
+    def window_mute_title(label, title):
+        return title in json.loads(tool("bar", running[label].pid, "Window"))
+
+    wait("Lime offers mute", lambda: window_mute_title("Lime", "Mute Android"))
+    wait("Menu bar offers mute", lambda: "Mute Android" in json.loads(tool("items", manager)))
+    tool("menu", manager, "Mute Android")
+    wait("Engine muted", lambda: any(e.get("outputMuted") is True for e in events())
+         and "output-mute on" in commands())
+    wait("Lime offers unmute", lambda: window_mute_title("Lime", "Unmute Android"))
+    quit("Lime")
+    wait("Android Runtime page", lambda: tool("select-row", manager, "Android Runtime"))
+    wait("Android Runtime shows mute on", lambda: tool("toggle-state", manager, "androidMuted") == "1")
     wait("Sharing page", lambda: tool("select-row", manager, "Sharing"))
     wait("Allow local network access", lambda: tool("toggle", manager, "allowLocalNetwork"))
     tool("menu", manager, "Stop Android")
@@ -441,6 +458,9 @@ def exercise(driver, output, home, stack, send_input):
     wait("Session published after restart", session.exists)
     if games:
         grid.unlink()
+    wait("Android started muted", lambda: events() and events()[0].get("outputMuted") is True)
+    wait("Menu bar offers unmute after restart",
+         lambda: "output-level" in commands() and "Unmute Android" in json.loads(tool("items", manager)))
     second_boot = events()[0]
     check(second_boot["instance"] == first_boot["instance"], "Restart changed instances")
     check(second_boot["allowLocalNetwork"], "Missing --allow-local-network after restart")
@@ -486,6 +506,13 @@ def exercise(driver, output, home, stack, send_input):
         tool("place", running[label].pid, *place)
     for label in places:
         wait(f"{label} shows its picture", lambda: not waiting(label))
+    wait("Both windows show mute after restart",
+         lambda: all(window_mute_title(label, "Unmute Android") for label in bundles))
+    tool("menu", manager, "Unmute Android")
+    wait("Engine unmuted", lambda: "output-mute off" in commands()
+         and any(e.get("outputMuted") is False for e in events()))
+    wait("Both windows show sound is back",
+         lambda: all(window_mute_title(label, "Mute Android") for label in bundles))
     launches = {e["launched"]: e for e in events() if "launched" in e}
     check(len({e["port"] for e in launches.values()}) == 2, "Launchers shared a display")
     for launch in launches.values():

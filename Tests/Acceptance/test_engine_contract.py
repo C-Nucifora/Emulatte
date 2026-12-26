@@ -481,8 +481,8 @@ class SimulatorTests(unittest.TestCase):
             fixture = (script.parent / "instances.py").read_text()
             self.assertIn('Refusal(80, "update", "not-unused"', fixture)
             self.assertIn('fields.append("started="', fixture)
-        self.assertCountEqual(words.split(), [k for k, v in CONTRACT["features"].items()
-                                              if v.get("smoke") in stages])
+        expected = {k for k, v in CONTRACT["features"].items() if v.get("smoke") in stages}
+        self.assertCountEqual(words.split(), expected | {"output-gain"})
         optional = re.search(r'words = "([^"]+)" if offers', source)[1].split()
         self.assertCountEqual(optional, [k for k, v in CONTRACT["features"].items()
                                          if v.get("smoke") == "optional"])
