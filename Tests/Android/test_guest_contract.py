@@ -74,6 +74,12 @@ class GuestPackageTests(unittest.TestCase):
         self.assertEqual(block.get("package"), reader.get("package"))
         self.assertEqual([p.get("name") for p in block], [log])
 
+    def test_appearance_change_keeps_the_log_reader_alive(self):
+        reader = ET.parse(GUEST / "LogReader/AndroidManifest.xml").getroot()
+        activity, = reader.findall("application/activity")
+        self.assertEqual(activity.get(NAME), ".LogActivity")
+        self.assertEqual(self.attribute(activity, "configChanges"), "uiMode")
+
     def test_no_silent_power_over_other_apps(self):
         # Each has a route that asks the user. Holding one would remove the question.
         requested = {p.get(NAME) for p in self.manifest.findall("uses-permission")}

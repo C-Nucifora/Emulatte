@@ -27,7 +27,7 @@ public final class LogActivity extends Activity {
     private static final int CHUNK = 32 * 1024;
     private IBinder mRequest;
     private boolean mStarted;
-    private volatile boolean mClosed;
+    private final LogRead mRead = new LogRead();
 
     @Override
     protected void onCreate(Bundle state) {
@@ -61,19 +61,19 @@ public final class LogActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        mClosed = true;
+        mRead.close();
         super.onDestroy();
     }
 
     // DiagnosticLog gives this activity a one-use Binder. A null array checks access,
-    // a nonempty array carries a chunk and an empty array confirms the final size.
+    // a nonempty array carries a chunk and an empty array precedes the final size or -1.
     private void send(byte[] bytes, int offset, int count) throws RemoteException, IOException {
         Parcel data = Parcel.obtain();
         Parcel reply = Parcel.obtain();
         try {
             data.writeByteArray(bytes, offset, count);
             if (bytes != null && count == 0) {
-                data.writeInt(bytes.length);
+                data.writeInt(mRead.finalSize());
             }
             if (!mRequest.transact(IBinder.FIRST_CALL_TRANSACTION, data, reply, 0)
                     || !reply.readBoolean()) {
@@ -86,27 +86,22 @@ public final class LogActivity extends Activity {
     }
 
     private void check() throws RemoteException, IOException {
-        if (mClosed) {
-            throw new IOException("Reader closed");
-        }
+        mRead.checkOpen();
         send(null, 0, 0);
     }
 
     private void collect() {
-        byte[] complete = new byte[0];
         try {
             byte[] log = read();
             for (int offset = 0; offset < log.length; offset += CHUNK) {
                 send(log, offset, Math.min(CHUNK, log.length - offset));
             }
-            if (!mClosed) {
-                complete = log;
-            }
+            mRead.complete(log.length);
         } catch (Exception ignored) {
             // Never report log content or exception messages.
         } finally {
             try {
-                send(complete, 0, 0);
+                send(new byte[0], 0, 0);
             } catch (Exception ignored) {
                 // The connection has gone away.
             }

@@ -11,6 +11,7 @@
         <!-- Only the guest service can start a read. LogActivity checks the launching UID. -->
         <activity
             android:name=".LogActivity"
+            android:configChanges="uiMode"
             android:exported="true"
             android:excludeFromRecents="true"
             android:theme="@android:style/Theme.Material.Light.NoActionBar" />

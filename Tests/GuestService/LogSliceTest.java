@@ -18,7 +18,30 @@ final class LogSliceTest {
         log.add(packet, packet.length, 10001, 1_000_123);
     }
 
+    private static void testFinalSize() throws IOException {
+        LogRead pending = new LogRead();
+        pending.checkOpen();
+        pending.close(); // Android destroys the activity while the consent prompt is open.
+        try {
+            pending.checkOpen();
+            throw new AssertionError("Read continued after destruction");
+        } catch (IOException expected) {
+            if (pending.finalSize() != -1) {
+                throw new AssertionError("Closed reader confirmed an empty log");
+            }
+        }
+        LogRead read = new LogRead();
+        if (read.finalSize() != -1) throw new AssertionError("Failed read confirmed a size");
+        read.complete(0);
+        if (read.finalSize() != 0) throw new AssertionError("Completed empty log rejected");
+        read.complete(42);
+        if (read.finalSize() != 42) throw new AssertionError("Wrong log size");
+        read.close();
+        if (read.finalSize() != -1) throw new AssertionError("Close before callback ignored");
+    }
+
     public static void main(String[] args) throws IOException {
+        testFinalSize();
         LogSlice log = new LogSlice();
         byte[] stale = packet(3, 1000, "stale");
         log.add(stale, stale.length, 10001, 1_000_124);

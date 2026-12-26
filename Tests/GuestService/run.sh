@@ -14,6 +14,7 @@ trap 'rm -rf "$work"' EXIT
 trap 'exit 1' HUP INT TERM
 
 javac --release 17 -encoding UTF-8 -Xlint:all -cp "$work" -d "$work" \
+    "$guest/LogReader/src/org/local/emulatte/logreader/LogRead.java" \
     "$guest/LogReader/src/org/local/emulatte/logreader/LogSlice.java" "$tests/LogSliceTest.java" \
     "$source/LogRequests.java" "$tests/LogRequestsTest.java" \
     "$source/Wire.java" "$source/Arguments.java" "$source/RequestException.java" \
