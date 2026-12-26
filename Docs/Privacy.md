@@ -8,7 +8,7 @@ Choose what to share under **Sharing**. Turning sharing off won't erase data an 
 
 Android checks that the main Android user is active and unlocked before sharing clipboard text, files, folder contents, notifications or accessibility content, and before collecting logs you ask for. On images that allow a swipe lock, dismiss it first. Emulatte's image disables swipe. If Android cannot check the lock, it blocks sharing. The lock does not hold back the app list or app details.
 
-Clipboard sync, notification mirroring, camera and location start off. Emulatte remembers choices per instance. Development builds can resume camera and live location sharing when reopened. In builds signed with Developer ID, turn them on again each time you open Emulatte.
+Clipboard sync, notification mirroring, camera and location start off. Emulatte remembers choices per instance. Development builds can resume camera and live location sharing when reopened. In builds signed with Developer ID, turn them on again each time you open Emulatte. Manage Mac permissions in **System Settings > Privacy & Security**.
 
 ### Clipboard
 
@@ -62,7 +62,7 @@ To withdraw permission, choose **Emulatte > Settings… > Android accessibility 
 
 When you use VoiceOver or Switch Control, Emulatte asks once per instance for permission to share Android text and controls. With permission, Mac accessibility clients can read text and use controls while Android is unlocked. This includes windows that block screenshots. It includes private notifications in the open notification shade, even with mirroring off. It also includes text that an app marks as sensitive for accessibility tools.
 
-A recognised password field shows bullets, so its length and your selection are visible. An emoji counts as two bullets. If a web page or custom control shows a password before Android or Emulatte Keyboard recognises the field, the text can reach the Mac.
+A recognised password field shows bullets, so its length and your selection are visible. An emoji can count as two bullets or more. If a web page or custom control shows a password before Android or Emulatte Keyboard recognises the field, the text can reach the Mac.
 
 Other Mac tools may capture or share a visible Android window.
 
@@ -84,7 +84,7 @@ Choose **Android Runtime > Show in Finder** to open an instance folder. Switchin
 
 ### Running sessions
 
-Stop Android to end the session. While Android runs, Emulatte keeps a private session file and temporary sockets. Other programs running as your Mac user can use the sockets to see and control Android. They don't need the permissions you give in Emulatte. Android's lock blocks only some of these requests.
+Stop Android to end the session. While Android runs, Emulatte keeps a private session file and temporary sockets. Other programs running as your Mac user can use the sockets to see and control Android. They can take pictures of its displays, type and tap, change its location and let it record from your Mac's microphone. They don't need the permissions you give in Emulatte. Android's lock blocks only some of these requests.
 
 Emulatte's processes also send each other identifiers and requests that other Mac programs can receive. Clipboard and notification text does not travel this way.
 
