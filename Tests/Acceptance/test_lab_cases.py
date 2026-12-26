@@ -79,11 +79,6 @@ class CasesTest(unittest.TestCase):
         peer.reply(dict(event="snapshot", seq=peer.sequence, roots=[1], focus=focus,
                         truncated=False, nodes=[root, *nodes]))
 
-    def refresh(self):
-        with self.sim.lock:
-            for peer in list(self.sim.watchers.get("a11y.watch", ())):
-                self.tree(peer)
-
     def operation(self, op, request):
         if op != "a11y.action" or self.sim.locked:
             return self.original(op, request)
@@ -99,7 +94,7 @@ class CasesTest(unittest.TestCase):
             self.trace.append(f"{request['display']} marks {self.start + 4}")
         else:
             self.revealed = not self.revealed
-        self.refresh()
+        self.sim.refresh_trees()
         return {}
 
     def adb(self, args, _, *parts):
@@ -118,7 +113,7 @@ class CasesTest(unittest.TestCase):
                 self.start = 1
                 if self.kind == "blank":
                     self.trace = [f"{args.display} marks 0"]
-                self.refresh()
+                self.sim.refresh_trees()
             return "Status: ok"
         if parts[0] == "dumpsys":
             return "mInputStarted=true\nmInputEditorInfo:\n  inputType=0x81"
@@ -137,7 +132,7 @@ class CasesTest(unittest.TestCase):
                     peer.posts[str(n)] = False
             if op == "pick":
                 self.picker = True
-                self.refresh()
+                self.sim.refresh_trees()
             if op == "write":
                 self.status = "written"
             if op == "retry":
