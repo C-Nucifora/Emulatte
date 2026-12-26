@@ -30,13 +30,13 @@ struct LockFileTests {
 
   @Test func aReleasedLockIsFreeWhileOtherProgramsStart() throws {
     try withFolder { folder in
-      let path = folder + "/lock"
-      let probe = open(path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
-      try #require(probe >= 0)
-      defer { close(probe) }
-
-      // A copy held between fork and exec keeps the lock after our last close.
+      // A copy held between fork and exec keeps the lock after our last close. Another test can
+      // fork at any moment and copy the unprotected lock, so each pass has its own file.
       for protected in [false, true] {
+        let path = folder + (protected ? "/protected" : "/unprotected")
+        let probe = open(path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        try #require(probe >= 0)
+        defer { close(probe) }
         let holder = protected ? LockFile.open(path, O_RDWR) : open(path, O_RDWR | O_CLOEXEC)
         try #require(holder >= 0)
         let available = player_lock_after_close(holder, probe)
