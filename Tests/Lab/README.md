@@ -307,52 +307,40 @@ Use a normal run with the queue test switch unset and a safe listening level.
 
 ## Check import dates
 
-Use a fresh, unlocked development guest running this revision. Keep the
-checkout and any images outside Desktop, Documents and Downloads on the
-Mac. If macOS asks for folder access, stop and leave the prompt unanswered.
+Use a fresh, unlocked development guest running this revision.
+Do not run this check from Desktop, Documents or Downloads on the Mac
+or keep the checkout or test files in those folders. If macOS asks for
+folder access, stop and leave the prompt unanswered.
 Set `SOURCE` to this checkout, `RUNTIME` to the engine's private socket
 directory and `SERIAL` to its adb serial.
 
-Run this with Python 3 and Pillow. The lab client creates the images in
-memory. Both JPEGs have the same EXIF capture time, a year before the
-supplied file time. Only the red one has a time zone. Neither has GPS
-data. The green PNG omits `modified` entirely.
+Use Python 3 and the checkout's lab client. No packages need installing.
+The [fixtures](import-dates/) include two JPEGs with the same EXIF capture
+time, a year before the supplied file time. Only the red one has a time
+zone. Neither has GPS data. The green PNG request omits `modified` entirely.
 
 ```sh
-PYTHONPATH="$SOURCE/Tests/Acceptance" python3 -B - "$RUNTIME" "$SERIAL" <<'PY'
+PYTHONPATH="$SOURCE/Tests/Acceptance" python3 -B -S - "$RUNTIME" "$SERIAL" "$SOURCE/Tests/Lab/import-dates" <<'PY'
 from argparse import Namespace
 from contextlib import ExitStack
-from io import BytesIO
 from pathlib import Path
 import sys
-from PIL import ExifTags, Image
 from lab import Lab
 from protocol import receive
 
-def image(color, fmt, **options):
-    data = BytesIO()
-    Image.new("RGB", (160, 120), color).save(data, fmt, **options)
-    return data.getvalue()
-
-def jpeg(color, offset=None):
-    tags = {ExifTags.Base.DateTimeOriginal: "2020:01:02 03:04:05"}
-    if offset:
-        tags[ExifTags.Base.OffsetTimeOriginal] = offset
-    exif = Image.Exif()
-    exif[ExifTags.IFD.Exif] = tags
-    return image(color, "JPEG", exif=exif)
-
 args = Namespace(runtime=Path(sys.argv[1]), adb=sys.argv[2], timeout=10)
+fixtures = Path(sys.argv[3])
 with ExitStack() as stack:
     guest = Lab(stack, args).guest
     old = {"modified": 1609556645000}
-    for name, data, fields in [
-        ("capture.jpg", jpeg("red", "+00:00"), old),
-        ("no-zone.jpg", jpeg("yellow"), old),
-        ("plain.png", image("blue", "PNG"), old),
-        ("fresh.png", image("green", "PNG"), {}),
-        ("text.jpg", b"plain text", {"modified": -1}),
+    for name, fields in [
+        ("capture.jpg", old),
+        ("no-zone.jpg", old),
+        ("plain.png", old),
+        ("fresh.png", {}),
+        ("text.jpg", {"modified": -1}),
     ]:
+        data = (fixtures / name).read_bytes()
         with guest.request("file.import", name="EmulatteDate-" + name, size=len(data),
                            **fields) as (sock, stream):
             sock.sendall(data)
@@ -383,6 +371,17 @@ bytes. A broken or absent thumbnail is expected.
 Trash the blue PNG in Files and check it disappears from the photo picker
 and gallery. Restore it, then delete the test files and empty the trash.
 Repeat the query and check that no rows remain.
+
+### Remake the import fixtures
+
+The committed images were made on Linux with Pillow 13.0.0. To recreate
+them elsewhere, use `Image.new("RGB", (160, 120), color)` and save each
+with `optimize=True` and the default quality. Use red for `capture.jpg`,
+yellow for `no-zone.jpg`, blue for `plain.png` and green for `fresh.png`.
+For both JPEGs, set `DateTimeOriginal` in the EXIF IFD to
+`2020:01:02 03:04:05`. Set `OffsetTimeOriginal` to `+00:00` only on
+`capture.jpg`. Add no other metadata. Write `plain text` followed by a
+single LF byte to `text.jpg`.
 
 ## Measure frame pacing
 

@@ -26,6 +26,37 @@ class LabFixture(unittest.TestCase):
         self.assertNotIn("http:", page)
         self.assertNotIn("https:", page)
 
+    def test_import_date_files(self):
+        folder = LAB / "import-dates"
+        for name in ("capture.jpg", "no-zone.jpg", "plain.png", "fresh.png"):
+            with self.subTest(name=name):
+                signature = b"\xff\xd8" if name.endswith(".jpg") else b"\x89PNG\r\n\x1a\n"
+                self.assertTrue((folder / name).read_bytes().startswith(signature))
+        self.assertEqual((folder / "text.jpg").read_bytes(), b"plain text\n")
+
+    def test_import_date_metadata(self):
+        try:
+            from PIL import ExifTags, Image
+        except ImportError:
+            self.skipTest("Reading the import fixtures needs Pillow")
+        if not hasattr(ExifTags, "IFD") or not hasattr(ExifTags, "Base"):
+            self.skipTest("This Pillow version lacks EXIF tag names")
+
+        taken = {ExifTags.Base.DateTimeOriginal: "2020:01:02 03:04:05"}
+        for name, expected in [
+            ("capture.jpg", {**taken, ExifTags.Base.OffsetTimeOriginal: "+00:00"}),
+            ("no-zone.jpg", taken),
+            ("plain.png", {}),
+            ("fresh.png", {}),
+        ]:
+            with self.subTest(name=name), Image.open(LAB / "import-dates" / name) as image:
+                image.load()
+                self.assertEqual(image.size, (160, 120))
+                self.assertEqual(image.format, "JPEG" if expected else "PNG")
+                exif = image.getexif()
+                self.assertNotIn(ExifTags.IFD.GPSInfo, exif)
+                self.assertEqual(exif.get_ifd(ExifTags.IFD.Exif), expected)
+
 
 class LabBundle(unittest.TestCase):
     def test_collects_only_apks_from_this_revision(self):
