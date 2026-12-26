@@ -88,6 +88,25 @@ public struct InstanceSwitch<Owner: Hashable & Sendable>: Sendable {
     return .stop
   }
 
+  public enum Ending: Equatable, Sendable {
+    /// No switch is under way, or its checks still are. They go on.
+    case nothing
+    case drop
+    /// The target stopped before it was ready. `stopped` is what it replaced.
+    case failed(target: Owner, stopped: Owner?)
+    case start
+  }
+
+  /// An engine has gone, whoever ended it. A quit never starts the target.
+  public mutating func engineEnded(isQuitting: Bool) -> Ending {
+    guard let active else { return .nothing }
+    if isQuitting { return .drop }
+    if active.stage == .starting {
+      return .failed(target: active.target, stopped: active.replaces?.owner)
+    }
+    return stopped() ? .start : .nothing
+  }
+
   /// Nothing runs any more. Returns whether to start the target now.
   public mutating func stopped() -> Bool {
     guard active?.stage == .stopping else { return false }
