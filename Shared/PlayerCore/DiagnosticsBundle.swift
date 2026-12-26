@@ -197,7 +197,8 @@ public struct DiagnosticsBundle: Sendable {
       attachedDisplays: control?.displays, diskFull: control?.diskFull)
     try write("session.json", encoder.encode(state))
     try write("host.json", encoder.encode(hostInfo()))
-    try write("runtime.json", encoder.encode(configuration()))
+    let record = instanceRecord()
+    try write("runtime.json", encoder.encode(configuration(record)))
     try write("engine.json", encoder.encode(engine))
     if let stats = await counters {
       try write("stats.json", encoder.encode(stats))
@@ -205,7 +206,9 @@ public struct DiagnosticsBundle: Sendable {
       manifest.omitted.append("Engine counters unavailable.")
     }
 
-    if let release = releaseNotes() {
+    if let record {
+      let release = ReleaseNotes(
+        release: record.release, waiting: record.waiting, wentBack: record.wentBack)
       encoder.dateEncodingStrategy = .iso8601
       try write("release.json", encoder.encode(release))
     } else {
@@ -451,12 +454,13 @@ extension DiagnosticsBundle {
     let cpus: Int
     let memoryMiB: Int
     let dataSizeGiB: Int
+    let returnFreeSpace: Bool?
     let displayWidth: Int
     let displayHeight: Int
     let refreshRate: Int
   }
 
-  private func configuration() -> Configuration {
+  private func configuration(_ record: InstanceRecord?) -> Configuration {
     Configuration(
       mode: settings.mode.rawValue,
       executable: settings.engine(with: bundled).map {
@@ -467,6 +471,7 @@ extension DiagnosticsBundle {
       renderer: settings.rendererFolder(with: bundled).map { _ in "<renderer>" },
       runtime: runtime.map { _ in "<runtime>" },
       cpus: settings.cpus, memoryMiB: settings.memoryMiB, dataSizeGiB: settings.dataSizeGiB,
+      returnFreeSpace: record?.setting("features", as: InstanceFeatures.self)?.returnFreeSpace,
       displayWidth: settings.displayWidth, displayHeight: settings.displayHeight,
       refreshRate: settings.refreshRate)
   }
@@ -573,12 +578,12 @@ extension DiagnosticsBundle {
     let wentBack: InstanceRecord.WentBack?
   }
 
-  private func releaseNotes() -> ReleaseNotes? {
+  private func instanceRecord() -> InstanceRecord? {
     guard settings.mode == .managed, let instance,
       let data = Self.read(instance.appending(path: InstanceRecord.fileName))?.data,
       let record = InstanceRecord.decode(data), record.id == settings.selection?.id
     else { return nil }
-    return ReleaseNotes(release: record.release, waiting: record.waiting, wentBack: record.wentBack)
+    return record
   }
 }
 

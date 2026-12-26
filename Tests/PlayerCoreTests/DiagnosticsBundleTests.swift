@@ -383,7 +383,7 @@ struct DiagnosticsBundleTests {
       try files.createDirectory(at: notices, withIntermediateDirectories: true)
       let pin = String(repeating: "b", count: 40)
       try Data("[nizwar/avo at \(pin)]".utf8).write(to: notices.appending(path: "README.md"))
-      // The app's own record. Its name and settings are the person's and stay out.
+      // Only the space return setting goes into runtime.json.
       var record = InstanceRecord(id: selection.id, name: "private name")
       record.release = InstanceRecord.Release(
         version: "2026.12.1", sequence: 42, identity: hash,
@@ -391,6 +391,10 @@ struct DiagnosticsBundleTests {
           avbKeySha256: hash, fingerprint: "emulatte/player/player_arm64:17/TEST/1:user/release-keys",
           rollbackIndex: 7, securityPatch: .init(system: "2026-12-05", vendor: "2026-12-05", boot: "2026-12-05")))
       record.wentBack = .init(identity: "previous-update", version: "43", date: .now, automatic: true)
+      var features = InstanceFeatures()
+      features.returnFreeSpace = true
+      features.allowLocalNetwork = true
+      try record.set(features, for: "features")
       try record.set(["private"], for: "other")
       try record.write(in: instance)
       let disk = instance.appending(path: "userdata.img")
@@ -459,6 +463,11 @@ struct DiagnosticsBundleTests {
       #expect(try contents(folder, "engine.json").contains("developer"))
       #expect(try contents(folder, "engine.json").contains(pin))
       #expect(try contents(folder, "engine.json").contains("--data-size-gib"))
+      let runtime = try contents(folder, "runtime.json")
+      let configuration = try #require(JSONSerialization.jsonObject(with: Data(runtime.utf8)) as? [String: Any])
+      #expect(configuration["returnFreeSpace"] as? Bool == true)
+      #expect(!runtime.contains("allowLocalNetwork"))
+      #expect(!runtime.contains("private"))
       let release = try contents(folder, "release.json")
       #expect(release.contains(hash))
       #expect(release.contains("42"))
