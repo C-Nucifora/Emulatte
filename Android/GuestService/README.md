@@ -869,6 +869,7 @@ The code logs no text, description or value from any app. It logs the class name
 | Depth read | 100 | The later steps recurse to this depth. |
 | Unanswered call | 5 seconds, once per window | Android's own limit for one call to an app. The guest then stops asking for that window's views, sends what it has and tries again. |
 | Snapshot interval | 100 ms | Counted from the end of one to the start of the next. |
+| Repeated keyboard changes | 1 second | After this long without an accepted read, the next retry temporarily masks every field. Other controls remain usable. A slow app or socket can still delay delivery. |
 | Settling time | 500 ms | Android sends no event when an animation moves a view. Once events stop for this long, the guest reads the screen again without Android's cache. |
 | Idle check | 1 second | The longest time before a watch sees a closed connection, a lock or a removed display. Sharing is also checked just before each snapshot is sent. |
 | Service connection | 10 seconds | Then `unavailable`. |

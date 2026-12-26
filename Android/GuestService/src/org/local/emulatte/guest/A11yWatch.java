@@ -102,10 +102,10 @@ final class A11yWatch {
                     mBridge.clearCache();
                 }
                 A11yReader reader = new A11yReader(mBridge);
-                A11yRead read = new A11yRead(display);
+                A11yRead read = schedule.begin(display, SystemClock.elapsedRealtime());
                 A11yTree.Snapshot snapshot = reader.read(display, read);
                 if (snapshot == null) {
-                    schedule.editorChanged(SystemClock.elapsedRealtime());
+                    schedule.rejected(SystemClock.elapsedRealtime());
                 } else {
                     send(snapshot, read, work);
                 }

@@ -181,7 +181,7 @@ class GuestPackageTests(unittest.TestCase):
         reader = (source / "A11yReader.java").read_text()
         self.assertIn("return read.build(windows, mBridge.ids, mCut)", reader)
         watch = (source / "A11yWatch.java").read_text()
-        self.assertLess(watch.index("new A11yRead(display)"), watch.index("reader.read("))
+        self.assertLess(watch.index("schedule.begin(display,"), watch.index("reader.read("))
         self.assertLess(watch.index("!read.accept("), watch.index("A11yJson.snapshot("))
         self.assertLess(watch.index("!read.current()"), watch.index("A11yJson.announce("))
         bridge = (source / "A11yBridge.java").read_text()
