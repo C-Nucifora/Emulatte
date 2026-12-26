@@ -9,7 +9,7 @@ struct AccessibilityBudget {
   var spans = 105_000
   private var named = 90_000
   private var custom = 105_000
-  private var actionsToRead = 90_000 + 105_000
+  private static let commandBytes = 64
   private var textBytes = 6 << 20
   var truncated = false
 
@@ -36,25 +36,35 @@ struct AccessibilityBudget {
   ) throws -> [GuestAccessibilityAction] {
     var result: [GuestAccessibilityAction] = []
     var local = 60
-    // Count rejected entries too, but keep looking for a command of the other kind.
-    while !values.isAtEnd && actionsToRead > 0 && (custom > 0 || (local > 0 && named > 0)) {
-      actionsToRead -= 1
-      let action = try values.decode(GuestAccessibilityAction.self)
+    // The two kinds share a wire array. Once custom actions run out, skip
+    // their payloads but still look for named commands later in this node.
+    while !values.isAtEnd && (custom > 0 || (local > 0 && named > 0)) {
+      let action: GuestAccessibilityAction
+      if custom == 0 {
+        let item = try values.superDecoder()
+        guard let name = try? item.singleValueContainer().decode(String.self) else {
+          cut = true
+          continue
+        }
+        action = .named(name)
+      } else {
+        action = try values.decode(GuestAccessibilityAction.self)
+      }
       switch action {
       case .named(let name):
-        guard local > 0 && named > 0 else {
+        guard named > 0 else {
+          cut = true
+          continue
+        }
+        named -= 1
+        // A shortened identifier could invoke a different command.
+        guard local > 0, name.utf8.count <= Self.commandBytes else {
           cut = true
           continue
         }
         local -= 1
-        named -= 1
-        // A shortened name could invoke a different command.
-        if let name = text(name, cut: &cut, allowPrefix: false) { result.append(.named(name)) }
+        result.append(action)
       case .custom(let id, let label):
-        guard custom > 0 else {
-          cut = true
-          continue
-        }
         custom -= 1
         result.append(.custom(id: id, label: text(label, cut: &cut) ?? ""))
       }
