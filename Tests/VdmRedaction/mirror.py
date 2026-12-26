@@ -248,11 +248,34 @@ class Lab:
                                   "to a separate UID, so no code was posted")
             return self.measure(engine, display, "otp")
 
+    def post_shade(self):
+        # The OTP check just returned the SMS role, which carries POST_NOTIFICATIONS.
+        # Stop any previous instance so a retained ID 38 cannot satisfy the check.
+        self.shell("am", "force-stop", "--user", "0", SENSITIVE)
+        package = self.shell("dumpsys", "package", SENSITIVE)
+        grant = re.search(r"android.permission.POST_NOTIFICATIONS: granted=(true|false)", package)
+        print(f"shade POST_NOTIFICATIONS before grant={grant[1] if grant else 'unknown'}", flush=True)
+        self.shell("pm", "grant", "--user", "0", SENSITIVE, "android.permission.POST_NOTIFICATIONS")
+        self.launch(0, SENSITIVE + "/.Panel", "scene", "shade")
+        reply = self.shell("am", "broadcast", "--user", "0", "-a", SENSITIVE + ".SHADE", "-p", SENSITIVE)
+        require('result=-1, data="queued"' in reply,
+                f"Notification 38 was not queued. Check the Sensitive APK and grants. {reply.strip()}")
+        deadline = time.monotonic() + self.args.timeout
+        while time.monotonic() < deadline:
+            keys = self.shell("cmd", "notification", "list")
+            if any(key.startswith(f"0|{SENSITIVE}|38|null|") for key in keys.splitlines()):
+                print("shade notification 38 active", flush=True)
+                return
+            time.sleep(0.1)
+        ops = self.shell("cmd", "appops", "get", "--user", "0", SENSITIVE, "POST_NOTIFICATION")
+        raise ValueError("Notification 38 queued but absent from Android's active keys. "
+                         f"Check notification service rejection or SystemUI inflation. {ops.strip()}")
+
     def shade(self):
         folder = self.args.output / "shade"
         folder.mkdir()
         try:
-            self.launch(0, SENSITIVE + "/.Panel", "scene", "shade")
+            self.post_shade()
             self.shell("cmd", "statusbar", "expand-notifications")
             output = self.shell("am", "instrument", "-w", "-r", "--user", "0",
                                 "-e", "scene", "shade", "-e", "display", "0",

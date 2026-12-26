@@ -1,8 +1,10 @@
 package org.local.emulatte.mirror;
 
+import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.UiAutomation;
 import android.os.SystemClock;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
 
 /** Only return fixture labels, never other notification text. */
 final class Shade {
@@ -12,15 +14,24 @@ final class Shade {
     Shade(UiAutomation ui, long timeout) {
         mUi = ui;
         mTimeout = timeout;
+        AccessibilityServiceInfo info = ui.getServiceInfo();
+        info.flags |= AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
+        ui.setServiceInfo(info);
     }
 
     String await(String expected) {
         long end = SystemClock.elapsedRealtime() + mTimeout;
         String state;
         do {
-            AccessibilityNodeInfo root = mUi.getRootInActiveWindow();
-            boolean hidden = visible(root, "Lab public");
-            boolean original = visible(root, "Lab private");
+            // The active window may still be the app on the secondary display.
+            boolean hidden = false;
+            boolean original = false;
+            for (AccessibilityWindowInfo window : mUi.getWindows()) {
+                AccessibilityNodeInfo root = window.getRoot();
+                if (root == null || !"com.android.systemui".equals(root.getPackageName())) continue;
+                hidden |= visible(root, "Lab public");
+                original |= visible(root, "Lab private");
+            }
             state = hidden && original ? "both" : hidden ? "public" : original ? "private" : "missing";
             if (state.equals(expected)) break;
             SystemClock.sleep(100);

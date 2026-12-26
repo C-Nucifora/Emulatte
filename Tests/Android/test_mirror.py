@@ -244,15 +244,38 @@ index,image_ns,acquired_ns,label
                                     flush=True)
                 lab.shade.assert_called_once()
 
+    def test_regrant_after_sms_role_and_wait_for_exact_shade_key(self):
+        lab = mirror.Lab(SimpleNamespace(adb="guest", timeout=10))
+        lab.launch = mock.Mock()
+        key = "0|org.local.emulatte.sensitive|38|null|10178"
+        lab.shell = mock.Mock(side_effect=["", "android.permission.POST_NOTIFICATIONS: granted=false",
+            "", 'Broadcast completed: result=-1, data="queued"', key.replace("|38|", "|37|"), key])
+        with mock.patch("time.sleep"), mock.patch("builtins.print"):
+            lab.post_shade()
+        self.assertEqual(lab.shell.call_args_list[2], mock.call("pm", "grant", "--user", "0",
+                         mirror.SENSITIVE, "android.permission.POST_NOTIFICATIONS"))
+        self.assertEqual(lab.shell.call_args_list.count(mock.call("cmd", "notification", "list")), 2)
+        lab.launch.assert_called_once_with(0, mirror.SENSITIVE + "/.Panel", "scene", "shade")
+
+    def test_shade_post_denial_and_missing_active_record(self):
+        lab = mirror.Lab(SimpleNamespace(adb="guest", timeout=1))
+        lab.launch = mock.Mock()
+        for reply, message in [('result=0, data="shade channel blocked"', "channel blocked"),
+                               ('result=-1, data="queued"', "POST_NOTIFICATION: ignore")]:
+            lab.shell = mock.Mock(side_effect=["", "", "", reply, "POST_NOTIFICATION: ignore"])
+            with mock.patch("time.monotonic", side_effect=[0, 2]), mock.patch("builtins.print"), \
+                    self.assertRaisesRegex(ValueError, message):
+                lab.post_shade()
+
     def test_shade_collapses_after_failed_instrumentation(self):
         with tempfile.TemporaryDirectory() as tmp:
             lab = mirror.Lab(SimpleNamespace(output=Path(tmp), adb="guest", duration=2000, timeout=10))
-            lab.launch = mock.Mock()
+            lab.post_shade = mock.Mock()
             lab.shell = mock.Mock(side_effect=["", "INSTRUMENTATION_CODE: 0", ""])
             lab.fetch = mock.Mock()
             with self.assertRaises(ValueError):
                 lab.shade()
-            lab.launch.assert_called_once_with(0, mirror.SENSITIVE + "/.Panel", "scene", "shade")
+            lab.post_shade.assert_called_once_with()
             self.assertEqual(lab.shell.call_args_list[0], mock.call("cmd", "statusbar", "expand-notifications"))
             self.assertEqual(lab.shell.call_args_list[-1], mock.call("cmd", "statusbar", "collapse"))
             lab.fetch.assert_not_called()

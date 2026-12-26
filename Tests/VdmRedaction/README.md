@@ -224,7 +224,17 @@ test protected decoder buffers. A secure SurfaceView exercises the secure layer 
 ### Private notification on display 0
 
 With `--shade`, the fixture posts notification 38 with `VISIBILITY_PRIVATE` and an explicit
-public version. It needs no SMS role. The runner expands the shade on the unlocked system
+public version. It needs no SMS role. The [SMS grants][role-post] include
+[POST_NOTIFICATIONS][post]. After restoring the SMS role, the runner prints the current
+grant and grants it again to the lab package. The old run did not inspect this state.
+A denied grant, disabled notifications or blocked channel now has a separate error.
+The fixture reports whether it queued the post. The runner then checks the
+[active notification keys][active] for user 0, this package, ID 38 and a null tag.
+If the key never appears, check the reported app-op and notification service log.
+If it appears but the label is missing, inspect SystemUI and shade layout instead.
+Use matching builds of Sensitive and Mirror. Both fixtures changed.
+
+The runner expands the shade on the unlocked system
 display and collapses it on exit. The helper checks visible SystemUI text through UI automation
 before creation, while the protected mirror still exists and after release. It waits up to
 `--timeout` for each observation. Expect `Lab private`, `Lab public`, then `Lab private`.
@@ -247,7 +257,40 @@ Inspect those for exposed text. `unknown` means neither marker was recognised. C
 shade position, notification permission, clipping, styling and transitions. A missing or
 blank row cannot establish replacement. If interrupted, run `adb shell cmd statusbar collapse`.
 
+### What a late black frame means
+
+Session 6 saw one delivered yellow password frame before black on display 0.
+Session 5 saw none in 15 protected-scene runs on an app display. Neither result
+establishes a safe starting delay. The field was already visible when the mirror began.
+Android [tracks sensitive window tokens][tracked] before sharing and [registers a
+display listener][listener] that [applies the saved blocks][added] after display addition.
+The leading explanation is that the first composition beat that listener or its
+WindowManager update. A late [window token report][token] can look identical.
+The frame trace alone cannot distinguish them.
+
+The draft creates its actual mirror without a surface and checks a different private
+display for a global block. The test shows that Android changed state somewhere.
+It cannot establish which composition first hid every window on the source.
+Keep display 0 refused. Keep capture off in the product.
+
+| Startup option | Cost and limits |
+| --- | --- |
+| Discard early frames | For example, discarding 100 ms adds at least 100 ms to startup and loses about six images at 60 Hz or three at 30 Hz. There is no known upper bound on the delay. Queuing those images and releasing them later would still expose their pixels. |
+| Verify a sensitive test panel on the actual source | Prefer this for another trial. Before starting, require a fresh visible panel. Observe the panel black with an ordinary neighbour intact in the actual mirror, remove both and require a fresh post-removal frame before sending. This adds visible UI, window placement and cleanup, and at least two compositions after attaching the surface, about 33 ms at 60 Hz or 67 ms at 30 Hz plus scheduling. Refuse on timeout, wrong identity or missing evidence. It still cannot certify a different window's classification. |
+
+Neither method covers new windows mid-stream. A delayed recheck can discard a
+pending frame, never repair it. Each held 720 × 1280 frame costs 3,686,400 bytes
+and one frame interval of latency (about 33 ms at 30 fps). Without a compositor
+signal tying a specific frame to the window policy, a later clean observation cannot
+prove the earlier frame was safe. Use the transition lab below before choosing an
+implementation. No holdback or source panel has been added.
+
 ### What the SMS lookup means on Android 17
+
+Session 6 did post the code from the temporary SMS holder. The active record had
+`mSensitiveContent=false` both before and after mirroring, and the yellow panel
+remained visible. SMS eligibility alone does not imply classification. Treat codes
+as visible on this image.
 
 A phone without cellular service can still have a default SMS app. The [Cuttlefish phone][phone]
 [includes telephony][vendor] unless [disabled in the build][telephony-build]. Its [radio APEX][radio]
@@ -370,3 +413,14 @@ python3 -B -m unittest discover -s Tests/Android -p test_release.py
 [coordinator]: https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/packages/SystemUI/src/com/android/systemui/statusbar/notification/collection/coordinator/SensitiveContentCoordinator.kt#204
 [layout]: https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/packages/SystemUI/src/com/android/systemui/statusbar/notification/row/ExpandableNotificationRow.java#3803
 [inflate]: https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/packages/SystemUI/src/com/android/systemui/statusbar/notification/row/NotificationRowContentBinderImpl.kt#904
+
+## Change windows during an active capture
+
+The [transition lab](Transitions/README.md) tests newly sensitive windows, overlapping
+screen shares, source loss and cancellation against the draft guest stream. It requires
+a separate development guest update. The ordinary mirror tests above remain independent.
+
+[role-post]: https://android.googlesource.com/platform/packages/modules/Permission/+/refs/tags/android-17.0.0_r2/PermissionController/res/xml/roles.xml#377
+[post]: https://android.googlesource.com/platform/packages/modules/Permission/+/refs/tags/android-17.0.0_r2/PermissionController/res/xml/roles.xml#96
+[active]: https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/notification/NotificationShellCmd.java#353
+[tracked]: https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/SensitiveContentProtectionManagerService.java#642

@@ -8,6 +8,8 @@ import android.app.Service;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Rect;
 import android.os.Bundle;
@@ -49,7 +51,10 @@ public final class Panel extends Activity {
         if ("shade".equals(scene) && getDisplay().getDisplayId() == Display.DEFAULT_DISPLAY) {
             // Leave a drawn activity for am start -W until the runner closes the shade.
             setContentView(new FrameLayout(this));
-            postShade();
+            // The runner requests the post separately and reads the result before opening SystemUI.
+            registerReceiver(mPost, new IntentFilter(getPackageName() + ".SHADE"),
+                    "android.permission.DUMP", null, Context.RECEIVER_EXPORTED);
+            mRegistered = true;
             return;
         }
         if (getDisplay().getDisplayId() == Display.DEFAULT_DISPLAY
@@ -92,24 +97,50 @@ public final class Panel extends Activity {
                 .build());
     }
 
-    private void postShade() {
-        NotificationManager notifications = getSystemService(NotificationManager.class);
-        notifications.createNotificationChannel(new NotificationChannel(
-                "shade", "Lab shade", NotificationManager.IMPORTANCE_DEFAULT));
-        Notification replacement = shade("Lab public", Color.CYAN)
-                .setVisibility(Notification.VISIBILITY_PUBLIC).build();
-        notifications.notify(38, shade("Lab private", Color.MAGENTA)
-                .setVisibility(Notification.VISIBILITY_PRIVATE)
-                .setPublicVersion(replacement).build());
+    private boolean mRegistered;
+    private final BroadcastReceiver mPost = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            try {
+                String result = postShade();
+                setResult("queued".equals(result) ? RESULT_OK : RESULT_CANCELED, result, null);
+            } catch (RuntimeException error) {
+                setResult(RESULT_CANCELED, error.toString(), null);
+            }
+        }
+    };
+
+    @Override
+    protected void onDestroy() {
+        if (mRegistered) unregisterReceiver(mPost);
+        super.onDestroy();
     }
 
-    private Notification.Builder shade(String title, int colour) {
-        RemoteViews row = new RemoteViews(getPackageName(), R.layout.shade);
-        row.setTextViewText(R.id.title, title);
-        row.setInt(R.id.title, "setBackgroundColor", colour);
+    private String postShade() {
+        if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) return "POST_NOTIFICATIONS denied";
+        NotificationManager notifications = getSystemService(NotificationManager.class);
+        if (!notifications.areNotificationsEnabled()) return "app notifications disabled";
+        notifications.createNotificationChannel(new NotificationChannel(
+                "shade", "Lab shade", NotificationManager.IMPORTANCE_DEFAULT));
+        NotificationChannel channel = notifications.getNotificationChannel("shade");
+        if (channel == null) return "shade channel missing";
+        if (channel.getImportance() == NotificationManager.IMPORTANCE_NONE) {
+            return "shade channel blocked";
+        }
+        Notification replacement = shade("Lab public", R.layout.shade_public)
+                .setVisibility(Notification.VISIBILITY_PUBLIC).build();
+        notifications.notify(38, shade("Lab private", R.layout.shade)
+                .setVisibility(Notification.VISIBILITY_PRIVATE)
+                .setPublicVersion(replacement).build());
+        return "queued";
+    }
+
+    private Notification.Builder shade(String title, int layout) {
         return new Notification.Builder(this, "shade")
                 .setSmallIcon(android.R.drawable.ic_dialog_email)
                 .setContentTitle(title).setShowWhen(false)
-                .setCustomContentView(row).setCustomBigContentView(row.clone());
+                .setCustomContentView(new RemoteViews(getPackageName(), layout))
+                .setCustomBigContentView(new RemoteViews(getPackageName(), layout));
     }
 }
