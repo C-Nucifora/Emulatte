@@ -9,14 +9,19 @@ class Unavailable(Exception):
     """The driver could not read the whole observation this time."""
 
 
-def invoke(driver, env, *args):
+def invoke(driver, env, *args, reads=None):
     try:
-        return subprocess.check_output([driver, *map(str, args)], env=env, text=True,
-                                       timeout=30).strip()
+        value = subprocess.check_output([driver, *map(str, args)], env=env, text=True,
+                                        timeout=30).strip()
     except subprocess.CalledProcessError as error:
         if error.returncode == 75:
+            if reads is not None:
+                reads[args] = error.output.strip() if error.output else "unavailable"
             raise Unavailable(args) from error
         raise
+    if reads is not None:
+        reads[args] = value
+    return value
 
 
 def observe(wait, description, read, matches, *, before=None):
