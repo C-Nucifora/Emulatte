@@ -11,14 +11,14 @@ struct SurfaceBacklogTests {
     try mailbox.receive("ok")
     try mailbox.receive("paused")
     mailbox.end(.closed)
-    let next = try await bounded { await withCheckedContinuation { mailbox.take($0) } }
+    let next = try await bounded { await withCheckedContinuation { mailbox.take($0) } } // test-wait-ok The enclosing bounded call ends this.
     #expect(next == .success(nil))
   }
 
   @Test func aWaitingReaderReceivesTheDisconnectError() async throws {
     let mailbox = EventMailbox(command: "subscribe")
     let next = try await bounded {
-      await withCheckedContinuation { reader in
+      await withCheckedContinuation { reader in // test-wait-ok The enclosing bounded call ends this.
         mailbox.take(reader)
         mailbox.end(.disconnected)
       }
