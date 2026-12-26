@@ -365,7 +365,33 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     # reopens. AppKit includes that window in the later window count.
     move(center)
     tool("menu", manager, "Open Library")
-    wait("Library still selects Plum", lambda: hid("selected-app", manager, "Plum"))
+    wait("Library still selects Plum", lambda: selected("Plum"))
+    with measure("search"):
+        def search_focused():
+            item = focused_item()
+            return item if "AXSearchField" in item else None
+
+        def visible_apps():
+            return set(json.loads(tool("buttons", manager))) & {"Apple", "Berry", "Lime", "Plum"}
+
+        tap(3, "command")
+        wait("Command-F focused Search apps", search_focused)
+        for code in (123, 126, 124, 125):
+            tap(code)
+            if not search_focused() or not selected("Plum"):
+                raise RuntimeError(f"Arrow {code} escaped Search apps: {focused_item()}")
+        tap(37)  # l
+        tap(32)  # u
+        wait("Typing lu left only Plum", lambda: visible_apps() == {"Plum"})
+        tap(36)
+        # Send a second Find before clearing, since Return can end text editing.
+        # A launch would put Plum in front and take the next shortcut away.
+        tap(3, "command")
+        wait("Return left the library in front", lambda: search_focused() and selected("Plum"))
+        tap(0, "command")
+        tap(51)
+        wait("Clearing search restored the grid", lambda: len(visible_apps()) == 4 and selected("Plum"))
+
     tool("command", manager, "File", "Uninstall…")
 
     def confirming():

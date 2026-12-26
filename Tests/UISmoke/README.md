@@ -226,7 +226,10 @@ from one trace, including input on the wrong display.
 * On the second boot, Apple and Berry are in Games. Lime and Plum are in
   Other. Up and Down cross the heading. Tab leaves the last tile and returns
   to the first. Return opens Plum at the end of the second row.
-  When it opens the library again, it chooses **File > Uninstall…**. Space
+* In **Search apps**, the arrow keys leave Plum selected. Typing **lu**
+  leaves only Plum visible. Return leaves the library in front, and clearing
+  the search restores all four tiles.
+* The driver chooses **File > Uninstall…**. Space
   followed by Escape must leave the library open without opening Android System.
 
 One driver posts the keys, mouse events and scrolls through the same HID
