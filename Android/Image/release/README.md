@@ -69,7 +69,7 @@ Before signing, the tool removes three Cuttlefish services from the init scripts
 
 The six that stay are AOSP's. `base_system.mk` lists the first five for every build variant.
 
-Release images no longer send all Android logs to the Mac. App logs can contain private data. To include recent messages in a report, use [Collect Diagnostics](../../../Docs/Privacy.md#diagnostics). The engine tracks [boot milestones](../README.md#boot-milestones) on the kernel console.
+Release images no longer send all Android logs to the Mac. App logs can contain private data. To include recent messages in a report, use [Help > Collect Diagnostics…](../../../Docs/Privacy.md#diagnostics). The engine tracks [boot milestones](../README.md#boot-milestones) on the kernel console.
 
 Use an engine that lists `updates-in-place` in `avo-vmm --features`. Some older engines waited for the first log byte before raising [rollback indexes](#rollback-indexes) or asking Android to shut down on `SIGTERM`. They never get that byte from a release image.
 
