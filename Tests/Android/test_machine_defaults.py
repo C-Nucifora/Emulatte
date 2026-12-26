@@ -14,6 +14,7 @@ HEAP = ("heapstartsize", "heapgrowthlimit", "heapsize", "heaptargetutilization",
         "heapminfree", "heapmaxfree")
 DEFAULT = ("8m", "192m", "512m", "0.6", "8m", "16m")
 LARGE = ("16m", "256m", "512m", "0.5", "8m", "32m")
+GAME_RATE = "ro.surface_flinger.game_default_frame_rate_override"
 RULES = "system_ext/etc/init/init.emulatte-heap.rc"
 
 
@@ -24,11 +25,17 @@ class MachineDefaults(unittest.TestCase):
         if root := os.environ.get("EMULATTE_IMAGE_FS"):
             fs = Path(root)
             cls.rules = (fs / RULES).read_text()
+            system = (fs / "system/system/build.prop").read_text()
             vendor = (fs / "vendor/build.prop").read_text()
+            product = (fs / "product/etc/build.prop").read_text()
         else:
             source, = (f["source"] for f in data["files"] if f["destination"] == RULES)
             cls.rules = source.read_text()
-            vendor = payload.properties("", data["properties"]["vendor"])
+            # CI 17174557 ships the same assignment on system and vendor.
+            system = f"{GAME_RATE}=60\n"
+            vendor = payload.properties(system, data["properties"]["vendor"])
+            product = payload.properties("", data["properties"]["product"])
+        cls.partitions = (system, vendor, product)
         cls.defaults = dict(re.findall(r"^dalvik\.vm\.(heap\w+)=(\S+)$", vendor, re.M))
 
     def test_every_whole_size_has_one_early_trigger(self):
@@ -54,3 +61,9 @@ class MachineDefaults(unittest.TestCase):
                 if f"on early-init && property:ro.boot.ddr_size={size}" in self.rules.splitlines():
                     values.update(overrides)
                 self.assertEqual(values, dict(zip(HEAP, expected)))
+
+    def test_product_wins_over_both_stock_game_rates(self):
+        # init loads product last, before publishing even the read-only properties.
+        rates = [[line for line in text.splitlines() if line.startswith(GAME_RATE + "=")]
+                 for text in self.partitions]
+        self.assertEqual(rates, [[f"{GAME_RATE}=60"], [f"{GAME_RATE}=60"], [f"{GAME_RATE}=0"]])
