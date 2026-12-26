@@ -6,6 +6,39 @@ import Testing
 
 @Suite("Installer recovery")
 struct InstallResultTests {
+  @Test func oneRaisePerAttemptEvenIfTheWindowCloses() {
+    var wait = InstallWait()
+    wait.windowVisible(false)
+    #expect(wait.message == nil)
+    let first = wait.begin(confirmedPrompt: true)
+    #expect(first)
+    let question = wait.message
+    #expect(question?.contains("confirm the installation") == true)
+    wait.windowVisible(false)
+    #expect(wait.message?.contains("Reopen Android System") == true)
+    let closed = wait.begin(confirmedPrompt: true)
+    #expect(!closed)
+    wait.windowVisible(true)
+    #expect(wait.message == question)
+    let reopened = wait.begin(confirmedPrompt: true)
+    #expect(!reopened)
+
+    var retry = InstallWait()
+    #expect(retry.id != wait.id)
+    let legacy = retry.begin(confirmedPrompt: false)
+    #expect(legacy)
+    #expect(retry.message?.hasPrefix("Check the Android System window") == true)
+  }
+
+  @Test func distinguishesRefusalFromAnUncertainOutcome() {
+    #expect(InstallResult.locked.message?.hasPrefix("Unlock Android") == true)
+    #expect(!InstallResult.locked.needsCheck)
+    #expect(InstallResult.declined.message == "Installation was cancelled in Android.")
+    #expect(!InstallResult.declined.needsCheck)
+    #expect(InstallResult.cancelled.needsCheck)
+    #expect(InstallResult.interrupted.needsCheck)
+  }
+
   private func inspectedItems(_ urls: [URL]) throws -> [PackageItem] {
     try PackageArchive.inspectBatch(urls).map { url, result in
       _ = try result.get()
