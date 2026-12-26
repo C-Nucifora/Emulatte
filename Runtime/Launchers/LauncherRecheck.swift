@@ -1,13 +1,13 @@
 import Foundation
 
 /// Give Android time to finish an update before confirming a missing launcher.
-/// A paused guest makes no progress. Only a running guest can supply the second list.
+/// Neither a paused guest nor a sleeping Mac can finish the update.
 @MainActor
 public final class LauncherRecheck {
   private let session: UUID
   private let missing: Set<String>
   private var remaining: Duration = .seconds(15)
-  private var timer: (id: UUID, deadline: ContinuousClock.Instant, task: Task<Void, Never>)?
+  private var timer: (id: UUID, deadline: SuspendingClock.Instant, task: Task<Void, Never>)?
   public private(set) var confirming = false
 
   public init(session: UUID, missing: Set<String>) {
@@ -18,7 +18,7 @@ public final class LauncherRecheck {
   deinit { timer?.task.cancel() }
 
   /// The caller cancels a confirmation already in flight before pausing it.
-  public func pause(at now: ContinuousClock.Instant = .now) {
+  public func pause(at now: SuspendingClock.Instant = .now) {
     if let timer {
       timer.task.cancel()
       remaining = max(.zero, now.duration(to: timer.deadline))
@@ -31,9 +31,9 @@ public final class LauncherRecheck {
   @discardableResult
   public func resume(
     runningSession: @escaping @MainActor () -> UUID?,
-    now: ContinuousClock.Instant = .now,
-    sleep: @escaping @MainActor (ContinuousClock.Instant) async throws -> Void = {
-      try await Task.sleep(until: $0, clock: .continuous)
+    now: SuspendingClock.Instant = .now,
+    sleep: @escaping @MainActor (SuspendingClock.Instant) async throws -> Void = {
+      try await Task.sleep(until: $0, clock: .suspending)
     },
     confirm: @escaping @MainActor (Set<String>) -> Void
   ) -> Task<Void, Never>? {

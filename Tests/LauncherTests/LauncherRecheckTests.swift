@@ -6,7 +6,40 @@ import Testing
 @Suite("Launcher removal after a pause")
 struct LauncherRecheckTests {
   private let id = UUID()
-  private let start = ContinuousClock.now
+  private let start = SuspendingClock.now
+
+  @Test func anHourOfMacSleepDoesNotConfirmAnUninstall() async throws {
+    let check = LauncherRecheck(session: id, missing: ["notes"])
+    let (ticks, clock) = AsyncStream.makeStream(of: SuspendingClock.Instant.self)
+    let (waiting, signal) = AsyncStream.makeStream(of: Duration.self)
+    var remaining = waiting.makeAsyncIterator()
+    var requests = 0
+    let timer = check.resume(
+      runningSession: { id }, now: start,
+      sleep: { deadline in
+        defer { signal.finish() }
+        for await now in ticks {
+          if now >= deadline { return }
+          signal.yield(now.duration(to: deadline))
+        }
+        Issue.record("The timer still needed time after 15 waking seconds")
+      },
+      confirm: { _ in requests += 1 })
+    let task = try #require(timer)
+
+    func tick(elapsed: Duration, asleep: Duration = .zero) {
+      clock.yield(start + (elapsed - asleep))
+    }
+    tick(elapsed: .seconds(5))
+    #expect(await remaining.next() == .seconds(10))
+    tick(elapsed: .seconds(3605), asleep: .seconds(3600))
+    #expect(await remaining.next() == .seconds(10))
+    #expect(requests == 0)
+    tick(elapsed: .seconds(3615), asleep: .seconds(3600))
+    clock.finish()
+    await task.value
+    #expect(requests == 1)
+  }
 
   @Test func removalNeedsTwoListsAndFifteenRunningSeconds() async {
     var ledger = LauncherLedger()
