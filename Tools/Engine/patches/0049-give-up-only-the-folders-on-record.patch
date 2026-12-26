@@ -1,0 +1,1322 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Sat, 26 Dec 2026 16:51:14 +1000
+Subject: [PATCH] give up only the folders on record
+
+---
+ engine/hvf/vmm/src/instance.rs               | 489 ++++++++++++++++---
+ engine/hvf/vmm/src/instance/tests.rs         |  62 ++-
+ engine/hvf/vmm/src/instance/tests/updates.rs | 333 ++++++++++++-
+ 3 files changed, 790 insertions(+), 94 deletions(-)
+
+diff --git a/engine/hvf/vmm/src/instance.rs b/engine/hvf/vmm/src/instance.rs
+index a593dae6304bdd5911026b518b18dd9d3db9eb99..af0f81357744cb24040bf601b2196baad594a981 100644
+--- a/engine/hvf/vmm/src/instance.rs
++++ b/engine/hvf/vmm/src/instance.rs
+@@ -42,8 +42,10 @@ use std::sync::{Arc, Mutex};
+ 
+ const MANIFEST: &str = "instance.manifest";
+ const MANIFEST_MAX: u64 = 64 << 10;
+-/// The version of this layout, in the manifest's first line.
+-const LAYOUT: u32 = 1;
++/// The version of this layout, in the manifest's first line. 2 says which
++/// folder each number is. A manifest of 1 is read, and written as 2 from the
++/// next start on.
++const LAYOUT: u32 = 2;
+ const STARTED: &str = "started";
+ 
+ /// What a release brings. The engine never writes these again.
+@@ -137,12 +139,22 @@ impl Ready {
+ 
+ #[derive(Clone, Debug, Default, PartialEq, Eq)]
+ struct Manifest {
++    /// Read from layout 1, which knows no folder by anything but its name.
++    old: bool,
+     /// The highest folder number so far, so that none comes back.
+     last: u32,
++    /// The instance's own folder, by its inode, when `inodes` was last true.
++    /// A copy or a restore of the whole instance has another, and all its
++    /// folders have new ones.
++    folder: Option<u64>,
+     /// Folders the engine may remove: one it has not finished, and one that
+     /// is going away.
+     making: Option<u32>,
+     dropping: Option<u32>,
++    /// Which folder each number is: its inode, from when the engine made the
++    /// folder or first took it as it was. A name can lead to another folder
++    /// by now, and the engine empties and removes only the one it recorded.
++    inodes: BTreeMap<u32, u64>,
+     /// None before the first start is through.
+     ready: Option<Ready>,
+ }
+@@ -239,6 +251,10 @@ impl Found {
+         self.kind == libc::S_IFDIR
+     }
+ 
++    fn inode(&self) -> u64 {
++        self.place.1
++    }
++
+     fn is_file(&self) -> bool {
+         self.kind == libc::S_IFREG
+     }
+@@ -279,9 +295,17 @@ fn real_folder(e: io::Error) -> io::Error {
+ 
+ impl Folder {
+     /// The one use of an instance's path. Its last name has to be the folder
+-    /// and no link to one.
++    /// and no link to one. That name is looked up alone, in the folder above:
++    /// with a slash or a dot after it the system would follow a link.
+     pub fn open(path: &Path) -> io::Result<Folder> {
+-        Folder::open_at(libc::AT_FDCWD, &CString::new(path.as_os_str().as_bytes())?, libc::O_NOFOLLOW)
++        match (path.parent(), path.file_name()) {
++            (Some(above), Some(name)) => {
++                let above = Folder::open_given(if above.as_os_str().is_empty() { Path::new(".") } else { above })?;
++                Folder::open_at(above.fd(), &one_name(name)?, libc::O_NOFOLLOW)
++            }
++            // The root, or the folder above this one. Neither is a link.
++            _ => Folder::open_given(path),
++        }
+     }
+ 
+     /// A folder that somebody gives us to read from, which may be a link.
+@@ -301,6 +325,29 @@ impl Folder {
+         self.0.as_raw_fd()
+     }
+ 
++    /// Which folder this is on its volume, for as long as it is open.
++    fn inode(&self) -> io::Result<u64> {
++        Ok(self.0.metadata()?.ino())
++    }
++
++    /// Whether `other` is this folder or anywhere inside it. Looked up from
++    /// `other` towards the root, one open folder at a time.
++    pub fn holds(&self, other: &Folder) -> io::Result<bool> {
++        let place = |folder: &Folder| folder.0.metadata().map(|found| (found.dev(), found.ino()));
++        let (own, mut at) = (place(self)?, Folder::open_at(other.fd(), c".", 0)?);
++        loop {
++            let here = place(&at)?;
++            if here == own {
++                return Ok(true);
++            }
++            let above = Folder::open_at(at.fd(), c"..", 0)?;
++            if place(&above)? == here {
++                return Ok(false);
++            }
++            at = above;
++        }
++    }
++
+     /// A folder in this one. None if nothing has the name.
+     pub fn sub(&self, name: impl AsRef<OsStr>) -> io::Result<Option<Folder>> {
+         match Folder::open_at(self.fd(), &one_name(name.as_ref())?, libc::O_NOFOLLOW) {
+@@ -363,15 +410,34 @@ impl Folder {
+         Ok(file)
+     }
+ 
+-    /// A small file that is whole or not there: written beside its name, and
+-    /// then renamed.
++    /// A small file that is whole or not there: written under a name that
++    /// nothing else has, and then renamed. Nothing is removed to make room.
+     pub fn put(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
+-        let partial = format!(".{name}");
+-        if self.found(&partial)?.is_some() {
+-            self.remove(&partial)?;
++        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
++        let (mut file, partial) = loop {
++            let partial = format!(".{name}.{}.{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
++            match self.create(&partial) {
++                Ok(file) => break (file, partial),
++                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
++                Err(e) => return Err(e),
++            }
++        };
++        let written = file.write_all(bytes).and_then(|()| self.rename(&partial, name));
++        if written.is_err() {
++            // Its own file, made a moment ago under a name that was free.
++            let _ = self.remove(&partial);
++        }
++        written
++    }
++
++    /// Removes a socket that an earlier engine left under `name`. Anything
++    /// else there is not the engine's, and stays.
++    pub fn remove_socket(&self, name: &str) -> io::Result<()> {
++        match self.found(name)? {
++            None => Ok(()),
++            Some(found) if found.kind == libc::S_IFSOCK => self.remove(name),
++            Some(_) => Err(io::Error::other(format!("{name} is in the way, and is no socket of an engine's"))),
+         }
+-        self.create(&partial)?.write_all(bytes)?;
+-        self.rename(&partial, name)
+     }
+ 
+     /// What has `name` here, without following a link.
+@@ -440,7 +506,7 @@ impl Folder {
+     /// folder with anything in it stays in any case.
+     fn remove_folder(&self, name: &str, folder: &Folder) -> io::Result<()> {
+         if !self.found(name)?.is_some_and(|found| folder.is(&found).unwrap_or(false)) {
+-            return Err(io::Error::other(format!("{name} is another folder than it was")));
++            return Err(io::Error::other(format!("{name} is another folder than it was. It stays")));
+         }
+         let name = one_name(name.as_ref())?;
+         // SAFETY: a C string.
+@@ -454,12 +520,55 @@ impl Folder {
+         done(unsafe { libc::renameat(self.fd(), from.as_ptr(), self.fd(), to.as_ptr()) }).map(drop)
+     }
+ 
+-    /// A new folder here, for this account alone.
+-    fn make(&self, name: &str) -> io::Result<Folder> {
+-        let c_name = one_name(name.as_ref())?;
+-        // SAFETY: a C string.
+-        done(unsafe { libc::mkdirat(self.fd(), c_name.as_ptr(), 0o700) })?;
+-        self.sub(name)?.ok_or_else(|| io::Error::other(format!("{name} is gone")))
++    /// A new folder here, for this account alone, open. A name that is taken
++    /// is an error, and what has it stays.
++    ///
++    /// The call that makes a folder does not say which folder it made, and
++    /// by the time its name is looked up, something else can have that. So
++    /// the folder is made under a name of its own that nobody knows, opened
++    /// there, and then given its name by a rename that replaces nothing.
++    /// What comes back is the folder that was made, whatever has its name
++    /// afterwards.
++    fn make(&self, name: impl AsRef<OsStr>) -> io::Result<Folder> {
++        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
++        let (to, c_name) = (name.as_ref(), one_name(name.as_ref())?);
++        // The clock is not a secret. It keeps two engines' names apart, and
++        // a name that is taken all the same is only tried again.
++        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_nanos());
++        let (new, c_new) = loop {
++            let new = format!(".new-{}-{now:x}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
++            let c_new = one_name(new.as_ref())?;
++            // SAFETY: a C string.
++            match done(unsafe { libc::mkdirat(self.fd(), c_new.as_ptr(), 0o700) }) {
++                Ok(_) => break (new, c_new),
++                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
++                Err(e) => return Err(e),
++            }
++        };
++        let made = self.sub(&new)?.filter(|folder| folder.names().is_ok_and(|names| names.is_empty()));
++        let Some(folder) = made else { return Err(io::Error::other(format!("{new} is another folder than the one just made"))) };
++        // SAFETY: two C strings. Neither call replaces what has the name.
++        #[cfg(target_os = "macos")]
++        let named = done(unsafe { libc::renameatx_np(self.fd(), c_new.as_ptr(), self.fd(), c_name.as_ptr(), libc::RENAME_EXCL) });
++        #[cfg(not(target_os = "macos"))]
++        let named = done(unsafe { libc::renameat2(self.fd(), c_new.as_ptr(), self.fd(), c_name.as_ptr(), libc::RENAME_NOREPLACE) });
++        // A volume that has no such rename. Then the name has to be free a
++        // moment before, and the plain rename takes the place of nothing but
++        // an empty folder: it fails on one that holds anything.
++        let named = match named {
++            Err(e) if matches!(e.raw_os_error(), Some(libc::ENOTSUP | libc::EINVAL)) => match self.found(to)? {
++                // SAFETY: two C strings.
++                None => done(unsafe { libc::renameat(self.fd(), c_new.as_ptr(), self.fd(), c_name.as_ptr()) }),
++                Some(_) => Err(io::Error::from_raw_os_error(libc::EEXIST)),
++            },
++            named => named,
++        };
++        if let Err(e) = named {
++            // Its own folder, empty, under the name it was made with.
++            let _ = self.remove_folder(&new, &folder);
++            return Err(io::Error::new(e.kind(), format!("{}: {e}", to.to_string_lossy())));
++        }
++        Ok(folder)
+     }
+ 
+     fn sync(&self) -> io::Result<()> {
+@@ -483,19 +592,60 @@ impl Folder {
+     }
+ }
+ 
+-/// Makes `path` if it is not there, then checks that only this account can
+-/// open it, and gives it open.
++/// Opens `path`, or makes it if nothing is there, then checks that only this
++/// account can open it. What it makes it has open from the moment it is made,
++/// and takes only while the path still leads to that folder: a restore can
++/// put another one there at any moment.
+ pub fn private_directory(path: &Path) -> io::Result<Folder> {
+-    fs::DirBuilder::new().recursive(true).mode(0o700).create(path)?;
+-    #[cfg(test)]
+-    if let Some(after) = tests::CREATED.take() {
+-        after();
+-    }
+-    let folder = Folder::open(path).map_err(real_folder)?;
++    let folder = match Folder::open(path) {
++        Err(e) if e.kind() == io::ErrorKind::NotFound => {
++            let (Some(above), Some(name)) = (path.parent(), path.file_name()) else { return Err(e) };
++            let above = if above.as_os_str().is_empty() { Path::new(".") } else { above };
++            fs::DirBuilder::new().recursive(true).mode(0o700).create(above)?;
++            let above = Folder::open_given(above)?;
++            match above.make(name) {
++                // Somebody else made it meanwhile. Then it was there.
++                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Folder::open(path).map_err(real_folder)?,
++                Err(e) => return Err(e),
++                Ok(made) => {
++                    #[cfg(test)]
++                    if let Some(after) = tests::CREATED.take() {
++                        after();
++                    }
++                    if !above.found(name)?.is_some_and(|found| made.is(&found).unwrap_or(false)) {
++                        return Err(io::Error::other("another folder took its place while it was made. Nothing was written there"));
++                    }
++                    made
++                }
++            }
++        }
++        opened => opened.map_err(real_folder)?,
++    };
+     folder.check_private()?;
+     Ok(folder)
+ }
+ 
++/// The folder for the engine's sockets, open from the start to the end.
++static RUNTIME: std::sync::OnceLock<Folder> = std::sync::OnceLock::new();
++
++/// Keeps the runtime folder open. A socket is made by its path, because no
++/// call takes a folder for that, so this folder is never an instance's.
++pub fn hold_runtime(folder: Folder) -> &'static Folder {
++    RUNTIME.get_or_init(|| folder)
++}
++
++/// Makes room for a socket at `path`: a socket that an earlier engine left
++/// there goes, through the runtime folder that is open. Anything else under
++/// the name is not the engine's, and is an error.
++pub fn stale_socket(path: &Path) -> io::Result<()> {
++    let name = path.file_name().and_then(OsStr::to_str).ok_or_else(|| io::Error::other("a socket needs a name"))?;
++    match RUNTIME.get() {
++        Some(runtime) => runtime.remove_socket(name),
++        // A test's socket, in a folder of its own.
++        None => Folder::open_given(path.parent().filter(|above| !above.as_os_str().is_empty()).unwrap_or(Path::new(".")))?.remove_socket(name),
++    }
++}
++
+ /// The name of a release's folder in the instance.
+ fn disks(number: u32) -> String {
+     format!("disks-{number}")
+@@ -565,9 +715,16 @@ impl Release {
+ }
+ 
+ impl Manifest {
++    /// The folders it gives up, each with the inode the engine recorded for
++    /// it, and whether it is the one that was being made.
++    fn going(&self) -> impl Iterator<Item = (u32, Option<u64>, bool)> + use<'_> {
++        let both = [(self.making, true), (self.dropping, false)];
++        both.into_iter().filter_map(|(number, making)| number.map(|number| (number, self.inodes.get(&number).copied(), making)))
++    }
++
+     /// One item on a line, and a sum over all of them.
+     fn text(&self) -> String {
+-        let mut text = format!("emulatte-instance {LAYOUT}\n");
++        let mut text = format!("emulatte-instance {}\n", if self.old { 1 } else { LAYOUT });
+         let mut line = |line: String| writeln!(text, "{line}").unwrap();
+         line(match &self.ready {
+             None => "state new".into(),
+@@ -575,11 +732,17 @@ impl Manifest {
+             Some(Ready { waiting: Some(waiting), .. }) => format!("state pending {}", waiting.attempts),
+         });
+         line(format!("last {}", self.last));
++        if let Some(folder) = self.folder {
++            line(format!("folder {folder}"));
++        }
+         for (name, number) in [("making", self.making), ("dropping", self.dropping)] {
+             if let Some(number) = number {
+                 line(format!("{name} {number}"));
+             }
+         }
++        for (number, inode) in &self.inodes {
++            line(format!("inode {number} {inode}"));
++        }
+         if let Some(ready) = &self.ready {
+             let Ready { current, waiting, boot, sizes, rollback } = ready;
+             line(format!("current {}", current.number));
+@@ -612,7 +775,10 @@ impl Manifest {
+         }
+         // What this engine would write itself, or nothing: that covers the
+         // sum, the order, and every line it does not know.
+-        Ok(Manifest::read(text).filter(|manifest| manifest.text() == text))
++        // Layout 1 knows a folder by its name alone.
++        let old = version == Some(1);
++        let fits = |manifest: &Manifest| !old || manifest.folder.is_none() && manifest.inodes.is_empty();
++        Ok(Manifest::read(text).filter(fits).map(|manifest| Manifest { old, ..manifest }).filter(|manifest| manifest.text() == text))
+     }
+ 
+     fn read(text: &str) -> Option<Manifest> {
+@@ -626,6 +792,8 @@ impl Manifest {
+                 ["state", word] => state = Some(word),
+                 ["state", "pending", count] => (state, attempts) = (Some("pending"), Some(count.parse().ok()?)),
+                 ["last", number] => manifest.last = number.parse().ok()?,
++                ["folder", inode] => manifest.folder = Some(inode.parse().ok()?),
++                ["inode", number, inode] => _ = manifest.inodes.insert(number.parse().ok()?, inode.parse().ok()?),
+                 ["making", number] => manifest.making = Some(number.parse().ok()?),
+                 ["dropping", number] => manifest.dropping = Some(number.parse().ok()?),
+                 ["current", number] => current = Some(number.parse::<u32>().ok()?),
+@@ -651,7 +819,8 @@ impl Manifest {
+         let ready = manifest.ready.iter().flat_map(Ready::releases).map(|release| release.number);
+         let named: Vec<u32> = [manifest.making, manifest.dropping].into_iter().flatten().chain(ready).collect();
+         let sound = named.iter().all(|number| (1..=manifest.last).contains(number)) && (1..named.len()).all(|at| !named[..at].contains(&named[at]));
+-        sound.then_some(manifest)
++        // An inode is of a folder that the manifest names.
++        (sound && manifest.inodes.keys().all(|number| named.contains(number))).then_some(manifest)
+     }
+ 
+     /// Whole or not at all: a synced copy, one rename, and the folder synced.
+@@ -766,10 +935,22 @@ fn judge(instance: &Folder, text: Option<&[u8]>) -> io::Result<Look> {
+         Ok(Ok(Some(manifest))) => manifest,
+         _ => return Ok(Look::Damaged("manifest")),
+     };
+-    if let Some(ready) = &manifest.ready
+-        && !whole(instance, ready)?
+-    {
+-        return Ok(Look::Damaged("disks"));
++    if let Some(ready) = &manifest.ready {
++        if !whole(instance, ready)? {
++            return Ok(Look::Damaged("disks"));
++        }
++        // While the instance's own folder is the one that was recorded, so is
++        // each release's. A copy or a restore of the whole instance has new
++        // folders throughout, and the next start takes those as they are.
++        let own = instance.0.metadata()?;
++        if manifest.folder == Some(own.ino()) {
++            for release in ready.releases() {
++                let now = instance.found(disks(release.number))?.map(|found| found.place);
++                if manifest.inodes.get(&release.number).is_some_and(|inode| now != Some((own.dev(), *inode))) {
++                    return Ok(Look::Damaged("replaced-disks"));
++                }
++            }
++        }
+     }
+     for number in there {
+         let removable = manifest.making == Some(number) || manifest.dropping == Some(number);
+@@ -781,9 +962,53 @@ fn judge(instance: &Folder, text: Option<&[u8]>) -> io::Result<Look> {
+             return Ok(Look::Damaged("unknown-disks"));
+         }
+     }
++    if leftover(instance, &manifest)? {
++        return Ok(Look::Damaged("leftover-disks"));
++    }
+     Ok(Look::Manifest(manifest))
+ }
+ 
++/// What has the name of a folder that the manifest gives up.
++enum Going {
++    Gone,
++    /// The folder that the engine recorded, open.
++    Ours(Folder),
++    /// Something else. It is not the engine's to touch.
++    Other,
++}
++
++/// Opens such a folder, through no link, if it is the one with the inode that
++/// the engine recorded, on the instance's own volume. A folder that was named
++/// before it was made has no inode on record if the engine ended in between,
++/// or if something else took the name first. Then only an empty one counts:
++/// removing that loses nothing.
++fn going(instance: &Folder, number: u32, recorded: Option<u64>, making: bool) -> io::Result<Going> {
++    let folder = match instance.sub(disks(number)) {
++        Ok(None) => return Ok(Going::Gone),
++        Ok(Some(folder)) => folder,
++        Err(e) if no_folder(&e) => return Ok(Going::Other),
++        Err(e) => return Err(e),
++    };
++    let found = folder.0.metadata()?;
++    let ours = found.dev() == instance.0.metadata()?.dev()
++        && match recorded {
++            Some(inode) => found.ino() == inode,
++            None => making && folder.names()?.is_empty(),
++        };
++    Ok(if ours { Going::Ours(folder) } else { Going::Other })
++}
++
++/// Whether a folder that the manifest gives up is still there as something
++/// else than the engine recorded. It stays until a person has looked at it.
++fn leftover(instance: &Folder, manifest: &Manifest) -> io::Result<bool> {
++    for (number, recorded, making) in manifest.going() {
++        if matches!(going(instance, number, recorded, making)?, Going::Other) {
++            return Ok(true);
++        }
++    }
++    Ok(false)
++}
++
+ /// Reads the instance without its lock. An engine may change it meanwhile, so
+ /// a finding only counts if the manifest is the same afterwards.
+ fn look(instance: &Folder) -> io::Result<Look> {
+@@ -809,7 +1034,11 @@ fn settled<T>(mut read: impl FnMut() -> io::Result<Option<Vec<u8>>>, mut judge:
+ /// that waits. Every doubt says that it may have: whoever hears yes here can
+ /// throw them away without asking anybody.
+ fn unstarted(instance: &Folder, ready: &Ready) -> bool {
+-    let Ok(Some(folder)) = release(instance, ready.current.number) else { return false };
++    matches!(release(instance, ready.current.number), Ok(Some(folder)) if unused(&folder, ready))
++}
++
++/// The same of the current disks' folder, open.
++fn unused(folder: &Folder, ready: &Ready) -> bool {
+     ready.waiting.as_ref().is_some_and(|waiting| waiting.attempts == 0)
+         && matches!(folder.found(STARTED), Ok(None))
+         // The mark is missing from a folder that is there, and not with it.
+@@ -863,7 +1092,10 @@ fn taken(file: &File) -> bool {
+ /// locked. The question takes the instance from nobody for longer than a
+ /// moment, and makes no file.
+ fn held(instance: &Folder) -> bool {
+-    taken(&instance.0) || instance.open_file("vm.lock", libc::O_RDONLY | O_CLOFORK).is_ok_and(|file| taken(&file))
++    // Whatever file is there, also one with a second name: an engine from
++    // before the folder's lock may hold just that.
++    let lock = instance.open_any("vm.lock", libc::O_RDONLY | O_CLOFORK);
++    taken(&instance.0) || lock.is_ok_and(|file| file.metadata().is_ok_and(|found| found.is_file()) && taken(&file))
+ }
+ 
+ /// What `avo-vmm state` prints. Changes nothing and waits for nobody.
+@@ -946,6 +1178,41 @@ fn lock(instance: &Folder) -> Result<File, Problem> {
+     Ok(file)
+ }
+ 
++/// Takes the instance's folders as they are, once: for a manifest from an
++/// engine that recorded none, and for an instance that was copied or restored
++/// as a whole, where every folder is a new one. What the manifest gives up
++/// keeps no record through that. Nobody can say any more whether such a
++/// folder is the instance's, so it stays.
++fn adopt(instance: &Folder, manifest: &mut Manifest) -> io::Result<()> {
++    let own = instance.inode()?;
++    if !manifest.old && manifest.folder == Some(own) {
++        return Ok(());
++    }
++    let written = manifest.ready.is_some() || manifest.last > 0;
++    (manifest.old, manifest.folder) = (false, Some(own));
++    manifest.inodes.clear();
++    let releases: Vec<u32> = manifest.ready.iter().flat_map(Ready::releases).map(|release| release.number).collect();
++    for number in releases {
++        if let Some(found) = instance.found(disks(number))? {
++            manifest.inodes.insert(number, found.inode());
++        }
++    }
++    if written { manifest.write(instance) } else { Ok(()) }
++}
++
++/// Opens a release's folder if it is the one that the manifest records.
++fn proven(instance: &Folder, manifest: &Manifest, number: u32) -> Result<Folder, Problem> {
++    let recorded = manifest.inodes.get(&number).copied();
++    match release(instance, number)? {
++        Some(folder) if recorded.is_some() && folder.inode()? == recorded.unwrap_or_default() => Ok(folder),
++        _ => Err(replaced(number)),
++    }
++}
++
++fn replaced(number: u32) -> Problem {
++    Problem::Refused("replaced", format!("disks-{number} is not the folder that this instance made. Put the right one back, or restore the whole instance. Nothing was removed"))
++}
++
+ /// Finds the instance's disks, or makes them for a first start.
+ pub fn prepare(request: &Request) -> Result<Instance, Problem> {
+     let instance = private_directory(request.instance)?;
+@@ -953,8 +1220,9 @@ pub fn prepare(request: &Request) -> Result<Instance, Problem> {
+     // stays exactly as it is. Under the lock once more, for good.
+     checked(&instance)?;
+     let lock = lock(&instance)?;
+-    let manifest = checked(&instance)?;
++    let mut manifest = checked(&instance)?;
+     same_boot_state(&manifest, &request.boot)?;
++    adopt(&instance, &mut manifest)?;
+     let mut manifest = clear(&instance, manifest)?;
+     if manifest.ready.is_none() {
+         let made = Images::open(request.images).and_then(|images| make(&instance, &images, request, &mut manifest));
+@@ -966,14 +1234,22 @@ pub fn prepare(request: &Request) -> Result<Instance, Problem> {
+     }
+     let ready = manifest.ready.as_ref().expect("found or made above");
+     let number = ready.current.number;
+-    // The disks of this start, held from here on like the instance. They
+-    // were whole a moment ago, by their name. Now it is this folder that is.
+-    let disks = match release(&instance, number)? {
+-        Some(disks) if whole_folder(&disks, ready)? => disks,
+-        _ => return Err(Problem::Refused("damaged", "a disk is missing or has another size. Restore the whole folder".into())),
++    // The disks of this start, held from here on like the instance, and the
++    // ones from before an update that waits. Each is the folder on record,
++    // and whole: by its name a moment ago, and now as the folder that is open.
++    let damaged = || Problem::Refused("damaged", "a disk is missing or has another size. Restore the whole folder".into());
++    let disks = proven(&instance, &manifest, number)?;
++    let previous = match &ready.waiting {
++        Some(waiting) => Some((waiting.previous.number, proven(&instance, &manifest, waiting.previous.number)?)),
++        None => None,
+     };
++    for folder in [Some(&disks), previous.as_ref().map(|(_, folder)| folder)].into_iter().flatten() {
++        if !whole_folder(folder, ready)? {
++            return Err(damaged());
++        }
++    }
+     let held = Held { manifest, running: Indexes::new(), counted: false, asked: false, begun: false };
+-    Ok(Instance { folder: Arc::new(instance), disks: Arc::new(disks), number, held: Mutex::new(held), _lock: lock })
++    Ok(Instance { folder: Arc::new(instance), disks: Arc::new(disks), number, previous, held: Mutex::new(held), _lock: lock })
+ }
+ 
+ /// An instance that starts. It is this process's until that ends, and only one
+@@ -985,6 +1261,9 @@ pub struct Instance {
+     /// The folder with the images and disks of this start, likewise.
+     disks: Arc<Folder>,
+     number: u32,
++    /// The folder from before an update that waits, with its number. A
++    /// confirm gives up this one, and no other that may have its name by then.
++    previous: Option<(u32, Folder)>,
+     held: Mutex<Held>,
+     _lock: File,
+ }
+@@ -1055,13 +1334,19 @@ impl Instance {
+     /// disks it has open under their name.
+     pub fn check(&self) -> Result<(), Problem> {
+         let held = self.held.lock().unwrap();
+-        let same = checked(&self.folder)? == held.manifest && self.folder.found(disks(self.number))?.is_some_and(|found| self.disks.is(&found).unwrap_or(false));
++        let same = checked(&self.folder)? == held.manifest && self.named(self.number, &self.disks)?;
+         if !same {
+             return Err(Problem::Refused("damaged", "the instance changed while the engine ran. Start it again".into()));
+         }
+         Ok(())
+     }
+ 
++    /// Whether `disks-<number>` in the instance is still `folder`, which this
++    /// engine has had open since its start.
++    fn named(&self, number: u32, folder: &Folder) -> io::Result<bool> {
++        Ok(self.folder.found(disks(number))?.is_some_and(|found| folder.is(&found).unwrap_or(false)))
++    }
++
+     /// Comes right before Android runs, from images with these indexes.
+     pub fn begin(&self, running: Indexes) -> io::Result<()> {
+         // From here on the folder holds somebody's data.
+@@ -1085,7 +1370,8 @@ impl Instance {
+     }
+ 
+     /// The new release works. From here on there is no way back. `runs` says
+-    /// whether Android's processors have run in this start.
++    /// whether Android itself has said, in this start, that it reached its
++    /// data (milestones.rs).
+     pub fn confirm(&self, number: u32, runs: bool) -> Result<(), String> {
+         let mut held = self.held.lock().unwrap();
+         let ready = held.ready();
+@@ -1097,9 +1383,25 @@ impl Instance {
+         }
+         // The control socket listens before Android runs. A confirm from then
+         // would raise no index, and throw the old release away for nothing.
+-        if !held.begun || !runs {
++        if !held.begun {
+             return Err("Android has not started from these disks yet".into());
+         }
++        // Nor does a start that is counted say that Android got anywhere.
++        if !runs {
++            return Err("no data milestone: Android has not said that it reached its data. An image that sends no milestones never does".into());
++        }
++        // Both folders have to be the ones that this engine opened: the one
++        // that Android runs from, and the one that goes. Their names may lead
++        // elsewhere by now, and what is there is nobody's to give up here.
++        let moved = |number: u32| format!("replaced: disks-{number} is not the folder that it was when Android started. Nothing was removed");
++        let gone = ready.waiting.as_ref().map(|waiting| waiting.previous.number).expect("looked above");
++        if !self.named(number, &self.disks).unwrap_or(false) {
++            return Err(moved(number));
++        }
++        match &self.previous {
++            Some((old, folder)) if *old == gone && self.named(gone, folder).unwrap_or(false) => {}
++            _ => return Err(moved(gone)),
++        }
+         let running = held.running.clone();
+         let saved = held.change(&self.folder, |manifest| {
+             let ready = manifest.ready.as_mut().expect("looked above");
+@@ -1137,8 +1439,9 @@ fn open(path: &Path, boot: &Boot) -> Result<(Folder, File, Manifest, Ready), Pro
+         return Err(none());
+     }
+     let lock = lock(&instance)?;
+-    let manifest = checked(&instance)?;
++    let mut manifest = checked(&instance)?;
+     same_boot_state(&manifest, boot)?;
++    adopt(&instance, &mut manifest)?;
+     let ready = manifest.ready.clone().ok_or_else(none)?;
+     Ok((instance, lock, manifest, ready))
+ }
+@@ -1177,7 +1480,7 @@ pub fn update(update: &Update) -> Result<String, Problem> {
+ }
+ 
+ fn add(instance: &Folder, images: &Images, update: &Update, manifest: &mut Manifest, ready: Ready) -> Result<(), Problem> {
+-    let old = release(instance, ready.current.number)?.ok_or_else(|| io::Error::other("the current disks are gone"))?;
++    let old = proven(instance, manifest, ready.current.number)?;
+     let (new, folder, ()) = build(instance, images, manifest, |folder| {
+         DATA.iter().try_for_each(|(name, _)| {
+             eprintln!("[vmm] cloning {name}");
+@@ -1190,7 +1493,9 @@ fn add(instance: &Folder, images: &Images, update: &Update, manifest: &mut Manif
+     }
+     let current = Release { number: new, label: update.label.into(), vbmeta: found.vbmeta, facts: found.facts };
+     let waiting = Some(Waiting { previous: ready.current, attempts: 0 });
+-    *manifest = Manifest { last: new, ready: Some(Ready { current, waiting, ..ready }), ..Manifest::default() };
++    // The new folder is a release from here on, and stays on record as the
++    // folder that it is.
++    *manifest = Manifest { making: None, ready: Some(Ready { current, waiting, ..ready }), ..manifest.clone() };
+     Ok(manifest.save(instance)?)
+ }
+ 
+@@ -1201,30 +1506,47 @@ pub fn revert(instance: &Path, boot: &Boot, check: Check, if_unstarted: Option<u
+     let not_unused = |why: String| Problem::Update("not-unused", why);
+     let (instance, lock, manifest, ready) = open(instance, boot).map_err(|problem| match problem {
+         // Disks that nobody can judge are not certainly unused.
+-        Problem::Refused("damaged", why) if if_unstarted.is_some() => not_unused(why),
++        Problem::Refused("damaged" | "replaced" | "leftover", why) if if_unstarted.is_some() => not_unused(why),
+         Problem::Io(e) if if_unstarted.is_some() => not_unused(e.to_string()),
+         other => other,
+     })?;
+     let Some(Waiting { previous, .. }) = ready.waiting.clone() else {
+         return Err(Problem::Update("not-pending", "nothing to go back from".into()));
+     };
++    // Both folders as the ones on record, open from here to the end: the one
++    // that goes, and the one that Android starts from again. Disks that are
++    // not the instance's are not certainly unused either.
++    let guarded = |problem: Problem| match problem {
++        Problem::Refused("replaced", why) if if_unstarted.is_some() => not_unused(why),
++        other => other,
++    };
++    let now = proven(&instance, &manifest, ready.current.number).map_err(guarded)?;
++    let before = proven(&instance, &manifest, previous.number).map_err(guarded)?;
+     // The lock keeps every engine from starting them after this.
+     if let Some(number) = if_unstarted {
+         if ready.current.number != number {
+             return Err(not_unused(format!("the current disks are {}", ready.current.number)));
+         }
+-        if !unstarted(&instance, &ready) {
++        if !unused(&now, &ready) {
+             return Err(not_unused("Android may have run from these disks. Ask before going back".into()));
+         }
+     }
+-    let before = release(&instance, previous.number)?.ok_or_else(|| io::Error::other("the disks from before are gone"))?;
+     let found = check(&before, &ready.rollback)?;
+     if found.vbmeta != previous.vbmeta {
+         return Err(another_release());
+     }
++    let manifest = clear(&instance, manifest)?;
++    // Verifying takes a while, and a restore can come in that time. Both
++    // names still have to lead to the folders that are open here, right
++    // before the manifest gives one of them up.
++    for (number, folder) in [(ready.current.number, &now), (previous.number, &before)] {
++        if !instance.found(disks(number))?.is_some_and(|found| folder.is(&found).unwrap_or(false)) {
++            return Err(guarded(replaced(number)));
++        }
++    }
+     let dropping = Some(ready.current.number);
+     let ready = Some(Ready { current: previous, waiting: None, ..ready });
+-    let manifest = Manifest { dropping, ready, ..clear(&instance, manifest)? };
++    let manifest = Manifest { dropping, ready, ..manifest };
+     manifest.save(&instance)?;
+     // It is done. The next start clears up otherwise.
+     if let Err(e) = clear(&instance, manifest) {
+@@ -1356,6 +1678,8 @@ fn checked(instance: &Folder) -> Result<Manifest, Problem> {
+         Look::Damaged("no-manifest") => refused("damaged", "instance.manifest is missing. Put it back, or restore the whole folder"),
+         Look::Damaged("manifest") => refused("damaged", "instance.manifest is unreadable. Restore the whole folder"),
+         Look::Damaged("disks") => refused("damaged", "a disk is missing or has another size. Restore the whole folder"),
++        Look::Damaged("leftover-disks") => refused("leftover", "a disks folder that this instance gave up is still there, and is not the one it made. It was not removed. Look at what is in it and move it out of the instance"),
++        Look::Damaged("replaced-disks") => refused("replaced", "a disks folder is not the one that this instance made. Put the right one back, or restore the whole instance. Nothing was removed"),
+         Look::Damaged(_) => refused("damaged", "there are disks that instance.manifest does not know. Restore the whole folder"),
+     }
+ }
+@@ -1378,41 +1702,62 @@ fn same_boot_state(manifest: &Manifest, is: &Boot) -> Result<(), Problem> {
+ /// that manifest is on the disk for good: it may have come by a rename whose
+ /// sync failed, and then a power cut can still bring the one from before
+ /// back, which needs these folders.
++///
++/// Each is opened by its name, through no link, and has to be the folder that
++/// the engine recorded before anything in it goes. It is emptied through that
++/// open folder, and its name goes last, by a call that takes nothing but an
++/// empty folder. What has the name and is something else stays as it is, and
++/// stays in the manifest, so that `state` can say so.
+ fn clear(instance: &Folder, manifest: Manifest) -> io::Result<Manifest> {
+-    let gone: Vec<u32> = [manifest.making, manifest.dropping].into_iter().flatten().collect();
+-    if gone.is_empty() {
++    if manifest.making.is_none() && manifest.dropping.is_none() {
+         return Ok(manifest);
+     }
+     instance.sync()?;
+-    for number in gone {
++    let mut left = manifest.clone();
++    for (number, recorded, making) in manifest.going() {
+         let name = disks(number);
+-        // Only a folder, held open, and what is in that. A link under the
+-        // name is an error, and wherever it leads stays as it is.
+-        let Some(folder) = instance.sub(&name)? else { continue };
+-        eprintln!("[vmm] removing {name}");
+-        for entry in folder.names()? {
+-            step();
+-            folder.remove(&entry)?;
++        match going(instance, number, recorded, making)? {
++            Going::Gone => {}
++            // It stays as it is, and so does the manifest: `state` says so
++            // from now on, and nothing starts until somebody has looked.
++            Going::Other => return Err(io::Error::other(format!("{name} is not the folder that this instance gave up. It was not removed"))),
++            Going::Ours(folder) => {
++                eprintln!("[vmm] removing {name}");
++                for entry in folder.names()? {
++                    // Still that folder, right before each thing that goes.
++                    if recorded.is_some_and(|inode| folder.inode().ok() != Some(inode)) {
++                        return Err(io::Error::other(format!("{name} is another folder than it was")));
++                    }
++                    step();
++                    folder.remove(&entry)?;
++                }
++                step();
++                instance.remove_folder(&name, &folder)?;
++            }
+         }
+-        step();
+-        instance.remove_folder(&name, &folder)?;
++        if making { left.making = None } else { left.dropping = None }
++        left.inodes.remove(&number);
+     }
+     step();
+     instance.sync()?;
+-    let manifest = Manifest { making: None, dropping: None, ..manifest };
+-    manifest.write(instance)?;
+-    Ok(manifest)
++    left.write(instance)?;
++    Ok(left)
+ }
+ 
+ /// Makes a folder with `images`, and with the data disks that `data` puts
+-/// there. The manifest names it before it is there, as one to remove. Whoever
+-/// calls this turns it into a release.
++/// there. The manifest names it before it is there, as one to remove, and
++/// records which folder it is as soon as it is made. Whoever calls this turns
++/// it into a release.
+ fn build<T>(instance: &Folder, images: &Images, manifest: &mut Manifest, data: impl FnOnce(&Folder) -> Result<T, Problem>) -> Result<(u32, Folder, T), Problem> {
+     let number = manifest.last.checked_add(1).ok_or_else(|| io::Error::other("no numbers for disks are left"))?;
+-    *manifest = Manifest { last: number, making: Some(number), ..manifest.clone() };
++    *manifest = Manifest { old: false, last: number, folder: Some(instance.inode()?), making: Some(number), ..manifest.clone() };
+     manifest.write(instance)?;
+     step();
+-    let folder = instance.make(&disks(number))?;
++    // A name that something else took meanwhile is an error, and what has it
++    // is not this engine's: nothing on record says so.
++    let folder = instance.make(disks(number))?;
++    manifest.inodes.insert(number, folder.inode()?);
++    manifest.write(instance)?;
+     for name in IMAGES {
+         eprintln!("[vmm] preparing {name}");
+         copy(images, &folder, name)?;
+@@ -1447,7 +1792,7 @@ fn make(instance: &Folder, images: &Images, request: &Request, manifest: &mut Ma
+     let found = (request.check)(&folder, &Indexes::new())?;
+     let current = Release { number, label: request.label.into(), vbmeta: found.vbmeta, facts: found.facts };
+     let ready = Ready { current, waiting: None, boot: request.boot.clone(), sizes, rollback: found.rollback };
+-    *manifest = Manifest { last: number, ready: Some(ready), ..Manifest::default() };
++    *manifest = Manifest { making: None, ready: Some(ready), ..manifest.clone() };
+     Ok(manifest.write(instance)?)
+ }
+ 
+diff --git a/engine/hvf/vmm/src/instance/tests.rs b/engine/hvf/vmm/src/instance/tests.rs
+index edfd856084997bb31ecfd9f2802dc6c83362db4e..0ea473d7d0247c350ed858df85686f759339a1a7 100644
+--- a/engine/hvf/vmm/src/instance/tests.rs
++++ b/engine/hvf/vmm/src/instance/tests.rs
+@@ -61,6 +61,22 @@ fn folder(instance: &Path, number: u32) -> PathBuf {
+     instance.join(disks(number))
+ }
+ 
++/// The manifest's lines that say which folder each number is.
++fn on_record(instance: &Path, numbers: &[u32]) -> String {
++    let inode = |path: &Path| fs::metadata(path).unwrap().ino();
++    let inodes: String = numbers.iter().map(|number| format!("inode {number} {}\n", inode(&folder(instance, *number)))).collect();
++    format!("folder {}\n{inodes}", inode(instance))
++}
++
++/// A manifest made by hand, with the folders that are there on record as its
++/// own: what the engine writes when it makes them.
++fn recorded(instance: &Path, manifest: Manifest) -> Manifest {
++    let inode = |path: &Path| fs::metadata(path).ok().map(|found| found.ino());
++    let named = manifest.making.into_iter().chain(manifest.dropping).chain(manifest.ready.iter().flat_map(Ready::releases).map(|release| release.number));
++    let inodes = named.filter_map(|number| Some((number, inode(&folder(instance, number))?))).collect();
++    Manifest { folder: inode(instance), inodes, ..manifest }
++}
++
+ /// A folder as the engine has it.
+ fn opened(path: &Path) -> Folder {
+     Folder::open(path).unwrap()
+@@ -216,8 +232,9 @@ fn a_first_start_makes_the_instance_and_later_ones_find_it() {
+         )
+     );
+     let text = format!(
+-        "emulatte-instance 1\nstate confirmed\nlast 1\ncurrent 1\ndisks 1 first {} - - - -\nboot orange\n\
++        "emulatte-instance 2\nstate confirmed\nlast 1\n{}current 1\ndisks 1 first {} - - - -\nboot orange\n\
+          size userdata.img 4096\nsize metadata.img 67108864\nsize misc.img 1048576\nsize frp.img 1048576\n",
++        on_record(&place.instance, &[1]),
+         vbmeta()
+     );
+     assert_eq!(place.manifest(), with_sum(&text));
+@@ -327,7 +344,7 @@ fn a_crash_at_any_moment_leaves_no_instance_or_a_whole_one() {
+         }
+         cut += 1;
+     }
+-    assert_eq!(cut, 24, "every file, folder, rename and sync");
++    assert_eq!(cut, 28, "every file, folder, rename and sync");
+ }
+ 
+ #[test]
+@@ -338,7 +355,13 @@ fn a_lost_or_older_manifest_costs_no_data() {
+         let place = Place::new("history");
+         let done = crash(at, || place.start());
+         let text = fs::read_to_string(place.instance.join(MANIFEST)).ok();
+-        if history.last() != Some(&text) {
++        // Each of these instances has folders of its own. What a manifest
++        // says apart from that is what tells one from the next.
++        let said = |text: &Option<String>| {
++            let lines = text.iter().flat_map(|text| text.lines()).filter(|line| !line.starts_with("folder ") && !line.starts_with("end "));
++            lines.map(|line| if line.starts_with("inode ") { "inode" } else { line }).collect::<Vec<_>>().join(" ")
++        };
++        if history.last().map(said) != Some(said(&text)) {
+             history.push(text);
+         }
+         if done.is_some() {
+@@ -347,8 +370,8 @@ fn a_lost_or_older_manifest_costs_no_data() {
+     }
+     assert_eq!(
+         history.len(),
+-        3,
+-        "none, one with the folder it makes, and the instance: {history:?}"
++        4,
++        "none, one that names the folder it makes, one that says which folder that is, and the instance: {history:?}"
+     );
+     let place = Place::new("lost");
+     place.start();
+@@ -356,9 +379,13 @@ fn a_lost_or_older_manifest_costs_no_data() {
+     // Android has run, and somebody puts each of them back.
+     fs::remove_file(place.instance.join(MANIFEST)).unwrap();
+     place.is_refused("state=damaged reason=no-manifest", "damaged");
+-    place.set_manifest(history[1].as_ref().unwrap());
+-    place.is_refused("state=damaged reason=unknown-disks", "damaged");
+-    place.set_manifest(history[2].as_ref().unwrap());
++    for making in [1, 2] {
++        place.set_manifest(history[making].as_ref().unwrap());
++        place.is_refused("state=damaged reason=unknown-disks", "damaged");
++    }
++    // This one is of another instance's folders, as after a restore of the
++    // whole instance. The start takes these as they are.
++    place.set_manifest(history[3].as_ref().unwrap());
+     assert!(place.state().starts_with("state=confirmed"));
+     assert_eq!(
+         fs::read(place.start().join("userdata.img")).unwrap(),
+@@ -389,9 +416,16 @@ fn a_folder_goes_only_if_the_manifest_gives_it_up() {
+     }
+     fs::write(disks(1).join(STARTED), b"").unwrap();
+     let current = Release { number: 3, ..ready.current.clone() };
+-    let manifest = Manifest { last: 3, making: Some(2), dropping: Some(1), ready: Some(Ready { current, ..ready }) };
+-    place.set_manifest(Manifest { dropping: None, ..manifest.clone() }.text());
++    let manifest = Manifest { last: 3, making: Some(2), dropping: Some(1), ready: Some(Ready { current, ..ready }), ..Manifest::default() };
++    let manifest = recorded(&place.instance, manifest);
++    place.set_manifest(Manifest { dropping: None, inodes: [2, 3].map(|number| (number, manifest.inodes[&number])).into(), ..manifest.clone() }.text());
+     place.is_refused("state=damaged reason=unknown-disks", "damaged");
++    // Nor do folders go that are not on record as the ones given up. They
++    // stay, and nothing starts until somebody has looked at them.
++    place.set_manifest(Manifest { inodes: [(3, manifest.inodes[&3])].into(), ..manifest.clone() }.text());
++    place.is_refused("state=damaged reason=leftover-disks", "leftover");
++    place.set_manifest(Manifest { inodes: [1, 3].map(|number| (number, manifest.inodes[&number])).into(), ..manifest.clone() }.text());
++    place.is_refused("state=damaged reason=leftover-disks", "leftover");
+     // Disks that ran may go when they are meant to, however often that is cut
+     // off.
+     place.set_manifest(manifest.text());
+@@ -401,7 +435,7 @@ fn a_folder_goes_only_if_the_manifest_gives_it_up() {
+     }
+     assert_eq!(place.start(), disks(3));
+     assert_eq!(numbers(&opened(&place.instance)).unwrap(), [3]);
+-    assert_eq!(place.manifest(), Manifest { making: None, dropping: None, ..manifest }.text());
++    assert_eq!(place.manifest(), Manifest { making: None, dropping: None, inodes: [(3, manifest.inodes[&3])].into(), ..manifest }.text());
+ }
+ 
+ #[test]
+@@ -421,7 +455,9 @@ fn a_manifest_is_taken_whole_or_not_at_all() {
+         let mut bad = good.clone();
+         bad[at] ^= 1;
+         place.set_manifest(&bad);
+-        assert_eq!(place.state(), "state=damaged reason=manifest", "byte {at}");
++        // The one byte that makes it the layout of a later engine.
++        let state = if at == "emulatte-instance ".len() { "state=new-layout" } else { "state=damaged reason=manifest" };
++        assert_eq!(place.state(), state, "byte {at}");
+     }
+     let text = String::from_utf8(good.clone()).unwrap();
+     let body = &text[..text.find("end ").unwrap()];
+@@ -464,7 +500,7 @@ fn a_manifest_is_taken_whole_or_not_at_all() {
+     place.set_manifest(&good);
+     place.start();
+     // A later engine's says so in its first line, whatever follows.
+-    place.set_manifest("emulatte-instance 2\nsomething else\n");
++    place.set_manifest("emulatte-instance 3\nsomething else\n");
+     place.is_refused("state=new-layout", "new-layout");
+ }
+ 
+diff --git a/engine/hvf/vmm/src/instance/tests/updates.rs b/engine/hvf/vmm/src/instance/tests/updates.rs
+index b89fa0426d2d36c62af3d2b7d34766076f1616e1..7589b86b470701ae985aa523697689635e3ed76e 100644
+--- a/engine/hvf/vmm/src/instance/tests/updates.rs
++++ b/engine/hvf/vmm/src/instance/tests/updates.rs
+@@ -134,8 +134,9 @@ fn an_update_waits_until_somebody_confirms_it() {
+         )
+     );
+     let text = format!(
+-        "emulatte-instance 1\nstate pending 0\nlast 2\ncurrent 2\nprevious 1\ndisks 1 first {} {}\ndisks 2 second {} {}\nboot green {key}\n\
++        "emulatte-instance 2\nstate pending 0\nlast 2\n{}current 2\nprevious 1\ndisks 1 first {} {}\ndisks 2 second {} {}\nboot green {key}\n\
+          size userdata.img 4096\nsize metadata.img 67108864\nsize misc.img 1048576\nsize frp.img 1048576\nrollback 0 7\n",
++        on_record(&place.instance, &[1, 2]),
+         digest(1),
+         FIRST.facts,
+         digest(2),
+@@ -447,10 +448,12 @@ fn a_crash_at_any_moment_leaves_one_release_with_its_own_data() {
+     let back: Step = |place| place.revert().unwrap();
+     let base = Place::installed("cuts");
+     for (name, before, step, changes) in [
+-        ("update", &[][..], new, 22),
+-        ("first start", &[new], run, 6),
+-        ("confirm", &[new, run], confirm, 27),
+-        ("go back", &[new, run], back, 23),
++        // Four more in each than the work itself takes: every copy here has
++        // new folders, which its first start or update puts on record.
++        ("update", &[][..], new, 30),
++        ("first start", &[new], run, 10),
++        ("confirm", &[new, run], confirm, 31),
++        ("go back", &[new, run], back, 27),
+     ] {
+         let from = copied(&base, "cuts-from");
+         before.iter().for_each(|step| step(&from));
+@@ -624,7 +627,7 @@ fn a_refused_start_or_update_leaves_no_lock_file() {
+     fs::write(place.instance.join("userdata.img"), b"from before").unwrap();
+     refused("state=old-layout", "old-layout");
+     fs::remove_file(place.instance.join("userdata.img")).unwrap();
+-    place.set_manifest("emulatte-instance 2\n");
++    place.set_manifest("emulatte-instance 3\n");
+     refused("state=new-layout", "new-layout");
+     // Nor does an update of a folder that holds no instance.
+     fs::remove_file(place.instance.join(MANIFEST)).unwrap();
+@@ -1006,7 +1009,11 @@ fn a_link_in_place_of_disks_is_never_followed() {
+     let base = Place::installed("links");
+     base.update_to(&SECOND).unwrap();
+     drop(base.run("written by 2"));
+-    let confirm: Work = |place| place.begin().confirm(2, true).is_ok();
++    // The start may meet the link too. Then it is refused, and that is that.
++    let confirm: Work = |place| {
++        let Ok(engine) = prepare(&Request { boot: green(), check: &check, ..place.request() }) else { return false };
++        engine.begin(Indexes::new()).is_ok() && engine.confirm(2, true).is_ok()
++    };
+     let back: Work = |place| place.revert().is_ok();
+     for (name, work, number) in [("confirm", confirm, 1), ("go back", back, 2)] {
+         for at in 0.. {
+@@ -1065,7 +1072,9 @@ fn a_confirm_waits_until_android_runs() {
+     // Counted, and on the disk. No processor of Android's has run yet.
+     instance.begin(indexes).unwrap();
+     assert_eq!(place.says("attempts"), "1");
+-    assert_eq!(instance.confirm(2, false).unwrap_err(), refused);
++    // The reviewer's fourth finding: a processor counts as running before its
++    // first instruction. Android has to say itself that it reached its data.
++    assert!(instance.confirm(2, false).unwrap_err().starts_with("no data milestone: "));
+     assert_eq!((place.says("state"), place.folders()), ("pending".into(), vec![1, 2]), "the release from before is still there");
+     // Once it runs, the same confirm raises the indexes as it should.
+     instance.confirm(2, true).unwrap();
+@@ -1196,7 +1205,7 @@ fn a_start_keeps_the_disks_it_opened() {
+     fs::write(disks.join("userdata.img"), format!("{:4096}", "another")).unwrap();
+     // The engine goes on with the ones it has, and does not start again.
+     assert_eq!(String::from_utf8(engine.disks().read("userdata.img").unwrap()).unwrap().trim_end(), "written by 1");
+-    assert!(matches!(engine.check(), Err(Problem::Refused("damaged", _))));
++    assert!(matches!(engine.check(), Err(Problem::Refused("replaced", _))));
+     // Nor after a manifest that this engine did not write.
+     fs::remove_dir_all(&disks).unwrap();
+     fs::rename(&aside, &disks).unwrap();
+@@ -1261,3 +1270,309 @@ fn a_look_gives_up_after_64_manifests() {
+     assert_eq!(look(64), (Ok(Some(64u32.to_be_bytes().to_vec())), 65));
+     assert_eq!(look(1), (Ok(Some(1u32.to_be_bytes().to_vec())), 2));
+ }
++
++/// Another instance's disks, used, as a folder of their own.
++fn others_disks(place: &Place, like: u32) -> (PathBuf, BTreeMap<PathBuf, Vec<u8>>) {
++    let (theirs, ours) = (place.root.join("theirs"), folder(&place.instance, like));
++    private(&theirs);
++    for entry in fs::read_dir(&ours).unwrap() {
++        let entry = entry.unwrap();
++        fs::copy(entry.path(), theirs.join(entry.file_name())).unwrap();
++    }
++    fs::write(theirs.join("userdata.img"), format!("{:4096}", "theirs")).unwrap();
++    let holds = contents(&theirs);
++    (theirs, holds)
++}
++
++/// The reviewer's first finding of the second round: the folders of an update
++/// that waits changed places under a running engine, and the confirm removed
++/// the one with the newest data.
++#[test]
++fn a_confirm_gives_up_only_the_folders_it_opened() {
++    let base = Place::installed("opened");
++    base.update_to(&SECOND).unwrap();
++    type Change = fn(&Place);
++    let swap: Change = |place| {
++        let (one, two, between) = (folder(&place.instance, 1), folder(&place.instance, 2), place.root.join("between"));
++        fs::rename(&one, &between).unwrap();
++        fs::rename(&two, &one).unwrap();
++        fs::rename(&between, &two).unwrap();
++    };
++    let current_away: Change = |place| fs::rename(folder(&place.instance, 2), place.root.join("away")).unwrap();
++    let old_replaced: Change = |place| {
++        let (theirs, _) = others_disks(place, 1);
++        fs::rename(folder(&place.instance, 1), place.root.join("away")).unwrap();
++        fs::rename(theirs, folder(&place.instance, 1)).unwrap();
++    };
++    for (name, change, word) in [("both swapped", swap, "disks-2"), ("the current one moved", current_away, "disks-2"), ("the old one replaced", old_replaced, "disks-1")] {
++        let place = copied(&base, "opened-at");
++        let engine = place.run("written by 2");
++        change(&place);
++        let before = contents(&place.root);
++        let refused = engine.confirm(2, true).unwrap_err();
++        assert!(refused.starts_with("replaced: ") && refused.contains(word), "{name}: {refused}");
++        assert!(engine.is_pending(), "{name}");
++        assert_eq!(contents(&place.root), before, "{name}: nothing is removed, renamed or written");
++        // The engine still has the data that Android wrote.
++        assert_eq!(String::from_utf8(engine.disks().read("userdata.img").unwrap()).unwrap().trim_end(), "written by 2", "{name}");
++        drop(engine);
++        // Nor does anybody else take such an instance for a good one.
++        assert_ne!(place.says("state"), "confirmed", "{name}: {}", place.state());
++        assert!(prepare(&Request { boot: green(), check: &check, ..place.request() }).is_err(), "{name}");
++        assert!(place.revert().is_err() && place.revert_unused(2).is_err(), "{name}");
++        assert_eq!(contents(&place.root), before, "{name}: nor by a start or a going back");
++    }
++}
++
++/// The second: every way of giving a folder up removed whatever had its name.
++#[test]
++fn only_the_folder_on_record_is_given_up() {
++    let base = Place::installed("record");
++    base.update_to(&SECOND).unwrap();
++    drop(base.run("written by 2"));
++    // Another instance's used disks, in the place of the ones that would go.
++    let replace = |place: &Place, number: u32| {
++        let (theirs, holds) = others_disks(place, number);
++        fs::rename(folder(&place.instance, number), place.root.join("away")).unwrap();
++        fs::rename(theirs, folder(&place.instance, number)).unwrap();
++        holds
++    };
++    // Before a going back, asked for or not: the folder is not the one that
++    // the update made, and the instance says so.
++    let place = copied(&base, "record-back");
++    drop(place.hold());
++    let theirs = replace(&place, 2);
++    assert_eq!(place.state(), "state=damaged reason=replaced-disks");
++    assert_eq!((word(place.revert()), word(place.revert_unused(2))), ("replaced", "not-unused"));
++    assert_eq!(word(prepare(&Request { boot: green(), check: &check, ..place.request() }).map(drop)), "replaced");
++    assert_eq!(word(place.update_to(&SECOND)), "replaced");
++    assert_eq!(contents(&folder(&place.instance, 2)), theirs);
++    // In the middle of one, right before each change that it makes. What it
++    // has open is the folder that it looked at, and that is all it empties.
++    for unused in [false, true] {
++        for at in 0.. {
++            let place = copied(&base, "record-at");
++            drop(place.hold());
++            if unused {
++                // Disks that nothing ran from, so that nobody has to be asked.
++                let manifest = Manifest::parse(&place.manifest()).unwrap().unwrap();
++                let mut ready = manifest.ready.clone().unwrap();
++                ready.waiting.as_mut().unwrap().attempts = 0;
++                Manifest { ready: Some(ready), ..manifest }.write(&opened(&place.instance)).unwrap();
++                fs::remove_file(folder(&place.instance, 2).join(STARTED)).unwrap();
++            }
++            let held = std::rc::Rc::new(std::cell::RefCell::new(None));
++            let other = {
++                let (held, instance, root) = (held.clone(), place.instance.clone(), place.root.clone());
++                move || {
++                    let away = root.join("away");
++                    // Towards the end the engine has removed the folder itself.
++                    if fs::rename(folder(&instance, 2), &away).is_ok() {
++                        let theirs = root.join("theirs");
++                        private(&theirs);
++                        fs::write(theirs.join("userdata.img"), format!("{:4096}", "theirs")).unwrap();
++                        fs::write(theirs.join(STARTED), b"").unwrap();
++                        fs::rename(&theirs, folder(&instance, 2)).unwrap();
++                        *held.borrow_mut() = Some(contents(&folder(&instance, 2)));
++                    }
++                }
++            };
++            let (_, swapped) = meanwhile(at, other, || if unused { place.revert_unused(2).is_ok() } else { place.revert().is_ok() });
++            if !swapped {
++                assert!(at >= 20, "{at}");
++                break;
++            }
++            if let Some(theirs) = held.take() {
++                assert_eq!(contents(&folder(&place.instance, 2)), theirs, "{unused} {at}: what took the folder's place");
++                let _ = prepare(&Request { boot: green(), check: &check, ..place.request() });
++                assert_eq!(contents(&folder(&place.instance, 2)), theirs, "{unused} {at}: after another start");
++            }
++        }
++    }
++    // While a cleanup waits for a disk that can sync again.
++    let place = copied(&base, "record-later");
++    let engine = place.begin();
++    SYNC_FAILS.set(true);
++    engine.confirm(2, true).unwrap();
++    SYNC_FAILS.set(false);
++    drop(engine);
++    assert_eq!((place.says("state"), place.folders()), ("confirmed".into(), vec![1, 2]));
++    let theirs = replace(&place, 1);
++    // The folder stays, and nothing starts or changes until somebody has
++    // looked at it.
++    assert_eq!(place.state(), "state=damaged reason=leftover-disks");
++    assert_eq!(word(prepare(&Request { boot: green(), check: &check, ..place.request() }).map(drop)), "leftover");
++    assert_eq!((word(place.update_to(&SECOND)), word(place.revert())), ("leftover", "leftover"));
++    assert_eq!(contents(&folder(&place.instance, 1)), theirs);
++    // Somebody moves it away, and that is the end of it.
++    fs::rename(folder(&place.instance, 1), place.root.join("looked-at")).unwrap();
++    drop(place.hold());
++    assert_eq!((place.says("state"), place.folders()), ("confirmed".into(), vec![2]));
++    assert!(!place.manifest().contains("dropping"));
++}
++
++/// The third: a folder that took a number before the engine could make its
++/// own there went with the cleanup of the failed start or update.
++#[test]
++fn a_folder_that_the_engine_did_not_make_stays() {
++    type Work = fn(&Place) -> bool;
++    let first: Work = |place| prepare(&Request { boot: green(), check: &check, ..place.request() }).is_ok();
++    let update: Work = |place| place.update_to(&SECOND).is_ok();
++    let installed = Place::installed("made");
++    for (name, work, number) in [("first start", first, 1), ("update", update, 2)] {
++        // Before the folder is made, and before the engine has put on record
++        // which folder it made.
++        for at in 0..10 {
++            let place = if number == 1 { Place::new("made-at") } else { copied(&installed, "made-at") };
++            if number == 1 {
++                place.release(&FIRST);
++            } else {
++                drop(place.hold());
++            }
++            let held = std::rc::Rc::new(std::cell::RefCell::new(None));
++            let other = {
++                let (held, theirs) = (held.clone(), folder(&place.instance, number));
++                move || {
++                    if fs::DirBuilder::new().mode(0o700).create(&theirs).is_ok() {
++                        fs::write(theirs.join("userdata.img"), format!("{:4096}", "theirs")).unwrap();
++                        *held.borrow_mut() = Some(contents(&theirs));
++                    }
++                }
++            };
++            let (done, swapped) = meanwhile(at, other, || work(&place));
++            let Some(theirs) = held.take() else { continue };
++            assert!(swapped && !done, "{name} {at}: the name was taken, so nothing is made");
++            assert_eq!(contents(&folder(&place.instance, number)), theirs, "{name} {at}");
++            assert_eq!(place.state(), "state=damaged reason=leftover-disks", "{name} {at}");
++            // The next try leaves it too, and says why it goes no further.
++            assert!(!work(&place), "{name} {at}");
++            assert_eq!(word(prepare(&Request { boot: green(), check: &check, ..place.request() }).map(drop)), "leftover", "{name} {at}");
++            assert_eq!(contents(&folder(&place.instance, number)), theirs, "{name} {at}: after another try");
++            // Somebody moves it out, and the instance is what it was.
++            fs::rename(folder(&place.instance, number), place.root.join("looked-at")).unwrap();
++            assert_eq!(place.says("state"), if number == 1 { "none" } else { "confirmed" }, "{name} {at}");
++            assert!(work(&place), "{name} {at}");
++        }
++        // An empty folder there is nobody's loss. The engine takes its name.
++        let place = if number == 1 { Place::new("made-empty") } else { copied(&installed, "made-empty") };
++        place.release(if number == 1 { &FIRST } else { &SECOND });
++        let empty = folder(&place.instance, number);
++        let (done, swapped) = meanwhile(if number == 1 { 4 } else { 8 }, move || private(&empty), || work(&place));
++        assert!(swapped && !done && work(&place), "{name}: the next try makes its own");
++    }
++}
++
++#[test]
++fn a_manifest_without_folders_on_record_is_taken_once() {
++    let place = Place::installed("layout-1");
++    place.update_to(&SECOND).unwrap();
++    // What an engine wrote that knew a folder by its name alone.
++    let old = |text: &str| {
++        let lines: Vec<&str> = text.lines().filter(|line| !["folder ", "inode ", "end "].iter().any(|start| line.starts_with(start))).collect();
++        with_sum(&(lines.join("\n") + "\n").replace("emulatte-instance 2", "emulatte-instance 1"))
++    };
++    let new = place.manifest();
++    place.set_manifest(old(&new));
++    assert!(place.state().starts_with("state=pending attempts=0 started=no current=2 "), "{}", place.state());
++    assert!(place.manifest().starts_with("emulatte-instance 1\n"), "`state` changes nothing");
++    // The first start or update puts the folders on record as they are.
++    drop(place.hold());
++    assert_eq!(place.manifest(), new);
++    // A folder of this layout cannot be on record in that one.
++    place.set_manifest(with_sum(&new[..new.find("end ").unwrap()].replace("emulatte-instance 2", "emulatte-instance 1")));
++    assert_eq!(place.state(), "state=damaged reason=manifest");
++    place.set_manifest(&new);
++    // An instance that was copied or restored as a whole has new folders
++    // throughout, and its first start takes those too.
++    let copy = copied(&place, "layout-copy");
++    assert_eq!(copy.manifest(), new);
++    assert!(copy.state().starts_with("state=pending "), "{}", copy.state());
++    drop(copy.hold());
++    assert_ne!(copy.manifest(), new);
++    assert_eq!(copy.manifest().lines().filter(|line| line.starts_with("inode ")).count(), 2);
++    // What such a manifest gives up is not on record any more, and stays.
++    let place = Place::installed("layout-going");
++    place.update_to(&SECOND).unwrap();
++    let engine = place.run("written by 2");
++    SYNC_FAILS.set(true);
++    engine.confirm(2, true).unwrap();
++    SYNC_FAILS.set(false);
++    drop(engine);
++    for restored in [false, true] {
++        let place = if restored { copied(&place, "layout-restored") } else { copied(&place, "layout-old") };
++        if !restored {
++            let text = place.manifest();
++            place.set_manifest(old(&text));
++        }
++        assert_eq!(word(prepare(&Request { boot: green(), check: &check, ..place.request() }).map(drop)), "leftover", "{restored}");
++        assert_eq!((place.state().as_str(), place.folders(), place.data(1)), ("state=damaged reason=leftover-disks", vec![1, 2], "written by 1".into()), "{restored}");
++    }
++}
++
++#[test]
++fn a_path_names_a_folder_by_its_last_name_alone() {
++    let place = Place::installed("names");
++    let link = place.root.join("link");
++    std::os::unix::fs::symlink(&place.instance, &link).unwrap();
++    // The reviewer's fifth finding: with a slash after it, the link was
++    // followed.
++    for written in ["link", "link/", "link/.", "link//", "link/./"] {
++        let path = place.root.join(written);
++        assert!(Folder::open(&path).is_err() && state(&path).is_err(), "{written}");
++        assert!(prepare(&Request { instance: &path, ..place.request() }).is_err(), "{written}");
++    }
++    for written in ["instance", "instance/", "instance/.", "link/../instance"] {
++        assert!(state(&place.root.join(written)).unwrap().starts_with("state=confirmed "), "{written}");
++    }
++    // A folder that the engine makes is one that it finds empty.
++    let new = place.root.join("a/b/new");
++    assert!(private_directory(&new).unwrap().names().unwrap().is_empty());
++    // What is inside a folder, however that is written, and what is not.
++    let (instance, inside, beside) = (opened(&place.instance), place.instance.join("run/deeper"), place.root.join("beside"));
++    fs::create_dir_all(&inside).unwrap();
++    private(&beside);
++    std::os::unix::fs::symlink(&inside, place.root.join("way-in")).unwrap();
++    for (path, holds) in [(place.instance.clone(), true), (inside.clone(), true), (place.instance.join("run"), true), (beside, false), (place.root.clone(), false)] {
++        assert_eq!(instance.holds(&Folder::open_given(&path).unwrap()).unwrap(), holds, "{}", path.display());
++    }
++    assert!(instance.holds(&Folder::open_given(&place.root.join("way-in")).unwrap()).unwrap(), "through a link");
++}
++
++#[test]
++fn only_a_socket_makes_room_for_a_socket() {
++    // A short name: the path of a socket has little room.
++    let place = Place::new("s");
++    let (socket, file) = (place.root.join("c.sock"), place.root.join("v.sock"));
++    drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
++    stale_socket(&socket).unwrap();
++    assert!(!socket.exists());
++    stale_socket(&socket).unwrap();
++    // The reviewer's fifth finding: a file of that name went too.
++    fs::write(&file, b"somebody's").unwrap();
++    assert!(stale_socket(&file).is_err());
++    assert_eq!(fs::read(&file).unwrap(), b"somebody's");
++    std::os::unix::fs::symlink(&file, &socket).unwrap();
++    assert!(stale_socket(&socket).is_err() && fs::symlink_metadata(&socket).unwrap().is_symlink());
++    // A file that the engine writes whole removes nothing to make room.
++    let folder = opened(&place.root);
++    fs::write(place.root.join(".note"), b"somebody's").unwrap();
++    folder.put("note", b"one").unwrap();
++    folder.put("note", b"two").unwrap();
++    assert_eq!((fs::read(place.root.join("note")).unwrap(), fs::read(place.root.join(".note")).unwrap()), (b"two".to_vec(), b"somebody's".to_vec()));
++    assert_eq!(folder.names().unwrap().iter().filter(|name| name.to_string_lossy().contains("note")).count(), 2);
++}
++
++/// The reviewer's eighth finding: an engine from before the folder's lock
++/// holds vm.lock alone, and `state` passed over one with a second name.
++#[test]
++fn a_lock_file_with_two_names_still_says_who_holds_it() {
++    let place = Place::installed("two-names");
++    let lock = place.instance.join("vm.lock");
++    fs::hard_link(&lock, place.root.join("second")).unwrap();
++    assert!(!place.state().contains("held="));
++    let older = File::options().write(true).open(&lock).unwrap();
++    older.lock().unwrap();
++    assert!(place.state().ends_with(" held=yes"), "{}", place.state());
++    drop(older);
++    assert!(!place.state().contains("held="));
++}

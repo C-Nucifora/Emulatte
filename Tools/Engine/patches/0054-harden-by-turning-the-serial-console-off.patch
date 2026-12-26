@@ -11,7 +11,7 @@ the guest service as the only shutdown path.
  1 file changed, 11 insertions(+), 119 deletions(-)
 
 diff --git a/engine/hvf/vmm/src/cuttlefish.rs b/engine/hvf/vmm/src/cuttlefish.rs
-index 8e39c9204791a3ae69046cace5b9843ed2b30ce6..c7b8a2298566037ae45e1b918a61e1379a77c702 100644
+index 5c624ec08c222e04cde210097514cf6de8ab9aea..2431fbd61a0402c08f87d83927021b2315b12326 100644
 --- a/engine/hvf/vmm/src/cuttlefish.rs
 +++ b/engine/hvf/vmm/src/cuttlefish.rs
 @@ -18,7 +18,7 @@ use crate::net::Network;
@@ -32,7 +32,7 @@ index 8e39c9204791a3ae69046cace5b9843ed2b30ce6..c7b8a2298566037ae45e1b918a61e137
  use std::path::{Path, PathBuf};
  use std::sync::{Arc, Mutex};
  use std::time::Duration;
-@@ -232,8 +232,7 @@ fn bootconfig(options: &Options, disks: &Folder, vendor: &str) -> Result<String,
+@@ -233,8 +233,7 @@ fn bootconfig(options: &Options, disks: &Folder, vendor: &str) -> Result<String,
      set("androidboot.vbmeta.digest", &vbmeta_digest);
      set("androidboot.vbmeta.invalidate_on_error", "yes");
      set("androidboot.selinux", "enforcing");
@@ -42,7 +42,7 @@ index 8e39c9204791a3ae69046cace5b9843ed2b30ce6..c7b8a2298566037ae45e1b918a61e137
      set("androidboot.fstab_suffix", "cf.f2fs.hctr2");
      set("androidboot.ddr_size", &format!("{}MB", options.memory_mib));
      set("androidboot.lcd_density", &options.density.to_string());
-@@ -382,8 +381,6 @@ impl Write for Tee {
+@@ -383,8 +382,6 @@ impl Write for Tee {
      }
  }
  
@@ -51,7 +51,7 @@ index 8e39c9204791a3ae69046cace5b9843ed2b30ce6..c7b8a2298566037ae45e1b918a61e137
  /// EmulatteGuestService accepts shutdown only from the host CID.
  static GUEST_SOCKET: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
  static WATCH: std::sync::Once = std::sync::Once::new();
-@@ -477,9 +474,6 @@ fn begin_shutdown(begun: &std::sync::Once, gate: &'static crate::pause::Gate, pa
+@@ -478,9 +475,6 @@ fn begin_shutdown(begun: &std::sync::Once, gate: &'static crate::pause::Gate, pa
          std::thread::spawn(move || {
              // A paused Android would never read it.
              gate.resume_for_shutdown();
@@ -61,7 +61,7 @@ index 8e39c9204791a3ae69046cace5b9843ed2b30ce6..c7b8a2298566037ae45e1b918a61e137
              if let Some(path) = path
                  && let Err(error) = request_shutdown(&path, wait)
              {
-@@ -502,14 +496,12 @@ fn power_off(why: &str, wait: Duration) -> ! {
+@@ -503,14 +497,12 @@ fn power_off(why: &str, wait: Duration) -> ! {
      exit(1);
  }
  
@@ -79,7 +79,7 @@ index 8e39c9204791a3ae69046cace5b9843ed2b30ce6..c7b8a2298566037ae45e1b918a61e137
      GUEST_SOCKET.get_or_init(|| runtime.join("vsock.sock"));
      WATCH.call_once(|| {
          let parent = unsafe { getppid() };
-@@ -526,20 +518,6 @@ fn watch_parent(shell: ConsoleInput, runtime: &Path) {
+@@ -527,20 +519,6 @@ fn watch_parent(shell: ConsoleInput, runtime: &Path) {
      });
  }
  
@@ -100,7 +100,7 @@ index 8e39c9204791a3ae69046cace5b9843ed2b30ce6..c7b8a2298566037ae45e1b918a61e137
  /// Writes guest output to one console client without blocking the vCPU:
  /// the socket is non-blocking, so what it cannot take now is dropped (the
  /// console is lossy under backpressure) and only a broken connection (false)
-@@ -554,57 +532,6 @@ fn feed_console_client(client: &mut UnixStream, data: &[u8]) -> bool {
+@@ -555,57 +533,6 @@ fn feed_console_client(client: &mut UnixStream, data: &[u8]) -> bool {
      }
  }
  
@@ -111,7 +111,7 @@ index 8e39c9204791a3ae69046cace5b9843ed2b30ce6..c7b8a2298566037ae45e1b918a61e137
 -        clients.lock().unwrap().extend(attached);
 -        return Ok(());
 -    }
--    let _ = std::fs::remove_file(path);
+-    instance::stale_socket(path).map_err(|e| format!("{}: {e}", path.display()))?;
 -    let listener = UnixListener::bind(path).map_err(|e| format!("{}: {e}", path.display()))?;
 -    std::thread::spawn(move || {
 -        for stream in listener.incoming() {
@@ -158,7 +158,7 @@ index 8e39c9204791a3ae69046cace5b9843ed2b30ce6..c7b8a2298566037ae45e1b918a61e137
  /// Exit code when GPU mode cannot start (no guest code has run yet): the
  /// daemon starts Android again in software. A panic on the renderer's
  /// threads ends the process with it too (`exit_on_panic`): the daemon then
-@@ -933,7 +860,6 @@ fn boot(options: &Options, instance: &Instance, renderer: Option<&RenderHost>, b
+@@ -951,7 +878,6 @@ fn boot(options: &Options, instance: &Instance, renderer: Option<&RenderHost>, b
      machine.add_virtio(Box::new(block));
  
      // hvc0..hvc19 in Cuttlefish order (crosvm_manager.cpp), eight per PCI device.
@@ -166,7 +166,7 @@ index 8e39c9204791a3ae69046cace5b9843ed2b30ce6..c7b8a2298566037ae45e1b918a61e137
      let sensors = Sensors::new();
      let mut sensor_ports = Vec::new();
      // /dev/gnss1 (hvc7): the GNSS HAL asks for the Mac's location here.
-@@ -946,7 +872,7 @@ fn boot(options: &Options, instance: &Instance, renderer: Option<&RenderHost>, b
+@@ -964,7 +890,7 @@ fn boot(options: &Options, instance: &Instance, renderer: Option<&RenderHost>, b
      for index in 0..20 {
          let sink: Option<Sink> = match index {
              0 => Some(kernel_log()),
@@ -175,20 +175,20 @@ index 8e39c9204791a3ae69046cace5b9843ed2b30ce6..c7b8a2298566037ae45e1b918a61e137
              2 => Some(Box::new(log("logcat.log")?)),
              // /dev/hvc5: the Bluetooth HAL's H4 (bluetooth.rs).
              5 => bluetooth.map(|bluetooth| bluetooth.sink()),
-@@ -957,10 +883,8 @@ fn boot(options: &Options, instance: &Instance, renderer: Option<&RenderHost>, b
+@@ -975,10 +901,8 @@ fn boot(options: &Options, instance: &Instance, renderer: Option<&RenderHost>, b
          };
          let console = Console::new(sink);
          match index {
 -            1 => {
--                serve_console(&options.runtime.join("console.sock"), console.input(), console_clients.clone())?;
--                watch_parent(console.input(), &options.runtime);
+-                serve_console(&runtime.join("console.sock"), console.input(), console_clients.clone())?;
+-                watch_parent(console.input(), runtime);
 -            }
 +            // No console.sock: Android has no shell on hvc1.
-+            1 => watch_parent(&options.runtime),
++            1 => watch_parent(runtime),
              5 => {
                  if let Some(bluetooth) = bluetooth { bluetooth.connect(console.input()) }
              }
-@@ -1086,6 +1010,7 @@ fn boot(options: &Options, instance: &Instance, renderer: Option<&RenderHost>, b
+@@ -1104,6 +1028,7 @@ fn boot(options: &Options, instance: &Instance, renderer: Option<&RenderHost>, b
  #[cfg(test)]
  mod shutdown_tests {
      use super::*;
@@ -196,7 +196,7 @@ index 8e39c9204791a3ae69046cace5b9843ed2b30ce6..c7b8a2298566037ae45e1b918a61e137
      use std::io::{BufRead, BufReader};
      use std::sync::mpsc;
  
-@@ -1215,39 +1140,6 @@ mod recovery_request_tests {
+@@ -1233,39 +1158,6 @@ mod recovery_request_tests {
      }
  }
  
@@ -236,7 +236,7 @@ index 8e39c9204791a3ae69046cace5b9843ed2b30ce6..c7b8a2298566037ae45e1b918a61e137
  #[cfg(test)]
  mod exit_tests {
      use super::*;
-@@ -1290,7 +1182,7 @@ mod exit_tests {
+@@ -1308,7 +1200,7 @@ mod exit_tests {
              keep_new_files_private();
              let folder = Path::new(folder);
              drop(CappedLog::create(Arc::new(Folder::open(folder).unwrap()), "kernel.log", LOG_LIMIT).unwrap());

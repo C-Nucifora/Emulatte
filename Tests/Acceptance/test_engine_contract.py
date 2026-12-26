@@ -36,9 +36,9 @@ class SchemaTests(unittest.TestCase):
             "commands": {"args", "sim", "reply", "errors", "lockedErrors"},
             "events": {"args", "sim"},
             "verbs": {"args", "options", "engineOnly", "feature"},
-            "flags": {"arg", "feature"},
-            "exits": {"constant", "subject", "words", "partition", "feature", "updateWords", "guardedWords"},
-            "state": {"type", "values", "updateValues"},
+            "flags": {"arg", "feature", "required"},
+            "exits": {"constant", "subject", "words", "partition", "feature", "updateWords", "guardedWords", "lockedWords"},
+            "state": {"type", "values", "updateValues", "lockedValues"},
         }
         metadata = {"version", "variants", "samples", "engineStages", "activeEngine"}
         self.assertEqual(set(CONTRACT), fields.keys() | metadata)
