@@ -240,8 +240,11 @@ final class InstanceUpdates: ObservableObject {
       case .confirmAgain(let attempt):
         Task { [weak self] in
           try? await Task.sleep(for: UpdateFlow.confirmRetry)
-          guard let self, case .notSaved? = self.flow.waiting?.confirm else { return }
-          self.confirm(attempt)
+          guard let self, let status = self.flow.waiting?.confirm else { return }
+          switch status {
+          case .notSaved, .cannotConnect: self.confirm(attempt)
+          default: break
+          }
         }
       case .readState: refresh()
       case .ask(let question): ask(question)

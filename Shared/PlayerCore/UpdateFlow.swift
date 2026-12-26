@@ -9,7 +9,7 @@ public struct UpdateFlow: Equatable, Sendable {
   /// How long Android may take from `milestone start` to `milestone boot` before
   /// the app suggests going back. A first boot took 30 seconds on an M3 Pro.
   public static let bootPatience = Duration.seconds(300)
-  /// The wait before the app sends a confirm again that the engine could not save.
+  /// The wait before retrying a confirm that could not be sent or saved.
   public static let confirmRetry = Duration.seconds(5)
 
   /// An update that waits.
@@ -39,6 +39,7 @@ public struct UpdateFlow: Equatable, Sendable {
 
   public enum Confirm: Equatable, Sendable {
     case notSent
+    case cannotConnect
     case sent
     /// The request may have succeeded. Only a state read can resolve it this boot.
     case unanswered
@@ -168,8 +169,8 @@ public struct UpdateFlow: Equatable, Sendable {
     case .answered(let fingerprint, let request):
       guard request == attempt, let update = waiting else { return [] }
       switch update.confirm {
-      case .sent, .notSaved, .unanswered: return []
-      case .notSent, .refused: break
+      case .sent, .notSaved, .unanswered, .cannotConnect, .refused: return []
+      case .notSent: break
       }
       guard request.expected == fingerprint else {
         waiting?.otherAnswer = fingerprint
@@ -182,7 +183,7 @@ public struct UpdateFlow: Equatable, Sendable {
     case .confirm(let answer, let request):
       guard request == attempt, let update = waiting else { return [] }
       switch update.confirm {
-      case .sent, .notSaved: break
+      case .sent, .notSaved, .cannotConnect: break
       case .notSent, .refused, .unanswered: return []
       }
       switch answer {
@@ -196,6 +197,9 @@ public struct UpdateFlow: Equatable, Sendable {
         waiting?.confirm = .notSaved(reason: reason, tries: tries)
         let again = Action.confirmAgain(request)
         return tries == 1 ? [.tell(.confirmNotSaved(reason: reason)), again] : [again]
+      case .cannotConnect:
+        waiting?.confirm = .cannotConnect
+        return [.confirmAgain(request)]
       case .noReply:
         waiting?.confirm = .unanswered
         return [.readState]
@@ -390,9 +394,9 @@ extension UpdateFlow {
     guard running else { return .stopped }
     switch update.confirm {
     case .sent: return .confirming
-    case .unanswered: return .unanswered
+    case .unanswered, .cannotConnect, .refused: return .unanswered
     case .notSaved(let reason, _): return .notSaved(reason: reason)
-    case .notSent, .refused: break
+    case .notSent: break
     }
     if let other = update.otherAnswer { return .otherRelease(other) }
     let seen = update.milestones

@@ -287,6 +287,8 @@ public enum ConfirmAnswer: Equatable, Sendable {
   case notSaved(reason: String)
   /// The engine runs other disks than the app thought.
   case otherDisks
+  /// The socket never opened. No command reached the engine.
+  case cannotConnect
   /// The engine may have saved the confirmation before the reply was lost.
   case noReply
   /// Any other refusal, such as an engine without the command.
@@ -303,6 +305,7 @@ public enum ConfirmAnswer: Equatable, Sendable {
       } else {
         self = .refused(reason: reason)
       }
+    case .failure(.cannotConnect): self = .cannotConnect
     case .failure(.disconnected), .failure(.transport), .failure(.closed),
       .failure(.protocolViolation), .failure(.noReply):
       self = .noReply

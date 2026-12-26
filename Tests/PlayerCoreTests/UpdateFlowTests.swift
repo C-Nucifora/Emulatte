@@ -422,6 +422,18 @@ struct UpdateFlowTests {
     #expect(app.told == [.confirmed])
   }
 
+  @Test func aFailedConnectionCanRetryBecauseNoConfirmWasSent() throws {
+    var app = Harness()
+    let attempt = try beginConfirmation(in: &app)
+    let failed = ConfirmAnswer(.failure(.cannotConnect(path: "/private/socket", code: 2)))
+    for _ in 0..<2 {
+      #expect(app.flow.handle(.confirm(failed, attempt: attempt)) == [.confirmAgain(attempt)])
+      #expect(app.flow.stage(sinceStart: nil) == .unanswered)
+    }
+    app.send(.confirm(app.engine.confirm(attempt.current), attempt: attempt))
+    #expect(app.told == [.confirmed] && app.flow.waiting == nil)
+  }
+
   @Test func aStaleReplyAndAnExplicitRefusalDoNotRequestARead() throws {
     var first = Harness()
     let old = try beginConfirmation(in: &first)
@@ -433,6 +445,9 @@ struct UpdateFlowTests {
       .failure(.rejected(command: "update-confirm 2", reason: "unknown command")))
     #expect(other.flow.handle(.confirm(refusal, attempt: attempt)).isEmpty)
     #expect(other.flow.waiting?.confirm == .refused(reason: "unknown command"))
+    #expect(other.flow.stage(sinceStart: nil) == .unanswered)
+    other.answer(second.android.fingerprint)
+    #expect(other.confirms == 0)
   }
 
   @Test func aStateReadDuringGoBackLeavesTheDecisionToTheExit() throws {
