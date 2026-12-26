@@ -90,7 +90,7 @@ final class Installer {
                 try {
                     writeAndCommit(sessionId, parts, body, status.getIntentSender());
                     awaitInstalled(statuses, packageName, body.getFD(),
-                            request.optBoolean("installPrompt") ? out : null);
+                            Boolean.TRUE.equals(request.opt("installPrompt")) ? out : null);
                     installed = true;
                 } finally {
                     mContext.unregisterReceiver(receiver);

@@ -7,7 +7,7 @@
   "unknown_operation": "unknown operation",
   "operations": {
     "list": {
-      "reply": {"sdk": "integer", "apps": [{"package": "string", "activity": "string", "label": "string", "category": "integer", "system": "boolean", "versionName": "string", "versionCode": "integer"}]},
+      "reply": {"sdk": "integer", "installPrompt?": "boolean", "apps": [{"package": "string", "activity": "string", "label": "string", "category": "integer", "system": "boolean", "versionName": "string", "versionCode": "integer"}]},
       "lock": "any"
     },
     "image.info": {
@@ -37,9 +37,11 @@
       "lock": "any"
     },
     "install": {
-      "request": {"package": "string", "parts": [{"name": "string", "size": "integer"}]},
+      "request": {"package": "string", "parts": [{"name": "string", "size": "integer"}], "installPrompt?": "boolean"},
       "bytes": true,
-      "lock": "any"
+      "events": {"installPrompt": {}},
+      "codes": ["locked", "aborted"],
+      "lock": "unlocked"
     },
     "uninstall": {
       "request": {"package": "string"},
