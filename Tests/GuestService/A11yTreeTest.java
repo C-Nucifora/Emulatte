@@ -322,6 +322,22 @@ final class A11yTreeTest {
             ids.markSecret(new A11yNode.Key(windows + 2, 1));
             equal(windows, ids.markedWindows());
         });
+        test("ids: discarded keys from many windows leave fresh hosts alone", () -> {
+            A11yIds ids = new A11yIds();
+            for (int w = 1; w <= 1000; w++) {
+                for (int i = 1; i <= 1025; i++) {
+                    ids.markSecret(new A11yNode.Key(w, i));
+                }
+                ids.removed(w);
+            }
+            equal(0, ids.markedWindows());
+            for (int w = 1001; w <= 20000; w++) {
+                A11yNode next = new A11yNode(new A11yNode.Key(w, 50), null);
+                next.editable = true;
+                check(!ids.isSecret(next));
+            }
+            check(ids.isSecret(view(50)));
+        });
         test("ids: keyboard overflow discards the already encoded snapshot", () -> {
             A11yIds ids = new A11yIds();
             for (int i = 1; i <= A11yIds.MAX_SECRETS; i++) {
