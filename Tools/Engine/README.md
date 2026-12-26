@@ -743,13 +743,21 @@ The engine takes a line only if this is all of its text after the kernel's time 
 
 ### Sound timing
 
-Set `AVO_VMM_SOUND_TIMING=1` in the engine's environment to find out where the time goes when Android starts to play. It is off by default and changes nothing about the sound. The engine then logs one line for each start, once the Mac has played the first period from Android, or when the playback ends before that.
+Set `AVO_VMM_SOUND_TIMING=1` in the engine's environment to find out where the time goes when Android starts to play. It is off by default and changes nothing about the sound. The engine logs one line per start after the first data callback and the transfer of the opening audio to Core Audio. If playback ends sooner, the line shows how far it got.
 
 ```text
-[vmm] sound: playback startup period-ms 21 ms-from-start prepare -12 tx -3 first-period 21 worker 0 ...
+[vmm] sound: playback startup period-ms 21 ms-from-start prepare -12 tx -3 first-period 121 worker -11 ...
 ```
 
 The numbers are whole milliseconds from Android's start command, and `-` means that it didn't happen. `prepare` and `tx` can come before it. `callback` is the first buffer that Core Audio gave back, and `data-callback` the first one with sound from Android. A buffer comes back when it is free again, which is not exactly when somebody hears it. `drops` counts the periods lost until then, by reason. The line holds no sound and no names.
+
+PREPARE starts opening the output on a worker. START starts the guest clock. If the output is still opening, the engine saves up to 600 ms of whole periods in memory and keeps returning messages to Android. At 48 kHz stereo with 1,024 frames per period, 28 periods fit (112 KiB). When full, it drops the newest arrival. STOP and RELEASE discard the saved audio and close the output, even without START.
+
+`backlog-periods` counts periods saved while opening. `drained` gives the time in milliseconds from START when the last of those periods entered Core Audio. A dash means there was nothing to drain or the transfer did not complete successfully. Later periods can still be waiting behind them. `waiting-bytes` gives the number of bytes still waiting outside Core Audio at the last pump. Continuous sound can stay late until a gap. The guest's `latency_bytes` includes those waiting bytes and guest audio in buffers Core Audio has yet to return. It excludes lead-in silence and hardware delay.
+
+For a local development build, quit the app and run `env -u AVO_VMM_MUTE AVO_VMM_SOUND_TIMING=1 build/Emulatte.app/Contents/MacOS/Emulatte`. Select the rebuilt local engine and check the instance's `engine.log`. The release app filters these variables out.
+
+To run the portable backlog tests from the engine checkout on Linux or macOS, use `rustc --edition=2024 --test engine/hvf/vmm/src/virtio/sound/playback.rs -o "$TMPDIR/playback-tests" && "$TMPDIR/playback-tests"` with TMPDIR set to a private scratch directory.
 
 ### Free memory
 

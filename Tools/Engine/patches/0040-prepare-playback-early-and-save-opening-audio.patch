@@ -1,0 +1,1003 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Sat, 26 Dec 2026 03:40:03 +0000
+Subject: [PATCH] prepare playback early and save opening audio
+
+---
+ engine/hvf/vmm/src/virtio/sound.rs          | 436 +++++++++++++-------
+ engine/hvf/vmm/src/virtio/sound/playback.rs | 212 ++++++++++
+ 2 files changed, 508 insertions(+), 140 deletions(-)
+ create mode 100644 engine/hvf/vmm/src/virtio/sound/playback.rs
+
+diff --git a/engine/hvf/vmm/src/virtio/sound.rs b/engine/hvf/vmm/src/virtio/sound.rs
+index 251be14b89c29058f9cf2e2f03e32a4ea9114bfe..fa2026de56bdfb2070e76c68c7ffc03de79e7dbe 100644
+--- a/engine/hvf/vmm/src/virtio/sound.rs
++++ b/engine/hvf/vmm/src/virtio/sound.rs
+@@ -23,8 +23,10 @@
+ //!
+ //! The guest never waits for Core Audio: a start is answered at once, the
+ //! Mac's queue opens on a thread of its own (the first one in a process can
+-//! take seconds, which held a vCPU and stalled Android's audio for as long)
+-//! and the stream runs on a clock until it is up.
++//! take seconds, which held a vCPU and stalled Android's audio for as long).
++//! PREPARE opens the output. Only START starts the guest clock. Up to
++//! 600 ms of opening audio waits in host memory, oldest first. Overflow
++//! drops new arrivals. STOP discards the backlog along with the queue.
+ //! The guest's last period in flight is handed back only once it has sent
+ //! another (`hand_back`), and a watchdog replaces a queue that stops playing.
+ //! The microphone is opened only while Android records (macOS asks for
+@@ -33,8 +35,11 @@
+ //! output device its audio is consumed in real time and dropped. What was
+ //! played also goes to screen recordings (`tap`).
+ 
++mod playback;
+ pub mod tap;
+ 
++use playback::{Backlog, Submission};
++
+ use super::queue::{Chain, Queue};
+ use super::{Active, Interrupt, VirtioDevice};
+ use crate::memory::GuestMemory;
+@@ -123,6 +128,11 @@ impl Params {
+         ((MAX_QUEUED.as_secs_f64() / self.period().as_secs_f64()).ceil() as usize).clamp(2, 8)
+     }
+ 
++    // At most 600 ms of whole periods, even for guest-selected formats.
++    fn backlog_capacity(&self) -> usize {
++        (self.rate * self.frame_bytes() * 600 / 1000 / self.period_bytes) as usize
++    }
++
+     /// The lead-in in whole periods.
+     fn lead_in_periods(&self) -> usize {
+         ((LEAD_IN.as_secs_f64() / self.period().as_secs_f64()).ceil() as usize).clamp(1, 8)
+@@ -179,6 +189,9 @@ struct Startup {
+     first_enqueue: Option<Instant>,
+     first_callback: Option<Instant>,
+     first_data: Option<Instant>,
++    saved: usize,
++    drained: Option<Instant>,
++    waiting_bytes: u32,
+     no_queue: u64,
+     full: u64,
+     enqueue_errors: u64,
+@@ -202,12 +215,12 @@ impl Startup {
+         format!(
+             "[vmm] sound: playback startup period-ms {} ms-from-start prepare {} tx {} first-period {} \
+              worker {} created {} allocated {} lead-in {} started {} installed {} enqueued {} callback {} \
+-             data-callback {} drops no-queue {} full {} enqueue-error {} other {}",
++             data-callback {} drops no-queue {} full {} enqueue-error {} other {} backlog-periods {} drained {} waiting-bytes {}",
+             self.period.as_millis(),
+             ms(self.prepared), ms(self.first_tx), ms(self.first_period), ms(self.opening.worker),
+             ms(self.opening.created), ms(self.opening.allocated), ms(self.opening.lead_in), ms(self.opening.started),
+             ms(self.installed), ms(self.first_enqueue), ms(self.first_callback), ms(self.first_data),
+-            self.no_queue, self.full, self.enqueue_errors, self.other,
++            self.no_queue, self.full, self.enqueue_errors, self.other, self.saved, ms(self.drained), self.waiting_bytes,
+         )
+     }
+ 
+@@ -223,7 +236,7 @@ impl Startup {
+ struct Stats {
+     received: u64,
+     played: u64,
+-    /// Played periods the clock took without a queue (dropped).
++    /// Playback periods lost to overflow or an unavailable device.
+     dropped: u64,
+     held: u64,
+     restarts: u64,
+@@ -252,12 +265,19 @@ struct Stream {
+     /// Capture hands over silence until the slack is recorded again.
+     priming: bool,
+     audio: Option<Audio>,
++    backlog: Backlog,
++    // A replacement queue gets new callback tags but keeps the guest clock.
++    clock_id: Option<u64>,
+     stats: Stats,
+     // Only while timing a playback start, including the wait for START.
+     startup: Option<Box<Startup>>,
+ }
+ 
+ impl Stream {
++    fn current_output(&self, id: u64) -> bool {
++        self.audio.as_ref().is_some_and(|audio| audio.id == id)
++    }
++
+     fn begin_playback(&mut self) {
+         if timing() {
+             let startup = self.startup.get_or_insert_with(Box::default);
+@@ -282,6 +302,9 @@ impl Stream {
+ struct Audio {
+     id: u64,
+     queue: Option<QueueRef>,
++    failed: bool,
++    // Guest PCM accepted by Core Audio and not yet returned for reuse.
++    in_flight: u32,
+     idle: Vec<BufferRef>,
+     /// Every buffer of the queue; those not idle are queued.
+     total: usize,
+@@ -292,13 +315,17 @@ struct Audio {
+ }
+ 
+ impl Audio {
++    fn stalled(&self) -> bool {
++        self.queued() != 0 && self.heard.elapsed() >= STALL_LIMIT
++    }
++
+     /// Buffers queued on the Mac (lead-in included).
+     fn queued(&self) -> usize {
+         self.total.saturating_sub(self.idle.len())
+     }
+ 
+     fn new(id: u64, tag: Option<Arc<Tag>>) -> Audio {
+-        Audio { id, queue: None, idle: Vec::new(), total: 0, heard: Instant::now(), _tag: tag }
++        Audio { id, queue: None, failed: false, in_flight: 0, idle: Vec::new(), total: 0, heard: Instant::now(), _tag: tag }
+     }
+ }
+ 
+@@ -385,6 +412,7 @@ impl Microphone {
+ 
+ pub struct Sound {
+     state: Arc<Mutex<State>>,
++    open_output: fn(Arc<Mutex<State>>, u64, Params, Arc<Tag>),
+     recording: Option<Box<dyn Fn() + Send>>,
+     streams: Option<Box<dyn Fn(&'static str, bool) + Send>>,
+     /// What `streams` last heard of each stream.
+@@ -423,7 +451,7 @@ impl Sound {
+             true
+         }));
+         MICROPHONE.register(&state);
+-        Sound { state, recording: None, streams: None, reported: [false; 2] }
++        Sound { state, open_output: open_speaker, recording: None, streams: None, reported: [false; 2] }
+     }
+ 
+     /// Called whenever Android starts recording.
+@@ -521,6 +549,11 @@ impl Sound {
+                 if state.streams[stream].started {
+                     return status(S_BAD_MSG);
+                 }
++                if stream == PLAYBACK && state.streams[stream].audio.is_some() {
++                    drop(state);
++                    self.stop(stream);
++                    state = self.state.lock().unwrap();
++                }
+                 state.streams[stream].params = Some(params);
+                 state.streams[stream].startup = None;
+                 status(S_OK)
+@@ -529,16 +562,11 @@ impl Sound {
+                 let Some(stream) = word(4).map(|s| s as usize).filter(|s| *s < DIRECTIONS.len()) else { return status(S_BAD_MSG) };
+                 let code = match code {
+                     R_PCM_PREPARE => {
+-                        let mut state = self.state.lock().unwrap();
+-                        let entry = &mut state.streams[stream];
+-                        if entry.params.is_some() {
+-                            if stream == PLAYBACK && !entry.started && timing() {
+-                                entry.startup.get_or_insert_with(Box::default).prepared = Some(Instant::now());
+-                            }
+-                            S_OK
+-                        } else {
+-                            S_BAD_MSG
++                        let Some(params) = self.state.lock().unwrap().streams[stream].params else { return status(S_BAD_MSG) };
++                        if stream == PLAYBACK {
++                            self.prepare_playback(params);
+                         }
++                        S_OK
+                     }
+                     R_PCM_START => self.start(stream),
+                     R_PCM_STOP => {
+@@ -558,29 +586,60 @@ impl Sound {
+         }
+     }
+ 
++    fn prepare_playback(&self, params: Params) {
++        let mut state = self.state.lock().unwrap();
++        let entry = &mut state.streams[PLAYBACK];
++        if entry.started || entry.audio.is_some() {
++            return;
++        }
++        if timing() {
++            entry.startup.get_or_insert_with(Box::default).prepared = Some(Instant::now());
++        }
++        let tag = new_output(&self.state, entry);
++        drop(state);
++        (self.open_output)(self.state.clone(), tag.id, params, tag);
++    }
++
+     /// Starts a run at once; the Mac's side joins in from a thread of its
+     /// own (`open_speaker`, `open_microphone`).
+     fn start(&mut self, stream: usize) -> u32 {
+         let Some(params) = self.state.lock().unwrap().streams[stream].params else { return S_BAD_MSG };
++        if stream == PLAYBACK {
++            if self.state.lock().unwrap().streams[PLAYBACK].started {
++                self.stop(PLAYBACK);
++            }
++            let mut state = self.state.lock().unwrap();
++            let entry = &mut state.streams[PLAYBACK];
++            let open = if entry.audio.as_ref().is_none_or(|a| a.failed) {
++                Some(new_output(&self.state, entry))
++            } else {
++                None
++            };
++            let id = entry.audio.as_ref().unwrap().id;
++            entry.started = true;
++            entry.clock_id = Some(id);
++            entry.begin_playback();
++            drop(state);
++            spawn_clock(&self.state, PLAYBACK, id, params);
++            if let Some(tag) = open {
++                (self.open_output)(self.state.clone(), id, params, tag);
++            }
++            return S_OK;
++        }
+         self.stop(stream);
+         let id = NEXT_RUN.fetch_add(1, Ordering::Relaxed);
+         let tag = Arc::new(Tag { state: Arc::downgrade(&self.state), stream, id });
+-        if stream == CAPTURE {
+-            // Only with the microphone allowed does the daemon ask macOS for it.
+-            if let Some(hook) = self.recording.as_ref().filter(|_| MICROPHONE.allowed()) {
+-                hook();
+-            }
+-            // Recording runs on a clock from the first moment; the microphone
+-            // joins in when it is up. Opening it can wait on macOS's permission
+-            // prompt, which must not hold up this vCPU.
+-            self.install(stream, Audio::new(id, Some(tag.clone())));
+-            spawn_clock(&self.state, stream, id, params);
+-            if MICROPHONE.allowed() {
+-                open_microphone(self.state.clone(), params, tag);
+-            }
+-        } else {
+-            self.install(stream, Audio::new(id, Some(tag.clone())));
+-            start_speaker(&self.state, id, params, tag);
++        // Only with the microphone allowed does the daemon ask macOS for it.
++        if let Some(hook) = self.recording.as_ref().filter(|_| MICROPHONE.allowed()) {
++            hook();
++        }
++        // Recording runs on a clock from the first moment; the microphone
++        // joins in when it is up. Opening it can wait on macOS's permission
++        // prompt, which must not hold up this vCPU.
++        self.install(stream, Audio::new(id, Some(tag.clone())));
++        spawn_clock(&self.state, stream, id, params);
++        if MICROPHONE.allowed() {
++            open_microphone(self.state.clone(), params, tag);
+         }
+         S_OK
+     }
+@@ -593,12 +652,9 @@ impl Sound {
+             return;
+         }
+         entry.started = true;
++        entry.clock_id = Some(audio.id);
+         entry.audio = Some(audio);
+-        if stream == CAPTURE {
+-            entry.clear_recording();
+-        } else {
+-            entry.begin_playback();
+-        }
++        entry.clear_recording();
+     }
+ 
+     /// Stops the stream's audio; its messages stay pending for a restart
+@@ -607,8 +663,9 @@ impl Sound {
+         let (audio, startup) = {
+             let mut state = self.state.lock().unwrap();
+             let entry = &mut state.streams[stream];
+-            // start() also calls stop() before a run exists. Keep its PREPARE and TX.
+-            let startup = if entry.started { entry.startup.take() } else { None };
++            let startup = entry.startup.take();
++            entry.backlog = Backlog::default();
++            entry.clock_id = None;
+             entry.started = false;
+             (entry.audio.take(), startup)
+         };
+@@ -694,16 +751,16 @@ fn pcm_info(stream: usize) -> [u8; 32] {
+ }
+ 
+ /// Writes `data` and a status into the message; returns the bytes written.
+-fn reply(active: &Active, chain: &Chain, data: &[u8], status: u32) -> u32 {
++fn reply(active: &Active, chain: &Chain, data: &[u8], status: u32, latency: u32) -> u32 {
+     let mut bytes = data.to_vec();
+     bytes.extend_from_slice(&status.to_le_bytes());
+-    bytes.extend_from_slice(&0u32.to_le_bytes()); // latency_bytes
++    bytes.extend_from_slice(&latency.to_le_bytes()); // latency_bytes
+     chain.write_all(&active.memory, &bytes) as u32
+ }
+ 
+ /// Writes `data` and a status into the message and hands it back.
+ fn respond(active: &mut Active, queue: usize, chain: Chain, data: &[u8], status: u32) {
+-    let written = reply(active, &chain, data, status);
++    let written = reply(active, &chain, data, status, 0);
+     active.complete(queue, chain.head, written);
+ }
+ 
+@@ -726,15 +783,19 @@ fn finish(active: &mut Active, queue: usize, chain: Chain, data: &[u8]) {
+ /// closed. With one period always out the position cannot go all the way.
+ fn hand_back(active: &mut Active, queue: usize, stream: &mut Stream, chain: Chain, data: &[u8]) {
+     let last = stream.pending.is_empty();
+-    if hold(active, queue, last, &mut stream.held, chain, data) {
++    // Snapshot at completion. Exclude silent lead-in and unknown hardware delay.
++    let latency = if queue == TX {
++        stream.backlog.bytes.saturating_add(stream.audio.as_ref().map_or(0, |audio| audio.in_flight))
++    } else { 0 };
++    if hold(active, queue, last, &mut stream.held, chain, data, latency) {
+         stream.stats.held += 1;
+     }
+ }
+ 
+ /// `hand_back` for a stream whose audio is borrowed: `last` says whether
+ /// nothing else is in flight. True when the message is held.
+-fn hold(active: &mut Active, queue: usize, last: bool, held: &mut Option<Held>, chain: Chain, data: &[u8]) -> bool {
+-    let len = reply(active, &chain, data, S_OK);
++fn hold(active: &mut Active, queue: usize, last: bool, held: &mut Option<Held>, chain: Chain, data: &[u8], latency: u32) -> bool {
++    let len = reply(active, &chain, data, S_OK, latency);
+     if !last {
+         active.complete(queue, chain.head, len);
+         return false;
+@@ -762,63 +823,86 @@ fn release_stale(active: &mut Active, queue: usize, stream: &mut Stream) {
+     }
+ }
+ 
+-/// One tick of the playback clock: the oldest waiting period is done, and
+-/// its audio goes to the Mac's queue if that has room (MAX_QUEUED); otherwise,
+-/// or with no queue yet, it is dropped (and, with no output device at all,
+-/// still goes to recordings).
+-fn play_period(active: &mut Active, stream: &mut Stream, id: u64, params: Params) {
++/// The device clock completes one message per tick, even during a slow open.
++fn play_period(active: &mut Active, stream: &mut Stream, params: Params) {
+     release_stale(active, TX, stream);
+-    let Some(chain) = stream.pending.pop_front() else { return };
+-    let mut startup = stream.startup.as_mut().filter(|s| s.first_data.is_none());
+-    if let Some(times) = &mut startup {
++    let Some(chain) = stream.pending.pop_front() else {
++        pump(stream, params, None);
++        return;
++    };
++    if let Some(times) = stream.startup.as_mut() {
+         times.first_period.get_or_insert_with(Instant::now);
+     }
+     let data = chain.read_all(&active.memory).unwrap_or_default();
+     let pcm = data.get(4..).unwrap_or(&[]);
+-    let mut queued = false;
+-    let mut enqueue_failed = false;
+-    if let Some(audio) = stream.audio.as_mut().filter(|audio| audio.id == id) {
+-        if let (Some(queue), false) = (audio.queue, pcm.is_empty()) {
+-            if audio.queued() < params.max_queued_periods() {
+-                let dry = audio.queued() == 0;
+-                if let Some(buffer) = audio.idle.pop() {
+-                    queued = unsafe {
+-                        let len = pcm.len().min((*buffer.0).capacity as usize);
+-                        std::ptr::copy_nonoverlapping(pcm.as_ptr(), (*buffer.0).data as *mut u8, len);
+-                        (*buffer.0).size = len as u32;
+-                        enqueue(queue, buffer.0, dry, params.rate) == 0
+-                    };
+-                    if !queued {
+-                        enqueue_failed = true;
+-                        audio.idle.push(buffer);
+-                    }
+-                }
+-            }
+-        } else if audio.queue.is_none() {
+-            tap::played(id, params.rate, params.channels, pcm);
++    let pcm = &pcm[..pcm.len().min(params.period_bytes as usize)];
++    if pcm.is_empty() || stream.audio.is_none() {
++        stream.stats.dropped += 1;
++        if let Some(times) = stream.startup.as_mut().filter(|s| s.first_data.is_none()) {
++            times.other += 1;
+         }
++    } else {
++        pump(stream, params, Some(pcm));
+     }
+-    if !queued {
+-        stream.stats.dropped += 1;
++    hand_back(active, TX, stream, chain, &[]);
++}
++
++fn pump(stream: &mut Stream, params: Params, pcm: Option<&[u8]>) {
++    let Some(audio) = stream.audio.as_mut() else { return };
++    let progress = stream.backlog.pump(pcm, params.backlog_capacity(), |data| audio.submit(params, data));
++    stream.stats.dropped += (progress.no_queue + progress.full + progress.errors) as u64;
++    if let Some(times) = stream.startup.as_mut() {
++        times.saved += progress.saved;
++        times.waiting_bytes = stream.backlog.bytes;
++        if progress.saved != 0 {
++            times.drained = None;
++        }
++        if progress.drained {
++            times.drained = Some(Instant::now());
++        }
++        if progress.queued > 0 {
++            times.first_enqueue.get_or_insert_with(Instant::now);
++        }
++        if times.first_data.is_none() {
++            times.no_queue += progress.no_queue as u64;
++            times.full += progress.full as u64;
++            times.enqueue_errors += progress.errors as u64;
++        }
+     }
+-    if let Some(startup) = startup {
+-        if queued {
+-            startup.first_enqueue.get_or_insert_with(Instant::now);
+-        } else if enqueue_failed {
+-            startup.enqueue_errors += 1;
+-        } else if let Some(audio) = stream.audio.as_ref().filter(|audio| audio.id == id) {
+-            if audio.queue.is_none() {
+-                startup.no_queue += 1;
+-            } else if pcm.is_empty() {
+-                startup.other += 1;
+-            } else {
+-                startup.full += 1;
++}
++
++impl Audio {
++    fn submit(&mut self, params: Params, pcm: &[u8]) -> Submission {
++        let Some(queue) = self.queue else {
++            if self.failed {
++                tap::played(self.id, params.rate, params.channels, pcm);
++                return Submission::Unavailable;
+             }
+-        } else {
+-            startup.other += 1;
++            return Submission::Opening;
++        };
++        if self.queued() >= params.max_queued_periods() {
++            return Submission::Full;
+         }
++        let dry = self.queued() == 0;
++        let Some(buffer) = self.idle.pop() else { return Submission::Full };
++        unsafe {
++            if pcm.len() > (*buffer.0).capacity as usize {
++                self.idle.push(buffer);
++                return Submission::Error;
++            }
++            std::ptr::copy_nonoverlapping(pcm.as_ptr(), (*buffer.0).data as *mut u8, pcm.len());
++            (*buffer.0).size = pcm.len() as u32;
++            if enqueue(queue, buffer.0, dry, params.rate) != 0 {
++                self.idle.push(buffer);
++                return Submission::Error;
++            }
++        }
++        if dry {
++            self.heard = Instant::now();
++        }
++        self.in_flight = self.in_flight.saturating_add(pcm.len() as u32);
++        Submission::Queued
+     }
+-    hand_back(active, TX, stream, chain, &[]);
+ }
+ 
+ /// Hands a period to the Mac's queue. One for a queue that ran dry starts
+@@ -919,12 +1003,12 @@ fn spawn_clock(state: &Arc<Mutex<State>>, stream: usize, id: u64, params: Params
+             let mut state = state.lock().unwrap();
+             let State { active, streams, .. } = &mut *state;
+             let entry = &mut streams[stream];
+-            if entry.audio.as_ref().filter(|audio| audio.id == id).is_none() {
++            if entry.clock_id != Some(id) {
+                 return;
+             }
+             let Some(active) = active.as_mut() else { continue };
+             if stream == PLAYBACK {
+-                play_period(active, entry, id, params);
++                play_period(active, entry, params);
+             } else {
+                 record_period(active, entry, params, MICROPHONE.allowed());
+                 report_stats(entry, CAPTURE);
+@@ -933,12 +1017,11 @@ fn spawn_clock(state: &Arc<Mutex<State>>, stream: usize, id: u64, params: Params
+     });
+ }
+ 
+-/// Starts one playback run: its clock, and the Mac's queue, which joins in
+-/// when it is up (the first queue of a process can take seconds; until then
+-/// the clock drops the periods' sound, and the guest never backs up).
+-fn start_speaker(state: &Arc<Mutex<State>>, id: u64, params: Params, tag: Arc<Tag>) {
+-    spawn_clock(state, PLAYBACK, id, params);
+-    open_speaker(state.clone(), id, params, tag);
++fn new_output(state: &Arc<Mutex<State>>, entry: &mut Stream) -> Arc<Tag> {
++    let id = NEXT_RUN.fetch_add(1, Ordering::Relaxed);
++    let tag = Arc::new(Tag { state: Arc::downgrade(state), stream: PLAYBACK, id });
++    entry.audio = Some(Audio::new(id, Some(tag.clone())));
++    tag
+ }
+ 
+ /// Opens and starts the Mac's output for one playback run, off the vCPU
+@@ -951,6 +1034,7 @@ fn open_speaker(state: Arc<Mutex<State>>, id: u64, params: Params, tag: Arc<Tag>
+             if muted() {
+                 unsafe { AudioQueueSetParameter(queue.0, QUEUE_VOLUME, 0.0) };
+             }
++            let total = buffers.len();
+             for _ in 0..params.lead_in_periods() {
+                 let Some(buffer) = buffers.pop() else { break };
+                 unsafe {
+@@ -973,7 +1057,7 @@ fn open_speaker(state: Arc<Mutex<State>>, id: u64, params: Params, tag: Arc<Tag>
+                 times.started = Some(Instant::now());
+             }
+             match status {
+-                0 => Ok((queue, buffers)),
++                0 => Ok((queue, buffers, total)),
+                 status => {
+                     unsafe { AudioQueueDispose(queue.0, 1) };
+                     Err(status)
+@@ -985,35 +1069,40 @@ fn open_speaker(state: Arc<Mutex<State>>, id: u64, params: Params, tag: Arc<Tag>
+         } else if debug() {
+             eprintln!("[vmm] sound: output queue up in {:.1} ms", began.elapsed().as_secs_f64() * 1000.0);
+         }
++        // Pause before publishing the pointer. STOP can dispose it as soon
++        // as we release the lock. Serialize with the gate's queue snapshot.
++        let devices = MICROPHONE.devices.lock().unwrap();
++        if let Ok((queue, _, _)) = &opened {
++            if crate::pause::is_paused() {
++                unsafe { AudioQueuePause(queue.0) };
++            }
++        }
+         let mut guard = state.lock().unwrap();
+-        let State { active, streams, .. } = &mut *guard;
+-        let entry = &mut streams[PLAYBACK];
+-        let current = entry.started && entry.audio.as_ref().is_some_and(|audio| audio.id == id);
++        drop(devices);
++        let entry = &mut guard.streams[PLAYBACK];
++        let current = entry.current_output(id);
+         if current {
+             if let (Some(startup), Some(times)) = (entry.startup.as_mut(), opening) {
+                 startup.opening = times;
+             }
+         }
+         match opened {
+-            Ok((queue, buffers)) if current => {
++            Ok((queue, buffers, total)) if current => {
+                 let audio = entry.audio.as_mut().unwrap();
+                 audio.queue = Some(queue);
+-                audio.total = buffers.len() + params.lead_in_periods();
++                audio.total = total;
+                 audio.idle.extend(buffers);
+                 audio.heard = Instant::now();
+                 if let Some(startup) = entry.startup.as_mut() {
+                     startup.installed = Some(audio.heard);
+                 }
+-                let _ = active;
+-                drop(guard);
+-                // Paused while it opened: the gate's resume starts it again
+-                // (and should the two cross, the watchdog does).
+-                if crate::pause::is_paused() {
+-                    unsafe { AudioQueuePause(queue.0) };
++                if !crate::pause::is_paused() {
++                    pump(entry, params, None);
+                 }
++                drop(guard);
+                 spawn_watchdog(&state, id);
+             }
+-            Ok((queue, _)) => {
++            Ok((queue, _, _)) => {
+                 drop(guard);
+                 unsafe {
+                     AudioQueueStop(queue.0, 1);
+@@ -1021,11 +1110,9 @@ fn open_speaker(state: Arc<Mutex<State>>, id: u64, params: Params, tag: Arc<Tag>
+                 }
+             }
+             Err(status) if current => {
+-                let startup = entry.startup.take();
++                entry.audio.as_mut().unwrap().failed = true;
++                pump(entry, params, None);
+                 drop(guard);
+-                if let Some(startup) = startup {
+-                    startup.report();
+-                }
+                 eprintln!("[vmm] sound: no audio output on the Mac (OSStatus {status}); running on a clock");
+             }
+             Err(_) => {}
+@@ -1047,18 +1134,18 @@ fn spawn_watchdog(state: &Arc<Mutex<State>>, id: u64) {
+         let State { active, streams, .. } = &mut *guard;
+         let entry = &mut streams[PLAYBACK];
+         let Some(audio) = entry.audio.as_mut().filter(|audio| audio.id == id) else { return };
+-        if crate::pause::is_paused() {
++        if !entry.started || crate::pause::is_paused() {
+             audio.heard = Instant::now();
+             continue;
+         }
+         let silent = audio.heard.elapsed();
+-        let queued = audio.queued();
++        let stalled = audio.stalled();
+         if let Some(active) = active.as_mut() {
+             release_stale(active, TX, entry);
+         }
+         report_stats(entry, PLAYBACK);
+-        if queued == 0 || silent < STALL_LIMIT {
+-            if entry.startup.as_ref().is_some_and(|s| s.first_data.is_some()) {
++        if !stalled {
++            if entry.startup.as_ref().is_some_and(|s| s.first_data.is_some() && entry.backlog.opening_done()) {
+                 let startup = entry.startup.take().unwrap();
+                 drop(guard);
+                 startup.report();
+@@ -1067,17 +1154,13 @@ fn spawn_watchdog(state: &Arc<Mutex<State>>, id: u64) {
+         }
+         let Some(params) = entry.params else { return };
+         eprintln!("[vmm] sound: the Mac's audio output played nothing for {} ms; opening it again", silent.as_millis());
+-        let next = NEXT_RUN.fetch_add(1, Ordering::Relaxed);
+-        let tag = Arc::new(Tag { state: weak.clone(), stream: PLAYBACK, id: next });
+-        let old = entry.audio.replace(Audio::new(next, Some(tag.clone())));
++        let old = entry.audio.take();
++        // Old callbacks no longer own any buffers in the replacement.
++        // Preserve unsent PCM, but never replay periods already submitted.
++        let tag = new_output(&state, entry);
+         entry.stats.restarts += 1;
+-        let startup = entry.startup.take();
+-        entry.begin_playback();
+         drop(guard);
+-        if let Some(startup) = startup {
+-            startup.report();
+-        }
+-        start_speaker(&state, next, params, tag);
++        open_speaker(state.clone(), tag.id, params, tag);
+         if let Some(Audio { queue: Some(queue), .. }) = &old {
+             unsafe {
+                 AudioQueueStop(queue.0, 1);
+@@ -1452,6 +1535,7 @@ extern "C" fn played(user: *mut c_void, _queue: AudioQueueRef, buffer: *mut Audi
+     }
+     // The clock handed its period back already; this is for recordings.
+     if !lead_in {
++        audio.in_flight = audio.in_flight.saturating_sub(unsafe { (*buffer).size });
+         if let Some(params) = stream.params {
+             let pcm = unsafe { std::slice::from_raw_parts((*buffer).data as *const u8, (*buffer).size as usize) };
+             tap::played(tag.id, params.rate, params.channels, pcm);
+@@ -1604,7 +1688,7 @@ mod tests {
+     }
+ 
+     /// The clock does one period per tick whatever the Mac's queue does:
+-    /// with no queue the sound is dropped, and the last one waits for the
++    /// while opening the sound is saved, and the last one waits for the
+     /// guest's next.
+     #[test]
+     fn the_clock_does_one_period_per_tick() {
+@@ -1613,18 +1697,82 @@ mod tests {
+         let params = Params { buffer_bytes: 64, period_bytes: 16, channels: 2, rate: 48000 };
+         stream.audio = Some(Audio::new(7, None));
+         stream.pending.extend(chains.into_iter().take(3));
+-        play_period(&mut active, &mut stream, 7, params);
++        play_period(&mut active, &mut stream, params);
+         assert_eq!(returned(&active), [0]);
+-        play_period(&mut active, &mut stream, 7, params);
++        play_period(&mut active, &mut stream, params);
+         assert_eq!(returned(&active), [0, 1]);
+         // The last one waits for the guest's next period.
+-        play_period(&mut active, &mut stream, 7, params);
++        play_period(&mut active, &mut stream, params);
+         assert_eq!(returned(&active), [0, 1]);
+         assert!(stream.held.is_some());
+         // A tick with nothing waiting does nothing.
+-        play_period(&mut active, &mut stream, 7, params);
++        play_period(&mut active, &mut stream, params);
+         assert_eq!(returned(&active), [0, 1]);
+-        assert_eq!(stream.stats.dropped, 3);
++        assert_eq!(stream.stats.dropped, 0);
++        assert_eq!(stream.backlog.bytes, 48);
++        assert_eq!(active.memory.read_u32(RAM + 0x2200 + 0x84), Some(48));
++        assert_eq!(active.memory.read_u32(RAM + 0x2000 + 0x84), Some(16));
++    }
++
++    #[test]
++    fn prepare_owns_one_output_until_stop_release_or_reset() {
++        let mut sound = Sound::new();
++        sound.open_output = |_, _, _, _| {}; // The fake opener has not completed yet.
++        sound.state.lock().unwrap().streams[PLAYBACK].params = Some(RECORDING);
++        let command = |sound: &mut Sound, code: u32| {
++            let mut request = code.to_le_bytes().to_vec();
++            request.extend_from_slice(&0u32.to_le_bytes());
++            assert_eq!(sound.request(&request), S_OK.to_le_bytes());
++        };
++        for end in [R_PCM_STOP, R_PCM_RELEASE] {
++            command(&mut sound, R_PCM_PREPARE);
++            let id = sound.state.lock().unwrap().streams[PLAYBACK].audio.as_ref().unwrap().id;
++            command(&mut sound, R_PCM_PREPARE);
++            assert!(sound.state.lock().unwrap().streams[PLAYBACK].current_output(id));
++            assert!(!sound.state.lock().unwrap().streams[PLAYBACK].started);
++            command(&mut sound, end);
++            assert!(!sound.state.lock().unwrap().streams[PLAYBACK].current_output(id));
++        }
++        command(&mut sound, R_PCM_PREPARE);
++        let id = sound.state.lock().unwrap().streams[PLAYBACK].audio.as_ref().unwrap().id;
++        command(&mut sound, R_PCM_START);
++        {
++            let mut state = sound.state.lock().unwrap();
++            let stream = &mut state.streams[PLAYBACK];
++            assert_eq!(stream.clock_id, Some(id));
++            pump(stream, RECORDING, Some(&[1; 16]));
++            assert_eq!(stream.backlog.bytes, 16);
++        }
++        command(&mut sound, R_PCM_STOP);
++        command(&mut sound, R_PCM_PREPARE);
++        {
++            let state = sound.state.lock().unwrap();
++            let stream = &state.streams[PLAYBACK];
++            assert!(!stream.current_output(id));
++            assert_eq!(stream.backlog.bytes, 0);
++            assert!(stream.clock_id.is_none());
++        }
++        sound.reset();
++        assert!(sound.state.lock().unwrap().streams[PLAYBACK].audio.is_none());
++    }
++
++    #[test]
++    fn stalled_output_replacement_keeps_the_clock_and_rejects_late_callbacks() {
++        let state = Arc::new(Mutex::new(State::default()));
++        let mut guard = state.lock().unwrap();
++        let stream = &mut guard.streams[PLAYBACK];
++        let old = new_output(&state, stream);
++        stream.clock_id = Some(old.id);
++        let audio = stream.audio.as_mut().unwrap();
++        audio.heard -= STALL_LIMIT;
++        assert!(!audio.stalled(), "empty queue");
++        audio.total = 1;
++        assert!(audio.stalled(), "no callbacks");
++        let replacement = new_output(&state, stream);
++        assert!(stream.current_output(replacement.id));
++        assert!(!stream.current_output(old.id));
++        assert_eq!(stream.clock_id, Some(old.id));
++        assert!(!stream.audio.as_ref().unwrap().stalled());
+     }
+ 
+     #[test]
+@@ -1645,7 +1793,7 @@ mod tests {
+             startup.summary(start),
+             "[vmm] sound: playback startup period-ms 21 ms-from-start prepare -12 tx -3 first-period - \
+              worker - created - allocated - lead-in - started - installed 355 enqueued - callback 350 \
+-             data-callback 380 drops no-queue 0 full 0 enqueue-error 0 other 0"
++             data-callback 380 drops no-queue 0 full 0 enqueue-error 0 other 0 backlog-periods 0 drained - waiting-bytes 0"
+         );
+     }
+ 
+@@ -1653,15 +1801,16 @@ mod tests {
+     fn startup_counts_only_drops_before_the_first_data_callback() {
+         let (mut active, chains) = transmit();
+         let mut stream = Stream { startup: Some(Box::default()), audio: Some(Audio::new(7, None)), ..Default::default() };
++        stream.audio.as_mut().unwrap().failed = true;
+         stream.pending.extend(chains);
+-        play_period(&mut active, &mut stream, 7, RECORDING);
++        play_period(&mut active, &mut stream, RECORDING);
+         let audio = stream.audio.as_mut().unwrap();
+         // No idle buffers. This pointer is never passed to Core Audio.
+         audio.queue = Some(QueueRef(std::ptr::without_provenance_mut(1)));
+         audio.total = RECORDING.max_queued_periods();
+-        play_period(&mut active, &mut stream, 7, RECORDING);
++        play_period(&mut active, &mut stream, RECORDING);
+         stream.startup.as_mut().unwrap().callback(Instant::now(), false);
+-        play_period(&mut active, &mut stream, 7, RECORDING);
++        play_period(&mut active, &mut stream, RECORDING);
+         let startup = stream.startup.as_ref().unwrap();
+         assert!(startup.first_period.is_some());
+         assert!(startup.first_enqueue.is_none());
+@@ -1670,6 +1819,13 @@ mod tests {
+         assert_eq!(returned(&active), [0, 1, 2]);
+     }
+ 
++    #[test]
++    fn backlog_uses_whole_periods_and_stays_within_six_hundred_ms() {
++        let params = Params { buffer_bytes: 16384, period_bytes: 4096, channels: 2, rate: 48000 };
++        assert_eq!(params.backlog_capacity(), 28);
++        assert_eq!(Params { period_bytes: 115204, ..params }.backlog_capacity(), 0);
++    }
++
+     #[test]
+     fn the_macs_queue_holds_whole_periods_up_to_its_limit() {
+         let stock = Params { buffer_bytes: 4 * 16384, period_bytes: 16384, channels: 2, rate: 48000 };
+@@ -1872,7 +2028,7 @@ mod tests {
+         microphone.register(&state);
+         let tag = Arc::new(Tag { state: Arc::downgrade(&state), stream: CAPTURE, id: 7 });
+         state.lock().unwrap().streams[CAPTURE].params = Some(RECORDING);
+-        let mut sound = Sound { state, recording: None, streams: None, reported: [false; 2] };
++        let mut sound = Sound { state, open_output: open_speaker, recording: None, streams: None, reported: [false; 2] };
+         sound.install(CAPTURE, Audio::new(tag.id, Some(tag.clone())));
+         (sound, microphone, tag)
+     }
+diff --git a/engine/hvf/vmm/src/virtio/sound/playback.rs b/engine/hvf/vmm/src/virtio/sound/playback.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..450785a503f734aa2ef2cabb691ad48e654eabe4
+--- /dev/null
++++ b/engine/hvf/vmm/src/virtio/sound/playback.rs
+@@ -0,0 +1,212 @@
++//! Periods already acknowledged to the guest. The guest clock and device
++//! callbacks can run at different rates. Never borrow a guest buffer here.
++
++use std::collections::VecDeque;
++
++#[derive(Default)]
++pub(crate) struct Backlog {
++    periods: VecDeque<Box<[u8]>>,
++    pub(crate) bytes: u32,
++    // Only periods saved before installation count towards startup drain.
++    opening: usize,
++    lost_opening: bool,
++    // Filling the last free device buffer can empty the FIFO just before
++    // the next tick. Keep buffering until a live period fits directly.
++    catching_up: bool,
++}
++
++#[derive(Debug, PartialEq)]
++pub(crate) enum Submission {
++    Opening,
++    Unavailable,
++    Full,
++    Error,
++    Queued,
++}
++
++#[derive(Default)]
++pub(crate) struct Progress {
++    pub queued: usize,
++    pub no_queue: usize,
++    pub full: usize,
++    pub errors: usize,
++    pub saved: usize,
++    pub drained: bool,
++}
++
++impl Backlog {
++    pub(crate) fn opening_done(&self) -> bool {
++        self.opening == 0
++    }
++
++    /// Run at installation and on every tick, even after the last guest
++    /// write. Keep later arrivals behind saved audio. Once caught up, a full
++    /// device resumes its usual drop policy.
++    pub(crate) fn pump(
++        &mut self,
++        next: Option<&[u8]>,
++        capacity: usize,
++        mut submit: impl FnMut(&[u8]) -> Submission,
++    ) -> Progress {
++        use Submission::*;
++        let mut progress = Progress::default();
++        let mut blocked = None;
++        while let Some(front) = self.periods.front() {
++            match submit(front) {
++                reason @ (Opening | Full) => {
++                    blocked = Some(reason);
++                    break;
++                }
++                Unavailable => progress.no_queue += 1,
++                Error => progress.errors += 1,
++                Queued => progress.queued += 1,
++            }
++            self.bytes -= front.len() as u32;
++            self.periods.pop_front();
++            if self.opening > 0 {
++                self.lost_opening |= progress.no_queue != 0 || progress.errors != 0;
++                self.opening -= 1;
++                progress.drained = self.opening == 0 && !self.lost_opening;
++            }
++        }
++        let Some(pcm) = next else { return progress };
++        let result = blocked.unwrap_or_else(|| submit(pcm));
++        match result {
++            Queued => {
++                self.catching_up = false;
++                progress.queued += 1;
++            }
++            Error => progress.errors += 1,
++            Unavailable => progress.no_queue += 1,
++            Full if !self.catching_up => progress.full += 1,
++            Opening | Full if self.periods.len() < capacity => {
++                self.periods.push_back(pcm.into());
++                self.bytes += pcm.len() as u32;
++                if result == Opening {
++                    self.catching_up = true;
++                    self.opening = self.periods.len();
++                    progress.saved = 1;
++                }
++            }
++            Opening => progress.no_queue += 1,
++            Full => progress.full += 1,
++        }
++        progress
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[derive(Default)]
++    struct FakeOutput {
++        slots: Option<usize>,
++        failed: bool,
++        submitted: Vec<u8>,
++    }
++
++    impl FakeOutput {
++        fn submit(&mut self, data: &[u8]) -> Submission {
++            if self.failed {
++                return Submission::Unavailable;
++            }
++            let Some(slots) = self.slots.as_mut() else { return Submission::Opening };
++            if *slots == 0 {
++                return Submission::Full;
++            }
++            *slots -= 1;
++            self.submitted.push(data[0]);
++            Submission::Queued
++        }
++
++        fn tick(&mut self, backlog: &mut Backlog, next: Option<u8>) -> Progress {
++            let data = next.map(|n| [n; 16]);
++            backlog.pump(data.as_ref().map(|p| p.as_slice()), 3, |p| self.submit(p))
++        }
++    }
++
++    #[test]
++    fn delayed_open_preserves_the_first_periods_and_drains_without_more_writes() {
++        let mut backlog = Backlog::default();
++        let mut output = FakeOutput::default();
++        for n in 1..=3 {
++            assert_eq!(output.tick(&mut backlog, Some(n)).saved, 1);
++        }
++        assert_eq!(output.tick(&mut backlog, Some(4)).no_queue, 1);
++        assert_eq!(backlog.bytes, 48);
++        output.slots = Some(2);
++        assert!(!output.tick(&mut backlog, None).drained);
++        assert_eq!(output.submitted, [1, 2]);
++        output.tick(&mut backlog, Some(5));
++        output.slots = Some(1);
++        assert!(output.tick(&mut backlog, Some(6)).drained);
++        assert!(backlog.opening_done());
++        assert_eq!(backlog.bytes, 32);
++        output.slots = Some(2);
++        output.tick(&mut backlog, None);
++        assert_eq!(output.submitted, [1, 2, 3, 5, 6]);
++        assert_eq!(backlog.bytes, 0);
++    }
++
++    #[test]
++    fn first_live_period_waits_if_the_saved_audio_filled_the_device() {
++        let mut backlog = Backlog::default();
++        let mut output = FakeOutput::default();
++        output.tick(&mut backlog, Some(1));
++        output.slots = Some(1);
++        assert!(output.tick(&mut backlog, None).drained);
++        assert_eq!(output.tick(&mut backlog, Some(2)).full, 0);
++        output.slots = Some(2);
++        output.tick(&mut backlog, Some(3));
++        assert_eq!(output.submitted, [1, 2, 3]);
++        assert_eq!(output.tick(&mut backlog, Some(4)).full, 1);
++    }
++
++    #[test]
++    fn enqueue_failure_does_not_count_as_a_successful_drain() {
++        let mut backlog = Backlog::default();
++        let mut output = FakeOutput::default();
++        output.tick(&mut backlog, Some(1));
++        let progress = backlog.pump(None, 3, |_| Submission::Error);
++        assert_eq!(progress.errors, 1);
++        assert!(!progress.drained);
++        assert_eq!(backlog.bytes, 0);
++    }
++
++    #[test]
++    fn failed_open_releases_every_period_before_the_next_output() {
++        let mut output = FakeOutput::default();
++        let mut backlog = Backlog::default();
++        output.tick(&mut backlog, Some(1));
++        output.tick(&mut backlog, Some(2));
++        output.failed = true;
++        let result = output.tick(&mut backlog, None);
++        assert_eq!(result.no_queue, 2);
++        assert!(!result.drained);
++        assert_eq!(backlog.bytes, 0);
++        let mut replacement = FakeOutput { slots: Some(1), ..Default::default() };
++        replacement.tick(&mut backlog, Some(3));
++        assert_eq!(replacement.submitted, [3]);
++    }
++
++    #[test]
++    fn missing_callbacks_bound_the_wait_and_replacement_gets_only_unsent_pcm() {
++        let mut output = FakeOutput::default();
++        let mut backlog = Backlog::default();
++        for n in 1..=3 {
++            output.tick(&mut backlog, Some(n));
++        }
++        output.slots = Some(1);
++        output.tick(&mut backlog, Some(4));
++        for n in 5..=100 {
++            assert_eq!(output.tick(&mut backlog, Some(n)).full, 1);
++            assert_eq!(backlog.bytes, 48);
++        }
++        let mut replacement = FakeOutput { slots: Some(3), ..Default::default() };
++        assert!(replacement.tick(&mut backlog, None).drained);
++        assert_eq!(output.submitted, [1]);
++        assert_eq!(replacement.submitted, [2, 3, 4]);
++        assert_eq!(backlog.bytes, 0);
++    }
++}
