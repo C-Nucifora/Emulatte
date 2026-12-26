@@ -20,12 +20,13 @@ func press(_ element: AXUIElement) -> AXError {
 func isObservation() -> Bool {
   let args = CommandLine.arguments
   switch args[1] {
-  case "state", "inspect", "library-visible", "app-grid", "buttons", "texts", "enabled-button",
-    "bar", "status", "instance-state", "toggle-state": return true
+  case "state", "inspect", "app-grid", "buttons", "texts", "enabled-button", "bar", "status",
+    "instance-state", "toggle-state", "sheets", "row-state": return true
+  case "library-visible": return true
   case "instance": return args.count == 3
   case "hid":
-    return ["focused", "focus-info", "button-point", "text-point", "selected-app", "label-text"]
-      .contains(args[2])
+    return ["focused", "focus-info", "button-point", "text-point", "selected-app",
+            "label-ready", "label-text", "label-range"].contains(args[2])
   default: return false
   }
 }
@@ -367,24 +368,55 @@ case "hid":
                 kAXDescriptionAttribute]
     let info = keys.map { attribute(element, $0) as? String ?? "" }
     print(String(decoding: try JSONEncoder().encode(info), as: UTF8.self))
-  case "label-caret", "label-selection", "label-text":
+  case "label-ready", "label-focus", "label-caret", "label-selection", "label-range", "label-text":
     let pid = pid_t(args[3])!
-    guard let field = find(appWindows(pid), matching: { element in
-      attribute(element, kAXRoleAttribute) as? String == kAXTextFieldRole
-        && attribute(element, kAXIdentifierAttribute) as? String == "control-label"
-    }) else { exit(0) }
-    if args[2] != "label-text" {
-      let selecting = args[2] == "label-selection"
-      var range = selecting ? CFRange(location: 1, length: 1) : CFRange(location: 2, length: 0)
-      guard AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue)
-        == .success,
-        AXUIElementSetAttributeValue(
-          field, kAXSelectedTextRangeAttribute as CFString, AXValueCreate(.cfRange, &range)!)
-          == .success
-      else { fail("Cannot set the selection in the control label") }
-      if selecting, attribute(field, kAXSelectedTextAttribute) as? String != "a" { exit(0) }
+    guard NSRunningApplication(processIdentifier: pid)?.isActive == true,
+      let field = find(appWindows(pid), matching: { element in
+        attribute(element, kAXRoleAttribute) as? String == kAXTextFieldRole
+          && attribute(element, kAXIdentifierAttribute) as? String == "control-label"
+      }), attribute(field, kAXEnabledAttribute) as? Bool == true
+    else {
+      if isObservation() { unavailable() }
+      fail("No enabled control label")
     }
-    print(attribute(field, kAXValueAttribute) as? String ?? "")
+    if args[2] == "label-ready" {
+      print("ready")
+      exit(0)
+    }
+    if args[2] == "label-focus" {
+      let result = AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+      guard result == .success || result == .cannotComplete else {
+        fail("Cannot focus the control label")
+      }
+      exit(0)
+    }
+    guard attribute(field, kAXFocusedAttribute) as? Bool == true else {
+      if isObservation() { unavailable() }
+      fail("The control label lost focus")
+    }
+    if args[2] == "label-caret" || args[2] == "label-selection" {
+      var range = args[2] == "label-selection"
+        ? CFRange(location: 1, length: 1) : CFRange(location: 2, length: 0)
+      let result = AXUIElementSetAttributeValue(
+        field, kAXSelectedTextRangeAttribute as CFString, AXValueCreate(.cfRange, &range)!)
+      guard result == .success || result == .cannotComplete else {
+        fail("Cannot set the selection in the control label")
+      }
+      exit(0)
+    }
+    guard let value = attribute(field, kAXValueAttribute) as? String else { unavailable() }
+    if args[2] == "label-range" {
+      var range = CFRange(location: 0, length: 0)
+      guard value == "Tap", let selection = attribute(field, kAXSelectedTextRangeAttribute),
+        AXValueGetValue(selection as! AXValue, .cfRange, &range)
+      else { unavailable() }
+      if range.length == 1, attribute(field, kAXSelectedTextAttribute) as? String != "a" {
+        unavailable()
+      }
+      print(range.location, range.length)
+    } else {
+      print(value)
+    }
   case "selected-app", "button-point", "text-point":
     let pid = pid_t(args[3])!
     guard NSRunningApplication(processIdentifier: pid)?.isActive == true,
@@ -454,7 +486,7 @@ case "hid":
         FileHandle.standardOutput.write(Data((line + "\n").utf8))
         continue
       }
-      if action != "press" && action != "release" {
+      if action != "press" && action != "release" && action != "release-ack" {
         guard fields.count == 3, let x = Int(fields[1]), let y = Int(fields[2])
         else { fail("Invalid pointer action") }
         let point = CGPoint(x: x, y: y)
@@ -494,6 +526,9 @@ case "hid":
         event.keyboardSetUnicodeString(stringLength: 1, unicodeString: &unit)
       }
       event.post(tap: .cghidEventTap)
+      if action == "release-ack" {
+        FileHandle.standardOutput.write(Data((line + "\n").utf8))
+      }
     }
   default:
     fail("Unknown HID action")
@@ -560,6 +595,13 @@ case "app-grid":
   }
   appWindows(pid_t(args[2])!).forEach(visit)
   print(String(decoding: try JSONEncoder().encode(points), as: UTF8.self))
+case "sheets":
+  let windows = appWindows(pid_t(args[2])!)
+  guard !windows.isEmpty else { unavailable() }
+  let sheets = windows.compactMap { window in
+    find([window]) { attribute($0, kAXRoleAttribute) as? String == kAXSheetRole }
+  }
+  print(String(decoding: try JSONEncoder().encode(sheets.map(buttonNames)), as: UTF8.self))
 case "buttons":
   let names = appWindows(pid_t(args[2])!).flatMap(buttonNames)
   print(String(decoding: try JSONEncoder().encode(names), as: UTF8.self))
@@ -572,7 +614,7 @@ case "enabled-button":
     guard let enabled = attribute(button, kAXEnabledAttribute) as? Bool else { unavailable() }
     if enabled { print("enabled") }
   }
-case "select-row":
+case "row-state", "select-row":
   let windows = appWindows(pid_t(args[2])!)
   if let row = find(windows, matching: { element in
     guard attribute(element, kAXRoleAttribute) as? String == kAXRowRole else { return false }
@@ -581,6 +623,11 @@ case "select-row":
         || attribute(item, kAXValueAttribute) as? String == args[3]
     } != nil
   }) {
+    if args[1] == "row-state" {
+      guard let selected = attribute(row, kAXSelectedAttribute) as? Bool else { unavailable() }
+      print(selected ? "selected" : "available")
+      exit(0)
+    }
     let result = AXUIElementSetAttributeValue(row, kAXSelectedAttribute as CFString, kCFBooleanTrue)
     guard result == .success else { fail("Selecting \(args[3]) failed with \(result.rawValue)") }
     print("selected")

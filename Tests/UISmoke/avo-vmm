@@ -83,6 +83,7 @@ class WindowSimulator(Simulator):
         self.pending_mode = None
         self.milestones = []
         self.asked = False
+        self.text_connection = 0
 
     def reach(self, *milestones):
         """Android got this far. Every stream hears it, also one that opens later."""
@@ -198,7 +199,9 @@ class WindowSimulator(Simulator):
     def watch(self, req, peer):
         result = super().watch(req, peer)
         if req["op"] == "text.attach" and not result:
-            self.log(attached=peer.port)
+            self.text_connection += 1
+            peer.connection_id = self.text_connection
+            self.log(attached=peer.port, connection=peer.connection_id)
         return result
 
     def type_operation(self, peer, req):
@@ -220,13 +223,20 @@ class WindowSimulator(Simulator):
             self.pending_mode = None
             self.displays_changed()
             return {}
-        if op == "test.editor":
+        if op in ("test.text-session", "test.editor"):
             screen = self.screens[req["port"]]
-            peer, = (p for p in self.watchers["text.attach"] if p.port == screen.port)
+            peers = [p for p in self.watchers.get("text.attach", ()) if p.port == screen.port]
+            if op == "test.text-session":
+                return dict(display=screen.display,
+                            connection=peers[0].connection_id if len(peers) == 1 else None)
+            peer, = peers
+            if (screen.display, peer.connection_id) != (req["display"], req["connection"]):
+                raise ValueError("The text connection changed before opening the editor")
             screen.editor = True
             password = req["password"]
             peer.reply(dict(event="editor", display=screen.display, package=screen.package,
                             inputType=129 if password else 1, imeOptions=0, password=password))
+            self.log(editor=screen.display, connection=peer.connection_id, password=password)
             return {}
         if op == "list":
             if Path(self.trace.name + ".refuse-list").exists():
