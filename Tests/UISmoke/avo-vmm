@@ -3,6 +3,7 @@
 
 import argparse
 from decimal import Decimal
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -53,11 +54,19 @@ class WindowService(sim.Service):
             with self.server.sim.lock:
                 self.server.sim.log(attempt=request["op"], package=request.get("package"))
         if request["op"] == "install" and request.get("installPrompt"):
+            engine = self.server.sim
+            parts = []
             for part in request["parts"]:
-                if len(self.rfile.read(part["size"])) != part["size"]:
+                data = self.rfile.read(part["size"])
+                if len(data) != part["size"]:
                     raise ConnectionError("Short install")
+                parts.append((part["name"], hashlib.sha256(data).hexdigest()))
+            engine.install_confirmed.clear()
             self.reply(dict(event="installPrompt"))
-            self.server.sim.install_confirmed.wait()
+            engine.install_confirmed.wait()
+            # The fixture has no launcher in the grid. The manager checks app.info.
+            with engine.lock:
+                engine.installed[request["package"]] = parts
             self.reply({})
             raise Watching
         if request["op"] == "displays.watch":
