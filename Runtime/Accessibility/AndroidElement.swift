@@ -346,16 +346,13 @@ final class AndroidElement: NSAccessibilityElement, NSAccessibilityElementProtoc
   override func isAccessibilityExpanded() -> Bool { cached?.expanded == true }
 
   // Android and AppKit both count text offsets in UTF-16 code units.
-  private var textValue: String? {
-    guard let node = cached else { return nil }
-    switch node.role {
-    case .text: return node.value ?? node.label
-    case .textField, .textArea: return node.value ?? ""
-    default: return nil
-    }
-  }
+  private var textValue: String? { cached?.textValue }
 
   override func accessibilityNumberOfCharacters() -> Int { textValue?.utf16.count ?? 0 }
+
+  override func accessibilityRange(for index: Int) -> NSRange {
+    cached?.characterRange(at: index) ?? NSRange(location: NSNotFound, length: 0)
+  }
 
   // A CRLF forms one Swift Character. Count both code units and include
   // the terminator in the preceding line, even for a final empty line.
@@ -570,6 +567,7 @@ final class AndroidElement: NSAccessibilityElement, NSAccessibilityElementProtoc
     case "isAccessibilityExpanded": return cached?.expanded != nil
     // A web dialog can be nonmodal. The guest doesn't report modality.
     case "isAccessibilityModal": return false
+    case "accessibilityRangeForIndex:": return textValue != nil
     case "accessibilityVisibleCharacterRange", "accessibilityFrameForRange:": return false
     default: return super.isAccessibilitySelectorAllowed(selector)
     }

@@ -702,6 +702,36 @@ struct AccessibilityTests {
     #expect(row.accessibilityParent() == nil)
   }
 
+  @Test func readsWholeCharactersFromAnyUTF16IndexInTheCurrentText() throws {
+    let tree = makeTree()
+    let selector = NSSelectorFromString("accessibilityRangeForIndex:")
+    tree.apply(try snapshot("""
+      {"id":1,"role":"textField","bounds":[0,0,80,20],"children":[],"value":"x👩🏽‍💻e\u{301}"},
+      {"id":2,"role":"button","bounds":[0,20,80,40],"children":[],"label":"Save"}
+      """, roots: [1, 2]))
+    let field = try #require(tree.element(id: 1))
+    let button = try #require(tree.element(id: 2))
+    #expect(field.isAccessibilitySelectorAllowed(selector))
+    #expect(!button.isAccessibilitySelectorAllowed(selector))
+    let missing = NSRange(location: NSNotFound, length: 0)
+    #expect(button.accessibilityRange(for: 0) == missing)
+    for index in 1...7 {
+      let range = field.accessibilityRange(for: index)
+      #expect(range == NSRange(location: 1, length: 7))
+      #expect(field.accessibilityString(for: range) == "👩🏽‍💻")
+    }
+    #expect(field.accessibilityRange(for: 9) == NSRange(location: 8, length: 2))
+    #expect(field.accessibilityRange(for: 10) == missing)
+    #expect(field.accessibilityRange(for: -1) == missing)
+    tree.apply(try snapshot("""
+      {"id":1,"role":"textField","bounds":[0,0,80,20],"children":[],"value":"ab"}
+      """, seq: 2))
+    #expect(field.accessibilityRange(for: 1) == NSRange(location: 1, length: 1))
+    tree.clear()
+    #expect(field.accessibilityRange(for: 0) == missing)
+    #expect(!field.isAccessibilitySelectorAllowed(selector))
+  }
+
   @Test func countsExplicitLineBreaksAndCaretPositionsInUTF16() throws {
     let tree = makeTree()
     tree.apply(try snapshot(#"""
