@@ -35,7 +35,7 @@ struct Playback: Sendable {
   let speed: MacroSpeed
   let runCount: Int
   var repeatsLeft: Int
-  /// One more press can queue one whole batch.
+  /// A single run can queue one replay.
   var runsAgain = false
 }
 
@@ -377,7 +377,7 @@ extension ControlEngine {
   ) {
     guard width > 0, !steps.isEmpty else { return }
     if states[index].playback != nil {
-      states[index].playback?.runsAgain = true
+      if count == 1 { states[index].playback?.runsAgain = true }
       return
     }
     states[index].playback = Playback(
@@ -423,7 +423,6 @@ extension ControlEngine {
         playback.repeatsLeft -= 1
       } else if playback.runsAgain {
         playback.runsAgain = false
-        playback.repeatsLeft = playback.runCount - 1
       } else {
         states[index].playback = nil
         return
