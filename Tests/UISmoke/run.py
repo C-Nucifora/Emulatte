@@ -120,6 +120,40 @@ def configuration(home):
     return "<" + json.dumps(settings).encode().hex() + ">"
 
 
+def check_grid(manager, labels, tool, wait):
+    """Count columns from the centres of every app button, independently of SwiftUI."""
+    def width():
+        window, = json.loads(tool("inspect", manager))
+        return round(window["frame"][0] / window["scale"])
+
+    def columns():
+        points = [tool("hid", "button-point", manager, label) for label in labels]
+        if not all(points):
+            return None
+        return sorted({int(point.split()[0]) for point in points})
+
+    original = width()
+    wait("Library columns before resize", columns)
+    tool("resize", manager, 1100 - original, 0)
+    # AppKit can constrain the window to the runner's screen.
+    wait("Library widened", lambda: width() > original)
+    wide = wait(f"Library columns at {width()} points", columns)
+    tool("resize", manager, 720 - width(), 0)
+    wait("Library narrowed", lambda: width() < original)
+
+    def reflowed():
+        narrow = columns()
+        return narrow if narrow and len(narrow) < len(wide) else None
+
+    try:
+        wait(f"Fewer columns at {width()} points", reflowed)
+    except TimeoutError:
+        print("Final library width and column centres", width(), columns())
+        raise
+    tool("resize", manager, original - width(), 0)
+    wait("Restored library width", lambda: width() == original)
+
+
 def exercise(driver, output, home, stack, send_input):
     trace = output / "engine.jsonl"
     env = dict(os.environ, HOME=str(home), CFFIXED_USER_HOME=str(home),
@@ -273,8 +307,15 @@ def exercise(driver, output, home, stack, send_input):
     manager = start("manager", PROGRAM, "--wake", "-runtimeConfiguration", configuration(home),
                     "-pauseAfterLastApp", "YES")
     wait("Manager status item", lambda: inspect("manager") and tool("status", manager))
+    # Fill the first row even at the wider size. The second boot still has two apps.
+    extra = "Apple Berry Date Kiwi Lemon Peach"
+    grid = Path(str(trace) + ".grid")
+    if send_input:
+        grid.write_text(extra)
     tool("menu", manager, "Start Android")
     wait("Session published", session.exists)
+    if send_input:
+        grid.unlink()
     first_boot = events()[0]
     check(not first_boot["allowLocalNetwork"], "Unexpected --allow-local-network on first start")
     tool("menu", manager, "Open Library")
@@ -287,6 +328,8 @@ def exercise(driver, output, home, stack, send_input):
     wait("Library Android menu", lambda: android <= set(json.loads(tool("bar", manager, "Android"))))
     hosted = (os.environ.get("GITHUB_ACTIONS") == "true"
               and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted")
+    if send_input:
+        check_grid(manager, ["Lime", "Plum", *extra.split()], tool, wait)
     if hosted:
         check(json.loads(session.read_text())["manager"] == manager, "Wrong session owner")
         installer.review(manager, tool, wait, texts)
