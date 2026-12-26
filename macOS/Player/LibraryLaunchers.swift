@@ -20,7 +20,9 @@ extension LibraryModel {
     if launcherLock == nil, case .mine(let lock) = LauncherLock.claim() { launcherLock = lock }
     guard launcherLock != nil else { return }
     repairedLaunchers = true
-    DispatchQueue.global(qos: .utility).async {
+    repairingLaunchers = true
+    DispatchQueue.global(qos: .utility).async { [self] in
+      defer { DispatchQueue.main.async { self.repairingLaunchers = false } }
       guard let program = try? AppLauncher.program else { return }
       let mac = MacAppNames.installed(launchers: PlayerPaths.launchers)
       AppLauncher.repairAll(in: PlayerPaths.launchers, executable: program, mac: mac)
