@@ -169,9 +169,11 @@ Counts and direct cell lookup still work. A high index alone costs one entry.
 Each Android window with a heading flag offers AppKit’s
 [Heading rotor](https://developer.apple.com/documentation/appkit/nsaccessibilitycustomrotor/rotortype/heading).
 It targets the original controls in reading order. A heading button remains
-a button. AppKit describes unnamed targets. Android sends no heading level.
-Include plain AXHeading nodes in the same search and leave older snapshots
-without flags unchanged.
+a button. For an unnamed heading container, use the first nonblank static
+text or heading in its subtree as the rotor label. Leave the target in place
+and let AppKit describe it if no text is available. Android sends no heading
+level. Include plain AXHeading nodes in the same search and leave older
+snapshots without flags unchanged.
 
 The [Landmark rotor](https://developer.apple.com/documentation/appkit/nsaccessibilitycustomrotor/rotortype/landmark)
 lists each named pane or container once. If a node has two different titles,
@@ -285,10 +287,26 @@ The test suites allow one minute per test to catch stalled reads.
    Control. Start Android and withdraw permission from Settings. Turn on
    VoiceOver. Check sharing stays off, with no prompt or new Android service.
    Repeat with an attached guest and confirm other instances keep their choices.
-9. Open a field longer than 4 KiB. Check its help for the omission notice.
-   Verify that accessibility cannot replace or select its text and keyboard
-   edits preserve the unseen suffix. Try a revealed password, a localized
-   Compose switch and a field with a separate label.
-10. Press VO-U and find a heading button in Headings. Jump to it and press
-    it. In Landmarks, find a named pane and container. Check that each jump
-    stays in its Android window. Lock Android and check both lists clear.
+9. Try a revealed password, a localized Compose switch and a field with a
+   separate label.
+
+## To verify with VoiceOver
+
+1. Move the VoiceOver cursor to a deeply nested control in an Android window
+   with headings and named panes. Press VO-U. Do Headings and Landmarks both
+   appear? Compare with the rotor at the window root, where the bridge
+   provides both lists. Jump to a named pane and a named container.
+2. Press VO-Command-H. Check which headings it finds and record any level
+   VoiceOver speaks. Android supplies no level. Use Headings to jump to a
+   heading button and press it.
+3. Turn hints off. Read a field, static text and a button whose strings each
+   exceed 4 KiB. Record whether VoiceOver says “incomplete” for each role.
+   Check help for the omission notice. Verify accessibility cannot replace
+   or select the field’s text and keyboard edits preserve the unseen suffix.
+4. In Headings, find a group whose only text is in its children. Check that
+   the first text names the entry and the jump lands on the group. Outside
+   the rotor, visit an unlabelled group with a container title and listen
+   for that title.
+5. Open a dialog over the app. Check which window’s headings and landmarks
+   appear, where jumps land and where focus returns on dismissal. Lock
+   Android and check that both lists clear.
