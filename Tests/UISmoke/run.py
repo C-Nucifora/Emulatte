@@ -720,6 +720,8 @@ def exercise(driver, output, home, stack, send_input):
     history = events()
     check(not session.exists() and {"request": "shutdown"} in history and history[-1].get("stopped"),
           "Managed shutdown did not finish")
+    attempts = [e for e in history if "attempt" in e]
+    check(not attempts, f"Space confirmed a destructive action: {attempts}")
     check(not (session.parent / "Controls").exists(), "An app without game controls saved a profile")
     # VoiceOver and Switch Control are off here, so nothing may ask Android for its screen contents.
     # This engine does not list motion, and nobody tilted or shook anything.

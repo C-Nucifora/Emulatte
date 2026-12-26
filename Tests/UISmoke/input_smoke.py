@@ -398,16 +398,26 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
         hid("focus", manager)
         wait("Plum remains selected in the library", lambda: selected("Plum"))
 
-    tool("command", manager, "File", "Uninstall…")
+    def check_cancel(action):
+        tool("command", manager, "File", action + "…")
 
-    def confirming():
-        return "Uninstall" in json.loads(tool("buttons", manager))
+        def confirming():
+            return {"Cancel", action} <= set(json.loads(tool("buttons", manager)))
 
-    wait("Uninstall confirmation", confirming)
-    tap(49)  # Space must not start the uninstall. Escape also works without Keyboard navigation.
-    tap(53)
-    wait("Dismissed without opening Android System",
-         lambda: not confirming() and json.loads(tool("state", manager))["titles"] == ["Applications"])
+        wait(f"{action} confirmation", confirming)
+        item = focused_item()
+        print(f"Initial focus for {action}", item)
+        if action in item or (navigation == "on" and "Cancel" not in item):
+            raise RuntimeError(f"Unexpected focus for {action}: {item}")
+        tap(49)  # Space presses the focused button.
+        if navigation == "off":
+            tap(53)  # A sheet without keyboard focus still needs Escape.
+        wait(f"Dismissed {action} without opening Android System",
+             lambda: not confirming() and json.loads(tool("state", manager))["titles"] == ["Applications"])
+
+    check_cancel("Uninstall")
+    with measure("force stop"):
+        check_cancel("Force Stop")
     tool("close", manager, "Applications")
     focus("Plum")
     print("Additional keyboard checks in seconds", elapsed, "total", round(sum(elapsed.values()), 3))

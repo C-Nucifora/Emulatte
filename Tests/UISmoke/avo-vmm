@@ -39,6 +39,10 @@ class WindowService(sim.Service):
 
     def read(self):
         request = super().read()
+        # Record attempts even if the guest rejects a protected app before request().
+        if request["op"] in ("app.stop", "uninstall"):
+            with self.server.sim.lock:
+                self.server.sim.log(attempt=request["op"], package=request.get("package"))
         if request["op"] == "displays.watch":
             self.watch(self.server.sim)
         return request
