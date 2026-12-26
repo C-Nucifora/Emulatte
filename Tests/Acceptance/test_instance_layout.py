@@ -194,6 +194,39 @@ class InstanceLayoutTests(unittest.TestCase):
         instances.confirm(self.instance, int(state["current"]))
         self.assertEqual(self.state(), after)
 
+    def test_update_preserves_data_across_each_sparse_disk(self):
+        self.start(self.images(1001))
+        old = instances.disks(self.instance, int(self.state()["current"]))
+        for name in instances.DATA:
+            with (old / name).open("r+b") as disk:
+                size = disk.seek(0, os.SEEK_END)
+                for offset in (8192, size // 2, size - len(name)):
+                    disk.seek(offset)
+                    disk.write(name.encode())
+
+        self.assertEqual(self.update(self.images(1002))[0], 0)
+        current = int(self.state()["current"])
+        new = instances.disks(self.instance, current)
+        for name in instances.DATA:
+            with self.subTest(name=name):
+                size = (old / name).stat().st_size
+                self.assertEqual((new / name).stat().st_size, size)
+                with (new / name).open("r+b") as disk:
+                    for offset in (8192, size // 2, size - len(name)):
+                        disk.seek(offset)
+                        self.assertEqual(disk.read(len(name)), name.encode())
+                    disk.seek(8192)
+                    disk.write(b"changed")
+                with (old / name).open("rb") as disk:
+                    disk.seek(8192)
+                    self.assertEqual(disk.read(len(name)), name.encode())
+        instances.confirm(self.instance, current)
+        self.assertFalse(old.exists())
+        for name in instances.DATA:
+            with (new / name).open("rb") as disk:
+                disk.seek(-len(name), os.SEEK_END)
+                self.assertEqual(disk.read(), name.encode())
+
     def test_state_rechecks_the_manifest_if_confirmation_removes_a_disk(self):
         self.start(self.images(1001))
         self.assertEqual(self.update(self.images(1002))[0], 0)
@@ -461,7 +494,7 @@ class InstanceLayoutTests(unittest.TestCase):
 
         def contents():
             with (active / "userdata.img").open("rb") as new, (old / "userdata.img").open("rb") as saved:
-                return new.read(instances.HEAD), saved.read(instances.HEAD)
+                return new.read(4096), saved.read(4096)
 
         original = contents()
         for change in (dict(previous=current), dict(current=str(current)), dict(previous=True),
@@ -630,7 +663,7 @@ class InstanceLayoutTests(unittest.TestCase):
         self.start(self.images(1001))
         before = self.state()
         original = instances.disks(self.instance, int(before["current"])) / "userdata.img"
-        # The simulator rewrites the boot stamp but copies the rest of the first page.
+        # Leave the boot stamp alone.
         with original.open("r+b") as disk:
             disk.seek(1024)
             disk.write(b"first note")

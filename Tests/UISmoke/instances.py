@@ -25,6 +25,8 @@ import re
 import shutil
 import stat
 import struct
+import subprocess
+import sys
 
 SYSTEM = ("boot.img", "init_boot.img", "vendor_boot.img", "super.img", "vbmeta.img",
           "vbmeta_system.img", "vbmeta_system_dlkm.img", "vbmeta_vendor_dlkm.img")
@@ -32,8 +34,6 @@ DATA = ("userdata.img", "metadata.img", "misc.img", "frp.img")
 MANIFEST = "instance.manifest"
 # What Tests/Fixtures/image_fixture.py puts in every facts file.
 PATCH = dict(system="2026-12-05", vendor="2026-12-05", boot="2026-11-05")
-# The start of a data disk that the simulated update carries over.
-HEAD = 4096
 
 
 class Refusal(Exception):
@@ -291,11 +291,23 @@ def copy_system(images, folder):
         shutil.copyfile(images / name, folder / name)
 
 
-def data_disk(path, size, head=b""):
-    """Sparse, like the real ones. Only the first block holds anything."""
+def data_disk(path, size):
+    """Make an empty sparse disk."""
     with open(path, "wb") as disk:
-        disk.write(head)
         disk.truncate(size)
+
+
+def copy_data(source, destination):
+    """Clone on APFS and preserve holes on Linux, including in large userdata disks."""
+    option = "-c" if sys.platform == "darwin" else "--sparse=always"
+    paths = [source.absolute() / name for name in DATA]
+    try:
+        result = subprocess.run(["/bin/cp", option, *paths, destination.absolute()],
+                                stderr=subprocess.PIPE, text=True)
+    except OSError as error:
+        raise Refusal(80, "update", "io", str(error)) from error
+    if result.returncode:
+        raise Refusal(80, "update", "io", result.stderr.strip())
 
 
 def key_matches(instance, manifest, key):
@@ -475,10 +487,7 @@ def make_update(instance, images, key, label, minimum):
             raise Refusal(80, "update", "no-space",
                           "needs %d bytes and 0 are free" % (2 << 30))
         print("cloning the data disks")
-        for name in DATA:
-            source = disks(instance, current) / name
-            with open(source, "rb") as disk:
-                data_disk(partial / name, source.stat().st_size, disk.read(HEAD))
+        copy_data(disks(instance, current), partial)
     except Refusal:
         shutil.rmtree(partial, ignore_errors=True)
         raise
