@@ -21,13 +21,13 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
 
   private var relaunch = LoginRelaunch()
   /// The manager's settings. Another process's changes arrive through KVO.
-  private let settings = UserDefaults(suiteName: PlayerPaths.identifier)
+  private let managerDefaults = UserDefaults(suiteName: PlayerPaths.identifier)
 
   init(app: GuestApp) { self.app = app }
 
   func applicationWillFinishLaunching(_ notification: Notification) {
     updateRelaunch()
-    settings?.addObserver(
+    managerDefaults?.addObserver(
       self, forKeyPath: BackgroundActivity.keepReadyKey, options: [], context: nil)
   }
 
@@ -39,7 +39,7 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
   }
 
   private func updateRelaunch() {
-    let keepReady = settings?.bool(forKey: BackgroundActivity.keepReadyKey) == true
+    let keepReady = managerDefaults?.bool(forKey: BackgroundActivity.keepReadyKey) == true
     switch relaunch.update(keepReady: keepReady) {
     case .disable: NSApp.disableRelaunchOnLogin()
     case .enable: NSApp.enableRelaunchOnLogin()
