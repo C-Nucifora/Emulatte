@@ -13,7 +13,7 @@ extension NSScreen {
 }
 
 @MainActor
-final class WindowHost: NSWindow, NSWindowRestoration {
+final class WindowHost: NSWindow, NSWindowRestoration, NSMenuDelegate {
   private var placementStore: WindowPlacementStore?
   private var lockedAspect: CGSize?
   private var alwaysOnTop = false
@@ -44,11 +44,15 @@ final class WindowHost: NSWindow, NSWindowRestoration {
   static let sizeMenu: NSMenuItem = {
     let item = NSMenuItem(title: "Size", action: nil, keyEquivalent: "")
     let menu = NSMenu(title: item.title)
-    for preset in DisplayPreset.all {
+    for preset in DisplayPreset.windowSizes(landscape: false) {
       menu.addItem(
         withTitle: preset.title, action: #selector(WindowHost.chooseSize(_:)), keyEquivalent: ""
       ).representedObject = preset
     }
+    menu.addItem(
+      withTitle: "Dimmed sizes don't fit this screen or the locked aspect ratio.",
+      action: nil, keyEquivalent: ""
+    ).isEnabled = false
     item.submenu = menu
     return item
   }()
@@ -88,6 +92,7 @@ final class WindowHost: NSWindow, NSWindowRestoration {
         WindowGeometry.cascaded(frame, among: Self.otherAppFrames(), in: visible), display: false)
     }
     placementStore = store
+    Self.sizeMenu.submenu?.delegate = self
     rememberFrame()
     applyWindowLevel()
   }
@@ -209,28 +214,32 @@ final class WindowHost: NSWindow, NSWindowRestoration {
     onInterfaceSizeChange()
   }
 
-  func setDisplayPhase(_ phase: DisplayResize.Phase) {
-    resizeState.phase = phase
-    if !hasFixedDisplay { Self.sizeMenu.isEnabled = phase == .windowed }
+  func menuNeedsUpdate(_ menu: NSMenu) {
+    updateLiveResize()
+    let content = contentRect(forFrameRect: frame).size
+    let sizes = DisplayPreset.windowSizes(landscape: content.width > content.height)
+    for (item, preset) in zip(menu.items, sizes) {
+      item.title = preset.title
+      item.representedObject = preset
+      item.state = preset.size == content ? .on : .off
+    }
+    menu.items.last?.isHidden = sizes.allSatisfy { presetFrame(for: $0) != nil }
   }
 
-  private func presetFrame(for item: NSMenuItem) -> CGRect? {
-    guard let preset = item.representedObject as? DisplayPreset, !hasFixedDisplay, let screen
+  private func presetFrame(for preset: DisplayPreset) -> CGRect? {
+    guard !hasFixedDisplay, let screen, resizeState.canSaveFrame,
+      !styleMask.contains(.fullScreen), !isMiniaturized
     else { return nil }
-    let content = contentRect(forFrameRect: frame).size
-    let size = preset.oriented(landscape: content.width > content.height)
-    item.title = size.title
-    item.state = size.matches(content, scale: backingScaleFactor) ? .on : .off
-    guard resizeState.canSaveFrame, !styleMask.contains(.fullScreen), !isMiniaturized
-    else { return nil }
-    return size.frame(
-      from: frame, in: screen.visibleFrame, scale: backingScaleFactor, titleHeight: titleHeight,
+    return preset.frame(
+      from: frame, in: screen.visibleFrame, titleHeight: titleHeight,
       lockedAspect: lockedAspect, minimum: minSize, maximum: maxSize)
   }
 
   @objc private func chooseSize(_ sender: NSMenuItem) {
     updateLiveResize()
-    guard let target = presetFrame(for: sender), sender.state != .on else { return }
+    guard let preset = sender.representedObject as? DisplayPreset,
+      preset.size != contentRect(forFrameRect: frame).size, let target = presetFrame(for: preset)
+    else { return }
     setFrame(target, display: true)
   }
 
@@ -312,8 +321,8 @@ final class WindowHost: NSWindow, NSWindowRestoration {
     updateLiveResize()
     switch item.action {
     case #selector(chooseSize(_:)):
-      guard let menuItem = item as? NSMenuItem else { return false }
-      return presetFrame(for: menuItem) != nil
+      guard let preset = (item as? NSMenuItem)?.representedObject as? DisplayPreset else { return false }
+      return presetFrame(for: preset) != nil
     case #selector(chooseInterfaceSize(_:)):
       guard let menuItem = item as? NSMenuItem else { return false }
       menuItem.state = (menuItem.representedObject as? InterfaceSize) == interfaceSize ? .on : .off

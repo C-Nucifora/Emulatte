@@ -442,8 +442,7 @@ struct RuntimeView: View {
   @ViewBuilder private var systemDisplaySize: some View {
     let width = "System display width"
     let height = "System display height"
-    let landscape = session.settings.displayWidth > session.settings.displayHeight
-    let sizes = DisplayPreset.all.map { $0.oriented(landscape: landscape) }
+    let sizes = DisplayPreset.systemSizes
     let selection = Binding<DisplayPreset?>(
       get: {
         guard session.invalidNumbers[width] == nil, session.invalidNumbers[height] == nil

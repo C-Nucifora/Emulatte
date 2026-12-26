@@ -380,6 +380,7 @@ func installMenus(name: String, library: LibraryDelegate? = nil) {
   view.addItem(
     withTitle: "Fit to Screen", action: #selector(WindowHost.fitToScreen(_:)), keyEquivalent: "")
   if library == nil {
+    view.addItem(WindowHost.sizeMenu)
     view.addItem(WindowHost.interfaceMenu)
     view.addItem(
       withTitle: "Show Frame Rates", action: #selector(LauncherDelegate.toggleMetrics(_:)),
@@ -442,7 +443,6 @@ func installMenus(name: String, library: LibraryDelegate? = nil) {
       keyEquivalent: "1"
     ).target = library
   } else {
-    window.addItem(WindowHost.sizeMenu)
     window.addItem(
       withTitle: "Rotate", action: #selector(WindowHost.rotateWindow(_:)), keyEquivalent: "")
     window.addItem(
