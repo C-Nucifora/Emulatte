@@ -67,6 +67,8 @@ public struct GuestAccessibilityNode: Decodable, Sendable {
   public let bounds: Bounds
   public let children: [Int]
   public let label, value, hint, state, help: String?
+  public let paneTitle, containerTitle: String?
+  public let heading, truncated: Bool?
   public let focused, selected, password, expanded: Bool?
   public let checked: Int?
   public let range: Range?

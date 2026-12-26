@@ -271,13 +271,6 @@ class MacClientTests(unittest.TestCase):
             for event, shape in op.get("events", {}).items():
                 with self.subTest(op=name, event=event):
                     self.assertIn(f'"{event}"', scope)
-                if name == "a11y.watch" and event == "snapshot":
-                    # The current Decodable node ignores these optional additions. Keep checking
-                    # every existing field, including the required snapshot truncation flag.
-                    node, = shape["nodes"]
-                    pending = {"heading?", "paneTitle?", "containerTitle?", "truncated?"}
-                    self.assertLessEqual(pending, node.keys())
-                    shape = {**shape, "nodes": [{k: v for k, v in node.items() if k not in pending}]}
                 decodes |= pc.names(shape) | {"event"}
             guest_ops = op.get("guest_ops", {})
             if guest_ops:
