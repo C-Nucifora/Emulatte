@@ -43,7 +43,12 @@ final class A11yActions {
      * False for text with a bullet in it on its way into a password field. The Mac only ever saw
      * bullets there, so a Mac app that edits what it read would replace the password with them.
      */
-    static boolean canWrite(String text, boolean secret) {
+    static boolean canWrite(String text, boolean secret, CharSequence current) {
+        // A queued edit may race an appending writer. Never replace a value we could not send.
+        if (current != null && (current.length() > A11yTree.MAX_STRING_BYTES
+                || A11yTree.prefix(current.toString()).length() != current.length())) {
+            return false;
+        }
         return !secret || text.indexOf('\u2022') < 0;
     }
 

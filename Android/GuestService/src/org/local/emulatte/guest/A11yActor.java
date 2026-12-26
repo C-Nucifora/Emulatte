@@ -88,7 +88,7 @@ final class A11yActor {
                 Bundle arguments = new Bundle();
                 arguments.putCharSequence(
                         AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
-                yield A11yActions.canWrite(text, shown.isSecret())
+                yield A11yActions.canWrite(text, shown.isSecret(), node.getText())
                         && performOffered(node, AccessibilityNodeInfo.ACTION_SET_TEXT, arguments);
             }
             case "setSelection" -> {
