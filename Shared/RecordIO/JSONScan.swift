@@ -3,7 +3,16 @@ import Foundation
 /// Count containers and their contents before Foundation allocates a decoding tree.
 /// The decoder still checks scalar syntax, UTF-8 and the schema.
 package struct JSONScan: Sendable {
-  package enum Failure: Error { case malformed, tooLarge }
+  package enum Failure: LocalizedError {
+    case malformed, tooLarge
+
+    package var errorDescription: String? {
+      switch self {
+      case .malformed: "The data is incomplete or has a formatting error."
+      case .tooLarge: "The data is too large or nested too deeply to read."
+      }
+    }
+  }
 
   package let bytes: Int
   package private(set) var depth = 0
