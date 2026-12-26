@@ -13,7 +13,7 @@ import socket
 import subprocess
 import sys
 
-from update_model import KEY, MANIFEST, OTHER_KEY, release_tags
+from update_model import KEY, LONG, MANIFEST, OTHER_KEY, release_tags
 
 HERE = Path(__file__).resolve().parent
 
@@ -193,9 +193,6 @@ class Engine(Files):
         lines = [line for line in manifest.split("\x1f")[1:-1] if line.split(" ")[0] not in ("folder", "inode", "end")]
         text = "".join(line + "\x1f" for line in ["emulatte-instance 1", *lines])
         return text + f"end {hashlib.sha256(text.replace(chr(0x1f), chr(10)).encode()).hexdigest()}\x1f"
-
-
-LONG = re.compile(r"\b(?:[0-9a-f]{10,}|start-\d+)\b")
 
 
 class Cut(BaseException):

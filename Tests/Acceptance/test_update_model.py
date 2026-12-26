@@ -104,6 +104,19 @@ class SearchTests(unittest.TestCase):
         here.resume(kept)
         self.assertEqual((here.key(), [here.state(x) for x in "ab"], here.machine.tree()), (key, states, here.tree))
 
+    def test_random_words_count_only_by_where_they_come_again(self):
+        """An engine may put one in its manifest and in a folder. No two runs have the same."""
+        def key(in_a, in_b):
+            here = self.steps(("start", "a"), ("copy", "a", "b"))
+            for x, word in (("a", in_a), ("b", in_b)):
+                (here.machine.world / x / "disks-1/ticket").write_text(word)
+            here.see(here.machine.tree())
+            return here.key()
+        one, other, third = ("%032x" % number for number in (7 ** 40, 7 ** 41, 7 ** 42))
+        self.assertEqual(key(one, one), key(other, other))
+        self.assertEqual(key(one, other), key(other, third))
+        self.assertNotEqual(key(one, one), key(one, other))
+
     def test_remembering_makes_no_difference(self):
         dice = random.Random(3)
         with update_search.world(lambda root: update_machines.Remembered(update_machines.Simulator(root))) as remembered:
