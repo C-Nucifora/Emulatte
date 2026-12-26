@@ -19,8 +19,8 @@ extension RuntimeLabels {
   func label(_ field: Field) -> String {
     switch field {
     case .newDisk: development ? "New data disk" : "Storage for apps and data"
-    case .cpus: "Virtual CPUs"
-    case .memory: "Memory"
+    case .cpus: Self.cpus
+    case .memory: Self.memory
     case .displayWidth: "System display width"
     case .displayHeight: "System display height"
     case .refreshRate: "Refresh rate"
