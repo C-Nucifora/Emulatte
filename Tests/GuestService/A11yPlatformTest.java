@@ -25,6 +25,7 @@ final class A11yPlatformTest {
             windows();
             restart(false);
             restart(true);
+            reconnect();
             refresh();
             watch();
             announcements();
@@ -109,7 +110,7 @@ final class A11yPlatformTest {
         // Flood a different app while this one is covered. The returning window must
         // keep its exact mark without hiding other controls or ordinary text fields.
         for (int i = 1; i <= 20_000_000; i++) {
-            BRIDGE.ids.markSecret(new A11yNode.Key(99, i));
+            BRIDGE.ids.markSecret(new A11yNode.Mark(99, 99, i));
         }
         for (int i = 100; i < 20_100; i++) {
             A11yNode other = new A11yNode(new A11yNode.Key(42, i), null);
@@ -161,8 +162,12 @@ final class A11yPlatformTest {
     }
 
     private static String stream() throws Exception {
+        return stream(BRIDGE);
+    }
+
+    private static String stream(A11yBridge bridge) throws Exception {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        A11yWatch.stream(BRIDGE, new Displays(), REQUEST, null, out);
+        A11yWatch.stream(bridge, new Displays(), REQUEST, null, out);
         return out.toString(StandardCharsets.UTF_8);
     }
 
@@ -216,8 +221,7 @@ final class A11yPlatformTest {
         };
         String wire = stream();
         check(turns[0] == 6 && wire.contains("snapshot") && !wire.contains("secret"));
-        check(BRIDGE.ids.isSecret(new A11yNode(new A11yNode.Key(42, base + 2), null))
-                == consecutive);
+        check(read().contains(second.text) != consecutive);
         if (!consecutive) {
             check(wire.lastIndexOf("ordinary") > wire.indexOf("ordinary"));
         }
@@ -232,6 +236,44 @@ final class A11yPlatformTest {
         };
         field.editable = true;
         return field;
+    }
+
+    private static void reconnect() throws Exception {
+        AccessibilityNodeInfo root = new AccessibilityNodeInfo(42, 70, "");
+        AccessibilityNodeInfo secret = composeField((1L << 32) | 71, "private");
+        AccessibilityNodeInfo ordinary = composeField((2L << 32) | 71, "ordinary");
+        root.children.add(secret);
+        root.children.add(ordinary);
+        secret.focused = true;
+        show(root);
+        A11yEditor.start(7, 0x8081);
+        check(!once().contains("private"));
+        secret.focused = false;
+        ordinary.focused = true;
+        A11yEditor.start(7, 0x8001);
+        String same = once();
+        check(same.contains("ordinary") && !same.contains("private"));
+
+        BRIDGE.onUnbind(null);
+        A11yBridge fresh = new A11yBridge();
+        fresh.onServiceConnected();
+        try {
+            for (AccessibilityNodeInfo node : List.of(root, secret, ordinary)) {
+                node.host = node.window = 72;
+            }
+            fresh.windows.put(7, List.of(new AccessibilityWindowInfo(72, 7, root, 42)));
+            int[] reads = {0};
+            A11ySession.stop = () -> reads[0]++ > 0;
+            String first = stream(fresh);
+            check(first.contains("ordinary") && !first.contains("private"));
+            fresh.windows.put(7, List.of(new AccessibilityWindowInfo(72, 7, root, 43)));
+            reads[0] = 0;
+            check(stream(fresh).contains("private"));
+        } finally {
+            fresh.onDestroy();
+            BRIDGE.onServiceConnected();
+            A11yEditor.current().finish();
+        }
     }
 
     private static void watch() throws Exception {

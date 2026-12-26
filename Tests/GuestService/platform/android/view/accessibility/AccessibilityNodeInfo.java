@@ -89,6 +89,7 @@ public class AccessibilityNodeInfo {
     }
     public int getWindowId() { return host; }
     public int getRealWindowId() { return window; }
+    public static int getAccessibilityViewId(long source) { return (int) source; }
     public long getSourceNodeId() { return id; }
     public int getChildCount() { return children.size(); }
     public AccessibilityNodeInfo getChild(int i, int flags) { return children.get(i); }

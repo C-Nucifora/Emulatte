@@ -23,7 +23,7 @@ final class A11ySchedule {
     private long mSettled = NEVER;
     private long mEarliest;
     private long mConfirm = NEVER;
-    private A11yNode.Key mCandidate;
+    private A11yNode.Mark mCandidate;
     private A11yEditor.State mState;
 
     synchronized A11yRead begin(int display, long now) {
@@ -54,7 +54,7 @@ final class A11ySchedule {
         mConfirm = NEVER;
     }
 
-    synchronized boolean confirm(A11yNode.Key key, A11yEditor.State state, Work work,
+    synchronized boolean confirm(A11yNode.Mark key, A11yEditor.State state, Work work,
             A11yIds ids, long now) {
         if (key == null) {
             forgetEditor();

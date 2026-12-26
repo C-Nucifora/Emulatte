@@ -141,13 +141,18 @@ final class A11yReader {
         mHung = false;
         AccessibilityNodeInfo root = ask(() -> windowInfo.getRoot(PREFETCH));
         Deque<Pending> pending = new ArrayDeque<>();
-        if (root != null) {
-            if (!window.key.accepts(key(root, root.getWindowId()), false, false, 0)) {
-                mCut = true;
-                return;
-            }
-            pending.push(new Pending(window, root, 1));
+        if (root == null) {
+            return;
         }
+        if (!window.key.accepts(key(root, root.getWindowId()), false, false, 0)) {
+            mCut = true;
+            return;
+        }
+        pending.push(new Pending(window, root, 1));
+        // Reconnecting to accessibility gives the same window new registration IDs.
+        // Keep those for actions and labels, but use the task and root view for masking.
+        int rootView = AccessibilityNodeInfo.getAccessibilityViewId(root.getSourceNodeId());
+        long host = ((long) windowInfo.getTaskId() << 32) | Integer.toUnsignedLong(rootView);
         while (!pending.isEmpty()) {
             Pending next = pending.pop();
             AccessibilityNodeInfo info = next.info();
@@ -160,8 +165,12 @@ final class A11yReader {
                 mCut = true;
                 continue;
             }
-            A11yNode node = copy(info, key);
-            next.parent().children.add(node);
+            A11yNode parent = next.parent();
+            long leash = parent.isWindow() ? A11yNode.WINDOW
+                    : parent.key.realWindow() == key.realWindow() ? parent.mark.leash() : parent.key.view();
+            A11yNode.Mark mark = new A11yNode.Mark(host, leash, key.view());
+            A11yNode node = copy(info, new A11yNode(key, info, mark));
+            parent.children.add(node);
             if (node.hidesChildren()) {
                 continue;
             }
@@ -236,11 +245,10 @@ final class A11yReader {
     }
 
     static A11yNode copy(AccessibilityNodeInfo info) {
-        return copy(info, key(info, info.getWindowId()));
+        return copy(info, new A11yNode(key(info, info.getWindowId()), info));
     }
 
-    private static A11yNode copy(AccessibilityNodeInfo info, A11yNode.Key key) {
-        A11yNode node = new A11yNode(key, info);
+    private static A11yNode copy(AccessibilityNodeInfo info, A11yNode node) {
         node.className = plain(info.getClassName());
         node.webRole = plain(info.getExtras().getCharSequence("AccessibilityNodeInfo.chromeRole"));
         node.roleDescription = plain(
