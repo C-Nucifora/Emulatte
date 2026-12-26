@@ -448,7 +448,7 @@ def exercise(driver, output, home, stack, send_input):
         wait(f"{label} Android menu", lambda: "Back" in menu_titles("Android"))
         wait(f"{label} View menu", lambda: "Show Frame Rates" in menu_titles("View"))
         wait(f"{label} Window menu",
-             lambda: {"Bring All to Front", "Always on Top"} <= menu_titles("Window"))
+             lambda: {"Bring All to Front", "Rotate", "Always on Top"} <= menu_titles("Window"))
         wait(f"{label} Help menu", lambda: "Get Apps" in menu_titles("Help"))
         wait(f"{label} game menu", lambda: controls <= menu_titles("Game"))
         check("Show Frame Rates" not in menu_titles("Game"), "Frame rates still in Game")
@@ -467,6 +467,7 @@ def exercise(driver, output, home, stack, send_input):
     width = launches["Plum"]["width"] + dx
     height = launches["Plum"]["height"] + dy
     final = f"display {port} {width} {height} 60"
+    turns = []
     wait("Final display size", lambda: final in commands())
     resized, = inspect("Plum")
     old_width, old_height = rows[1]["frame"]
@@ -506,6 +507,56 @@ def exercise(driver, output, home, stack, send_input):
         check_on_top(False)
         tool("command", resized["pid"], "Window", "Always on Top")
         check_on_top(True)
+
+        pid = resized["pid"]
+        snapshot = session.parent / f"Window-{bundles['Plum']}.json"
+        bar = resized["frame"][1] - height
+        landscape = f"display {port} {height} {width} 60"
+
+        def ready_to_rotate():
+            return tool("command-state", pid, "Window", "Rotate") == "enabled off"
+
+        def rotate(*expected):
+            wait("Rotate is available", ready_to_rotate)
+            start = len(commands())
+            tool("command", pid, "Window", "Rotate")
+            for command in expected:
+                wait(command, lambda: command in commands()[start:])
+            turns.extend(expected)
+
+        def placed(w, h, locked):
+            row, = inspect("Plum")
+            size = [w, h + bar]
+            if row.get("frame") != size or not snapshot.exists():
+                return False
+            saved = json.loads(snapshot.read_text())
+            scale = row["scale"]
+            aspect = [w / scale, h / scale] if locked else None
+            return (saved["frame"][1] == [value / scale for value in size]
+                    and saved.get("lockedAspect") == aspect and saved["alwaysOnTop"])
+
+        # Hold the previous picture after the engine receives the new mode.
+        simulator.call("test.hold", port=port)
+        rotate(landscape)
+        state_during_resize = tool("command-state", pid, "Window", "Rotate")
+        check(state_during_resize == "disabled off", state_during_resize)
+        simulator.call("test.resize")
+        wait("Plum saved landscape", lambda: placed(height, width, False))
+        wait("Landscape is drawn", ready_to_rotate)
+        tool("command", pid, "Window", "Lock Aspect Ratio")
+        rotate(final)
+        wait("Plum saved portrait and turned its lock", lambda: placed(width, height, True))
+
+        # Android can insist on portrait. Expect exactly one correction.
+        simulator.call("test.portrait", port=port)
+        rotate(landscape, final)
+        wait("Portrait is drawn again", ready_to_rotate)
+        wait("Plum kept its portrait lock", lambda: placed(width, height, True))
+        simulator.call("test.portrait")
+        tool("command", pid, "Window", "Lock Aspect Ratio")
+        wait("Plum restored its unlocked placement", lambda: placed(width, height, False))
+        restored, = inspect("Plum")
+        check(restored["corner"] == places["Plum"], restored)
 
     # Restoring starts a new frame stream. The old picture stays visible but
     # cannot take touches until a new frame has been presented.
@@ -556,7 +607,7 @@ def exercise(driver, output, home, stack, send_input):
         profile.unlink()
         profile.parent.rmdir()
     changes = [line for line in commands() if line.startswith(f"display {port} ")]
-    check(changes[1:] == [final, f"display {port} off"], changes)
+    check(changes[1:] == [final, *turns, f"display {port} off"], changes)
     check(commands().count("pause") == 1 and inspect("Lime") == rows[:1],
           "Lime did not stay open and running")
     quit("Lime")
@@ -612,8 +663,8 @@ def exercise(driver, output, home, stack, send_input):
     check(state() == ([], False), "The background manager kept its Dock icon")
     tool("menu", manager, "Show Android System")
     wait("Android System opened alone", lambda: state() == ([system], True))
-    check("Always on Top" not in json.loads(tool("bar", manager, "Window")),
-          "Android System offered Always on Top")
+    system_menu = json.loads(tool("bar", manager, "Window"))
+    check({"Always on Top", "Rotate"}.isdisjoint(system_menu), system_menu)
     # The manager's own window shows display 0 and asks like any other.
     wait("Android System asked for surface frames",
          lambda: f"surface-enable 1 0 {record['id']}" in commands())
@@ -661,6 +712,8 @@ def exercise(driver, output, home, stack, send_input):
                          for line in commands()[start_mode:]))
         state_in_space = tool("command-state", pid, "Window", "Always on Top")
         check(state_in_space == "disabled on", state_in_space)
+        rotate_in_space = tool("command-state", pid, "Window", "Rotate")
+        check(rotate_in_space == "disabled off", rotate_in_space)
         start_mode = len(commands())
         tool("full-screen", pid, "off")
         wait("Plum left full screen", lambda: windowed in commands()[start_mode:])

@@ -73,6 +73,7 @@ class WindowSimulator(Simulator):
         # The simulator keeps its own guest watchers by operation. These are this engine's.
         self.window_watchers = set()
         self.densities = {}
+        self.portrait_port = None
         self.hold_port = None
         self.pending_mode = None
         self.milestones = []
@@ -100,7 +101,8 @@ class WindowSimulator(Simulator):
 
     def describe(self, screen):
         # A current guest reports both. The player then watches for changes.
-        return dict(screen.describe(), rotation=0,
+        portrait = screen.port == self.portrait_port and screen.width > screen.height
+        return dict(screen.describe(), rotation=90 if portrait else 0,
                     density=self.densities.get(screen.display, 320))
 
     def displays_event(self):
@@ -197,6 +199,10 @@ class WindowSimulator(Simulator):
 
     def request(self, op, req):
         self.log(request=op)
+        if op == "test.portrait":
+            self.portrait_port = req.get("port")
+            self.displays_changed()
+            return {}
         if op == "test.hold":
             self.hold_port = req["port"]
             return {}
