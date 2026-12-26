@@ -46,16 +46,22 @@ struct InstanceEngineTests {
   }
 
   @Test func removalRequiresARecognisedEngineReply() throws {
+    let features: Set<String> = [EngineWord.instanceState]
+    let damage = InstanceEngine.Output(status: 0, output: "state=damaged reason=disks", errors: "")
+    #expect(throws: PlayerError.self) { try InstanceState.forRemoval(damage, features: []) }
+    #expect(try InstanceState.forRemoval(damage, features: features).kind == .damaged(reason: "disks"))
     for (word, kind) in [("old-layout", InstanceState.Kind.oldLayout),
                          ("new-layout", .newLayout), ("damaged", .damaged(reason: nil))] {
       let (engine, folder) = try engine("echo 'error: instance: \(word): cannot open' >&2; exit 81")
       defer { try? FileManager.default.removeItem(at: folder) }
       #expect(throws: PlayerError.self) { try engine.state(of: folder) }
-      #expect(try engine.removalState(of: folder).kind == kind)
-      #expect(try InstanceState.forRemoval(.init(status: 0, output: "state=\(word)", errors: "")).kind == kind)
+      #expect(try engine.removalState(of: folder, features: features).kind == kind)
+      let line = InstanceEngine.Output(status: 0, output: "state=\(word)", errors: "")
+      #expect(try InstanceState.forRemoval(line, features: features).kind == kind)
     }
     let busy = #expect(throws: PlayerError.self) {
-      try InstanceState.forRemoval(.init(status: 81, output: "", errors: "error: instance: busy: locked"))
+      try InstanceState.forRemoval(
+        .init(status: 81, output: "", errors: "error: instance: busy: locked"), features: features)
     }
     #expect(busy?.message == InstanceStore.engineBusy.message)
     let bad: [InstanceEngine.Output] = [
@@ -64,18 +70,19 @@ struct InstanceEngineTests {
       .init(status: 81, output: "", errors: "error: update: damaged: failed"),
       .init(status: 81, output: "state=none held=yes", errors: "error: instance: old-layout"),
       .init(status: 81, output: "", errors: "error: instance: busy\nerror: instance: damaged"),
+      .init(status: 0, output: "state=confirmed", errors: "error: unrelated"),
       .init(status: 0, output: "state=unknown", errors: ""),
       .init(status: 0, output: "state=damaged reason=future", errors: ""),
       .init(status: 0, output: "state=none held=maybe", errors: ""),
       .init(status: 0, output: "state=none held=yes\nstate=none", errors: ""),
     ]
     for reply in bad {
-      let error = #expect(throws: PlayerError.self) { try InstanceState.forRemoval(reply) }
+      let error = #expect(throws: PlayerError.self) { try InstanceState.forRemoval(reply, features: features) }
       #expect(error?.message == InstanceText.cannotCheckRemoval)
     }
     let missing = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     let failure = #expect(throws: PlayerError.self) {
-      try InstanceEngine(binary: missing).removalState(of: missing)
+      try InstanceEngine(binary: missing).removalState(of: missing, features: features)
     }
     #expect(failure?.message == InstanceText.cannotCheckRemoval)
   }

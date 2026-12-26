@@ -289,8 +289,9 @@ public struct EngineRefusal: Equatable, Sendable {
 extension InstanceState {
   /// Only a classified reply can reach the independent vm.lock check.
   /// Never treat a launch failure, mixed output or an unknown exit as damage.
-  static func forRemoval(_ result: InstanceEngine.Output) throws -> Self {
+  static func forRemoval(_ result: InstanceEngine.Output, features: Set<String>) throws -> Self {
     let refused = PlayerError(InstanceText.cannotCheckRemoval)
+    guard features.contains(EngineWord.instanceState) else { throw refused }
     let lines = result.output.split(whereSeparator: \.isNewline)
     let errors = result.errors.split(whereSeparator: \.isNewline).filter { $0.hasPrefix("error:") }
     if result.status == 0 {

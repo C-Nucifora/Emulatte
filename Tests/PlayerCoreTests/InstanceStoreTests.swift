@@ -399,7 +399,7 @@ struct InstanceStoreTests {
         }
         try #require(ready.fileHandleForReading.readData(ofLength: 1) == Data("1".utf8))
         let old = try InstanceState.forRemoval(.init(
-          status: 81, output: "", errors: "error: instance: old-layout: cannot open"))
+          status: 81, output: "", errors: "error: instance: old-layout: cannot open"), features: [EngineWord.instanceState])
         for state in [old, InstanceState(kind: .confirmed), InstanceState(kind: .confirmed, held: false)] {
           let error = #expect(throws: PlayerError.self) {
             try store.remove(entry, state: { state }) { _ in
