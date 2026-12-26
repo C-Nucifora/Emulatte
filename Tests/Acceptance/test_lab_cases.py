@@ -327,6 +327,20 @@ class CasesTest(unittest.TestCase):
         self.assertFalse(self.sim.watchers["a11y.connect"])
         self.assertEqual(self.sim.operations.count("a11y.connect"), 2)
 
+    def test_failed_case_waits_for_its_closed_session(self):
+        cases = lab_cases.Cases(Mock(), Namespace(), Mock())
+        with patch("lab_cases.Watch") as watch:
+            def connect(stack):
+                stack.callback(watch().socket_closed)
+                return nullcontext()
+
+            watch().live.side_effect = connect
+            with self.assertRaisesRegex(ValueError, "case failed"):
+                with cases.live():
+                    raise ValueError("case failed")
+            self.assertEqual([call[0] for call in watch().method_calls],
+                             ["live", "socket_closed", "wait_closed"])
+
     def test_fields_nested_reconnect_and_typing(self):
         for case in ("fields", "nested", "timing"):
             rows = self.run_cases(case)
