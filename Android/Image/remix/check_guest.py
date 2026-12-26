@@ -88,6 +88,11 @@ def build_lab_guest(output):
     Path(packages.GUEST).rename("previous-guest")
     Path("packages").mkdir(exist_ok=True)
     packages.build_one(app, packages.certificate("framework-res.apk"))
+    classes = Path(packages.GUEST) / "classes"
+    subprocess.run(["javac", "--release", "17", "-cp", classes, "-d", "tests",
+                    remix.ROOT / "Tests/Lab/MaskReasonsTest.java"], check=True)
+    subprocess.run(["java", "-ea", "-cp", f"tests:{classes}",
+                    "org.local.emulatte.guest.MaskReasonsTest"], check=True)
     Path("packages/EmulatteGuestService.apk").replace(output)
 
 

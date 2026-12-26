@@ -139,7 +139,9 @@ The optional patches log only while an authorised watch is live on the
 unlocked display and debug logging is enabled. Each line carries the display,
 event kind and numbers such as guest uptime in milliseconds or the count of
 additions to the exact password sets. The [lab restart case](../Lab/README.md)
-also records its synthetic target’s PID, task, root and view numbers. The
+also records its synthetic target’s PID, task, root and view numbers.
+At `VERBOSE`, masked nodes in the lab fixture also report a snapshot sequence,
+node number, focus flag and fixed names for the mask and editor decisions. The
 keyboard reports whether it knew the display for a password editor. No node
 text, keystroke, input type or address is logged. Keep a single watch open. Close unrelated editors and
 disable other keyboard services. Restart a measurement if logcat rotates,

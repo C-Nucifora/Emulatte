@@ -40,6 +40,7 @@ def preview(args):
             samples("Revealed, focused then unfocused")
         else:
             if kind == "compose" and revealed:
+                trace()
                 print("# Reconnect with ordinary focus. Sample before refocusing the password.")
                 trace()
                 trace()
@@ -47,6 +48,8 @@ def preview(args):
                 samples("Revealed, focused then unfocused")
             print("# Click Hide and sample again.")
             shell("dumpsys", "input_method")
+            if kind == "compose" and revealed:
+                trace()
 
     def samples(description):
         print("#", description)
@@ -132,8 +135,12 @@ def preview(args):
         elif name in ("revealed", "browser"):
             if name == "revealed":
                 for kind in ("native", "compose", "web"):
+                    if kind == "compose":
+                        shell("setprop", "log.tag.EmulatteLab", "VERBOSE")
                     for animated in (False, True):
                         inspect(kind, True, animated)
+                    if kind == "compose":
+                        shell("setprop", "log.tag.EmulatteLab", "DEBUG")
                 for reconnect in (False, True):
                     shell("am", "force-stop", PACKAGE)
                     launch("restart")
