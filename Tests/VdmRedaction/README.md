@@ -2,6 +2,9 @@
 
 Use a disposable Android 17 [Gate 2 lab image](../../Android/GuestService/vdm/Gate2.md)
 with virtual windows enabled, SELinux enforcing and no personal accounts or data.
+Check that `adb shell getenforce` prints `Enforcing` before accepting a result.
+The developer engine requests permissive mode. Use an enforcing lab setup.
+The release image audit rejects virtual windows.
 Close other gate clients. Only the colour fixture needs to be installed.
 
 ## Build and run
