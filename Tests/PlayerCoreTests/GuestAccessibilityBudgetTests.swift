@@ -149,6 +149,22 @@ struct GuestAccessibilityBudgetTests {
     #expect((item.truncated == true) == tree.truncated)
   }
 
+  @Test(arguments: ["e\u{301}", "👩‍💻"])
+  func displayedTextStopsBeforeAPartialCharacter(character: String) throws {
+    let firstScalar = try #require(character.unicodeScalars.first)
+    let prefix = String(repeating: "a", count: 16_384 - firstScalar.utf8.count)
+    let text = prefix + character
+    let tree = try snapshot([node(1, fields: """
+      ,"label":"\(text)","value":"\(text)","help":"\(text)",
+      "selection":[0,\(prefix.utf16.count + 1)],"actions":[{"id":33554432,"label":"\(text)"}]
+      """)])
+    let item = tree.nodes[0]
+    #expect(tree.truncated && item.truncated == true)
+    #expect(item.value == prefix && item.label == prefix && item.help == prefix)
+    #expect(item.actions == [.custom(id: 33554432, label: prefix)])
+    #expect(item.selection == nil)
+  }
+
   @Test(arguments: [0, 1])
   func actionLabelsAndValuesShareSixMiB(extra: Int) throws {
     let text = String(repeating: "a", count: 16_384)
