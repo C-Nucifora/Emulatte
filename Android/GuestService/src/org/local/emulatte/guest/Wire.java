@@ -20,6 +20,7 @@ final class Wire {
     /** Rejects a corrupt length before allocating for it. APK bytes are not part of the frame. */
     static final int MAX_REQUEST_BYTES = 1 << 20;
 
+    /** The Mac also moves files in 1 MiB chunks. Each transfer has just one buffer. */
     private static final int COPY_BUFFER_BYTES = 1 << 20;
 
     private Wire() {}

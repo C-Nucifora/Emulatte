@@ -24,7 +24,10 @@ final class GuestLimits {
     static final int ALERTS_PER_APP = 50;
     /** Ten apps at that limit. */
     static final int ALERTS = 500;
-    /** An app can post or update this many alerts at once. After that the newest versions wait. */
+    /**
+     * An app can post or update this many alerts at once. After that the newest versions wait.
+     * The Mac paces them the same way, so sending faster would only move the wait there.
+     */
     static final int ALERT_BURST = 20;
     static final long ALERT_INTERVAL_MILLIS = 1_000;
 

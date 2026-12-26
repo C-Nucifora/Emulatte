@@ -22,6 +22,7 @@ import java.net.InetSocketAddress;
 /** Accepts vsock connections from the host and answers one request on each. */
 final class VsockServer implements Runnable {
     private static final String TAG = "EmulatteGuestService";
+    /** Accepting only starts a thread, so this has to hold no more than a burst. */
     private static final int BACKLOG = 128;
     private static final long DRAIN_IDLE_MS = 5_000;
 

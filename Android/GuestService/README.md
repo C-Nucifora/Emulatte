@@ -72,7 +72,7 @@ File export and folder access use Android's file picker.
 
 - Android honours `android:persistent` for system apps only. A sideloaded copy would not get the same lifetime.
 - The service starts after user 0 unlocks, so connections fail during early boot. The Mac gives each startup `list` attempt 10 seconds. After a timeout, an unavailable service or an expected connection error, it waits 500 ms and tries again. Startup has no overall deadline.
-- If either vsock listener fails, the service tries to open it again after 0.5, 1, 2 and 4 seconds, then every 5 seconds. A connection that gets through starts the waits again from 0.5 seconds. An older guest always waits 5 seconds. The Mac app already retries at startup, so either age of app works with either.
+- If either vsock listener fails, the service tries to open it again after 0.5, 1, 2 and 4 seconds, then every 5 seconds. A connection that gets through starts the waits again from 0.5 seconds. An older guest always waits 5 seconds. Any Mac app works with either, because nothing it sends or receives has changed.
 - It runs only as user 0. On a headless system user image it would not see the foreground user's apps.
 - The listener and connection threads catch every `Throwable`. A crash-looping persistent app can lead RescueParty to prompt for a factory reset.
 - A process restart drops open connections, including the folder share, display, clipboard and notification watches, accessibility streams, and pickers. On startup the service abandons leftover install sessions and turns off an accessibility service that the last run left on.
@@ -203,8 +203,10 @@ Only **1 through 15** are valid. There is no pre-lease access. Byte 255,
 zero and EOF are refused. From accept the engine byte and the complete first
 frame have **5 seconds total**. Partial reads do not renew that deadline.
 A refused request can drain only until this deadline. Later stream frames
-have no new timeout. The engine admits up to 32 open
-guest connections per window.
+have no new timeout.
+
+The engine does not limit these connections yet. A planned
+change admits up to 32 open guest connections per window.
 
 The guest resolves the panel to one enabled Android display ID before
 reading client data. It filters lists, events, editor operations and actions
@@ -749,7 +751,7 @@ One app can have 50 alerts mirrored at a time, which is also Android's own limit
 {"v":1,"op":"folder.attach","root":{"id":"...","name":"Projects","directory":true,"size":0,"modified":0,"writable":true}}
 ```
 
-After `{"v":1,"ok":true}`, the guest sends request frames with `v` and `op`. The Mac answers each with `v` and `ok: true`, or `ok: false` with `error`, which fails that operation only. One operation is outstanding at a time. Frames in both directions are at most 1 MiB.
+After `{"v":1,"ok":true}`, the guest sends request frames with `v` and `op`. The Mac answers each with `v` and `ok: true`, or `ok: false` with `error`, which fails that operation only. One operation is outstanding at a time, because replies carry no ID to tell two apart. Frames in both directions are at most 1 MiB.
 
 | Guest `op` | Request fields | Mac success reply |
 | --- | --- | --- |
@@ -1044,7 +1046,7 @@ The code logs no text, description or value from any app. It logs the class name
 | Views read for a snapshot | 6,000 | Ends the reading of an app that never runs out of virtual views. |
 | Depth read | 100 | The later steps recurse to this depth. |
 | Unanswered call | 5 seconds, once per window | Android's own limit for one call to an app. The guest then stops asking for that window's views, sends what it has and tries again. |
-| Snapshot interval | 100 ms | Counted from the end of one to the start of the next. |
+| Snapshot interval | 100 ms | Counted from the end of one to the start of the next. It folds a burst of changes into one read and keeps a display to ten reads a second. |
 | Repeated keyboard changes | 1 second | If reads keep failing for this long after the first rejection, the next retry temporarily masks every field. Other controls remain usable. A slow app or socket can still delay delivery. |
 | Settling time | 500 ms | Android sends no event when an animation moves a view. Once events stop for this long, the guest reads the screen again without Android's cache. After a successful click or custom action it also reads without the cache at the next slot and again after 500 ms, even during animation. This catches delayed label changes without an event. |
 | Idle check | 1 second | The longest time before a watch sees a closed connection, a lock or a removed display. Sharing is also checked just before each snapshot is sent. |
