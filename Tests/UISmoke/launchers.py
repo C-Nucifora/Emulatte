@@ -151,9 +151,14 @@ def walk(driver, program, output, home, stack):
     settings = dict(mode="managed", executable=updates.ENGINE.as_uri(), selection=dict(id=first),
                     avbKey=releases.android.as_uri(), cpus=4, memoryMiB=4096, displayWidth=720,
                     displayHeight=1280, refreshRate=60)
-    manager = start("manager", program, "--wake", "-pauseAfterLastApp", "NO", "-runtimeConfiguration",
+
+    def open_manager():
+        pid = start("manager", program, "--wake", "-pauseAfterLastApp", "NO", "-runtimeConfiguration",
                     "<" + json.dumps(settings).encode().hex() + ">")
-    observe("Status item", lambda: tool("status", manager), bool)
+        observe("Status item", lambda: tool("status", pid), bool)
+        return pid
+
+    manager = open_manager()
     observe("The launcher without an instance went to the Trash", old.exists,
             lambda there: there is False)
     tool("menu", manager, "Start Android")
@@ -233,5 +238,16 @@ def walk(driver, program, output, home, stack):
     observe("The other instance keeps its launchers", lambda: launchers(first),
             lambda found: {"Lime", "Plum"} <= found.keys())
     observe("Nothing else started", starts, lambda names: names == [first, second, first])
+    # Nothing here starts Android again, so only the app itself can clean up.
+    observe("A launcher of the removed instance is left", lambda: launchers(second),
+            lambda found: "Lime (Android 2)" == found.get("Lime", {}).get("CFBundleName"))
+    running["manager"].kill()
+    ended("manager")
+    manager = open_manager()
+    observe("Opening Emulatte cleans up", lambda: launchers(second), lambda found: found == {})
+    check({"Lime", "Plum"} <= launchers(first).keys(), "The other instance lost its launchers")
+    shutil.rmtree(support / "Instances" / first)
     tool("quit", manager)
     check(running["manager"].wait(timeout=20) == 0, "The manager failed to quit")
+    observe("Quitting Emulatte cleans up", lambda: launchers(first), lambda found: found == {})
+    check(starts() == [first, second, first], "Cleaning up started Android")
