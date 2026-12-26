@@ -65,6 +65,15 @@
       expectTooLarge { try BinaryXML.parse(document) }
     }
 
+    @Test func readsEmptyAndMultilingualUTF16StringsFromTheSamePool() throws {
+      let strings = ["", "Café", "計算機", "🌴"]
+      var pool = try StringPool(chunk: Array(stringPool(strings, utf8: false)))
+      let budget = InspectionBudget()
+      for (index, text) in strings.enumerated() {
+        #expect(try pool.string(UInt32(index), budget) == text)
+      }
+    }
+
     @Test func ordinaryManifestsWithRepeatedStringsStillParse() throws {
       let permissions = (0..<5000).map {
         Node("uses-permission", [("name", .string("com.example.permission.\($0 % 50)"))])
