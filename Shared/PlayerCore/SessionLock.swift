@@ -30,7 +30,7 @@ public final class SessionLock: Sendable {
   /// keeps those versions out while other folders can still be moved.
   init(support: URL, shared: Bool = false) throws {
     try PlayerPaths.privateDirectory(support)
-    let path = support.appending(path: "Manager.lock").path
+    let path = PlayerData.Support.manager.inFolder(support).path
     #if canImport(Darwin)
       let fd = LockFile.open(path, O_CREAT | O_RDWR | O_NOFOLLOW, 0o600)
     #else

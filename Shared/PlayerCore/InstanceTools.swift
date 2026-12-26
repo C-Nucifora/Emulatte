@@ -153,8 +153,7 @@ public struct InstanceTools: Sendable {
     guard features.contains(EngineWord.updatesInPlace) else {
       throw PlayerError(UpdateDecision.Refusal.engineTooOld.explanation)
     }
-    let folder = FileManager.default.temporaryDirectory.appending(
-      path: "emulatte-key-\(UUID().uuidString)", directoryHint: .isDirectory)
+    let folder = PlayerData.Scratch.key.makeURL(in: PlayerData.current.temporary)
     try FileManager.default.createDirectory(
       at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
     defer { try? FileManager.default.removeItem(at: folder) }

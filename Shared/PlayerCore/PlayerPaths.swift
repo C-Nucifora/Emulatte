@@ -7,17 +7,9 @@ import Foundation
 
 public enum PlayerPaths {
   public static let identifier = "org.local.emulatte"
-  #if canImport(Darwin)
-    public static let support = URL.applicationSupportDirectory.appending(
-      path: "Emulatte", directoryHint: .isDirectory)
-  #else
-    // Only tests run here, and they pass folders of their own.
-    public static let support = FileManager.default.temporaryDirectory.appending(
-      path: "Emulatte", directoryHint: .isDirectory)
-  #endif
-  public static let launchers = FileManager.default.homeDirectoryForCurrentUser
-    .appending(path: "Applications/Emulatte", directoryHint: .isDirectory)
-  public static let session = support.appending(path: "Session.json")
+  public static let support = PlayerData.current.support
+  public static let launchers = PlayerData.current.launchers
+  public static let session = PlayerData.Support.session.inFolder(support)
 
   public static func privateDirectory(_ directory: URL) throws {
     try FileManager.default.createDirectory(
