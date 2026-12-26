@@ -33,7 +33,9 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
   private var displayTask: Task<Void, Never>?
   private var densityTask: Task<Void, Never>?
   private var displayGuest: GuestClient?
-  private var currentDisplay: GuestDisplayState?
+  private var currentDisplay: GuestDisplayState? {
+    didSet { window.reportedDPI = currentDisplay?.density }
+  }
   private var pendingResizes = 0
   private var pendingDensity: Int?
   private var clipboardTask: Task<Void, Never>?
