@@ -3,6 +3,7 @@
   import Foundation
   import Synchronization
   import Testing
+  import TestSupport
 
   @testable import PlayerCore
 
@@ -28,11 +29,13 @@
               defer { ready.finish() }
               try await client.shareFolder(selected) { ready.yield(true) }
             }
-            var iterator = events.makeAsyncIterator()
-            let connected = await iterator.next()
-            share.cancel()
-            await expectError(CancellationError()) { try await share.value }
-            #expect(connected == true)
+            defer { share.cancel() }
+            let result = try await bounded {
+              try #require(await events.first { _ in true } == true)
+              share.cancel()
+              return await share.result
+            }
+            #expect(throws: CancellationError.self) { try result.get() }
           })
 
         let old = try #require(firstRoot.withLock { $0 })

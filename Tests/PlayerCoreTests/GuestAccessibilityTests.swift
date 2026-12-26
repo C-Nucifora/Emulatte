@@ -2,6 +2,7 @@
   import Foundation
   import Synchronization
   import Testing
+  import TestSupport
 
   @testable import PlayerCore
 
@@ -101,11 +102,13 @@
               ready.yield(true)
             }
           }
-          var iterator = events.makeAsyncIterator()
-          let connected = await iterator.next()
-          session.cancel()
-          await expectError(CancellationError()) { try await session.value }
-          #expect(connected == true)
+          defer { session.cancel() }
+          let result = try await bounded {
+            try #require(await events.first { _ in true } == true)
+            session.cancel()
+            return await session.result
+          }
+          #expect(throws: CancellationError.self) { try result.get() }
         })
     }
 

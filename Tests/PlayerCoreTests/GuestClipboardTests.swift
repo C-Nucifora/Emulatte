@@ -2,6 +2,7 @@
   import Foundation
   import Synchronization
   import Testing
+  import TestSupport
 
   @testable import PlayerCore
 
@@ -181,10 +182,13 @@
             defer { ready.finish() }
             try await GuestClipboardSession(guest: client).watch { _ in ready.yield() }
           }
-          var iterator = events.makeAsyncIterator()
-          _ = await iterator.next()
-          task.cancel()
-          await expectError(CancellationError()) { try await task.value }
+          defer { task.cancel() }
+          let result = try await bounded {
+            try #require(await events.first { _ in true } != nil)
+            task.cancel()
+            return await task.result
+          }
+          #expect(throws: CancellationError.self) { try result.get() }
         })
     }
   }

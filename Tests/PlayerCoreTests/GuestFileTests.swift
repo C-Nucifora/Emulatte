@@ -2,6 +2,7 @@
   import Foundation
   import Synchronization
   import Testing
+  import TestSupport
 
   @testable import PlayerCore
 
@@ -325,12 +326,12 @@
                 progress: { received.yield($0) },
                 destination: { _ in folder.appending(path: "notes.txt") })
             }
-            for await count in counts {
-              #expect(count == 3)
-              break
+            defer { transfer.cancel() }
+            let result = try await bounded {
+              try #require(await counts.first { _ in true } == 3)
+              transfer.cancel()
+              return await transfer.result
             }
-            transfer.cancel()
-            let result = await transfer.result
             let left = try FileManager.default.contentsOfDirectory(atPath: folder.path)
             #expect(throws: (any Error).self) { try result.get() }
             guard case .failure(let error) = result else { return }
