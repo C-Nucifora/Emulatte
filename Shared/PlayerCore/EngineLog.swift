@@ -114,6 +114,7 @@ public final class EngineLog: @unchecked Sendable {  // Every property is immuta
     }
     if let failure = error as? GuestError {
       switch failure {
+      case .unavailable: return "Guest service unavailable on port 5701"
       case .invalidReply: return "Invalid guest reply"
       case .transport(let code): return "Guest transport failure (errno \(code))"
       default: break

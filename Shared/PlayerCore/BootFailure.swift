@@ -20,7 +20,9 @@ public enum BootFailure {
     #if canImport(Darwin)
       if let failure = error as? GuestError {
         switch (failure, stopping) {
-        case (.invalidReply, true), (.transport, true): return communication
+        case (.invalidReply, true), (.transport, true), (.unavailable, true): return communication
+        case (.unavailable, false):
+          return "Android isn’t ready. Wait a moment and try again."
         case (.invalidReply, false):
           return "Android sent a reply Emulatte couldn’t read. Update Emulatte and try again."
         case (.transport, false):
