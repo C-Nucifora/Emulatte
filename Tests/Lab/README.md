@@ -10,6 +10,7 @@ if someone renames or signs the APK again.
 | Browser page | Run the same HTML in a separate browser through a temporary adb reverse forwarding rule |
 | LazyColumn and web list | Scroll through 1,000 password inputs in five-row steps |
 | Nested SurfaceControlViewHosts | Reach a native form two embedding levels below the app window |
+| AudioActivity | Play a marked tone, silence, a sweep and sustained audio through the developer engine |
 | Large tree and file worker | Pause a large snapshot and a write to the lab's zero-filled file during a PIN lock |
 
 The only app permission is `android.permission.POST_NOTIFICATIONS`. The lock
@@ -178,6 +179,101 @@ Replay the Linux stand-ins without a Mac, image or adb installation.
 ```sh
 python3 -B -m unittest discover -s Tests/Acceptance -p test_lab_footprint.py
 ```
+
+## Check speaker output
+
+Use the same [headless Mac setup](#measure-a-headless-android-guest), including
+platform-tools 37 or newer, a fresh development image and a new private results
+directory. Use the **emulatte-lab** artifact from the Android guest workflow at
+the same revision. It contains the test-only EmulatteLab.apk with AudioActivity.
+Rebuild the developer engine from that revision. The release engine has no tap.
+
+From the repository root, set `IMAGES`, `BUNDLE` and `RESULTS` as above. Leave
+the Mac's output device connected. The runner uses the existing
+`AVO_VMM_MUTE=1` test switch to silence the Mac queue downstream of the tap.
+Turn down the Mac before testing in case the device ignores queue volume.
+The script sets the disposable guest's media stream to its maximum to make
+the expected sample level reproducible. It never changes Mac volume.
+
+```sh
+Tools/Engine/build-avo-vmm.sh --dev
+python3 -B Tests/Lab/audio.py \
+    --engine "$PWD/build/Engine/avo-vmm-dev" --renderer "$PWD/build/Renderer" \
+    --images "$IMAGES" --bundle "$BUNDLE" --output "$RESULTS"
+```
+
+Add `--dry-run` to preview the sequence. Allow for guest boot and teardown
+plus 78 seconds of playback. The runner uses the footprint case's private
+adb connection, isolation checks, cleanup and 24-minute work deadline.
+It sends a cold activity start request, then controls the engine over
+`control.sock`. It writes `speaker.wav`, `events.json` (host monotonic
+nanoseconds) and, on success, `audio.json`. A failed check exits nonzero
+and prints the reason. Keep the WAV and event times together for diagnosis.
+The files may contain any guest audio played during this run.
+
+| Check | Expected result |
+| --- | --- |
+| Start | First non-silent buffer accepted by Core Audio within 2 seconds of the host launch request. This lab budget includes adb, activity startup and device opening |
+| Opening | 48 kHz stereo S16, 1 kHz for two seconds. Peak 2,048 for the first 100 ms, then 4,096. A marker error over 8 ms fails, so losing one 1,024-frame period fails |
+| Gap and sweep | Half a second of silence followed by a half-second sweep from 500 to 2,500 Hz. Check frequency near the beginning, middle and end. Opening recovery can shorten the sustained part of the first note |
+| Gain and mute | At 6, 8, 10, 12 and 14 seconds request half, quarter, mute, unmute and unity. Check a second on both channels starting 500 ms after each reply. Mute must yield all zeroes. Unmute must restore quarter level |
+| Steady tone | Starting two seconds after the final reply, compare 60 seconds of 997 Hz against one phase and amplitude fit per channel. A missing or repeated 1,024-frame period changes phase. Fail on a sample error above 8% of peak or over 100 ms between submissions |
+
+Levels use RMS relative to a sine with peak 4,096. Expect 0, −6.02 and
+−12.04 dB at gains 1, 0.5 and 0.25. The ±0.5 dB allowance covers rounding
+and small mixer changes, well below the 6 dB steps. The pitch check allows
+1 Hz over a second. The sweep uses 40 ms windows and allows 40 Hz for
+window alignment. The 8% residual allows small mixer distortion while
+detecting phase jumps. A 100 ms submission gap spans more than four normal
+periods. These checks measure PCM and submission times, not acoustic latency.
+
+### Capture format and limits
+
+Set `AVO_VMM_OUTPUT_WAV` to a **new file** to use the tap outside the case.
+It is off by default. The writer uses mode 0600 and refuses an existing file.
+It captures successful playback enqueues, including lead-in silence, after
+instance gain and mute and before Mac rate conversion, queue volume or device
+processing. The screen recording ring still contains the original audio.
+
+The speaker worker copies into a preallocated pool of 128 slots of 16 KiB
+(2 MiB) without waiting for disk or for a free slot. A separate writer
+publishes a readable WAV after each period. The file holds at most 24 MiB
+of PCM (about 131 seconds at 48 kHz stereo), 8,192 timing records of 16 bytes
+and 60 other bytes. The first limit reached wins. Busy or full slots, larger
+periods, format changes and file errors stop capture without stopping sound.
+Check engine stderr for `output WAV` errors. Abrupt exit can lose the tail.
+
+Ordinary WAV readers skip the private `avot` chunk between `fmt ` and `data`.
+It contains little-endian 32-bit failure and record-count fields followed by
+the reserved table. Each entry gives 64-bit host uptime in nanoseconds at
+enqueue return, then 32-bit byte offset into PCM and 32-bit length.
+
+Run both Linux suites from the repository root with a fresh engine checkout
+at `$ENGINE_TREE` and a scratch directory at `$WORK`.
+
+```sh
+git -C "$ENGINE_TREE" show developer:engine/hvf/vmm/src/virtio/sound/wav.rs > "$WORK/wav.rs"
+rustc --edition=2024 --test "$WORK/wav.rs" -o "$WORK/wav-tests"
+"$WORK/wav-tests"
+python3 -B -m unittest discover -s Tests/Acceptance -p test_lab_audio.py
+```
+
+### What still needs a listener or loopback
+
+The tap cannot prove the device played those samples. A downstream skip,
+a replay of identical samples or a short hardware underrun can escape it.
+Use a normal run with the queue test switch unset and a safe listening level.
+
+1. Confirm actual speaker output. Start muted, check for a burst and unmute.
+2. Drag the slider rapidly in both directions. Listen for clicks or imbalance.
+3. Change to Bluetooth headphones and back, including a device at a different
+   sample rate. Check pitch, recovery, switching noise and mute persistence.
+4. Sleep and wake the Mac, then pause and resume Android while muted. Listen
+   for leaks and verify unmute still works.
+5. Record a muted window and play the recording back. Check that it includes
+   Android audio and that the live speakers stayed silent.
+6. Play different sounds in two instances. Change one instance's volume and
+   mute and check the other remains independent.
 
 ## Observe installer access on first boot
 
