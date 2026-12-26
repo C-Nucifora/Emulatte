@@ -93,10 +93,11 @@ public struct GuestFiles: Sendable {
 
   /// When a photo or video was made, as far as the file knows. Nil for anything else.
   ///
-  /// Android's galleries go by this time. A capture time inside the photo wins only
-  /// if the two are within 24 hours. But the file picker also hides whatever is older
-  /// than 45 days from Recents. A document that somebody has just sent has to be
-  /// there, however old it is, and so it gets the time of the transfer.
+  /// Android's galleries go by this time when a photo has no capture time of its own.
+  /// When it has one, Android uses that, and the file's time helps it work out a
+  /// missing time zone. But the file picker also hides whatever is older than 45 days
+  /// from Recents. A document that somebody has just sent has to be there, however
+  /// old it is, and so it gets the time of the transfer.
   ///
   /// macOS decides what the file is. An image or a movie of any format counts.
   private static func captureTime(of source: URL, _ info: stat) -> Int64? {

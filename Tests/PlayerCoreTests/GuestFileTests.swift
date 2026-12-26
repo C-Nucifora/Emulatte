@@ -48,11 +48,13 @@
             let request = try guest.request()
             guard request["op"] as? String == "file.import", request["name"] as? String == name
             else { throw GuestPeerError("Unexpected request: \(request)") }
-            // A null would be a value too.
-            guard request["modified"] == nil || request["modified"] is NSNumber else {
-              throw GuestPeerError("The time is not a number: \(request)")
+            // A null would be a value too, and Android refuses 1.5 and true.
+            if let modified = request["modified"] {
+              guard let number = modified as? NSNumber,
+                CFGetTypeID(number) == CFNumberGetTypeID(), !CFNumberIsFloatType(number)
+              else { throw GuestPeerError("The time is not a whole number: \(request)") }
+              time.withLock { $0 = number.int64Value }
             }
-            time.withLock { $0 = (request["modified"] as? NSNumber)?.int64Value }
             try guest.reply(#"{"v":1,"ok":true,"name":"file"}"#)
           },
           test: { client in _ = try await GuestFiles(socketPath: client.socketPath).send(source) })
