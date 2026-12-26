@@ -279,14 +279,13 @@ public struct InstanceStore: Sendable {
     }
   }
 
-  private static let engineBusy = PlayerError(
+  static let engineBusy = PlayerError(
     "The engine is using this Android instance. Stop Android or wait for the update to finish, then try again.")
 
   /// A previous manager may have quit while its engine is still shutting down.
   /// Under both app locks, ask about the engine's lock without creating it.
   private static func requireIdleEngine(in folder: URL) throws {
-    let failed = PlayerError(
-      "Emulatte couldn’t check whether Android is using this instance. Show its folder in the Finder and check the permissions on vm.lock.")
+    let failed = PlayerError(InstanceText.cannotCheckRemoval)
     let path = folder.appending(path: "vm.lock").path
     let flags = O_RDONLY | O_NOFOLLOW | O_NONBLOCK
     #if canImport(Darwin)

@@ -286,6 +286,37 @@ public struct EngineRefusal: Equatable, Sendable {
   }
 }
 
+extension InstanceState {
+  /// Only a classified reply can reach the independent vm.lock check.
+  /// Never treat a launch failure, mixed output or an unknown exit as damage.
+  static func forRemoval(_ result: InstanceEngine.Output) throws -> Self {
+    let refused = PlayerError(InstanceText.cannotCheckRemoval)
+    let lines = result.output.split(whereSeparator: \.isNewline)
+    let errors = result.errors.split(whereSeparator: \.isNewline).filter { $0.hasPrefix("error:") }
+    if result.status == 0 {
+      guard lines.count == 1, errors.isEmpty, let state = try? Self(line: String(lines[0])) else {
+        throw refused
+      }
+      switch state.kind {
+      case .other: throw refused
+      case .damaged(let reason?):
+        guard ["no-manifest", "manifest", "disks", "unknown-disks"].contains(reason) else { throw refused }
+      default: break
+      }
+      return state
+    }
+    guard result.status == 81, lines.isEmpty, errors.count == 1 else { throw refused }
+    let refusal = EngineRefusal(status: result.status, lastError: result.lastError)
+    switch refusal.word(of: "instance") {
+    case "old-layout": return Self(kind: .oldLayout)
+    case "new-layout": return Self(kind: .newLayout)
+    case "damaged": return Self(kind: .damaged(reason: nil))
+    case "busy": throw InstanceStore.engineBusy
+    default: throw refused
+    }
+  }
+}
+
 /// The engine's answer to `update-confirm <current>`.
 public enum ConfirmAnswer: Equatable, Sendable {
   /// The update is over, or was already. There is no way back.
