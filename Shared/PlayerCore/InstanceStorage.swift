@@ -58,9 +58,14 @@ public struct InstanceStorage: Equatable, Sendable {
   }
 
   private struct Account {
+    private enum SharingGroup: Hashable {
+      case systemImage(String)
+      case other
+    }
+
     var files: Set<Identity> = []
     var streams: Set<Identity> = []
-    var possibleSharing: [dev_t: Set<String>] = [:]
+    private var possibleSharing: [dev_t: Set<SharingGroup>] = [:]
     var mayOverlap = false
     var countedSharedSpace = false
 
@@ -77,12 +82,18 @@ public struct InstanceStorage: Equatable, Sendable {
         countedSharedSpace = true
         return Size(allocated: 0, apparent: file.size.apparent)
       }
-      // Count matching disk names across the numbered folders and the root
-      // used by older layouts. A single image may share only with the store.
-      if sharing.mayShare, let name = file.diskName,
-        !possibleSharing[volume, default: []].insert(name).inserted
-      {
-        mayOverlap = true
+      if sharing.mayShare {
+        // Different system images can each share with the download store.
+        // Other files can be copies under any name, anywhere in the instance.
+        let group: SharingGroup
+        if let name = file.diskName, InstanceEngine.systemImages.contains(name) {
+          group = .systemImage(name)
+        } else {
+          group = .other
+        }
+        if !possibleSharing[volume, default: []].insert(group).inserted {
+          mayOverlap = true
+        }
       }
       return file.size
     }
