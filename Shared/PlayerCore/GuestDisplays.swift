@@ -39,7 +39,7 @@ extension GuestClient {
     return try await withTaskCancellationHandler {
       try await displayIO {
         let data = try JSONEncoder().encode(request)
-        try socket.connect(path: socketPath)
+        try socket.connect(route)
         var size = UInt32(data.count).bigEndian
         try socket.write(withUnsafeBytes(of: &size) { Data($0) })
         try socket.write(data)

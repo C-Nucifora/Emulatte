@@ -993,7 +993,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     while true {
       try Task.checkCancellation()
       do {
-        control = try EngineControl(socketPath: plan.controlPath)
+        control = try EngineControl(route: plan.route)
         break
       } catch EngineError.cannotConnect(_, let code)
         where plan.process != nil && (code == ENOENT || code == ECONNREFUSED)
@@ -1015,9 +1015,9 @@ final class RuntimeManager: NSObject, ObservableObject {
     if features.contains(OutputLevel.feature) { updateOutput(read: true) }
     // Keep any stream request that arrives before the guest service is ready.
     if plan.camera != nil, features.contains("camera-facing"), let selection = plan.selection {
-      camera.connect(instance: selection.id, controlPath: plan.controlPath, camera: plan.camera)
+      camera.connect(instance: selection.id, route: plan.route, camera: plan.camera)
     }
-    let initial = try EngineEvents(socketPath: plan.controlPath, frames: frames)
+    let initial = try EngineEvents(route: plan.route, frames: frames)
     subscription = Task { [weak self] in
       var events = initial
       do {
@@ -1037,7 +1037,7 @@ final class RuntimeManager: NSObject, ObservableObject {
               guard plan.process?.isRunning != false, self?.identifier == token else { return }
               _ = try await control.features()
               do {
-                events = try EngineEvents(socketPath: plan.controlPath, frames: frames)
+                events = try EngineEvents(route: plan.route, frames: frames)
                 // A replay of the same primary layout is not a guest reboot.
                 self?.attachedPrimaryGeneration = nil
                 if features.contains(OutputLevel.feature) { self?.updateOutput(read: true) }
@@ -1107,7 +1107,7 @@ final class RuntimeManager: NSObject, ObservableObject {
           gates = RuntimeGates(engine: features, image: instanceFeatures.image)
           if gates.camera {
             if plan.camera == nil {
-              camera.connect(instance: selection.id, controlPath: plan.controlPath, camera: nil)
+              camera.connect(instance: selection.id, route: plan.route, camera: nil)
             }
             camera.setRunning(ready)
           } else {
@@ -1164,7 +1164,7 @@ final class RuntimeManager: NSObject, ObservableObject {
         if readOutput {
           readOutput = false
           do {
-            let sound = try EngineControl(socketPath: plan.controlPath)
+            let sound = try EngineControl(route: plan.route)
             let level = try await sound.outputLevel()
             try Task.checkCancellation()
             outputControl = sound

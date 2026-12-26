@@ -374,7 +374,7 @@ public struct RuntimePlan: Sendable {
   public let snapshot: InstanceSnapshot?
   /// Released by cleanUp once the engine exits.
   let lock: InstanceLock?
-  public var controlPath: String { runtime.appending(path: "control.sock").path }
+  public var route: EngineRoute { .runtime(runtime.path) }
 
   public func cleanUp() {
     guard let process, !process.isRunning else { return }

@@ -295,13 +295,13 @@ final class InstanceUpdates: ObservableObject {
       let manager = connection?.control
     else { return }
     confirming?.cancel()
-    confirming = Task { [weak self, path = plan.controlPath] in
+    confirming = Task { [weak self, route = plan.route] in
       guard !Task.isCancelled, self?.flow.attempt == attempt, self?.session.hasControl == true
       else { return }
       let answer: ConfirmAnswer
       do {
         // A dropped reply must leave pause, resume and shutdown on a working connection.
-        let control = try EngineControl(socketPath: path)
+        let control = try EngineControl(route: route)
         defer { control.close() }
         guard let original = manager.peer, let peer = control.peer,
           peer.matches(original, process: process.processIdentifier), process.isRunning

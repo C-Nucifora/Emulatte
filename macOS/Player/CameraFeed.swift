@@ -91,7 +91,8 @@ final class CameraFeed: CameraCaptureSource {
   }
 
   func start(_ request: CameraRequest, failed: @escaping @MainActor @Sendable () -> Void) {
-    guard access == .authorized, let socket = CameraSocket() else { return failed() }
+    guard access == .authorized else { return failed() }
+    let socket = CameraSocket()
     let next = CameraStream(request: request, socket: socket, queue: queue) { [weak self] in
       guard let self else { return }
       if self.devices.contains(where: { $0.id == request.deviceID }) {
@@ -138,7 +139,7 @@ private final class CameraStream: NSObject, AVCaptureVideoDataOutputSampleBuffer
   }
 
   func start() {
-    guard socket.connect(path: request.controlPath),
+    guard socket.connect(request.route),
       AVCaptureDevice.authorizationStatus(for: .video) == .authorized,
       let device = AVCaptureDevice(uniqueID: request.deviceID), device.isConnected,
       let input = try? AVCaptureDeviceInput(device: device)
