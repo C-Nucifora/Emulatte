@@ -27,8 +27,10 @@ let package = Package(
     .target(name: "AppLaunchers", dependencies: ["FileLocks"], path: "Runtime/Launchers"),
     .target(name: "Lifecycle", path: "Runtime/Lifecycle"),
     .target(
+      name: "ConnectionBroker", path: "Runtime/Connections", linkerSettings: [.linkedLibrary("bsm")]),
+    .target(
       name: "PlayerCore", dependencies: ["RecordIO", "APKInspector", "EngineClient", "FileLocks", "ImageStore",
-        "PlayerWindows", "AppLaunchers", "GameControls"],
+        "PlayerWindows", "AppLaunchers", "GameControls", "ConnectionBroker"],
       path: "Shared/PlayerCore"),
     .executableTarget(
       name: "Emulatte",
@@ -77,6 +79,7 @@ let package = Package(
       name: "PlayerCoreTests",
       dependencies: [
         "PlayerCore", "APKInspector", "EngineClient", "FileLocks", "ImageStore", "AppLaunchers",
+        "FrameMemoryTestSupport",
       ]),
     .testTarget(name: "CaptureTests", dependencies: ["WindowCapture"]),
   ])
@@ -102,7 +105,8 @@ let package = Package(
       target.dependencies = ["RecordIO", "APKInspector", "EngineClient", "ImageStore", "PlayerWindows", "AppLaunchers", "GameControls"]
       target.exclude = [
         "AppSource.swift", "AppSourceDownload.swift", "AppSourceSignature.swift",
-        "BundledRuntime.swift", "DiagnosticsBundle.swift", "EngineLog.swift", "FolderAccess.swift",
+        "BundledRuntime.swift", "ConnectionService.swift", "DiagnosticsBundle.swift",
+        "EngineLog.swift", "FolderAccess.swift",
         "GuestAccessibility.swift", "GuestApps.swift", "GuestClient.swift", "GuestClipboard.swift",
         "GuestClipboardTransport.swift", "GuestClock.swift", "GuestDisplays.swift",
         "GuestFiles.swift", "GuestFolder.swift", "GuestLimits.swift",
