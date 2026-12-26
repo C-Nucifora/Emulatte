@@ -2,7 +2,7 @@
 
 These scripts turn the development build into an app the public can download. They sign with a Developer ID certificate, or ad hoc so the layout can be tested without one.
 
-**Status.** An ad hoc build passed `verify.sh`. Its command-line tools inspected APK sets and queried a running guest. The bundled engine and renderer [booted a test-signed Android image](../Engine/README.md#test-status) twice. The tests started the helper directly. Starting it through the packaged app's windows remains untested. Gatekeeper rejected the ad hoc signature as expected. Nothing has been signed with Developer ID, notarised or downloaded by another Mac.
+**Status.** An ad hoc build passed `verify.sh`. Its command-line tools inspected APK sets and queried a running guest. The bundled engine and renderer [booted a test-signed Android image](../Engine/README.md#test-status) twice. The tests started the helper directly. The packaged app's windows started the developer engine with a development image. Starting the release engine this way remains untested. Gatekeeper rejected the ad hoc signature as expected. Nothing has been signed with Developer ID, notarised or downloaded by another Mac.
 
 ## What you need
 
@@ -273,7 +273,9 @@ Tested on an M-series Mac with macOS 27 and ad hoc signatures, on copies of the 
 
 The Android tests also run these scripts on Linux and in CI, with stand-ins for the macOS tools. `package.sh` runs from start to finish that way. They show the checks, the order of the steps and the messages. They don't show what `codesign`, `plutil`, `otool` or `spctl` really answer.
 
-An ad hoc test bundle passed verification with a signed Android public key, image sequence floor 1 and rollback floor 1796428801. A command-line probe in place of the app executable installed a signed test package from local files, found the bundled engine and renderer, prepared a software boot and released both locks. It stopped before starting a VM. The packaged GUI and a download from a server still need a full first-run check.
+An ad hoc test bundle passed verification with a signed Android public key, image sequence floor 1 and rollback floor 1796428801. A command-line probe in place of the app executable installed a signed test package from local files, found the bundled engine and renderer, prepared a software boot and released both locks. It stopped before starting a VM.
+
+On 26 December 2026 an agent [started Android through the packaged app's windows](../../Docs/FirstRun.md#results-from-26-december-2026). It selected the developer engine, renderer and development image folder in file panels and created a 64 GiB instance. We still need to check the first run with the release engine and the download from a server.
 
 Waiting for the certificate.
 
