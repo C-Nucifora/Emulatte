@@ -153,6 +153,7 @@ class Cases:
             watch = Watch(self.lab.guest, options, self.record)
             with watch.live(stack):
                 yield watch
+        watch.wait_closed()
 
     def launch(self, kind, revealed=False, animated=False, signup=False, form=0):
         self.context = dict(fixture=kind, revealed=revealed, animated=animated, form=form)
