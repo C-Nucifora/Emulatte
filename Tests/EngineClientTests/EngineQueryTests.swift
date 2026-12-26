@@ -17,7 +17,7 @@ struct EngineQueryTests {
     let queue = ReplyQueue()
     let replies = Mutex<[Result<String, EngineError>]>([])
     for command in ["features", "pause", "stats", "features", "resume"] {
-      try queue.expect(command, { result in replies.withLock { $0.append(result) } }) {}
+      try queue.expect(command, { result in replies.withLock { $0.append(result) } }) { _ in }
     }
     for line in ["ok stats  future\tstats", "ok", "ok net.udp=1", "error unknown command", "ok"] {
       try queue.receive(line)
@@ -32,7 +32,7 @@ struct EngineQueryTests {
 
   @Test func invalidReplyDoesNotConsumeACommand() throws {
     let queue = ReplyQueue()
-    try queue.expect("stats", { result in #expect(result == .success("x=1")) }) {}
+    try queue.expect("stats", { result in #expect(result == .success("x=1")) }) { _ in }
     #expect(throws: EngineError.protocolViolation(line: "okay")) { try queue.receive("okay") }
     try queue.receive("ok x=1")
   }
@@ -40,12 +40,12 @@ struct EngineQueryTests {
   @Test func disconnectFailsPendingCommandsOnceAndRefusesNewOnes() throws {
     let queue = ReplyQueue()
     let replies = Mutex<[Result<String, EngineError>]>([])
-    try queue.expect("stats", { result in replies.withLock { $0.append(result) } }) {}
+    try queue.expect("stats", { result in replies.withLock { $0.append(result) } }) { _ in }
     queue.end(.disconnected)
     queue.end(.disconnected)
     #expect(replies.withLock { $0 } == [.failure(.disconnected)])
     #expect(throws: EngineError.disconnected) {
-      try queue.expect("features", { _ in }) { Issue.record("Sent after disconnect") }
+      try queue.expect("features", { _ in }) { _ in Issue.record("Sent after disconnect") }
     }
   }
 

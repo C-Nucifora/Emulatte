@@ -369,19 +369,20 @@ struct ManagerLinkTests {
     #expect(seen.withLock { $0 } == ["cancel", "launch"])
   }
 
-  /// A launcher and a manager from two versions of the app.
-  @Test func anotherVersionGetsASentenceOfItsOwn() async throws {
+  /// For later versions that keep the rule in `LinkRecord`, here a version 3.
+  /// Version 1 didn't, so a launcher or manager of that version only loses the link.
+  @Test func aLaterVersionGetsASentenceOfItsOwn() async throws {
     let (one, other) = try OwnedDescriptor.socketPair()
     let manager = LauncherConnection(
       one, onRequest: { _, _ in Issue.record("Another version was served") }, onEnd: {})
     let answers = AsyncStream.makeStream(of: [UInt8].self)
-    let old = RecordSocket(
+    let later = RecordSocket(
       other, onRecord: { _, record in answers.continuation.yield(record.bytes) }, onEnd: { _ in })
     // One of these has text, which must not be taken for the next request.
     for (id, request) in [(UInt64(1), LinkRequest.deliver(text: "a")), (2, .launch)] {
       var bytes = LinkRecord.bytes(of: request, id: id)
-      bytes[0] = 1
-      try old.send(bytes)
+      bytes[0] = 3
+      try later.send(bytes)
     }
     var iterator = answers.stream.makeAsyncIterator()
     for id in UInt64(1)...2 {
@@ -391,7 +392,7 @@ struct ManagerLinkTests {
     // The other way round.
     let (first, second) = try OwnedDescriptor.socketPair()
     let link = ManagerLink(first) { _ in }
-    let newer = RecordSocket(
+    let laterManager = RecordSocket(
       second, bodyLength: { _ in 0 },
       onRecord: { socket, record throws(EngineError) in
         var bytes = LinkRecord.bytes(of: LinkAnswer.done, id: record.bytes.recordID)
@@ -403,7 +404,7 @@ struct ManagerLinkTests {
       return
     }
     #expect(LinkRefusal.text(for: 25).contains("different versions"))
-    withExtendedLifetime((manager, newer)) {}
+    withExtendedLifetime((manager, laterManager)) {}
   }
 
   /// The reviewer's case: the manager's own steps fit one by one, but not
@@ -472,7 +473,7 @@ struct ManagerLinkTests {
     #expect(text(4).contains("Too many connections"))
     // The engine and the manager can each be the first to see a lost panel.
     #expect(text(5) == text(LinkRefusal.noPanel.rawValue))
-    #expect(text(24) == "Android has stopped answering. Restart Android to open more windows.")
+    #expect(text(24) == "Android isn’t responding. Wait a moment or restart Android to open more windows.")
     for result in UInt8(1)...23 where result != LinkRefusal.locked.rawValue {
       #expect(text(result).contains("again") || [18, 19].contains(result))
       #expect(!text(result).contains("\(result)"))

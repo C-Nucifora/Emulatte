@@ -84,7 +84,7 @@ struct LineConformanceTests {
   func playbackReplyBudget(_ bytes: Int) throws {
     let queue = ReplyQueue()
     let reply = Mutex<Result<String, EngineError>?>(nil)
-    try queue.expect(OutputLevel.query, { result in reply.withLock { $0 = result } }) {}
+    try queue.expect(OutputLevel.query, { result in reply.withLock { $0 = result } }) { _ in }
     if bytes <= 65_536 {
       #expect(queue.keepLine(bytes: bytes))
       #expect(reply.withLock { $0 } == nil)

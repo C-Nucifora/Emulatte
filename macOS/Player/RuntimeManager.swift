@@ -154,6 +154,8 @@ final class RuntimeManager: NSObject, ObservableObject {
   private var outputWorker: Task<Void, Never>?
   private var readOutput = false
   private var outputControl: EngineControl?
+  /// What the library says about an engine that doesn't answer.
+  private var stallMessage: String?
   private var reportedOutputFailure = false
   private var connection: Task<Void, Never>?
   private var subscription: Task<Void, Never>?
@@ -1107,9 +1109,9 @@ final class RuntimeManager: NSObject, ObservableObject {
     if let channel = plan.channel {
       host = try LauncherHost(
         session: id, owner: Self.owner(of: plan), channel: channel, control: control
-      ) { [weak self] isStalled in
+      ) { [weak self] operation in
         guard let self else { return }
-        Task { @MainActor in self.engineStalled(isStalled, token: token) }
+        Task { @MainActor in self.engineStalled(on: operation, token: token) }
       }
     }
     let session = SessionRecord(
@@ -1188,12 +1190,14 @@ final class RuntimeManager: NSObject, ObservableObject {
 
   /// Open windows may go on, so this stops nothing. The library shows it with its
   /// button to Android Runtime, where Android stops and starts.
-  private func engineStalled(_ isStalled: Bool, token: UUID) {
+  private func engineStalled(on operation: AnswerWatch.Operation?, token: UUID) {
     guard identifier == token, phase != .stopping, phase != .stopped else { return }
-    if isStalled {
-      error = LinkRefusal.stalledText
+    let old = stallMessage
+    stallMessage = operation?.overdueText
+    if let stallMessage {
+      error = stallMessage
       onShowLibrary?()
-    } else if error == LinkRefusal.stalledText {
+    } else if let old, error == old {
       error = nil
     }
   }
