@@ -206,12 +206,14 @@ including an ellipsis if needed. Keep the full error and tooltip in Help.
 Resolve only the direct label in the current tree. Omit the title element
 when Android has already copied its text into the field’s label.
 
-Each inline link needs a matching action and a UTF-16 range that covers whole
-characters in the value. Skip spans longer than 4,096 UTF-16 units before
-copying their text. Provide up to 64 link children per node, in reading
-order. The attributed text points to those children. Each link uses the
-view’s frame because Android supplies no character bounds. Hit testing still
-targets the view. A whole-text link normally arrives as one link control.
+Each inline link needs a matching action and a nonempty UTF-16 range inside
+the value. If an endpoint splits a character, include the whole character
+in the link text and keep the original action ID. Skip spans longer than
+4,096 UTF-16 units before or after widening. Provide up to 64 link children
+per node, in reading order. The attributed text points to those children.
+Each link uses the view’s frame because Android supplies no character bounds.
+Hit testing still targets the view. A whole-text link normally arrives as
+one link control.
 A single span covering an entire static text value stays in Actions without
 adding a second navigation stop.
 
