@@ -245,6 +245,17 @@ def exercise(driver, output, home, stack, send_input):
     def inspect(*names):
         return json.loads(tool("inspect", *(running[name].pid for name in names)))
 
+    def check_on_top(enabled):
+        pid = running["Plum"].pid
+        tool("hid", "focus", pid)
+        wait("Plum is key", lambda: tool("hid", "focused", pid) == "yes")
+        expected = "enabled on" if enabled else "enabled off"
+        state = tool("command-state", pid, "Window", "Always on Top")
+        check(state == expected, f"Expected Always on Top {expected}, got {state}")
+        plum, lime = inspect("Plum", "Lime")
+        check(plum.get("floating") is enabled and lime.get("floating") is False, (plum, lime))
+        print("Always on Top", state, "Plum floating", plum["floating"], "Lime", lime["floating"])
+
     def state():
         found = json.loads(tool("state", manager))
         return found["titles"], found["regular"]
@@ -436,7 +447,8 @@ def exercise(driver, output, home, stack, send_input):
              lambda: {"Settings…", "Services"} <= menu_titles("application"))
         wait(f"{label} Android menu", lambda: "Back" in menu_titles("Android"))
         wait(f"{label} View menu", lambda: "Show Frame Rates" in menu_titles("View"))
-        wait(f"{label} Window menu", lambda: "Bring All to Front" in menu_titles("Window"))
+        wait(f"{label} Window menu",
+             lambda: {"Bring All to Front", "Always on Top"} <= menu_titles("Window"))
         wait(f"{label} Help menu", lambda: "Get Apps" in menu_titles("Help"))
         wait(f"{label} game menu", lambda: controls <= menu_titles("Game"))
         check("Show Frame Rates" not in menu_titles("Game"), "Frame rates still in Game")
@@ -491,6 +503,9 @@ def exercise(driver, output, home, stack, send_input):
         after = inspect("Plum")
         check(after == [resized], (resized, after))
         check_lease(session, port, owner)
+        check_on_top(False)
+        tool("command", resized["pid"], "Window", "Always on Top")
+        check_on_top(True)
 
     # Restoring starts a new frame stream. The old picture stays visible but
     # cannot take touches until a new frame has been presented.
@@ -505,6 +520,12 @@ def exercise(driver, output, home, stack, send_input):
     wait("Minimized window released its stream", lambda: releases() > before)
     tool("restore", running["Plum"].pid)
     wait("Restored window subscribed again", lambda: commands().count(subscription) > starts)
+    if hosted:
+        wait("Restored Plum still floats", lambda: inspect("Plum")[0].get("floating"))
+        tool("hide", running["Plum"].pid)
+        wait("Hidden Plum left the screen", lambda: inspect("Plum")[0]["count"] == 0)
+        tool("unhide", running["Plum"].pid)
+        wait("Unhidden Plum still floats", lambda: inspect("Plum")[0].get("floating"))
 
     tool("menu", manager, "Pause Android")
     wait("Menu pause", lambda: "pause" in commands())
@@ -591,6 +612,8 @@ def exercise(driver, output, home, stack, send_input):
     check(state() == ([], False), "The background manager kept its Dock icon")
     tool("menu", manager, "Show Android System")
     wait("Android System opened alone", lambda: state() == ([system], True))
+    check("Always on Top" not in json.loads(tool("bar", manager, "Window")),
+          "Android System offered Always on Top")
     # The manager's own window shows display 0 and asks like any other.
     wait("Android System asked for surface frames",
          lambda: f"surface-enable 1 0 {record['id']}" in commands())
@@ -625,6 +648,25 @@ def exercise(driver, output, home, stack, send_input):
         reopened = [e for e in history if "launched" in e][opened:]
         plum, = (e for e in reopened if e["launched"] == "Plum")
         check((plum["width"], plum["height"]) == (width, height), (plum, width, height))
+        pid = running["Plum"].pid
+        check(pid != resized["pid"], "Plum did not relaunch")
+        check_on_top(True)
+        # The launcher sends the new display size only once the Space transition ends.
+        prefix = f"display {plum['port']} "
+        windowed = f"{prefix}{width} {height} 60"
+        start_mode = len(commands())
+        tool("full-screen", pid, "on")
+        wait("Plum entered full screen",
+             lambda: any(line.startswith(prefix) and line != windowed
+                         for line in commands()[start_mode:]))
+        state_in_space = tool("command-state", pid, "Window", "Always on Top")
+        check(state_in_space == "disabled on", state_in_space)
+        start_mode = len(commands())
+        tool("full-screen", pid, "off")
+        wait("Plum left full screen", lambda: windowed in commands()[start_mode:])
+        check_on_top(True)
+        tool("command", pid, "Window", "Always on Top")
+        check_on_top(False)
 
     # Cover Lime with Android System, which is opaque and made larger than it.
     def look(name):

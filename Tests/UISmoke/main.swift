@@ -422,8 +422,11 @@ case "inspect":
   for pid in pids {
     guard let app = NSRunningApplication(processIdentifier: pid), app.isFinishedLaunching,
       let bundle = app.bundleIdentifier else { continue }
-    let windows = info.filter {
-      $0["kCGWindowOwnerPID"] as? pid_t == pid && $0["kCGWindowLayer"] as? Int == 0
+    let windows = info.filter { window in
+      guard window["kCGWindowOwnerPID"] as? pid_t == pid,
+        let layer = window["kCGWindowLayer"] as? Int
+      else { return false }
+      return layer == NSWindow.Level.normal.rawValue || layer == NSWindow.Level.floating.rawValue
     }
     var row: [String: Any] = ["pid": pid, "bundle": bundle, "count": windows.count]
     row["copies"] =
@@ -432,6 +435,7 @@ case "inspect":
     if let window = windows.first, let bounds = window["kCGWindowBounds"] as? [String: CGFloat] {
       let frame = NSRect(x: 0, y: 0, width: bounds["Width"]!, height: bounds["Height"]!)
       row["window"] = window["kCGWindowNumber"]
+      row["floating"] = window["kCGWindowLayer"] as? Int == NSWindow.Level.floating.rawValue
       row["corner"] = [bounds["X"]!, bounds["Y"]!].map(Int.init)
       if let title = window["kCGWindowName"] as? String, !title.isEmpty {
         row["title"] = title
@@ -472,6 +476,17 @@ case "minimize", "restore":
   let result = AXUIElementSetAttributeValue(
     window, kAXMinimizedAttribute as CFString, NSNumber(value: args[1] == "minimize"))
   guard result == .success else { fail("Changing minimization failed with \(result.rawValue)") }
+case "hide", "unhide":
+  requireHostedRunner()
+  let app = AXUIElementCreateApplication(pid_t(args[2])!)
+  let result = AXUIElementSetAttributeValue(
+    app, kAXHiddenAttribute as CFString, NSNumber(value: args[1] == "hide"))
+  guard result == .success else { fail("Changing visibility failed with \(result.rawValue)") }
+case "full-screen":
+  requireHostedRunner()
+  let result = AXUIElementSetAttributeValue(
+    appWindow(pid_t(args[2])!), "AXFullScreen" as CFString, NSNumber(value: args[3] == "on"))
+  guard result == .success else { fail("Changing full screen failed with \(result.rawValue)") }
 case "state":
   let pid = pid_t(args[2])!
   let state: [String: Any] = [
@@ -502,7 +517,7 @@ case "status":
 case "menu":
   guard AXIsProcessTrusted() else { fail("Window smoke test requires Accessibility") }
   selectStatusItem(pid_t(args[2])!, title: args[3])
-case "command":
+case "command", "command-state":
   requireHostedRunner()
   let pid = pid_t(args[2])!
   guard NSRunningApplication(processIdentifier: pid)?.isActive == true,
@@ -511,8 +526,15 @@ case "command":
   else { fail("Cannot find \(args[3]) in the active app at pid \(pid)") }
   let menu = openMenu(root)
   guard let item = children(menu).first(where: { title($0) == args[4] }),
-    attribute(item, kAXEnabledAttribute) as? Bool == true, press(item) == .success
+    let enabled = attribute(item, kAXEnabledAttribute) as? Bool
   else { fail("Cannot select \(args[3]) > \(args[4]) in \(children(menu).map(title))") }
+  if args[1] == "command-state" {
+    let mark = attribute(item, "AXMenuItemMarkChar") as? String ?? ""
+    print(enabled ? "enabled" : "disabled", mark.isEmpty ? "off" : "on")
+    AXUIElementPerformAction(menu, kAXCancelAction as CFString)
+  } else if !enabled || press(item) != .success {
+    fail("Cannot select \(args[3]) > \(args[4])")
+  }
   waitForMenuToClose(pid)
 case "reopen":
   requireHostedRunner()
