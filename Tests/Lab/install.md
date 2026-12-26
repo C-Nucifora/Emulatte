@@ -2,28 +2,42 @@
 
 Built from `@SHA@`. On the Mac, use adb and a disposable userdebug guest with
 the matching development platform certificate. Start with the normal image
-and a PIN already set. Set `SERIAL` to the guest's adb serial, `RUNTIME` to
+and no lock credential for user 0. Leave the Mac app and assistive features off.
+Set `SERIAL` to the guest's adb serial, `RUNTIME` to
 its private runtime directory and `SOURCE` to the Emulatte checkout at the
-commit above. Run from the extracted bundle.
+commit above. Run from the extracted bundle. The signed lab guest carries this
+revision's bounded password store with counters and timing instrumentation.
+Preview without contacting a device.
+
+```sh
+python3 -B "$SOURCE/Tests/Acceptance/lab.py" --adb "$SERIAL" cases --dry-run
+```
+
+Install on a fresh disposable developer guest with automatic pause off.
 
 ```sh
 set -e
 shasum -a 256 -c SHA256SUMS
+test "$(env -u HTTPS_PROXY -u https_proxy -u HTTP_PROXY -u http_proxy -u ALL_PROXY -u all_proxy git -C "$SOURCE" rev-parse HEAD)" = "$(cat source-commit.txt)"
 python3 -B "$SOURCE/Tests/Acceptance/lab.py" --runtime "$RUNTIME" --adb "$SERIAL" displays
+test "$(adb -s "$SERIAL" shell am get-current-user)" = 0
+test "$(adb -s "$SERIAL" shell locksettings verify --user 0)" = "Lock credential verified successfully"
 adb -s "$SERIAL" install -t -g EmulatteLab.apk
 adb -s "$SERIAL" install -r --allow-persistent EmulatteGuestService-lab.apk
 adb -s "$SERIAL" reboot
+adb -s "$SERIAL" wait-for-device
+until [ "$(adb -s "$SERIAL" shell getprop sys.boot_completed)" = 1 ]; do sleep 1; done
 ```
 
-Unlock Android with the PIN after reboot. Only the test app is granted
-notification posting. From an unlocked home screen run the following command.
-At the final prompt enter the PIN in Android System again. Never type it in
-the terminal.
+All seven cases run headlessly. These flags allow guest accessibility and
+temporary notification access and a temporary PIN. The last case clears the
+PIN before checking resumed sharing. It does not test entering a PIN.
 
 ```sh
 umask 077
+LAB_DIR=$(mktemp -d)
 python3 -B "$SOURCE/Tests/Acceptance/lab.py" --runtime "$RUNTIME" --adb "$SERIAL" \
-  cases --allow-accessibility --allow-notifications > session.jsonl
+  cases --allow-accessibility --allow-notifications --allow-temporary-pin > "$LAB_DIR/session.jsonl"
 ```
 
 See Tests/Lab/README.md for prerequisites and report fields.

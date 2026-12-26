@@ -7,13 +7,17 @@ the standard library. Neither runner boots Android.
 
 For a reproducible session, use the [prebuilt test fixtures](../Lab/README.md).
 The `cases` command creates its own panel, drives the seven cases below and
-removes the panel. The individual commands here also work with other apps.
+removes the panel. It runs headlessly with no Mac windows, assistive features,
+screen capture or desktop input. Preview it with
+`python3 -B Tests/Acceptance/lab.py cases --dry-run`. The individual commands
+below describe separate, manual exercises and also work with other apps.
 
 Use a disposable, unlocked `userdebug` or `eng` image with a current developer
-engine. Keep Android System open for prompts. Close other display managers and
-accessibility sessions and disable automatic pause. Use a test account with
+engine. Only manual exercises with prompts need Android System open.
+Close other display managers and accessibility sessions and disable automatic
+pause. Use a test account with
 synthetic text. Set `RUNTIME` to the private socket directory of the running
-engine and `SERIAL` to that same guest's adb serial. Every lab command checks
+engine and `SERIAL` to that same guest's adb serial. Every live command checks
 the engine's features and Android's build type before acting. With `--adb` it
 also checks debuggability and compares build type and fingerprint. Two VMs
 from the same build can match, so check the serial yourself.
@@ -39,9 +43,10 @@ until you remove it. If creation times out, run `lab displays` to check.
 
 ### Accessibility stream and field samples
 
-Confirm permission only for this disposable instance while VoiceOver or Switch
-Control is active. A watch can include protected windows. The guest must show
-an unrevoked revision. Use a private directory, restrict the files to your
+Confirm permission only for this disposable instance. The lab opens the
+guest bridge directly, independent of VoiceOver and Switch Control. A watch
+can include protected windows. The guest must show an unrevoked revision.
+Use a private directory, restrict the files to your
 account and delete the captures when done. A snapshot can include a revealed
 password the bridge failed to recognise.
 
