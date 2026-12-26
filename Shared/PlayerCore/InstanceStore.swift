@@ -469,6 +469,19 @@ public struct InstanceStore: Sendable {
     }
   }
 
+  /// Also used for the whole-library check and for folders set aside by recovery.
+  func withRemovalLocks<T>(_ entry: InstanceEntry, perform: () throws -> T) throws -> T {
+    guard isEntry(entry.folder) else {
+      throw PlayerError("This Android instance changed. Try again.")
+    }
+    let manager = try SessionLock(support: support, shared: true)
+    let lock = try InstanceLock(folder: entry.folder)
+    defer { withExtendedLifetime((manager, lock)) {} }
+    guard entry.stillPresent() else { throw PlayerError("This Android instance changed. Try again.") }
+    try Self.requireIdleEngine(in: entry.folder, forRemoval: true)
+    return try perform()
+  }
+
   @discardableResult
   func remove(
     _ entry: InstanceEntry, state: () throws -> InstanceState, confirmed: InstanceState? = nil,
