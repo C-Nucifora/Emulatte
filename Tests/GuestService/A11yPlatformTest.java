@@ -35,6 +35,7 @@ final class A11yPlatformTest {
             watch();
             silentClick();
             announcements();
+            trimmed();
             normalClose();
             removedDuringRegistration();
             removal();
@@ -517,6 +518,41 @@ final class A11yPlatformTest {
             throw new AssertionError("acted after the port changed");
         } catch (RequestException expected) {
             check("stale".equals(expected.getCode()));
+        }
+    }
+
+    /** What did not fit in the reply can be neither acted on nor announced. */
+    private static void trimmed() throws Exception {
+        SystemClock.now = 0;
+        AccessibilityNodeInfo root = new AccessibilityNodeInfo(42, 600, "first");
+        AccessibilityNodeInfo last = new AccessibilityNodeInfo(42, 601, "last");
+        last.live = 1;
+        root.children.add(last);
+        show(root);
+        // Room for all but the last view.
+        int tooSmall = A11yJson.snapshot(Long.MAX_VALUE, read()).length() - 20;
+        for (boolean fits : new boolean[] {true, false}) {
+            int[] turns = {0};
+            Map<?, ?>[] kept = {null};
+            SystemClock.now = 0;
+            last.text = "last";
+            A11ySession.stop = () -> {
+                if (++turns[0] == 2) {
+                    kept[0] = BRIDGE.nodes.get(7);
+                    last.text = "changed";
+                    BRIDGE.watches.iterator().next().schedule.changed(100);
+                }
+                SystemClock.now = (turns[0] - 1) * 100L;
+                return turns[0] > 2;
+            };
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            A11yWatch.stream(BRIDGE, new Displays(BRIDGE), REQUEST, null, out,
+                    fits ? GuestLimits.REPLY_BYTES : tooSmall);
+            String sent = out.toString(StandardCharsets.UTF_8);
+            check(sent.contains("first") && sent.contains("\"truncated\":" + !fits));
+            check(sent.contains("\"value\":\"last\"") == fits);
+            check(sent.contains("\"announce\"") == fits);
+            check(kept[0].size() == (fits ? 3 : 2));
         }
     }
 

@@ -28,6 +28,7 @@ final class A11yWatch {
     private final A11yBridge mBridge;
     private final String mGrant;
     private final OutputStream mOut;
+    private final int mReplyBytes;
     private final A11yAnnouncements mAnnouncements = new A11yAnnouncements();
     private String mSent;
     private long mSeq;
@@ -35,17 +36,24 @@ final class A11yWatch {
     private Map<Integer, A11yNode> mNodes;
 
     private A11yWatch(Context context, Displays displays, A11yBridge bridge, String grant,
-            int display, OutputStream out) {
+            int display, OutputStream out, int replyBytes) {
         mContext = context;
         mDisplays = displays;
         mBridge = bridge;
         mGrant = grant;
         this.display = display;
         mOut = out;
+        mReplyBytes = replyBytes;
     }
 
     static void stream(Context context, Displays displays, JSONObject request,
             FileInputStream in, OutputStream out) throws RequestException {
+        stream(context, displays, request, in, out, GuestLimits.REPLY_BYTES);
+    }
+
+    /** {@code replyBytes} is the largest snapshot to send. */
+    static void stream(Context context, Displays displays, JSONObject request,
+            FileInputStream in, OutputStream out, int replyBytes) throws RequestException {
         String grant = RequestHandler.requireString(request, "grant");
         A11yBridge bridge = A11yBridge.require(context, grant);
         long id = RequestHandler.requireInteger(request, "display");
@@ -56,7 +64,8 @@ final class A11yWatch {
             // The Mac tries again after this code. Without one it would stop for good.
             throw new RequestException(e.getMessage(), "unavailable");
         }
-        A11yWatch watch = new A11yWatch(context, displays, bridge, grant, display, out);
+        A11yWatch watch = new A11yWatch(context, displays, bridge, grant, display, out,
+                replyBytes);
         bridge.watches.add(watch);
         try {
             watch.run(in);
@@ -141,7 +150,7 @@ final class A11yWatch {
 
     private void send(A11yTree.Snapshot complete, A11yRead read, A11ySchedule.Work work)
             throws IOException {
-        A11yJson.Encoded encoded = A11yJson.encode(complete, GuestLimits.REPLY_BYTES);
+        A11yJson.Encoded encoded = A11yJson.encode(complete, mReplyBytes);
         // The Mac can only act on what it receives.
         A11yTree.Snapshot snapshot = encoded.snapshot();
         String body = encoded.body();
