@@ -14,7 +14,16 @@
 # Set KEEP to a folder for the program. It has the commit in its name, and the
 # next run of the same commit uses it and builds nothing. MODE `build` only
 # builds it, for example on another day.
+#
+# Only for a hosted Mac that is thrown away afterwards. It can't put a maximum on
+# what reaches the SSD: the counter is read after the fact, and the build, macOS's
+# own bookkeeping and writes on their way have no bound.
 set -euo pipefail
+
+if [[ ${GITHUB_ACTIONS:-} != true || ${RUNNER_ENVIRONMENT:-} != github-hosted ]]; then
+    echo "This runs only on a hosted Mac. It can't limit what it writes to the SSD." >&2
+    exit 2
+fi
 
 usage="Usage: $0 mode seconds hits budget-gb [avo.tar.gz]"
 mode=${1:?$usage} seconds=${2:?$usage} hits=${3:?$usage} budget=${4:?$usage}

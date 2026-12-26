@@ -846,23 +846,17 @@ The engine's tests punch real holes on APFS. They compare random requests with a
 
 ### Hunt for foreign bytes after a kill
 
-Only this branch has [hunt-kills.sh](hunt-kills.sh). It repeats the kill test on a Mac and explains bytes that should not be there.
+Only this branch has [hunt-kills.sh](hunt-kills.sh). It repeats the kill test on a hosted Mac and explains bytes that should not be there. Start the Engine workflow of this branch by hand.
 
-```sh
-Tools/Engine/hunt-kills.sh plain 500 3 3
-```
+**It refuses to run anywhere else.** It can't put a maximum on what it writes to an SSD. The guard reads a counter of the whole Mac after the fact, and the checkout, the build, APFS's own bookkeeping and what macOS still has to write have no bound.
 
-The numbers are the seconds, how many finds end it, and the budget in GB for everything that the Mac writes from the start of the script to its end, by any program. There is no default for the budget.
+What it does bound is its own work.
 
-- **A round of 25 kills gives macOS at most 250 MB to write.** That is a new file of 4 MiB and every write of up to 1,000 steps after each kill was due. A test computes it from the steps themselves. If a kill comes later than that, the hunt ends. A usual round is about 25 MB. APFS adds its own bookkeeping, which nobody has measured.
-- **The hunt asks before each round and stops when less than 500 MB are left**, which is two of the largest rounds. Then it prints its count.
-- **Build once.** Set `KEEP` to a folder and the program stays there under the commit's name. The next run of the same commit uses it, and then only the hunt writes. `KEEP=folder Tools/Engine/hunt-kills.sh build 1 1 2` only builds it.
-- **The checkout and the build have no such bound.** The guard looks once a second and ends them at the budget, so they can go over by what is written in that second and what macOS still has to write.
-- It needs 20 GB free on the disk of `/tmp`, at the start and all the time.
-- A run that is over its budget in the last reading fails, also if the hunt itself went well.
-- If the guard can't read the counter within 5 seconds, a disk goes away or the guard itself ends, everything ends within about a second.
-- Three finds keep at most 25 MB in the output folder. The working files in `/tmp` go at the end.
+- **The process that gets killed stops by itself** 1,000 steps after its kill was due, and waits. A late kill then costs nothing more.
+- **A round of 25 kills gives macOS at most 250 MB to write**, with a new file, all those steps and what the finds keep. A test computes it from the steps. A usual round is about 25 MB.
+- **Three disks with foreign bytes end the hunt**, also in the middle of a round. Each keeps 8 MB and at most 64 KB of report.
 
+### Instance storage
 ### Instance storage
 
 Before the first start, choose **New data disk** in GiB. The app suggests 64 GiB and passes the choice as `--data-size-gib N`. The new file is sparse. Android formats it on first boot. A direct engine invocation without this option uses the original `userdata.img` template instead.

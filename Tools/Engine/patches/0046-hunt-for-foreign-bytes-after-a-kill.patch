@@ -4,13 +4,13 @@ Date: Sat, 26 Dec 2026 13:34:39 +0000
 Subject: [PATCH] hunt for foreign bytes after a kill
 
 ---
- .../hvf/vmm/src/virtio/block/tests/punch.rs   |   2 +
- .../vmm/src/virtio/block/tests/punch/hunt.rs  | 461 ++++++++++++++++++
- 2 files changed, 463 insertions(+)
+ .../hvf/vmm/src/virtio/block/tests/punch.rs   |   4 +
+ .../vmm/src/virtio/block/tests/punch/hunt.rs  | 538 ++++++++++++++++++
+ 2 files changed, 542 insertions(+)
  create mode 100644 engine/hvf/vmm/src/virtio/block/tests/punch/hunt.rs
 
 diff --git a/engine/hvf/vmm/src/virtio/block/tests/punch.rs b/engine/hvf/vmm/src/virtio/block/tests/punch.rs
-index 133c13303743401d6730c6bb965355f3f6cb05ce..ec4d3e69b6cf104012192155342c1a9d917f55fc 100644
+index 133c13303743401d6730c6bb965355f3f6cb05ce..553e0266c3e1014ef6d3711e641b0e88b65cfefa 100644
 --- a/engine/hvf/vmm/src/virtio/block/tests/punch.rs
 +++ b/engine/hvf/vmm/src/virtio/block/tests/punch.rs
 @@ -13,6 +13,8 @@ use std::path::{Path, PathBuf};
@@ -22,12 +22,28 @@ index 133c13303743401d6730c6bb965355f3f6cb05ce..ec4d3e69b6cf104012192155342c1a9d
  const BLOCK: u64 = 4096;
  const DATA: u64 = RAM + 0x40000;
  const SECTORS_PER_BLOCK: u64 = BLOCK / SECTOR;
+@@ -274,6 +276,7 @@ fn child() {
+             let sectors = fs::metadata(path).unwrap().len() / SECTOR;
+             let mut random = Random::new(seed.parse().unwrap());
+             let mut done = 0;
++            let most = hunt::most_steps();
+             // Until the parent kills it, or is gone itself.
+             loop {
+                 for step in next(&mut random, sectors) {
+@@ -282,6 +285,7 @@ fn child() {
+                     // One write: `writeln!` makes several, and a kill can
+                     // come between them.
+                     io::stderr().write_all(format!("done {done}\n").as_bytes()).unwrap();
++                    hunt::wait_at(done, most);
+                 }
+             }
+         }
 diff --git a/engine/hvf/vmm/src/virtio/block/tests/punch/hunt.rs b/engine/hvf/vmm/src/virtio/block/tests/punch/hunt.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..fb044b38c7fafeb397f647c04d9389adaa992fa4
+index 0000000000000000000000000000000000000000..1f05455e2a257812e26f970df6e2dc42a9fd5475
 --- /dev/null
 +++ b/engine/hvf/vmm/src/virtio/block/tests/punch/hunt.rs
-@@ -0,0 +1,461 @@
+@@ -0,0 +1,538 @@
 +//! Repeats the strict kill test until it finds foreign data, with the same
 +//! seeds, steps, data and kills. Not part of the engine's series: only the
 +//! loop branch has it.
@@ -84,6 +100,7 @@ index 0000000000000000000000000000000000000000..fb044b38c7fafeb397f647c04d9389ad
 +    let sectors = fs::metadata(path).unwrap().len() / SECTOR;
 +    let mut random = Random::new(seed.parse().unwrap());
 +    let mut done = 0;
++    let most = most_steps();
 +    let say = |step: u32, places: Vec<(u64, u64)>| {
 +        let text: String = places.iter().map(|(block, offset)| format!("at {step} {block} {offset}\n")).collect();
 +        io::stderr().write_all(text.as_bytes()).unwrap();
@@ -101,7 +118,25 @@ index 0000000000000000000000000000000000000000..fb044b38c7fafeb397f647c04d9389ad
 +                say(done, device(&raw, 0, sectors * SECTOR));
 +            }
 +            io::stderr().write_all(format!("done {done}\n").as_bytes()).unwrap();
++            wait_at(done, most);
 +        }
++    }
++}
++
++const MOST: &str = "AVO_HUNT_STEPS";
++
++/// The step after which the process that gets killed does nothing more. Only the
++/// hunt sets one. It is in the process itself, because the pipe with its reports
++/// holds thousands of them before it stops anybody.
++pub(super) fn most_steps() -> u32 {
++    std::env::var(MOST).map_or(u32::MAX, |most| most.parse().unwrap())
++}
++
++/// Waits to be killed. If nobody does that within a minute, it ends.
++pub(super) fn wait_at(done: u32, most: u32) {
++    if done >= most {
++        std::thread::sleep(Duration::from_secs(60));
++        std::process::exit(0);
 +    }
 +}
 +
@@ -140,30 +175,91 @@ index 0000000000000000000000000000000000000000..fb044b38c7fafeb397f647c04d9389ad
 +}
 +
 +/// How many steps the process may do after the report that its kill was due at.
-+/// The first failure on a hosted Mac did 228. More than this ends the hunt,
-+/// because then a round writes more than `ROUND_MB` says.
-+const MORE_STEPS: usize = 1000;
-+/// The most that one round of 25 kills gives macOS to write, in 10^6 bytes: a
-+/// new file, and all writes up to `MORE_STEPS` after each kill was due.
-+/// hunt-guard.py stops when less than twice this is left.
++/// Then it waits. The first failure on a hosted Mac did 228.
++const MORE_STEPS: u32 = 1000;
++/// Disks with something wrong that are kept, and the most text about one.
++const KEPT: u32 = 3;
++const REPORT: usize = 64 << 10;
++/// The most that one round of 25 kills gives macOS to write, in 10^6 bytes: a new
++/// file, all steps that the processes may do, and what finds keep.
 +const ROUND_MB: u64 = 250;
 +
-+fn round_bytes() -> u64 {
++/// The steps that each kill is due at, and the pause after that.
++fn kills() -> impl Iterator<Item = (u64, u32, u64)> {
 +    let mut when = Random::new(99);
-+    let kills = (100..125).map(|seed| {
-+        let steps = 1 + when.below(150) as usize + MORE_STEPS;
-+        when.below(20_000);
++    (100..125).map(move |seed| (seed, 1 + when.below(150) as u32, when.below(20_000)))
++}
++
++fn round_bytes() -> u64 {
++    let steps = kills().map(|(seed, due, _)| {
 +        let mut random = Random::new(seed);
 +        let all = std::iter::from_fn(|| Some(next(&mut random, (4 << 20) / SECTOR))).flatten();
-+        all.take(steps).map(|step| if let Step::Write(_, bytes) = step { bytes.len() as u64 } else { 0 }).sum::<u64>()
++        all.take((due + MORE_STEPS) as usize).map(|step| if let Step::Write(_, bytes) = step { bytes.len() as u64 } else { 0 }).sum::<u64>()
 +    });
-+    (4 << 20) + 4096 + kills.sum::<u64>()
++    (4 << 20) + 4096 + steps.sum::<u64>() + u64::from(KEPT) * (2 * (4 << 20) + REPORT as u64)
 +}
 +
 +#[test]
 +fn a_round_writes_no_more_than_it_says() {
 +    let bytes = round_bytes();
 +    assert!((ROUND_MB * 800_000..=ROUND_MB * 1_000_000).contains(&bytes), "{bytes}");
++}
++
++/// Nobody kills this one. It stops by itself where it is told, and what it
++/// wrote is what `round_bytes` counts.
++#[test]
++fn a_process_that_is_not_killed_stops_writing() {
++    let dir = folder("punch-stop");
++    let path = dir.join("data");
++    fs::write(dir.join("metadata"), [9; 4096]).unwrap();
++    fs::write(&path, pattern(4 << 20)).unwrap();
++    let name = |victim: &str| format!("{}::{victim}", module_path!().split_once("::").unwrap().1.strip_suffix("::hunt").unwrap());
++    for victim in ["child", "hunt::child_with_places"] {
++        let mut child = victim_at(&name(victim), 124, &path, 60);
++        let mut lines = BufReader::new(child.stderr.take().unwrap());
++        while next_report(&mut lines).unwrap() < 60 {}
++        let then = fs::read(&path).unwrap();
++        std::thread::sleep(Duration::from_millis(500));
++        assert!(child.try_wait().unwrap().is_none(), "it waits for its kill");
++        assert!(fs::read(&path).unwrap() == then);
++        child.kill().unwrap();
++        child.wait().unwrap();
++        assert_eq!(next_report(&mut lines), None, "nor does it report more");
++    }
++    fs::remove_dir_all(dir).unwrap();
++}
++
++/// The strict test's process, or the one with places, that stops at `most`.
++fn victim_at(name: &str, seed: u64, path: &Path, most: u32) -> std::process::Child {
++    Command::new(std::env::current_exe().unwrap())
++        .args([name, "--exact", "--nocapture", "--test-threads=1"])
++        .env(JOB, format!("{seed} {}", path.display()))
++        .env(MOST, most.to_string())
++        .stdout(Stdio::null())
++        .stderr(Stdio::piped())
++        .spawn()
++        .unwrap()
++}
++
++/// At most `REPORT` bytes of it.
++fn shortened(mut text: String) -> String {
++    const END: &str = "\n  ... and more than fits here\n";
++    if text.len() > REPORT {
++        let mut at = REPORT - END.len();
++        while !text.is_char_boundary(at) {
++            at -= 1;
++        }
++        text.truncate(at);
++        text += END;
++    }
++    text
++}
++
++#[test]
++fn a_report_has_an_end() {
++    assert_eq!(shortened("short".into()), "short");
++    let long = shortened("é".repeat(REPORT));
++    assert!(long.len() <= REPORT && long.len() > REPORT - 64 && long.ends_with("fits here\n"));
 +}
 +
 +/// hunt-guard.py, which knows how much the Mac may still write.
@@ -209,6 +305,7 @@ index 0000000000000000000000000000000000000000..fb044b38c7fafeb397f647c04d9389ad
 +    let victim = format!("{}::{victim}", module_path!().split_once("::").unwrap().1.strip_suffix("::hunt").unwrap());
 +    let until = Instant::now() + Duration::from_secs(set("AVO_HUNT_SECONDS", "60").parse().unwrap());
 +    let most: u32 = set("AVO_HUNT_HITS", "3").parse().unwrap();
++    assert!((1..=KEPT).contains(&most), "AVO_HUNT_HITS is 1 to {KEPT}");
 +    let (mut tally, mut places, mut run) = (Tally::default(), Places::default(), 0);
 +    let mut steps_of: BTreeMap<u64, usize> = BTreeMap::new();
 +    let say = |text: &str| io::stderr().write_all(text.as_bytes()).unwrap();
@@ -225,16 +322,13 @@ index 0000000000000000000000000000000000000000..fb044b38c7fafeb397f647c04d9389ad
 +        fs::write(dir.join("metadata"), [9; 4096]).unwrap();
 +        fs::write(&path, pattern(4 << 20)).unwrap();
 +        let sectors = (4 << 20) / SECTOR;
-+        let mut when = Random::new(99);
-+        for seed in 100..125 {
++        for (seed, due, pause) in kills() {
++            // Not only between rounds: each find keeps two disks.
++            if tally.foreign >= most {
++                break;
++            }
 +            let first = fs::read(&path).unwrap();
-+            let mut child = Command::new(std::env::current_exe().unwrap())
-+                .args([&victim, "--exact", "--nocapture", "--test-threads=1"])
-+                .env(JOB, format!("{seed} {}", path.display()))
-+                .stdout(Stdio::null())
-+                .stderr(Stdio::piped())
-+                .spawn()
-+                .unwrap();
++            let mut child = victim_at(&victim, seed, &path, due + MORE_STEPS);
 +            let mut lines = BufReader::new(child.stderr.take().unwrap());
 +            let mut told = Vec::new();
 +            let mut hear = |told: &mut Vec<(u32, u64, u64)>| loop {
@@ -250,17 +344,16 @@ index 0000000000000000000000000000000000000000..fb044b38c7fafeb397f647c04d9389ad
 +                }
 +            };
 +            let mut answered = 0;
-+            let due = 1 + when.below(150);
 +            for _ in 0..due {
 +                answered = hear(&mut told).expect("the child goes on until it is killed");
 +            }
-+            std::thread::sleep(Duration::from_micros(when.below(20_000)));
++            std::thread::sleep(Duration::from_micros(pause));
 +            child.kill().unwrap();
 +            while let Some(done) = hear(&mut told) {
 +                answered = done;
 +            }
 +            child.wait().unwrap();
-+            assert!(answered < due + MORE_STEPS as u64, "a kill came {} steps late, so this round wrote more than it may", answered - due);
++            assert!(answered <= u64::from(due + MORE_STEPS));
 +
 +            let found = fs::read(&path).unwrap();
 +            let disk = File::open(&path).unwrap();
@@ -278,7 +371,7 @@ index 0000000000000000000000000000000000000000..fb044b38c7fafeb397f647c04d9389ad
 +                let mut report = format!("===== FOREIGN {}, {mode}: run {run}, seed {seed}, after {} kills\n{text}", tally.foreign, tally.kills);
 +                report += &again(&path, &disk, &found);
 +                report += &sources(&first, &steps, &found, &steps_of, &places, &now, &device(&disk, 0, found.len() as u64), run);
-+                say(&report);
++                say(&shortened(report));
 +                if let Some(keep) = std::env::var_os("AVO_HUNT_KEEP") {
 +                    for (name, bytes) in [("before", &first), ("found", &found)] {
 +                        fs::write(Path::new(&keep).join(format!("foreign-{}-{name}.bin", tally.foreign)), bytes).unwrap();

@@ -21,9 +21,10 @@ import signal
 import subprocess
 import sys
 import time
+from xml.parsers.expat import ExpatError
 
 GB = 10 ** 9
-ROUND = 0.25  # GB, the most that a round gives macOS to write: ROUND_MB in hunt.rs
+ROUND = 0.25  # GB, what a round gives macOS to write at most, with its finds: ROUND_MB in hunt.rs
 RESERVE = 2 * ROUND
 FLOOR = 20  # GB that have to be free on the disk of /tmp, at the start and all the time
 OVER = 3  # exit status
@@ -53,7 +54,7 @@ class Meter:
         out = done.stdout
         try:
             found = {row["IORegistryEntryID"]: int(row["Statistics"]["Bytes (Write)"]) for row in (plistlib.loads(out) if out else [])}
-        except (KeyError, TypeError, ValueError, plistlib.InvalidFileException):
+        except (KeyError, TypeError, ValueError, ExpatError, plistlib.InvalidFileException):
             found = {}
         if not found:
             raise Unknown("ioreg does not say how much was written")
