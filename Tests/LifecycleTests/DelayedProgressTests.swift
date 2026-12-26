@@ -1,5 +1,6 @@
 import Synchronization
 import Testing
+import TestSupport
 
 @testable import Lifecycle
 
@@ -234,7 +235,7 @@ struct DelayedProgressTests {
         try await DelayedProgress.run(
           minimum: .seconds(1000), until: control,
           {
-            await withCheckedContinuation { continuation in
+            await withCheckedContinuation { continuation in // test-wait-ok This is the stuck work. Its waiter is bounded.
               stuck.withLock { $0 = continuation }
               hasBegun.withLock { $0 = true }
             }
@@ -244,7 +245,8 @@ struct DelayedProgressTests {
     defer { running.cancel() }
     try await waitUntil { hasBegun.withLock { $0 } && !sheet.events.isEmpty == isShown }
     control.end(.closed)
-    #expect(try await outcome(of: running, release: delay.wake) == nil)
+    // Nothing can cancel the stuck work, so only a limit of its own ends a wait that closing didn't.
+    #expect(try await bounded { try await outcome(of: running, release: delay.wake) } == nil)
     // The sheet must not be there when the window opens again.
     #expect(sheet.events == (isShown ? ["show", "hide"] : []))
   }
