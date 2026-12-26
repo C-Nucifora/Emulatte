@@ -67,7 +67,8 @@ A third part, [launchers.py](launchers.py), has two instances with the same
 apps. It checks that Plum has a bundle identifier in each, and that the later
 Lime is called "Lime (Android 2)". It opens the launcher of the stopped second
 instance while the first is selected, and expects the second to start. Then the
-first instance's launcher has to ask before it stops the second. A launcher
+first instance's launcher has to ask before it stops the second. The driver kills
+that launcher after **Stop and Open**, and the first instance still has to start. A launcher
 whose instance folder is gone has to offer to remove itself. The Dock is not
 part of this check.
 

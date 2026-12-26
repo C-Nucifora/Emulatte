@@ -89,84 +89,122 @@ def walk(driver, program, output, home, stack):
                 print(f"{name} at timeout is unreadable: {error}")
         raise TimeoutError(description)
 
-    def starts():
+    def observe(description, read, matches):
+        return obs.observe(wait, description, read, matches)
+
+    def events():
         if not trace.exists():
             return []
         lines = trace.read_text().splitlines(keepends=True)
-        events = [json.loads(line) for line in lines if line.endswith("\n")]
-        return [Path(event["instance"]).name for event in events if "pid" in event]
+        return [json.loads(line) for line in lines if line.endswith("\n")]
 
-    def runs(instance):
+    def starts():
+        return [Path(event["instance"]).name for event in events() if "pid" in event]
+
+    def opened():
+        """The apps that Android opened since the last start."""
+        found = []
+        for event in events():
+            if "pid" in event:
+                found = []
+            elif "launched" in event:
+                found.append(event["launched"])
+        return found
+
+    def active():
+        """The instance in the session record, or an empty name while nothing runs."""
         try:
-            return json.loads(session.read_text()).get("instance") == instance
+            return json.loads(session.read_text())["instance"]
         except FileNotFoundError:
-            return False
+            return ""
 
-    def bundle(instance, app=PLUM):
-        found = list((folder / key(instance, *app)).glob("*.app"))
-        return found[0] if found else None
+    def bundle(instance):
+        return next((folder / key(instance, *PLUM)).glob("*.app"), None)
 
-    def info(instance, app=PLUM):
-        """The app writes a launcher in one step, so a plist that is there is complete."""
-        found = bundle(instance, app)
-        return found and plistlib.loads((found / "Contents/Info.plist").read_bytes())
+    def launchers(instance):
+        """Label to plist. The app writes a launcher in one step, so each is complete."""
+        found = (plistlib.loads(path.read_bytes())
+                 for path in folder.glob("*/*.app/Contents/Info.plist"))
+        return {info["PlayerLabel"]: info for info in found if info.get("PlayerInstance") == instance}
 
     def launch(name, instance):
         return start(name, bundle(instance) / "Contents/MacOS/PlayerLauncher")
+
+    def ended(name):
+        observe(f"{name} quit", lambda: running[name].poll(), lambda status: status is not None)
+
+    def ask_to_replace(name, other):
+        """The launcher asks before it stops the other instance, and nothing stops yet."""
+        before = len(starts())
+        question = f"Stop “\u2068{other}\u2069” and open \u2068Plum\u2069?"
+        observe(f"{name} asks first", lambda: texts(name), lambda shown: question in shown)
+        observe("Nothing stopped before the answer", lambda: len(starts()), lambda n: n == before)
 
     settings = dict(mode="managed", executable=updates.ENGINE.as_uri(), selection=dict(id=first),
                     avbKey=releases.android.as_uri(), cpus=4, memoryMiB=4096, displayWidth=720,
                     displayHeight=1280, refreshRate=60)
     manager = start("manager", program, "--wake", "-pauseAfterLastApp", "NO", "-runtimeConfiguration",
                     "<" + json.dumps(settings).encode().hex() + ">")
-    obs.observe(wait, "Status item", lambda: tool("status", manager), bool)
-    wait("The launcher without an instance went to the Trash", lambda: not old.exists())
+    observe("Status item", lambda: tool("status", manager), bool)
+    observe("The launcher without an instance went to the Trash", old.exists,
+            lambda there: there is False)
     tool("menu", manager, "Start Android")
-    wait("The first instance runs", lambda: runs(first))
-    wait("The first instance has launchers", lambda: info(first))
-    check(info(first)["CFBundleName"] == "Plum", info(first))
+    observe("The first instance runs", active, lambda name: name == first)
+    # Stopping cancels the work on launchers that are still missing.
+    mine = observe("The first instance has both launchers", lambda: launchers(first),
+                   lambda found: {"Lime", "Plum"} <= found.keys())
+    check(mine["Plum"]["CFBundleName"] == "Plum", mine)
     tool("menu", manager, "Stop Android")
-    wait("Session ended", lambda: not session.exists())
-    obs.observe(wait, "Android stopped", items, lambda titles: "Start Android" in titles)
+    observe("Session ended", active, lambda name: name == "")
+    observe("Android stopped", items, lambda titles: "Start Android" in titles)
 
     # The first instance is still the selected one. The second has never listed
     # its apps here, so make the launcher that its first start would have made.
     tool("make", program, second, *PLUM, "Plum")
-    check(info(second)["CFBundleIdentifier"] != info(first)["CFBundleIdentifier"],
+    theirs = observe("The second instance has a launcher", lambda: launchers(second),
+                     lambda found: "Plum" in found)
+    check(theirs["Plum"]["CFBundleIdentifier"] != mine["Plum"]["CFBundleIdentifier"],
           "One app in two instances shares a bundle identifier")
     launch("second", second)
-    wait("A stopped instance's launcher starts that instance", lambda: runs(second))
-    check(starts() == [first, second], starts())
-    listed = wait("The second instance made its other launcher", lambda: next(
-        (found for path in folder.glob("*/*.app/Contents/Info.plist")
-         if (found := plistlib.loads(path.read_bytes()))["PlayerInstance"] == second
-         and found["PlayerLabel"] == "Lime"), None))
-    check(listed["CFBundleName"] == "Lime (Android 2)", listed)
+    observe("A stopped instance's launcher starts that instance", active,
+            lambda name: name == second)
+    observe("The engine started for each", starts, lambda names: names == [first, second])
+    theirs = observe("The second instance made its other launcher", lambda: launchers(second),
+                     lambda found: "Lime" in found)
+    check(theirs["Lime"]["CFBundleName"] == "Lime (Android 2)", theirs)
+    observe("Its app opened", opened, lambda labels: labels == ["Plum"])
 
-    # One engine runs at a time, so the other launcher asks.
+    # One engine runs at a time, so the other launcher asks. Once the person has
+    # agreed, the switch no longer needs that launcher.
     launch("first", first)
-    question = "Stop “\u2068Android 2\u2069” and open \u2068Plum\u2069?"
-    obs.observe(wait, "The other instance's launcher asks first", lambda: texts("first"),
-                lambda shown: question in shown)
-    check(runs(second) and starts() == [first, second], "It stopped Android before the answer")
+    ask_to_replace("first", "Android 2")
     tool("press", running["first"].pid, "Stop and Open")
-    wait("Its own instance runs after that", lambda: runs(first))
-    check(starts() == [first, second, first], starts())
-    wait("The stopped instance's launcher quit", lambda: running["second"].poll() is not None)
+    observe("The second instance stops", active, lambda name: name != second)
+    running["first"].kill()
+    ended("first")
+    observe("The switch finishes without its launcher", active, lambda name: name == first)
+    observe("One more start", starts, lambda names: names == [first, second, first])
+    ended("second")
 
-    # An app is open, so the manager asks as it always does.
+    # It opens at once now. An app is then open, so the manager asks as it always does.
+    launch("again", first)
+    observe("Its app opened after the switch", opened, lambda labels: "Plum" in labels)
+    observe("Its window is on screen", lambda: obs.windows(tool, running["again"].pid),
+            lambda rows: rows[0]["count"] == 1 and rows[0]["title"] == "Plum")
     tool("menu", manager, "Stop Android")
     tool("press", manager, "Stop Android")
-    wait("Android stopped again", lambda: not session.exists())
-    wait("The first launcher quit", lambda: running["first"].poll() is not None)
+    observe("Android stopped again", active, lambda name: name == "")
+    ended("again")
     shutil.rmtree(support / "Instances" / second)
     leftover = bundle(second)
     launch("removed", second)
-    obs.observe(wait, "A removed instance's launcher says so", lambda: texts("removed"),
-                lambda shown: any("was removed or set aside" in text for text in shown))
+    observe("A removed instance's launcher says so", lambda: texts("removed"),
+            lambda shown: any("was removed or set aside" in text for text in shown))
     tool("press", running["removed"].pid, "Move to Trash")
-    wait("It removed itself", lambda: not leftover.exists() and running["removed"].poll() is not None)
-    check(bundle(first), "The other instance lost its launcher")
-    check(starts() == [first, second, first], starts())
+    observe("It removed itself", leftover.exists, lambda there: there is False)
+    ended("removed")
+    observe("The other instance keeps its launchers", lambda: launchers(first),
+            lambda found: {"Lime", "Plum"} <= found.keys())
+    observe("Nothing else started", starts, lambda names: names == [first, second, first])
     tool("quit", manager)
     check(running["manager"].wait(timeout=20) == 0, "The manager failed to quit")
