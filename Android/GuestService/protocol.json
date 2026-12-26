@@ -239,6 +239,30 @@
     }
   },
   "features": {
+    "links": {
+      "status": "reserved",
+      "operations": {
+        "links.watch": {
+          "events": {
+            "ready": {},
+            "offer": {"seq": "integer", "display": "integer", "url": "string"},
+            "disconnected": {}
+          },
+          "lock": "content"
+        },
+        "links.resolve": {
+          "request": {"url": "string"},
+          "reply": {"targets": [{"package": "string", "activity": "string", "versionCode": "integer"}]},
+          "codes": ["locked"],
+          "lock": "unlocked"
+        },
+        "links.open": {
+          "request": {"url": "string", "target": {"package": "string", "activity": "string", "versionCode": "integer"}, "display": "integer"},
+          "codes": ["locked"],
+          "lock": "unlocked"
+        }
+      }
+    },
     "vdm": {
       "operations": {
         "vdm.session": {
