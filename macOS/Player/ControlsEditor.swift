@@ -10,9 +10,13 @@ struct ControlsEditorView: View {
       Divider()
       HStack(spacing: 0) {
         VStack(spacing: 0) {
-          Text("The preview is off because this display can include protected content.")
-            .font(.callout)
-            .padding(8)
+          HStack {
+            Text("Line up the controls with the game in its window.")
+              .font(.callout)
+            Button("Place in Game…") { model.placeInGame?() }
+              .disabled(!model.draft.hasPositions)
+          }
+          .padding(8)
           ControlsEditorCanvas(model: model)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }

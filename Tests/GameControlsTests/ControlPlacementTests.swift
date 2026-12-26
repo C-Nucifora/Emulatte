@@ -59,6 +59,21 @@ struct ControlPlacementTests {
     #expect(abs(body.radius - 0.15) < 0.00001)
   }
 
+  @Test func motionAndWaitingAloneHaveNoPlacement() {
+    var profile = ControlProfile(
+      name: "test",
+      controls: [
+        .make(.tilt, id: "tilt", at: point(0, 0)), .make(.shake, id: "shake", at: point(0, 0)),
+        Control(
+          id: "wait", label: "",
+          kind: .macro(MacroControl(bindings: [], steps: [.wait(duration: 1)]))),
+      ])
+    #expect(!profile.hasPositions)
+    #expect(landscape.next(after: nil, in: profile, backwards: false) == nil)
+    profile.controls.append(.make(.fire, id: "fire", at: point(0.9, 0.5)))
+    #expect(profile.hasPositions)
+  }
+
   @Test func keyboardVisitsEveryPositionIncludingOverlappingMacroSteps() {
     let spot = point(0.5, 0.5)
     let macro = Control(
