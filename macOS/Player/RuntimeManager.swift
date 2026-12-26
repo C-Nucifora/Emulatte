@@ -645,6 +645,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     _ = switcher.end()
     prepared?.plan.cleanUp()
     prepared = nil
+    systemRequest.forget()
     let requests = switchRequests.values
     switchRequests = [:]
     if tellsLaunchers { for request in requests { answer(request, success: false) } }
@@ -1537,7 +1538,8 @@ final class RuntimeManager: NSObject, ObservableObject {
       if let runtime { ManagedFrameNames.remove(in: runtime, pid: process.processIdentifier) }
     }
     frameNames.removeAll()
-    systemRequest.forget()
+    // One for the target of a switch still waits for that Android.
+    if switcher.active == nil { systemRequest.forget() }
     attachedPrimaryGeneration = nil
     EngineTrust.isAttached.withLock { $0 = false }
     plan?.cleanUp()
