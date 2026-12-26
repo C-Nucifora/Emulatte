@@ -89,7 +89,10 @@ public struct InstanceEntry: Equatable, Sendable, Identifiable {
   fileprivate let inode: ino_t
 
   public var id: String { folder.path }
-  public var name: String { record?.name ?? "Android" }
+  public var name: String { InstanceText.shortName(record?.name ?? "Android") }
+  package var editableName: String {
+    String(InstanceText.cleanedName(record?.name ?? "Android").prefix(InstanceText.maximumNameLength))
+  }
 
   /// Use the whole UUID if two folders have the same short ID.
   public func identifier(in entries: [InstanceEntry]) -> String {
@@ -254,17 +257,22 @@ public struct InstanceStore: Sendable {
 
   /// Only the display name changes. Reread the other settings under the record lock.
   public func rename(_ entry: InstanceEntry, to name: String) throws {
-    let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty,
-      trimmed.filter({ !$0.isWhitespace }) != entry.name.filter({ !$0.isWhitespace })
-    else { throw PlayerError("Enter a different name. Changing only spaces keeps the same name.") }
+    let trimmed = InstanceText.cleanedName(name)
+    guard !trimmed.isEmpty else { throw PlayerError("Enter a name with visible characters.") }
+    guard trimmed.count <= InstanceText.maximumNameLength else {
+      throw PlayerError("Choose a name with at most \(InstanceText.maximumNameLength) characters.")
+    }
+    let previous = InstanceText.cleanedName(entry.record?.name ?? "Android")
+    guard trimmed.filter({ !$0.isWhitespace }) != previous.filter({ !$0.isWhitespace }) else {
+      throw PlayerError("Enter a different name. Changing only spaces keeps the same name.")
+    }
     try check(entry)
     let manager = try SessionLock(support: support, shared: true)
     let lock = try InstanceLock(folder: entry.folder)
     defer { withExtendedLifetime((manager, lock)) {} }
     try check(entry)
     let updated = try InstanceRecord.update(in: entry.folder) { record in
-      guard record.name == entry.name else {
+      guard record.name == entry.record?.name else {
         throw PlayerError("This Android instance changed. Choose it again from the updated list.")
       }
       record.name = trimmed

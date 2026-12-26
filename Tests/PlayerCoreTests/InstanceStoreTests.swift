@@ -69,6 +69,47 @@ struct InstanceStoreTests {
     }
   }
 
+  @Test func unreadableNamesNeverReachThePickerOrAlerts() throws {
+    try withStore { store in
+      let record = try store.create(release: nil)
+      let entry = try #require(store.entries().first)
+      for proposal in [
+        "\u{00}\t\u{07}", "\u{200B}\u{200D}\u{FEFF}", "\u{202E}", "\u{FE0F}\u{034F}",
+        " \r\n \u{2028}", String(repeating: "a", count: 100_000),
+      ] {
+        #expect(throws: PlayerError.self) { try store.rename(entry, to: proposal) }
+      }
+      #expect(try InstanceRecord.read(in: entry.folder) == record)
+      try store.rename(entry, to: "  R\u{202E}e\u{07}ad\r\nand\u{2029}wr\u{200B}ite  ")
+      let renamed = try #require(store.entries().first)
+      #expect(renamed.name == "Read and write")
+      #expect(renamed.record?.name == renamed.name)
+      #expect(renamed.record?.displayName == "Read and write · \(record.id.uuidString.prefix(8))")
+    }
+  }
+
+  @Test func theNameLimitCountsCharactersAndLabelsLeaveRoomForTheID() throws {
+    try withStore { store in
+      let record = try store.create(release: nil)
+      let entry = try #require(store.entries().first)
+      let full = String(repeating: "e\u{301}🇦🇺", count: 50)
+      #expect(full.count == 100)
+      #expect(throws: PlayerError.self) { try store.rename(entry, to: full + "x") }
+      try store.rename(entry, to: full)
+      let changed = try #require(store.entries().first)
+      #expect(changed.editableName == full && changed.record?.name == full)
+      #expect(changed.name == String(full.prefix(39)) + "…")
+      #expect(changed.record?.displayName == "\(changed.name) · \(record.id.uuidString.prefix(8))")
+      try store.rename(changed, to: "Short")
+      try InstanceRecord.update(in: entry.folder) { $0.name = "\u{202E}\n\u{200B}" }
+      #expect(InstanceText.name(of: entry.folder) == "Android · \(record.id.uuidString.prefix(8))")
+      try InstanceRecord.update(in: entry.folder) { $0.name = String(repeating: "x", count: 100_000) }
+      let legacy = try #require(store.entries().first)
+      #expect(legacy.name.count == 40)
+      #expect(legacy.editableName.count == 100)
+    }
+  }
+
   @Test func identicalShortIDsExpandInThePicker() throws {
     try withStore { store in
       for suffix in ["1", "2"] {

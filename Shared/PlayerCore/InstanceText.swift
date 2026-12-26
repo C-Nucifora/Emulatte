@@ -2,6 +2,43 @@ import Foundation
 
 /// The words a person reads when an instance can't start as it is.
 public enum InstanceText {
+  // Count extended grapheme clusters. Keep room for the ID in menus
+  // and for the actions in alerts, even with records from older versions.
+  static let maximumNameLength = 100
+  private static let shownNameLength = 40
+
+  static func cleanedName(_ name: String) -> String {
+    var scalars = String.UnicodeScalarView()
+    var previous: Unicode.Scalar?
+    for scalar in name.unicodeScalars {
+      defer { previous = scalar }
+      if scalar == "\n", previous == "\r" { continue }
+      if CharacterSet.newlines.contains(scalar) {
+        scalars.append(" ")
+        continue
+      }
+      switch scalar.properties.generalCategory {
+      case .control, .format: continue
+      default: scalars.append(scalar)
+      }
+    }
+    // Combining marks and invisible selectors alone are not a name.
+    guard scalars.contains(where: { scalar in
+      switch scalar.properties.generalCategory {
+      case .spaceSeparator, .nonspacingMark, .spacingMark, .enclosingMark, .unassigned: return false
+      default: return !scalar.properties.isDefaultIgnorableCodePoint
+      }
+    }) else { return "" }
+    return String(scalars).trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
+  static func shortName(_ name: String) -> String {
+    let clean = cleanedName(name)
+    guard !clean.isEmpty else { return "Android" }
+    guard clean.count > shownNameLength else { return clean }
+    return String(clean.prefix(shownNameLength - 1)) + "…"
+  }
+
   /// Use the picker's fallback when a damaged folder has no readable record.
   public static func name(of folder: URL) -> String {
     let record = try? InstanceRecord.read(in: folder)
