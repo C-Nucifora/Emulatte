@@ -38,6 +38,39 @@ struct InstanceStorageTests {
     }
   }
 
+  @Test @MainActor func aScanThatNeverReturnsLeavesThePickerAndOtherInstancesUsable() async throws {
+    let support = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: support) }
+    let store = InstanceStore(support: support)
+    let stuck = try store.create(release: nil).id
+    let other = try store.create(release: nil).id
+    var listed: Set<UUID> = []
+    var attempts = 0
+    let reader = InstanceStorageReader(store: store) { entry, state, done in
+      #expect(listed == [stuck, other])
+      if entry.instance == stuck {
+        attempts += 1
+        // Simulate a blocked file system call without leaking a test thread.
+        return
+      }
+      DispatchQueue.global().async { done(InstanceStorage.measure(entry, state: state)) }
+    }
+    func read(_ id: UUID) async -> InstanceStorageReader.Snapshot {
+      await withCheckedContinuation { continuation in
+        reader.refresh(selected: id, state: nil, list: { listed = Set($0.compactMap(\.instance)) }) {
+          continuation.resume(returning: $0)
+        }
+      }
+    }
+    let failed = await read(stuck)
+    #expect(failed.selected == stuck && failed.usage == nil)
+    let measured = await read(other)
+    #expect(measured.selected == other && measured.usage != nil)
+    let again = await read(stuck)
+    #expect(again.usage == nil)
+    #expect(attempts == 1)
+  }
+
   @Test @MainActor func refreshSkipsOverlappingScansAndFollowsTheLastSelection() async throws {
     let support = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: support) }
