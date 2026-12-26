@@ -206,22 +206,26 @@ struct RuntimeGatesTests {
     }
   }
 
-  // On a starved runner this test can wait longer than the probe deadline for
-  // its turn to cancel. Both the engine and the deadline outlast the time limit.
   @Test(.timeLimit(.minutes(2))) func cancelStopsAnEngineThatIsSlowToAnswer() async throws {
     try await withTemporaryFolder { folder in
       let script = """
         : > "$0.started"
-        exec sleep 300
+        exec sleep 50
         """
       let binary = try InstanceEngineTests.binary(in: folder, script: script)
-      let query = Task.detached {
-        try EngineBinary.features(from: binary, timeout: .seconds(300))
+      let query = Task.detached { try EngineBinary.features(from: binary) }
+      // The probe waits on one of the few threads that run test code. A cancel
+      // that needed one of those threads too could wait behind the probe until
+      // its deadline, so the cancel comes from a thread of its own.
+      Thread.detachNewThread {
+        let files = FileManager.default
+        while !files.fileExists(atPath: binary.path + ".started") {
+          // The folder goes when the test ends.
+          guard files.fileExists(atPath: folder.path) else { return }
+          Thread.sleep(forTimeInterval: 0.01)
+        }
+        query.cancel()
       }
-      while !FileManager.default.fileExists(atPath: binary.path + ".started") {
-        try await Task.sleep(for: .milliseconds(10))
-      }
-      query.cancel()
       // Without the cancel this would wait for the probe deadline.
       await #expect(throws: CancellationError.self) { try await query.value }
     }

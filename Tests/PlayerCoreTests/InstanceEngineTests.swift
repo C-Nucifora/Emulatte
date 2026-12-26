@@ -1,5 +1,6 @@
 import Foundation
 import ImageStore
+import Synchronization
 import Testing
 
 @testable import PlayerCore
@@ -267,18 +268,15 @@ struct InstanceEngineTests {
     #expect(ContinuousClock.now - started < .seconds(10))
   }
 
-  // On a starved runner the task that cancels can wait more than 30 seconds for
-  // its turn. The command must outlast that, or it ends by itself with status 0.
-  @Test(.timeLimit(.minutes(3))) func aCancelledTaskEndsTheCommand() async throws {
+  @Test func aCancelledTaskEndsTheCommand() async throws {
     let (engine, folder) = try engine("""
       trap '' TERM
       printf '%s' "$$" > "$0.pid" && mv "$0.pid" "$0.started" || exit 1
-      exec sleep 600
+      exec sleep 30
       """)
     defer { try? FileManager.default.removeItem(at: folder) }
     let marker = engine.binary.appendingPathExtension("started")
-    // Measure from cancelling a running command until it returns. Under load
-    // the test can wait much longer for its own turn on the executor.
+    // Measure from cancelling a running command until it returns.
     let task = Task.detached {
       let result = Result { try engine.run(["update"], timeout: nil, grace: .milliseconds(300)) }
       let finished = ContinuousClock.now
@@ -288,19 +286,24 @@ struct InstanceEngineTests {
       let gone = kill(pid, 0) == -1 && errno == ESRCH
       return (result, finished, gone)
     }
-    let cancellation = Task {
-      while !FileManager.default.fileExists(atPath: marker.path) {
-        try await Task.sleep(for: .milliseconds(10))
+    // The command waits on one of the few threads that run test code. A cancel
+    // that needed one of those threads too could wait behind the command until
+    // it ended by itself, so the cancel comes from a thread of its own.
+    let cancelled = Mutex<ContinuousClock.Instant?>(nil)
+    Thread.detachNewThread {
+      let files = FileManager.default
+      while !files.fileExists(atPath: marker.path) {
+        // The folder goes when the test ends.
+        guard files.fileExists(atPath: folder.path) else { return }
+        Thread.sleep(forTimeInterval: 0.01)
       }
-      let started = ContinuousClock.now
+      cancelled.withLock { $0 = ContinuousClock.now }
       task.cancel()
-      return started
     }
-    defer { cancellation.cancel() }
     let (result, finished, gone) = try await task.value
     try #require(throws: CancellationError.self) { try result.get() }
     #expect(gone)
-    let started = try await cancellation.value
+    let started = try #require(cancelled.withLock { $0 })
     #expect(finished - started < .seconds(10))
   }
 
