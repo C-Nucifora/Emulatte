@@ -459,6 +459,7 @@ These are ours. The last line on standard error starts with `error:`.
 
 | Code | Line | Meaning |
 | --- | --- | --- |
+| 1 | `state` could not open the instance folder | Launcher cleanup skips this instance for the current inventory. Check folder ownership, permissions and disk availability. A temporary disk error can also cause this exit. |
 | 78 | `error: verified boot: <partition>: <word>: <reason>` | The images did not pass. Only `avo-vmm` does this. Nothing ran, except when dm-verity found the damage. From `update` it is about the new images, and from `--revert` about the old ones |
 | 79 | `error: <instance>: <reason>` | The disks were made in another boot state or with another key. They are unchanged |
 | 80 | `error: update: <word>: <reason>` | The [update](#update-an-instance) didn't happen, and the instance is as it was |
