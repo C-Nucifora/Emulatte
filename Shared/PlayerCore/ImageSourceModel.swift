@@ -227,6 +227,10 @@ public final class ImageSourceModel {
       return "Emulatte couldn’t confirm that it saved the Android system files. Check the disk and download Android again."
     case .storage:
       return "Emulatte couldn’t save the Android system files. Check disk space and folder permissions, then try again."
+    case .diskFull:
+      return "There isn’t enough space available to save the Android system files. Free up space and try again."
+    case .freeSpaceUnknown:
+      return "Emulatte couldn’t check the available space on this Mac, so it didn’t download the Android system files. Try again. If this keeps happening, restart your Mac."
     case .cancelled:
       return "Setup stopped. Choose the download again to resume."
     }

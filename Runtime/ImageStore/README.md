@@ -37,7 +37,9 @@ Use the HTTPS package folder as `packageURL`. Call `install.cancel()` to stop.
 The stream finishes on success or failure. Counts apply to the current step.
 A restart can move download progress back. The sample keeps the latest update
 so a slow display does not queue every write. Show `ImageStoreError.localizedDescription`.
-The space error includes required and available bytes.
+The space error includes required and available bytes. It comes from an estimate
+before the download. A write can still find the disk full, which throws `diskFull`.
+If the free space can't be read, the install stops with `freeSpaceUnknown`.
 
 `try store.installed()` returns the installed release or nil before the first
 install. It checks the stored manifest against the pinned keys each time. A

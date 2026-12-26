@@ -4,9 +4,15 @@ import FileLocks
 import Foundation
 import RecordIO
 
+/// Call it right after the system call that failed.
+private func writeFailure() -> ImageStoreError {
+  FullDisk.isCause(errno) ? .diskFull : .storage
+}
+
+/// Writers check `synchronize()` before returning success. Deferred close is best effort.
 func openPartial(_ url: URL) throws -> FileHandle {
   let fd = open(url.path, O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0o600)
-  guard fd >= 0 else { throw ImageStoreError.storage }
+  guard fd >= 0 else { throw writeFailure() }
   let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
   var info = stat()
   guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1
@@ -87,9 +93,9 @@ struct Storage {
 
   func prepare() throws {
     try remove(stage)
-    guard mkdir(stage.path, 0o700) == 0 else { throw ImageStoreError.storage }
+    guard mkdir(stage.path, 0o700) == 0 else { throw writeFailure() }
     try removePlanted(cache, unless: S_IFDIR)
-    guard mkdir(cache.path, 0o700) == 0 || errno == EEXIST else { throw ImageStoreError.storage }
+    guard mkdir(cache.path, 0o700) == 0 || errno == EEXIST else { throw writeFailure() }
   }
 
   /// Something else at a path the store owns would fail every later install.
@@ -389,12 +395,13 @@ struct Storage {
       }
     }
     guard renamex_np(stage.path, current.path, UInt32(flags)) == 0 else {
-      throw ImageStoreError.storage
+      throw writeFailure()
     }
     do { try sync(rootFD) } catch { throw ImageStoreError.publicationUnconfirmed }
   }
 
+  /// A failing `F_FULLFSYNC` falls back to `fsync`, so this reports only a failure of both.
   private func sync(_ fd: Int32) throws {
-    guard fcntl(fd, F_FULLFSYNC) == 0 || fsync(fd) == 0 else { throw ImageStoreError.storage }
+    guard fcntl(fd, F_FULLFSYNC) == 0 || fsync(fd) == 0 else { throw writeFailure() }
   }
 }
