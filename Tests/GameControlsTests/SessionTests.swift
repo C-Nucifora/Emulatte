@@ -67,6 +67,16 @@ struct SessionTests {
     session.handle(ControlsPointerEvent(change, time: time))
   }
 
+  @Test func sendsTheLastSwipePositionBeforeLifting() throws {
+    let steps = [MacroStep.swipe(from: point(0, 0), to: point(1, 1), duration: 0.01)]
+    let control = Control(
+      id: "drag", label: "Drag", kind: .macro(MacroControl(bindings: [.key(Keys.r)], steps: steps)))
+    let session = try makeSession([control])
+    #expect(press(session, Keys.r))
+    session.tick(at: 0.02)
+    #expect(sink.sent == [[2: Spot(0, 0)], [2: Spot(1, 1)], [:]])
+  }
+
   @Test func sendsFractionsOfTheDisplay() throws {
     let session = try makeSession()
     #expect(press(session, Keys.space))

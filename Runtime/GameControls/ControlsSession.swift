@@ -308,14 +308,14 @@ public final class ControlsSession {
 
   private func deliver(_ updates: [ContactUpdate], width: Double, height: Double) {
     guard !updates.isEmpty, let sink else { return }
-    // A lift and a later touch, or a touch and its own lift, must not reach the
+    // A lift and a later touch, or a move and its own lift, must not reach the
     // engine as one change.
     var hasLift = false
-    var landed: Set<Int> = []
+    var changed: Set<Int> = []
     func send() {
       sink.touchesDidChange()
       hasLift = false
-      landed = []
+      changed = []
     }
     for update in updates {
       let x = update.x / width
@@ -323,12 +323,13 @@ public final class ControlsSession {
       switch update.phase {
       case .down:
         if hasLift { send() }
-        landed.insert(update.id)
+        changed.insert(update.id)
         sink.touchDown(contact: update.id, x: x, y: y)
       case .move:
+        changed.insert(update.id)
         sink.touchMove(contact: update.id, x: x, y: y)
       case .up:
-        if landed.contains(update.id) { send() }
+        if changed.contains(update.id) { send() }
         hasLift = true
         sink.touchUp(contact: update.id, x: x, y: y)
       }
