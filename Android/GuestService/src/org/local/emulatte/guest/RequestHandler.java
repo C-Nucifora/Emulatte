@@ -69,7 +69,7 @@ final class RequestHandler {
                     requireInteger(request, "display"));
             case "icon" -> mApps.icon(
                     requireString(request, "package"), request.opt("size"), reply);
-            case "install" -> mInstaller.install(request, in);
+            case "install" -> mInstaller.install(request, in, out);
             case "uninstall" -> Uninstaller.uninstall(
                     mContext, requireString(request, "package"), in.getFD());
             case "app.info", "obb.list" -> {
