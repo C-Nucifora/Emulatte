@@ -17,7 +17,7 @@ enum GuestLimits {
   static var folderHandles: Int {
     var limit = rlimit()
     guard getrlimit(RLIMIT_NOFILE, &limit) == 0 else { return 128 }
-    return Int(min(limit.rlim_cur, rlim_t(OPEN_MAX))) / 2
+    return OpenFileLimit.shareAllowance(soft: limit.rlim_cur)
   }
   /// Files and folders that have an ID in one share. Each takes about 1.3 KB, so this is about
   /// 315 MiB. macOS itself tracks a similar number of files at once.
