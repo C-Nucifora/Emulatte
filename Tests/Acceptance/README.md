@@ -779,8 +779,9 @@ those. In a test, `update_search.run(steps, here)` does the same with a `here` f
 `update_search.world`.
 
 The bounds are at the top of `update_search.py`. They are fixed numbers, and the random part has a
-fixed seed, so every run does the same. CI ends the search after 240 seconds. That is a failure and
-means that the bounds are too high. For longer sequences and more of them, use `--long` or set
+fixed seed, so every run does the same. CI ends the search after 480 seconds. That is a failure and
+means that the bounds are too high. The limit was 240 seconds until the search grew from 40,629 to
+69,008 worlds and took 216 seconds on a hosted runner. For longer sequences and more of them, use `--long` or set
 `UPDATE_MODEL_LONG`, and choose another `--seed`.
 
 Moves of a folder in the middle of one operation are outside the engine's promise. The search tries

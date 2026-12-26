@@ -23,7 +23,7 @@ import update_search
 
 HERE = Path(__file__).resolve().parent
 # Only a safety net. Whoever reaches it has to lower the bounds in update_search.py.
-LIMIT = 240
+LIMIT = 480
 
 
 class PlantedFault(update_machines.Simulator):
