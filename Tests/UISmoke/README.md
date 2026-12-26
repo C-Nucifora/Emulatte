@@ -152,6 +152,15 @@ An image set says in `init_boot.img` how it behaves, such as `behaviour=refuse`.
   Reopening it straight away should restore the last position.
 * A window fully covered by Android System stops its frame stream and keeps its
   picture and its text. Uncovered, it subscribes again.
+* Close the game controls editor over Plum and resize Plum. In each case the
+  simulator holds the next picture until “Waiting for Android…” appears. A
+  click and key during the first hold must never reach Android. The message
+  clears after presentation. The hosted log prints input gaps in milliseconds
+  for editor, uncover, Space and resize events. The two holds include test time.
+  For a real Mac measurement, repeat each action without a hold and filter
+  Console for the InputWait category. Each interval runs from a visible window
+  losing its input size to its first usable frame. Time away from the Space
+  or behind a covering window is excluded.
 * While the simulator takes frame streams and drops them, both windows say so.
   Once it stops, the message goes away by itself.
 * Each launcher exits within 5 seconds of its last window closing, or of a quit

@@ -79,6 +79,7 @@ class WindowSimulator(Simulator):
         self.window_watchers = set()
         self.densities = {}
         self.portrait_port = None
+        self.hold_subscription = None
         self.hold_port = None
         self.hold_first_frame = None
         self.pending_mode = None
@@ -134,7 +135,12 @@ class WindowSimulator(Simulator):
 
     def subscribe(self, stream, command):
         self.log(command=command)
-        super().subscribe(stream, command)
+        if self.hold_subscription is not None and command == f"subscribe {self.hold_subscription}":
+            # Acknowledge the stream but withhold the populated ring itself.
+            super().subscribe(stream, "subscribe none")
+            self.subscribers[stream] = {self.hold_subscription}
+        else:
+            super().subscribe(stream, command)
         for milestone in self.milestones:
             stream.write(("milestone %s\n" % milestone).encode())
         # End the first window stream while its control socket still works.
@@ -224,7 +230,16 @@ class WindowSimulator(Simulator):
             self.portrait_port = req.get("port")
             self.displays_changed()
             return {}
+        if op == "test.release":
+            if req["port"] != self.hold_subscription:
+                raise ValueError("No subscription is waiting")
+            self.hold_subscription = None
+            self.event(self.screens[req["port"]].layout)
+            return {}
         if op == "test.hold":
+            if req.get("subscription"):
+                self.hold_subscription = req["port"]
+                return {}
             self.hold_port = req["port"]
             if req.get("firstFrame"):
                 self.hold_first_frame = self.hold_port
