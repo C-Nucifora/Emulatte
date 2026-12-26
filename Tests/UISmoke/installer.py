@@ -3,6 +3,8 @@
 import json
 from pathlib import Path
 
+from observations import observe
+
 FIXTURES = Path(__file__).resolve().parents[1] / "Fixtures/bundletool-1.18.3"
 PACKAGE = "org.example.emulatte.fixture"
 
@@ -41,8 +43,8 @@ def review(manager, tool, wait, texts, simulator):
 
                 wait("Android System closed before install", closed)
                 tool("click", manager, "Install…")
-                wait("Android System in front",
-                     lambda: tool("focused-window", manager) == "Android System")
+                observe(wait, "Android System in front", lambda: tool("focused-window", manager),
+                        lambda title: title == "Android System")
                 question = "Android is asking you to confirm the installation in the Android System window."
                 wait("Installer points to the question",
                      lambda: question in texts("manager") and "Show Android System" in buttons())
