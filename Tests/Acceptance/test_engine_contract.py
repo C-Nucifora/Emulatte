@@ -132,6 +132,7 @@ class SchemaTests(unittest.TestCase):
         self.assertNotIn(passed["leaseEnd"]["kind"], passed["kinds"].values())
         self.assertEqual(passed["guestPorts"].keys(), passed["roles"].keys())
         self.assertLessEqual(passed["windowCommands"].keys(), CONTRACT["commands"].keys())
+        self.assertLessEqual(set(passed["windowEvents"]), CONTRACT["events"].keys())
         for name, reach in passed["windowCommands"].items():
             forms = CONTRACT["commands"][name]["args"]
             # A command that names a display is never open to every window.

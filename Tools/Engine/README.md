@@ -651,7 +651,7 @@ If you forget the record, the engine ends a window's guest connections when the 
 
 A refused command gets `error not allowed` and the connection goes on. A line longer than 64 KiB gets `error the line is too long` and closes the connection. Check only the `error ` prefix. The rest can change.
 
-An event stream of a window carries all events that aren't about a display, as every stream does. Among them are the microphone, the camera, sound, milestones and a full disk.
+An event stream of a window carries only `paused`, `resumed` and what is about its own display: `frames`, `frame`, `frames-off`, `surfaces` and `surface`. With `subscribe none` that leaves `paused` and `resumed`, because the engine sends surface lines only on a stream for that display. Every other event stays out, also one that is added later.
 
 For tests, [engine_starter.py](../../Tests/Acceptance/engine_starter.py) starts such an engine and opens named sockets for it. See the [acceptance guide](../../Tests/Acceptance/README.md#use-an-engine-without-named-sockets).
 
@@ -1067,7 +1067,7 @@ The app starts with 4 virtual CPUs, 4096 MiB of memory, a 720 × 1280 display an
 | Signed part of `system_other` | Up to 2 GiB. It stays in memory. |
 | Parts in one request for free disk space | 126, like the segments of any other disk request |
 | Size of one request for free disk space | 2^32 - 1 sectors of 512 bytes together, just under 2 TiB. This is the largest number the device can state |
-| Open connections from the app | The smaller of an eighth of the process's file limit and a quarter of `kern.num_taskthreads`. One uses up to four descriptors and two threads |
+| Open connections from the app | The smaller of an eighth of the process's file limit and a quarter of `kern.num_taskthreads`. One uses up to four descriptors and two threads. The engine first raises its file limit as far as the hard limit and `kern.maxfilesperproc` allow, so an app opened from the Finder doesn't leave it at 256. It logs the result as `room for N connections from the app` |
 | Open guest connections of one window | 32. The next one gets result 4. The app's own have no such limit |
 | A line on a window's control connection | 64 KiB. Longer ones close it |
 | The `CONNECT` line on a guest connection | 256 bytes, within 10 seconds |

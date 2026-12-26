@@ -327,6 +327,10 @@ class EngineTests(unittest.TestCase):
                 self.assertIn('["subscribe", "none"] => true', may)
                 self.assertEqual(reach.pop("subscribe"), {"any", "own"})
                 self.assertEqual(reach, {name: {value} for name, value in passed["windowCommands"].items() if name != "subscribe"})
+                hears = source.split("pub fn hears(")[1].split("\n    }")[0]
+                self.assertEqual(quoted(hears), passed["windowEvents"])
+                self.assertIn("self.role.hears(line) && ", control.split("fn takes(")[1].split("\n    }")[0])
+                self.assertIn("subscriber.role = role;", control)
                 # The role is asked before anything runs, also before the camera feed.
                 converse = control.split("fn converse(")[1].split("\n}")[0]
                 self.assertLess(converse.index("if !role.may(&words)"), converse.index('"camera feed"'))

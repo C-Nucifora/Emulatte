@@ -4,34 +4,35 @@ Date: Sat, 26 Dec 2026 10:32:27 +0000
 Subject: [PATCH] take connections with a role from the app
 
 ---
- engine/hvf/vmm/src/control.rs                 | 305 +++++++--
+ engine/hvf/vmm/src/control.rs                 | 331 +++++++--
  engine/hvf/vmm/src/cuttlefish.rs              |  39 +-
  engine/hvf/vmm/src/features.rs                |   4 +-
  engine/hvf/vmm/src/main.rs                    |  17 +-
- engine/hvf/vmm/src/passed.rs                  | 463 ++++++++++++++
- engine/hvf/vmm/src/passed/tests.rs            | 591 ++++++++++++++++++
+ engine/hvf/vmm/src/passed.rs                  | 477 +++++++++++++
+ engine/hvf/vmm/src/passed/tests.rs            | 647 ++++++++++++++++++
  .../hvf/vmm/src/virtio/gpu/surfaces/real.rs   |   3 +-
- engine/hvf/vmm/src/virtio/vsock.rs            | 261 ++++++--
- 8 files changed, 1563 insertions(+), 120 deletions(-)
+ engine/hvf/vmm/src/virtio/vsock.rs            | 261 +++++--
+ 8 files changed, 1655 insertions(+), 124 deletions(-)
  create mode 100644 engine/hvf/vmm/src/passed.rs
  create mode 100644 engine/hvf/vmm/src/passed/tests.rs
 
 diff --git a/engine/hvf/vmm/src/control.rs b/engine/hvf/vmm/src/control.rs
-index 6a32b87a30d84da2d73a2e926713a45fde3a661d..e42da142782cbe96d1f2afedf6c9bdd4cc210351 100644
+index 6a32b87a30d84da2d73a2e926713a45fde3a661d..2f4a651bb05d6879ad58a0828e0b67ab70f61252 100644
 --- a/engine/hvf/vmm/src/control.rs
 +++ b/engine/hvf/vmm/src/control.rs
-@@ -75,6 +75,10 @@
+@@ -75,6 +75,11 @@
  //!                                     frames (camera.rs)
  //! ```
  //!
 +//! The app may pass a connection for one window (passed.rs). It gets `error
 +//! not allowed` for what is not in the window's list there, and goes on. A
-+//! line of more than 64 KiB closes it.
++//! line of more than 64 KiB closes it. Its event stream has only `frames`,
++//! `frame`, `frames-off`, `surfaces`, `surface`, `paused` and `resumed`.
 +//!
  //! Besides the frame events (frames.rs), subscribers get `microphone` when
  //! Android starts recording (virtio/sound.rs): the daemon asks the user for
  //! microphone access in its own name then. `sound playback on|off` and
-@@ -105,6 +109,7 @@
+@@ -105,6 +110,7 @@
  //! a new subscriber hears them again after the layouts.
  
  use crate::gnss::{Fix, Gnss};
@@ -39,7 +40,7 @@ index 6a32b87a30d84da2d73a2e926713a45fde3a661d..e42da142782cbe96d1f2afedf6c9bdd4
  use crate::sensors::{Motion, Sensors};
  use crate::frames::FrameHandle;
  use crate::virtio::gpu::surfaces::{Connection, ffi::Peer};
-@@ -112,10 +117,11 @@ use crate::virtio::sound::gain;
+@@ -112,10 +118,11 @@ use crate::virtio::sound::gain;
  use crate::virtio::gpu::{DisplayControl, MAX_SCANOUTS, edid};
  use crate::virtio::input::{self, Event, GamepadReport, InputSender};
  use std::collections::{HashMap, VecDeque};
@@ -52,7 +53,7 @@ index 6a32b87a30d84da2d73a2e926713a45fde3a661d..e42da142782cbe96d1f2afedf6c9bdd4
  use std::sync::{Arc, Condvar, LazyLock, Mutex};
  use std::time::Duration;
  
-@@ -219,6 +225,11 @@ fn parse_gamepad(words: &[&str]) -> Result<GamepadReport, String> {
+@@ -219,6 +226,11 @@ fn parse_gamepad(words: &[&str]) -> Result<GamepadReport, String> {
  /// per display change).
  const SUBSCRIBER_BACKLOG: usize = 1024;
  
@@ -64,7 +65,7 @@ index 6a32b87a30d84da2d73a2e926713a45fde3a661d..e42da142782cbe96d1f2afedf6c9bdd4
  /// The scanout of a `frame <index> <sequence>` line.
  fn frame_scanout(line: &str) -> Option<&str> {
      line.strip_prefix("frame ")?.split(' ').next()
-@@ -284,7 +295,7 @@ impl Outbox {
+@@ -284,7 +296,7 @@ impl Outbox {
  /// low) is waited out where it happened: dropping the daemon's only
  /// subscription for it would freeze its windows, and starting the line
  /// again would send part of it twice.
@@ -73,7 +74,7 @@ index 6a32b87a30d84da2d73a2e926713a45fde3a661d..e42da142782cbe96d1f2afedf6c9bdd4
      let mut sent = 0;
      while sent < bytes.len() {
          match writer.write(&bytes[sent..]) {
-@@ -305,7 +316,7 @@ fn write_line(writer: &mut impl Write, bytes: &[u8], closed: impl Fn() -> bool)
+@@ -305,7 +317,7 @@ fn write_line(writer: &mut impl Write, bytes: &[u8], closed: impl Fn() -> bool)
  
  /// Whether the other end of `stream` is closed. One that only stopped sending
  /// still listens.
@@ -82,7 +83,12 @@ index 6a32b87a30d84da2d73a2e926713a45fde3a661d..e42da142782cbe96d1f2afedf6c9bdd4
      use std::os::fd::AsRawFd;
      let mut fd = libc::pollfd { fd: stream.as_raw_fd(), events: libc::POLLOUT, revents: 0 };
      unsafe { libc::poll(&mut fd, 1, 0) == 1 && disconnected(fd.revents) }
-@@ -327,6 +338,8 @@ struct Subscriber {
+@@ -323,10 +335,13 @@ struct Subscriber {
+     displays: u32,
+     /// Whose it is.
+     peer: Option<Peer>,
++    role: Role,
+     outbox: Arc<(Mutex<Outbox>, Condvar)>,
      /// Shut down when the subscriber is dropped, which ends a write that
      /// is stuck.
      stream: UnixStream,
@@ -91,28 +97,46 @@ index 6a32b87a30d84da2d73a2e926713a45fde3a661d..e42da142782cbe96d1f2afedf6c9bdd4
  }
  
  impl Subscriber {
-@@ -352,7 +365,7 @@ impl Subscriber {
+@@ -352,20 +367,20 @@ impl Subscriber {
                  }
              }
          })?;
 -        Ok(Subscriber { displays, peer: Peer::of(&stream), outbox, stream })
-+        Ok(Subscriber { displays, peer: Peer::of(&stream), outbox, stream, _ticket: None })
++        Ok(Subscriber { displays, peer: Peer::of(&stream), role: Role::Manager, outbox, stream, _ticket: None })
      }
  
      fn connected(&self) -> bool {
-@@ -473,8 +486,9 @@ impl Controls {
+         !self.outbox.0.lock().unwrap().closed && !hung_up(&self.stream)
+     }
+ 
+-    /// Whether `line` is not about a display it did not ask for.
++    /// Whether `line` is for its role, and not about a display it did not ask
++    /// for.
+     fn takes(&self, line: &str) -> bool {
+-        frames_scanout(line).is_none_or(|index| self.displays >> index & 1 != 0)
++        self.role.hears(line) && frames_scanout(line).is_none_or(|index| self.displays >> index & 1 != 0)
+     }
+ 
+-    /// Queues `line` without waiting, unless it is about a display this
+-    /// subscriber did not ask for; false once the subscriber is gone.
++    /// Queues `line` without waiting, unless this subscriber does not take it; false once the subscriber is gone.
+     fn send(&self, line: String) -> bool {
+         if !self.takes(&line) {
+             return !self.outbox.0.lock().unwrap().closed;
+@@ -473,8 +488,10 @@ impl Controls {
      }
  
      /// Turns a connection into an event stream with the frames of `displays`.
 -    fn subscribe(&self, stream: UnixStream, displays: u32) {
 -        let Ok(subscriber) = Subscriber::start(stream, displays) else { return };
-+    fn subscribe(&self, stream: UnixStream, displays: u32, ticket: Option<Ticket>) {
++    fn subscribe(&self, stream: UnixStream, displays: u32, role: Role, ticket: Option<Ticket>) {
 +        let Ok(mut subscriber) = Subscriber::start(stream, displays) else { return };
++        subscriber.role = role;
 +        subscriber._ticket = ticket;
          let peer = subscriber.peer;
          // The layouts that already exist are queued and the subscriber
          // registered under one lock, so no event falls between the two.
-@@ -722,11 +736,91 @@ impl Drop for Hand {
+@@ -722,11 +739,91 @@ impl Drop for Hand {
      }
  }
  
@@ -165,7 +189,7 @@ index 6a32b87a30d84da2d73a2e926713a45fde3a661d..e42da142782cbe96d1f2afedf6c9bdd4
 +        let subscription = (words.first() == Some(&"subscribe")).then(|| parse_displays(&words[1..]));
 +        if let Some(Ok(displays)) = subscription {
 +            if writer.write_all(b"ok\n").is_ok() {
-+                gate.run(|| controls.subscribe(writer, displays, ticket));
++                gate.run(|| controls.subscribe(writer, displays, role, ticket));
 +            }
 +            return;
 +        }
@@ -206,7 +230,7 @@ index 6a32b87a30d84da2d73a2e926713a45fde3a661d..e42da142782cbe96d1f2afedf6c9bdd4
          return Ok(());
      }
      let _ = std::fs::remove_file(path);
-@@ -744,58 +838,7 @@ pub fn serve(path: &Path, controls: Arc<Controls>) -> Result<(), String> {
+@@ -744,58 +841,7 @@ pub fn serve(path: &Path, controls: Arc<Controls>) -> Result<(), String> {
                          continue;
                      }
                  };
@@ -266,7 +290,7 @@ index 6a32b87a30d84da2d73a2e926713a45fde3a661d..e42da142782cbe96d1f2afedf6c9bdd4
              }
          })
          .map_err(|e| e.to_string())?;
-@@ -980,7 +1023,6 @@ mod tests {
+@@ -980,7 +1026,6 @@ mod tests {
  
      #[test]
      fn dropping_a_subscriber_ends_a_write_that_is_stuck() {
@@ -274,7 +298,7 @@ index 6a32b87a30d84da2d73a2e926713a45fde3a661d..e42da142782cbe96d1f2afedf6c9bdd4
          let (ours, mut theirs) = UnixStream::pair().unwrap();
          // Before the subscriber can go: on a socket whose peer is gone
          // macOS refuses SO_RCVTIMEO with EINVAL.
-@@ -1006,7 +1048,7 @@ mod tests {
+@@ -1006,7 +1051,7 @@ mod tests {
          let handle = frames.handle();
          let displays = crate::virtio::gpu::Gpu::new(&[(64, 64)], Box::new(frames)).control();
          let sender = || input::Input::new(input::Description::keyboard("Test Keyboard")).sender();
@@ -283,7 +307,7 @@ index 6a32b87a30d84da2d73a2e926713a45fde3a661d..e42da142782cbe96d1f2afedf6c9bdd4
                                                    Sensors::new(), dir.clone(), gain::Control::default(), subscribers);
          (controls, dir)
      }
-@@ -1020,8 +1062,12 @@ mod tests {
+@@ -1020,8 +1065,12 @@ mod tests {
          std::fs::remove_dir_all(dir).unwrap();
      }
  
@@ -296,7 +320,7 @@ index 6a32b87a30d84da2d73a2e926713a45fde3a661d..e42da142782cbe96d1f2afedf6c9bdd4
          let path = std::env::temp_dir().join(format!("avo-control-{}.sock", std::process::id()));
          let connect = || {
              let stream = UnixStream::connect(&path).unwrap();
-@@ -1034,7 +1080,8 @@ mod tests {
+@@ -1034,7 +1083,8 @@ mod tests {
              line
          };
          let (first, first_dir) = machine("first");
@@ -306,7 +330,7 @@ index 6a32b87a30d84da2d73a2e926713a45fde3a661d..e42da142782cbe96d1f2afedf6c9bdd4
          let (mut events, mut subscription) = connect();
          subscription.write_all(b"subscribe\n").unwrap();
          assert_eq!(line(&mut events), "ok\n");
-@@ -1083,7 +1130,8 @@ mod tests {
+@@ -1083,7 +1133,8 @@ mod tests {
          // A guest reboot.
          let gone = Arc::downgrade(&CURRENT.lock().unwrap().clone().unwrap());
          let (second, second_dir) = machine("second");
@@ -316,7 +340,7 @@ index 6a32b87a30d84da2d73a2e926713a45fde3a661d..e42da142782cbe96d1f2afedf6c9bdd4
          let deadline = std::time::Instant::now() + Duration::from_secs(5);
          while gone.strong_count() > 0 && std::time::Instant::now() < deadline {
              std::thread::sleep(Duration::from_millis(10));
-@@ -1099,6 +1147,131 @@ mod tests {
+@@ -1099,6 +1150,146 @@ mod tests {
          let _ = std::fs::remove_file(&path);
      }
  
@@ -382,8 +406,23 @@ index 6a32b87a30d84da2d73a2e926713a45fde3a661d..e42da142782cbe96d1f2afedf6c9bdd4
 +        wait_until(|| controls.subscribers.lock().unwrap().iter().any(|s| s.displays == 0));
 +        controls.displays.flush_solid(1, [5; 4]);
 +        controls.displays.flush_solid(2, [5; 4]);
++        // Nor what else goes on in Android.
++        for event in ["microphone", "disk full on", "sound playback on", "camera 0 off", "gpu context", "milestone boot", "later"] {
++            controls.frames.emit(event.into());
++        }
 +        controls.frames.emit("paused".into());
 +        assert_eq!(line(&mut events), "paused");
++        // The stream with frames neither.
++        assert_eq!(line(&mut answers), "frame 1 3");
++        assert_eq!(line(&mut answers), "paused");
++        // Events that last are repeated to a new stream, and not to a window's.
++        controls.frames.emit_sticky("gpu active test".into());
++        let (mut again, mut stream) = passed(Role::Window(2));
++        stream.write_all(b"subscribe none\n").unwrap();
++        assert_eq!(line(&mut again), "ok");
++        wait_until(|| controls.subscribers.lock().unwrap().iter().filter(|s| s.displays == 0).count() == 2);
++        controls.frames.emit("resumed 5".into());
++        assert_eq!(line(&mut again), "resumed 5");
 +
 +        // The manager may do all of it.
 +        let (mut answers, mut manager) = passed(Role::Manager);
@@ -448,21 +487,21 @@ index 6a32b87a30d84da2d73a2e926713a45fde3a661d..e42da142782cbe96d1f2afedf6c9bdd4
      #[test]
      fn whoever_set_an_input_last_lets_go_of_it_by_leaving() {
          let (controls, dir) = machine_with("held", Arc::default());
-@@ -1171,7 +1344,7 @@ mod tests {
+@@ -1171,7 +1362,7 @@ mod tests {
      fn subscription(controls: &Controls, displays: u32) -> BufReader<UnixStream> {
          let (ours, theirs) = UnixStream::pair().unwrap();
          theirs.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
 -        controls.subscribe(ours, displays);
-+        controls.subscribe(ours, displays, None);
++        controls.subscribe(ours, displays, Role::Manager, None);
          BufReader::new(theirs)
      }
  
-@@ -1284,7 +1457,7 @@ mod tests {
+@@ -1284,7 +1475,7 @@ mod tests {
          let (controls, dir) = machine_with("draws", Arc::default());
          let (ours, theirs) = UnixStream::pair().unwrap();
          theirs.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
 -        controls.subscribe(ours, u32::MAX);
-+        controls.subscribe(ours, u32::MAX, None);
++        controls.subscribe(ours, u32::MAX, Role::Manager, None);
          let mut events = BufReader::new(theirs).lines().map(Result::unwrap);
          for index in [1, 2] {
              controls.displays.set_display(index, Some((64, 64, 60)));
@@ -664,10 +703,10 @@ index 57b25901315443eab6b3a97bbe898005305201ad..31e5db86d7a05854f367787cf2a67a47
          assert_eq!(parse(&args(&["--refresh-rate", "120"])).unwrap().refresh_rate, 120);
 diff --git a/engine/hvf/vmm/src/passed.rs b/engine/hvf/vmm/src/passed.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..0bdd08ed57b503d1a49b81ce14fab47978986f51
+index 0000000000000000000000000000000000000000..3365c0828c0ac7334857f4120958a5d1f5fd6039
 --- /dev/null
 +++ b/engine/hvf/vmm/src/passed.rs
-@@ -0,0 +1,463 @@
+@@ -0,0 +1,477 @@
 +//! Connections that the app hands the engine (`--connections-stdin`). A named
 +//! socket serves any program of the same user, and the kernel cannot say for
 +//! sure who connected to one. So the app makes a socket pair for each
@@ -759,6 +798,19 @@ index 0000000000000000000000000000000000000000..0bdd08ed57b503d1a49b81ce14fab479
 +            ["surface-enable" | "surface-accept" | "surface-fallback" | "surface-refresh" | "surface-release", _, display, ..] => own(display),
 +            _ => false,
 +        }
++    }
++}
++
++impl Role {
++    /// Whether an event stream gets `line`. A window's gets what is listed
++    /// here, so an event added later is not for it. Which display a line is
++    /// about is the subscriber's to check.
++    pub fn hears(self, line: &str) -> bool {
++        self == Role::Manager
++            || matches!(
++                line.split(' ').next(),
++                Some("frames" | "frame" | "frames-off" | "surfaces" | "surface" | "paused" | "resumed")
++            )
 +    }
 +}
 +
@@ -955,6 +1007,7 @@ index 0000000000000000000000000000000000000000..0bdd08ed57b503d1a49b81ce14fab479
 +    /// ends them all and calls `gone`.
 +    pub fn serve(self, gone: impl FnOnce() + Send + 'static) -> Result<(), String> {
 +        let most = most_connections();
++        eprintln!("[vmm] room for {most} connections from the app");
 +        std::thread::Builder::new()
 +            .name("connections".into())
 +            .spawn(move || {
@@ -978,7 +1031,7 @@ index 0000000000000000000000000000000000000000..0bdd08ed57b503d1a49b81ce14fab479
 +
 +/// How many passed connections may be open at once. One takes up to four
 +/// descriptors and two threads, so all of them take at most half of what this
-+/// process may have. Android's own files and flows need the rest.
++/// process may have, once `raise_file_limit` has raised that. Android's own files and flows need the rest.
 +fn most_connections() -> usize {
 +    // SAFETY: the calls write to the variables they are given and no further.
 +    unsafe {
@@ -1133,10 +1186,10 @@ index 0000000000000000000000000000000000000000..0bdd08ed57b503d1a49b81ce14fab479
 +mod tests;
 diff --git a/engine/hvf/vmm/src/passed/tests.rs b/engine/hvf/vmm/src/passed/tests.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..e0a2b9c9243ad83579dd59335784afa9b7db3086
+index 0000000000000000000000000000000000000000..ae460c5352f904dffd4aedb759563954057ca016
 --- /dev/null
 +++ b/engine/hvf/vmm/src/passed/tests.rs
-@@ -0,0 +1,591 @@
+@@ -0,0 +1,647 @@
 +use super::*;
 +use std::io::{Read, Write};
 +use std::os::unix::net::UnixDatagram;
@@ -1262,6 +1315,18 @@ index 0000000000000000000000000000000000000000..e0a2b9c9243ad83579dd59335784afa9
 +                 "update-confirm 1", "surface-other 1 3", "surface 1 3", "later", "FEATURES", "none", "3"] {
 +        assert!(!may(line), "{line}");
 +        assert!(Role::Manager.may(&line.split_whitespace().collect::<Vec<_>>()), "the manager may ask for anything: {line}");
++    }
++}
++
++#[test]
++fn a_window_hears_only_what_it_shows() {
++    for line in ["frames 3 1 64 64 256 0 shm:/a", "frame 3 1", "frames-off 3", "surfaces 1 3 1", "surface 1 3 1", "paused", "resumed 5"] {
++        assert!(Role::Window(3).hears(line), "{line}");
++    }
++    for line in ["microphone", "audio playback 1 shm:/a", "bluetooth hci 1", "camera 0 off", "disk full on", "gpu active x", "gpu first-frame 3",
++                 "milestone boot", "sound capture on", "later 3", "framesx", ""] {
++        assert!(!Role::Window(3).hears(line), "{line}");
++        assert!(Role::Manager.hears(line));
 +    }
 +}
 +
@@ -1611,6 +1676,46 @@ index 0000000000000000000000000000000000000000..e0a2b9c9243ad83579dd59335784afa9
 +
 +const CHILD: &str = "AVO_TEST_PASSED";
 +
++/// The limit is the whole process's, so this runs in one of its own, below.
++#[test]
++fn started_from_finder() {
++    if std::env::var(CHILD).as_deref() != Ok("finder") {
++        return;
++    }
++    // SAFETY: the calls read and write the limit they are given.
++    unsafe {
++        let mut files: libc::rlimit = zeroed();
++        assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &mut files), 0);
++        files.rlim_cur = 256;
++        assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &files), 0);
++    }
++    assert_eq!(most_connections(), 32, "what such a process starts with");
++    crate::raise_file_limit();
++    let most = most_connections();
++    println!("room for {most}");
++    // Every window with three control and three guest connections, and the
++    // manager with ten of its own. All stay open.
++    let app = App::new(most);
++    let windows = (1..16).flat_map(|display| (0..6).map(move |n| (1 + n % 2, 2, display)));
++    let connections: Vec<_> = windows
++        .chain((0..10).map(|n| (1 + n % 2, 1, 255)))
++        .map(|(kind, role, display)| {
++            let (result, ours, handed) = app.pass(record(kind, role, display, 1));
++            assert_eq!(result, ACCEPTED, "{kind} {role} {display}");
++            (ours, handed.unwrap())
++        })
++        .collect();
++    assert_eq!(connections.len(), 100);
++    println!("all accepted");
++}
++
++#[test]
++fn fifteen_windows_fit_however_low_the_file_limit_was() {
++    let output = child("passed::tests::started_from_finder", "finder", Stdio::null()).wait_with_output().unwrap();
++    let output = String::from_utf8_lossy(&output.stdout).into_owned();
++    assert!(output.contains("all accepted"), "{output}");
++}
++
 +/// Runs in a process of its own, below.
 +#[test]
 +fn engine_with_a_channel() {
@@ -1646,8 +1751,12 @@ index 0000000000000000000000000000000000000000..e0a2b9c9243ad83579dd59335784afa9
 +}
 +
 +fn engine(kind: &str, stdin: impl Into<Stdio>) -> std::process::Child {
++    child("passed::tests::engine_with_a_channel", kind, stdin)
++}
++
++fn child(test: &str, kind: &str, stdin: impl Into<Stdio>) -> std::process::Child {
 +    Command::new(std::env::current_exe().unwrap())
-+        .args(["--exact", "passed::tests::engine_with_a_channel", "--nocapture"])
++        .args(["--exact", test, "--nocapture"])
 +        .env(CHILD, kind)
 +        .stdin(stdin)
 +        .stdout(Stdio::piped())

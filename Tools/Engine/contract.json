@@ -106,6 +106,7 @@
       "subscribe": "own or none", "touch": "own",
       "surface-accept": "own", "surface-enable": "own", "surface-fallback": "own", "surface-refresh": "own", "surface-release": "own"
     },
+    "windowEvents": ["frames", "frame", "frames-off", "surfaces", "surface", "paused", "resumed"],
     "errorPrefix": "error ",
     "errorExamples": ["error not allowed", "error the line is too long"],
     "limits": {"windowGuestConnections": 32, "windowLineBytes": 65536, "connectLineBytes": 256, "connectSeconds": 10, "filesPerConnection": 8, "threadsPerConnection": 4}
