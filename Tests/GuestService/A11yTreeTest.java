@@ -297,6 +297,31 @@ final class A11yTreeTest {
             String body = A11yJson.body(A11yTree.build(List.of(window(label)), ids, false));
             check(!body.contains("private") && ids.isSecret(view(1)));
         });
+        test("ids: the global budget collapses the oldest window and keeps labels safe", () -> {
+            A11yIds ids = new A11yIds();
+            int windows = A11yIds.MAX_TOTAL_SECRETS / A11yIds.MAX_SECRETS;
+            for (int w = 1; w <= windows; w++) {
+                for (int i = 1; i <= A11yIds.MAX_SECRETS; i++) {
+                    ids.markSecret(new A11yNode.Key(w, i));
+                }
+            }
+            A11yNode first = text(9000, "private");
+            first.editable = true;
+            A11yNode last = new A11yNode(new A11yNode.Key(windows + 1, 1), null);
+            last.password = true;
+            A11yNode root = new A11yNode(new A11yNode.Key(windows + 1, A11yNode.WINDOW), null);
+            root.children.add(last);
+            check(!ids.isSecret(first));
+            String body = A11yJson.body(A11yTree.build(List.of(window(first), root), ids, false));
+            check(!body.contains("private") && ids.isSecret(view(1)));
+            equal(windows, ids.markedWindows());
+            A11yNode second = new A11yNode(new A11yNode.Key(2, 9000), null);
+            second.editable = true;
+            check(!ids.isSecret(second));
+            ids.removed(2);
+            ids.markSecret(new A11yNode.Key(windows + 2, 1));
+            equal(windows, ids.markedWindows());
+        });
         test("ids: keyboard overflow discards the already encoded snapshot", () -> {
             A11yIds ids = new A11yIds();
             for (int i = 1; i <= A11yIds.MAX_SECRETS; i++) {

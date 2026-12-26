@@ -70,9 +70,9 @@ final class A11yTree {
         A11yOrder.apply(windows);
         A11yTree tree = new A11yTree(ids, cut);
         List<Item> roots = new ArrayList<>();
+        // A late mark can change masking even in an earlier window.
+        windows.forEach(tree::rememberPasswords);
         for (A11yNode window : windows) {
-            // A late mark can put the whole window over budget, including its first field.
-            tree.rememberPasswords(window);
             tree.add(window, roots, 1);
         }
         tree.resolveLabels();

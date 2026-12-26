@@ -3,6 +3,7 @@ package org.local.emulatte.guest;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 
@@ -19,6 +20,7 @@ final class A11yIds {
 
     /** About 512 KiB of keys per host window. Embedded views share the host's budget. */
     static final int MAX_SECRETS = 8_192;
+    static final int MAX_TOTAL_SECRETS = 65_536;
 
     private final int mMaxKept;
     private final Map<A11yNode.Key, Integer> mIds = new HashMap<>();
@@ -34,12 +36,14 @@ final class A11yIds {
             boolean overflow;
         }
 
-        private final Map<Integer, Window> mWindows = new HashMap<>();
+        private final Map<Integer, Window> mWindows = new LinkedHashMap<>();
+        private int mCount;
         private final A11yHistory mHistory = new A11yHistory();
 
         synchronized void removed(int id) {
             Window window = mWindows.remove(id);
             if (window != null) {
+                mCount -= window.keys.size();
                 window.keys.forEach(mHistory::add);
                 if (window.overflow) {
                     mHistory.add(new A11yNode.Key(id, A11yNode.WINDOW));
@@ -73,7 +77,14 @@ final class A11yIds {
                 return true;
             }
             window.keys.add(key);
-            return false;
+            if (++mCount <= MAX_TOTAL_SECRETS) {
+                return false;
+            }
+            // Insertion order is the age of the window's first retained mark.
+            int oldest = mWindows.keySet().iterator().next();
+            mWindows.get(oldest).overflow = true;
+            removed(oldest);
+            return true;
         }
 
         synchronized boolean contains(A11yNode node) {
