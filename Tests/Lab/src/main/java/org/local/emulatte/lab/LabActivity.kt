@@ -35,6 +35,7 @@ class LabActivity : ComponentActivity() {
         when (mode) {
             "compose" -> setContent { ComposeForm(revealed, animated, signup, form) }
             "compose-list" -> setContent { PasswordList() }
+            "tree" -> setContentView(treeDetails(this))
             "web", "web-list" -> {
                 val page = if (mode == "web-list") "list" else "form"
                 setContentView(WebView(this).apply {

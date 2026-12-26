@@ -139,6 +139,10 @@ def preview(args):
             inspect("nested")
         elif name == "lock":
             lock()
+        elif name == "tree":
+            launch("tree")
+            print("# Check the heading, pane and container, cut text, field error and label ID,")
+            print("# French Compose roles, masked password and both link ranges. Activate terms.")
         elif name == "install-locked":
             from lab_install import INSTALLER, PROBE
             print("# Check the probe and installer are absent before setting the temporary PIN.")

@@ -256,6 +256,35 @@ Android 17 source at `android-17.0.0_r2`
 - [WindowManagerShellCommand.java, lines 444–446](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/wm/WindowManagerShellCommand.java#444) requests dismissal through the window manager.
 - [adb client, lines 548–556](https://android.googlesource.com/platform/packages/modules/adb/+/refs/tags/android-17.0.0_r2/client/commandline.cpp#548) sends stdin closure. [adbd, lines 580–595 and 702–708](https://android.googlesource.com/platform/packages/modules/adb/+/refs/tags/android-17.0.0_r2/daemon/shell_service.cpp#580) closes raw input on EOF and signals the shell on disconnect.
 
+## Accessibility tree details
+
+Run this separate headless case before `service-off`. It uses the installed
+lab APK and the same disposable guest as the seven cases.
+
+```sh
+python3 -B "$SOURCE/Tests/Acceptance/lab.py" --runtime "$RUNTIME" --adb "$SERIAL" \
+  cases tree --allow-accessibility
+```
+
+The screen combines Android views and two Compose controls. Only the Compose
+view uses French resources. The Android system language stays unchanged.
+The runner checks the received snapshot for all of the following.
+
+- The address heading carries both the pane and container titles.
+- The 4,097-byte string arrives with 4,096 bytes and its own `truncated` flag.
+- The postal code points to the visible label by ID and keeps its fallback
+  label. Its separate error also comes first in help, before the tooltip.
+- The switch and tab have their normal roles and the French descriptions
+  `Changer` and `Onglet` from the pinned Compose version.
+- The password has only bullets for its value and none of the new metadata.
+- Two inline ranges after an emoji use UTF-16 offsets. The runner finds the
+  matching custom actions by ID and activates the second link. The fixture
+  changes a local text view to confirm it, without opening a browser.
+
+Expect a `tree` event with `links` equal to 2, `activated` and `masked` true,
+then a `complete` event. The report records checks and counts without saving
+the field values. Add `--dry-run` to preview the steps offline.
+
 ## Sharing checks
 
 These three headless checks run separately from the seven cases. Use the same

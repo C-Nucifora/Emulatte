@@ -67,6 +67,20 @@ class CasesTest(unittest.TestCase):
             add("button", "lab.bin" if self.picker else "Worker", actions=["click"])
         elif self.kind in ("blank", "large"):
             add("text", "Lab ready")
+        elif self.kind == "tree":
+            add("heading", "", value="Address", heading=True, paneTitle="Checkout",
+                containerTitle="Contact details")
+            add("text", "", value="Postal code")
+            add("textField", "Postal code", value="123", labeledBy=3, error="Too short",
+                help="Too short. Enter four digits")
+            add("textField", "", password=True, value="••••")
+            add("text", "", value="📖 Read help or terms",
+                actions=[dict(id=1, label="terms"), dict(id=2, label="help")],
+                links=[dict(start=16, end=21, action=1), dict(start=8, end=12, action=2)])
+            add("text", "", value=self.status)
+            add("text", "", value="x" * 4096, truncated=True)
+            add("switch", "Alerts", roleDescription="Changer")
+            add("tab", "Delivery", roleDescription="Onglet")
         elif self.kind.endswith("-list"):
             add("text", f"Lab rows {self.start}")
             add("button", "Next rows", actions=["click"])
@@ -93,6 +107,9 @@ class CasesTest(unittest.TestCase):
             return self.original(op, request)
         if request["display"] == 0:
             self.status = "open"
+        elif self.kind == "tree":
+            if request["node"] == 6 and request["action"] == {"id": 1}:
+                self.status = "Opened terms"
         elif request["action"] == "focus":
             self.focus = request["node"]
             self.trace.append(f"{request['display']} focus {len(self.trace)}")
@@ -259,6 +276,30 @@ class CasesTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "lost watch"):
                 self.run_cases("swipe")
         self.assertFalse(self.swipe or self.sim.locked)
+
+    def test_tree_checks_every_detail_and_activates_the_matching_action(self):
+        self.assertIn("French Compose roles", self.preview("tree"))
+        rows = self.run_cases("tree")
+        report, = [r for r in rows if r.get("event") == "tree"]
+        self.assertEqual(report["links"], 2)
+        self.assertTrue(report["activated"] and report["masked"])
+        self.assertNotIn("Postal code", json.dumps(rows))
+
+    def test_tree_rejects_wrong_ranges_and_password_details(self):
+        import lab_tree
+        original = lab_tree.check_tree
+        for node, changes, message in (
+                (10, {"roleDescription": "Tab"}, "roleDescription"),
+                (4, {"labeledBy": 42}, "labeledBy"),
+                (6, {"links": []}, "inline links"),
+                (5, {"error": "private"}, "Password metadata")):
+            def corrupt(nodes):
+                nodes[node].update(changes)
+                return original(nodes)
+
+            with self.subTest(message=message), patch.object(lab_tree, "check_tree", corrupt):
+                with self.assertRaisesRegex(ValueError, message):
+                    self.run_cases("tree")
 
     def test_install_waits_for_confirmation_and_abandons_before_pin_cleanup(self):
         self.assertIn("dumpsys package installs", self.preview("install-locked"))
