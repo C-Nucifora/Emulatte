@@ -78,6 +78,15 @@ struct RuntimeGatesTests {
     }
   }
 
+  @Test(arguments: [false, true], [false, true])
+  func reportsAnUnsupportedDiskOnlyWhenReturningSpace(supported: Bool, enabled: Bool) {
+    let gates = RuntimeGates(engine: supported ? ["return-free-space"] : [], image: [])
+    #expect(gates.spaceReturnMessage(enabled: enabled, unsupported: nil) == nil)
+    #expect(gates.spaceReturnMessage(enabled: enabled, unsupported: 0) == nil)
+    let message = gates.spaceReturnMessage(enabled: enabled, unsupported: 1)
+    #expect((message != nil) == (supported && enabled))
+  }
+
   @Test func localAccessNeedsEngineSupportAndConsentForThisInstance() throws {
     try withInstance { instance, store in
       let other = try store.create(release: nil).id

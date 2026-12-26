@@ -41,6 +41,11 @@ public struct RuntimeGates: Sendable {
     localNetworkGuard = engine.contains("local-network-guard")
   }
 
+  public func spaceReturnMessage(enabled: Bool, unsupported: UInt64?) -> String? {
+    guard spaceReturn, enabled, unsupported == 1 else { return nil }
+    return "The disk on your Mac can’t reclaim space that Android frees."
+  }
+
   public func localNetworkMessage(allowed: Bool) -> String {
     guard localNetworkGuard else {
       return "This engine does not restrict local network access. Android apps may reach nearby devices and network services on this Mac."

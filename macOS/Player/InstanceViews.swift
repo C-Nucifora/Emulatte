@@ -43,7 +43,7 @@ struct InstancePicker: View {
       if let selected, let entry = entries.first(where: { $0.instance == selected }) {
         StorageRow(
           entry: entry, state: updates.snapshot?.id == selected ? updates.snapshot?.state : nil,
-          phase: session.phase, reload: reload
+          session: session, reload: reload
         ).id(entry.id)
       }
       if session.selectingInstance {
@@ -77,10 +77,16 @@ struct InstancePicker: View {
 private struct StorageRow: View {
   let entry: InstanceEntry
   let state: InstanceState?
-  let phase: RuntimeManager.Phase
+  @ObservedObject var session: RuntimeManager
   let reload: UUID
+  @State private var expanded = false
   @State private var storage: InstanceStorage?
   @State private var unavailable = false
+
+  private var checksSpaceReturn: Bool {
+    expanded && session.runningInstanceID == entry.instance && session.gates.spaceReturn
+      && session.instanceFeatures.returnFreeSpace
+  }
 
   private struct Scan: Equatable {
     let entry: InstanceEntry
@@ -92,13 +98,16 @@ private struct StorageRow: View {
   var body: some View {
     Group {
       if let storage {
-        DisclosureGroup {
+        DisclosureGroup(isExpanded: $expanded) {
           row("Android data", storage.data)
           row("System images", storage.system)
           if state?.previous != nil {
             row("Kept for going back", storage.kept)
           }
           row("Other files", storage.other)
+          if checksSpaceReturn, let notice = session.spaceReturnNotice {
+            Text(notice).font(.callout).fixedSize(horizontal: false, vertical: true)
+          }
           if let note = storage.sharingNote {
             Text(note).font(.callout).foregroundStyle(.secondary)
               .fixedSize(horizontal: false, vertical: true)
@@ -113,7 +122,11 @@ private struct StorageRow: View {
         ProgressView("Checking disk space…").controlSize(.small)
       }
     }
-    .task(id: Scan(entry: entry, state: state, phase: phase, reload: reload)) {
+    .task(id: checksSpaceReturn ? session.enginePID : nil) {
+      guard checksSpaceReturn, session.spaceReturnNotice == nil else { return }
+      _ = try? await session.engineStats()
+    }
+    .task(id: Scan(entry: entry, state: state, phase: session.phase, reload: reload)) {
       let scan = Task.detached { [entry, state] in
         InstanceStorage.measure(entry, state: state)
       }
