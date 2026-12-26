@@ -24,8 +24,8 @@ func isObservation() -> Bool {
     "instance-state", "toggle-state": return true
   case "instance": return args.count == 3
   case "hid":
-    return ["focused", "focus-info", "button-point", "text-point", "selected-app", "label-text"]
-      .contains(args[2])
+    return ["focused", "focus-info", "button-point", "text-point", "selected-app",
+            "label-ready", "label-text", "label-range"].contains(args[2])
   default: return false
   }
 }
@@ -367,24 +367,55 @@ case "hid":
                 kAXDescriptionAttribute]
     let info = keys.map { attribute(element, $0) as? String ?? "" }
     print(String(decoding: try JSONEncoder().encode(info), as: UTF8.self))
-  case "label-caret", "label-selection", "label-text":
+  case "label-ready", "label-focus", "label-caret", "label-selection", "label-range", "label-text":
     let pid = pid_t(args[3])!
-    guard let field = find(appWindows(pid), matching: { element in
-      attribute(element, kAXRoleAttribute) as? String == kAXTextFieldRole
-        && attribute(element, kAXIdentifierAttribute) as? String == "control-label"
-    }) else { exit(0) }
-    if args[2] != "label-text" {
-      let selecting = args[2] == "label-selection"
-      var range = selecting ? CFRange(location: 1, length: 1) : CFRange(location: 2, length: 0)
-      guard AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue)
-        == .success,
-        AXUIElementSetAttributeValue(
-          field, kAXSelectedTextRangeAttribute as CFString, AXValueCreate(.cfRange, &range)!)
-          == .success
-      else { fail("Cannot set the selection in the control label") }
-      if selecting, attribute(field, kAXSelectedTextAttribute) as? String != "a" { exit(0) }
+    guard NSRunningApplication(processIdentifier: pid)?.isActive == true,
+      let field = find(appWindows(pid), matching: { element in
+        attribute(element, kAXRoleAttribute) as? String == kAXTextFieldRole
+          && attribute(element, kAXIdentifierAttribute) as? String == "control-label"
+      }), attribute(field, kAXEnabledAttribute) as? Bool == true
+    else {
+      if isObservation() { unavailable() }
+      fail("No enabled control label")
     }
-    print(attribute(field, kAXValueAttribute) as? String ?? "")
+    if args[2] == "label-ready" {
+      print("ready")
+      exit(0)
+    }
+    if args[2] == "label-focus" {
+      let result = AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+      guard result == .success || result == .cannotComplete else {
+        fail("Cannot focus the control label")
+      }
+      exit(0)
+    }
+    guard attribute(field, kAXFocusedAttribute) as? Bool == true else {
+      if isObservation() { unavailable() }
+      fail("The control label lost focus")
+    }
+    if args[2] == "label-caret" || args[2] == "label-selection" {
+      var range = args[2] == "label-selection"
+        ? CFRange(location: 1, length: 1) : CFRange(location: 2, length: 0)
+      let result = AXUIElementSetAttributeValue(
+        field, kAXSelectedTextRangeAttribute as CFString, AXValueCreate(.cfRange, &range)!)
+      guard result == .success || result == .cannotComplete else {
+        fail("Cannot set the selection in the control label")
+      }
+      exit(0)
+    }
+    guard let value = attribute(field, kAXValueAttribute) as? String else { unavailable() }
+    if args[2] == "label-range" {
+      var range = CFRange(location: 0, length: 0)
+      guard value == "Tap", let selection = attribute(field, kAXSelectedTextRangeAttribute),
+        AXValueGetValue(selection as! AXValue, .cfRange, &range)
+      else { unavailable() }
+      if range.length == 1, attribute(field, kAXSelectedTextAttribute) as? String != "a" {
+        unavailable()
+      }
+      print(range.location, range.length)
+    } else {
+      print(value)
+    }
   case "selected-app", "button-point", "text-point":
     let pid = pid_t(args[3])!
     guard NSRunningApplication(processIdentifier: pid)?.isActive == true,

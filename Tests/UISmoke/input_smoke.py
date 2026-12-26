@@ -415,36 +415,53 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     # Exercise AppKit's real target lookup, then leave the saved profile intact.
     tool("command", pid, "Game", "Edit Game Controls…")
 
-    wait("Editor shows the saved control", lambda: "Tap" in buttons())
+    def canvas():
+        names = set(buttons())
+        if {"Save", "Combo step 1", "End of Combo step 3"} <= names:
+            return "Tap" in names
+        return None
+
+    def check_history(description, present):
+        obs.observe(wait, description, canvas, lambda found: found == present, before=not present)
+        command = "Redo" if present else "Undo"
+        wait(f"{command} is available for the control",
+             lambda: obs.command_state(tool, pid, "Edit", command) == "enabled off")
+
+    obs.observe(wait, "Editor shows the saved control", canvas, bool)
     tool("click", pid, "Tap")
-    wait("Caret after Ta", lambda: hid("label-caret", pid) == "Tap")
-    tap(51, "command")
+    wait("Label is enabled", lambda: hid("label-ready", pid) == "ready")
+    hid("label-focus", pid)
+    wait("Label has focus", lambda: hid("label-text", pid) == "Tap")
+    hid("label-caret", pid)
+    wait("Caret after Ta", lambda: hid("label-range", pid) == "2 0")
+    obs.delivered_tap(driver, pid, 51, "command")
     wait("Command-Delete kept the suffix", lambda: hid("label-text", pid) == "p")
-    tap(6, "command")
+    obs.delivered_tap(driver, pid, 6, "command")
     wait("Field Undo restored Tap", lambda: hid("label-text", pid) == "Tap")
     with measure("delete selection and undo"):
-        wait("Selected the a in Tap", lambda: hid("label-selection", pid) == "Tap")
-        tap(51, "command")
+        hid("label-selection", pid)
+        wait("Selected the a in Tap", lambda: hid("label-range", pid) == "1 1")
+        obs.delivered_tap(driver, pid, 51, "command")
         wait("Command-Delete kept both sides", lambda: hid("label-text", pid) == "Tp")
-        tap(6, "command")
+        obs.delivered_tap(driver, pid, 6, "command")
         wait("Field Undo restored the selection text", lambda: hid("label-text", pid) == "Tap")
     tool("click", pid, "Delete")
-    wait("Deleted the control", lambda: "Tap" not in buttons() and "Save" in buttons())
+    check_history("Deleted the control", False)
     tool("command", pid, "Edit", "Undo")
-    wait("Edit > Undo restored the control", lambda: "Tap" in buttons())
+    check_history("Edit > Undo restored the control", True)
     tool("command", pid, "Edit", "Redo")
-    wait("Edit > Redo removed the control", lambda: "Tap" not in buttons())
-    tap(6, "command")
-    wait("Command-Z restored the control", lambda: "Tap" in buttons())
+    check_history("Edit > Redo removed the control", False)
+    obs.delivered_tap(driver, pid, 6, "command")
+    check_history("Command-Z restored the control", True)
     post("press", 56)
     try:
-        tap(6, "command")
+        obs.delivered_tap(driver, pid, 6, "command")
     finally:
         post("release", 56)
-    wait("Shift-Command-Z removed the control", lambda: "Tap" not in buttons())
-    tap(6, "command")
-    wait("Restored the saved profile", lambda: "Tap" in buttons())
-    tap(13, "command")  # Command-W closes just the editor.
+    check_history("Shift-Command-Z removed the control", False)
+    obs.delivered_tap(driver, pid, 6, "command")
+    check_history("Restored the saved profile", True)
+    obs.delivered_tap(driver, pid, 13, "command")
     wait("Closed the editor", lambda: json.loads(tool("state", pid))["titles"] == ["Plum"])
 
     # Both launchers are already open. Return should bring the selected one
