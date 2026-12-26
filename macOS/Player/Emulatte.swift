@@ -54,6 +54,7 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
   let model: LibraryModel
   private var library: NSWindow?
   private var libraryIsOpen = false
+  var removingData = false
   private static let systemQuitLimit = Duration.seconds(60)
   private var status: MenuBar?
   private var confirmedDownload: Int?
@@ -151,6 +152,7 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
   func validateMenuItem(_ item: NSMenuItem) -> Bool {
     let session = model.session
     switch item.action {
+    case #selector(removeAllData): return !removingData && library?.attachedSheet == nil
     case #selector(openSelectedApp): return canOpenApp
     case #selector(getInfo), #selector(showAppSettings), #selector(forceStopApp):
       return canManageApp
@@ -243,6 +245,7 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
 
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
     let session = model.session
+    if session.removingAllData { return .terminateCancel }
     let download = GetApps.shared.downloadID
     // Read the event before the alert, which handles events of its own.
     let isSystemQuit = isSystemQuit
@@ -299,6 +302,11 @@ func installMenus(name: String, library: LibraryDelegate? = nil) {
   app.addItem(
     withTitle: "Settings…", action: #selector(LibraryDelegate.settings), keyEquivalent: ","
   ).target = NSApp.delegate
+  if let library {
+    app.addItem(
+      withTitle: "Remove All Emulatte Data…", action: #selector(LibraryDelegate.removeAllData),
+      keyEquivalent: "").target = library
+  }
   app.addItem(.separator())
   let services = NSMenu(title: "Services")
   app.addItem(withTitle: services.title, action: nil, keyEquivalent: "").submenu = services

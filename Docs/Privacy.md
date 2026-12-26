@@ -80,25 +80,20 @@ The command-line option `--diagnostics <output.zip>` accepts `--include-apps` an
 
 Save what you need first. Stop Android, choose the instance in **Android Runtime**, then click **Remove Instance…**. Check the name and ID before clicking **Move to Trash**. The Trash still holds the Android apps, accounts and files until you empty it. You can [put the folder back](Instances.md#rename-or-remove-an-instance). This won't restore the instance's Mac settings, sharing permissions or launchers. Other instances keep their launchers and window positions. Exported files and shared game controls stay where they are.
 
-For a full removal, turn off **Android > Open at Login** in the library. The same switch appears as **Open at login** under **Background activity** in **Android Runtime**. Stop Android and quit Emulatte. Trash the app and use Finder's **Go > Go to Folder** to check these locations.
-
-| Location | What to remove |
-| --- | --- |
-| `~/Library/Application Support/Emulatte` | The whole folder, including every instance, image download and game control profile |
-| `~/Applications/Emulatte` | Android app launchers |
-| `~/Library/Caches/org.local.emulatte` | Installer and graphics caches |
-| `~/Library/Preferences` | `org.local.emulatte.plist` and preferences starting with `org.local.emulatte.launcher.h` |
-| `~/Library/Logs/DiagnosticReports` | This installation's Emulatte, PlayerLauncher, avo-vmm and avo-vmm-dev crash reports |
-
-Check saved diagnostics, exported files and original image folders separately. Stop any external engine before removing its data folder.
-
 ## Uninstall
 
 Open the library and choose **Emulatte > Remove All Emulatte Data…** before
 moving Emulatte to the Trash. Review the sizes and stop Android if asked.
-Cancel keeps the data. Removal affects every local instance for this Mac
-account. After Emulatte quits, drag the app to the Trash. Dragging the app
-alone cannot run the cleanup command.
+Cancel keeps the data. Clear **Android instances** to keep every instance,
+including folders set aside during recovery, their disks, logs, `Instance.json`
+records, update files and downloaded images with their signed installation
+records. These let Emulatte find the instances and finish setup after a
+reinstall. Select an instance again in **Android Runtime**. If you supplied
+your own engine, images or key, you may need to choose them again.
+
+Sizes count allocated blocks. Cloned disks may share some of those blocks.
+After Emulatte quits, drag the app to the Trash. Dragging the app alone cannot
+run the cleanup command.
 
 In this table, support means `~/Library/Application Support/Emulatte`. A
 launcher key is 32 lowercase hexadecimal characters. The preference domains
@@ -116,7 +111,8 @@ are `org.local.emulatte` and `org.local.emulatte.launcher.h<key>`.
 | The account's temporary folder | Delete Emulatte's marked `ap.XXXXXX` runtime folders, including control, vsock and optional console sockets, the boot public key and frame names. Delete leftover `emulatte-engine-`, `emulatte-key-` and `emulatte-diagnostics-` folders ending in a UUID. Keep unmarked and externally supplied runtime folders. |
 | Shared memory | Normal engine shutdown releases frame buffers named `/avo.<pid>.<display>.<generation>`. Emulatte also cleans up known names on engine exit. Removal never guesses names from old process IDs. |
 | Login and notifications | Turn off Open at Login and clear Emulatte notifications. macOS keeps its own background item history and permission records. |
-| Shared folder and exports | Leave the originals, received files, screenshots, movies, exported profiles and diagnostics archives where you saved them. The folder choice lasts for one session. Emulatte saves no bookmark or Keychain item. |
+| Left in place | Shared folder contents, exported game control layouts, saved screenshots and recordings, files saved from Android to a folder you chose, diagnostics archives and original image folders. The shared folder choice lasts for one session. Emulatte saves no bookmark or Keychain item. |
+| Files saved or shared inside Emulatte storage | For those choices Emulatte keeps hashes of overlapping paths in preferences. It skips those items during removal and lists them for review. Older versions did not mark exports. Move personal files out of app storage before removal if they could be mistaken for working files. |
 | `~/Library/Logs/DiagnosticReports` and the system log | Leave macOS crash reports and system logs alone. Emulatte reads reports for diagnostics and does not maintain a separate Library/Logs folder. |
 
 To do this by hand, stop Android, quit Emulatte and its launchers, then use

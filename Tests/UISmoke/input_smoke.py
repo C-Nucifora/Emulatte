@@ -490,6 +490,17 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
         wait(f"Dismissed {action} without opening Android System",
              lambda: not confirming() and json.loads(tool("state", manager))["titles"] == ["Applications"])
 
+    with measure("Cancel data removal"):
+        tool("command", manager, "Emulatte", "Remove All Emulatte Data…")
+
+        def removal_sheet():
+            return {"Stop Android", "Cancel"} <= set(json.loads(tool("buttons", manager)))
+
+        wait("Data removal asks to stop Android", removal_sheet)
+        tap(53)
+        wait("Escape dismissed data removal and left Android running",
+             lambda: not removal_sheet() and selected("Plum") and hid("focused", manager) == "yes")
+
     check_cancel("Uninstall")
     with measure("force stop"):
         check_cancel("Force Stop")
