@@ -1,6 +1,7 @@
 """The simulated engine's instances and updates, which the UI smoke test walks."""
 
 from contextlib import ExitStack, contextmanager
+import json
 import os
 from pathlib import Path
 import runpy
@@ -435,6 +436,135 @@ class InstanceLayoutTests(InstanceChanges, unittest.TestCase):
                                          "--avb-key", self.key)
             self.assertEqual((code, error), (1, "error: --runtime must not be the instance's folder, or a folder in it"))
         self.assertEqual(sorted(path.name for path in inside.iterdir()), [])
+
+    # Third review, finding 5
+    def test_confirmation_goes_by_what_the_engine_opened_not_by_a_new_manifest(self):
+        self.start(self.images(1001))
+        self.assertEqual(self.update(self.images(1002))[0], 0)
+        pending = self.state()
+        old = instances.disks(self.instance, int(pending["previous"]))
+        with self.running(self.images(1002)) as (send, _):
+            # During the run a restore replaces the old disks, and the manifest with one
+            # that has the replacement on its record.
+            old.rename(self.root / "away")
+            shutil.copytree(self.root / "away", old)
+            with (old / "userdata.img").open("r+b") as disk:
+                disk.write(b"another instance")
+            path = self.instance / instances.MANIFEST
+            manifest = json.loads(path.read_text())
+            manifest["inodes"][pending["previous"]] = old.stat().st_ino
+            path.write_text(json.dumps(manifest))
+            before = self.files(old)
+            try:
+                send("update-confirm " + pending["current"])
+            except ValueError as error:
+                refused = "error replaced: " in str(error)
+            else:
+                refused = False
+            self.assertEqual((self.files(old) == before, refused), (True, True))
+
+    # Third review, findings 2 and 3, as the simulator sees them
+    def test_nothing_goes_once_what_the_removal_rests_on_has_changed(self):
+        publish = instances.publish_retirement
+        for change in ("the release that stays moves", "a mark arrives"):
+            with self.subTest(change=change):
+                self.root = Path(tempfile.mkdtemp(prefix="late-", dir=self.root))
+                self.instance = self.root / "instance"
+                self.instance.mkdir(mode=0o700)
+                self.start(self.images(1001))
+                self.assertEqual(self.update(self.images(1002))[0], 0)
+                pending = self.state()
+                old, new = (instances.disks(self.instance, int(pending[key])) for key in ("previous", "current"))
+
+                def right_after(*arguments, **options):
+                    # The manifest gives the new disks up, and before they go:
+                    publish(*arguments, **options)
+                    if change == "a mark arrives":
+                        (new / "started").touch()
+                    else:
+                        old.rename(self.root / "away")
+
+                going = self.files(new)
+                with patch.object(instances, "publish_retirement", right_after):
+                    instances.revert(self.instance, self.key, if_unstarted=int(pending["current"]))
+                if change == "a mark arrives":
+                    self.assertEqual(self.files(new), going | {"started": b""})
+                    self.assertEqual(self.state(), dict(state="damaged", reason="leftover-disks"))
+                else:
+                    self.assertEqual(self.files(new), going)
+                    self.assertTrue((self.root / "away" / "userdata.img").is_file())
+
+    # Third review, finding 5
+    def test_an_update_that_ends_early_leaves_an_instance_that_starts(self):
+        save = instances.save
+        for publishes in (False, True):
+            with self.subTest(publishes=publishes):
+                self.root = Path(tempfile.mkdtemp(prefix="early-", dir=self.root))
+                self.instance = self.root / "instance"
+                self.instance.mkdir(mode=0o700)
+                self.start(self.images(1001))
+
+                def end_early(instance, manifest):
+                    # The process ends right before or right after the manifest that makes
+                    # the new release the current one.
+                    if manifest.get("previous"):
+                        if publishes:
+                            save(instance, manifest)
+                        raise KeyboardInterrupt
+                    save(instance, manifest)
+
+                with patch.object(instances, "save", end_early), self.assertRaises(KeyboardInterrupt):
+                    instances.update(self.instance, self.images(1002), self.key, "second")
+                state = self.state()
+                self.assertEqual((state["state"], state["current"]), ("pending", "2") if publishes else ("confirmed", "1"))
+                self.start(self.images(1002 if publishes else 1001))
+                # One update at a time: the one that got through waits to be confirmed.
+                self.assertEqual(self.update(self.images(1003))[0], 80 if publishes else 0)
+                names = sorted(path.name for path in self.instance.iterdir() if path.name.startswith("disks-"))
+                self.assertEqual(len(names), 2, names)
+                self.assertFalse([name for name in names if "partial" in name])
+
+    # Third review, finding 5
+    def test_the_manifest_is_layout_2_and_an_instance_is_taken_only_when_asked(self):
+        self.start(self.images(1001))
+        path = self.instance / instances.MANIFEST
+        new = json.loads(path.read_text())
+        self.assertEqual((new["layout"], new["folder"], new["inodes"]),
+                         (2, self.instance.stat().st_ino, {"1": (self.instance / "disks-1").stat().st_ino}))
+        older = {key: value for key, value in new.items() if key not in ("folder", "inodes")} | {"layout": 1}
+        # The older layout with one release: an operation that is refused leaves it, and one
+        # that goes ahead puts the folder on record.
+        path.write_text(json.dumps(older))
+        self.assertEqual(self.state()["state"], "confirmed")
+        self.assertEqual(self.update(self.images(1002), SMOKE_SPACE="no")[0], 80)
+        self.assertEqual(json.loads(path.read_text()), older)
+        self.assertEqual(self.update(self.images(1002))[0], 0)
+        pending = json.loads(path.read_text())
+        self.assertEqual((pending["layout"], sorted(pending["inodes"])), (2, ["1", "2"]))
+        # With an update that waits, nobody can say which folder is whose. Nor with a copy.
+        waiting = {key: value for key, value in pending.items() if key not in ("folder", "inodes")} | {"layout": 1}
+        path.write_text(json.dumps(waiting))
+        copy = self.root / "copy"
+        shutil.copytree(self.instance, copy)
+        (copy / instances.MANIFEST).write_text(json.dumps(pending))
+        copy.chmod(0o700)
+        for instance in (self.instance, copy):
+            before = self.files(instance)
+            code, lines, _ = self.engine("state", "--instance", instance)
+            self.assertEqual((code, lines), (0, ["state=damaged reason=replaced-disks"]))
+            for arguments in (("cuttlefish", self.images(1002), "--instance", instance, "--runtime", self.root / "run",
+                               "--avb-key", self.key),
+                              ("update", self.images(1003), "--instance", instance, "--avb-key", self.key),
+                              ("update", "--revert", "--instance", instance, "--avb-key", self.key)):
+                self.assertEqual(self.engine(*arguments)[::2], (81, "error: instance: replaced: simulated"))
+            self.assertEqual(self.files(instance), before)
+            # Somebody asks, and the engine takes the folders as they are.
+            code, lines, error = self.engine("adopt", "--instance", instance, "--avb-key", self.key)
+            self.assertEqual((code, error), (0, ""))
+            self.assertTrue(lines[-1].startswith("state=pending "), lines)
+            taken = json.loads((instance / instances.MANIFEST).read_text())
+            self.assertEqual((taken["layout"], taken["folder"]), (2, instance.stat().st_ino))
+        self.assertIn("instance-adopt", self.engine("--features")[1][0].split())
 
     def test_first_start_makes_a_confirmed_instance(self):
         self.assertEqual(self.state(), dict(state="none", clone="yes"))
@@ -1179,7 +1309,7 @@ class InstanceLayoutTests(InstanceChanges, unittest.TestCase):
         folder = next(self.instance.glob("disks-*"))
         os.truncate(folder / "userdata.img", 5)
         self.assertEqual(self.state()["reason"], "disks")
-        manifest.write_text(saved.replace('"layout": 1', '"layout": 2'))
+        manifest.write_text(saved.replace('"layout": 2', '"layout": 3'))
         self.assertEqual(self.state(), dict(state="new-layout"))
 
     def test_only_one_engine_or_update_holds_an_instance(self):

@@ -2985,10 +2985,10 @@ index 4957226e666f7f15671bbc8def959e5c168d1818..555033e6019c69d400852a607a323481
  
  pub fn line() -> String {
 diff --git a/engine/hvf/vmm/src/instance.rs b/engine/hvf/vmm/src/instance.rs
-index af0f81357744cb24040bf601b2196baad594a981..4412d4047fcdaf707110dff4b9725f3c4830925f 100644
+index d8241017d9454d874d8f0425000e42943ba3f330..82754d266bcb906d1ddc59254ba560eb3b056ec7 100644
 --- a/engine/hvf/vmm/src/instance.rs
 +++ b/engine/hvf/vmm/src/instance.rs
-@@ -1324,6 +1324,16 @@ impl Instance {
+@@ -1325,6 +1325,16 @@ impl Instance {
          self.number
      }
  
