@@ -11,7 +11,7 @@ struct LibraryView: View {
   @FocusState private var searchFocused: Bool
   @FocusState private var focusedApp: String?
   @AppStorage("groupLibraryByCategory") private var grouped = true
-  @State private var shownError: String?
+  @State private var shownError: LibraryFailure?
   @State private var showingError = false
 
   var body: some View {
@@ -107,19 +107,37 @@ struct LibraryView: View {
     .sheet(item: $model.appManagement.sheet) { selection in
       AppInfoSheet(selection: selection, model: model, session: session)
     }
-    .onChange(of: [session.error, model.error], initial: true) { updateAlert() }
+    .onChange(of: errors, initial: true) { updateAlert() }
     .onChange(of: showingError) { if !showingError { alertClosed() } }
-    .alert("Emulatte", isPresented: $showingError) {
-      Button("OK") {}
-    } message: {
-      Text(shownError ?? "")
+    .alert(shownError?.title ?? "", isPresented: $showingError, presenting: shownError) { failure in
+      switch failure.recovery {
+      case .page(let page) where model.page != page:
+        Button("Show \(page.rawValue)") { model.page = page }
+      case .system where session.hasControl:
+        Button("Show Android System", action: model.openSystem)
+      case .refresh where session.ready:
+        Button("Refresh Applications", action: model.refresh)
+      default: EmptyView()
+      }
+      Button("OK", role: .cancel) {}
+    } message: { failure in
+      Text(failure.message)
     }
+  }
+
+  private var runtimeFailure: LibraryFailure? {
+    session.error.map {
+      LibraryFailure("Android Runtime needs attention", $0, recovery: .page(.runtime))
+    }
+  }
+
+  private var errors: [LibraryFailure] {
+    [runtimeFailure, model.error].compactMap { $0 }
   }
 
   /// Shows one error at a time. The session's comes first, because a stopped engine
   /// is often the reason that an install or refresh failed too.
   private func updateAlert() {
-    let errors = [session.error, model.error].compactMap { $0 }
     if showingError {
       // The cause can go away by itself, such as a full disk that has room again.
       if let shownError, !errors.contains(shownError) { showingError = false }
@@ -130,7 +148,7 @@ struct LibraryView: View {
   }
 
   private func alertClosed() {
-    if session.error == shownError {
+    if runtimeFailure == shownError {
       session.error = nil
     } else if model.error == shownError {
       model.error = nil

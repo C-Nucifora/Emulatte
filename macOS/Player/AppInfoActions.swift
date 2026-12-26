@@ -31,9 +31,19 @@ extension LibraryModel {
     appManagement.sheet = .init(app: app, action: action, record: record)
   }
 
-  func reportAppError(_ failure: any Error) {
-    if case GuestAppError.unsupported = failure { appManagement.supported = false }
-    error = failure.localizedDescription
+  func reportAppError(_ failure: any Error, title: String) {
+    let recovery: LibraryFailure.Recovery?
+    switch failure {
+    case GuestAppError.unsupported:
+      appManagement.supported = false
+      recovery = .page(.runtime)
+    case GuestAppError.uninstallUnconfirmed, GuestError.transport, GuestError.unavailable:
+      recovery = .page(.runtime)
+    case GuestAppError.notInstalled: recovery = .refresh
+    case GuestError.locked: recovery = .system
+    default: recovery = nil
+    }
+    error = LibraryFailure(title, failure.localizedDescription, recovery: recovery)
     bringForward?()
   }
 
@@ -46,7 +56,7 @@ extension LibraryModel {
   func showAndroidPage(_ page: AndroidPage) {
     guard session.ready, let record = session.record, appManagement.supported else { return }
     do { try showSystem() } catch {
-      reportAppError(error)
+      reportAppError(error, title: "Couldn’t open Android System")
       return
     }
     let id = UUID()
@@ -66,7 +76,13 @@ extension LibraryModel {
           try await record.guest.requestClearData(package: package, display: 0)
         }
       } catch {
-        if !Task.isCancelled, session.record?.id == record.id { reportAppError(error) }
+        guard !Task.isCancelled, session.record?.id == record.id else { return }
+        let title = switch page {
+        case .settings: "Couldn’t open Android Settings"
+        case .app: "Couldn’t open app settings"
+        case .storage: "Couldn’t open storage settings"
+        }
+        reportAppError(error, title: title)
       }
     }
   }
@@ -80,7 +96,7 @@ extension LibraryModel {
     if uninstall {
       do { try showSystem() } catch {
         appManagement.sheet = nil
-        reportAppError(error)
+        reportAppError(error, title: "Couldn’t open Android System")
         return
       }
     }
@@ -119,7 +135,11 @@ extension LibraryModel {
         // A confirmation may have won the race with Cancel. Refresh in a fresh task.
         if session.ready { refresh() } else { appManagement.refreshOnResume = true }
       }
-      if let failure { reportAppError(failure) }
+      if let failure {
+        let label = selection.app.label
+        reportAppError(
+          failure, title: uninstall ? "Couldn’t uninstall \(label)" : "Couldn’t force stop \(label)")
+      }
       session.pauseIfIdle()
     }
   }
