@@ -3,6 +3,7 @@
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
 import io
 import json
+import socket
 from pathlib import Path
 import tempfile
 import threading
@@ -48,7 +49,7 @@ class LabTests(unittest.TestCase):
         self.assertFalse(self.sim.screens)
 
     def test_window_cases_refuse_an_older_image(self):
-        for case in ("window-port", "window-display"):
+        for case in lab.WINDOW_CASES:
             with self.assertRaisesRegex(ValueError, "lacks window-port"):
                 self.run_lab("cases", case)
         self.assertFalse(self.sim.screens)
@@ -57,6 +58,29 @@ class LabTests(unittest.TestCase):
         observed = []
         original = Service.serve
         request = self.sim.request
+        command = self.sim.command
+        streams = {}
+        leak = None
+
+        def panel(line):
+            old = self.sim.screens.get(1)
+            reply = command(line)
+            if line.startswith("display 1 ") and old:
+                if line.endswith(" off"):
+                    for op, peer in list(streams.items()):
+                        try:
+                            if op == leak:
+                                peer.reply(dict(event="stale"))
+                            peer.connection.shutdown(socket.SHUT_RDWR)
+                        except OSError:
+                            pass  # A one-shot check may already have closed the stream.
+                    streams.clear()
+                else:
+                    # The simulator normally replaces panels even on a resize.
+                    self.sim.screens[1].display = old.display
+                    streams["displays.watch"].reply(dict(event="displays",
+                                                        displays=[self.sim.screens[1].describe()]))
+            return reply
 
         def image(op, req):
             reply = request(op, req)
@@ -73,29 +97,55 @@ class LabTests(unittest.TestCase):
             req = peer.read()
             op = req["op"]
             observed.append((port, op, req.get("display"), req.get("port")))
-            if op == "list":
+            screen = self.sim.screens.get(port)
+            if screen and op in ("displays", "displays.watch"):
+                if op == "displays.watch":
+                    streams[op] = peer
+                peer.reply(dict(displays=[screen.describe()], event="displays"))
+                if op == "displays.watch":
+                    peer.rfile.read(1)
+            elif screen and op == "display.density" and req.get("display") == screen.display \
+                    and req.get("port") == port:
                 peer.reply(request(op, req))
-            elif op == "displays" or (op == "displays.watch" and port != 255):
-                rows = [row for row in self.sim.displays() if port in (255, row["port"])]
-                peer.reply(dict(displays=rows, event="displays"))
+            elif screen and op == "text.attach" and req.get("port") == port:
+                streams[op] = peer
+                peer.stream(req)
             else:
                 peer.reply(dict(ok=False, error="unknown operation"))
 
-        with patch.object(Service, "serve", serve), patch.object(self.sim, "request", image):
-            for case in ("window-port", "window-display"):
+        with patch.object(Service, "serve", serve), patch.object(self.sim, "request", image), \
+                patch.object(self.sim, "command", panel):
+            for case in lab.WINDOW_CASES:
                 rows = self.run_lab("cases", case)
                 self.assertEqual(rows[-1]["case"], case)
                 self.assertEqual(rows[-1]["event"], "complete")
-            self.assertFalse(self.sim.screens)
-            self.assertIn((255, "list", None, None), observed)
-            self.assertIn((255, "displays.watch", None, None), observed)
-            self.assertIn((1, "displays.watch", None, None), observed)
-            self.assertIn((1, "a11y.connect", None, None), observed)
-            for op in ("launch", "content.offer", "a11y.watch", "a11y.action"):
+                self.assertFalse(self.sim.screens)
+                result, = [r for r in rows if r.get("event") == case]
+                if case == "window-display":
+                    own = result["display"]
+                if case == "window-density":
+                    self.assertEqual(result["restored"], 320)
+                    self.assertEqual(result["density"], 300)
+                if case == "window-replug":
+                    self.assertTrue(result["display_closed"] and result["text_closed"])
+                    self.assertTrue(result["same_unique_id"])
+                    self.assertNotEqual(result["display"], result["replacement"])
+                    self.assertIn((1, "commit", 1), self.sim.text_operations)
+            for byte in (0, 16, 255):
+                self.assertIn((byte, "displays", None, None), observed)
+            for op in ("displays.watch", "a11y.connect", "list", "file.import"):
+                self.assertIn((1, op, None, None), observed)
+            for op in ("launch", "content.offer"):
+                self.assertIn((1, op, own, None), observed)
+            for op in ("a11y.watch", "a11y.action"):
                 self.assertIn((1, op, 0, None), observed)
             self.assertIn((1, "text.attach", None, 0), observed)
             self.assertIn((1, "display.density", 0, 1), observed)
-            self.assertIn((1, "display.density", rows[0]["display"]["id"], 0), observed)
+            self.assertIn((1, "display.density", own, 0), observed)
+            for leak in ("displays.watch", "text.attach"):
+                with self.assertRaisesRegex(ValueError, "sent more data"):
+                    self.run_lab("cases", "window-replug")
+                self.assertFalse(self.sim.screens)
             with patch("lab_window.denied", side_effect=ValueError("unexpected acceptance")):
                 with self.assertRaisesRegex(ValueError, "unexpected acceptance"):
                     self.run_lab("cases", "window-display")
