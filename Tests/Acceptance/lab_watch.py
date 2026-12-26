@@ -1,0 +1,137 @@
+"""A single grant owns the reader, the displayed node IDs and every action."""
+
+import json
+import re
+import socket
+import threading
+import time
+import uuid
+
+from accessibility import session, validate_snapshot, watch
+from launch import adb
+from protocol import receive, require
+
+
+def input_type(dump):
+    # Android 17 InputMethodService.dump. Ignore past editors in the manager's history.
+    state = re.search(r"(?m)^\s*mInputStarted=(true|false)\b", dump)
+    require(state, "No keyboard state in dumpsys input_method")
+    if state[1] == "false":
+        return None
+    current = re.search(r"(?m)^\s*mInputEditorInfo:\s*\n\s*inputType=(0x[\da-fA-F]+)\b",
+                        dump[state.end():])
+    require(current, "No current keyboard input type")
+    return current[1]
+
+
+class Watch:
+    def __init__(self, guest, args, emit):
+        self.guest, self.args, self.emit = guest, args, emit
+        self.grant = str(uuid.uuid4())
+        self.changed = threading.Condition()
+        self.error = None
+        self.seq = 0
+        self.nodes = {}
+        self.focus = None
+        self.first_field = None
+
+    def run(self, stack, commands):
+        status = self.guest.call("a11y.status")
+        session(stack, self.guest, self.grant, status)
+        sock, stream = watch(stack, self.guest, self.args.display, self.grant)
+        if not self.args.interactive:
+            if not self.args.once:
+                sock.settimeout(None)
+            self.read(stream)
+            return
+
+        # Continue draining the watch while the operator types or an action waits for focus.
+        sock.settimeout(None)
+        reader = threading.Thread(target=self.listen, args=(stream,))
+        reader.start()
+        try:
+            self.wait_for(lambda: self.seq > 0)
+            for line in commands:
+                if line.strip():
+                    self.command(json.loads(line))
+        finally:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            reader.join()
+
+    def wait_for(self, predicate):
+        with self.changed:
+            ready = self.changed.wait_for(lambda: self.error or predicate(), self.args.timeout)
+            if self.error:
+                raise self.error
+            if not ready:
+                raise TimeoutError("No matching snapshot")
+
+    def listen(self, stream):
+        try:
+            self.read(stream)
+        except Exception as error:
+            with self.changed:
+                self.error = error
+                self.changed.notify_all()
+
+    def read(self, stream):
+        while True:
+            reply = receive(stream)
+            received = time.time_ns()
+            event = reply["event"]
+            if event == "announce":
+                continue
+            with self.changed:
+                if event == "locked":
+                    self.nodes, self.focus = {}, None
+                    self.emit(event=event, received_ns=received)
+                    self.changed.notify_all()
+                    continue
+                require(event == "snapshot", "Accessibility watch ended")
+                self.seq, self.nodes, self.focus, _ = validate_snapshot(reply, self.seq)
+                if self.args.command == "field":
+                    # Show enough structure to select a field without recording other text.
+                    keys = ("id", "role", "bounds", "focused", "password")
+                    reply = dict(reply, nodes=[{k: n[k] for k in keys if k in n}
+                                               for n in self.nodes.values()])
+                self.emit(received_ns=received, **reply)
+                self.changed.notify_all()
+                if self.args.once:
+                    return
+
+    def command(self, request):
+        require(isinstance(request, dict), "Expected one JSON object per line")
+        node = request.get("node")
+        with self.changed:
+            if self.error:
+                raise self.error
+            require(type(node) is int and node in self.nodes, "Missing or stale node")
+        if "phase" in request:
+            self.sample(request["phase"], node)
+            return
+        require("action" in request and request.keys() <= {"node", "action", "selection", "text"},
+                "Expected an action for a node on this watch")
+        self.guest.call("a11y.action", display=self.args.display, grant=self.grant, **request)
+        self.emit(event="action", node=node)
+
+    def sample(self, phase, node):
+        require(self.args.command == "field", "Use field mode to record samples")
+        require(phase in ("hidden-focused", "hidden-unfocused", "revealed-focused",
+                          "revealed-unfocused", "hidden-again"), "Unknown field phase")
+        with self.changed:
+            seq = self.seq
+        kind = input_type(adb(self.args, "shell", "dumpsys", "input_method"))
+        with self.changed:
+            require(not self.error and self.seq == seq and node in self.nodes,
+                    "The tree changed during dumpsys. Repeat the sample.")
+            field = self.nodes[node]
+            require(field["role"] in ("textField", "textArea"), "Select a field")
+            if phase != "hidden-again":
+                require((node == self.focus) == phase.endswith("-focused"), "Unexpected focus")
+            if self.first_field is None:
+                self.first_field = node
+            self.emit(event="sample", phase=phase, seq=seq, node=field, focus=self.focus,
+                      same_id=node == self.first_field, inputType=kind)

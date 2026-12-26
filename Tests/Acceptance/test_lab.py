@@ -5,6 +5,7 @@ import io
 import json
 from pathlib import Path
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -18,6 +19,9 @@ class LabTests(unittest.TestCase):
         self.addCleanup(stack.close)
         self.root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         self.sim = stack.enter_context(Simulator(self.root, primary=True))
+        self.props = {"ro.debuggable": "1", "ro.build.type": "userdebug",
+                      "ro.build.fingerprint": "lab"}
+        stack.enter_context(patch("lab.adb", side_effect=lambda *args: self.props[args[-1]]))
 
     def run_lab(self, *args):
         output = io.StringIO()
@@ -61,7 +65,8 @@ class LabTests(unittest.TestCase):
 
         with patch.object(self.sim, "request", side_effect=release):
             for args in (("displays",), ("create", 1, 720, 1280, 60), ("remove", 1, 8),
-                         ("launch", 0, "app"), ("log",)):
+                         ("launch", 0, "app"), ("log",), ("watch", 0, "--allow-accessibility"),
+                         ("field", 0, "--allow-accessibility")):
                 with self.subTest(args=args), self.assertRaisesRegex(ValueError, "development"):
                     self.run_lab(*args)
         self.assertEqual(set(self.sim.operations), {"image.info"})
@@ -92,3 +97,65 @@ class LabTests(unittest.TestCase):
 
     def advance(self, seconds):
         self.now += seconds
+
+    def test_watch_and_action_share_the_live_grant(self):
+        with patch("sys.stdin", io.StringIO('{"node":2,"action":"focus"}\n')):
+            rows = self.run_lab("watch", 0, "--interactive", "--allow-accessibility")
+        self.assertEqual([r["event"] for r in rows], ["snapshot", "action"])
+        self.assertIn("received_ns", rows[0])
+        self.assertEqual(self.sim.operations[-4:],
+                         ["a11y.status", "a11y.connect", "a11y.watch", "a11y.action"])
+
+    def test_watch_needs_permission_and_refuses_revoked_grants(self):
+        with self.assertRaisesRegex(ValueError, "permission"):
+            self.run_lab("watch", 0, "--once")
+        self.assertNotIn("a11y.status", self.sim.operations)
+        self.sim.faults.add("revoked")
+        with self.assertRaises(lab.Unavailable):
+            self.run_lab("watch", 0, "--once", "--allow-accessibility")
+        self.assertNotIn("a11y.connect", self.sim.operations)
+
+    def test_samples_use_the_current_editor_and_only_the_selected_field(self):
+        screen = self.run_lab("create", 1, 720, 1280, 60)[0]["display"]
+        self.sim.screens[1].editor = True
+        self.sim.screens[1].text = "synthetic"
+        dump = ("history: inputType=0x81\n  mInputStarted=true mInputViewStarted=true\n"
+                "  mInputEditorInfo:\n    inputType=0x91 imeOptions=0\n  hintText=private")
+        with patch("lab_watch.adb", return_value=dump), patch("sys.stdin", io.StringIO(
+                '{"phase":"revealed-focused","node":2}\n')):
+            rows = self.run_lab("--adb", "test", "field", screen["id"], "--allow-accessibility")
+        self.assertNotIn("synthetic", str(rows[0]))
+        self.assertEqual(rows[1]["node"]["value"], "synthetic")
+        self.assertEqual(rows[1]["inputType"], "0x91")
+        self.assertTrue(rows[1]["same_id"])
+        self.assertNotIn("private", str(rows))
+
+    def test_watch_keeps_sequence_across_lock_and_drops_old_nodes(self):
+        def commands():
+            self.sim.emit("a11y.watch", event="locked")
+            with self.sim.lock:
+                peer, = self.sim.watchers["a11y.watch"]
+                self.sim.tree(peer)
+            if not received.wait(2):
+                self.fail("No second snapshot")
+            yield '{"node":2,"action":"focus"}'
+
+        received = threading.Event()
+        emit = lab.emit
+
+        def observe(**row):
+            emit(**row)
+            if row.get("seq") == 2:
+                received.set()
+
+        with patch("sys.stdin", commands()), patch.object(lab, "emit", observe):
+            rows = self.run_lab("watch", 0, "--interactive", "--allow-accessibility")
+        self.assertEqual([r["seq"] for r in rows if "seq" in r], [1, 2])
+        self.assertIn("locked", [r["event"] for r in rows])
+
+    def test_no_adb_observation_from_a_release_or_mismatched_build(self):
+        for key in self.props:
+            with patch.dict(self.props, {key: "other"}):
+                with self.assertRaisesRegex(ValueError, "same debuggable"):
+                    self.run_lab("--adb", "test", "field", 0, "--allow-accessibility")
+        self.assertNotIn("a11y.connect", self.sim.operations)

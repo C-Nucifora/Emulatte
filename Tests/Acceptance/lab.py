@@ -9,6 +9,8 @@ import subprocess
 import sys
 import time
 
+from accessibility import accessibility_option
+from lab_watch import Watch
 from device_common import checked_reply
 from device_suite import displays
 from frames import Unavailable
@@ -131,6 +133,16 @@ def parse_args(argv):
     launch.add_argument("display", type=int)
     launch.add_argument("package")
     launch.add_argument("activity", nargs="?")
+    for name in ("watch", "field"):
+        watch = commands.add_parser(name)
+        watch.add_argument("display", type=int)
+        accessibility_option(watch)
+        if name == "watch":
+            mode = watch.add_mutually_exclusive_group()
+            mode.add_argument("--once", action="store_true")
+            mode.add_argument("--interactive", action="store_true")
+        else:
+            watch.set_defaults(once=False, interactive=True)
     log = commands.add_parser("log")
     log.add_argument("--check", choices=("completed", "interrupted"))
     args = parser.parse_args(argv)
@@ -151,6 +163,10 @@ def main(argv=None):
             lab.launch(args)
         elif args.command == "log":
             log_check(lab.guest, args.check)
+        elif args.command in ("watch", "field"):
+            require(args.allow_accessibility, "Confirm permission with --allow-accessibility")
+            require(args.command != "field" or args.adb, "Field samples need --adb SERIAL")
+            Watch(lab.guest, args, emit).run(stack, sys.stdin)
 
 
 if __name__ == "__main__":

@@ -313,7 +313,7 @@ class Android:
             return {}
         if op == "image.info":
             return dict(image=dict(revision="test", features=["vdm"] if self.vdm else [],
-                                   payloadSHA256="", stockBuild="", fingerprint="",
+                                   payloadSHA256="", stockBuild="", fingerprint="lab",
                                    release="17", sdk="37", type="userdebug", securityPatch=""))
         if op == "icon":
             if not self.icons:

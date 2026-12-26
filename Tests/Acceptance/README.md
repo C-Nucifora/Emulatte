@@ -33,6 +33,67 @@ for the form checks. Normal RPCs use the device suite's 10 second timeout,
 adjustable with `--timeout` before the command. A display stays attached
 until you remove it. If creation times out, run `lab displays` to check.
 
+### Accessibility stream and field samples
+
+Confirm permission only for this disposable instance while VoiceOver or Switch
+Control is active. A watch can include protected windows. The guest must show
+an unrevoked revision. Use a private directory, restrict the files to your
+account and delete the captures when done. A snapshot can include a revealed
+password the bridge failed to recognise.
+
+```sh
+umask 077
+LAB_DIR=$(mktemp -d)
+lab watch "$DISPLAY_ID" --allow-accessibility --once
+lab watch "$DISPLAY_ID" --allow-accessibility --interactive | tee "$LAB_DIR/watch.jsonl"
+```
+
+The second command accepts one JSON object per input line until EOF. Use
+IDs from that live watch. For example, `{"node":12,"action":"focus"}` focuses
+node 12 and `{"node":18,"action":"click"}` clicks node 18. Use the guest's
+[action names and arguments](../../Android/GuestService/README.md#accessibility).
+The client supplies the current grant and display. Omit `--interactive` to
+stream without commands until interrupted. Each snapshot has the host's
+Unix receipt timestamp in nanoseconds in `received_ns`. A lock clears the
+action targets. A disconnect ends the watch.
+
+#### Case 1. Reveal and hide
+
+Open the synthetic form, then run the command below once each for a native
+field, a Compose field and a Chromium field. Repeat with the password already
+revealed and focused before opening the watch. Inspect the first snapshot's
+`focus` and every node that reports `focused`. The page and its input can both
+claim focus.
+
+```sh
+lab --adb "$SERIAL" field "$DISPLAY_ID" --allow-accessibility | tee "$LAB_DIR/field.jsonl"
+```
+
+Field mode prints ID, role, bounds and flags for the tree. Only an explicit
+sample prints the complete selected node. Replace 12, 14 and 18 below with the
+password, next field and reveal control in this watch. Wait for the expected
+snapshot or visible state after each action. A reveal can leave the wire
+snapshot unchanged. If the app recreates the field, use its new ID.
+
+```jsonl
+{"node":12,"action":"focus"}
+{"node":12,"phase":"hidden-focused"}
+{"node":14,"action":"focus"}
+{"node":12,"phase":"hidden-unfocused"}
+{"node":18,"action":"click"}
+{"node":12,"phase":"revealed-unfocused"}
+{"node":12,"action":"focus"}
+{"node":12,"phase":"revealed-focused"}
+{"node":18,"action":"click"}
+{"node":12,"phase":"hidden-again"}
+```
+
+`same_id` compares with the first sample in this session. `inputType` is the
+current **keyboard** editor from `dumpsys input_method`, possibly the next
+field, or null when idle. The dump and its history are never saved. Check
+the entire sampled node for the synthetic value and compare its masked value
+and password flag through reveal, focus loss and hide. End with Ctrl-D.
+
 ### Log request and retry checks
 
 Keep both machines awake and unlocked. Start each case outside the previous
