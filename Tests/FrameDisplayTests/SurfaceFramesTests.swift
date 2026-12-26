@@ -281,10 +281,13 @@ struct SurfaceFramesTests {
     let resized = try pool(surfaceOffer(generation: 2), log)
     let rebooted = try pool(surfaceOffer(), log)
     let old = EngineSurfaceFrame(id: first.id, sequence: 99, slot: 1)
+    var installed = 0
+    view.onLayoutInstalled = { installed += 1 }
     view.install(first)
     view.signalNewFrame(old)
     #expect(first.hasFrame)
     view.install(resized)
+    #expect(installed == 2)
     #expect(log.commands == [.release(old)])
     view.install(rebooted)
     view.fallback(from: resized.id)
