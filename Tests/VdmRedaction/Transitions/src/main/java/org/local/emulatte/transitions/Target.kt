@@ -68,6 +68,10 @@ class Target : ComponentActivity() {
     private lateinit var backdrop: FrameLayout
     private var cycle = 0
     private var active = false
+    private fun trace(step: String) {
+        Log.i("EmulatteCapture", "ns=${System.nanoTime()} source=fixture step=$step")
+    }
+
     private val commands = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             val scene = intent.getStringExtra("scene") ?: return
@@ -79,17 +83,22 @@ class Target : ComponentActivity() {
             journal.writeText("")
             cycle = 0
             when (scene) {
-                "control" -> backdrop.addView(object : View(context) {
-                    private val palette = colours.values + listOf("#8b2dc3", "#18c9ed")
-                    private val paint = Paint()
-                    override fun onDraw(canvas: Canvas) {
-                        palette.forEachIndexed { i, value ->
-                            paint.color = Color.parseColor(value)
-                            val step = width.toFloat() / palette.size
-                            canvas.drawRect(i * step, height / 3f, (i + 1) * step, height * 2f / 3, paint)
+                "control" -> {
+                    trace("control_received")
+                    backdrop.addView(object : View(context) {
+                        private val palette = colours.values + listOf("#8b2dc3", "#18c9ed")
+                        private val paint = Paint()
+                        override fun onDraw(canvas: Canvas) {
+                            palette.forEachIndexed { i, value ->
+                                paint.color = Color.parseColor(value)
+                                val step = width.toFloat() / palette.size
+                                canvas.drawRect(i * step, height / 3f, (i + 1) * step, height * 2f / 3, paint)
+                            }
                         }
-                    }
-                })
+                    })
+                    trace("palette_added")
+                    backdrop.viewTreeObserver.registerFrameCommitCallback { trace("palette_committed") }
+                }
                 "inline" -> {
                     // Commit a clear panel first. Its window and surface survive all cycles.
                     val panel = openPanel(scene)
@@ -121,6 +130,7 @@ class Target : ComponentActivity() {
         editor.requestFocus()
         registerReceiver(commands, IntentFilter("$packageName.RUN"), "android.permission.DUMP",
             null, Context.RECEIVER_EXPORTED)
+        trace("target_ready")
     }
 
     private fun log(scene: String, action: String) {

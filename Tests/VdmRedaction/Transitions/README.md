@@ -9,7 +9,7 @@ The draft lacks app-issued connections and a Mac consent prompt. Keep product ca
 
 Use the [repacker prerequisites](../../../Android/Image/remix/README.md#build-on-linux).
 Run the first block from the repository root at **work/capture-mirror-guest-2**,
-commit `b4bea8ace747666890d3c375ccebb32ea08c0063`. Keep the same private output directory
+commit `6f1259c3e2bb8e374e6a9f2070e0817cf6bb4bc3`. Keep the same private output directory
 for both checkouts.
 
 ```sh
@@ -79,12 +79,108 @@ switch `null`. The runner enables the switch, checks that display 0 is refused a
 removes the switch on exit. It uses engine ports 1 and 2 by default. Pass `--port`
 and `--other` to choose two free ports.
 
-## Run
+## Diagnose startup
+
+Run this first. The command opens one ordinary guest stream on a green window,
+then asks the fixture to draw all eight colours. It keeps the user, switch and
+display 0 refusal checks. It skips performance sampling and the seven longer
+runs. Expect 5–20 seconds on a responsive VM. The runner allows 90 seconds
+plus 25 seconds for cleanup. The guest's five-second startup deadline still
+covers the probe, mirror creation and first output image together.
 
 ```sh
 run_redaction_lab() {
     python3 -B Tests/VdmRedaction/transitions.py "$RUNTIME" --adb "$ANDROID_SERIAL" "$@"
 }
+run_redaction_lab --output "$results/diagnose" --cases diagnose
+```
+
+Expect `PASS control`, all eight colours together, `last_guest=first_frame_sent`
+and `last_host=stream_stopped`. Stop on failure. Keep the printed line,
+`$results/diagnose/control/capture.log` and `control/frames.jsonl`, even if empty.
+For example, a failure waiting for the panel to turn black could print this
+shortened line.
+
+```text
+FAIL control Android could not verify a protected display mirror. last_guest=mirror_checked last_fixture=target_ready last_host=requesting_stream after=mirror_checked reason=startup_deadline samples=2
+```
+
+Each case saves a fresh `capture.log`. The runner brackets the Android main
+buffer with unique markers and reads only `EmulatteCapture` records. It leaves
+logcat intact. Guest and fixture `ns` values use Android System.nanoTime().
+Host `ns` values use the Mac monotonic clock. Compare intervals on the same
+clock. Log delivery can interleave the two. Each `sample` gives the private
+probe image timestamp, stage and RGB regions for one acquired image. Android
+can coalesce frames. `mixed` means at least two RGB values in a region.
+The log excludes source pixels and session tokens. Return the filtered file
+instead of a full system log.
+
+| Last step or evidence | Where to look |
+| --- | --- |
+| No guest steps | Check host display creation, fixture launch and live green, then the socket, guest build and logcat. A missing trace fails diagnose even if the scanner passes. |
+| `switch_off`, `policy_denied` or a failure before `config_checked` | Check the setting, permissions, sharing state, source identity, Android feature flag and runtime builder readback. Read the specific reason or exception type and location. |
+| `private_display_created`, `background_shown` or `panel_shown` | Check presentation and popup creation. Zero samples means no usable private image. Expect green sides (00ff00), a blue edge (0000ff) and a yellow centre (ffff00). |
+| `sensitivity_set` or `marker_hidden` | The next qualifying image must have a yellow edge and centre. An old blue edge cannot advance the check. |
+| `fresh_yellow` or `mirror_created` | Check creation, output flags and source revalidation. The new mirror deliberately has `surface=false`. |
+| `mirror_checked` | Look for green sides and a black centre (000000). Compare the last sample stage and timestamp with mirror creation. A last sample from before creation means no later image was observed. |
+| `panel_black` through `surface_attached` | The private check passed. Inspect probe release, output reader setup and first output delivery. |
+| `first_output_image` through `first_frame_sent` | Check image layout, source checks, ready reply and socket delivery. An empty frames file alone identifies none of the earlier stages. |
+| `mirror_clear` or `palette_requested` on the host | Check fixture receipt, palette addition, frame commit when available, then RGB conversion and the eight-colour scan. |
+
+## What session 7 established
+
+The live engine display worked. The B7 error was a guest startup rejection
+before the ready reply. The following is a ranked reading, pending a trace.
+
+1. Check private probe setup and colour matching first. The 128×128 private
+   display, Presentation, separate popup and two exact yellow patterns were
+   new. A feature or reflection failure can stop setup even earlier.
+   [Presentation selects the private type][private] and [WindowManager accepts
+   it on a private display][permission]. Missing a public presentation flag
+   alone would not explain a rejection.
+2. Check whether the panel goes black with the real mirror detached. AOSP
+   android-17.0.0_r2 [reports a surface-less display as OFF][off], but
+   [sets the protection bit][bit] and [sends the add event][add] on creation.
+   [The protection listener][listener] acts on addition, ignores change and
+   has no surface check. [The view setter][sensitivity] depends on visibility
+   and a feature flag, and [the service can reject an unknown token][token].
+   A yellow timeout here would localize the failure without proving a surface
+   is required. If attachment is necessary, the first frame could precede
+   protection. Keep capture off. This build still waits for black before attaching.
+3. A failed output check or no first image after attachment can give the same
+   reply. Sessions 5 and 6 used [the independent helper][helper] with the
+   reader attached at creation and no private probe. The 15 clean app runs in
+   session 5 and a yellow first frame on display 0 in session 6 do not verify
+   this startup sequence.
+4. The switch normally gives `refused` when off. A locked user gets `locked`.
+   The control uses the same `capture.frames` path as other cases and
+   [requests the bars only after a clear frame][bars].
+5. [B7 cleanup][cleanup] force-stopped all three fixtures after every attempt.
+   Mirror never participated in the control. This version stops only Transitions
+   after the control. [ActivityManager reports the sender][sender] and
+   [logs no receiver or Binder interface][binder]. Code 9, flags 1 and error
+   −32 indicate a failed one-way call to a dead peer. They cannot identify
+   the helper or display as its destination.
+
+[private]: https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/app/Presentation.java#253
+[permission]: https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/wm/PresentationController.java#102
+[off]: https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/display/VirtualDisplayAdapter.java#702
+[bit]: https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/display/DisplayManagerService.java#2504
+[add]: https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/display/DisplayManagerService.java#2751
+[listener]: https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/SensitiveContentProtectionManagerService.java#231
+[sensitivity]: https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/view/View.java#10924
+[token]: https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/SensitiveContentProtectionManagerService.java#710
+[sender]: https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/am/ActivityManagerService.java#21891
+[binder]: https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/am/CachedAppOptimizer.java#3330
+[helper]: ../Mirror/src/org/local/emulatte/mirror/Capture.java#L162
+[bars]: https://github.com/C-Nucifora/Emulatte/blob/9952a7dcfb6caae74220f12ad74d0655516dcfc2/Tests/VdmRedaction/transitions.py#L98-L108
+[cleanup]: https://github.com/C-Nucifora/Emulatte/blob/9952a7dcfb6caae74220f12ad74d0655516dcfc2/Tests/VdmRedaction/transitions.py#L458-L462
+
+## Run the seven checks
+
+Use the function defined above. Run the commands separately.
+
+```sh
 run_redaction_lab --output "$results/stream" --cases stream stale stall --seconds 15 --stall-seconds 6
 run_redaction_lab --output "$results/fields"
 run_redaction_lab --output "$results/overlap" --cases overlap projection

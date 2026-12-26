@@ -7,12 +7,14 @@ from pathlib import Path
 import struct
 import sys
 import tempfile
+import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
 LAB = Path(__file__).resolve().parents[1] / "VdmRedaction"
 with patch.object(sys, "path", [str(LAB), *sys.path]):
+    import capture_log
     import transitions
     from capture_stream import Capture, memory, read_frame
     from transition_report import COLOURS, GREEN, Frame, analyse, contains, coverage_ok, scan, startup_sample
@@ -291,21 +293,97 @@ class Transitions(unittest.TestCase):
         with self.assertRaises(ValueError):
             memory("No process found")
 
-    @patch("builtins.print")
-    def test_failed_control_stops_before_requested_cases(self, output):
-        with tempfile.TemporaryDirectory() as directory:
-            args = SimpleNamespace(runtime=Path(directory), adb="lab", timeout=1, port=1,
-                                   output=Path(directory) / "out", cases=["startup"])
-            lab = transitions.Lab(args)
-            with patch.object(lab, "shell", side_effect=["1", "0", "null", "", "1",
-                                                        "", "", "", "", "null"]), \
-                    patch.object(lab, "row", return_value=ROW), patch.object(lab, "component"), \
-                    patch.object(lab, "await_colour"), patch.object(lab, "denied", return_value="refused"), \
-                    patch.object(transitions, "Engine"), patch.object(transitions, "performance"), \
-                    patch.object(transitions.mirror, "engine_display", return_value=nullcontext(9)), \
-                    patch.object(lab, "check", side_effect=ValueError("colour shifted")) as check:
-                self.assertEqual(lab.run(), 1)
-                self.assertEqual([call.args[0] for call in check.call_args_list], ["control"])
+    def test_probe_log_keeps_only_this_attempt_and_the_last_sample(self):
+        log = capture_log.CaptureLog()
+        log.file = io.StringIO()
+        finished = threading.Event()
+        log.read(io.StringIO("""ns=10 source=guest step=first_frame_sent
+start
+ns=11 source=fixture step=target_ready
+unrelated log entry
+ns=12 source=guest step=accepted display=3
+ns=13 source=guest sample=1 image_ns=12 stage=INITIAL left=00ff00 edge=0000ff centre=ffff00 right=00ff00
+ns=14 source=guest step=sensitivity_set
+ns=15 source=guest sample=2 image_ns=14 stage=SENSITIVE left=00ff00 edge=ffff00 centre=ffff00 right=00ff00
+ns=16 source=guest step=mirror_created surface=false id=5 flags=0 state=1
+ns=17 source=guest step=mirror_checked
+ns=18 source=guest failed after=mirror_checked reason=startup_deadline samples=2 type=RequestException
+start-end
+ns=19 source=guest step=panel_black
+"""), "start", finished)
+        self.assertTrue(finished.is_set())
+        self.assertFalse(log.complete())
+        self.assertIn("last_guest=mirror_checked last_fixture=target_ready", log.summary())
+        self.assertIn("reason=startup_deadline samples=2", log.summary())
+        self.assertIn("sample=2 image_ns=14", log.summary())
+        self.assertEqual(len(log.file.getvalue().splitlines()), 8)
+        self.assertNotIn("unrelated", log.file.getvalue())
+        self.assertIn("sample=1", log.file.getvalue())
+
+    def run_control(self, directory, cases, events, failure=None):
+        args = SimpleNamespace(runtime=Path(directory), adb="lab", timeout=1, port=1,
+                               output=Path(directory) / "out", cases=cases)
+        lab = transitions.Lab(args)
+        with patch.object(lab, "shell", side_effect=["1", "0", "null", "", "1",
+                                                    "", "", "", "", "null"]) as shell, \
+                patch.object(lab, "row", return_value=ROW), patch.object(lab, "component"), \
+                patch.object(lab, "await_colour"), patch.object(lab, "denied", return_value="refused"), \
+                patch.object(transitions, "Engine"), patch.object(transitions, "performance") as performance, \
+                patch.object(transitions.mirror, "engine_display", return_value=nullcontext(9)), \
+                patch.object(capture_log.uuid, "uuid4", return_value=SimpleNamespace(hex="test")), \
+                patch.object(capture_log.subprocess, "Popen") as popen, \
+                patch.object(lab, "control", side_effect=failure, return_value=dict(exposed_frames=0)) as control:
+            process = popen.return_value.__enter__.return_value
+            process.stdout = io.StringIO("capture-test\n" + events + "capture-test-end\n")
+            code = lab.run()
+            control.assert_called_once_with(args.output / "control")
+            performance.assert_not_called()
+            process.terminate.assert_called_once()
+            self.assertEqual(shell.call_args_list[-3].args[-1], transitions.APP)
+            self.assertEqual(shell.call_args_list[-2].args, ("settings", "delete", "global", transitions.SWITCH))
+            return code
+
+    def test_failed_control_stops_before_requested_cases(self):
+        events = """ns=11 source=fixture step=target_ready
+ns=12 source=guest step=panel_shown showing=true
+ns=13 source=guest failed after=panel_shown reason=startup_deadline samples=0
+"""
+        with tempfile.TemporaryDirectory() as directory, patch("sys.stdout", new_callable=io.StringIO) as output:
+            error = transitions.Rejected(dict(error="Android could not verify a protected display mirror."))
+            self.assertEqual(self.run_control(directory, ["startup"], events, error), 1)
+            self.assertIn("FAIL control Android could not verify", output.getvalue())
+            self.assertIn("last_guest=panel_shown last_fixture=target_ready last_host=live_green", output.getvalue())
+            self.assertIn("reason=startup_deadline samples=0", output.getvalue())
+            self.assertFalse((Path(directory) / "out" / "startup").exists())
+
+    @patch("sys.stdout", new_callable=io.StringIO)
+    def test_diagnose_runs_one_control_and_requires_a_trace(self, output):
+        events = """ns=11 source=fixture step=target_ready
+ns=12 source=guest sample=3 image_ns=11 stage=MIRROR left=00ff00 edge=000000 centre=000000 right=00ff00
+ns=13 source=guest step=panel_black
+ns=14 source=guest step=surface_attached
+ns=15 source=guest step=first_frame_sent
+ns=16 source=fixture step=palette_committed
+"""
+        for lines, expected in ((events, 0), ("", 1)):
+            with tempfile.TemporaryDirectory() as directory:
+                self.assertEqual(self.run_control(directory, ["diagnose"], lines), expected)
+                folder = Path(directory) / "out"
+                self.assertEqual(list(folder.iterdir()), [folder / "control"])
+                log = (folder / "control" / "capture.log").read_text()
+                self.assertIn("source=host step=live_green", log)
+                self.assertNotIn("capture-test", log)
+
+    def test_diagnose_alone_has_a_deadline(self):
+        argv = ["transitions", "/runtime", "--adb", "lab", "--output", "/out", "--cases", "diagnose"]
+        with patch.object(sys, "argv", argv), patch.object(capture_log.signal, "alarm") as alarm, \
+                patch.object(transitions.Lab, "run", return_value=0) as run, patch("sys.stderr", io.StringIO()):
+            self.assertEqual(transitions.main(), 0)
+            self.assertEqual([call.args[0] for call in alarm.call_args_list], [90, 0])
+            argv.append("startup")
+            with self.assertRaises(SystemExit):
+                transitions.main()
+            run.assert_called_once()
 
     def test_switch_removed_on_preflight_failure(self):
         args = SimpleNamespace(runtime=Path("/missing"), adb="lab", timeout=1,

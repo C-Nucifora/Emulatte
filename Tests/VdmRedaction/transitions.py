@@ -2,7 +2,7 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, nullcontext
 import json
 from pathlib import Path
 import statistics
@@ -11,6 +11,7 @@ import sys
 import time
 
 import mirror
+from capture_log import CaptureLog, DiagnosisTimeout, diagnosis_deadline
 from capture_stream import Capture, performance
 from protocol import Engine, Guest, Rejected, require
 from transition_report import COLOURS, GREEN, MARGIN_NS, SCENES, analyse, coverage_ok, startup_sample
@@ -59,6 +60,7 @@ class Lab(mirror.Lab):
         super().__init__(args)
         self.guest = Guest(args.runtime, args.timeout)
         self.timeout = args.timeout
+        self.trace = CaptureLog()
 
     def row(self, port):
         return next((row for row in self.guest.call("displays")["displays"]
@@ -97,15 +99,20 @@ class Lab(mirror.Lab):
 
     def control(self, folder):
         capture = self.capture(folder)
+        self.trace.host("requesting_stream")
         with capture.running():
+            self.trace.host("first_frame_received")
             capture.wait(lambda: capture.frames[-1].region == "clear")
-            self.sampling.set()
+            self.trace.host("mirror_clear")
             self.begin("control")
+            self.trace.host("palette_requested")
             try:
                 capture.wait(lambda: any(frame.hits == tuple(COLOURS) for frame in capture.frames))
             except TimeoutError as error:
                 seen = sorted({hit for frame in capture.frames for hit in frame.hits})
                 raise ValueError(f"Expected all colours together, saw {seen}") from error
+            self.trace.host("palette_detected")
+        self.trace.host("stream_stopped")
         # These hits are intentional. Keep them separate from the exposure count.
         return dict(detected=sorted(COLOURS), exposed_frames=0)
 
@@ -341,8 +348,6 @@ class Lab(mirror.Lab):
                     "Frame four completed despite the pause. Mid-frame lock is unverified")
 
     def check(self, name, engine, folder):
-        if name == "control":
-            return self.control(folder)
         if name == "startup":
             return self.startup(engine, folder)
         if name in ("overlap", "projection"):
@@ -414,6 +419,18 @@ class Lab(mirror.Lab):
                 "Need moving live video and corresponding mirror frames")
         return dict(video_frames=len(frames), valid=all(f.region in ("video", "black") for f in frames))
 
+    def measure(self, name, engine, folder):
+        if name == "control":
+            return self.control(folder)
+        with performance(self, folder) as samples:
+            result = self.check(name, engine, folder)
+        editor = [s["commit_ms"] for s in samples if s["editor"]]
+        idle = [s["commit_ms"] for s in samples if not s["editor"]]
+        result.update(pss_kib_max=max(s["pss_kib"] for s in samples),
+                      commit_ms_max=max(editor, default=None),
+                      idle_ms_max=max(idle, default=None), editor_samples=len(editor))
+        return result
+
     def run(self):
         require(self.shell("getprop", "ro.debuggable").strip() == "1"
                 and self.shell("am", "get-current-user").strip() == "0", "Use a userdebug guest, user 0")
@@ -428,37 +445,42 @@ class Lab(mirror.Lab):
                     "Could not set lab switch")
             require(self.denied(display=0, uniqueID=self.row(0)["uniqueID"], durationMs=1000)
                     == "refused", "Display 0 was not refused")
-            for name in ["control", *self.args.cases]:
+            diagnose = self.args.cases == ["diagnose"]
+            for name in (["control"] if diagnose else ["control", *self.args.cases]):
                 folder = self.args.output / name
                 folder.mkdir()
+                self.trace = CaptureLog()
                 try:
-                    with closing(Engine(self.args.runtime, self.args.port, self.timeout)) as engine, \
+                    with self.trace.collect(self, folder), \
+                            closing(Engine(self.args.runtime, self.args.port, self.timeout)) as engine, \
                             mirror.engine_display(engine, self.guest) as display:
+                        self.trace.host("display_open")
                         self.component(display, "Target")
+                        self.trace.host("target_launched")
                         self.await_colour(engine, GREEN)
-                        with performance(self, folder) as samples:
-                            result = self.check(name, engine, folder)
-                        editor = [s["commit_ms"] for s in samples if s["editor"]]
-                        idle = [s["commit_ms"] for s in samples if not s["editor"]]
-                        result.update(pss_kib_max=max(s["pss_kib"] for s in samples),
-                                      commit_ms_max=max(editor, default=None),
-                                      idle_ms_max=max(idle, default=None), editor_samples=len(editor))
-                        status = verdict(name, result)
-                        save(folder / "summary.json", result | dict(status=status))
-                        print(status, name, json.dumps(result), flush=True)
-                        failed |= status == "FAIL"
-                        skipped |= status == "OBSERVATION"
+                        self.trace.host("live_green")
+                        result = self.measure(name, engine, folder)
+                    if diagnose:
+                        require(self.trace.complete(), "Incomplete startup trace. Check logcat and both debug builds")
+                    status = verdict(name, result)
+                    save(folder / "summary.json", result | dict(status=status))
+                    print(status, name, json.dumps(result), flush=True)
+                    if status == "FAIL" or diagnose:
+                        print(self.trace.summary(), flush=True)
+                    failed |= status == "FAIL"
+                    skipped |= status == "OBSERVATION"
                 except mirror.NotTestable as error:
                     print("SKIP", name, error, flush=True)
                     skipped = True
                 except (OSError, Rejected, ValueError, KeyError, subprocess.SubprocessError,
                         mirror.Unavailable) as error:
-                    print("FAIL", name, error, flush=True)
+                    print("FAIL", name, error, self.trace.summary(), flush=True)
                     failed = True
                 finally:
                     if name == "shade":
                         self.shell("cmd", "statusbar", "collapse")
-                    for package in (APP, mirror.HELPER, mirror.SENSITIVE):
+                    packages = (APP,) if name == "control" else (APP, mirror.HELPER, mirror.SENSITIVE)
+                    for package in packages:
                         self.shell("am", "force-stop", "--user", "0", package)
                 if name == "control" and (failed or skipped):
                     return 1
@@ -474,7 +496,7 @@ def main():
     parser.add_argument("runtime", type=Path)
     parser.add_argument("--adb", required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--cases", nargs="+", choices=CASES, default=[*SCENES, "startup"])
+    parser.add_argument("--cases", nargs="+", choices=["diagnose", *CASES], default=[*SCENES, "startup"])
     parser.add_argument("--port", type=int, choices=range(1, 16), default=1)
     parser.add_argument("--other", type=int, choices=range(1, 16), default=2)
     parser.add_argument("--cycles", type=int, default=200)
@@ -490,12 +512,19 @@ def main():
             args.repeats, args.losses, args.hold) <= 0
             or args.port == args.other or len(set(args.cases)) != len(args.cases)):
         parser.error("Use positive timings and counts, different ports and distinct cases")
+    if "diagnose" in args.cases and len(args.cases) != 1:
+        parser.error("Run diagnose alone")
     if "lock" in args.cases and args.cases[-1] != "lock":
         parser.error("Run lock last. Unlock manually afterwards")
     # The existing helper's instrumentation timeout includes the duration of mirror A.
     args.duration = 2000
     try:
-        return Lab(args).run()
+        lab = Lab(args)
+        with diagnosis_deadline() if args.cases == ["diagnose"] else nullcontext():
+            return lab.run()
+    except DiagnosisTimeout as error:
+        print("FAIL diagnose", error, lab.trace.summary(), file=sys.stderr)
+        return 1
     except (OSError, Rejected, ValueError, KeyError, subprocess.SubprocessError, mirror.Unavailable) as error:
         print(f"Lab unavailable: {error}", file=sys.stderr)
         return 1
