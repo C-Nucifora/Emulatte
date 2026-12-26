@@ -1,6 +1,6 @@
 # Launchers from a notarised app
 
-The app writes launcher bundles for Android activities into `~/Applications/Emulatte/` and signs them ad hoc on the user's Mac. It creates up to four per package and 256 in total without waiting for you to open an app. Open any other entry from the library to make its launcher. This note asks whether that still works once the app itself is notarised and hardened, what `Runtime/Launchers` does about it and what is still open.
+The app writes launcher bundles for Android activities into `~/Applications/Emulatte/` and signs them ad hoc on the user's Mac. Each Android instance has [its own launchers](../../Docs/Instances.md#app-launchers). The app creates up to four per package in each instance, and 256 in total across all instances, without waiting for you to open an app. Open any other entry from the library to make its launcher. This note asks whether that still works once the app itself is notarised and hardened, what `Runtime/Launchers` does about it and what is still open.
 
 ## Answer
 
@@ -33,16 +33,16 @@ A bundle whose `Contents` was swapped still passes `codesign --verify`. If somet
 
 A launcher's file keeps the name it first got. `en.lproj/InfoPlist.strings` supplies the name macOS shows, so that can change without breaking a Dock pin. macOS reads it only while `CFBundleDisplayName` in `Info.plist` matches the file name.
 
-An Android app with the same name as a Mac app is shown as "Name (Android)":
+An Android app with the same name as a Mac app is shown as "Name (Android)". A launcher that shows its instance, as in "Name (Work)", doesn't need that:
 
 - The names compared are the ones the Finder and Spotlight show. Case and full or half width don't matter, and accents do.
 - `MacAppNames` looks three folders deep in the folders macOS keeps apps in, then asks Spotlight for apps anywhere else. It leaves out Emulatte's launchers, programs inside other apps, macOS's own background helpers, simulator apps and the Trash. With Spotlight turned off, only the first part works.
 - The check runs when Emulatte starts and whenever the library gets a new list of apps. Nothing watches for new Mac apps in between.
 - A Mac app that arrives later adds the suffix at the next check. The suffix then stays, even if the Mac app is deleted, so it changes a name at most once.
-- The launcher's own `Info.plist` records it as `PlayerNameHasSuffix`, and a rebuild copies that over. Removing the launcher also removes this record, so a later install is judged afresh. Emulatte checks a second app list before removing a missing activity's launcher. It keeps the launcher while another instance owns it. An app missing from an external engine's list alone never triggers removal.
+- The launcher's own `Info.plist` records it as `PlayerNameHasSuffix`, and a rebuild copies that over. Removing the launcher also removes this record, so a later install is judged afresh. Emulatte checks a second app list before removing a missing activity's launcher. Launchers of other instances stay. An app missing from an external engine's list alone never triggers removal.
 - Only the shown name changes. The file, its path, the bundle identifier and the label in the Emulatte library stay as they were.
 
-Two Android apps with the same label get separate launchers that show the same name. The library shows the package under each of them.
+Two Android apps with the same label in one instance get separate launchers that show the same name. The library shows the package under each of them.
 
 Each launcher saves its window position in preferences and in `Window-<bundle-id>.json` under Application Support/Emulatte. It reads the file first when it opens again.
 
