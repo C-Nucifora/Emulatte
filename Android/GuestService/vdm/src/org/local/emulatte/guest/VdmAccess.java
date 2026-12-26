@@ -1,6 +1,6 @@
 package org.local.emulatte.guest;
 
-/** Only a confirmed credential lock should make the host ask for an unlock. */
+/** Check for a lock before checking whether the display is awake. */
 final class VdmAccess {
     private VdmAccess() {}
 

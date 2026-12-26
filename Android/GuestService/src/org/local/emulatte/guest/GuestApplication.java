@@ -46,7 +46,7 @@ public final class GuestApplication extends Application {
     }
 
     static SharingState sharingState(Context context) {
-        // KeyguardManager turns Binder failures into false for all three lock queries.
+        // KeyguardManager turns Binder failures into false for lock queries.
         // Ask the same services directly so a failed check denies access.
         return SharingState.check(() -> {
             UserManager users = context.getSystemService(UserManager.class);
@@ -54,8 +54,6 @@ public final class GuestApplication extends Application {
         }, () -> ITrustManager.Stub.asInterface(
                 ServiceManager.getServiceOrThrow(Context.TRUST_SERVICE))
                 .isDeviceLocked(context.getUserId(), context.getDeviceId()),
-                () -> WindowManagerGlobal.getWindowManagerService().isKeyguardLocked(),
-                () -> WindowManagerGlobal.getWindowManagerService()
-                        .isKeyguardSecure(context.getUserId()));
+                () -> WindowManagerGlobal.getWindowManagerService().isKeyguardLocked());
     }
 }

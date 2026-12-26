@@ -42,7 +42,7 @@ The guest reports full pressure and a one pixel contact with every touch down an
 
 ### Lock detection
 
-The guest applies [SharingState](../README.md#lock-state) on entry, before commands and before each write. A device lock or a secure keyguard that is showing means `locked`. A phantom nonsecure keyguard alone allows access. A failed query or unavailable user gives `unavailable`.
+The guest applies [SharingState](../README.md#lock-state) on entry, before commands and before each write. A device lock or any showing keyguard means `locked`, even if Android reports one in error. A failed query or unavailable user gives `unavailable`.
 
 Display 0 must also be on. Its own listener ends the session on sleep, doze or removal, even when a separate virtual display group keeps the rest of Android awake. A keyguard listener checks sharing again on every change. Screen-off and user-background broadcasts also stop streams. The callbacks shut down the sockets directly so an idle read, a blocked write or an outstanding frame release cannot hold the session open. The control thread removes the listeners on exit.
 
