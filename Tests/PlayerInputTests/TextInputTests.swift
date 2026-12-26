@@ -1330,6 +1330,30 @@
       #expect(KeyMap.keyPress(command, excluding: held) === command)
     }
 
+    @Test func aLayoutChangeKeepsHeldKeysUntilTheDisplayIsReplaced() throws {
+      let window = KeyWindow(
+        contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: true)
+      window.isReleasedWhenClosed = false
+      window.contentView?.addSubview(view)
+      defer { view.removeFromSuperview() }
+      #expect(window.makeFirstResponder(view))
+      view.clickedContent = true
+      view.sourceSize = view.frame.size
+      let keys = Recorder<KeyGate.Key>()
+      view.typing.postKey = { keys.values.append($0) }
+      view.keyDown(with: try press(kVK_ANSI_W, "W", .shift))
+      let held = [KeyGate.Key(code: 42, isDown: true), .init(code: 17, isDown: true)]
+      #expect(keys.values == held)
+      view.sourceSize = .zero
+      #expect(keys.values == held)
+      view.sourceSize = CGSize(width: 200, height: 100)
+      #expect(keys.values == held)
+      #expect(view.isFocusedForTyping)
+      view.displayDisconnected()
+      #expect(keys.values == held + [.init(code: 17, isDown: false), .init(code: 42, isDown: false)])
+      #expect(!view.isFocusedForTyping)
+    }
+
     @Test func gameModifiersDoNotReachAndroidOnTheNextClickOrKey() throws {
       let window = KeyWindow(
         contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: true)
