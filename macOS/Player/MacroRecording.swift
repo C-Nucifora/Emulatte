@@ -1,7 +1,6 @@
 import AppKit
 import GameControls
 import PlayerInput
-import SwiftUI
 
 extension ControlsEditorModel {
   func recordMacro(_ id: String) {
@@ -19,18 +18,47 @@ extension ControlsEditorModel {
   }
 }
 
-private struct RecordingIndicator: View {
-  let stop: () -> Void
+private final class RecordingIndicator: NSVisualEffectView {
+  private let button = NSButton(title: "Stop", target: nil, action: nil)
+  private var stop: (() -> Void)?
 
-  var body: some View {
-    HStack {
-      Circle().fill(.red).frame(width: 10, height: 10)
-      Text("Recording").bold()
-      Button("Stop", action: stop).accessibilityLabel("Stop recording")
+  convenience init(stop: @escaping () -> Void) {
+    self.init(frame: .zero)
+    self.stop = stop
+    material = .hudWindow
+    blendingMode = .withinWindow
+    wantsLayer = true
+    layer?.cornerRadius = 10
+    layer?.masksToBounds = true
+
+    let dot = NSTextField(labelWithString: "●")
+    dot.textColor = .systemRed
+    dot.setAccessibilityElement(false)
+    let label = NSTextField(labelWithString: "Recording")
+    label.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
+    button.target = self
+    button.action = #selector(finish)
+    button.setAccessibilityLabel("Stop recording")
+    let row = NSStackView(views: [dot, label, button])
+    row.orientation = .horizontal
+    row.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(row)
+    NSLayoutConstraint.activate([
+      row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+      row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+      row.topAnchor.constraint(equalTo: topAnchor, constant: 8),
+      row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
+    ])
+  }
+
+  @objc private func finish() { stop?() }
+
+  // The picture under the label, dot and padding still accepts gestures.
+  override func hitTest(_ point: NSPoint) -> NSView? {
+    guard let hit = super.hitTest(point), hit === button || hit.isDescendant(of: button) else {
+      return nil
     }
-    .padding(8)
-    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
-    .fixedSize()
+    return hit
   }
 }
 
@@ -50,7 +78,7 @@ final class MacroRecording {
   }
 
   func start(in display: NSWindow, content: NSView) {
-    let badge = NSHostingView(rootView: RecordingIndicator { [weak self] in self?.finish() })
+    let badge = RecordingIndicator { [weak self] in self?.finish() }
     badge.translatesAutoresizingMaskIntoConstraints = false
     // Keep Stop outside the guest view so Android cannot claim its VoiceOver hit test.
     content.addSubview(badge)
