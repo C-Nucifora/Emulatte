@@ -44,6 +44,20 @@ class Watch:
         session(stack, self.guest, self.grant, status)
         return watch(stack, self.guest, self.args.display, self.grant)
 
+    def wait_closed(self):
+        # Closing our socket can race Android's poll for EOF. A new connect in
+        # that interval sees an active grant, before cleanup has even started.
+        deadline = time.monotonic() + self.args.timeout
+        while True:
+            status = self.guest.call("a11y.status")
+            require(not status["revoked"], "Accessibility sharing was revoked during cleanup")
+            if not status.get("enabled"):
+                return
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Waiting for accessibility cleanup, last enabled=true")
+            time.sleep(min(0.1, remaining))
+
     def run(self, stack, commands):
         if not self.args.interactive:
             sock, stream = self.connect(stack)
