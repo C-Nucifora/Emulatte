@@ -1081,7 +1081,7 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
         pid = running["Plum"].pid
         check(pid != resized["pid"], "Plum did not relaunch")
         check_on_top(True)
-        preset = ["swift", HERE / "preset.swift", str(pid)]
+        preset = [driver, "preset", str(pid)]
         hint = "Dimmed sizes don't fit this screen or the locked aspect ratio."
 
         def sizes():
