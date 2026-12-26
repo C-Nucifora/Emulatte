@@ -17,6 +17,14 @@ public enum GuestAccessibilityAction: Codable, Equatable, Sendable {
     }
   }
 
+  /// After the custom allowance runs out, consume objects without decoding
+  /// their labels or throwing a string type mismatch for each one.
+  static func readNameSkippingCustom(in values: inout any UnkeyedDecodingContainer) throws -> String? {
+    if (try? values.nestedContainer(keyedBy: Key.self)) != nil { return nil }
+    let item = try values.superDecoder()
+    return try? item.singleValueContainer().decode(String.self)
+  }
+
   /// The label is for the Mac's action menu. Only the id goes back.
   public func encode(to encoder: any Encoder) throws {
     switch self {
