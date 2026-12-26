@@ -58,6 +58,13 @@ attached guests the manager has seen on its disks. For an attached guest,
 it clears allowances with that guest UUID. A second managed instance keeps
 its own choice when you stop sharing on the first one.
 
+After Android pauses, an app can restart on a different screen. Rarely,
+VoiceOver then reads a control as a secure field with bullets. Android
+reused the numbers of a password field, so the guest hides the control’s
+text. Close the app from Android’s recent apps and open it again to start a
+fresh task, or restart Android. **Stop Sharing** keeps password marks so a
+password that is still revealed stays hidden when sharing resumes.
+
 An explicit request survives a temporary status failure. After you choose
 **Allow**, the manager remembers your answer in memory while it retries the
 same guest and revision. It saves the allowance only after `ready`. A pause,
