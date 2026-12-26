@@ -1,0 +1,384 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Sat, 26 Dec 2026 11:10:05 +0000
+Subject: [PATCH] developer capture accepted speaker buffers as wav
+
+---
+ engine/hvf/vmm/src/virtio/sound.rs     |  28 ++-
+ engine/hvf/vmm/src/virtio/sound/wav.rs | 260 +++++++++++++++++++++++++
+ 2 files changed, 281 insertions(+), 7 deletions(-)
+ create mode 100644 engine/hvf/vmm/src/virtio/sound/wav.rs
+
+diff --git a/engine/hvf/vmm/src/virtio/sound.rs b/engine/hvf/vmm/src/virtio/sound.rs
+index 32cf59d0e4df0710d254d3955b45f602e1106fff..0fdaed837e023ddb4692bd85c0de89eb3c64c962 100644
+--- a/engine/hvf/vmm/src/virtio/sound.rs
++++ b/engine/hvf/vmm/src/virtio/sound.rs
+@@ -37,6 +37,7 @@
+ 
+ pub mod gain;
+ mod playback;
++mod wav;
+ pub mod tap;
+ 
+ use playback::{Action, Backlog, Recovery, Submission};
+@@ -452,6 +453,7 @@ pub struct Sound {
+ 
+ impl Sound {
+     pub fn new() -> Sound {
++        wav::start();
+         Self::with_gate(&crate::pause::GATE)
+     }
+ 
+@@ -981,14 +983,15 @@ trait Output {
+ }
+ 
+ struct CoreOutput {
++    params: Params,
+     queue: AudioQueueRef,
+     stop: unsafe extern "C" fn(AudioQueueRef, u8) -> i32,
+     dispose: unsafe extern "C" fn(AudioQueueRef, u8) -> i32,
+ }
+ 
+ impl CoreOutput {
+-    fn new(queue: QueueRef) -> Self {
+-        Self { queue: queue.0, stop: AudioQueueStop, dispose: AudioQueueDispose }
++    fn new(queue: QueueRef, params: Params) -> Self {
++        Self { params, queue: queue.0, stop: AudioQueueStop, dispose: AudioQueueDispose }
+     }
+ }
+ 
+@@ -1000,13 +1003,23 @@ impl Output for CoreOutput {
+     }
+ 
+     fn submit(&mut self, buffer: BufferRef, start: Option<f64>) -> i32 {
++        // Copy while the worker still owns the buffer. Once enqueued it
++        // can be returned and reused before this call finishes.
++        let pending = unsafe {
++            let b = &*buffer.0;
++            wav::copy(self.params.rate, self.params.channels, std::slice::from_raw_parts(b.data.cast(), b.size as usize))
++        };
+         let null = std::ptr::null();
+-        if let Some(sample_time) = start {
++        let status = if let Some(sample_time) = start {
+             let at = AudioTimeStamp { sample_time, flags: SAMPLE_TIME_VALID, ..Default::default() };
+             unsafe { AudioQueueEnqueueBufferWithParameters(self.queue, buffer.0, 0, null, 0, 0, 0, null, &at, std::ptr::null_mut()) }
+         } else {
+             unsafe { AudioQueueEnqueueBuffer(self.queue, buffer.0, 0, null) }
++        };
++        if status == 0 && let Some(packet) = pending {
++            packet.accepted();
+         }
++        status
+     }
+ 
+     fn pause(&mut self, paused: bool) {
+@@ -1141,6 +1154,7 @@ fn open_speaker(state: Arc<Mutex<State>>, id: u64, params: Params, tag: Arc<Tag>
+                 unsafe { AudioQueueSetParameter(queue.0, QUEUE_VOLUME, 0.0) };
+             }
+             let total = buffers.len();
++            let mut output = CoreOutput::new(queue, params);
+             for _ in 0..params.lead_in_periods() {
+                 if !state.lock().unwrap().streams[PLAYBACK].current_output(id) {
+                     unsafe { AudioQueueDispose(queue.0, 1) };
+@@ -1151,7 +1165,7 @@ fn open_speaker(state: Arc<Mutex<State>>, id: u64, params: Params, tag: Arc<Tag>
+                     std::ptr::write_bytes((*buffer.0).data as *mut u8, 0, params.period_bytes as usize);
+                     (*buffer.0).size = params.period_bytes;
+                     (*buffer.0).user_data = LEAD_IN_BUFFER;
+-                    if AudioQueueEnqueueBuffer(queue.0, buffer.0, 0, std::ptr::null()) != 0 {
++                    if output.submit(buffer, None) != 0 {
+                         (*buffer.0).user_data = std::ptr::null_mut();
+                         buffers.push(buffer);
+                     }
+@@ -1187,7 +1201,7 @@ fn open_speaker(state: Arc<Mutex<State>>, id: u64, params: Params, tag: Arc<Tag>
+             Ok((queue, buffers, total)) => {
+                 let receiver = install_output(&state, id, params, opening, buffers, total);
+                 drop(state);
+-                drive_output(&tag, receiver, params.rate, &mut CoreOutput::new(queue));
++                drive_output(&tag, receiver, params.rate, &mut CoreOutput::new(queue, params));
+             }
+             Err(status) => {
+                 let mut guard = state.lock().unwrap();
+@@ -2142,7 +2156,7 @@ mod tests {
+         }
+ 
+         let mut fake = FakeQueue::default();
+-        let mut output = CoreOutput { queue: std::ptr::from_mut(&mut fake).cast(), stop, dispose };
++        let mut output = CoreOutput { params: RECORDING, queue: std::ptr::from_mut(&mut fake).cast(), stop, dispose };
+         let tag = Tag { state: Weak::new(), stream: PLAYBACK, id: 1 };
+         drive_output(&tag, None, RECORDING.rate, &mut output);
+         assert_eq!(fake.calls, [("stop", 1), ("dispose", 1)]);
+@@ -2427,7 +2441,7 @@ mod tests {
+         // A tone, one period per period, as the clock hands it over.
+         let mut phase = 0f64;
+         let mut heard = 0f32;
+-        let mut output = CoreOutput::new(queue);
++        let mut output = CoreOutput::new(queue, params);
+         for (index, buffer) in buffers.into_iter().enumerate() {
+             unsafe {
+                 let samples = std::slice::from_raw_parts_mut((*buffer.0).data as *mut i16, params.period_bytes as usize / 2);
+diff --git a/engine/hvf/vmm/src/virtio/sound/wav.rs b/engine/hvf/vmm/src/virtio/sound/wav.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..141908741bcf35e7d59fbb7851001c345520868f
+--- /dev/null
++++ b/engine/hvf/vmm/src/virtio/sound/wav.rs
+@@ -0,0 +1,260 @@
++//! Optional lab trace. Only the writer touches the file. The speaker worker
++//! copies before enqueue (Core Audio owns the buffer after success) and
++//! publishes only successful submissions, including silent lead-in buffers.
++use std::fs::OpenOptions;
++use std::io::{self, Seek, SeekFrom, Write};
++use std::os::unix::fs::OpenOptionsExt;
++use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
++use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
++use std::time::Duration;
++
++const SLOTS: usize = 128;
++const PERIOD: usize = 16384;
++const RECORDS: usize = 8192;
++const LIMIT: u32 = 24 * 1024 * 1024;
++const DATA: usize = 60 + 16 * RECORDS;
++static TAP: OnceLock<Option<Arc<Tap>>> = OnceLock::new();
++
++struct Packet {
++    pcm: Vec<u8>,
++    rate: u32,
++    channels: u8,
++    ns: u64,
++}
++
++struct Tap {
++    slots: Vec<Mutex<Packet>>,
++    sent: AtomicUsize,
++    read: AtomicUsize,
++    failed: AtomicBool,
++}
++
++pub(crate) fn start() {
++    TAP.get_or_init(|| {
++        let path = std::env::var_os("AVO_VMM_OUTPUT_WAV").filter(|s| !s.is_empty())?;
++        let tap = Arc::new(Tap::new());
++        let writer = tap.clone();
++        let run = move || {
++            let result = OpenOptions::new().create_new(true).write(true).mode(0o600).open(path)
++                .and_then(|file| writer.drain(file));
++            if let Err(err) = result {
++                writer.failed.store(true, Ordering::Release);
++                eprintln!("[vmm] output WAV stopped: {err}");
++            }
++        };
++        if let Err(err) = std::thread::Builder::new().name("output-wav".into()).spawn(run) {
++            eprintln!("[vmm] cannot start output WAV: {err}");
++            return None;
++        }
++        Some(tap)
++    });
++}
++
++pub(crate) struct Pending<'a> {
++    tap: &'a Tap,
++    packet: MutexGuard<'a, Packet>,
++    index: usize,
++}
++
++pub(crate) fn copy(rate: u32, channels: u8, pcm: &[u8]) -> Option<Pending<'static>> {
++    TAP.get()?.as_ref()?.reserve(rate, channels, pcm)
++}
++
++impl Pending<'_> {
++    pub(crate) fn accepted(mut self) {
++        self.packet.ns = uptime_ns();
++        self.tap.sent.store(self.index + 1, Ordering::Release);
++    }
++}
++
++#[cfg(target_os = "macos")]
++fn uptime_ns() -> u64 {
++    // CLOCK_UPTIME_RAW uses the same clock as Python's time.monotonic_ns on Darwin.
++    unsafe extern "C" { fn clock_gettime_nsec_np(clock: u32) -> u64; }
++    unsafe { clock_gettime_nsec_np(8) }
++}
++
++#[cfg(not(target_os = "macos"))]
++fn uptime_ns() -> u64 {
++    static START: OnceLock<std::time::Instant> = OnceLock::new();
++    START.get_or_init(std::time::Instant::now).elapsed().as_nanos() as u64
++}
++
++impl Tap {
++    fn new() -> Self {
++        let slots = (0..SLOTS).map(|_| Mutex::new(Packet {
++            pcm: Vec::with_capacity(PERIOD), rate: 0, channels: 0, ns: 0,
++        })).collect();
++        Self { slots, sent: 0.into(), read: 0.into(), failed: false.into() }
++    }
++
++    fn reserve(&self, rate: u32, channels: u8, pcm: &[u8]) -> Option<Pending<'_>> {
++        if self.failed.load(Ordering::Acquire) { return None }
++        let index = self.sent.load(Ordering::Acquire);
++        // A retired worker may overlap its replacement. Never wait for it,
++        // reuse an unread slot, or let two producers publish the same index.
++        if pcm.len() <= PERIOD && index < self.read.load(Ordering::Acquire) + SLOTS
++            && let Ok(mut packet) = self.slots[index % SLOTS].try_lock()
++            && index == self.sent.load(Ordering::Acquire)
++        {
++            packet.pcm.clear();
++            packet.pcm.extend_from_slice(pcm);
++            packet.rate = rate;
++            packet.channels = channels;
++            return Some(Pending { tap: self, packet, index });
++        }
++        self.failed.store(true, Ordering::Release);
++        None
++    }
++
++    fn drain(&self, mut file: std::fs::File) -> io::Result<()> {
++        let mut wav = Wav::default();
++        loop {
++            if self.failed.load(Ordering::Acquire) {
++                wav.invalidate(&mut file)?;
++                return Err(io::Error::other("capture queue full, busy or period too large"));
++            }
++            let index = self.read.load(Ordering::Relaxed);
++            if index == self.sent.load(Ordering::Acquire) {
++                std::thread::sleep(Duration::from_millis(5));
++                continue;
++            }
++            let packet = self.slots[index % SLOTS].lock().unwrap();
++            if let Err(err) = wav.append(&mut file, &packet) {
++                wav.invalidate(&mut file)?;
++                return Err(err);
++            }
++            drop(packet);
++            self.read.store(index + 1, Ordering::Release);
++        }
++    }
++}
++
++#[derive(Default)]
++struct Wav {
++    format: Option<(u32, u8)>,
++    bytes: u32,
++    count: usize,
++}
++
++fn put(file: &mut (impl Write + Seek), at: usize, data: &[u8]) -> io::Result<()> {
++    file.seek(SeekFrom::Start(at as u64))?;
++    file.write_all(data)
++}
++
++impl Wav {
++    fn invalidate(&self, file: &mut (impl Write + Seek)) -> io::Result<()> {
++        if self.format.is_some() { put(file, 44, &1u32.to_le_bytes())? }
++        Ok(())
++    }
++
++    fn append(&mut self, file: &mut (impl Write + Seek), packet: &Packet) -> io::Result<()> {
++        let Packet { rate, channels, pcm, ns } = packet;
++        let frame = *channels as u32 * 2;
++        if !(1..=2).contains(channels) || !(8000..=48000).contains(rate)
++            || pcm.is_empty() || pcm.len() % frame as usize != 0
++            || self.format.is_some_and(|f| f != (*rate, *channels))
++        {
++            return Err(io::Error::other("invalid or changed PCM format"));
++        }
++        if pcm.len() > (LIMIT - self.bytes) as usize || self.count >= RECORDS {
++            return Err(io::Error::other("WAV capture limit reached"));
++        }
++        if self.format.is_none() {
++            // RIFF fmt, then a private chunk with status, count and a table
++            // of (host uptime ns, PCM byte offset, byte length), then data.
++            let mut h = vec![0u8; DATA];
++            h[0..4].copy_from_slice(b"RIFF");
++            h[8..16].copy_from_slice(b"WAVEfmt ");
++            h[16] = 16;
++            h[20] = 1;
++            h[22] = *channels;
++            h[24..28].copy_from_slice(&rate.to_le_bytes());
++            h[28..32].copy_from_slice(&(rate * frame).to_le_bytes());
++            h[32] = frame as u8;
++            h[34] = 16;
++            h[36..40].copy_from_slice(b"avot");
++            h[40..44].copy_from_slice(&((DATA - 52) as u32).to_le_bytes());
++            h[DATA - 8..DATA - 4].copy_from_slice(b"data");
++            put(file, 0, &h)?;
++            self.format = Some((*rate, *channels));
++        }
++        put(file, DATA + self.bytes as usize, pcm)?;
++        let mut record = [0u8; 16];
++        record[..8].copy_from_slice(&ns.to_le_bytes());
++        record[8..12].copy_from_slice(&self.bytes.to_le_bytes());
++        record[12..].copy_from_slice(&(pcm.len() as u32).to_le_bytes());
++        put(file, 52 + 16 * self.count, &record)?;
++        self.bytes += pcm.len() as u32;
++        self.count += 1;
++        // Commit each period. The monitor can exit via _exit without Drop.
++        put(file, 4, &(DATA as u32 - 8 + self.bytes).to_le_bytes())?;
++        put(file, DATA - 4, &self.bytes.to_le_bytes())?;
++        put(file, 48, &(self.count as u32).to_le_bytes())
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::io::Cursor;
++
++    #[test]
++    fn only_accepted_samples_reach_the_file() {
++        let tap = Tap::new();
++        drop(tap.reserve(48000, 2, &[9; 4]));
++        assert_eq!(tap.sent.load(Ordering::Acquire), 0);
++        let mut pcm = [0, 0, 255, 127];
++        let pending = tap.reserve(48000, 2, &pcm).unwrap();
++        pcm.fill(0);
++        pending.accepted();
++        let mut file = Cursor::new(Vec::new());
++        let mut wav = Wav::default();
++        wav.append(&mut file, &tap.slots[0].lock().unwrap()).unwrap();
++        tap.reserve(48000, 2, &pcm).unwrap().accepted();
++        wav.append(&mut file, &tap.slots[1].lock().unwrap()).unwrap();
++        let bytes = file.into_inner();
++        let word = |i| u32::from_le_bytes(bytes[i..i+4].try_into().unwrap());
++        assert_eq!(&bytes[..4], b"RIFF");
++        assert_eq!(word(4) as usize + 8, bytes.len());
++        assert_eq!((word(24), word(28)), (48000, 192000));
++        assert_eq!((word(44), word(48)), (0, 2));
++        assert_eq!((word(60), word(64), word(76), word(80)), (0, 4, 4, 4));
++        assert_eq!(&bytes[DATA-8..DATA-4], b"data");
++        assert_eq!(word(DATA-4), 8);
++        assert_eq!(&bytes[DATA..], &[0, 0, 255, 127, 0, 0, 0, 0]);
++    }
++
++    #[test]
++    fn writer_stall_and_oversize_period_fail_without_waiting() {
++        let tap = Tap::new();
++        for _ in 0..SLOTS { tap.reserve(48000, 2, &[1; 4]).unwrap().accepted() }
++        assert!(tap.reserve(48000, 2, &[2; 4]).is_none());
++        assert!(tap.failed.load(Ordering::Acquire));
++        let tap = Tap::new();
++        assert!(tap.reserve(48000, 2, &[0; PERIOD + 1]).is_none());
++        let tap = Tap::new();
++        let held = tap.slots[0].lock().unwrap();
++        assert!(tap.reserve(48000, 2, &[0; 4]).is_none());
++        drop(held);
++    }
++
++    #[test]
++    fn reject_format_changes_and_both_limits_without_appending() {
++        let mut packet = Packet { rate: 48000, channels: 1, ns: 123, pcm: vec![1, 2] };
++        let mut file = Cursor::new(Vec::new());
++        let mut wav = Wav::default();
++        wav.append(&mut file, &packet).unwrap();
++        packet.rate = 44100;
++        assert!(wav.append(&mut file, &packet).is_err());
++        packet.rate = 48000;
++        wav.count = RECORDS;
++        assert!(wav.append(&mut file, &packet).is_err());
++        wav.count = 1;
++        wav.bytes = LIMIT;
++        assert!(wav.append(&mut file, &packet).is_err());
++        wav.invalidate(&mut file).unwrap();
++        assert_eq!(file.get_ref()[44], 1);
++        assert_eq!(file.get_ref().len(), DATA + 2);
++    }
++}

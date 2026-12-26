@@ -118,6 +118,9 @@ jobs:
         run: |
           Tools/Engine/engine-source.sh checkout "$RUNNER_TEMP/engine"
           python3 -B Tests/Acceptance/check_engine.py "$RUNNER_TEMP/engine"
+          git -C "$RUNNER_TEMP/engine" show developer:engine/hvf/vmm/src/virtio/sound/wav.rs > "$RUNNER_TEMP/wav.rs"
+          rustc --edition=2024 --test "$RUNNER_TEMP/wav.rs" -o "$RUNNER_TEMP/wav-tests"
+          "$RUNNER_TEMP/wav-tests"
 
       - name: Run Python tests
         run: |

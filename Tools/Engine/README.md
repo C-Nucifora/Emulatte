@@ -30,7 +30,7 @@ Use the developer engine to bring up a `userdebug` image, or one that is unsigne
 Tools/Engine/build-avo-vmm.sh --dev
 ```
 
-This applies the patches up to the first `harden` patch and writes `build/Engine/avo-vmm-dev` and `build/Engine/licenses-dev`. It leaves `avo-vmm` and `licenses` alone. Put `--dev` first when you combine it with an archive path or `--offline`.
+This applies common and `developer` patches and writes `build/Engine/avo-vmm-dev` and `build/Engine/licenses-dev`. It leaves `avo-vmm` and `licenses` alone. Put `--dev` first when you combine it with an archive path or `--offline`.
 
 The app accepts an engine file named `avo-vmm` or `avo-vmm-dev` and labels the second one **Developer engine**. Don't use it with your own apps or data.
 
@@ -76,7 +76,7 @@ git commit -a --fixup <commit>
 git rebase --autosquash upstream
 ```
 
-Run the tests with a short `TMPDIR`, because five of them open Unix sockets. To test the developer engine, first check out the last commit before the `harden` commits.
+Run the tests with a short `TMPDIR`, because five of them open Unix sockets. In a fresh checkout, run `git switch --detach release` or `git switch --detach developer` to test that build. The editable `engine` branch includes both sets of patches. Use the build script for binaries.
 
 ```sh
 mkdir -p /tmp/avo
@@ -109,7 +109,7 @@ Tools/Engine/engine-source.sh export /path/to/engine-tree
 `export` replaces the files in `patches`. With no edits it writes the same bytes. Review the result with `git diff` and commit it here.
 
 - Keep one concern per commit. The first line becomes the file name.
-- Start the first line with `harden` if the developer engine must not have the change, and keep those commits last. `export` refuses any other order.
+- Keep common changes first, release-only commits starting with `harden` next and developer-only commits starting with `developer` last. Developer patches must also apply to the common base without hardening. Check out a fresh tree after export to refresh the variant tags.
 - `export` also refuses uncommitted files, merge commits and a tree made from another Avo pin.
 - If someone else changed the patches after your checkout, `export` stops so it can't undo their work. Make a new tree and run `git -C old-tree diff series HEAD | git -C new-tree apply`, then commit there.
 
@@ -675,7 +675,7 @@ python3 -B -m unittest discover -s Tests/Acceptance
 PATH="$(Tools/linux-swift.sh):$PATH" swift test --filter EngineContractTests
 ```
 
-The first check reads the patched Rust source at the `series` tag and just before the first hardening patch. It compares the release and developer variants against the selected series. The offline tests inspect Swift launch code, run the portable Swift encoders and parsers, and talk to the simulator over a socket. Source checks depend on the spelling of the dispatch and format expressions. They can't establish how a running guest behaves.
+The first check reads the patched Rust source at the `release` and `developer` tags. It compares the release and developer variants against the selected series. The offline tests inspect Swift launch code, run the portable Swift encoders and parsers, and talk to the simulator over a socket. Source checks depend on the spelling of the dispatch and format expressions. They can't establish how a running guest behaves.
 
 ### Frames in IOSurfaces
 
@@ -773,6 +773,10 @@ For these commands, clients check only the `error ` prefix, including the space.
 Live changes fade over 5 ms, starting with the next period sent to the output worker. At 48 kHz stereo with 1,024 frames per period, up to six queued periods (128 ms) can still play before mute begins. Larger periods can take longer. The output device can add further delay.
 
 Android's mixer and clock keep running. Screen recordings keep Android's original audio even while the speakers are muted. The engine retains the original samples of attenuated buffers until their playback callbacks, reusing storage per buffer. This takes up to one extra copy of the output pool. The microphone is independent.
+
+### Developer output capture
+
+Only `avo-vmm-dev` accepts `AVO_VMM_OUTPUT_WAV`. Leave it unset for ordinary runs. A new file saves all speaker PCM after gain and mute, including lead-in silence. It can contain private audio. Use a disposable test guest. See the [speaker lab](../../Tests/Lab/README.md#check-speaker-output) for the format, limits and checks. This is independent of the original audio used for screen recordings.
 
 ### Sound timing
 
