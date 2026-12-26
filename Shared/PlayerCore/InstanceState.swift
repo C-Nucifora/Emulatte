@@ -308,7 +308,12 @@ extension InstanceState {
       switch state.kind {
       case .other: throw refused
       case .damaged(let reason?):
-        guard ["no-manifest", "manifest", "disks", "unknown-disks"].contains(reason) else { throw refused }
+        if InstanceRecovery(state.kind) != nil {
+          guard features.contains(EngineWord.instanceAdopt), features.contains(EngineWord.instanceHeld)
+          else { throw refused }
+        } else if !["no-manifest", "manifest", "disks", "unknown-disks"].contains(reason) {
+          throw refused
+        }
       default: break
       }
       return state
