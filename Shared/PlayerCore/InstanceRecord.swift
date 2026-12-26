@@ -312,21 +312,22 @@ extension InstanceRecord {
     }
   }
 
+  static func renameExclusively(_ from: URL, _ to: URL) -> Bool {
+    #if canImport(Darwin)
+      return renamex_np(from.path, to.path, UInt32(RENAME_EXCL)) == 0
+    #else
+      // Linux tests use a hard link for exclusive creation on the same volume.
+      guard link(from.path, to.path) == 0 else { return false }
+      return unlink(from.path) == 0
+    #endif
+  }
+
   private static func moveWithRecordSetAside(
     _ entry: InstanceEntry, move: (URL) throws -> URL?
   ) throws -> URL? {
     let folder = entry.folder
     let file = folder.appending(path: fileName)
     let saved = folder.appending(path: setAsideName)
-    func renameExclusively(_ from: URL, _ to: URL) -> Bool {
-      #if canImport(Darwin)
-        return renamex_np(from.path, to.path, UInt32(RENAME_EXCL)) == 0
-      #else
-        // Linux tests use a hard link for exclusive creation on the same volume.
-        guard link(from.path, to.path) == 0 else { return false }
-        return unlink(from.path) == 0
-      #endif
-    }
     guard renameExclusively(file, saved) else {
       throw PlayerError(errno == EEXIST ? InstanceText.recordConflict : InstanceText.cannotSetAsideRecord)
     }
@@ -353,22 +354,24 @@ extension InstanceRecord {
   }
 
   static func update(
-    in folder: URL, recoveringIn support: URL?, _ change: (inout InstanceRecord) throws -> Void
+    in folder: URL, recoveringIn support: URL?,
+    writeReplacement: (InstanceRecord, URL) throws -> Void = { try $0.write(in: $1) },
+    _ change: (inout InstanceRecord) throws -> Void
   ) throws -> InstanceRecord? {
     lock.lock()
     defer { lock.unlock() }
-    if let support, let id = UUID(uuidString: folder.lastPathComponent),
-      try RecoveredSettings.withUserAction({
+    if let support, let id = UUID(uuidString: folder.lastPathComponent) {
+      var fresh = InstanceRecord(id: id, name: "Android")
+      let replaced = try RecoveredSettings.withUserAction {
         // The library already shows the thrown save error.
         try RecoveredSettings.moveLargeFile(
           folder.appending(path: fileName), record: "Instance." + id.uuidString,
-          support: support, reportFailure: false)
-      })
-    {
-      var fresh = InstanceRecord(id: id, name: "Android")
-      try change(&fresh)
-      try fresh.write(in: folder)
-      return fresh
+          support: support, reportFailure: false, replace: {
+            try change(&fresh)
+            try writeReplacement(fresh, folder)
+          })
+      }
+      if replaced { return fresh }
     }
     guard var record = try read(in: folder) else { return nil }
     let before = record
