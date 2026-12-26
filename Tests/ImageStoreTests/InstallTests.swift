@@ -321,6 +321,19 @@ struct InstallTests {
     try fixture.check(fixture.store(server), sequence: 1)
   }
 
+  @Test func unknownFreeSpaceStopsBeforeTheDownload() async throws {
+    let fixture = try Fixture()
+    let server = try fixture.make()
+    let read = fixture.store(server).freeSpace
+    #expect(throws: ImageStoreError.freeSpaceUnknown) {
+      try read(fixture.storeRoot.appending(path: "missing"))
+    }
+    var store = fixture.store(server)
+    store.freeSpace = { _ in throw ImageStoreError.freeSpaceUnknown }
+    await #expect(throws: ImageStoreError.freeSpaceUnknown) { try await store.install(from: base) }
+    #expect(await server.requests.chunks.isEmpty)
+  }
+
   @Test func spaceAndAppVersion() async throws {
     let fixture = try Fixture()
     let server = try fixture.make()

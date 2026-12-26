@@ -23,6 +23,7 @@ public enum ImageStoreError: LocalizedError, Equatable, Sendable {
   case publicationUnconfirmed
   case storage
   case diskFull
+  case freeSpaceUnknown
   case cancelled
 
   public var errorDescription: String? {
@@ -56,6 +57,7 @@ public enum ImageStoreError: LocalizedError, Equatable, Sendable {
       "The new images are in place, but the disk could not confirm the change. Check the disk and reinstall before use."
     case .storage: "The app could not read or save the Android images."
     case .diskFull: "The disk is full. Free up space and install the images again."
+    case .freeSpaceUnknown: "The free space could not be read. Nothing was downloaded."
     case .cancelled: "The image installation was cancelled."
     }
   }
