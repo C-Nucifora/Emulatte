@@ -282,6 +282,7 @@ def app_info(driver, manager, tool, wait, texts, events, state):
 
 
 def exercise(driver, output, home, stack, send_input):
+    walk_start = time.strftime("%Y-%m-%d %H:%M:%S")
     trace = output / "engine.jsonl"
     env = dict(os.environ, HOME=str(home), CFFIXED_USER_HOME=str(home),
                SMOKE_TRACE=str(trace), SMOKE_EXPECT_KEY=str(home / "smoke.avbpubkey"),
@@ -1002,8 +1003,17 @@ def exercise(driver, output, home, stack, send_input):
     tool("close", manager, system)
     wait("Uncovered window subscribed again",
          lambda: commands().count(f"subscribe {port}") > starts)
-    time.sleep(1)
+    wait("Lime presented a frame after uncovering", lambda: not waiting("Lime"))
     check(look("uncovered again") == before, "An uncovered window has no picture")
+    if hosted:
+        # Measure inside the launcher. Menu tracking, AX reads and Space
+        # animations can take much longer than the actual input outage.
+        print("Input gaps from visible loss of coordinates to first presentation.")
+        print("The first editor close and first Plum resize include simulator holds.")
+        print(subprocess.check_output([
+            "/usr/bin/log", "show", "--start", walk_start, "--style", "compact",
+            "--predicate", 'subsystem == "org.local.emulatte" AND category == "InputWait"'
+        ], text=True))
     # This one never gets a window. Its alert must not keep it alive either.
     library["Fig"] = dict(package="local.emulatte.fig", activity="local.emulatte.fig.Main")
     open_app("Fig")
