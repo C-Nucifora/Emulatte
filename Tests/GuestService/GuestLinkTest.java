@@ -34,7 +34,7 @@ final class GuestLinkTest {
         for (String control : new String[] {"\0", "\t", "\n", "\r", "\177", "\u202e"}) {
             check(host(prefix + control, false).equals("-"), ++line);
         }
-        check(GuestLink.parse("https://BÜCHER.example/%2f?x=%2B#A", false).address()
-                .equals("https://xn--bcher-kva.example/%2f?x=%2B#A"), ++line);
+        check(GuestLink.parse("https://BÜCHER.example:08443/%2f?x=%2B#A", false).address()
+                .equals("https://xn--bcher-kva.example:08443/%2f?x=%2B#A"), ++line);
     }
 }

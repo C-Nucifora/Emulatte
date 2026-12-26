@@ -27,6 +27,7 @@ struct GuestLinkTests {
     for control in ["\u{0}", "\t", "\n", "\r", "\u{7f}", "\u{202e}"] {
       #expect(GuestLink(prefix + control) == nil)
     }
-    #expect(GuestLink("https://BÜCHER.example/%2f?x=%2B#A")?.address == "https://xn--bcher-kva.example/%2f?x=%2B#A")
+    #expect(GuestLink("https://BÜCHER.example:08443/%2f?x=%2B#A")?.address
+      == "https://xn--bcher-kva.example:08443/%2f?x=%2B#A")
   }
 }
