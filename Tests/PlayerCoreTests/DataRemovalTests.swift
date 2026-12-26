@@ -103,7 +103,7 @@ struct DataRemovalTests {
       let left = try plan.remove(android: false) { _, _, _ in Issue.record("Removed an instance") }
         trash: { _ in } clear: { _ in
           let done = DispatchSemaphore(value: 0)
-          DispatchQueue.global().async {
+          Thread.detachNewThread {
             let saved = RecoveredSettings.preserve(
               Data([1]), record: "runtimeConfiguration", message: "", support: paths.support)
             #expect(saved == nil)
