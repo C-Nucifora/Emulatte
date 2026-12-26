@@ -324,14 +324,19 @@ manager and shutdown path all come from the built app.
 
 ## Check removal in the Mac app
 
-Use a disposable Mac account with the built Emulatte.app. The main app must
-run under its own bundle identifier for this check. A test process uses a
-different preferences domain. Leave the Trash intact until you have compared
-the results.
+Use a disposable Mac account with only test data. The final run moves even
+old-layout instance folders to the Trash and deletes downloaded Android
+images for good. Every copy of Emulatte with the same bundle identifier in
+that account loses settings, launchers and Open at Login. Keep the Trash
+intact until you have compared the results.
 
-1. Start Android and save a small file from Android as
-   `~/Library/Caches/org.local.emulatte/from-android.txt`. Save a diagnostics
-   zip beside it as `report.zip`. Open **Emulatte > Remove All Emulatte Data…**
+Run the built Emulatte.app. A test process has a different preferences domain.
+Turn on Open at Login so you can check that removal turns it off.
+
+1. Start Android and save a small file from Android. In the save panel press
+   Command-Shift-G to reach the hidden Library folder. Enter
+   `~/Library/Caches/org.local.emulatte` and save as `from-android.txt`.
+   Save a diagnostics zip beside it as `report.zip`. Open **Emulatte > Remove All Emulatte Data…**
    and press Escape. Android should still run. In Terminal, check the exact
    marks written by the app. Both commands in the loop should print `1`.
 
@@ -351,20 +356,31 @@ the results.
    `Application Support/Emulatte/Controls` folder named `com.example.check.json`.
    Confirm removal. Expect a second question with the updated list before
    anything moves. Cancel and verify both layouts are still there.
-4. Repeat with **Android instances** cleared. Confirm and compare the Trash
-   with the sheet. Launchers, layouts and drafts should be there. Instances,
-   downloaded images and the two marked files should remain in place. Check
-   the report for the protected cache. Quit from the report.
+4. Reopen the sheet and clear **Android instances**. Leave the sheet open for
+   one minute without changing anything. Confirm once. Expect the report
+   without another question. Compare the Trash with the sheet. Launchers,
+   layouts, drafts and `com.example.check.json` should be there. Instances,
+   downloaded images and the two marked files should remain in place.
+   Check the report for the protected cache. While the report is open, open
+   a second copy of the app. It must not start Android or take over the
+   library. Quit from the report. In **System Settings > General > Login
+   Items & Extensions**, check that Emulatte is no longer set to open at login.
 5. Before reopening, inspect `defaults read org.local.emulatte` and
    `~/Library/Saved Application State/org.local.emulatte.savedState`.
    Expect the save marks to remain. Record any old preferences or window
    state that came back. Run the loop again. Reopen, select the instance in
    **Android Runtime** and choose any custom engine, images or key again.
    Start it and check that its apps and camera and network choices remain.
-6. Stop Android and repeat with **Android instances** selected. If a dated
-   folder has a waiting update, expect a second question naming the folder
+6. Stop Android and repeat with **Android instances** selected. Try a current
+   instance with a waiting update. Expect a choice to keep all instances or
+   cancel before anything moves. Cancel and finish or revert the update.
+   For a dated folder with a waiting update, expect a question naming the folder
    and both versions. Cancel once and check the folder still exists. Repeat
    and confirm. Any Finder copies should stay and appear in the report. Check the
-   Trash for each instance, including dated folders. Their readable settings
-   should be empty. Downloaded images are permanently deleted. Quit and
-   verify that both saved files and their marks survived this second removal.
+   Trash for each instance, including dated folders. Open each readable
+   `Instance.json` there and check that `settings` is empty. Downloaded images
+   are permanently deleted. Quit and verify that both saved files and their
+   marks survived this second removal.
+7. Delete just the test files you saved in step 1. Run removal again. The
+   old marks should no longer keep that cache folder in place. After quitting,
+   neither key from step 1 should be present.
