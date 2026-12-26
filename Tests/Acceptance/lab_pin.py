@@ -35,7 +35,9 @@ def temporary_pin(args):
             proc.stdin.write(f"{secrets.randbelow(90000000) + 10000000}\n".encode())
             proc.stdin.flush()
             ready, _, _ = select.select([proc.stdout], [], [], args.timeout)
-            require(ready and proc.stdout.readline() == b"ready\n",
+            if not ready:
+                raise TimeoutError("PIN shell did not report ready before the deadline")
+            require(proc.stdout.readline() == b"ready\n",
                     "Could not install and verify a temporary PIN on an empty guest")
             yield
         finally:
@@ -44,7 +46,7 @@ def temporary_pin(args):
                 status = proc.wait(timeout=args.timeout)
             except subprocess.TimeoutExpired:
                 proc.kill()  # adbd sends the remote shell SIGHUP on disconnect.
-                raise TimeoutError("Could not confirm PIN cleanup. Discard this instance.") from None
+                raise TimeoutError("PIN shell still running after EOF. Discard this instance.") from None
             require(status == 0, "Could not confirm PIN cleanup. Discard this instance.")
 
 
@@ -73,11 +75,11 @@ class Worker:
         require(match, "No reply from the lab file worker")
         return match[1]
 
-    def wait(self, predicate, message):
+    def wait(self, observe, message, expected=(True,)):
         deadline = time.monotonic() + self.args.timeout
-        while not predicate():
+        while (last := observe()) not in expected:
             if time.monotonic() >= deadline:
-                raise TimeoutError(message)
+                raise TimeoutError(f"{message}. Last observation {last}")
             time.sleep(0.1)
 
     def post(self, number):
@@ -103,9 +105,12 @@ class Worker:
                     if node:
                         self.guest.call("a11y.action", display=0, grant=grant, node=node, action="click")
                         break
-                self.wait(lambda: self.step("status") == "open", "Picker did not open lab.bin")
+                self.wait(lambda: self.step("status"), "Picker did not open lab.bin", ("open",))
                 self.step("write")
-                return pending.result(timeout=self.args.timeout)
+                try:
+                    return pending.result(timeout=self.args.timeout)
+                except TimeoutError as error:
+                    raise TimeoutError(f"Waiting for lab.bin write, status={self.step('status')}") from error
             finally:
                 if not pending.done():
                     folder[0].shutdown(socket.SHUT_RDWR)
@@ -124,15 +129,15 @@ class Worker:
             try:
                 self.guest.call("folder.attach", root=ROOT)
             except Rejected as error:
-                return error.code == "locked"
+                return error.code
             raise ValueError("The existing lab folder disappeared")
 
-        self.wait(locked, "Android did not lock. Check the PIN and immediate lock setting.")
+        self.wait(locked, "Android did not lock. Check the PIN and immediate lock setting", ("locked",))
 
     def retry(self):
-        self.wait(lambda: self.step("status") in ("short", "written"), "Write did not finish")
+        self.wait(lambda: self.step("status"), "Write did not finish", ("short", "written"))
         self.step("retry")
-        self.wait(lambda: self.step("status") == "blocked", "Open file access was not blocked")
+        self.wait(lambda: self.step("status"), "Open file access was not blocked", ("blocked",))
 
 
 def pin_case(cases):

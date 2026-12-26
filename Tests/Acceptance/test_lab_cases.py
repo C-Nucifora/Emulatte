@@ -283,6 +283,20 @@ class CasesTest(unittest.TestCase):
             self.assertEqual([r["sharing"] for r in rows if r.get("event") == "swipe"], [expected])
             self.assertFalse(self.swipe or self.sim.locked)
 
+    def test_swipe_reports_hidden_after_show(self):
+        def hidden(args, command, *parts):
+            if parts[0].startswith("CLASSPATH="):
+                return "hidden"
+            if parts[:2] == ("locksettings", "get-disabled"):
+                return "true"
+            return self.adb(args, command, *parts)
+
+        with patch("lab_sharing.adb", hidden), patch("lab_sharing.time") as clock:
+            clock.monotonic.side_effect = [0, 0, 11, 12]
+            with self.assertRaisesRegex(TimeoutError, "swipe.*last=hidden.*show=True.*disabled=true"):
+                self.run_cases("swipe")
+        self.assertIn(("wm", "dismiss-keyguard"), self.commands)
+
     def test_swipe_dismisses_on_failure(self):
         with patch("lab_sharing.watch", side_effect=ValueError("lost watch")):
             with self.assertRaisesRegex(ValueError, "lost watch"):
