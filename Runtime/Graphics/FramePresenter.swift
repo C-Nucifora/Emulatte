@@ -59,20 +59,40 @@ final class FramePresenter: @unchecked Sendable {
   var missedRingFrame: Bool { ringDraw.withLock { $0.missed } }
   var needsRetry: Bool { source.pool?.needsPresentation ?? missedRingFrame }
 
+  enum RingEvent: Sendable {
+    case failed
+    case completed
+    case presented(TimeInterval)
+  }
+
   /// A newer draw supersedes a miss, even if Metal reports it late. A forced
   /// draw can reuse the same sequence, so track each attempt separately.
-  func ringOutcome(_ report: @escaping @Sendable (Bool) -> Void) -> @Sendable (Bool) -> Void {
+  func ringOutcome(_ report: @escaping @Sendable (Bool) -> Void) -> @Sendable (RingEvent) -> Void {
     let attempt = ringDraw.withLock { draw in
       draw.attempt &+= 1
       draw.missed = false
       return draw.attempt
     }
-    // Both the command buffer and its drawable can report the same attempt.
-    let settled = Atomic(false)
-    return { [weak self] displayed in
-      guard !settled.exchange(true, ordering: .relaxed) else { return }
-      if displayed { return report(true) }
+    // Either Metal callback can arrive first. Never count a missing host
+    // time toward the virtual display threshold if the copy itself failed.
+    let progress = Mutex((completed: false, time: TimeInterval?.none, settled: false))
+    return { [weak self] event in
       guard let self else { return }
+      let displayed = progress.withLock { state -> Bool? in
+        guard !state.settled else { return nil }
+        switch event {
+        case .failed:
+          state.settled = true
+          return false
+        case .completed: state.completed = true
+        case .presented(let time): state.time = time
+        }
+        guard state.completed, let time = state.time else { return nil }
+        state.settled = true
+        return self.settle(time, sequence: nil)
+      }
+      guard let displayed else { return }
+      if displayed { return report(true) }
       let retry = self.ringDraw.withLock { draw in
         guard draw.attempt == attempt else { return false }
         draw.missed = true
@@ -93,19 +113,23 @@ final class FramePresenter: @unchecked Sendable {
     tap: (@Sendable (LentFrame) -> Void)? = nil
   ) {
     guard visible.withLock({ $0 }) else { return }
-    let onPresented: (@Sendable (Bool) -> Void)?
+    let ringEvent: (@Sendable (RingEvent) -> Void)?
     switch source {
     case .ring(let ring):
       let available = ring.publishedSequence
       guard available > blankedThrough, available > presented || (force && available == presented)
       else { return }
-      onPresented = report.map(ringOutcome)
+      ringEvent = report.map(ringOutcome)
     case .surfaces(let pool):
       guard pool.hasFrame else {
         if force { pool.refresh() }
         return
       }
-      onPresented = report
+      ringEvent = nil
+    }
+
+    func missed() {
+      if let ringEvent { ringEvent(.failed) } else { report?(false) }
     }
 
     // nextDrawable can wait for the compositor. Sample the source again
@@ -114,19 +138,19 @@ final class FramePresenter: @unchecked Sendable {
     // behind. None of those say anything about the pool.
     let next = if let drawables { drawables() } else { layer.nextDrawable() }
     guard let drawable = next, visible.withLock({ $0 }) else {
-      onPresented?(false)
+      missed()
       return
     }
     guard fits(drawable.texture) else {
       mismatches += 1
       if mismatches == Self.mismatchLimit { source.pool?.fail() }
-      onPresented?(false)
+      missed()
       return
     }
     mismatches = 0
     guard let commands = commandQueue.makeCommandBuffer() else {
       source.pool?.fail()
-      onPresented?(false)
+      missed()
       return
     }
     let sequence: UInt64?
@@ -134,13 +158,13 @@ final class FramePresenter: @unchecked Sendable {
     case .ring(let ring):
       sequence = nil
       guard encode(ring, to: drawable.texture, commands: commands, tap: tap) else {
-        onPresented?(false)
+        missed()
         return
       }
     case .surfaces(let pool):
       sequence = pool.encode(to: drawable.texture, commands: commands)
       guard sequence != nil else {
-        onPresented?(false)
+        missed()
         return
       }
       if let tap, let slot = pool.drawnSlot { _ = pool.lend(slot: slot, tap) }
@@ -149,25 +173,27 @@ final class FramePresenter: @unchecked Sendable {
     // copy so the GPU returns its slot, without presenting a retired frame.
     guard visible.withLock({ $0 }) else {
       commands.commit()
-      onPresented?(false)
+      missed()
       return
     }
-    if onPresented != nil || reportTime != nil || sequence != nil {
+    if report != nil || reportTime != nil || sequence != nil {
       let pool = source.pool
-      if case .ring = source, let onPresented {
+      if let ringEvent {
         // A failed command buffer may never present its drawable.
         commands.addCompletedHandler { buffer in
-          if buffer.status == .error { onPresented(false) }
+          ringEvent(buffer.status == .completed ? .completed : .failed)
         }
       }
       drawable.addPresentedHandler { [weak self] displayed in
         let time = displayed.presentedTime
-        if let self {
-          onPresented?(self.settle(time, sequence: sequence))
+        if let ringEvent {
+          ringEvent(.presented(time))
+        } else if let self {
+          report?(self.settle(time, sequence: sequence))
         } else {
           // The presenter is gone. A blanked view shows the same pool in its next one.
           if time > 0, let sequence { pool?.presented(sequence) }
-          onPresented?(time > 0)
+          report?(time > 0)
         }
         if time > 0 { reportTime?(time) }
       }

@@ -444,17 +444,19 @@ struct SurfaceViewTests {
     view.visibility = { true }
     let first = presenter.ringOutcome { _ in }
     let latest = presenter.ringOutcome { _ in }
-    latest(false)
+    latest(.failed)
     view.presentation(of: presenter, displayed: false)
     let link = try #require(view.retryLink)
-    first(true)
+    first(.completed)
+    first(.presented(1))
     view.presentation(of: presenter, displayed: true)
     #expect(!link.isPaused)
     view.retryPresentation()
     #expect(link.isPaused)
   }
 
-  @Test func aRingCommandErrorSettlesOnlyItsOwnAttempt() throws {
+  @Test(arguments: [false, true])
+  func aFailedRingCopyNeverCountsAsShown(drawableFirst: Bool) throws {
     try mapRing()
     let presenter = try #require(view.presenter)
     let outcomes = Mutex<[Bool]>([])
@@ -462,15 +464,33 @@ struct SurfaceViewTests {
     let earlier = presenter.ringOutcome(report)
     let failed = presenter.ringOutcome(report)
     for _ in 1..<FramePresenter.unreportedLimit { _ = presenter.settle(0, sequence: nil) }
-    failed(false)
-    // The same drawable now reaches the threshold for displays that never report a time.
-    let assumedShown = presenter.settle(0, sequence: nil)
-    #expect(assumedShown)
-    failed(assumedShown)
+    if drawableFirst {
+      failed(.presented(0))
+      #expect(outcomes.withLock { $0.isEmpty })
+    }
+    failed(.failed)
     #expect(outcomes.withLock { $0 } == [false])
-    earlier(true)
+    if !drawableFirst { failed(.presented(0)) }
+    #expect(outcomes.withLock { $0 } == [false])
+    earlier(.completed)
+    earlier(.presented(1))
     #expect(outcomes.withLock { $0 } == [false, true])
     #expect(presenter.missedRingFrame)
+  }
+
+  @Test(arguments: [false, true])
+  func unreportedRingFramesNeedSuccessfulCopies(drawableFirst: Bool) throws {
+    try mapRing()
+    let presenter = try #require(view.presenter)
+    let outcomes = Mutex<[Bool]>([])
+    for i in 1...FramePresenter.unreportedLimit {
+      let attempt = presenter.ringOutcome { value in outcomes.withLock { $0.append(value) } }
+      attempt(drawableFirst ? .presented(0) : .completed)
+      #expect(outcomes.withLock { $0.count } == i - 1)
+      attempt(drawableFirst ? .completed : .presented(0))
+      #expect(outcomes.withLock { $0.last } == (i == FramePresenter.unreportedLimit))
+    }
+    #expect(!presenter.missedRingFrame)
   }
 
   @Test func onlyTheLatestRingDrawCanRequestARetry() throws {
@@ -480,14 +500,15 @@ struct SurfaceViewTests {
     let report: @Sendable (Bool) -> Void = { value in outcomes.withLock { $0.append(value) } }
     let first = presenter.ringOutcome(report)
     let second = presenter.ringOutcome(report)
-    first(false)
+    first(.failed)
     #expect(!presenter.missedRingFrame)
-    second(false)
-    second(false)
+    second(.failed)
+    second(.failed)
     #expect(presenter.missedRingFrame)
     let third = presenter.ringOutcome(report)
-    third(true)
-    third(false)
+    third(.presented(1))
+    third(.completed)
+    third(.failed)
     #expect(!presenter.missedRingFrame)
     #expect(outcomes.withLock { $0 } == [false, true])
   }
