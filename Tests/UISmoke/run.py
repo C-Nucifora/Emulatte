@@ -1128,11 +1128,14 @@ def exercise(driver, output, home, stack, send_input):
             "--predicate", 'subsystem == "org.local.emulatte" AND category == "InputWait"'
         ], text=True)
         print(gaps)
-        samples = re.findall(r"Input gap (\w+) ([0-9.]+) ms shown ([01])", gaps)
-        for reason, duration, shown in samples:
-            if float(duration) < 500:
+        samples = re.findall(r"Input gap (\w+) ([0-9.]+) ms shown ([01]) rejected ([01])", gaps)
+        if send_input:
+            check(any(rejected == "1" and shown == "1" for _, _, shown, rejected in samples),
+                  "Plum did not report the ignored click")
+        for reason, duration, shown, rejected in samples:
+            if rejected == "0" and float(duration) < 500:
                 check(shown == "0", f"Short {reason} gap flashed at {duration} ms")
-        print("Short gaps checked", sum(float(ms) < 500 for _, ms, _ in samples))
+        print("Short gaps checked", sum(float(ms) < 500 and r == "0" for _, ms, _, r in samples))
     # This one never gets a window. Its alert must not keep it alive either.
     library["Fig"] = dict(package="local.emulatte.fig", activity="local.emulatte.fig.Main")
     open_app("Fig")

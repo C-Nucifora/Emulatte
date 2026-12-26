@@ -9,6 +9,7 @@ package struct InputWait {
   package static let delay = Duration.milliseconds(500)
   package private(set) var reason: Reason?
   private var announced = false
+  private var rejectedClick = false
   package private(set) var showing = false
   package private(set) var announce = false
   private var start: ContinuousClock.Instant?
@@ -20,8 +21,9 @@ package struct InputWait {
   /// Report only gaps that ended with a usable picture.
   @discardableResult
   package mutating func update(
-    visible: Bool, active: Bool, inputReady: Bool, cause: Reason, key: Bool = true, now: ContinuousClock.Instant
-  ) -> (reason: Reason, duration: Duration, showedMessage: Bool)? {
+    visible: Bool, active: Bool, inputReady: Bool, cause: Reason, key: Bool = true,
+    clicked: Bool = false, now: ContinuousClock.Instant
+  ) -> (reason: Reason, duration: Duration, showedMessage: Bool, rejectedClick: Bool)? {
     announce = false
     guard visible, active, !inputReady else {
       defer {
@@ -29,15 +31,17 @@ package struct InputWait {
         reason = nil
         showing = false
         announced = false
+        rejectedClick = false
       }
-      if visible, active, inputReady, let start, let reason { return (reason, now - start, showing) }
+      if visible, active, inputReady, let start, let reason { return (reason, now - start, showing, rejectedClick) }
       return nil
     }
     if start == nil {
       start = now
       reason = cause
     }
-    if let deadline { showing = now >= deadline }
+    if clicked { rejectedClick = true }
+    if let deadline { showing = rejectedClick || now >= deadline }
     announce = showing && key && !announced
     if announce { announced = true }
     return nil
