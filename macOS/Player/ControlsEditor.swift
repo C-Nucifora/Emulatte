@@ -24,6 +24,9 @@ struct ControlsEditorView: View {
     }
     .frame(minWidth: 760, minHeight: 480)
     .disabled(model.document.pending != nil)
+    .onChange(of: model.document.hasUnsavedChanges, initial: true) {
+      model.window?.isDocumentEdited = model.document.hasUnsavedChanges
+    }
     .onDisappear { model.stopCapture() }
   }
 
