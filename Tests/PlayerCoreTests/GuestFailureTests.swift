@@ -50,6 +50,13 @@
         })
     }
 
+    @Test func rejectsTheWholeLibraryBeforeDecodingApps() async throws {
+      try await expectListFailure(GuestError.replyTooLarge) { guest in
+        let apps = String(repeating: "{},", count: 16_384) + "{}"
+        try guest.reply(#"{"v":1,"ok":true,"sdk":37,"apps":[\#(apps)]}"#)
+      }
+    }
+
     @Test(arguments: [48, 49, 1023, 1024])
     func iconRequestsKeepPixelSizeSeparateFromReplyBytes(size: Int) async throws {
       try await withGuest(
@@ -65,7 +72,8 @@
 
     @Test(arguments: [0, (16 << 20) + 1] as [UInt32])
     func rejectsAReplyLengthOutsideTheLimits(length: UInt32) async throws {
-      try await expectListFailure(GuestError.invalidReply) { guest in
+      let failure: GuestError = length == 0 ? .invalidReply : .replyTooLarge
+      try await expectListFailure(failure) { guest in
         try guest.write(withUnsafeBytes(of: length.bigEndian) { Data($0) })
       }
     }

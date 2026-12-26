@@ -7,6 +7,7 @@ public enum GuestError: LocalizedError, Sendable {
   case unavailable
   case transport(Int32)
   case invalidReply
+  case replyTooLarge
   case locked
   /// Android does not allow the guest service as an install source.
   case gameDataRefused
@@ -21,6 +22,7 @@ public enum GuestError: LocalizedError, Sendable {
     case .unavailable: "Android hasn't opened the guest service on port 5701."
     case .transport(ETIMEDOUT): "Android didn't answer in time. Try again, or restart Android."
     case .transport(let code): "Guest connection failed. \(String(cString: strerror(code)))"
+    case .replyTooLarge: "Android sent more information than Emulatte could read."
     case .invalidReply: "Android sent an invalid response. Check the guest service version."
     case .locked: "Unlock Android in the Android System window, then try again."
     case .gameDataRefused:
@@ -366,11 +368,19 @@ public struct GuestClient: Sendable {
 
   private static func readFrame(_ socket: GuestSocket) throws -> Data {
     let count = try socket.read(4).reduce(0) { ($0 << 8) | Int($1) }
-    guard (1...16 << 20).contains(count) else { throw GuestError.invalidReply }
+    guard count > 0 else { throw GuestError.invalidReply }
+    guard count <= 16 << 20 else { throw GuestError.replyTooLarge }
     return try socket.read(count)
   }
 
+  static func checkReply(_ body: Data) throws {
+    do { try GuestReplyScan.check(body) }
+    catch JSONScan.Failure.tooLarge { throw GuestError.replyTooLarge }
+    catch { throw GuestError.invalidReply }
+  }
+
   private static func decodeReply(_ body: Data, reportsLock: Bool = false) throws -> Reply {
+    try checkReply(body)
     guard let reply = try? JSONDecoder().decode(Reply.self, from: body), reply.v == 1 else {
       throw GuestError.invalidReply
     }

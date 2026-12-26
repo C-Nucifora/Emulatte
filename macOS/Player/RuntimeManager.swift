@@ -798,6 +798,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     }
     let session = SessionRecord(
       runtime: plan.runtime, refreshRate: ownsEngine ? settings.refreshRate : nil)
+    var reportedLibraryFailure = false
     while true {
       try Task.checkCancellation()
       do {
@@ -848,6 +849,13 @@ final class RuntimeManager: NSObject, ObservableObject {
           }
         }
         return
+      } catch GuestError.replyTooLarge, GuestError.invalidReply {
+        // Keep the engine and its windows while the normal startup poll retries.
+        guard identifier == token, !Task.isCancelled else { return }
+        if !reportedLibraryFailure {
+          reportedLibraryFailure = true
+          self.error = "Emulatte couldn’t read the app list from Android. It will try again."
+        }
       } catch GuestError.unavailable {
         // The guest starts listening after Android unlocks the primary user.
       } catch GuestError.transport(let code)
