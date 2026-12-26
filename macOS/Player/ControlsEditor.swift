@@ -98,11 +98,23 @@ struct ControlsEditorView: View {
   @ViewBuilder
   private var notices: some View {
     let warnings = model.warnings
-    if model.document.message != nil || !warnings.isEmpty {
+    let adjusted = model.draft.controls.map { ControlFit($0, aspect: model.aspect) }
+      .filter { $0.adjustment != nil }
+    if model.document.message != nil || !warnings.isEmpty || !adjusted.isEmpty {
       Divider()
       ScrollView {
         VStack(alignment: .leading, spacing: 4) {
           if let message = model.document.message { Text(message) }
+          ForEach(adjusted, id: \.control.id) { fit in
+            if let note = ControlsEditorNames.adjustment(fit) {
+              Button {
+                model.selection = fit.control.id
+              } label: {
+                Label(note, systemImage: "info.circle")
+              }
+              .buttonStyle(.plain)
+            }
+          }
           ForEach(warnings, id: \.self) { warning in
             Button {
               model.selection = warning.controls.first

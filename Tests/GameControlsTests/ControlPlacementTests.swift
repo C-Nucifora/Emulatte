@@ -47,18 +47,19 @@ struct ControlPlacementTests {
   @Test func resizeGripRemainsReachableAfterTurningThePhone() throws {
     let zoom = Control.make(.pinchRotate, id: "zoom", at: point(0.75, 0.5))
     let end = try #require(zoom.handles(aspect: portrait.aspect).last?.1)
-    #expect(portrait.grip(end) == CGPoint(x: 400, y: 400))
+    #expect(portrait.position(end) == CGPoint(x: 400, y: 400))
     let profile = ControlProfile(name: "test", controls: [zoom])
     let grip = PlacementTarget("zoom", .radius)
     #expect(
       portrait.hitTest(
-        CGPoint(x: 399, y: 400), in: profile,
+        CGPoint(x: 400, y: 400), in: profile,
         sizes: [grip: CGSize(width: 24, height: 24)]) == grip)
     let smaller = portrait.moving(zoom, .radius, by: CGSize(width: -40, height: 0))
     guard case .pinchRotate(let body) = smaller.kind else {
       Issue.record("Lost zoom")
       return
     }
+    #expect(body.center == point(0.6, 0.5))
     #expect(abs(body.radius - 0.15) < 0.00001)
   }
 

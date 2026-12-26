@@ -68,6 +68,9 @@ public struct ControlEngine: Sendable {
   static let triggerRelease = 0.3
 
   public private(set) var profile = ControlProfile(name: "")
+  // Fit once per profile or picture change, outside the input and tick paths.
+  private(set) var placedControls: [Control] = []
+
   public internal(set) var isMouseLookCaptured = false
 
   var width = 0.0
@@ -98,6 +101,14 @@ public struct ControlEngine: Sendable {
     motion.needsTicks || states.contains { $0.playback != nil || $0.nextFlip != nil || $0.isMoving }
   }
 
+  private mutating func placeControls() {
+    guard height > 0 else {
+      placedControls = profile.controls
+      return
+    }
+    placedControls = profile.controls.map { ControlFit($0, aspect: width / height).control }
+  }
+
   /// Lifts everything and replaces the profile. An invalid profile changes
   /// nothing.
   public mutating func load(_ profile: ControlProfile) throws(ProfileError) -> [ContactUpdate] {
@@ -105,6 +116,7 @@ public struct ControlEngine: Sendable {
     output = []
     releaseAll()
     self.profile = profile
+    placeControls()
     states = Array(repeating: ControlState(), count: profile.controls.count)
     return output
   }
@@ -118,6 +130,7 @@ public struct ControlEngine: Sendable {
     output = []
     releaseAll()
     (self.width, self.height) = size
+    placeControls()
     return output
   }
 
@@ -281,7 +294,7 @@ public struct ControlEngine: Sendable {
     let index = claim.index
     let wasHeld = isHeld(claim.role, of: index)
     claims[binding] = claim
-    switch profile.controls[index].kind {
+    switch placedControls[index].kind {
     case .tap(let body), .fire(let body):
       if states[index].finger == nil { states[index].finger = down(at: pixels(body.at)) }
     case .tilt(let body):
@@ -317,7 +330,7 @@ public struct ControlEngine: Sendable {
     guard let claim = claims.removeValue(forKey: binding) else { return false }
     let index = claim.index
     let isStillHeld = isHeld(claim.role, of: index)
-    switch profile.controls[index].kind {
+    switch placedControls[index].kind {
     case .tap, .fire:
       if !isStillHeld { liftFinger(index) }
     case .turbo:
@@ -349,7 +362,7 @@ public struct ControlEngine: Sendable {
   /// An input that cannot be held, which is a wheel step.
   private mutating func momentary(_ binding: InputBinding) {
     guard let index = owner(of: binding)?.index else { return }
-    switch profile.controls[index].kind {
+    switch placedControls[index].kind {
     case .tap(let body), .fire(let body):
       play([.tap(at: body.at, duration: Self.momentaryTap)], on: index)
     case .turbo(let body):

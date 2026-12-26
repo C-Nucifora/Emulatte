@@ -17,7 +17,7 @@ Click **Starting Layout…** or press Tab to reach the button and Space to open 
 
 Click **Use Layout**. If you already have controls, click **Replace Controls** to replace them or press Return to cancel. **Edit > Undo** restores your previous controls, including unsaved edits.
 
-The layout fits the Android picture when you choose it. Rotate or resize the game first if you plan to play that way. After a turn, check that the whole joystick is inside the picture and move it if needed. Use **Place in Game…** to line up the markers with your game. Tilt Steering has no markers. Click **Save** when you're ready.
+The layout fits the Android picture when you choose it. Rotate or resize the game first if you plan to play that way. Use **Place in Game…** to line up the markers with your game. Tilt Steering has no markers. Click **Save** when you're ready.
 
 ## Make a key tap the screen
 
@@ -31,6 +31,8 @@ Choose **Add > Toggle** to hold a finger down until you press the key again. For
 A warning triangle can mean that two controls use the same key. The first in the list gets it. Select a marker and press Command-Delete to remove it. Use **Edit > Undo** or **Edit > Redo** to step through changes.
 
 ## Move controls over the game
+
+If a joystick, pinch gesture or swipe in a saved layout would reach past the picture’s edge, Emulatte moves it inward and makes it smaller only if needed, without changing the saved layout.
 
 To adjust an existing layout, choose **Game > Place Game Controls…**. The game keeps running while you move the markers. Your clicks and drags move the controls without touching the game.
 

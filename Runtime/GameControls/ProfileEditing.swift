@@ -253,9 +253,12 @@ extension Control {
   // `aspect` is the display's width divided by its height. Radii and distances
   // are fractions of the height.
 
-  /// Where each handle sits.
+  /// Where each handle acts on this picture.
   public func handles(aspect: Double) -> [(ControlHandle, ControlPoint)] {
-    let aspect = aspect > 0 && aspect.isFinite ? aspect : 1
+    ControlFit(self, aspect: aspect).handles
+  }
+
+  func storedHandles(aspect: Double) -> [(ControlHandle, ControlPoint)] {
     switch kind {
     case .tap(let body), .toggle(let body), .fire(let body): return [(.body, body.at)]
     case .turbo(let body): return [(.body, body.at)]
@@ -269,11 +272,7 @@ extension Control {
         (.corner, ControlPoint(x: region.x + region.width, y: region.y + region.height)),
       ]
     case .swipe(let body):
-      let radians = body.angle * .pi / 180
-      let end = ControlPoint(
-        x: body.from.x + cos(radians) * body.distance / aspect,
-        y: body.from.y + sin(radians) * body.distance)
-      return [(.body, body.from), (.end, end)]
+      return [(.body, body.from), (.end, body.end(aspect: aspect))]
     case .pinchRotate(let body):
       let edge = ControlPoint(x: body.center.x + body.radius / aspect, y: body.center.y)
       return [(.body, body.center), (.radius, edge)]
@@ -293,15 +292,47 @@ extension Control {
   /// `body` is the middle of a mouse-look rectangle and moves a whole macro by
   /// its first position.
   public mutating func drag(_ handle: ControlHandle, to point: ControlPoint, aspect: Double) {
-    let aspect = aspect > 0 && aspect.isFinite ? aspect : 1
     guard point.x.isFinite, point.y.isFinite else { return }
-    if handle == .body {
-      guard let from = handles(aspect: aspect).first?.1 else { return }
-      return move(dx: point.x - from.x, dy: point.y - from.y)
-    }
     let spot = ControlPoint(x: Self.unit(point.x), y: Self.unit(point.y))
+    guard type == .joystick || type == .pinchRotate || type == .swipe else {
+      return dragHandle(handle, to: spot, aspect: aspect)
+    }
+    let fit = ControlFit(self, aspect: aspect)
+    guard let start = fit.handles.first(where: { $0.0 == handle })?.1, start != spot else { return }
+    var edited = fit.control
+    edited.dragHandle(handle, to: spot, aspect: fit.aspect)
+    let next = ControlFit(edited, aspect: fit.aspect)
+    // A blocked move must not commit a temporary adjustment or add an undo step.
+    // A diagonal swipe can miss the boundary by a rounding error.
+    guard let end = next.handles.first(where: { $0.0 == handle })?.1,
+      max(abs(end.x - start.x), abs(end.y - start.y)) > Double.ulpOfOne
+    else { return }
+    // Moving a control changes its position alone. A temporary size may
+    // even be below the file format's minimum in a very narrow picture.
+    switch (kind, next.control.kind) {
+    case (.joystick(let old), .joystick(var body)):
+      body.radius =
+        handle == .body ? old.radius : max(body.radius, ControlLimits.joystickRadius.lowerBound)
+      kind = .joystick(body)
+    case (.pinchRotate(let old), .pinchRotate(var body)):
+      body.radius =
+        handle == .body ? old.radius : max(body.radius, ControlLimits.pinchRadius.lowerBound)
+      kind = .pinchRotate(body)
+    case (.swipe(let old), .swipe(var body)):
+      body.distance =
+        handle == .body ? old.distance : max(body.distance, ControlLimits.swipeDistance.lowerBound)
+      kind = .swipe(body)
+    default: break
+    }
+  }
+
+  private mutating func dragHandle(_ handle: ControlHandle, to spot: ControlPoint, aspect: Double) {
+    if handle == .body {
+      guard let from = storedHandles(aspect: aspect).first?.1 else { return }
+      return move(dx: spot.x - from.x, dy: spot.y - from.y)
+    }
     func radius(from center: ControlPoint, in range: ClosedRange<Double>) -> Double {
-      Self.clamp(hypot((point.x - center.x) * aspect, point.y - center.y), range)
+      Self.clamp(hypot((spot.x - center.x) * aspect, spot.y - center.y), range)
     }
     switch kind {
     case .joystick(var body) where handle == .radius:
@@ -318,8 +349,8 @@ extension Control {
       body.region.height = max(spot.y - body.region.y, side)
       kind = .mouseLook(body)
     case .swipe(var body) where handle == .end:
-      let x = (point.x - body.from.x) * aspect
-      let y = point.y - body.from.y
+      let x = (spot.x - body.from.x) * aspect
+      let y = spot.y - body.from.y
       let length = hypot(x, y)
       // At the start itself there is no direction to take.
       if length > 0 {
@@ -360,10 +391,10 @@ extension Control {
         ControlPoint(x: region.x + region.width, y: region.y + region.height),
       ]
     case .macro:
-      points = handles(aspect: 1).map(\.1)
+      points = storedHandles(aspect: 1).map(\.1)
     default:
       // The other handles of these may reach past the edge.
-      points = handles(aspect: 1).prefix(1).map(\.1)
+      points = storedHandles(aspect: 1).prefix(1).map(\.1)
     }
     guard !points.isEmpty else { return }
     let xs = points.map(\.x)

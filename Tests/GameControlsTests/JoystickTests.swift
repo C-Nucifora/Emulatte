@@ -107,13 +107,13 @@ struct JoystickTests {
     #expect(updates.isEmpty)
   }
 
-  @Test func fingerStopsAtTheEdgeOfTheDisplay() throws {
+  @Test func stickInTheCornerKeepsItsFullTravel() throws {
     var corner = JoystickControl(
       center: point(0, 0), radius: 0.2, up: [.key(Keys.w)], down: [], left: [], right: [])
     corner.travelTime = 0
     var rig = try Rig([Control(id: "c", label: "c", kind: .joystick(corner))])
     let down = rig.send(.keyDown(Keys.w))
-    #expect(down.events == [.down(0, 0)])
+    #expect(down.events == [.down(100, 100), .move(100, 0)])
     #expect(!rig.engine.needsTicks)
   }
 }
