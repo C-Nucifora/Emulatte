@@ -11,7 +11,8 @@ P1  No data that a start wrote is deleted, except what the person chose to disca
     confirm the release before, at a going back by hand the release that goes, each as it
     is at that moment. What is written later has to survive.
 P2  A command that is refused leaves every name, size and content as it was. A form that
-    has to be refused is refused, and somebody else's instance is answered as such.
+    has to be refused is refused: another key, an older release, no space, a held instance,
+    and going back unasked from disks that Android has used.
 P3  If an instance's folders are not the ones that the engine left with its manifest,
     `state` says `damaged`, and no command removes anything there.
 P4  A start boots one whole release with its own data, or it is refused. After nothing but
@@ -410,7 +411,11 @@ class World:
         if kind == "revert":
             return self.command(x, f"revert {x} {KEY}", cut, gives_up=current)
         if kind == "guarded":
-            return self.command(x, f"guarded {x} {KEY} {current or 1}", cut)
+            used = current and self.book.written.get(self.place[x].disks[int(current)].who)
+            answer = self.command(x, f"guarded {x} {KEY} {current or 1}", cut)
+            if used and not answer.startswith("refused"):
+                self.complain("P2", "a return that nobody asked for was not refused although Android ran from the disks")
+            return answer
         self.touch(x)  # a person says that this is their instance as it is
         return self.command(x, f"adopt {x} {KEY}", cut)
 
