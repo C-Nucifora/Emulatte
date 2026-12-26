@@ -21,9 +21,15 @@ public enum LockFile {
   /// Whether someone holds an exclusive lock, through another descriptor. This
   /// takes no lock, so asking can't turn away a process that wants one.
   public static func isLocked(_ descriptor: Int32) -> Bool {
+    exclusiveLockStatus(descriptor) == true
+  }
+
+  /// A folder move must distinguish a failed query from a free lock.
+  public static func exclusiveLockStatus(_ descriptor: Int32) -> Bool? {
     // Only an exclusive lock stands in the way of a shared one.
     var lock = flock(
       l_start: 0, l_len: 0, l_pid: 0, l_type: Int16(F_RDLCK), l_whence: Int16(SEEK_SET))
-    return fcntl(descriptor, F_GETLK, &lock) == 0 && lock.l_type != Int16(F_UNLCK)
+    guard fcntl(descriptor, F_GETLK, &lock) == 0 else { return nil }
+    return lock.l_type != Int16(F_UNLCK)
   }
 }
