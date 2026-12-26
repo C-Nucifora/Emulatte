@@ -740,7 +740,13 @@ final class RuntimeManager: NSObject, ObservableObject {
       }
     }
     guard let control else { throw EngineError.disconnected }
-    let features = try await control.features()
+    let features: Set<String>
+    do {
+      features = try await control.features()
+    } catch EngineError.replyTooLarge {
+      self.error = EngineError.replyTooLarge.localizedDescription
+      features = []
+    }
     try Task.checkCancellation()
     // An attached guest can reboot without dropping its socket. Watch its
     // primary generation even when the system window is closed.
@@ -773,7 +779,11 @@ final class RuntimeManager: NSObject, ObservableObject {
             while true {
               try await Task.sleep(for: .milliseconds(150))
               guard plan.process?.isRunning != false, self?.identifier == token else { return }
-              _ = try await control.features()
+              do { _ = try await control.features() }
+              catch EngineError.replyTooLarge {
+                // The engine answered the liveness check. No new features are trusted.
+                self?.error = EngineError.replyTooLarge.localizedDescription
+              }
               do {
                 events = try EngineEvents(socketPath: plan.controlPath, frames: frames)
                 // A replay of the same primary layout is not a guest reboot.
@@ -1012,7 +1022,7 @@ final class RuntimeManager: NSObject, ObservableObject {
   private func receive(_ event: EngineEvent) {
     switch event {
     case .replyTooLarge:
-      error = EngineError.replyTooLarge.localizedDescription
+      self.error = EngineError.replyTooLarge.localizedDescription
     case .layout(let layout):
       // With an external engine the same socket survives a guest reboot.
       // The first primary layout then starts the generation counter over.

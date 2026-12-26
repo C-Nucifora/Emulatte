@@ -216,6 +216,8 @@ struct RuntimeGatesTests {
       let answer = Data(repeating: 32, count: (64 << 10) - word.count) + word
       try answer.write(to: file)
       #expect(try EngineBinary.features(from: binary) == ["camera-facing"])
+      try Data(String(repeating: "stats ", count: 257).utf8).write(to: file)
+      #expect(throws: EngineError.replyTooLarge) { try EngineBinary.features(from: binary) }
       try (answer + Data([32])).write(to: file)
       let error = #expect(throws: PlayerError.self) {
         try EngineBinary.features(from: binary)

@@ -94,7 +94,7 @@ struct LineConformanceTests {
     }
   }
 
-  @Test func identityAndCapabilities() {
+  @Test func identityAndCapabilities() throws {
     for variant in ["release", "developer"] {
       let line = "avo-vmm 1.2.3+build \(variant)"
       #expect(EngineIdentity(line: "[vmm] \(line)\n")?.line == line)
@@ -102,7 +102,7 @@ struct LineConformanceTests {
     for line in ["", "avo-vmm", "avo-vmm 1", "avo-vmm release", "avo-vmm 1 release release"] {
       #expect(EngineIdentity(line: line) == nil)
     }
-    #expect(EngineQuery.capabilities("  ") == [])
-    #expect(EngineQuery.capabilities("output-gain\tstats stats") == ["output-gain", "stats"])
+    #expect(try EngineQuery.capabilities("  ") == [])
+    #expect(try EngineQuery.capabilities("output-gain\tstats stats") == ["output-gain", "stats"])
   }
 }
