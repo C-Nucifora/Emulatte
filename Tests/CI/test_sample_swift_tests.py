@@ -1,13 +1,10 @@
 """Exercise the Mac test observer without requiring Swift or sample."""
 
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 import io
-import os
 from pathlib import Path
-import shlex
 import subprocess
 import sys
-import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -17,108 +14,134 @@ import sample_swift_tests as observer
 
 
 class SampleSwiftTests(unittest.TestCase):
-    def setUp(self):
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.tools = Path(folder.name)
-        self.tool("pgrep", 'case "$*" in *swiftpm-testing-helper*) echo 123; echo 456;; esac')
-        self.tool("sample", 'echo "sample $1 $2"; echo "stack for $1" > "$4"')
+    def test_real_command_passes_through_output_and_status(self):
+        child = "import os; os.write(1, b'first\\n'); os.write(2, b'last'); raise SystemExit(17)"
+        result = subprocess.run([sys.executable, "-B", observer.__file__, sys.executable, "-c", child],
+                                capture_output=True)
+        self.assertEqual(result.returncode, 17)
+        self.assertEqual(result.stdout, b"first\nlast")
+        self.assertEqual(result.stderr, b"")
 
-    def tool(self, name, body):
-        path = self.tools / name
-        path.write_text(f"#!/bin/sh\n{body}\n")
-        path.chmod(0o755)
+    def monotonic(self):
+        return self.now
 
-    def observe(self, script, interval=60, setup=""):
-        driver = ("import sys, sample_swift_tests as observer\n"
-                  f"{setup}\n"
-                  f"sys.exit(observer.run(sys.argv[1:], quiet=0.4, interval={interval}))")
-        return subprocess.run(
-            [sys.executable, "-B", "-c", driver, sys.executable, "-c", script],
-            cwd=TOOLS, capture_output=True, text=True,
-            env=dict(os.environ, PATH=str(self.tools)),
-        )
+    def observe(self, end, status=0, writes=(), fail=False, stuck=None):
+        self.now = 0
+        self.samples = []
+        self.processes = {name: MagicMock() for name in ("tests", "pgrep", "sample")}
+        for process in self.processes.values():
+            process.__enter__.return_value = process
+        self.processes["tests"].poll.return_value = None
+        self.processes["tests"].wait.return_value = status
+        pids = b"123\n" if stuck else b"123\n456\n"
+        self.processes["pgrep"].communicate.return_value = (pids, b"")
+        pending = list(writes)
+
+        def stall(timeout):
+            self.now += timeout
+            raise subprocess.TimeoutExpired(stuck, timeout)
+
+        def popen(command, **kwargs):
+            name = command[0]
+            process = self.processes[name]
+            if name == stuck:
+                process.communicate.side_effect = stall
+            elif name == "sample":
+                _, pid, length, option, report = command
+                self.assertEqual((length, option), ("3", "-file"))
+                self.samples.append((self.now, pid))
+                if fail:
+                    process.communicate.return_value = (b"", f"unavailable {pid}\n".encode())
+                else:
+                    report.write_bytes(f"stack for {pid}\n".encode())
+                    process.communicate.return_value = (b"", b"")
+            return process
+
+        def stream(process, done, output):
+            # Run the observer inline. Deliver writes at their scheduled times
+            # during each wait, just as the pipe reader would on another thread.
+            def wait(delay):
+                until = min(self.now + delay, end)
+                while pending and pending[0][0] <= until:
+                    self.now, data = pending.pop(0)
+                    output(data)
+                self.now = until
+                if self.now >= end:
+                    done.set()
+                return done.is_set()
+
+            done.wait = wait
+            thread.return_value.start.assert_called_once_with()
+            thread.call_args.kwargs["target"]()
+            wait(end - self.now)
+            return process.wait()
+
+        stdout = io.TextIOWrapper(io.BytesIO())
+        self.addCleanup(stdout.close)
+        stderr = io.StringIO()
+        with patch.object(observer, "time", self), patch.object(observer, "stream", stream), \
+             patch.object(observer.threading, "Thread") as thread, patch.object(subprocess, "Popen", popen), \
+             redirect_stdout(stdout), redirect_stderr(stderr):
+            result = observer.run(["tests"])
+        self.processes["tests"].kill.assert_not_called()
+        self.assertEqual(result, status)
+        return stdout.buffer.getvalue(), stderr.getvalue()
 
     def test_quiet_failure_samples_each_helper_once(self):
-        result = self.observe("import time; time.sleep(0.8); print('finished'); raise SystemExit(17)")
-        self.assertEqual(result.returncode, 17, result.stderr)
-        self.assertIn("finished\n", result.stdout)
+        output, errors = self.observe(end=100, status=17, writes=[(99, b"finished\n")])
+        self.assertEqual(errors, "")
+        self.assertTrue(output.endswith(b"finished\n"))
+        self.assertEqual(self.samples, [(90, "123"), (90, "456")])
         for pid in (123, 456):
-            self.assertEqual(result.stdout.count(f"sample {pid} 3\n"), 1)
-            self.assertIn(f"stack for {pid}\n", result.stdout)
-        self.assertEqual(result.stdout.count("::group::"), 2)
-        self.assertEqual(result.stdout.count("::endgroup::"), 2)
+            self.assertIn(f"stack for {pid}\n".encode(), output)
+        self.assertEqual(output.count(b"::group::"), 2)
+        self.assertEqual(output.count(b"::endgroup::"), 2)
 
     def test_partial_output_keeps_the_observer_idle(self):
-        result = self.observe(
-            "import os, time\n"
-            "for i in range(20):\n"
-            "    os.write(1 + i % 2, b'.')\n"
-            "    time.sleep(0.05)\n"
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, "." * 20)
-        self.assertEqual(result.stderr, "")
+        writes = [(i * 10, b".") for i in range(1, 21)]
+        output, errors = self.observe(end=210, writes=writes)
+        self.assertEqual(output, b"." * 20)
+        self.assertEqual(errors, "")
+        self.processes["pgrep"].communicate.assert_not_called()
 
     def test_sampler_failure_does_not_fail_tests_or_repeat_forever(self):
-        self.tool("sample", 'echo "unavailable $1" >&2\n'
-                  f'{shlex.quote(sys.executable)} -c "import time; print(time.monotonic())"\nexit 1')
-        result = self.observe("import time; time.sleep(1.3)", interval=0.2)
-        self.assertEqual(result.returncode, 0, result.stderr)
+        output, errors = self.observe(end=300, fail=True)
+        self.assertEqual(errors, "")
+        self.assertEqual(self.samples, [(90, "123"), (90, "456"), (150, "123"), (150, "456")])
         for pid in (123, 456):
-            self.assertEqual(result.stdout.count(f"unavailable {pid}\n"), 2)
-        times = [float(line) for line in result.stdout.splitlines() if line[:1].isdigit()]
-        self.assertGreaterEqual(times[2] - times[1], 0.2)
+            self.assertEqual(output.count(f"unavailable {pid}\n".encode()), 2)
 
     def test_stuck_diagnostics_time_out_without_stopping_tests(self):
         for tool in ("sample", "pgrep"):
-            with self.subTest(tool=tool):
-                # Neither tool starts a process. Only the stuck tool advances
-                # the clock, by exactly the timeout passed to communicate.
-                processes = {name: MagicMock() for name in ("tests", "pgrep", "sample")}
-                for process in processes.values():
-                    process.__enter__.return_value = process
-                processes["tests"].poll.return_value = None
-                processes["tests"].wait.return_value = 19
-                processes["tests"].stdout.read1.return_value = b""
-                processes["pgrep"].communicate.return_value = (b"123\n", b"")
-                clock = MagicMock()
-                clock.monotonic.return_value = 0
-
-                def stall(timeout):
-                    clock.monotonic.return_value += timeout
-                    processes["tests"].poll.return_value = 19
-                    raise subprocess.TimeoutExpired(tool, timeout)
-
-                # Finish the observer before the test command reports EOF.
-                def inline_thread(target, daemon):
-                    return MagicMock(start=target)
-
-                processes[tool].communicate.side_effect = stall
-                errors = io.StringIO()
-                with patch.object(observer, "time", clock), patch.object(observer, "TOOL_TIMEOUT", 0.1), \
-                     patch.object(subprocess, "Popen", side_effect=lambda cmd, **kw: processes[cmd[0]]), \
-                     patch.object(observer.threading, "Thread", inline_thread), \
-                     patch.object(observer.select, "select", return_value=([1], [], [])), redirect_stderr(errors):
-                    status = observer.run(["tests"], quiet=0, interval=0)
-                self.assertEqual(status, 19)
-                processes["tests"].kill.assert_not_called()
-                processes[tool].kill.assert_called_once()
-                processes[tool].communicate.assert_called_once_with(timeout=0.1)
-                self.assertIn("timed out", errors.getvalue())
-                self.assertIn(tool, errors.getvalue())
+            with self.subTest(tool=tool), patch.object(observer, "TOOL_TIMEOUT", 0.1):
+                output, errors = self.observe(end=100, status=19, writes=[(99, b"done\n")], stuck=tool)
+                self.assertEqual(output, b"done\n")
+                self.processes[tool].kill.assert_called_once()
+                self.assertAlmostEqual(self.processes[tool].communicate.call_args.kwargs["timeout"], 0.1)
+                self.assertIn("timed out", errors)
+                self.assertIn(tool, errors)
 
     def test_drain_ends_even_if_a_child_inherits_the_pipe(self):
-        result = self.observe(
-            "import os, time\n"
-            "if os.fork() == 0:\n"
-            "    os.write(1, b'early')\n"
-            "    time.sleep(1)\n"
-            "    try: os.write(1, b'late')\n"
-            "    except BrokenPipeError: pass\n"
-            "else: raise SystemExit(11)\n",
-            setup="observer.DRAIN_TIMEOUT = 0.2",
-        )
-        self.assertEqual(result.returncode, 11, result.stderr)
-        self.assertEqual(result.stdout, "early")
-        self.assertEqual(result.stderr, "Test output pipe still open 0.2s after exit. Discarding later output.\n")
+        self.now = 0
+        process = MagicMock()
+        process.poll.side_effect = [None, 11]
+        process.wait.return_value = 11
+        process.stdout.read1.side_effect = [b"early", b"late"]
+        done = observer.threading.Event()
+        output = bytearray()
+        errors = io.StringIO()
+
+        def readable(readers, writers, exceptional, timeout):
+            if not done.is_set():
+                return readers, [], []
+            # The inherited pipe stays open. Its next write is at second 11.
+            self.now += timeout
+            return (readers if self.now >= 11 else []), [], []
+
+        with patch.object(observer, "time", self), patch.object(observer.select, "select", readable), \
+             redirect_stderr(errors):
+            result = observer.stream(process, done, output.extend)
+        self.assertEqual(result, 11)
+        self.assertEqual(output, b"early")
+        self.assertEqual(self.now, 10)
+        self.assertEqual(errors.getvalue(), "Test output pipe still open 10s after exit. Discarding later output.\n")
