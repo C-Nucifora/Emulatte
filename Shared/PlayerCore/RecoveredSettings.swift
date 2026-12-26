@@ -321,7 +321,22 @@ package enum RecoveredSettings {
   private struct Copy {
     let url: URL
     let info: stat
-    let modified: Date
+    // A rename updates change time even if setting the new date fails.
+    var rotationOrder: (Int, Int, Int, Int, Int) {
+      #if canImport(Darwin)
+        let modified = info.st_mtimespec
+        let changed = info.st_ctimespec
+      #else
+        let modified = info.st_mtim
+        let changed = info.st_ctim
+      #endif
+      let m = (modified.tv_sec, modified.tv_nsec)
+      let c = (changed.tv_sec, changed.tv_nsec)
+      let later = c > m ? c : m
+      // On a coarse clock, keep a moved record ahead of smaller copies
+      // from the same tick. Otherwise the modification date breaks ties.
+      return (later.0, later.1, info.st_size > valueBytes ? 1 : 0, m.0, m.1)
+    }
     let sameSetting: Bool
 
     // Large preferences and renamed records count as files only.
@@ -347,13 +362,11 @@ package enum RecoveredSettings {
     }
     return entries.compactMap { url -> Copy? in
       let name = url.lastPathComponent
-      guard !name.hasPrefix("."), let info = managed(url),
-        let attributes = try? files.attributesOfItem(atPath: url.path) else { return nil }
-      return Copy(url: url, info: info, modified: attributes[.modificationDate] as? Date ?? .distantPast,
-                  sameSetting: name.hasPrefix(record + "-"))
+      guard !name.hasPrefix("."), let info = managed(url) else { return nil }
+      return Copy(url: url, info: info, sameSetting: name.hasPrefix(record + "-"))
     }.sorted {
       if $0.sameSetting != $1.sameSetting { return $0.sameSetting }
-      return $0.modified < $1.modified
+      return $0.rotationOrder < $1.rotationOrder
     }
   }
 
