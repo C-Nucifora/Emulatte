@@ -71,6 +71,31 @@ struct KeyOrderTests {
     #expect(window.usedKeys.isEmpty)
   }
 
+  @Test(arguments: [KeyOrder.Typing.off, .editing, .composing])
+  func stopKeyCancelsPlaybackWithoutTyping(_ typing: KeyOrder.Typing) throws {
+    let body = MacroControl(
+      bindings: [.key(Keys.r)], steps: [.tap(at: point(0, 0), duration: 0.01)], repeatCount: 999)
+    let window = try makeWindow([Control(id: "a", label: "Tap", kind: .macro(body))])
+    #expect(window.press(Keys.r))
+    #expect(window.lift(Keys.r))
+    #expect(fingers.down.count == 1)
+    window.typing = typing
+    let stop = window.session.toggleKey
+    // True makes the window drop the event before the text input sees it.
+    #expect(window.press(stop))
+    #expect(window.press(stop, isRepeat: true))
+    #expect(window.lift(stop))
+    #expect(!window.session.isEnabled)
+    #expect(!window.session.needsTicks)
+    #expect(fingers.down.isEmpty)
+    window.session.tick(at: 1)
+    #expect(fingers.down.isEmpty)
+    if typing != .off {
+      #expect(!window.press(stop))
+      #expect(!window.lift(stop))
+    }
+  }
+
   @Test func anEditorTakesTheKeyboardFromTheControls() throws {
     let window = try makeWindow()
     window.typing = .editing
