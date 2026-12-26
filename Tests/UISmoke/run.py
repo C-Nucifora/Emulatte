@@ -261,7 +261,7 @@ def exercise(driver, output, home, stack, send_input):
     wait("Library Edit menu", lambda: edit <= set(json.loads(tool("bar", manager, "Edit"))))
     app_commands = {"Get Info", "Show in Android Settings", "Force Stop…", "Uninstall…"}
     wait("Library app commands", lambda: app_commands <= set(json.loads(tool("bar", manager, "File"))))
-    android = {"Start Android", "Stop Android", "Pause Android", "Android Settings",
+    android = {"Back", "Start Android", "Stop Android", "Pause Android", "Android Settings",
                "Keep Android Ready", "Open at Login"}
     wait("Library Android menu", lambda: android <= set(json.loads(tool("bar", manager, "Android"))))
     hosted = (os.environ.get("GITHUB_ACTIONS") == "true"
@@ -347,13 +347,20 @@ def exercise(driver, output, home, stack, send_input):
     captures = {"Save Screenshot", "Copy Screenshot", "Start Recording",
                 "Capture off to protect private content"}
     for label in bundles:
-        wait(f"{label} Edit menu",
-             lambda: edit | {"Delete"} <= set(json.loads(tool("bar", running[label].pid, "Edit"))))
-        wait(f"{label} Settings",
-             lambda: "Settings…" in json.loads(tool("bar", running[label].pid, "application")))
-        wait(f"{label} game menu",
-             lambda: controls <= set(json.loads(tool("bar", running[label].pid, "Game"))))
-        file = set(json.loads(tool("bar", running[label].pid, "File")))
+        def menu_titles(name):
+            return set(json.loads(tool("bar", running[label].pid, name)))
+
+        wait(f"{label} Edit menu", lambda: edit | {"Delete"} <= menu_titles("Edit"))
+        wait(f"{label} application menu",
+             lambda: {"Settings…", "Services"} <= menu_titles("application"))
+        wait(f"{label} Android menu", lambda: "Back" in menu_titles("Android"))
+        wait(f"{label} View menu", lambda: "Show Frame Rates" in menu_titles("View"))
+        wait(f"{label} Window menu", lambda: "Bring All to Front" in menu_titles("Window"))
+        wait(f"{label} Help menu", lambda: "Get Apps" in menu_titles("Help"))
+        wait(f"{label} game menu", lambda: controls <= menu_titles("Game"))
+        check("Show Frame Rates" not in menu_titles("Game"), "Frame rates still in Game")
+        file = menu_titles("File")
+        check("Back" not in file, file)
         check({"Reopen App", "Save"} <= file and captures.isdisjoint(file), file)
 
     port = launches["Plum"]["port"]

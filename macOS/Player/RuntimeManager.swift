@@ -12,6 +12,7 @@ final class RuntimeManager: NSObject, ObservableObject {
 
   private static let pauseKey = "pauseAfterLastApp"
   static let requestWake = Notification.Name("org.local.emulatte.wake")
+  static let requestGetApps = Notification.Name("org.local.emulatte.getApps")
   static let requestSettings = Notification.Name("org.local.emulatte.showSettings")
   static let requestSystem = Notification.Name("org.local.emulatte.showSystem")
   static let wakeReady = Notification.Name("org.local.emulatte.wakeReady")
@@ -104,6 +105,7 @@ final class RuntimeManager: NSObject, ObservableObject {
   let location = LocationFeed()
   var onStop: (() -> Void)?
   var onReady: ((SessionRecord) -> Void)?
+  var onGetApps: (() -> Void)?
   var onShowLibrary: (() -> Void)?
   var onShowSystem: (() -> Void)?
   var hasSystemWindow: (() -> Bool)?
@@ -189,7 +191,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     selectHostState()
     // A quit or a crash can have left an update waiting. The engine says so.
     updates.refresh()
-    for name in [Self.requestWake, Self.requestSystem, Self.requestSettings] {
+    for name in [Self.requestWake, Self.requestSystem, Self.requestSettings, Self.requestGetApps] {
       DistributedNotificationCenter.default().addObserver(
         self, selector: #selector(wake(_:)), name: name, object: nil)
     }
@@ -372,6 +374,10 @@ final class RuntimeManager: NSObject, ObservableObject {
     launchers[request.pid] = source
     if let expected = request.session ?? launcherSessions[request.pid], record?.id != expected {
       answer(request, success: false)
+      return
+    }
+    if held.name == Self.requestGetApps {
+      onGetApps?()
       return
     }
     if held.name == Self.requestSettings {
