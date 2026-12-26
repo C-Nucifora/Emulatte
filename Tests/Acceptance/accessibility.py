@@ -1,6 +1,7 @@
 """Read display-local accessibility and editor events without logging their text."""
 
 from contextlib import ExitStack
+import socket
 import time
 import uuid
 
@@ -17,7 +18,7 @@ def accessibility_option(parser):
 def event(stream, name):
     try:
         reply = receive(stream)
-    except TimeoutError as error:
+    except (TimeoutError, socket.timeout) as error:
         raise TimeoutError(f"Waiting for {name}, no complete event received") from error
     require(reply.get("event") == name, f"Expected {name}, got {reply.get('event')}")
     return reply
@@ -50,7 +51,7 @@ def snapshot(pair, deadline, last=0):
                 raise TimeoutError
             sock.settimeout(left)
             reply = receive(stream)
-        except TimeoutError as error:
+        except (TimeoutError, socket.timeout) as error:
             raise TimeoutError(f"Waiting for snapshot after seq={last}, "
                                f"announcements={announcements}") from error
         if reply["event"] == "announce":

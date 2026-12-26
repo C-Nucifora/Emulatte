@@ -5,6 +5,7 @@ from contextlib import ExitStack
 import json
 import math
 from pathlib import Path
+import socket
 import subprocess
 import sys
 import time
@@ -67,7 +68,7 @@ class Lab:
                         raise TimeoutError
                     sock.settimeout(left)
                     screen = displays(receive(stream)).get(args.port)
-                except TimeoutError as error:
+                except (TimeoutError, socket.timeout) as error:
                     raise TimeoutError(f"Waiting for {args.command} on port {args.port}, "
                                        f"last display={screen}") from error
                 if create == (screen is not None):

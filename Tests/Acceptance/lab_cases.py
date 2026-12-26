@@ -215,26 +215,27 @@ class Cases:
                         focused=[i for i, n in watch.nodes.items() if n.get("focused")])
             if not revealed:
                 watch.timing.focus(password)
-                watch.sample("hidden-focused", password)
+                watch.sample("hidden-focused", password, ordinary)
                 watch.timing.focus(ordinary)
-                watch.sample("hidden-unfocused", password)
+                watch.sample("hidden-unfocused", password, ordinary)
                 self.toggle(watch, "Reveal")
                 password, ordinary = self.form(watch)
             watch.timing.focus(password)
-            watch.sample("revealed-focused", password)
+            watch.sample("revealed-focused", password, ordinary)
             watch.timing.focus(ordinary)
-            watch.sample("revealed-unfocused", password)
+            watch.sample("revealed-unfocused", password, ordinary)
             if kind != "nested":
                 self.toggle(watch, "Hide")
-                watch.sample("hidden-again", self.form(watch)[0])
+                password, ordinary = self.form(watch)
+                watch.sample("hidden-again", password, ordinary)
         if kind == "nested":
             with self.live() as fresh:
                 password, ordinary = self.form(fresh)
                 self.record(event="reconnect", masked=bool(fresh.nodes[password].get("password")))
                 fresh.timing.focus(password)
-                fresh.sample("revealed-focused", password)
+                fresh.sample("revealed-focused", password, ordinary)
                 fresh.timing.focus(ordinary)
-                fresh.sample("revealed-unfocused", password)
+                fresh.sample("revealed-unfocused", password, ordinary)
 
     def timing(self):
         self.launch("native")

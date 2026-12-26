@@ -357,6 +357,13 @@ python3 -B "$SOURCE/Tests/Acceptance/lab.py" --runtime "$RUNTIME" --adb "$SERIAL
   cases service-off --allow-accessibility
 ```
 
+Each sample reports `truncated`, `ordinary_masked` and
+`since_first_snapshot_ms` (host monotonic time from the first snapshot
+of this watch until sampling). An unavailable ordinary field gives
+`null`. If both fields show bullets while the password has focus, the
+keyboard match may be ambiguous. The sampled `inputType` belongs to
+the current keyboard editor, which can change when focus moves.
+
 A watch timeout reports the pending step, sequence, focus, visible field
 IDs and bounds, password flags, truncation and the Reveal or Hide control.
 For Compose and nested fixtures the JSON row also lists the latest fixture
@@ -368,14 +375,14 @@ packages. An empty trace is inconclusive. These observations omit app text.
   normally disables swipe. The test guest alone includes `SwipeLock`, run
   by adb shell with its existing [power permission](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/packages/Shell/AndroidManifest.xml#215).
   The helper asks Android to [force a nonsecure keyguard](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/packages/SystemUI/src/com/android/systemui/keyguard/KeyguardViewMediator.java#2713).
+  A successful show request does not guarantee a visible keyguard. On
+  timeout the runner reports the last state, whether the show call returned
+  and Android's lock screen disabled setting. A hidden keyguard leaves
+  sharing untested.
   It checks the keyguard before and after a new watch and a harmless action
   on a nonexistent node. Expect `sharing: paused` on swipe-enabled images
   and `sharing: allowed` on the stock image because of the documented
-  first-boot exception. A successful show request does not guarantee a
-  visible keyguard. On timeout the runner reports the last state, whether
-  the show call returned and Android's lock screen disabled setting. A
-  hidden keyguard leaves sharing untested. The runner dismisses the
-  screen even on failure.
+  first-boot exception. The runner dismisses the screen even on failure.
 - **install-locked** requires a clean stock guest with no probe, pending probe
   session or installer on display 0. It uses the same temporary PIN as the
   lock case, wakes Android without unlocking and sends the bundled probe

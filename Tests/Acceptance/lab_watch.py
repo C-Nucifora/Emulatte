@@ -37,6 +37,7 @@ class Watch:
         self.cut = False
         self.focus = None
         self.first_field = None
+        self.first_snapshot_ns = None
         self.locks = 0
         self.timing = Timing(self)
 
@@ -122,6 +123,8 @@ class Watch:
                     continue
                 require(event == "snapshot", "Accessibility watch ended")
                 self.seq, self.nodes, self.focus, self.cut = validate_snapshot(reply, self.seq)
+                if self.first_snapshot_ns is None:
+                    self.first_snapshot_ns = observed
                 if self.args.command == "field" and not getattr(self.args, "fixture", False):
                     # Show enough structure to select a field without recording other text.
                     keys = ("id", "role", "bounds", "focused", "password")
@@ -155,7 +158,7 @@ class Watch:
         self.guest.call("a11y.action", display=self.args.display, grant=self.grant, **request)
         self.emit(event="action", node=node)
 
-    def sample(self, phase, node):
+    def sample(self, phase, node, ordinary=None):
         require(self.args.command == "field", "Use field mode to record samples")
         require(phase in ("hidden-focused", "hidden-unfocused", "revealed-focused",
                           "revealed-unfocused", "hidden-again"), "Unknown field phase")
@@ -172,5 +175,10 @@ class Watch:
                 require((node == self.focus) == phase.endswith("-focused"), "Unexpected focus")
             if self.first_field is None:
                 self.first_field = node
+            other = self.nodes.get(ordinary)
+            masked = bool(other.get("password")) if other and other["role"] in (
+                "textField", "textArea") else None
+            elapsed = (time.monotonic_ns() - self.first_snapshot_ns) / 1_000_000
             self.emit(event="sample", phase=phase, seq=self.seq, node=field, focus=self.focus,
-                      same_id=node == self.first_field, inputType=kind)
+                      same_id=node == self.first_field, inputType=kind, truncated=self.cut,
+                      ordinary_masked=masked, since_first_snapshot_ms=elapsed)
