@@ -12,6 +12,12 @@ enum Emulatte {
   @MainActor static func main() {
     let args = Array(CommandLine.arguments.dropFirst())
     if let first = args.first, ["--inspect", "--probe", "--diagnostics"].contains(first) {
+      if let flag = DeveloperFlag(rawValue: first),
+        let refusal = flag.refusal(isDevelopmentBuild: SystemSignatures().isDevelopmentBuild)
+      {
+        FileHandle.standardError.write(Data((refusal + "\n").utf8))
+        exit(DeveloperFlag.refusedStatus)
+      }
       // `--probe` is told which engine to ask.
       if first == "--diagnostics" { EngineTrust.install(launcher: nil) }
       Task {
