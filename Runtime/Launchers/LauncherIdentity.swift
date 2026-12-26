@@ -9,7 +9,7 @@ struct LauncherIdentity {
   /// Stable across runs, and safe as a file name or bundle identifier part.
   let key: String
 
-  var bundleIdentifier: String { "org.local.emulatte.launcher.h\(key)" }
+  var bundleIdentifier: String { LauncherApp.bundleID(forKey: key) }
 
   init(package: String, activity: String) throws(AppLauncherError) {
     let isPackage = Self.isDottedName(package) { scalar, isFirst in
@@ -49,6 +49,8 @@ struct LauncherIdentity {
 
 /// One Android activity to make a launcher for, as the guest describes it.
 public struct LauncherApp: Hashable, Sendable {
+  public static func bundleID(forKey key: String) -> String { "org.local.emulatte.launcher.h\(key)" }
+
   public let package: String
   public let activity: String
   public let label: String

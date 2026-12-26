@@ -1,12 +1,13 @@
 import EngineClient
 import Foundation
+import PlayerCore
 
 /// Only the windows see frame layouts with filtered subscriptions. Leave the
 /// names in the manager's private runtime folder in case the engine crashes.
 enum ManagedFrameNames {
   static func prepare(in runtime: URL) throws {
     try FileManager.default.createDirectory(
-      at: runtime.appending(path: "FrameNames"), withIntermediateDirectories: false)
+      at: PlayerData.frameNames(runtime), withIntermediateDirectories: false)
   }
 
   static func record(_ layout: EngineFrameLayout, in runtime: URL) {
@@ -14,7 +15,7 @@ enum ManagedFrameNames {
     guard name.wholeMatch(of: /\/avo\.[0-9]+\.[0-9]+\.[0-9]+/) != nil,
       name.hasSuffix(".\(layout.display).\(layout.generation)")
     else { return }
-    let marker = runtime.appending(path: "FrameNames").appending(path: String(name.dropFirst()))
+    let marker = PlayerData.frameNames(runtime).appending(path: String(name.dropFirst()))
     try? Data().write(to: marker, options: .withoutOverwriting)
   }
 
@@ -22,7 +23,7 @@ enum ManagedFrameNames {
     // The engine reads the boot's first frame even if no window watches, so no
     // layout event names it. It is always the first layout of display 0.
     _ = shm_unlink("/avo.\(pid).0.1")
-    let folder = runtime.appending(path: "FrameNames")
+    let folder = PlayerData.frameNames(runtime)
     guard let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { return }
     for name in names {
       guard let parts = name.wholeMatch(of: /avo\.([0-9]+)\.([0-9]+)\.([0-9]+)/),
