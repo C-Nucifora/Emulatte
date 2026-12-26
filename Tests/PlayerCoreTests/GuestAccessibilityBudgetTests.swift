@@ -120,4 +120,62 @@ struct GuestAccessibilityBudgetTests {
     #expect(tree.truncated && tree.nodes[1].truncated == true)
     #expect(tree.nodes[1].actions == [.named("click")])
   }
+
+  @Test(arguments: [16_384, 16_385])
+  func limitsUTF8WithoutSplittingAScalar(bytes: Int) throws {
+    let prefix = String(repeating: "a", count: bytes - 4)
+    let text = prefix + "📖"
+    let tree = try snapshot([node(1, fields: """
+      ,"value":"\(text)","help":"\(text)","actions":[{"id":33554432,"label":"\(text)"}]
+      """)])
+    let item = tree.nodes[0]
+    let expected = bytes == 16_384 ? text : prefix
+    #expect(tree.truncated == (bytes > 16_384))
+    #expect(item.value == expected && item.help == expected)
+    #expect(item.actions == [.custom(id: 33554432, label: expected)])
+    #expect((item.truncated == true) == tree.truncated)
+  }
+
+  @Test(arguments: [0, 1])
+  func actionLabelsAndValuesShareSixMiB(extra: Int) throws {
+    let text = String(repeating: "a", count: 16_384)
+    var nodes = (1...383).map { node($0, fields: #","value":"\#(text)""#) }
+    let label = String(repeating: "b", count: 16_383)
+    let value = extra == 0 ? "c" : "cd"
+    nodes.append(node(384, fields: #","actions":[{"id":33554432,"label":"\#(label)"}]"#))
+    nodes.append(node(385, fields: #","value":"\#(value)""#))
+    let tree = try snapshot(nodes)
+    #expect(tree.truncated == (extra == 1))
+    #expect(tree.nodes[383].actions == [.custom(id: 33554432, label: label)])
+    #expect(tree.nodes[384].value == "c")
+    #expect((tree.nodes[384].truncated == true) == tree.truncated)
+  }
+
+  @Test(arguments: [5462, 5463])
+  func dropsRangesBeyondTheKeptUTF16Text(end: Int) throws {
+    let text = String(repeating: "字", count: 5460) + "📖x"
+    let tree = try snapshot([node(1, fields: """
+      ,"value":"\(text)","selection":[5460,\(end)],
+      "links":[{"start":5460,"end":\(end),"action":1}],
+      "actions":[{"id":1,"label":"Book"},"setText"]
+      """)])
+    let item = tree.nodes[0]
+    #expect(tree.truncated && item.truncated == true)
+    #expect(item.value?.utf16.count == 5462)
+    #expect(item.selection == (end == 5462 ? [5460, 5462] : nil))
+    #expect(item.links?.count == (end == 5462 ? 1 : 0))
+    let presentation = GuestAccessibilityActions(item)
+    #expect(presentation.links.map(\.text) == (end == 5462 ? ["📖"] : []))
+    #expect(presentation.menu.isEmpty)
+  }
+
+  @Test func neverShortensAnActionNameIntoACommand() throws {
+    let text = String(repeating: "a", count: 16_384)
+    var nodes = (1...383).map { node($0, fields: #","value":"\#(text)""#) }
+    let label = String(text.dropLast(5))
+    nodes.append(node(384, fields: #","label":"\#(label)","actions":["clickMore","focus"]"#))
+    let tree = try snapshot(nodes)
+    #expect(tree.truncated && tree.nodes.last?.truncated == true)
+    #expect(tree.nodes.last?.actions == [.named("focus")])
+  }
 }
