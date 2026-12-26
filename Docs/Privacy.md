@@ -54,7 +54,9 @@ Place searches go to Apple Maps. Enter a valid latitude and longitude in decimal
 
 **Android Runtime > Show in Finder** selects the instance folder under `~/Library/Application Support/Emulatte/Instances`. Switching instances or setting one aside keeps its disks, settings and logs. Mac preferences can include paths and saved places. Spotlight may show app names and icons before you open the apps.
 
-Development images continuously save Android system and app messages, even without diagnostics. Apps can log personal data. Stop Android before deleting `logcat.log` and `logcat.1.log` from the instance folder. Logging restarts at boot.
+Release images do not continuously copy Android system and app messages to the Mac. The engine can still create an empty `logcat.log`.
+
+Development images and [lab builds with the log stream](../Android/Image/release/README.md#services-that-report-to-the-host) save these messages even without diagnostics. Apps can log personal data. Stop Android before deleting `logcat.log` and `logcat.1.log` from the instance folder. Logging restarts at boot.
 
 The folder can also contain `kernel.log`, `console.log`, `engine.log`, older copies and the last engine exit in `EngineExit.json`.
 

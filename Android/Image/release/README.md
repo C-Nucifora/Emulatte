@@ -54,11 +54,11 @@ The checks cover AVB hashes, signatures and chains with our key, the engine's ow
 
 ## Services that report to the host
 
-Three services come with Cuttlefish and send Android's inside to the machine it runs on. No phone has them. The tool takes them out of the init scripts before it signs, with their programs. One waits for a change in the engine. [services.py](services.py) holds the list.
+Before signing, the tool removes three Cuttlefish services from the init scripts and deletes the programs that only they use. [services.py](services.py) holds the list.
 
 | Service | What it does | On a phone's `user` build | In a release |
 | --- | --- | --- | --- |
-| `seriallogging` | Copies the whole log to a console that the engine writes to `logcat.log` | No | **Stays for now** |
+| `seriallogging` | Copies the whole log to a console that the engine writes to `logcat.log` | No | Removed |
 | `socket_vsock_proxy` | Forwards vsock port 6520 to TCP port 5555, adb's | No | Removed |
 | `tombstone_transmit` | Sends crash dumps, with memory of the app, to the host. Sleeps if the engine names no port | No | Removed |
 | `traced`, `traced_probes` | Collect traces when somebody asks for one | Yes | Stays |
@@ -69,9 +69,17 @@ Three services come with Cuttlefish and send Android's inside to the machine it 
 
 The six that stay are AOSP's. `base_system.mk` lists the first five for every build variant.
 
-`seriallogging` has to go before a release ships, because app logs hold private data. It stays for now. An engine that does not list `updates-in-place` may take the first byte of this log as the sign that Android is up. On an image without the service, such an engine never raises the [rollback indexes](#rollback-indexes), and `SIGTERM` ends it at once instead of shutting Android down. An engine that lists the word only writes the log to a file. Empty `WAITING` in `services.py` once a release has passed its tests with such an engine and no older one has to run releases. `--drop-log-stream` removes the service from one build, to test that.
+Release images no longer send all Android logs to the Mac. App logs can contain private data. To include recent messages in a report, use [Collect Diagnostics](../../../Docs/Privacy.md#diagnostics). The engine tracks [boot milestones](../README.md#boot-milestones) on the kernel console.
 
-The tool stops if a service it should have removed is in the finished images. `compare.py` fails if a new release regains one.
+Use an engine that lists `updates-in-place` in `avo-vmm --features`. Some older engines waited for the first log byte before raising [rollback indexes](#rollback-indexes) or asking Android to shut down on `SIGTERM`. They never get that byte from a release image.
+
+For a lab test only, `--lab-only-keep-log-stream` keeps `seriallogging` and adds `lab-log-stream` to `ro.emulatte.features`. This sends every log buffer to the Mac without asking. Use test keys and no personal data. Never ship this image.
+
+The [audit](audit.py) reads the finished images. A release fails if it has the service or the lab marker. A lab build with the option needs both. The tool also checks that the other two services are gone. `compare.py` fails if a new release regains any of the three.
+
+### Lab permissions
+
+The log option never allows [virtual windows](../../GuestService/vdm/README.md#permissions). The audit rejects the word `vdm` in `ro.emulatte.features`. Even without that word, it rejects any of the five permissions in the [lab manifest](../../GuestService/vdm/AndroidManifest.xml) if the guest APK requests it or a privileged permission list grants it to the guest. It also rejects explicit rules that give `player_guest_app` access to `gpu_device` in the system_ext policy.
 
 ## Compiled app code in system_other
 
@@ -159,12 +167,7 @@ The app must bring the file itself. The app's signature then protects it. Never 
 
 ### Rollback indexes
 
-The engine keeps the highest index of each signed struct for an instance and refuses a release with a lower one. When it raises them depends on the engine.
-
-| Engine | The indexes rise |
-| --- | --- |
-| Lists `updates-in-place` | When the instance is made, and at `update-confirm`. A pending update raises nothing |
-| Lists only `verified-boot` | At the first byte of Android's log, which is after the data disk is mounted and before anyone unlocks it |
+The release engine records the rollback indexes when it creates an instance. It keeps the highest index of each signed struct and refuses a release with a lower one. An update raises the indexes only at `update-confirm`. A pending update leaves them alone.
 
 Stock uses 1796428800 in all seven signed structs, the time of the December 2026 patch level. The flow adds the release number to it. Release 3 has 1796428803. A later patch level is always higher, and so is a later release on the same one.
 
@@ -252,7 +255,7 @@ The first copies the new release into the instance and clones the data disks. Th
 
 ### By hand, with an older engine
 
-An engine that lists `verified-boot` and not `updates-in-place` keeps `super.img` and `vbmeta.img` in the instance and reads the other images from the release folder. Swap both files in one step and start it with the new folder.
+This procedure is for old test images only. An engine that lists `verified-boot` and not `updates-in-place` keeps `super.img` and `vbmeta.img` in the instance and reads the other images from the release folder. Swap both files in one step and start it with the new folder.
 
 | Half done | What the check at the start says |
 | --- | --- |
@@ -304,11 +307,11 @@ Use a fresh instance, the release engine and the key file from the same run.
 2. `ro.boot.verifiedbootstate` is `green`, `ro.boot.vbmeta.device_state` is `locked` and `ro.boot.veritymode` is `enforcing`.
 3. `kernel.log` has no `Compiling SELinux policy` line, no AVB error and no APEX activation failure. That line means init rejected the precompiled policy.
 4. Install an app and save a file. After a clean shutdown and a second start both are still there.
-5. The stored rollback index is the one the tool printed. With `updates-in-place`, `avo-vmm state` shows it as `rollback=`. An older engine writes seven lines to `avb.rollback` in the instance folder.
+5. The stored rollback index is the one the tool printed. `avo-vmm state` shows it as `rollback=`.
 6. The guest service answers the app. Open two apps, resize them, type and touch in both.
 7. The composer, KeyMint, Gatekeeper and camera APEXes are active.
 8. Fingerprint, `ro.build.type`, `ro.debuggable`, `ro.adb.secure` and `ro.emulatte.*` have the released values.
-9. Nothing listens on port 5555 over TCP or vsock, and `adbd` is not running. `getprop` shows no `init.svc.socket_vsock_proxy` or `init.svc.tombstone_transmit`.
+9. Nothing listens on port 5555 over TCP or vsock, and `adbd` is not running. `getprop` shows none of `init.svc.seriallogging`, `init.svc.socket_vsock_proxy` or `init.svc.tombstone_transmit`. The engine can create an empty `logcat.log`. Check that it stays empty.
 10. An APK signed with the public AOSP platform key installs as an ordinary app. It gets no signature permission and cannot join `android.uid.system`.
 11. WebView, networking, sound, camera, clipboard, file sharing and clean shutdown work.
 12. With `updates-in-place`, `update` to release 2 with the same keys keeps release 1's data, and so does `--revert` before it is confirmed. [Check a marker](../../../Tests/Acceptance/README.md#check-data-across-a-signed-update) on both paths.
