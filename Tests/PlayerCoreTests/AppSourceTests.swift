@@ -323,9 +323,8 @@
           transport: FakeTransport { destination in
             try Data("half".utf8).write(to: destination)
             signal.yield()
-            let stalled = AsyncStream<Void> { _ in }
-            for await _ in stalled {}
-            try Task.checkCancellation()
+            try await Task.sleep(for: .seconds(50))
+            Issue.record("Cancellation never reached the transport.")
           })
         let download = Task {
           defer { signal.finish() }
