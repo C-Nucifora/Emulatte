@@ -125,10 +125,11 @@ struct LauncherLedgerTests {
     var ledger = LauncherLedger()
     let gone = "/instances/gone"
     _ = ledger.update(["maps"], instance: gone)
+    let start = ledger
     var copy = ledger
     _ = ledger.update(["notes"], instance: instance)
     #expect(copy.forget(instance: gone) { _ in })
-    ledger.adopt(gone, from: copy)
+    ledger.adopt(gone, from: copy, since: start)
     #expect(ledger.update([], instance: gone) == [])
     #expect(ledger.update([], instance: instance) == ["notes"])
   }

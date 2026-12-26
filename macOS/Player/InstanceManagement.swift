@@ -58,9 +58,10 @@ extension LibraryModel {
       }
       let detail = InstanceText.removal(
         kind: state.kind, usage: usage, contents: contents, entry: entry, sharesPreferences: shared)
-      guard session.settings == requested,
+      // The person can quit during these checks or during the question.
+      guard session.settings == requested, !session.quitPending,
         Self.confirmRemoval(entry, named: name, detail: detail),
-        session.settings == requested
+        session.settings == requested, !session.quitPending
       else { return }
       try await session.removeInstance(entry, tools: tools, confirmed: state, library: self)
     }

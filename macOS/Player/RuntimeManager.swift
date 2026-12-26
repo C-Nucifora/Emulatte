@@ -978,7 +978,7 @@ final class RuntimeManager: NSObject, ObservableObject {
   func removeInstance(
     _ entry: InstanceEntry, tools: InstanceTools, confirmed: InstanceState, library: LibraryModel
   ) async throws {
-    guard phase == .stopped, selectingInstance,
+    guard phase == .stopped, selectingInstance, !quitPending,
       settings.mode == .managed, imageSetup?.installing != true,
       !updates.busy, !updates.flow.isGoingBack
     else { return }
