@@ -106,6 +106,13 @@ an exact set of apps require a complete list. On timeout the walk counts
 failed reads by command and attribute and includes the role and title when
 macOS supplies them.
 
+For `press`, `click` and `open-dialog`, the driver waits for a readable,
+enabled button and presses it once. AppKit can act before returning an
+error. The walk checks the result, such as a new question or a clean exit,
+and reports the original press error if it cannot confirm the change.
+An uncertain click on **Tap** must produce a new selection before the walk
+sends Command-Delete.
+
 ## What a pass means
 
 * The first start omits `--allow-local-network`. The driver turns on local

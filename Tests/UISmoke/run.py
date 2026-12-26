@@ -259,9 +259,10 @@ def app_info(driver, manager, tool, wait, texts, events, state):
     wait("App Info lists the expansion and its size", listed)
     question = "Remove this game data?"
     for action in ("Cancel", "Remove"):
-        tool("open-dialog", manager, "Remove…")
-        wait("Confirm game data removal", lambda: question in texts("manager", presence=True)
-             and enabled("Cancel") and enabled("Remove"))
+        wait("Game data question closed", lambda: question not in texts("manager"))
+        with observations.pressed(tool, "open-dialog", manager, "Remove…"):
+            wait("Confirm game data removal", lambda: question in texts("manager", presence=True)
+                 and enabled("Cancel") and enabled("Remove"))
         tool("dismiss-alert", manager, question, action)
         if action == "Cancel":
             wait("Cancel kept the expansion", listed)
@@ -276,10 +277,11 @@ def app_info(driver, manager, tool, wait, texts, events, state):
                 and "Game Data" not in texts("manager") and not enabled("Remove…"))
 
     wait("Android removed main.obb and App Info refreshed the list", refreshed)
-    tool("click", manager, "Language…")
     expected = dict(settings="language", package=package, display=0)
-    wait("Lime language settings accepted on Android System", lambda: expected in events()
-         and "Android System" in state()[0] and "App info" not in texts("manager"))
+    cursor = len(events())
+    with observations.pressed(tool, "click", manager, "Language…"):
+        wait("Lime language settings accepted on Android System", lambda: expected in events()[cursor:]
+             and "Android System" in state()[0] and "App info" not in texts("manager"))
     tool("close", manager, "Android System")
 
     def library_ready():
@@ -607,11 +609,12 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
             app_info(driver, manager, tool, wait, texts, events, state)
             runtime_footers(home, manager, tool, wait, reads)
         refuse_list = Path(str(trace) + ".refuse-list")
+        wait("Ready to test refresh", lambda: "Couldn’t refresh Applications" not in texts("manager"))
         refuse_list.touch()
-        tool("click", manager, "Refresh")
-        wait("Refresh error offers recovery and Not Now",
-             lambda: "Couldn’t refresh Applications" in texts("manager", presence=True)
-             and {"Show Android System", "Not Now"} <= set(json.loads(tool("buttons", manager, presence=True))))
+        with observations.pressed(tool, "click", manager, "Refresh"):
+            wait("Refresh error offers recovery and Not Now",
+                 lambda: "Couldn’t refresh Applications" in texts("manager", presence=True)
+                 and {"Show Android System", "Not Now"} <= set(json.loads(tool("buttons", manager, presence=True))))
         refuse_list.unlink()
         tool("dismiss-alert", manager, "Couldn’t refresh Applications", "Not Now")
     if hosted:
@@ -1215,11 +1218,11 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
     # Quitting with windows open must take every launcher along.
     tool("quit", manager)
     try:
-        tool("press", manager, "Quit Emulatte")
+        with observations.pressed(tool, "press", manager, "Quit Emulatte"):
+            gone("manager", 20)
     except subprocess.CalledProcessError:
         sample("manager", manager)
         raise
-    gone("manager", 20)
     for label in ("Lime", "Plum", "Fig"):
         gone(label, LAUNCHER_EXIT)
     status, = exits.control(None, 1, 5)
@@ -1281,8 +1284,8 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
         tool("hid", "focus", manager)
         wait("Removal library has focus", lambda: tool("hid", "focused", manager) == "yes")
         tool("command", manager, "Emulatte", "Remove All Emulatte Data…")
-        wait("Ready to remove test data", lambda: "Remove Emulatte data?" in texts("manager", presence=True))
-        tool("click", manager, "Remove Data")
+        wait("Ready to remove test data", lambda: "Remove Emulatte data?" in (shown := texts("manager"))
+             and "Emulatte removed the selected data" not in shown)
 
         def report():
             labels = texts("manager")
@@ -1290,9 +1293,10 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
                 raise RuntimeError(f"Unexpected removal question or report: {labels}")
             return "Emulatte removed the selected data" in labels
 
-        wait("Removed test data", report)
-        tool("open-dialog", manager, "Quit Emulatte")
-        gone("manager", 20)
+        with observations.pressed(tool, "click", manager, "Remove Data"):
+            wait("Removed test data", report)
+        with observations.pressed(tool, "open-dialog", manager, "Quit Emulatte"):
+            gone("manager", 20)
         if verify_marker:
             with removal_check(failures, "Runner preferences after quit"):
                 verify_marker()

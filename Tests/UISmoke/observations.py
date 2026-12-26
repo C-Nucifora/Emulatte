@@ -1,6 +1,7 @@
 """Read smoke-test observations and track incomplete Accessibility scans."""
 
 from collections import Counter
+from contextlib import contextmanager
 import json
 import select
 import subprocess
@@ -62,6 +63,25 @@ def invoke(driver, env, *args, reads=None, presence=False):
     if reads is not None:
         reads.last[args] = value
     return value
+
+
+@contextmanager
+def pressed(tool, command, pid, title, *args):
+    """Dispatch once. The body must verify a transition specific to this press."""
+    uncertain = None
+    try:
+        tool(command, pid, title, *args)
+    except subprocess.CalledProcessError as error:
+        # Only the driver's ambiguous AXPress reply can be recovered by observation.
+        if error.returncode != 2 or not (error.output or "").startswith("AXPress "):
+            raise
+        uncertain = error.output.strip()
+    try:
+        yield uncertain is not None
+    except Exception as error:
+        if uncertain:
+            raise RuntimeError(f"{uncertain}, effect unconfirmed: {error}") from error
+        raise
 
 
 def observe(wait, description, read, matches, *, before=None):
