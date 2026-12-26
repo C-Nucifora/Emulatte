@@ -181,6 +181,16 @@ Change a control in the editor without saving, then click **Stop** in **Android 
 
 In a game that steers by tilting, open the editor and choose **Presets > Tilt with A, D and the arrow keys**, then **Save**. Hold A and D and check that the game leans left and right, and that it returns upright when you let go. Choose **Game > Shake** and check that the game notices one shake. Both need an engine that lists `motion`. Without it **Shake** stays disabled.
 
+### Record a macro
+
+The editor warns, “Recordings store where you tap. Do not record passwords or PINs.”
+
+1. Choose **Game > Edit Game Controls…**. Select a macro or choose **Add > Macro**, then click **Record**.
+2. Look for a red dot and **Recording** at the top of the Android window. Click and drag as you play. Mapped keys and mouse controls are off while you record.
+3. Click **Stop** in the Android window or press Escape in the editor. Check the taps, straight swipes and waits between them. If you completed at least one gesture, the recording replaces the macro’s steps. Choose **Edit > Undo** to restore them.
+
+A gesture counts as a tap if it ends less than 4 Android display pixels from where it started. Otherwise the macro swipes straight from start to finish. The recorder shortens holds over 60 seconds and splits longer pauses into waits of up to 60 seconds each. A macro holds up to 1,000 steps, including waits.
+
 ## Check screenshots and recordings
 
 Open **File** in an app window. Check that **Copy Screenshot**, **Save Screenshot** and **Start Recording** are absent. The current display paths can include protected content. Emulatte needs frames with that content removed by Android before it can capture them.
