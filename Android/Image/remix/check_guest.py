@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -73,6 +74,25 @@ def sign_fixture(apk, output, name):
     packages.certificate(output)
 
 
+def build_lab_guest(output):
+    """Instrument a temporary copy. Never modify the guest sources or image input APKs."""
+    app, = payload.load(remix.HERE / "payload.json", guest_only=True)["apps"]
+    lab = Path.cwd() / "lab-source"
+    shutil.copytree(app["source"], lab)
+    app["source"] = lab
+    tests = remix.ROOT / "Tests"
+    ids = lab / "src/org/local/emulatte/guest/A11yIds.java"
+    # The harness branch predates the bounded store. Its set only grows, so size is exact.
+    counter = (tests / "Acceptance/lab-marks.patch" if "MAX_TOTAL_SECRETS" in ids.read_text()
+               else tests / "Lab/lab-marks-base.patch")
+    for patch in (tests / "Acceptance/lab-trace.patch", counter):
+        subprocess.run(["git", "apply", "--no-index", "-p3", patch], cwd=lab, check=True)
+    Path(packages.GUEST).rename("previous-guest")
+    Path("packages").mkdir(exist_ok=True)
+    packages.build_one(app, packages.certificate("framework-res.apk"))
+    Path("packages/EmulatteGuestService.apk").replace(output)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("work", help="private work directory outside the checkout")
@@ -80,6 +100,7 @@ def main():
     parser.add_argument("--probe", action="store_true", help="also test and sign the standalone probe")
     parser.add_argument("--redaction", action="store_true", help="also build the Gate 2 colour fixture")
     parser.add_argument("--vdm", action="store_true", help="also sign the development virtual window APK")
+    parser.add_argument("--lab", action="store_true", help="also sign a separate timing guest")
     args = parser.parse_args()
     guest = remix.arguments(["--guest-only", args.work])
     guest.vdm = args.vdm
@@ -118,6 +139,9 @@ def main():
                 Path("packages/EmulatteGuestService.apk").replace(output / "EmulatteGuestService-vdm.apk")
                 lab, = manifest["apps"]
                 subprocess.run(["bash", lab["source"] / "vdm/check-apk.sh", output], check=True)
+        if args.lab:
+            with remix.step("Build the instrumented accessibility lab update"):
+                build_lab_guest(guest.work / "EmulatteGuestService-lab.apk")
         if args.probe:
             with remix.step("Build and test the probe"):
                 build_probe(guest.work / "EmulatteProbe.apk")
