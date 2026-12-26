@@ -6,6 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import re
+import subprocess
 import threading
 import time
 import uuid
@@ -17,6 +18,23 @@ from protocol import require
 PACKAGE = "org.local.emulatte.lab"
 CASES = ("fields", "timing", "forms", "revealed", "lists", "nested", "lock")
 FIELDS = ("textField", "textArea")
+
+
+def fixture_trace(args, kind):
+    # Read only the built-in fixture's fixed step names from this display.
+    try:
+        lines = adb(args, "logcat", "-d", "-v", "raw", "-s", "EmulatteLab:D")
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return []
+    trace = []
+    for line in lines.splitlines():
+        match = re.fullmatch(r"(\d+) fixture (compose|nested|click|hidden|revealed|inner|outer)", line)
+        if match and int(match[1]) == args.display:
+            if match[2] in ("compose", "nested"):
+                trace = [match[2]] if match[2] == kind else []
+            elif trace:
+                trace.append(match[2])
+    return trace
 
 
 class BrowserUnavailable(Exception):
@@ -131,8 +149,11 @@ class Cases:
                 self.emit(**self.context, event="first-snapshot", focus=row["focus"],
                           focused=[n["id"] for n in row["nodes"] if n.get("focused")])
             if "LabOnly729" in json.dumps(row):
-                self.emit(**self.context, event="clear-text", seq=row["seq"])
+                exposed = [n["id"] for n in row["nodes"] if "LabOnly729" in json.dumps(n)]
+                self.emit(**self.context, event="clear-text", seq=row["seq"], nodes=exposed)
             return
+        if event == "timeout" and self.context.get("fixture") in ("compose", "nested"):
+            row["fixture_steps"] = fixture_trace(self.args, self.context["fixture"])
         if event == "sample":
             node = row.pop("node")
             row.update(node=node["id"], masked=bool(node.get("password")),
@@ -164,7 +185,7 @@ class Cases:
         output = adb(self.args, *command)
         require("Status: ok" in output, f"Could not start {kind} on the test display")
         if kind == "browser" and not loaded.wait(self.args.timeout):
-            raise BrowserUnavailable("Browser did not request the lab page")
+            raise BrowserUnavailable("Browser launch succeeded but no lab page request completed")
         if revealed:
             # Give the newly launched app a chance to focus its already revealed editor.
             time.sleep(0.5)
@@ -172,14 +193,19 @@ class Cases:
     def form(self, watch, count=2, title=None):
         browser = self.context["fixture"] == "browser"
         watch.wait_for(lambda: len(fields(watch.nodes, browser)) == count
-                       and (not title or named(watch.nodes, title)))
+                       and (not title or named(watch.nodes, title)),
+                       f"{count} fields in {title or self.context['fixture']}")
         with watch.changed:
             return fields(watch.nodes, browser)
 
     def toggle(self, watch, title):
-        watch.wait_for(lambda: named(watch.nodes, title))
-        watch.command(dict(node=named(watch.nodes, title), action="click"))
-        watch.wait_for(lambda: named(watch.nodes, "Reveal" if title == "Hide" else "Hide"))
+        watch.wait_for(lambda: named(watch.nodes, title), f"{title} button before click")
+        with watch.changed:
+            target = named(watch.nodes, title)
+            self.record(event="toggle", title=title, node=target, seq=watch.seq)
+        watch.command(dict(node=target, action="click"))
+        expected = "Reveal" if title == "Hide" else "Hide"
+        watch.wait_for(lambda: named(watch.nodes, expected), f"{expected} after {title}")
 
     def inspect(self, kind, revealed=False, animated=False):
         self.launch(kind, revealed, animated)
@@ -242,13 +268,13 @@ class Cases:
         for kind in ("compose-list", "web-list"):
             self.launch("blank")
             with self.live() as watch:
-                watch.wait_for(lambda: named(watch.nodes, "Lab ready"))
+                watch.wait_for(lambda: named(watch.nodes, "Lab ready"), "blank fixture")
                 self.context = dict(fixture=kind)
                 watch.command(dict(measure="marks"))
                 self.launch(kind)
                 for first in range(1, 1001, 5):
                     watch.wait_for(lambda: named(watch.nodes, f"Lab rows {first}")
-                                   and len(fields(watch.nodes)) >= 5)
+                                   and len(fields(watch.nodes)) >= 5, f"five rows starting at {first}")
                     if first < 996:
                         watch.command(dict(node=named(watch.nodes, "Next rows"), action="click"))
                 time.sleep(0.5)
@@ -262,6 +288,8 @@ class Cases:
             for kind in ("native", "compose", "web"):
                 for animated in (False, True):
                     self.inspect(kind, True, animated)
+            self.run("browser")
+        elif selected == "browser":
             with browser_page(self.args) as self.browser:
                 self.emit(event="browser", package=self.browser[0])
                 if self.browser[0]:

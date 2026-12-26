@@ -34,6 +34,7 @@ class Watch:
         self.error = None
         self.seq = 0
         self.nodes = {}
+        self.cut = False
         self.focus = None
         self.first_field = None
         self.locks = 0
@@ -65,7 +66,7 @@ class Watch:
         reader = threading.Thread(target=self.listen, args=(stream,))
         reader.start()
         try:
-            self.wait_for(lambda: self.seq > 0)
+            self.wait_for(lambda: self.seq > 0, "first snapshot")
             yield self
         finally:
             try:
@@ -74,13 +75,26 @@ class Watch:
                 pass
             reader.join()
 
-    def wait_for(self, predicate):
+    def observation(self):
+        # Never include app text, descriptions, action labels or editor dumps.
+        fields = [dict(id=n["id"], bounds=n["bounds"], password=bool(n.get("password")))
+                  for n in self.nodes.values() if n["role"] in ("textField", "textArea")]
+        controls = {title: n["id"] for n in self.nodes.values() for title in ("Reveal", "Hide")
+                    if title in (n.get("label"), n.get("value"))}
+        return dict(seq=self.seq, focus=self.focus, locks=self.locks, truncated=self.cut,
+                    nodes=len(self.nodes), windows=sum(n["role"] == "window" for n in self.nodes.values()),
+                    focused=[n["id"] for n in self.nodes.values() if n.get("focused")],
+                    fields=fields, controls=controls)
+
+    def wait_for(self, predicate, expected):
         with self.changed:
             ready = self.changed.wait_for(lambda: self.error or predicate(), self.args.timeout)
             if self.error:
                 raise self.error
             if not ready:
-                raise TimeoutError("No matching snapshot")
+                last = self.observation()
+                self.emit(event="timeout", expected=expected, last=last)
+                raise TimeoutError(f"Waiting for {expected}. Last snapshot {json.dumps(last)}")
 
     def listen(self, stream):
         try:
@@ -107,7 +121,7 @@ class Watch:
                     self.changed.notify_all()
                     continue
                 require(event == "snapshot", "Accessibility watch ended")
-                self.seq, self.nodes, self.focus, _ = validate_snapshot(reply, self.seq)
+                self.seq, self.nodes, self.focus, self.cut = validate_snapshot(reply, self.seq)
                 if self.args.command == "field" and not getattr(self.args, "fixture", False):
                     # Show enough structure to select a field without recording other text.
                     keys = ("id", "role", "bounds", "focused", "password")

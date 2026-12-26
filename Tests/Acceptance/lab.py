@@ -59,12 +59,17 @@ class Lab:
                 require(initial and initial["id"] == args.display, "Display ID or port changed")
                 self.send(f"display {args.port} off")
             deadline = time.monotonic() + args.timeout
+            screen = initial
             while True:
                 left = deadline - time.monotonic()
-                if left <= 0:
-                    raise TimeoutError("Android did not report the display change")
-                sock.settimeout(left)
-                screen = displays(receive(stream)).get(args.port)
+                try:
+                    if left <= 0:
+                        raise TimeoutError
+                    sock.settimeout(left)
+                    screen = displays(receive(stream)).get(args.port)
+                except TimeoutError as error:
+                    raise TimeoutError(f"Waiting for {args.command} on port {args.port}, "
+                                       f"last display={screen}") from error
                 if create == (screen is not None):
                     require(self.screens().get(args.port) == screen, "Stale display event")
                     emit(port=args.port, display=screen)
@@ -153,7 +158,7 @@ def parse_args(argv):
     cases.add_argument("--dry-run", action="store_true",
                        help="print the steps and adb commands without contacting an engine or device")
     cases.add_argument("case", choices=("all", *CASES, "swipe", "service-off", "install-locked",
-                                        "tree", "installer-appop"),
+                                        "tree", "browser", "installer-appop"),
                        nargs="?", default="all")
     cases.add_argument("--probe", type=Path, help="bundled EmulatteProbe.apk for install-locked")
     accessibility_option(cases)

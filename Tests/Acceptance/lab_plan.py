@@ -116,10 +116,11 @@ def preview(args):
             for number, kind, signup in form_cases():
                 launch(kind, signup=signup, form=number)
                 print("# Move focus, count masked ordinary fields after 1 s, reveal, hide and recount.")
-        elif name == "revealed":
-            for kind in ("native", "compose", "web"):
-                for animated in (False, True):
-                    inspect(kind, True, animated)
+        elif name in ("revealed", "browser"):
+            if name == "revealed":
+                for kind in ("native", "compose", "web"):
+                    for animated in (False, True):
+                        inspect(kind, True, animated)
             print("# Serve the packaged HTML on loopback. Skip absent or unready browsers.")
             adb("reverse", "tcp:0", "tcp:<host-port>")
             shell("cmd", "package", "query-activities", "--brief", "--components",
