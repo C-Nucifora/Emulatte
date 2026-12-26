@@ -1,4 +1,4 @@
-"""Review two local APK sets in the running manager without installing either."""
+"""Review two local APK sets and confirm the supported one in the simulated guest."""
 
 import json
 from pathlib import Path
@@ -7,7 +7,7 @@ FIXTURES = Path(__file__).resolve().parents[1] / "Fixtures/bundletool-1.18.3"
 PACKAGE = "org.example.emulatte.fixture"
 
 
-def review(manager, tool, wait, texts):
+def review(manager, tool, wait, texts, simulator):
     def buttons():
         return set(json.loads(tool("buttons", manager)))
 
@@ -35,6 +35,20 @@ def review(manager, tool, wait, texts):
         tool("open-package", manager, FIXTURES / name)
         try:
             wait(f"Installer reviewed {name}", lambda: ready(blocked))
+            if not blocked:
+                def closed():
+                    return "Android System" not in json.loads(tool("state", manager))["titles"]
+
+                wait("Android System closed before install", closed)
+                tool("click", manager, "Install…")
+                wait("Android System in front",
+                     lambda: tool("focused-window", manager) == "Android System")
+                question = "Android is asking you to confirm the installation in the Android System window."
+                wait("Installer points to the question",
+                     lambda: question in texts("manager") and "Show Android System" in buttons())
+                simulator.call("test.confirmInstall")
+                wait("Installed", lambda: "Installed" in texts("manager"))
+                wait("Installer released Android System", closed)
             tool("click", manager, "Remove")
             wait(f"Installer removed {name}", empty)
         except TimeoutError:

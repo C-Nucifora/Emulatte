@@ -361,7 +361,8 @@ def exercise(driver, output, home, stack, send_input):
         tool("dismiss-alert", manager, "Couldn’t refresh Applications", "Not Now")
     if hosted:
         check(json.loads(session.read_text())["manager"] == manager, "Wrong session owner")
-        installer.review(manager, tool, wait, texts)
+        from input_smoke import Guest
+        installer.review(manager, tool, wait, texts, Guest(Path(first_boot["runtime"]), timeout=30))
     wait("Sharing page", lambda: tool("select-row", manager, "Sharing"))
     wait("Allow local network access", lambda: tool("toggle", manager, "allowLocalNetwork"))
     tool("menu", manager, "Stop Android")
