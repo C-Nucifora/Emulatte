@@ -165,7 +165,8 @@ class SwiftSourceTests(unittest.TestCase):
             words.update(quoted(match[1]))
         if self.held:
             words.update(quoted(self.files["InstanceState"].split("public struct InstanceState")[0]))
-        self.assertEqual(words, self.expected("features"))
+        # The app recognises speaker controls ahead of the engine release.
+        self.assertEqual(words, self.expected("features") | {"output-gain"})
 
     def test_local_network_consent(self):
         if not self.network:
@@ -216,7 +217,7 @@ class SwiftSourceTests(unittest.TestCase):
         self.assertIn(f'parser.add_argument("{flag}", type=int', smoke)
 
     def test_arguments(self):
-        files = ["EngineVersion", "RuntimeConfiguration", "RuntimeGates", "VerifiedBoot"]
+        files = ["EngineVersion", "RuntimeConfiguration", "RuntimeGates", "VerifiedBoot", "OutputLevel"]
         if self.held:
             files.append("InstanceEngine")
         text = "\n".join(self.files[file] for file in files)
@@ -224,11 +225,12 @@ class SwiftSourceTests(unittest.TestCase):
         verbs = set(re.findall(r'argument: "(--[\w-]+)"', text))
         verbs.update(re.findall(r'\[\s*"([a-z]+)",\s*(?:\w+\.path|"--)', text))
         self.assertEqual(verbs, self.expected("verbs"))
-        self.assertEqual(flags - verbs, self.expected("flags"))
+        audio = {"--output-gain": {"arg": "gain"}, "--output-muted": {}}
+        self.assertEqual(flags - verbs, self.expected("flags") | audio.keys())
         for flag in flags - verbs:
             values = re.findall(rf'"{flag}"\s*,\s*([^\s,\]]+)', text)
             takes_value = any(not value.startswith('"--') for value in values)
-            self.assertEqual(takes_value, "arg" in CONTRACT["flags"][flag], flag)
+            self.assertEqual(takes_value, "arg" in (audio | CONTRACT["flags"])[flag], flag)
         self.assertIn('arguments += ["--gpu", "gfxstream", "--gfxstream-dir", renderer.path]', text)
         self.assertIn('process.arguments = arguments + options.arguments', text)
         self.assertIn('arguments += ["--cameras", camera.rawValue]', text)
@@ -246,7 +248,7 @@ class SwiftSourceTests(unittest.TestCase):
         self.assertEqual([" ".join(values.get(v, v) for v in fields)], launch["args"])
         options = [form for form in launch["options"] if form.split()[0] in flags]
         self.assertEqual(set(re.findall(r'--[\w-]+', " ".join(launch["args"] + options))),
-                         flags - verbs - UPDATE_ONLY)
+                         flags - verbs - UPDATE_ONLY - (audio.keys() - CONTRACT["flags"].keys()))
 
     def test_update_arguments_when_present(self):
         if not self.held:
@@ -277,13 +279,14 @@ class SwiftSourceTests(unittest.TestCase):
         self.assertLess(revert.index("BootMode.arguments("), revert.index('"--if-unstarted"'))
 
     def test_command_names(self):
-        encoders = ("EngineCommand", "FrameSubscription", "LocationFix", "GamepadReport", "SurfaceProtocol")
+        encoders = ("EngineCommand", "FrameSubscription", "LocationFix", "GamepadReport", "SurfaceProtocol", "OutputLevel")
         text = "\n".join(self.files[name] for name in encoders)
         names = set(re.findall(r'(?:return (?:enabled \? )?|into: |Data\()"([a-z-]+)(?= |")', text))
         queries = self.files["EngineQuery"].split("package static func")[0]
         for cases in re.findall(r'\bcase ([\w, ]+)', queries):
             names.update(cases.split(", "))
-        self.assertEqual(names, self.expected("commands"))
+        names.update(re.findall(r'reply\(to: "([a-z-]+)"', self.files["OutputLevel"]))
+        self.assertEqual(names, self.expected("commands") | {"output-gain", "output-mute", "output-level"})
 
     def test_event_dispatch(self):
         dispatch = self.files["EngineEvent"].split("switch fields.first")[1].split("default:")[0]
