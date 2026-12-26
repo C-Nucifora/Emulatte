@@ -413,12 +413,27 @@ python3 -B "$SOURCE/Tests/Acceptance/lab.py" --runtime "$RUNTIME" --adb "$SERIAL
   cases service-off --allow-accessibility
 ```
 
+Between automatic fixture watches the runner waits for Android to turn off
+the previous grant. It checks `a11y.status` every 100 ms while enabled, up
+to `--timeout` (10 seconds by default). A revocation ends the case.
+
 For both Compose variants, `revealed` disconnects with the ordinary field
 focused, opens a fresh watch, then samples before moving focus again.
 Compare the Android window numbers in the two `registration` rows. Wire
 node IDs can repeat across sessions. Check every `clear-text` row, including
 sequence 1, even if the following sample is masked. On a toggle timeout,
 `uncached` in the fixture steps means the guest accepted an uncached read.
+
+The last app in `revealed` before the browser is a synthetic sign-in form.
+The runner starts the fixture afresh, checks the password, clicks **Sign in**
+and waits for **Reopen** in a separate process in the same task. It asks
+Android to kill the background fixture package and checks its main PID
+every 100 ms for up to `--timeout`. **Reopen** returns to the stopped
+activity without closing the accessibility session. The app checks its saved
+task ID and requires a new PID before showing **Restored**. The password's
+place now holds **Send**. Expect `process-restart` with `readable: true`
+and an empty `masked` list. A timeout at **Restored** leaves process or
+task continuity unverified. No account or network sign-in is involved.
 
 Each sample reports `truncated`, `ordinary_masked` and
 `since_first_snapshot_ms` (host monotonic time from the first snapshot
