@@ -13,7 +13,7 @@ public struct InstanceEngine: Sendable {
     let folder = instance.resolvingSymlinksInPath().standardizedFileURL.pathComponents
     guard !runtime.resolvingSymlinksInPath().standardizedFileURL.pathComponents.starts(with: folder) else {
       SetupDiagnostics.record(.temporaryFolderInsideInstance)
-      throw PlayerError("Emulatte can’t use a temporary folder inside this Android instance. \(RuntimeLabels.report)")
+      throw PlayerError("Emulatte can’t use a temporary folder inside this Android instance. \(RuntimeLabels.restartMac)")
     }
   }
 
