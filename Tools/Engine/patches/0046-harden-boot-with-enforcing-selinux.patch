@@ -10,10 +10,10 @@ images that run a person's own apps.
  1 file changed, 1 insertion(+), 1 deletion(-)
 
 diff --git a/engine/hvf/vmm/src/cuttlefish.rs b/engine/hvf/vmm/src/cuttlefish.rs
-index 1b869156b9c1d0f5ecb4259cf4cb2eb88bff21ef..7fd4773aa2e0c2dd3ac7eb5eb47e90431783a7b1 100644
+index fc7a450c7d183a0f2ec6192ddf99a2b3c1a830e6..ed9dfdf6ed10ab575e5a90221c7827ad41c82eed 100644
 --- a/engine/hvf/vmm/src/cuttlefish.rs
 +++ b/engine/hvf/vmm/src/cuttlefish.rs
-@@ -226,7 +226,7 @@ fn bootconfig(options: &Options, vendor: &str) -> Result<String, String> {
+@@ -227,7 +227,7 @@ fn bootconfig(options: &Options, vendor: &str) -> Result<String, String> {
      set("androidboot.vbmeta.size", &vbmeta_size.to_string());
      set("androidboot.vbmeta.digest", &vbmeta_digest);
      set("androidboot.vbmeta.invalidate_on_error", "yes");

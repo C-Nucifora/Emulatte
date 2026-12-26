@@ -553,6 +553,9 @@ The virtual link has no IPv6. The rules cover IPv6 addresses all the same, inclu
 | `subscribe 3 5` | Turns the connection into an event stream with frames from displays 3 and 5 only |
 | `subscribe none` | The same without any frames. All other events still arrive |
 | `subscribe` | Frames from every display, as before |
+| `output-gain <gain>` | Sets linear speaker gain from 0 to 1, including both endpoints |
+| `output-mute on` or `output-mute off` | Silences or restores this instance without changing its gain |
+| `output-level` | Returns the requested level, for example `ok gain=0.5 mute=on` |
 | `stats` | Answers `ok` and one line of counters |
 | `update-confirm <number>` | The release in `disks-<number>` works. See [Update an instance](#update-an-instance) |
 | `features` | Answers `ok` and what the engine supports, as words on one line |
@@ -616,6 +619,7 @@ Turn an app feature on because the engine lists its word, not because of a versi
 | `milestones` | The `milestone` events, if the image sends them. See [Milestones](#milestones) |
 | `min-rollback` | `--avb-min-rollback`. Only in `avo-vmm` |
 | `motion` | The `motion` command |
+| `output-gain` | [Speaker gain and mute](#speaker-gain-and-mute) at launch and on the control socket |
 | `private-folders` | `--instance` and `--runtime` must be yours with mode 0700, or the engine refuses to start |
 | `return-free-memory` | `--return-free-memory` |
 | `return-free-space` | `--return-free-space` |
@@ -642,10 +646,11 @@ Version 2 lists the patch series in `engineStages`. Each series includes the ear
 | `extended` | Local network guard and disk discard at `6a543ab` |
 | `guarded` | Automatic rollback under the instance lock at `6d3e0ba` |
 | `measured` | Punch times and volumes that can't punch holes at `e31ae01` |
+| `audio` | Per-instance speaker gain and mute |
 
 `measuredDiskCounters` lists the counters that came with `measured`. No feature word came with them, and earlier engines advertise `stats` and `return-free-space` without them. A client has to look for each key and accept that it is missing.
 
-The default check uses `activeEngine`, now `measured`. Change it in the same commit that promotes a patch series. An unexpected feature or missing module fails the check. To check an older series, use its own checkout script and patches and name the stage explicitly, for example `python3 -B Tests/Acceptance/check_engine.py "$engine_dir" --engine updates`.
+The default check uses `activeEngine`, now `audio`. Change it in the same commit that promotes a patch series. An unexpected feature or missing module fails the check. To check an older series, use its own checkout script and patches and name the stage explicitly, for example `python3 -B Tests/Acceptance/check_engine.py "$engine_dir" --engine updates`.
 
 `app` groups the words Swift uses by client code. The base client uses `main`, instance updates use `held`, the local network switch uses `network`, disk space return uses `space` and automatic rollback uses `guarded`. `sim` marks the acceptance simulator's subset. `smoke` records what the UI fixture advertises, including the optional surface test.
 
@@ -746,15 +751,37 @@ The `\n` has to come after the closing quote, because init knows no escapes insi
 
 The engine takes a line only if this is all of its text after the kernel's time and thread. So a message that quotes one doesn't count. It passes over a word it doesn't know and a line that comes twice.
 
+### Speaker gain and mute
+
+Check for `output-gain` in `--features` before passing `--output-gain 0.5` or `--output-muted` to `cuttlefish`. The default is full volume, unmuted. Both flags take effect on the first sample. Gain multiplies the amplitude of each channel. A gain of 1 leaves samples unchanged, 0.5 is about −6 dB and 0 is silent. The engine refuses nonfinite values and numbers outside 0 through 1.
+
+Use `output-gain 0.5` and `output-mute on` on the control socket. Changing gain while muted stays silent. `output-mute off` restores the latest gain. Query `output-level` to read both settings, including during a fade. They survive a disconnect, device reset or guest reboot in the same engine process. A new process needs the flags again.
+
+Live changes fade over 5 ms, starting with the next period sent to the output worker. Audio already queued can still play first. Android's mixer and clock keep running. Screen recordings keep Android's original audio even while the speakers are muted. The engine retains the original samples of attenuated buffers until their playback callbacks, reusing storage per buffer. This takes up to one extra copy of the output pool. The microphone is independent.
+
 ### Sound timing
 
-Set `AVO_VMM_SOUND_TIMING=1` in the engine's environment to find out where the time goes when Android starts to play. It is off by default and changes nothing about the sound. The engine then logs one line for each start, once the Mac has played the first period from Android, or when the playback ends before that.
+Set `AVO_VMM_SOUND_TIMING=1` in the engine's environment to find out where the time goes when Android starts to play. It is off by default and changes nothing about the sound. The engine logs a startup line after the first data callback and the transfer of the opening audio to Core Audio. If playback ends sooner, the line shows how far it got.
 
 ```text
-[vmm] sound: playback startup period-ms 21 ms-from-start prepare -12 tx -3 first-period 21 worker 0 ...
+[vmm] sound: playback startup period-ms 21 ms-from-start prepare -12 tx -3 first-period 121 worker -11 ...
 ```
 
 The numbers are whole milliseconds from Android's start command, and `-` means that it didn't happen. `prepare` and `tx` can come before it. `callback` is the first buffer that Core Audio gave back, and `data-callback` the first one with sound from Android. A buffer comes back when it is free again, which is not exactly when somebody hears it. `drops` counts the periods lost until then, by reason. The line holds no sound and no names.
+
+PREPARE starts a worker that owns the output queue. Only the worker calls Core Audio for playback. START starts the guest clock. If START never comes, the watchdog retires the unused output after one second, checking every 100 ms. A later START opens another output. An open already inside Core Audio may take longer to return. Its worker closes the stale queue when it returns.
+
+If the output is still opening, the engine saves up to 600 ms of whole periods in memory and keeps returning messages to Android. At 48 kHz stereo with 1,024 frames per period, 28 periods fit (112 KiB). When full, it drops the newest arrival. STOP and RELEASE discard the saved audio and close the output, even without START.
+
+`backlog-periods` counts periods saved while opening. `drained` gives the time in milliseconds from START when the last of those periods entered Core Audio. A dash means there was nothing to drain or the transfer did not complete successfully. Later periods can still be waiting behind them. `waiting-bytes` gives the number of bytes still waiting outside Core Audio at the last pump. The engine samples `latency_bytes` when it completes the guest descriptor, including a held one. It counts waiting audio and guest PCM in buffers reserved for the output worker or still with Core Audio. It excludes lead-in silence and hardware delay.
+
+For a delayed start, look for a second line, `playback caught up`. It gives milliseconds from installation, periods skipped, bytes waiting and device queue depth before the next live period. A gap lets the backlog drain without losing sound and restarts the grace period. After 1.2 seconds of consecutive live ticks, the engine lets the submitted buffers drain to the usual lead-in depth while saving arrivals. Once the newest period fits, it discards only older waiting audio and submits that period. Installation does not count as a tick. Only one cut is allowed per guest stream, even across an output replacement. A second delay on the same stream has to drain naturally. At 48 kHz with 1,024-frame periods that depth is two periods. The cut can sound like a jump in music or speech. This count is separate from startup drops.
+
+For the listening test, use a short clip with a distinct first click and a separate continuous clip with timed flashes and clicks. Check the first click on ten cold starts. For a start with a backlog, check the recording and the recovery line together. With regular callbacks the extra delay should be gone within two seconds of installation. A returned buffer alone cannot confirm this.
+
+For a local development build, quit the app and run `env -u AVO_VMM_MUTE AVO_VMM_SOUND_TIMING=1 build/Emulatte.app/Contents/MacOS/Emulatte`. Select the rebuilt local engine and check the instance's `engine.log`. The release app filters these variables out.
+
+To run the portable backlog tests from the engine checkout on Linux or macOS, use `rustc --edition=2024 --test engine/hvf/vmm/src/virtio/sound/playback.rs -o "$TMPDIR/playback-tests" && "$TMPDIR/playback-tests"` with TMPDIR set to a private scratch directory.
 
 ### Free memory
 
