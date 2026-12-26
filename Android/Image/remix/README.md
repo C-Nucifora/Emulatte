@@ -17,6 +17,10 @@ Android/Image/remix/remix.py "$work"
 
 The command prints nine SHA-256 values and the path to a new `images-17174557-*` folder. [Copy that folder to the Mac](#copy-the-images-to-a-mac) and [boot a fresh instance](../README.md#boot-on-apple-silicon). Keep the files together. Never copy the userdata template over an existing disk.
 
+For lab builds, update the checkout and keep the same command, work directory and cache. New builds already produce raw `super.img`. Use `rsync -aS` for transfer and send the nine printed hashes with the folder.
+
+For an older build, run `Android/Image/verify-images.sh "$images"` with `images` set to its folder. If it reports `super.img: sparse liblp image`, the folder still boots, but each new instance writes about 1.9 GB to expand it. [Convert that folder once](#convert-an-existing-development-folder-once) to avoid the repeated writes. If it reports `super.img: raw liblp image`, leave it as it is. Neither case requires a rebuild.
+
 Each run reads the checkout, including uncommitted edits. It checks every input against [inputs.ini](inputs.ini) before unpacking anything. Downloads go under `$work/cache`. The composer build checks its sources against [its own pins](../composer/inputs.ini) and keeps them and its results in `$work/cache/composer`. If curl fails through a proxy it retries directly over HTTPS. A digest mismatch stops the run. Check the source before removing a bad cached file. A failed build leaves previous image folders alone. Remove old folders when you no longer need them.
 
 The equivalent explicit command is
