@@ -12,6 +12,8 @@ public struct UpdateFlow: Equatable, Sendable {
   /// The wait before retrying a confirm that could not be sent or saved.
   public static let confirmRetry = Duration.seconds(5)
 
+  private static let confirmPatience = Duration.seconds(60)
+
   /// An update that waits.
   public struct Waiting: Equatable, Sendable {
     fileprivate let disks: InstanceState.Disks
@@ -41,7 +43,7 @@ public struct UpdateFlow: Equatable, Sendable {
     case notSent
     case cannotConnect
     case sent
-    case waitingForStart
+    case waitingForStart(since: ContinuousClock.Instant)
     case cannotConfirm
     /// The request may have succeeded. Only a state read can resolve it this boot.
     case unanswered
@@ -149,7 +151,7 @@ public struct UpdateFlow: Equatable, Sendable {
   /// True from the moment the app decides to go back until `--revert` has ended.
   public var isGoingBack: Bool { goingBack != nil }
 
-  public mutating func handle(_ event: Event) -> [Action] {
+  public mutating func handle(_ event: Event, now: ContinuousClock.Instant = .now) -> [Action] {
     switch event {
     case .read(let snapshot):
       // A read started before Go Back can finish during the stop. Keep the
@@ -209,7 +211,8 @@ public struct UpdateFlow: Equatable, Sendable {
         let again = Action.confirmAgain(request)
         return tries == 1 ? [.tell(.confirmNotSaved(reason: reason)), again] : [again]
       case .notStarted:
-        waiting?.confirm = .waitingForStart
+        if case .waitingForStart = update.confirm { return [.confirmAgain(request)] }
+        waiting?.confirm = .waitingForStart(since: now)
         return [.confirmAgain(request)]
       case .noDataMilestone:
         // The matching guest already answered. Give the engine one retry
@@ -219,7 +222,7 @@ public struct UpdateFlow: Equatable, Sendable {
           return []
         }
         retriedData = true
-        waiting?.confirm = .waitingForStart
+        waiting?.confirm = .waitingForStart(since: now)
         return [.confirmAgain(request)]
       case .replaced:
         replaced = true
@@ -416,6 +419,7 @@ extension UpdateFlow {
     /// The service answered with another fingerprint than the new release's.
     case otherRelease(String)
     case confirming
+    case stillConfirming
     case cannotConfirm
     case unanswered
     case notSaved(reason: String)
@@ -423,13 +427,15 @@ extension UpdateFlow {
   }
 
   /// `sinceStart` is the time since `milestone start`, if it came.
-  public func stage(sinceStart: Duration?) -> Stage? {
+  public func stage(sinceStart: Duration?, now: ContinuousClock.Instant = .now) -> Stage? {
     guard let update = waiting else { return nil }
     if isGoingBack { return .goingBack }
     if update.expected == nil { return .unidentified }
     guard running else { return .stopped }
     switch update.confirm {
-    case .sent, .waitingForStart: return .confirming
+    case .sent: return .confirming
+    case .waitingForStart(let since):
+      return now - since >= Self.confirmPatience ? .stillConfirming : .confirming
     case .cannotConfirm: return .cannotConfirm
     case .unanswered, .cannotConnect, .refused: return .unanswered
     case .notSaved(let reason, _): return .notSaved(reason: reason)
@@ -480,8 +486,8 @@ public enum UpdateText {
     case .otherRelease:
       "Android reported a different version than the update expected. Emulatte has kept both versions. Check the release details and restart Android."
     case .confirming: "Finishing the update."
-    case .cannotConfirm:
-      "Emulatte can’t confirm this Android version because Android didn’t report reaching its data disk. Emulatte kept the previous version."
+    case .stillConfirming: InstanceText.stillConfirming
+    case .cannotConfirm: InstanceText.missingData
     case .unanswered:
       "Emulatte couldn't tell whether Android finished updating. If this message stays, stop Android and start it again."
     case .notSaved:
