@@ -67,7 +67,7 @@ extension ControlEngine {
 
   mutating func advance() {
     for index in states.indices {
-      switch placedControls[index].kind {
+      switch profile.controls[index].kind {
       case .turbo(let body): updateTurbo(index, body)
       case .joystick(let body): updateJoystick(index, body)
       case .mouseLook(let body): updateStickLook(index, body)
@@ -117,8 +117,9 @@ extension ControlEngine {
       return
     }
 
-    let center = pixels(body.center)
-    let radius = body.radius * height
+    let stick = body.fitted(aspect: height > 0 ? width / height : 1)
+    let center = pixels(stick.center)
+    let radius = stick.radius * height
     let goal = center + push * radius
     if states[index].finger == nil {
       // Games place the stick where the touch starts, so start at the center.
@@ -231,7 +232,7 @@ extension ControlEngine {
   mutating func trackpadGesture(
     magnification: Double, degrees: Double, phase: GesturePhase, isRotation: Bool
   ) -> Bool {
-    guard let index = trackpadIndex, case .pinchRotate(let body) = placedControls[index].kind
+    guard let index = trackpadIndex, case .pinchRotate(let body) = profile.controls[index].kind
     else { return false }
     // An ending without a gesture in progress must not start one.
     let wasActive = isRotation ? isRotating : isMagnifying
@@ -282,7 +283,9 @@ extension ControlEngine {
 
   /// The nearest and farthest a finger gets from the center, in pixels.
   private func spreadRange(of body: PinchRotateControl) -> ClosedRange<Double> {
-    let far = body.radius * height
+    let center = pixels(body.center)
+    let room = min(center.x, width - center.x, center.y, height - center.y)
+    let far = max(min(body.radius * height, room), 1)
     return far * 0.3...far
   }
 
@@ -362,8 +365,11 @@ extension ControlEngine {
   // MARK: - Swipes and macros
 
   func steps(for body: SwipeControl) -> [MacroStep] {
-    guard height > 0 else { return [] }
-    let end = body.end(aspect: width / height)
+    let radians = body.angle * .pi / 180
+    let length = body.distance * height
+    let end = ControlPoint(
+      x: body.from.x + cos(radians) * length / max(width, 1),
+      y: body.from.y + sin(radians) * length / max(height, 1))
     return [.swipe(from: body.from, to: end, duration: body.duration)]
   }
 

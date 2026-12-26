@@ -32,7 +32,7 @@ A warning triangle can mean that two controls use the same key. The first in the
 
 ## Move controls over the game
 
-If a joystick, pinch gesture or swipe in a saved layout would reach past the picture’s edge, Emulatte moves it inward and makes it smaller only if needed, without changing the saved layout.
+If a joystick in a saved layout would reach past the picture’s edge, Emulatte moves it inward and makes it smaller only if needed, without changing the saved layout.
 
 To adjust an existing layout, choose **Game > Place Game Controls…**. The game keeps running while you move the markers. Your clicks and drags move the controls without touching the game.
 

@@ -42,6 +42,8 @@ package struct PlacementTarget: Hashable, Sendable {
 }
 
 /// Coordinates are points from the picture's top left, after letterboxing.
+/// A swipe or radius may extend beyond the picture. Keep its grip reachable
+/// without shortening the saved gesture.
 package struct ControlPlacement: Sendable {
   package let size: CGSize
   package let aspect: Double
@@ -55,10 +57,15 @@ package struct ControlPlacement: Sendable {
     CGPoint(x: point.x * size.width, y: point.y * size.height)
   }
 
+  package func grip(_ point: ControlPoint) -> CGPoint {
+    let p = position(point)
+    return CGPoint(x: min(size.width, max(0, p.x)), y: min(size.height, max(0, p.y)))
+  }
+
   package func hitTest(
     _ point: CGPoint, in profile: ControlProfile, sizes: [PlacementTarget: CGSize]
   ) -> PlacementTarget? {
-    // A fitted radius or swipe can end exactly on the right or bottom edge.
+    // A fitted joystick's radius can end exactly on the right edge.
     guard size.width > 0, size.height > 0, point.x >= 0, point.x <= size.width,
       point.y >= 0, point.y <= size.height
     else { return nil }
@@ -66,7 +73,7 @@ package struct ControlPlacement: Sendable {
       for (handle, spot) in control.handles(aspect: aspect).reversed() {
         let target = PlacementTarget(control.id, handle)
         guard let extent = sizes[target] else { continue }
-        let center = position(spot)
+        let center = grip(spot)
         if abs(point.x - center.x) <= extent.width / 2,
           abs(point.y - center.y) <= extent.height / 2
         {
@@ -98,7 +105,7 @@ package struct ControlPlacement: Sendable {
     return targets[(index + (backwards ? targets.count - 1 : 1)) % targets.count]
   }
 
-  /// Start the edit at the handle the user can see.
+  /// A stick starts at its visible position. Pinned grips keep their full reach.
   package func moving(_ control: Control, _ handle: ControlHandle, by delta: CGSize) -> Control {
     guard size.width > 0, size.height > 0,
       let start = control.handles(aspect: aspect).first(where: { $0.0 == handle })?.1
