@@ -37,6 +37,10 @@ struct GuestLink: Sendable, CustomStringConvertible, CustomReflectable {
       guard let close = authority.firstIndex(of: "]") else { return nil }
       end = authority.index(after: close)
       let literal = String(authority[authority.index(after: authority.startIndex)..<close])
+      // Some system parsers accept leading zeros in embedded IPv4 octets.
+      if literal.contains("."), let tail = literal.split(separator: ":").last,
+        tail.split(separator: ".").contains(where: { $0.count > 1 && $0.first == "0" })
+      { return nil }
       var bytes = in6_addr()
       guard inet_pton(AF_INET6, literal, &bytes) == 1 else { return nil }
       let octets = withUnsafeBytes(of: bytes) { Array($0) }
@@ -54,7 +58,7 @@ struct GuestLink: Sendable, CustomStringConvertible, CustomReflectable {
       guard port.wholeMatch(of: /:[0-9]+/) != nil,
         let number = UInt16(port.dropFirst()), number > 0 else { return nil }
       let standard = (lower == "https" && number == 443) || (lower == "http" && number == 80)
-      host = standard ? name : name + port
+      host = standard ? name : "\(name):\(number)"
     }
     // Preserve signed path, query and fragment bytes. Never round-trip them through URLComponents.
     address = "\(lower)://\(name)\(port)\(tail)"
@@ -63,8 +67,11 @@ struct GuestLink: Sendable, CustomStringConvertible, CustomReflectable {
 
   private static func localIPv6(_ bytes: [UInt8]) -> Bool {
     if bytes.prefix(15).allSatisfy({ $0 == 0 }) { return bytes[15] <= 1 }
-    // Android also treats IPv4-mapped literals as IPv4 addresses.
-    return bytes.prefix(10).allSatisfy { $0 == 0 } && bytes[10] == 255 && bytes[11] == 255
+    // Check both IPv4-compatible (::/96) and IPv4-mapped (::ffff:0:0/96) literals.
+    guard bytes.prefix(10).allSatisfy({ $0 == 0 }) else { return false }
+    let compatible = bytes[10] == 0 && bytes[11] == 0
+    let mapped = bytes[10] == 255 && bytes[11] == 255
+    return (compatible || mapped)
       && (bytes[12] == 127 || bytes.suffix(4).allSatisfy { $0 == 0 })
   }
 
@@ -80,6 +87,11 @@ struct GuestLink: Sendable, CustomStringConvertible, CustomReflectable {
     return true
   }
 
+  // A name outside this set can still resolve to loopback. Validation never queries DNS.
+  private static let localNames: Set<String> = [
+    "localhost", "ip6-localhost", "ip6-loopback", "localhost6", "localhost.localdomain",
+  ]
+
   private static let ambiguous = CharacterSet(charactersIn: "ßς\u{115f}\u{1160}\u{17b4}\u{17b5}\u{3164}\u{ffa0}")
 
   private static func asciiHost(_ input: String) -> String? {
@@ -93,7 +105,7 @@ struct GuestLink: Sendable, CustomStringConvertible, CustomReflectable {
     guard let ascii = parts.url?.host(), ascii.utf8.count <= 253,
       let decoded = parts.host, decoded.rangeOfCharacter(from: ambiguous) == nil,
       decoded.wholeMatch(of: /[\p{L}\p{M}\p{Nd}.\-]+/) != nil else { return nil }
-    guard ascii != "localhost", !ascii.hasSuffix(".localhost") else { return nil }
+    guard !localNames.contains(ascii), !ascii.hasSuffix(".localhost") else { return nil }
     let labels = ascii.split(separator: ".", omittingEmptySubsequences: false)
     guard labels.allSatisfy({ label in
       (1...63).contains(label.utf8.count) && label.first != "-" && label.last != "-"
