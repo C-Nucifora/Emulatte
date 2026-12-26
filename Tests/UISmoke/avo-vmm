@@ -483,10 +483,14 @@ def main():
         grid = Path(trace.name + ".grid")
         if grid.exists():
             engine.apps = engine.apps.copy()
-            for label, category in json.loads(grid.read_text()).items():
+            extras = json.loads(grid.read_text())
+            system = extras.pop("system", False)
+            for label, category in extras.items():
                 package = f"local.emulatte.{label.lower()}"
                 engine.apps.append(dict(package=package, activity=f"{package}.Main",
                                         label=label, category=category))
+            if system:
+                engine.apps = [dict(app, system=True) for app in engine.apps]
         engine.instance = args.instance
         engine.release = release
         engine.log(pid=os.getpid(), runtime=str(args.runtime), instance=str(args.instance),
