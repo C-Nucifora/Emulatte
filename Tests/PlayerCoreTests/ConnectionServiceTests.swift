@@ -1,6 +1,7 @@
 #if os(macOS)
   import Darwin
   import EngineClient
+  import Foundation
   import FrameMemoryTestSupport
   import Synchronization
   import Testing
@@ -38,6 +39,24 @@
       #expect(byte == UInt8(ascii: "x"))
       #expect(fcntl(link.descriptor, F_GETFD) & FD_CLOEXEC != 0)
       own.withLock { $0 = nil }
+    }
+
+    @Test func theKindOfRequestArrives() async throws {
+      let kinds = Mutex<[ConnectionService.Kind]>([])
+      let service = try ConnectionService { request in kinds.withLock { $0.append(request.kind) } }
+      for kind in [ConnectionService.Kind.report, .link] {
+        await #expect(throws: EngineError.disconnected) {
+          try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global().async {
+              continuation.resume(
+                with: Result {
+                  _ = try ConnectionService.connect(to: service.name, for: kind) { _ in true }
+                })
+            }
+          }
+        }
+      }
+      #expect(kinds.withLock { $0 } == [.report, .link])
     }
 
     @Test func aRefusalEndsTheWait() async throws {

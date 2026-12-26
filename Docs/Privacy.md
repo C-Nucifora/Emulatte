@@ -76,7 +76,7 @@ Review up to 512 KiB of filtered text for `android.log` before choosing **Saveâ€
 
 Crash summaries and Android package names are separate options. Including package names keeps more lines about apps, websites and files. Filters can miss messages and secrets. Review every file before sharing.
 
-The command-line option `--diagnostics <output.zip>` accepts `--include-apps` and `--include-crashes`. It never requests Android logs.
+The command-line option `--diagnostics <output.zip>` accepts `--include-apps` and `--include-crashes`. It never requests Android logs. If Emulatte is running Android, the command asks that copy for engine counters, displays and, with `--include-apps`, package names. Emulatte answers only its own program, and never with a connection to Android.
 
 ## Removing data
 

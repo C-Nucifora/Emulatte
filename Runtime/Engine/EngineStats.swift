@@ -45,7 +45,7 @@ public struct EngineStats: Encodable, Sendable {
     case maxPunchMicroseconds = "disk.punch_max_us"
   }
 
-  init(body: String) throws(EngineError) {
+  package init(body: String) throws(EngineError) {
     let invalid = EngineError.protocolViolation(line: "ok \(body)")
     var counters: [Substring: UInt64] = [:]
     for word in body.split(whereSeparator: \.isWhitespace) {

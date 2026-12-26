@@ -51,6 +51,8 @@ public struct DiagnosticsBundle: Sendable {
   public var runtime: URL?
   /// The app's own way to an engine that has no named sockets.
   public var passedRoute: EngineRoute?
+  /// From the app, for a process that can't reach the engine itself.
+  public var report: EngineReport?
   /// Whether Android keeps each app window to its own display. Nil if unknown.
   public var isolatesWindows: Bool?
   private var route: EngineRoute? { passedRoute ?? runtime.map { .runtime($0.path) } }
@@ -190,7 +192,7 @@ public struct DiagnosticsBundle: Sendable {
       manifest.omitted.append("Control socket unavailable or no events within \(Self.requestTimeout).")
     }
     if bootTime == nil { manifest.omitted.append("Time to app list has not been measured here.") }
-    if isolatesWindows == false {
+    if (isolatesWindows ?? report?.isolatesWindows) == false {
       manifest.omitted.append("This Android image can't keep each app window to its own display. A newer image can.")
     }
     if phase == nil { manifest.omitted.append("Exact phase is only available in the library.") }
@@ -617,7 +619,27 @@ extension DiagnosticsBundle {
     let diskFull: Bool?
   }
 
-  private struct Control: Sendable {
+  /// What a running engine says. The app gives this to `--diagnostics`, which has
+  /// no connection of its own.
+  public struct EngineReport: Codable, Sendable {
+    /// The engine's own line, parsed again by whoever reads this.
+    var stats: String?
+    var control: Control?
+    var apps: [GuestApp]?
+    var isolatesWindows: Bool?
+  }
+
+  /// Asks the engine and Android. Each question has the usual time limit.
+  public func engineReport() async -> EngineReport {
+    async let stats = statsBody()
+    async let control = runtimeState()
+    async let apps = appList()
+    return EngineReport(
+      stats: await stats, control: await control, apps: await apps,
+      isolatesWindows: isolatesWindows)
+  }
+
+  struct Control: Codable, Sendable {
     var phase: String?
     var displays: [Int: String] = [:]
     var gpu: String?
@@ -649,16 +671,22 @@ extension DiagnosticsBundle {
   }
 
   private func engineStats() async -> EngineStats? {
+    await statsBody().flatMap { try? EngineStats(body: $0) }
+  }
+
+  private func statsBody() async -> String? {
+    if let report { return report.stats }
     guard let route else { return nil }
     return await sample { output in
       guard let control = try? EngineControl(route: route)
       else { return }
       defer { control.close() }
-      if let stats = try? await control.stats() { output.yield(stats) }
+      if let stats = try? await control.statsBody() { output.yield(stats) }
     }
   }
 
   private func runtimeState() async -> Control? {
+    if let report { return report.control }
     guard let route else { return nil }
     return await sample { output in
       do {
@@ -688,6 +716,7 @@ extension DiagnosticsBundle {
 
   private func appList() async -> [GuestApp]? {
     if let apps { return apps }
+    if let report { return report.apps }
     guard let route else { return nil }
     return await sample { output in
       if let list = try? await GuestClient(route: route).list() { output.yield(list.apps) }
