@@ -320,9 +320,22 @@ class WindowSimulator(Simulator):
                 self.hold_first_frame = self.hold_port
             return {}
         if op == "test.resize":
+            port = self.hold_port
+            old = self.screens[port]
             self.hold_port = None
             super().command(self.pending_mode)
             self.pending_mode = None
+            if req.get("sameDisplay"):
+                # WindowService publishes the new mode below, under the same
+                # lock. Keep the Android target while replacing its frame ring.
+                screen = self.screens[port]
+                screen.display, screen.package = old.display, old.package
+                screen.editor, screen.text = old.editor, old.text
+            self.displays_changed()
+            return {}
+        if op == "test.replace":
+            screen = self.screens[req["port"]]
+            super().command(f"display {screen.port} {screen.width} {screen.height} {screen.hz}")
             self.displays_changed()
             return {}
         if op == "test.present":

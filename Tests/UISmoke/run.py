@@ -752,11 +752,11 @@ def exercise(driver, output, home, stack, send_input):
                            resized, width, height, profile)
         gone("input", 30)
     if hosted:
-        # The simulator assigns a new logical display ID on resize. Reopen must
+        # The simulator replaced the display on the resized port. Reopen must
         # use the one now on Plum's port, not the ID from the first launch.
         displays = simulator.call("displays")["displays"]
         current, = (d for d in displays if d["port"] == port)
-        check(current["id"] != launches["Plum"]["id"], "Resize did not replace Plum's display")
+        check(current["id"] != launches["Plum"]["id"], "Plum still has its original display")
         owner = f"{record['id']}:{resized['pid']}"
         check_lease(session, port, owner)
         check(resized["copies"] == resized["count"] == 1, resized)
