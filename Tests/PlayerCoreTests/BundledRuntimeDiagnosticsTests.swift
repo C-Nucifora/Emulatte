@@ -28,7 +28,16 @@
         let instance = InstanceStore(support: root).directory(id)
         try FileManager.default.createDirectory(at: instance, withIntermediateDirectories: true)
         let log = try EngineLog(folder: instance)
-        let details = "private text"
+        let details = "/Users/pat/private.txt"
+        log.recordConnectionFailure(EngineError.invalidCommand("invalid display number"))
+        log.recordConnectionFailure(EngineError.rejected(command: "resume", reason: "device busy"))
+        log.recordConnectionFailure(EngineError.rejected(command: "pause", reason: "token=private"))
+        log.recordConnectionFailure(EngineError.protocolViolation(line: "unexpected reply"))
+        log.recordConnectionFailure(EngineError.protocolViolation(line: "bad\nerror: injected"))
+        log.recordConnectionFailure(EngineError.noReply(command: "output-gain 0.35"))
+        EngineLog.recordWindowFailure(
+          EngineError.rejected(command: "display 1 off", reason: "display busy"), in: root)
+        #expect(DiagnosticsBundle.windowFailure(in: root) == "Request rejected (display): display busy")
         log.recordConnectionFailure(EngineError.invalidCommand(details))
         log.recordConnectionFailure(EngineError.rejected(command: details, reason: details))
         log.recordConnectionFailure(EngineError.rejected(command: "resume", reason: details))
@@ -39,15 +48,20 @@
         log.recordExit(97)
         #expect(log.lastError == nil)
         var bundle = DiagnosticsBundle(settings: settings)
+        bundle.runtime = root
         bundle.support = root
         bundle.reports = root
         let output = root.appending(path: "output")
         try await bundle.collect(in: output)
+        #expect(try text(output.appending(path: "engine.json")).contains("display busy"))
         for folder in [instance, output] {
           let saved = try text(folder.appending(path: EngineLog.name))
-          #expect(!saved.contains(details))
+          for privateText in [details, "token=private", "injected", "0.35"] {
+            #expect(!saved.contains(privateText))
+          }
           for cause in [
-            "Invalid command", "Request rejected (resume)", "Unexpected protocol line", "errno 32",
+            "Invalid command: invalid display number", "Request rejected (resume): device busy",
+            "Unexpected protocol line: unexpected reply", "Reply timed out (output-gain)", "errno 32",
             "Guest fingerprint differs", "Exit status 70 (virtual CPU failure)", "Exit status 97",
           ] {
             #expect(saved.contains(cause))
