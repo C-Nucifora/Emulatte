@@ -160,7 +160,7 @@ struct ControlsAlignmentTests {
 
   @Test func blockedStickNamesTheProblemAndMenuDistinguishesDuplicates() throws {
     _ = NSApplication.shared
-    let point = ControlPoint(x: 0.9, y: 0.03)
+    let point = ControlPoint(x: 0.98, y: 0.03)
     let original = ControlProfile(
       name: "Game",
       controls: [
@@ -185,8 +185,12 @@ struct ControlsAlignmentTests {
     #expect(Set(rows.items.map(\.title)).count == 2)
     #expect(rows.items.allSatisfy { $0.title.contains(ControlsEditorNames.position(point)) })
     rows.performActionForItem(at: 0)
-    #expect(model.alignmentProblem == "Move can’t fit on this row")
-    #expect(messages == ["Move can’t fit on this row"])
+    #expect(model.alignmentProblem == "Move can’t fit on Tap’s row")
+    #expect(messages == ["Move can’t fit on Tap’s row"])
+    let columns = try #require(axes.item(withTitle: "Match Column With")?.submenu)
+    columns.performActionForItem(at: 0)
+    #expect(model.alignmentProblem == "Move can’t fit on Tap’s column")
+    #expect(messages == ["Move can’t fit on Tap’s row", "Move can’t fit on Tap’s column"])
     #expect(!model.document.history.canUndo)
     #expect(try model.draft.fileData() == original.fileData())
     model.selection = "swipe"
