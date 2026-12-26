@@ -13,6 +13,12 @@ final class ControlsPlacementView: NSView, NSMenuItemValidation {
   private let finish: () -> Void
   private var drag: (target: PlacementTarget, origin: CGPoint)?
 
+  var announce: @MainActor (NSView, String) -> Void = { view, message in
+    NSAccessibility.post(
+      element: view, notification: .announcementRequested,
+      userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+  }
+
   init(model: ControlsEditorModel, finish: @escaping () -> Void) {
     self.model = model
     self.finish = finish
@@ -120,6 +126,7 @@ final class ControlsPlacementView: NSView, NSMenuItemValidation {
     if code == kVK_Tab {
       model.select(
         layoutGeometry.next(after: model.placementTarget, in: model.draft, backwards: shift))
+      announceSelection()
       return
     }
     guard let target = model.placementTarget, let control = model.selected,
@@ -135,6 +142,15 @@ final class ControlsPlacementView: NSView, NSMenuItemValidation {
     default: return
     }
     model.update(layoutGeometry.moving(control, target.handle, by: delta), merging: "nudge")
+    announceSelection()
+  }
+
+  private func announceSelection() {
+    guard let target = model.placementTarget, let control = model.selected,
+      let point = control.handles(aspect: model.aspect).first(where: { $0.0 == target.handle })?.1
+    else { return }
+    let label = ControlsEditorNames.handle(target.handle, of: control)
+    announce(self, "\(label), \(ControlsEditorNames.position(point))")
   }
 
   private var canEdit: Bool {

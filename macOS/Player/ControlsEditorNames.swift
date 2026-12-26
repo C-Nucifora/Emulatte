@@ -1,9 +1,27 @@
 import Carbon.HIToolbox
+import Foundation
 import GameControls
 
 /// The words the editor uses for inputs, kinds and warnings.
 @MainActor
 enum ControlsEditorNames {
+  static func handle(_ handle: ControlHandle, of control: Control) -> String {
+    let name = control.label.isEmpty ? ControlsEditorNames.type(control.type) : control.label
+    return switch handle {
+    case .body: name
+    case .radius, .corner: "Resize \(name)"
+    case .end: "End of \(name)"
+    case .step(let index): "\(name) step \(index + 1)"
+    case .stepEnd(let index): "End of \(name) step \(index + 1)"
+    }
+  }
+
+  /// Keep a one-point keyboard move audible even on a large display.
+  static func position(_ point: ControlPoint) -> String {
+    let style = FloatingPointFormatStyle<Double>.Percent().precision(.fractionLength(0...2))
+    return "\(point.x.formatted(style)) across, \(point.y.formatted(style)) down"
+  }
+
   static func type(_ type: ControlType) -> String {
     switch type {
     case .tap: "Tap"

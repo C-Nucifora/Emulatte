@@ -141,13 +141,9 @@ final class ControlsEditorWindow: NSObject, NSWindowDelegate, NSMenuItemValidati
     window.orderOut(nil)
     display.makeKeyAndOrderFront(nil)
     display.makeFirstResponder(layer)
-    NSAccessibility.post(
-      element: layer, notification: .announcementRequested,
-      userInfo: [
-        .announcement:
-          "Editing game controls. Press Tab to select a handle and use the arrow keys to move it. Press Escape to finish.",
-        .priority: NSAccessibilityPriorityLevel.high.rawValue,
-      ])
+    layer.announce(
+      layer,
+      "Editing game controls. Press Tab to select a handle and use the arrow keys to move it. Press Escape to finish.")
   }
 
   func alignPlacement() {

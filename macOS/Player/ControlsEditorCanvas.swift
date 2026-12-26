@@ -130,7 +130,7 @@ struct ControlsEditorCanvas: View {
         .contentShape(Rectangle())
         .gesture(dragging(control, handle, in: size))
         .accessibilityElement()
-        .accessibilityLabel(accessibilityName(of: control, handle: handle))
+        .accessibilityLabel(ControlsEditorNames.handle(handle, of: control))
         .accessibilityValue(value(at: point, warned: warned))
         .accessibilityAddTraits(active ? .isSelected : [])
         .accessibilityAddTraits(.isButton)
@@ -151,22 +151,8 @@ struct ControlsEditorCanvas: View {
   }
 
   private func value(at point: ControlPoint, warned: Bool) -> String {
-    let warning = warned ? "Warning" : ""
-    guard live else { return warning }
-    let x = Int((point.x * 100).rounded())
-    let y = Int((point.y * 100).rounded())
-    return (warned ? "Warning. " : "") + "\(x)% across, \(y)% down"
-  }
-
-  private func accessibilityName(of control: Control, handle: ControlHandle) -> String {
-    let name = control.label.isEmpty ? ControlsEditorNames.type(control.type) : control.label
-    return switch handle {
-    case .body: name
-    case .radius, .corner: "Resize \(name)"
-    case .end: "End of \(name)"
-    case .step(let index): "\(name) step \(index + 1)"
-    case .stepEnd(let index): "End of \(name) step \(index + 1)"
-    }
+    guard live else { return warned ? "Warning" : "" }
+    return (warned ? "Warning. " : "") + ControlsEditorNames.position(point)
   }
 
   @ViewBuilder
