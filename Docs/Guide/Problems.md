@@ -6,7 +6,8 @@ Open **Android Runtime** in the library. If you closed the library, click Emulat
 | --- | --- |
 | An app is waiting or Android needs attention | Choose **Android > Show Android System** in the library. Unlock Android or answer the question there. If Android is paused, click **Resume**. |
 | An app window went blank after going back | Choose **File > Reopen App** in that window. |
-| An app won't open from the Dock | Check **Applications** in the selected [instance](Instances.md). The app may belong to another copy of Android. |
+| An app won't open from the Dock | If Emulatte is switching instances, wait for it to finish and try again. If you moved or copied the launcher, open the app from **Applications** in the library instead. |
+| A launcher belongs to an instance you removed or set aside | Choose **Move to Trash** to remove the launcher. If you restore the instance, open the app from the library to make a new launcher. |
 | **This Android instance can't start** | Use **Show in Finder** to identify the folder. Restore the whole instance from a backup if possible. **Set Aside and Start Fresh…** keeps the old folder and starts with empty data. It won't recover the old apps. |
 | **This copy of Emulatte is incomplete. Reinstall Emulatte.** | Reinstall the Mac app. Keep your instance folders intact. |
 | Android can't finish starting or stopping because the Mac is full | [Free space](Storage.md) on the disk that holds Android. Let Android continue on its own. |
@@ -19,6 +20,6 @@ If Android stops responding, save what you can. Click **Stop** and wait before c
 In Finder, press Shift-Command-G and enter a path below. The tilde means your home folder.
 
 - `~/Library/Application Support/Emulatte/` holds Android instances, game layouts and window records. Look in `Instances` for the Android folders. Leave files inside an instance together.
-- `~/Applications/Emulatte/` holds the launchers for Android apps. The apps' data lives inside Android.
+- `~/Applications/Emulatte/` holds a separate launcher for each app in each instance. Leave the launchers there. [Opening one](Instances.md#open-an-app-from-the-dock) can switch instances.
 
 [Save a diagnostic report](Diagnostics.md) · [User guide](README.md)

@@ -11,7 +11,7 @@ The space used on your Mac is a different number. Expand the total under **Andro
 | **Kept for going back** | The previous version while an update waits for confirmation. |
 | **Other files** | Other files in the instance folder. |
 
-Emulatte counts space allocated on the Mac. It counts the same file once even if it has several names. Two versions can share part of a file. When the app can't tell how much they share, it shows an upper limit. Removing the folder may free less than that.
+Two Android versions can share space on your Mac. If Emulatte shows an upper limit, removing one version may free less space than the number suggests. Check your Mac's free space again after emptying the Trash.
 
 ## Make room
 
