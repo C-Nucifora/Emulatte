@@ -23,12 +23,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Acceptance"))
 from emulatte_acceptance import dimensions, elapsed, field
 from frames import Unavailable
 from launch import LaunchLog, activity_state, adb, baseline, observe as observe_frames, oriented_size
-from protocol import Engine, Guest, Rejected, require
+from protocol import Engine, Guest, Rejected, receive, require
 
 
 OBSERVE = 20
 FINAL_WINDOW = 2
 DISPLAY_POLL = 0.15
+OBB_CHUNK_SIZE = 1 << 20
 ERRORS = (OSError, ValueError, Rejected, Unavailable, fetch.FetchError,
           zipfile.BadZipFile, subprocess.SubprocessError)
 
@@ -92,6 +93,29 @@ def install(guest, app, path):
             part = name if name == "base.apk" else "split_" + name
             parts.append((part, entries[name].file_size, stack.enter_context(archive.open(name))))
         guest.install_parts(package, parts)
+
+
+def install_obb(guest, app, obb_path):
+    """Install a companion OBB file using Emulatte's obb.list + obb.import protocol."""
+    obb = app["obb"]
+    package = app["package_name"]
+    name = fetch.target_obb_filename(app)
+    size = int(obb["size"])
+    listing = guest.call("obb.list", package=package)
+    free = listing.get("free")
+    if isinstance(free, int) and not isinstance(free, bool):
+        require(size <= free, f"Not enough space on Android for {name} ({size} bytes needed, {free} bytes free)")
+    with guest.request("obb.import", package=package, name=name, size=size) as (sock, stream):
+        sent = 0
+        with obb_path.open("rb") as handle:
+            while True:
+                chunk = handle.read(OBB_CHUNK_SIZE)
+                if not chunk:
+                    break
+                sock.sendall(chunk)
+                sent += len(chunk)
+        require(sent == size, f"Short OBB read for {name}: expected {size} bytes, sent {sent}")
+        receive(stream)
 
 
 def launcher(guest, app):
@@ -204,11 +228,17 @@ def run_app(args, guest, port, app):
                draw_ms=None, size=None, foreground=None, frames=None,
                png=None, logcat=None, closed=None, removal="not_attempted", errors=[])
     engine = since = None
-    attaching = acknowledged = False
+    attaching = acknowledged = installed_apk = False
+    obb_path = None
     stage = "cache"
     try:
         path = args.cache_dir / fetch.target_filename(app)
         fetch.verify_file(path, app["size"], app["sha256"])
+        obb_name = fetch.target_obb_filename(app)
+        if obb_name is not None:
+            obb = app["obb"]
+            obb_path = args.cache_dir / obb_name
+            fetch.verify_file(obb_path, int(obb["size"]), str(obb["sha256"]).lower())
         if args.adb:
             since = attempt(row, "log start", lambda: adb(args, "shell", "date", "+%s.%N"))
         stage = "install"
@@ -217,6 +247,9 @@ def run_app(args, guest, port, app):
         row["install"] = False
         try:
             install(guest, app, path)
+            installed_apk = True
+            if obb_path is not None:
+                install_obb(guest, app, obb_path)
             row["install"] = True
         finally:
             row["install_ms"] = elapsed(start)
@@ -280,7 +313,7 @@ def run_app(args, guest, port, app):
                 row, "close display", lambda: detach(args, engine, guest, acknowledged)))
         if engine:
             attempt(row, "close sockets", engine.close)
-        if row["install"]:
+        if installed_apk:
             row["removal"] = remove(args, row, since)
     if row["logcat"] and row["outcome"] in (
             "healthy_stable", "permission_prompt", "stable", "changing"):

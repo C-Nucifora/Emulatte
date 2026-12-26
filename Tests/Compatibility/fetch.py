@@ -119,6 +119,32 @@ def target_filename(entry: Dict) -> str:
     return f"{entry['id']}.{fmt}"
 
 
+def validate_obb_name(name: str) -> str:
+    """Validate that an expansion filename is a single safe .obb filename."""
+    if (
+        not isinstance(name, str)
+        or len(name) <= 4
+        or not name.endswith(".obb")
+        or "/" in name
+        or "\\" in name
+        or "\x00" in name
+        or name in (".", "..")
+        or len(name.encode("utf-8")) > 255
+    ):
+        raise FetchError(f"Invalid OBB filename: {name!r}")
+    return name
+
+
+def target_obb_filename(entry: Dict) -> Optional[str]:
+    """Return the cache filename for an entry's companion OBB, or None."""
+    obb = entry.get("obb")
+    if obb is None:
+        return None
+    if not isinstance(obb, dict) or not isinstance(obb.get("name"), str):
+        raise FetchError(f"Invalid OBB entry on {entry.get('id', '<unknown>')}")
+    return validate_obb_name(obb["name"])
+
+
 def _download_with_resume(
     url: str,
     part_path: Path,
@@ -171,26 +197,20 @@ def _download_with_resume(
                 handle.write(chunk)
 
 
-def fetch_app(
-    entry: Dict,
-    cache_dir: Path,
-    repo_root: Path = DEFAULT_REPO_ROOT,
+def _fetch_verified_file(
+    url: str,
+    final_path: Path,
+    expected_size: int,
+    expected_sha256: str,
     timeout: int = 180,
 ) -> Path:
-    """Download and verify one app entry into cache_dir, returning the final path."""
-    resolved_cache = ensure_outside_repo(cache_dir, repo_root=repo_root)
-    resolved_cache.mkdir(parents=True, exist_ok=True)
-
-    final_path = resolved_cache / target_filename(entry)
-    part_path = resolved_cache / f"{final_path.name}.part"
-    expected_size = int(entry["size"])
-    expected_sha256 = str(entry["sha256"]).lower()
-
+    """Download and verify one file into final_path, reusing it if already valid."""
+    part_path = final_path.parent / f"{final_path.name}.part"
     if final_path.exists():
         verify_file(final_path, expected_size, expected_sha256)
         return final_path
 
-    _download_with_resume(entry["url"], part_path, expected_size, timeout=timeout)
+    _download_with_resume(url, part_path, expected_size, timeout=timeout)
     try:
         verify_file(part_path, expected_size, expected_sha256)
     except VerificationError:
@@ -199,6 +219,38 @@ def fetch_app(
 
     os.chmod(part_path, 0o644)
     os.replace(part_path, final_path)
+    return final_path
+
+
+def fetch_app(
+    entry: Dict,
+    cache_dir: Path,
+    repo_root: Path = DEFAULT_REPO_ROOT,
+    timeout: int = 180,
+) -> Path:
+    """Download and verify one app entry (and any companion OBB) into cache_dir."""
+    resolved_cache = ensure_outside_repo(cache_dir, repo_root=repo_root)
+    resolved_cache.mkdir(parents=True, exist_ok=True)
+
+    final_path = _fetch_verified_file(
+        entry["url"],
+        resolved_cache / target_filename(entry),
+        int(entry["size"]),
+        str(entry["sha256"]).lower(),
+        timeout=timeout,
+    )
+
+    obb_name = target_obb_filename(entry)
+    if obb_name is not None:
+        obb = entry["obb"]
+        _fetch_verified_file(
+            obb["url"],
+            resolved_cache / obb_name,
+            int(obb["size"]),
+            str(obb["sha256"]).lower(),
+            timeout=timeout,
+        )
+
     return final_path
 
 
@@ -278,7 +330,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
         if args.list:
             for entry in selected:
-                print(f"{entry['id']}\t{entry['package_name']}\t{entry['version']}\t{entry['size']}")
+                total_size = int(entry["size"]) + (
+                    int(entry["obb"]["size"]) if isinstance(entry.get("obb"), dict) else 0
+                )
+                print(f"{entry['id']}\t{entry['package_name']}\t{entry['version']}\t{total_size}")
             return 0
 
         if not args.cache_dir:
