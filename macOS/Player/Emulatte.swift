@@ -60,25 +60,7 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
 
   init(lock: LauncherLock?) { model = LibraryModel(lock: lock) }
 
-  @objc private func recordMenuEvent(_ note: Notification) {
-    let time = Date().timeIntervalSince1970
-    let menu = (note.object as? NSMenu)?.title ?? "-"
-    let line = "Menu trace \(time) \(note.name.rawValue) \(menu) key=\(library?.isKeyWindow == true)\n"
-    FileHandle.standardError.write(Data(line.utf8))
-  }
-
   func applicationDidFinishLaunching(_ notification: Notification) {
-    if ProcessInfo.processInfo.environment["GITHUB_REF"] == "refs/heads/work/smoke-menu-close" {
-      for name in [
-        NSMenu.didBeginTrackingNotification, NSMenu.didEndTrackingNotification,
-        NSMenu.willSendActionNotification, NSMenu.didSendActionNotification,
-        NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification,
-        NSWindow.willBeginSheetNotification, NSWindow.didEndSheetNotification,
-      ] {
-        NotificationCenter.default.addObserver(
-          self, selector: #selector(recordMenuEvent(_:)), name: name, object: nil)
-      }
-    }
     model.bringForward = { [weak self] in self?.showLibrary() }
     model.session.onGetApps = { [weak self] in self?.getApps() }
     model.systemWindowChanged = { [weak self] in self?.updateActivation() }

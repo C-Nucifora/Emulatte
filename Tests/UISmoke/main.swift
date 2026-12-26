@@ -198,8 +198,6 @@ func openMainMenu(_ item: AXUIElement, bar: AXUIElement, pid: pid_t) -> AXUIElem
   var requested = false
   repeat {
     if let selected = roots.first(where: { attribute($0, kAXSelectedAttribute) as? Bool == true }) {
-      let line = "Menu selection \(args.dropFirst()) requested=\(requested) selected=\(title(selected))\n"
-      FileHandle.standardError.write(Data(line.utf8))
       if requested, let menu = menuChild(selected) {
         if CFEqual(selected, item) { return menu }
         // Cancel only a different menu opened by this request. Wait for it
@@ -207,7 +205,7 @@ func openMainMenu(_ item: AXUIElement, bar: AXUIElement, pid: pid_t) -> AXUIElem
         AXUIElementPerformAction(menu, kAXCancelAction as CFString)
         requested = false
       }
-    } else if menuWindows(pid).isEmpty {
+    } else if !hasMenuWindow(pid) {
       // AppKit can also dismiss a menu during a window transition.
       requestMenu(item)
       requested = true
@@ -220,31 +218,26 @@ func openMainMenu(_ item: AXUIElement, bar: AXUIElement, pid: pid_t) -> AXUIElem
   fail("The menu did not open for \(args.dropFirst())")
 }
 
-func menuWindows(_ pid: pid_t) -> Set<CGWindowID> {
+func hasMenuWindow(_ pid: pid_t) -> Bool {
   let level = Int(CGWindowLevelForKey(.popUpMenuWindow))
   guard let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID)
     as? [[String: Any]]
   else { fail("Cannot read the on-screen windows") }
-  return Set(windows.compactMap { window -> CGWindowID? in
-    guard window["kCGWindowOwnerPID"] as? pid_t == pid,
-      window["kCGWindowLayer"] as? Int == level
-    else { return nil }
-    return window["kCGWindowNumber"] as? CGWindowID
-  })
+  return windows.contains {
+    $0["kCGWindowOwnerPID"] as? pid_t == pid && $0["kCGWindowLayer"] as? Int == level
+  }
 }
 
 /// AppKit runs the chosen action once its menu has closed. Another press before
 /// then can replace that choice.
 func waitForMenuToClose(_ pid: pid_t, root: AXUIElement? = nil) {
   let deadline = Date(timeIntervalSinceNow: 5)
-  var remaining: Set<CGWindowID>
   repeat {
-    remaining = menuWindows(pid)
     let deselected = root.map { attribute($0, kAXSelectedAttribute) as? Bool == false } ?? true
-    if remaining.isEmpty && deselected { return }
+    if deselected && !hasMenuWindow(pid) { return }
     Thread.sleep(forTimeInterval: 0.05)
   } while Date() < deadline
-  fail("The menu did not close for \(args.dropFirst()), still on screen: \(remaining)")
+  fail("The menu did not close for \(args.dropFirst())")
 }
 
 func selectStatusItem(_ pid: pid_t, title: String) {
@@ -592,14 +585,10 @@ case "command", "command-state":
     let bar = attribute(AXUIElementCreateApplication(pid), kAXMenuBarAttribute),
     let root = children(bar as! AXUIElement).first(where: { title($0) == args[3] })
   else { fail("Cannot find \(args[3]) in the active app at pid \(pid)") }
-  let started = Date().timeIntervalSince1970
   let menu = openMainMenu(root, bar: bar as! AXUIElement, pid: pid)
-  let displayed = menuWindows(pid)
-  let selected = attribute(root, kAXSelectedAttribute) as? Bool
   guard let item = children(menu).first(where: { title($0) == args[4] }),
     let enabled = attribute(item, kAXEnabledAttribute) as? Bool
   else { fail("Cannot select \(args[3]) > \(args[4]) in \(children(menu).map(title))") }
-  let sent = Date().timeIntervalSince1970
   if args[1] == "command-state" {
     let mark = attribute(item, "AXMenuItemMarkChar") as? String ?? ""
     print(enabled ? "enabled" : "disabled", mark.isEmpty ? "off" : "on")
@@ -607,9 +596,6 @@ case "command", "command-state":
   } else if !enabled || press(item) != .success {
     fail("Cannot select \(args[3]) > \(args[4])")
   }
-  let returned = Date().timeIntervalSince1970
-  let line = "Menu press \(args[1]) \(args[4]) \(started) \(sent) \(returned) at lookup=\(displayed) selected=\(String(describing: selected))\n"
-  FileHandle.standardError.write(Data(line.utf8))
   waitForMenuToClose(pid, root: root)
 case "reopen":
   requireHostedRunner()

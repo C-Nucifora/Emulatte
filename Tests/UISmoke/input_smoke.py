@@ -2,7 +2,6 @@
 
 from contextlib import contextmanager
 import json
-import os
 from pathlib import Path
 import select
 import sys
@@ -468,7 +467,7 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
         tap(51)
         wait("Clearing search restored the grid", lambda: len(visible_apps()) == 4 and selected("Plum"))
 
-    def open_plum():
+    with measure("File > Open"):
         tool("command", manager, "File", "Open")
         wait("File > Open activated Plum", lambda: hid("focused", pid) == "yes")
         hid("focus", manager)
@@ -491,21 +490,9 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
         wait(f"Dismissed {action} without opening Android System",
              lambda: not confirming() and json.loads(tool("state", manager))["titles"] == ["Applications"])
 
-    with measure("File > Open"):
-        open_plum()
     check_cancel("Uninstall")
     with measure("force stop"):
         check_cancel("Force Stop")
-
-    if os.environ.get("GITHUB_REF") == "refs/heads/work/smoke-menu-close":
-        for trial in range(1, 31):
-            print("Menu trial", trial)
-            tap(3, "command")
-            wait("Search ready", lambda: search_focused() and selected("Plum"))
-            open_plum()
-            check_cancel("Uninstall")
-            check_cancel("Force Stop")
-            print("Menu trial passed", trial)
     tool("close", manager, "Applications")
     focus("Plum")
     print("Additional keyboard checks in seconds", elapsed, "total", round(sum(elapsed.values()), 3))
