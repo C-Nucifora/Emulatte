@@ -241,6 +241,30 @@ Choosing the same image folder again keeps the selected instance. To try a fresh
 4. Click one of the apps in the Dock. Android starts and the app opens.
 5. Turn on **Android > Keep Android Ready**, open both apps, then log out and in the same way. Expect Android to start and both apps to open again.
 
+## Results from 26 December 2026
+
+An agent used the packaged app's windows on an M3 Pro with 36 GB of memory and macOS 27.0.1. It chose the developer engine, renderer and development image folder through the app's file panels and created a 64 GiB instance. See the [six faults from this run](../README.md#26-december-2026-on-a-mac).
+
+The owner was using the Mac throughout. Load averages ranged from 5 to 82, so these timings are rough.
+
+| Action | What we saw |
+| --- | --- |
+| First start | The toolbar appeared after 32 seconds. |
+| Second start | **Time to app list** showed 5 seconds 600 ms. Accessibility could read the list 6.4 seconds after the click. |
+| Third start | About 7 seconds. |
+| Quit from the library | Emulatte quit in 2.65 seconds and left no engine running. |
+| Quit with app windows open | Emulatte asked "Quit Emulatte and stop Android?" The windows, app and engine were gone within four seconds. |
+
+**Android System** showed the home screen. A click and text typed on the Mac reached the search field. For both the calculator and the notes app, the **Installer** review sheet showed the package name, version, size, API levels and permissions. Android asked for confirmation and the Mac reported **Installed**.
+
+Both apps took touch input. The notes app also took text and scroll wheel input. Dragging a window corner changed the layout without black bars. **Window > Rotate** changed a 574 by 700 window to 672 by 602 and the app laid out its content again. A second turn restored the original size. Accessibility reported minimisation, restoration and full screen at 2560 by 1440 on an external display.
+
+After relaunch both windows returned to their exact positions and sizes. With **Window > Always on Top**, the window's layer changed and it stayed in front of an active Finder window.
+
+**Android Runtime** showed "Uses 2.49 GB on this Mac". Android data took 362.3 MB, system images 2.1 GB and other files 26.3 MB. **Rename Instance…** and **Remove Instance…** were disabled while Android ran. After stopping Android, renaming worked. **Remove Instance…** asked for confirmation and **Cancel** kept the instance intact. With all three options off, the diagnostics ZIP had ten readable entries and no Android log.
+
+Hardware keys in apps without a text field, **Lock Aspect Ratio**, macro recording and playback, and the clipboard commands in **Edit** were not checked.
+
 ## Record each run
 
 Log Mac model, macOS, player and guest builds, vCPUs, assigned MiB, graphics backend, app versions, pixel dimensions and refresh rate. Keep raw readings and failures. Leave missing values unmeasured.

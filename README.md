@@ -26,14 +26,25 @@ These are the limits we measured.
 
 The guest is 64-bit only, so apps that ship only 32-bit native code do not run.
 
-The release engine also booted two Android 17 images signed with test keys. On the same M3 Pro, five starts with software rendering covered an [update, a manual rollback, confirmation and a restart](Tools/Engine/README.md#test-status). An ad hoc Mac bundle supplied the engine and GPU renderer for two more starts. Android Settings drew on its own display, resized and reopened on a new display. All seven starts reported verified boot. These checks ran from the command line. Starting Android from the packaged app's windows still needs testing.
+The release engine also booted two Android 17 images signed with test keys. On the same M3 Pro, five starts with software rendering covered an [update, a manual rollback, confirmation and a restart](Tools/Engine/README.md#test-status). An ad hoc Mac bundle supplied the engine and GPU renderer for two more starts. Android Settings drew on its own display, resized and reopened on a new display. All seven starts reported verified boot. These checks ran from the command line. Starting the release engine from the packaged app's windows still needs testing.
 
 On 26 December 2026 we ran a development image headless from the command line with `avo-vmm-dev` on the same M3 Pro. An Android app could reach the Mac's LAN address over TCP only with `--allow-local-network`. The Mac's `127.0.0.1` stayed closed and public internet addresses answered either way. Without `--return-free-space`, Android reported about 11 MiB of free blocks and about 0.5 GiB after `sm fstrim`. The Mac got none back. In one run with the flag, the data disk's allocation on the Mac fell from about 700 MiB to 184 MiB. The data we kept was intact. The Mac app passes `--return-free-space` only when the engine lists `return-free-space` and the instance has `returnFreeSpace` turned on. The setting is off by default. The app has no switch for it. A PIN lock blocked clipboard reads and log collection until unlock. Status queries still worked. The guest refused a second log request during the cooldown. We didn't test the full one-minute and six-minute waits.
 
-These checks still need a Mac running a real Android guest.
+### 26 December 2026 on a Mac
 
-- Mouse and typing from the Mac into Android. The hosted Mac [window tests](Tests/UISmoke/README.md) use a simulated guest.
-- Resizing a real window, as opposed to a display
+For the first time, an agent started Android through the packaged app's windows. The [run on an M3 Pro](Docs/FirstRun.md#results-from-26-december-2026) used the developer engine and a development image. The agent installed a calculator and a notes app from APKs. Both opened in their own windows with their own Dock icons and took touch input. Typing and scrolling worked in the notes app. Resizing and rotating a window changed the app's layout.
+
+We found six faults.
+
+1. On both starts before we installed any apps, **Applications** grew taller than its window when the list arrived. The sidebar and list were off screen. The window looked blank. This stopped after we installed both apps.
+2. An instance in an older disk layout showed "No readable record". We couldn't select, rename or remove it.
+3. With Android's confirmation behind another window, the Mac said only "Installing app…" and "Waiting for Android display 0…".
+4. On the first install Android asked "Allow Emulatte Guest Service to install apps?" even though the image should grant this on first boot.
+5. After we uncovered a window, a click could be lost while the old picture was still visible. We saw this when closing the game controls editor.
+6. At the default window size the two help paragraphs under **Runtime** in **Android Runtime** sat side by side. The left paragraph was right-aligned.
+
+The hosted Mac [window tests](Tests/UISmoke/README.md) use a simulated guest. These checks still need a Mac running a real Android guest.
+
 - VoiceOver
 - Downloading the Android image on first run
 - Game controls
