@@ -142,11 +142,11 @@ extension UpdateDecision.Refusal {
     case .pending:
       "An Android update is already waiting. Finish it before installing another update."
     case .unusable:
-      "This Android instance can't start as it is, so Emulatte can't update it."
+      "Emulatte can’t update this Android instance because it can’t start. Restore the whole instance from a backup or set up another copy of Android."
     case .developer:
-      "This Android runs on the developer engine, which makes no updates in place. Your Android keeps working as it is. A new release needs a new instance, which starts empty."
+      "This Android instance ran without verification, so Emulatte can’t update it. To use the new version, set up another copy of Android. It starts without your apps and data."
     case .otherKey:
-      "Another key signed this release than the one your Android was made with, so it can't open your apps and data. It is never an update. It can only start as a new, empty Android."
+      "A different key signed this release, so it can’t open your apps and data. To use it, set up another copy of Android. It starts empty."
     case .unknownRelease:
       "Emulatte can't identify this Android release, so it can't tell whether the update keeps your data. Restore the matching Instance.json from a backup to check again. Setting up another Android leaves this folder in place and starts with an empty data disk."
     case .notNewer:

@@ -127,8 +127,10 @@ public struct ImageSource: Sendable {
     guard let source, source.images.standardizedFileURL.path == path,
       let release = try source.installed(verifyingSystemImages: true), try source.accepts(release)
     else {
-      throw PlayerError(
-        "Emulatte can't confirm the downloaded images. Download Android again, or choose another image folder in Runtime.")
+      let retry = source?.images.standardizedFileURL.path == path
+        ? "click \(RuntimeLabels.download) again if it’s available, or choose another folder with Android system files."
+        : "choose another folder with Android system files."
+      throw PlayerError("Emulatte couldn’t verify the downloaded files. In \(RuntimeLabels.page), \(retry)")
     }
     return release
   }
@@ -211,7 +213,7 @@ public struct ImageSource: Sendable {
       return InstanceSelection(id: id)
     }
     guard let tools, tools.store.directory(id) == instances.directory(id) else {
-      throw PlayerError("The engine is not configured for this Android instance.")
+      throw PlayerError("Emulatte couldn’t prepare this Android instance. Check for updates again. If this keeps happening, reinstall Emulatte.")
     }
     if offer.isUpdate {
       try store.withInstalledImages(for: release) { images in

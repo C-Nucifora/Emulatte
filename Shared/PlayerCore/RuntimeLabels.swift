@@ -8,6 +8,7 @@ package struct RuntimeLabels: Sendable {
   package static let page = "Android Runtime"
   package static let local = "Local engine"
   package static let choose = "Choose…"
+  package static let download = "Download Android"
   package static let chooseFolder = "Choose Android Folder…"
   package static let builtIn = "Use Built-in"
   package static let software = "Use Software"

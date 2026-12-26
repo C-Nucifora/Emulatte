@@ -93,7 +93,7 @@ struct UpdateDecisionTests {
     ]
     #expect(Set(all.map(\.explanation)).count == all.count)
     #expect(UpdateDecision.Refusal.noClone.explanation.contains("clone"))
-    #expect(UpdateDecision.Refusal.developer.explanation.contains("developer engine"))
+    #expect(UpdateDecision.Refusal.developer.explanation.contains("without verification"))
     #expect(UpdateDecision.Refusal.older.explanation.contains("older"))
     #expect(UpdateDecision.Refusal.otherKey.explanation.contains("key"))
   }
