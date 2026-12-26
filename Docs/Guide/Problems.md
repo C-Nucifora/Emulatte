@@ -17,6 +17,21 @@ Open **Android Runtime** in the library. If you closed the library, click Emulat
 
 If Android stops responding, save what you can. Click **Stop** and wait before clicking **Start Android** again. Use **Force Stop…** only if a local Android won't stop. You can lose unsaved work.
 
+## When a file won't save
+
+If you see **Couldn't save the file from Android**, read the message below it. If you were installing an app or downloading Android, check the message in **Installer** or **Android Runtime**.
+
+| What you see | What to try |
+| --- | --- |
+| **Emulatte couldn't check the available space here. Android didn't report the file size.** | Choose another location for the file. |
+| **The file is larger than Android reported. Emulatte couldn't check the available space here.** | Save to another location where Emulatte can check the free space. |
+| **There isn't enough space available on this disk.** | [Free up space](Storage.md#when-the-mac-disk-is-full) or choose another disk, then try again. |
+| **Emulatte couldn't delete an unfinished file** | In Finder, open the folder in the alert. Press Command-Shift-Period if the file is hidden. Move only the file named in the alert to the Trash. |
+| **Emulatte couldn't check the available space on this Mac, so it didn't unpack the package.** | Try again. If this keeps happening, restart your Mac. |
+| **There isn't enough space available to unpack this package.** | Free up space on your Mac and choose the package again. |
+| **Emulatte couldn't check the available space on this Mac, so it didn't download the Android system files.** | Try again. If this keeps happening, restart your Mac. |
+| **There isn't enough space available to save the Android system files.** | Free up space on your Mac and try the download again. |
+
 ## Find your files
 
 In Finder, press Shift-Command-G and enter a path below. The tilde means your home folder.

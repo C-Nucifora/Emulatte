@@ -16,6 +16,8 @@ You can also drop one plain text item onto an app that accepts text. Drop text a
 2. Choose one file in **Android System**.
 3. Pick a folder and a new filename on your Mac. Emulatte won't replace an existing file.
 
+If Emulatte can't check free space, it can still save a file if Android reports its size and the file stays within that size. Otherwise choose another location. [Check the message](Problems.md#when-a-file-wont-save) before trying again.
+
 If you cancel near the end or lose the connection, check the destination first. The file may already be there.
 
 [Share a folder](Folder.md) · [User guide](README.md)
