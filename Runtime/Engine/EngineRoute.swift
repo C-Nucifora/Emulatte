@@ -19,6 +19,11 @@ public struct EngineConnection: Sendable {
     isPassed = true
   }
 
+  init(taking owned: OwnedDescriptor) throws(EngineError) {
+    guard let descriptor = owned.take() else { throw .closed }
+    self.init(passed: descriptor)
+  }
+
   /// Connects by name and checks who answers.
   public init(socketPath: String) throws(EngineError) {
     descriptor = try LineSocket.connect(to: socketPath)
@@ -34,8 +39,9 @@ public struct EngineConnection: Sendable {
 
 /// Hands out connections to an engine that has no named sockets.
 public protocol ConnectionSource: AnyObject, Sendable {
-  /// In a launcher this waits for the manager, so don't call it on the main thread.
-  func open(_ kind: ConnectionKind) throws(EngineError) -> OwnedDescriptor
+  /// Doesn't block. In a launcher the manager answers later, and the caller can
+  /// give up before that.
+  func begin(_ kind: ConnectionKind) -> Pending<OwnedDescriptor>
 }
 
 /// How this process reaches the running engine.
@@ -53,7 +59,8 @@ public enum EngineRoute: Sendable {
     case .runtime(let folder):
       let name = kind == .control ? "control.sock" : "vsock.sock"
       return try EngineConnection(socketPath: "\(folder)/\(name)")
-    case .passed(let source): return EngineConnection(passed: try source.open(kind).take() ?? -1)
+    // In a launcher this waits for the manager, so not on the main thread.
+    case .passed(let source): return try EngineConnection(taking: source.begin(kind).wait())
     }
   }
 }
@@ -61,7 +68,10 @@ public enum EngineRoute: Sendable {
 extension EngineRoute {
   /// Opens a connection off the caller's thread, for the main actor in a launcher.
   public func connect(_ kind: ConnectionKind) async throws -> EngineConnection {
-    try await withCheckedThrowingContinuation { continuation in
+    if case .passed(let source) = self {
+      return try EngineConnection(taking: try await source.begin(kind).value())
+    }
+    return try await withCheckedThrowingContinuation { continuation in
       DispatchQueue.global(qos: .userInitiated).async {
         do throws(EngineError) {
           continuation.resume(returning: try open(kind))
@@ -92,9 +102,16 @@ extension EngineRoute: Hashable {
 }
 
 extension EngineChannel: ConnectionSource {
-  /// A connection for the manager itself.
-  public func open(_ kind: ConnectionKind) throws(EngineError) -> OwnedDescriptor {
-    try open(kind, as: .manager)
+  /// A connection for the manager itself. It works at once, because what is
+  /// written before the engine accepts is read later.
+  public func begin(_ kind: ConnectionKind) -> Pending<OwnedDescriptor> {
+    let pending = Pending<OwnedDescriptor>()
+    do throws(EngineError) {
+      pending.finish(.success(try open(kind, as: .manager)))
+    } catch {
+      pending.finish(.failure(error))
+    }
+    return pending
   }
 
   /// Waits until the engine takes connections. That can take long on a first
