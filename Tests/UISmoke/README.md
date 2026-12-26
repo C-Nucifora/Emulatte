@@ -110,10 +110,12 @@ An image set says in `init_boot.img` how it behaves, such as `behaviour=refuse`.
   screen. The driver locks the aspect ratio, turns back and checks the
   saved lock. When the simulator reports a quarter turn for a portrait-only
   app, the launcher sends exactly one corrective resize.
-* The hosted Mac chooses **Window > Size > Android Dev Phone 1** after Plum
-  leaves full screen. The simulator must receive a new 320 × 480 display mode
-  and Plum's content must reach that size in pixels. Android System has no
-  **Size** submenu.
+* **View > Size** opens in full screen with every choice dimmed. Back on the
+  desktop, the hosted Mac chooses **Small Phone**. Plum's content must reach
+  360 × 640 points and its latest display mode must match at the screen scale.
+  Small Phone is checked. Tablet is too large for the hosted screen and Small
+  Tablet dims only while the phone aspect ratio is locked. Android System has
+  no **Size** submenu.
 * The simulator's `features` answer has no `surfaces` word for the first two
   windows, and neither sends a `surface-` command. Before Lime reopens, the
   driver makes the simulator list `surfaces` and `surface-subscriptions`, which
