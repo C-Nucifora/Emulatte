@@ -28,6 +28,9 @@ def preview(args):
     def inspect(kind, revealed=False, animated=False):
         launch(kind, revealed, animated, page=PAGE)
         print("# Connect and watch. Check first focus and synthetic text exposure.")
+        if kind == "compose" and revealed:
+            trace()
+            trace()
         if not revealed:
             samples("Hidden, focused then unfocused")
             print("# Click Reveal.")
@@ -36,6 +39,12 @@ def preview(args):
             print("# Disconnect, reconnect and compare the two-level embedded field.")
             samples("Revealed, focused then unfocused")
         else:
+            if kind == "compose" and revealed:
+                print("# Reconnect with ordinary focus. Sample before refocusing the password.")
+                trace()
+                trace()
+                shell("dumpsys", "input_method")
+                samples("Revealed, focused then unfocused")
             print("# Click Hide and sample again.")
             shell("dumpsys", "input_method")
 

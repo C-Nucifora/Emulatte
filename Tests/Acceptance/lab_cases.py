@@ -11,6 +11,7 @@ import threading
 import time
 import uuid
 
+from lab_timing import events, since
 from lab_watch import Watch
 from launch import adb
 from protocol import require
@@ -28,6 +29,8 @@ def fixture_trace(args, kind):
         return []
     trace = []
     for line in lines.splitlines():
+        if trace and re.fullmatch(rf"{args.display} uncached [0-9]+", line):
+            trace.append("uncached")
         match = re.fullmatch(r"(\d+) fixture (compose|nested|click|hidden|revealed|inner|outer)", line)
         if match and int(match[1]) == args.display:
             if match[2] in ("compose", "nested"):
@@ -147,6 +150,8 @@ class Cases:
         if event == "snapshot":
             if row["seq"] == 1:
                 self.emit(**self.context, event="first-snapshot", focus=row["focus"],
+                          fields=[dict(id=n["id"], masked=bool(n.get("password")))
+                                  for n in row["nodes"] if n["role"] in FIELDS],
                           focused=[n["id"] for n in row["nodes"] if n.get("focused")])
             if "LabOnly729" in json.dumps(row):
                 exposed = [n["id"] for n in row["nodes"] if "LabOnly729" in json.dumps(n)]
@@ -172,7 +177,13 @@ class Cases:
         options.fixture = True
         with ExitStack() as stack:
             watch = Watch(self.lab.guest, options, self.record)
+            trace = self.context.get("fixture") == "compose" and self.context.get("revealed")
+            if trace:
+                before = events(options)
             with watch.live(stack):
+                if trace:
+                    windows = [v for k, v in since(options, before) if k == "window"]
+                    self.record(event="registration", windows=windows)
                 yield watch
 
     def launch(self, kind, revealed=False, animated=False, signup=False, form=0):
@@ -209,6 +220,9 @@ class Cases:
 
     def inspect(self, kind, revealed=False, animated=False):
         self.launch(kind, revealed, animated)
+        reconnect = kind == "nested" or (kind == "compose" and revealed)
+        if reconnect:
+            self.context["watch"] = "initial"
         with self.live() as watch:
             password, ordinary = self.form(watch)
             self.record(event="initial", focus=watch.focus, password=password,
@@ -220,22 +234,28 @@ class Cases:
                 watch.sample("hidden-unfocused", password, ordinary)
                 self.toggle(watch, "Reveal")
                 password, ordinary = self.form(watch)
-            watch.timing.focus(password)
-            watch.sample("revealed-focused", password, ordinary)
-            watch.timing.focus(ordinary)
-            watch.sample("revealed-unfocused", password, ordinary)
-            if kind != "nested":
-                self.toggle(watch, "Hide")
-                password, ordinary = self.form(watch)
-                watch.sample("hidden-again", password, ordinary)
-        if kind == "nested":
+            self.check_revealed(watch, password, ordinary, hide=not reconnect)
+        if reconnect:
+            self.context["watch"] = "reconnect"
             with self.live() as fresh:
                 password, ordinary = self.form(fresh)
-                self.record(event="reconnect", masked=bool(fresh.nodes[password].get("password")))
-                fresh.timing.focus(password)
-                fresh.sample("revealed-focused", password, ordinary)
-                fresh.timing.focus(ordinary)
-                fresh.sample("revealed-unfocused", password, ordinary)
+                with fresh.changed:
+                    self.record(event="reconnect", seq=fresh.seq, focus=fresh.focus,
+                                masked=bool(fresh.nodes[password].get("password")),
+                                ordinary_masked=bool(fresh.nodes[ordinary].get("password")))
+                if kind == "compose":
+                    fresh.sample("revealed-unfocused", password, ordinary)
+                self.check_revealed(fresh, password, ordinary, hide=kind != "nested")
+
+    def check_revealed(self, watch, password, ordinary, hide):
+        watch.timing.focus(password)
+        watch.sample("revealed-focused", password, ordinary)
+        watch.timing.focus(ordinary)
+        watch.sample("revealed-unfocused", password, ordinary)
+        if hide:
+            self.toggle(watch, "Hide")
+            password, ordinary = self.form(watch)
+            watch.sample("hidden-again", password, ordinary)
 
     def timing(self):
         self.launch("native")

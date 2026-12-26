@@ -21,7 +21,14 @@
      int markedWindows() {
 --- a/Android/GuestService/src/org/local/emulatte/guest/A11yWatch.java
 +++ b/Android/GuestService/src/org/local/emulatte/guest/A11yWatch.java
-@@ -157,2 +157,3 @@
+@@ -157,2 +157,10 @@
          mBridge.ids.shown(display, keys);
 +        trace(display, "marks", mBridge.ids.additions());
++        if (mSeq == 0) {
++            nodes.values().stream().filter(A11yNode::isWindow)
++                    .forEach(node -> trace(display, "window", node.key.window()));
++        }
++        if (work == A11ySchedule.Work.REREAD) {
++            trace(display, "uncached", mSeq);
++        }
          if (!body.equals(mSent)) {
