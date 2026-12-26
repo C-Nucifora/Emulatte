@@ -774,7 +774,7 @@ In Android's file picker the root is called "Mac". Apps can browse, read, write 
 
 An app sees a file error once it reaches one of these limits:
 
-- 128 open files for all apps, or 64 for one app. The Mac allows half of the descriptors its process may open, which is 128 for an app opened from Finder.
+- 128 open files for all apps, or 64 for one app. Those are the guest's numbers. The Mac allows half of the descriptors its process may open. The app raises that limit towards 10,240 when it starts, which gives the Mac side up to 5,120, so the guest's 128 is reached first.
 - 125,000 files and folders created by one app during one share.
 - 250,000 files and folders that the Mac has given an ID during one share. Listing a folder with more fails instead of leaving some out.
 - A write that ends past what the disk could hold with every gap in the file filled in.

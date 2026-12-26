@@ -52,6 +52,8 @@ enum Emulatte {
         app: GuestApp(package: name, activity: activity, label: label), owner: owner)
     } else {
       EngineTrust.install(launcher: nil)
+      // Before anything opens a shared folder or starts the engine, which inherits the limit.
+      OpenFileLimit.raise()
       // Before the library exists, because that reads settings and listens for launchers.
       switch LauncherLock.claim() {
       case .mine(let lock): delegate = LibraryDelegate(lock: lock)
