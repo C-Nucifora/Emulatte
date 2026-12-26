@@ -248,7 +248,7 @@ def walk(driver, program, output, home, stack):
     observe("A launcher of the removed instance is left", lambda: launchers(second),
             lambda found: "Lime (Android 2)" == found.get("Lime", {}).get("CFBundleName"))
     running["manager"].kill()
-    ended("manager")
+    ended("manager", killed=True)
     manager = open_manager()
     observe("Opening Emulatte cleans up", lambda: launchers(second), lambda found: found == {})
     observe("The other instance still has its launchers", lambda: launchers(first),
