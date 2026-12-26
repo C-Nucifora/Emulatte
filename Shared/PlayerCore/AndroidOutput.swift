@@ -65,11 +65,13 @@ package struct OutputPreferences {
   private static let manager = Writes()
   private let writes: Writes
   private let defaults: UserDefaults
+  private let support: URL
 
   package static var standard: Self { Self(defaults: .standard) }
 
-  init(defaults: UserDefaults) {
+  init(defaults: UserDefaults, support: URL = PlayerPaths.support) {
     self.defaults = defaults
+    self.support = support
     writes = defaults === UserDefaults.standard ? Self.manager : Writes()
   }
 
@@ -105,8 +107,14 @@ package struct OutputPreferences {
 
   package func save(_ level: OutputLevel, for id: UUID) {
     writes.levels.withLock { levels in
+      let key = Self.key(id)
+      if levels[id] == nil, let previous = defaults.data(forKey: key),
+        (try? RecordFile.smallValue(Saved.self, data: previous)) == nil,
+        RecoveredSettings.preserve(previous, record: key,
+          message: "Emulatte couldn’t read the previous sound settings.", support: support) == nil
+      { return }
       levels[id] = level
-      defaults.set(try? JSONEncoder().encode(level), forKey: Self.key(id))
+      defaults.set(try? JSONEncoder().encode(level), forKey: key)
     }
   }
 

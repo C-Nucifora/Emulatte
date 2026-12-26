@@ -53,6 +53,7 @@ public struct SessionRecord: Codable, Sendable {
     let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
     do {
       try file.write(contentsOf: data)
+      try RecoveredSettings.moveLargeFile(url, record: "Session", support: folder)
       guard rename(partial, url.path) == 0 else {
         throw failure
       }

@@ -48,6 +48,7 @@ public struct ResolvedProfile: Equatable, Sendable {
 public struct ProfileStore: Sendable {
   public let folder: URL
   private let bundled: [String: ControlProfile]
+  package var beforeRepair: (@Sendable (URL, String) throws -> Void)?
 
   /// `bundled` holds the profiles the app ships for particular packages.
   public init(folder: URL, bundled: [String: ControlProfile] = ControlPresets.bundled) {
@@ -147,7 +148,7 @@ public struct ProfileStore: Sendable {
         {
           throw ProfileError.unsupportedVersion(version)
         } catch is ProfileError {
-          // Saving can repair a damaged profile. Propagate filesystem errors.
+          try beforeRepair?(url, package)
         }
       }
       try data.write(to: url, options: .atomic)

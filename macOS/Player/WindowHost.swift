@@ -83,7 +83,15 @@ final class WindowHost: NSWindow, NSWindowRestoration, NSMenuDelegate {
 
   func prepare(for appID: String) {
     guard let bundleID = Bundle.main.bundleIdentifier else { return }
-    let store = WindowPlacementStore(appID: appID, bundleID: bundleID, support: PlayerPaths.support)
+    let store = WindowPlacementStore(
+      appID: appID, bundleID: bundleID, support: PlayerPaths.support,
+      preservePreference: { value in
+        RecoveredSettings.preserve(value, record: "Placement-" + bundleID,
+          message: "Emulatte couldn’t read the previous window position.") != nil
+      }
+    ) { file in
+      try RecoveredSettings.moveLargeFile(file, record: "Window-" + bundleID, support: PlayerPaths.support)
+    }
     let key = WindowStateKeys.placement(for: appID)
     identifier = NSUserInterfaceItemIdentifier(key)
     isRestorable = true

@@ -1,4 +1,5 @@
 import Foundation
+import GameControls
 import RecordIO
 import Synchronization
 #if canImport(Darwin)
@@ -18,6 +19,10 @@ package enum RecoveredSettings {
   static let folderBytes = 256 << 20
   static let fileCount = 128
   static let reserve = 1 << 30
+
+  package static func folder(in support: URL) -> URL {
+    PlayerData.Support.recovered.inFolder(support)
+  }
 
   package static func beginRemoval(in support: URL) {
     removals.withLock { $0[support.path, default: 0] += 1 }
@@ -56,7 +61,7 @@ package enum RecoveredSettings {
   private static func withFolder<T>(in support: URL, _ work: (URL) throws -> T) throws -> T {
     try removals.withLock { active in
       guard active[support.path] == nil else { throw RecoveryError.removing }
-      let directory = PlayerData.Support.recovered.inFolder(support)
+      let directory = folder(in: support)
       try PlayerPaths.privateDirectory(support)
       try FileManager.default.createDirectory(
         at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -101,7 +106,7 @@ package enum RecoveredSettings {
     } catch RecoveryError.removing {
       return nil
     } catch {
-      let folder = PlayerData.Support.recovered.inFolder(support)
+      let folder = Self.folder(in: support)
       handler?(message + " Emulatte couldn’t save a copy. Your original settings are still there. "
                + error.localizedDescription, FileManager.default.fileExists(atPath: folder.path) ? folder : support)
       return nil
@@ -119,11 +124,63 @@ package enum RecoveredSettings {
     let known = ["runtimeConfiguration", "testRuntimeConfiguration", "launcherApps",
                  LocationChoiceStore.key, HostStateStore.key, InstancePreferences.clipboard,
                  InstancePreferences.notifications]
-    if known.contains(key) { return true }
+    if known.contains(key) || key == "Session" { return true }
+    if key.hasPrefix("Window-") || key.hasPrefix("Placement-") {
+      let id = String(key.drop(while: { $0 != "-" }).dropFirst())
+      return id == PlayerPaths.identifier || PlayerData.isLauncherID(id)
+    }
+    if key.hasPrefix("Controls.") {
+      return ProfileStore.isPackageName(String(key.dropFirst("Controls.".count)))
+    }
     let parts = key.split(separator: ".", omittingEmptySubsequences: false)
+    if parts.count == 2, ["Instance", "androidOutput"].contains(parts[0]) {
+      return UUID(uuidString: String(parts[1])) != nil
+    }
     return parts.count == 3 && parts[0] == "accessibilitySharing"
       && (parts[1] == "attached" || UUID(uuidString: String(parts[1])) != nil)
       && UUID(uuidString: String(parts[2])) != nil
+  }
+
+  /// Called only by a writer about to replace a record. Inventory and
+  /// diagnostic reads must never move a file or manufacture a fresh record.
+  @discardableResult
+  package static func moveLargeFile(_ file: URL, record: String, support: URL) throws -> Bool {
+    let handler = notify.withLock { $0 }
+    do {
+      var original = stat()
+      guard lstat(file.path, &original) == 0 else {
+        if errno == ENOENT { return false }
+        throw fileError()
+      }
+      guard original.st_size > valueBytes else { return false }
+      guard original.st_mode & S_IFMT == S_IFREG, original.st_uid == getuid(),
+        original.st_nlink == 1 else { throw POSIXError(.EPERM) }
+      let moved = try withFolder(in: support) { directory in
+        let target = destination(directory, record: record, suffix: "json")
+        guard !record.contains("/"), !record.utf8.contains(0), owns(target.lastPathComponent) else {
+          throw CocoaError(.fileWriteInvalidFileName)
+        }
+        let previous = try copies(in: directory, record: record)
+        var current = stat()
+        guard lstat(file.path, &current) == 0, current.st_dev == original.st_dev,
+          current.st_ino == original.st_ino, current.st_nlink == 1,
+          current.st_size == original.st_size else { throw RecoveryError.verification }
+        // FileManager.moveItem may copy across volumes. Never fall back to a copy.
+        #if canImport(Darwin)
+          guard renamex_np(file.path, target.path, UInt32(RENAME_EXCL)) == 0 else { throw fileError() }
+        #else
+          guard rename(file.path, target.path) == 0 else { throw fileError() }
+        #endif
+        _ = chmod(target.path, 0o600)
+        prune(previous, adding: 0)
+        return target
+      }
+      handler?("Emulatte moved \(file.lastPathComponent) to Recovered Settings because it was too large to read.", moved)
+      return true
+    } catch {
+      handler?("Emulatte couldn’t move \(file.path) to Recovered Settings. " + error.localizedDescription, file)
+      throw error
+    }
   }
 
   private struct Copy {
