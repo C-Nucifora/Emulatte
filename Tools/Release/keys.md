@@ -72,7 +72,7 @@ The first command stores the key in the login keychain. Pass the public value fr
 
 ## Keep and check the copies
 
-Keep the files in an encrypted password manager that accepts attachments and a separate encrypted offline backup. Store the unlock password separately. Test a restore on encrypted storage and compare the files with the originals. Keep the Apple and Sparkle keychain entries on the signing Mac. Never put real private keys in CI, an agent's scratch folder, the repository, a web server or unencrypted cloud storage.
+Keep the files in an encrypted password manager that accepts attachments and a separate encrypted offline backup. Store the unlock password separately. Test a restore on encrypted storage and compare the files with the originals. Keep the Apple and Sparkle keychain entries on the signing Mac. Never put real private keys in CI, a scratch folder, the repository, a web server or unencrypted cloud storage.
 
 Eject each mounted volume on the Mac where you used it. Check the checkout and your home folder for unexpected exports, including ignored files.
 
