@@ -1,4 +1,5 @@
 import Dispatch
+import Foundation
 import Synchronization
 import Testing
 
@@ -23,14 +24,14 @@ struct NameScanTests {
     }
   }
 
-  /// Off Swift's own threads, because it blocks.
+  /// On a thread of its own, because it blocks. The shared queues can run out.
   private func names(
     _ scan: NameScan, within limit: Duration, isWanted: @escaping @Sendable () -> Bool = { true },
     now: @escaping @Sendable () -> SuspendingClock.Instant = { .now },
     search: @escaping @Sendable ((String) -> Void) -> Void
   ) async -> NameScan.Found {
     await withCheckedContinuation { continuation in
-      DispatchQueue.global().async {
+      Thread.detachNewThread {
         continuation.resume(returning:
           scan.names(within: limit, isWanted: isWanted, now: now, search: search))
       }

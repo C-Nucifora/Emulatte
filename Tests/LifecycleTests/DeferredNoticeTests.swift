@@ -1,29 +1,30 @@
-import Lifecycle
 import Testing
+
+@testable import Lifecycle
 
 @Suite("A notice that waits for its window", .timeLimit(.minutes(1)))
 @MainActor
 struct DeferredNoticeTests {
   @MainActor private final class Window {
     var isBusy = true
-    var isGone = false
+    var closings = 0
     var looks = 0
     var shown = 0
 
     func post(_ notice: DeferredNotice) {
+      let closings = closings
       notice.post(
         lookingEvery: .milliseconds(1),
         isBusy: {
           self.looks += 1
           return self.isBusy
-        }, isGone: { self.isGone }, show: { self.shown += 1 })
+        }, isGone: { self.closings != closings }, show: { self.shown += 1 })
     }
+    /// Ends too if the notice appears, so that a test can say so.
     func look(_ times: Int = 5) async throws {
       let start = looks
       while looks < start + times, shown == 0 { try await Task.sleep(for: .milliseconds(1)) }
     }
-    /// Long enough for many looks, if anybody still looks.
-    func settle() async throws { try await Task.sleep(for: .milliseconds(50)) }
   }
 
   @Test func itAppearsOnceTheOtherSheetHasClosed() async throws {
@@ -33,20 +34,22 @@ struct DeferredNoticeTests {
     try await window.look()
     #expect(window.shown == 0)
     window.isBusy = false
-    while window.shown == 0 { try await Task.sleep(for: .milliseconds(1)) }
-    try await window.settle()
+    await notice.waiting?.value
     #expect(window.shown == 1)
   }
 
-  @Test func nothingAppearsWithoutTheWindow() async throws {
+  /// The reviewer's case: closed and open again before anybody looked.
+  @Test(arguments: [false, true])
+  func aWindowThatHasClosedNeverShowsIt(dropped: Bool) async throws {
     let window = Window()
     let notice = DeferredNotice()
     window.post(notice)
     try await window.look()
-    // Closing the window takes its sheet along.
-    window.isGone = true
+    let waiting = notice.waiting
+    window.closings += 1
+    if dropped { notice.drop() }
     window.isBusy = false
-    try await window.settle()
+    await waiting?.value
     #expect(window.shown == 0)
   }
 
@@ -55,21 +58,23 @@ struct DeferredNoticeTests {
     let notice = DeferredNotice()
     window.post(notice)
     try await window.look()
+    let first = notice.waiting
     notice.drop()
     window.isBusy = false
-    try await window.settle()
+    await first?.value
     #expect(window.shown == 0)
     // That request can end the same way, with one notice of its own.
     window.isBusy = true
     window.post(notice)
+    let second = notice.waiting
     window.post(notice)
     window.isBusy = false
-    while window.shown == 0 { try await Task.sleep(for: .milliseconds(1)) }
-    try await window.settle()
+    await second?.value
+    await notice.waiting?.value
     #expect(window.shown == 1)
   }
 
-  @Test func itNeverGetsBetweenTwoSheets() async throws {
+  @Test func itDoesNotGetIntoAShortGap() async throws {
     let notice = DeferredNotice()
     var looks = 0
     var shownAfter = 0
@@ -81,7 +86,7 @@ struct DeferredNoticeTests {
         looks += 1
         return busy[min(looks, busy.count) - 1]
       }, isGone: { false }, show: { shownAfter = looks })
-    while shownAfter == 0 { try await Task.sleep(for: .milliseconds(1)) }
+    await notice.waiting?.value
     #expect(shownAfter == busy.count)
   }
 }

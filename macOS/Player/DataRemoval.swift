@@ -87,9 +87,13 @@ extension LibraryDelegate {
     guard let window = model.libraryWindow, window.attachedSheet == nil else { return }
     removingData = true
     removalNotice.drop()
+    let control = DelayedProgress.Control()
+    removalControl = control
+    let closings = libraryClosings
     Task {
       defer {
         removingData = false
+        removalControl = nil
         // Whatever stopped for this is wanted again, unless the app quits now.
         if !model.session.removingAllData { model.launcherUpkeep.resume() }
       }
@@ -99,7 +103,7 @@ extension LibraryDelegate {
         guard try await progress(
           "Waiting for Emulatte to stop tidying up app launchers…",
           "You can choose what to remove as soon as it has stopped. If this takes long, check whether your disk responds.",
-          in: window, { await stopping.value }) != nil
+          in: window, until: control, { await stopping.value }) != nil
         else { return }
         var changed = false
         var changedFile: URL?
@@ -110,13 +114,13 @@ extension LibraryDelegate {
           guard let plan = try await progress(
             "Checking what Emulatte has stored…",
             "Nothing has been removed yet. If this takes long, check whether your disk responds.",
-            in: window, {
+            in: window, until: control, {
               try await Task.detached(priority: .userInitiated) {
                 try PlayerData.current.removalPreview()
               }.value
             })
           else { return }
-          guard window.isVisible else { return }
+          guard control.reason == nil, window.isVisible else { return }
           guard window.attachedSheet == nil else { throw LibraryBusy() }
           let session = model.session
           let running = session.phase != .stopped
@@ -162,7 +166,8 @@ extension LibraryDelegate {
         // The other sheet can close by itself and doesn't mention this.
         removalNotice.post(
           isBusy: { window.attachedSheet != nil },
-          isGone: { [weak self] in self?.libraryIsOpen != true },
+          // It can have closed since this began, and be open again.
+          isGone: { self.libraryClosings != closings },
           show: { Self.busyAlert().beginSheetModal(for: window) { _ in } })
       } catch {
         _ = await NSAlert(error: error).beginSheetModal(for: window)
@@ -179,67 +184,45 @@ extension LibraryDelegate {
     }
   }
 
-  /// Shows a sheet if the work takes noticeably long. Nil if the person cancelled.
-  /// Throws `LibraryBusy` if another sheet is there when this one is due. The work
-  /// may still go on in both cases, but nobody waits for it.
+  /// Shows a sheet if the work takes noticeably long. Nil if the person cancelled or
+  /// closed the window. Throws `LibraryBusy` if another sheet is there when this one
+  /// is due. The work may still go on then, but nobody waits for it.
   private func progress<Value: Sendable>(
-    _ title: String, _ detail: String, in window: NSWindow,
+    _ title: String, _ detail: String, in window: NSWindow, until control: DelayedProgress.Control,
     _ work: @escaping @Sendable () async throws -> Value
   ) async throws -> Value? {
-    let (values, value) = AsyncThrowingStream.makeStream(of: Value?.self)
-    let task = Task {
-      do {
-        value.yield(try await work())
-        value.finish()
-      } catch {
-        value.finish(throwing: error)
-      }
-    }
     let alert = NSAlert()
     alert.messageText = title
     alert.informativeText = detail
     alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
-    let state = ProgressState()
-    let result = try await DelayedProgress.run(
-      { () -> Value? in
-        for try await value in values { return value }
-        return nil
-      },
+    let value = try await DelayedProgress.run(
+      until: control, work,
       canShow: { window.attachedSheet == nil },
-      blocked: {
-        task.cancel()
-        value.finish(throwing: LibraryBusy())
-      },
       show: {
-        Task {
-          guard await alert.beginSheetModal(for: window) == .alertFirstButtonReturn else { return }
-          state.isCancelled = true
-          task.cancel()
-          value.yield(nil)
-          value.finish()
+        // Begins at once. In a task of its own, another sheet could come first.
+        alert.beginSheetModal(for: window) { response in
+          if response == .alertFirstButtonReturn { control.end(.cancelled) }
         }
-        // AppKit attaches it later, or not at all once the window has closed.
-        while !state.isCancelled, window.isVisible, alert.window.sheetParent == nil {
+        // No other sheet is there, so AppKit has nothing to queue this one behind.
+        // Closing the window ends the wait in any case.
+        while control.reason == nil, window.isVisible, alert.window.sheetParent == nil {
           try? await Task.sleep(for: .milliseconds(10))
         }
       },
-      isDismissed: { state.isCancelled },
       hide: {
         alert.endSheet()
-        await Self.wait(for: alert, toLeave: window)
+        await waitUntilGone(alert, from: window)
       })
-    return result ?? nil
+    if control.reason == .blocked { throw LibraryBusy() }
+    return value
   }
 
-  /// The next step must not take a sheet of this removal for another one.
-  private static func wait(for alert: NSAlert, toLeave window: NSWindow) async {
-    while window.isVisible, window.attachedSheet === alert.window {
+  /// The next step must not take a sheet of this removal for another one. AppKit lets
+  /// go of a sheet when it has slid away. Closing the window ends the wait too.
+  private func waitUntilGone(_ alert: NSAlert, from window: NSWindow) async {
+    while removalControl?.reason == nil, window.isVisible, window.attachedSheet === alert.window {
       try? await Task.sleep(for: .milliseconds(10))
     }
-  }
-
-  private final class ProgressState {
-    var isCancelled = false
   }
 
   private func finishRemoval(
@@ -271,7 +254,7 @@ extension LibraryDelegate {
       window.isRestorable = restorable
       window.endSheet(progress.window)
       session.endDataRemoval(quitting: false)
-      await Self.wait(for: progress, toLeave: window)
+      await waitUntilGone(progress, from: window)
       throw error
     }
     do {
