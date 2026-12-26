@@ -21,7 +21,7 @@ func isObservation() -> Bool {
   let args = CommandLine.arguments
   switch args[1] {
   case "state", "inspect", "app-grid", "buttons", "texts", "enabled-button", "bar", "status",
-    "instance-state", "toggle-state": return true
+    "instance-state", "toggle-state", "sheets", "row-state": return true
   case "instance": return args.count == 3
   case "hid":
     return ["focused", "focus-info", "button-point", "text-point", "selected-app",
@@ -557,6 +557,13 @@ case "app-grid":
   }
   appWindows(pid_t(args[2])!).forEach(visit)
   print(String(decoding: try JSONEncoder().encode(points), as: UTF8.self))
+case "sheets":
+  let windows = appWindows(pid_t(args[2])!)
+  guard !windows.isEmpty else { unavailable() }
+  let sheets = windows.compactMap { window in
+    find([window]) { attribute($0, kAXRoleAttribute) as? String == kAXSheetRole }
+  }
+  print(String(decoding: try JSONEncoder().encode(sheets.map(buttonNames)), as: UTF8.self))
 case "buttons":
   let names = appWindows(pid_t(args[2])!).flatMap(buttonNames)
   print(String(decoding: try JSONEncoder().encode(names), as: UTF8.self))
@@ -569,7 +576,7 @@ case "enabled-button":
     guard let enabled = attribute(button, kAXEnabledAttribute) as? Bool else { unavailable() }
     if enabled { print("enabled") }
   }
-case "select-row":
+case "row-state", "select-row":
   let windows = appWindows(pid_t(args[2])!)
   if let row = find(windows, matching: { element in
     guard attribute(element, kAXRoleAttribute) as? String == kAXRowRole else { return false }
@@ -578,6 +585,11 @@ case "select-row":
         || attribute(item, kAXValueAttribute) as? String == args[3]
     } != nil
   }) {
+    if args[1] == "row-state" {
+      guard let selected = attribute(row, kAXSelectedAttribute) as? Bool else { unavailable() }
+      print(selected ? "selected" : "available")
+      exit(0)
+    }
     let result = AXUIElementSetAttributeValue(row, kAXSelectedAttribute as CFString, kCFBooleanTrue)
     guard result == .success else { fail("Selecting \(args[3]) failed with \(result.rawValue)") }
     print("selected")

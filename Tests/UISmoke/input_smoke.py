@@ -43,13 +43,22 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
         navigation = hid("keyboard-navigation")
         print("AppKit keyboard navigation", navigation)
 
+    last_focus = {}
+
+    def responder(target):
+        item = obs.focus(tool, target)
+        if target not in last_focus or last_focus[target] != item:
+            print("Keyboard focus", target, item)
+            last_focus[target] = item
+        return item
+
     def display_focus(label):
         target = running[label].pid
         if hid("focused", target) != "yes":
             return None
         # With guest accessibility off, the input view can be represented
         # by its containing window. Never accept a field, toolbar or sheet.
-        item = obs.focus(tool, target)
+        item = responder(target)
         if item and (item[0] == "AXGroup" or (item[0] == "AXWindow" and item[3] == label)):
             return item
         return None
@@ -467,114 +476,171 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     # Both launchers are already open. Return should bring the selected one
     # forward without starting another activity on its display.
     manager = running["manager"].pid
+    apps = {"Apple", "Berry", "Lime", "Plum"}
+
+    def library():
+        return (hid("focused", manager) == "yes" and
+                json.loads(tool("state", manager))["titles"] == ["Applications"])
+
+    def selected(label):
+        return hid("selected-app", manager, label) == label
+
+    def focused_item():
+        return responder(manager)
+
+    def tile(item):
+        return item[2] in ("app", "selected-app")
+
+    def focused_tile(label):
+        item = focused_item()
+        if item and tile(item) and label in item and selected(label):
+            return item
+
+    def visible_apps():
+        return set(json.loads(tool("buttons", manager))) & apps
+
     tool("menu", manager, "Open Library")
-    wait("Applications page", lambda: tool("select-row", manager, "Applications"))
-    location = wait("Lime tile", lambda: hid("button-point", manager, "Lime"))
-    lime = tuple(map(int, location.split()))
+    wait("Applications row", lambda: tool("row-state", manager, "Applications"))
+    tool("select-row", manager, "Applications")
+
+    def grouped_rows():
+        if not library() or visible_apps() != apps:
+            return None
+        points = json.loads(tool("app-grid", manager, *sorted(apps)))
+        if (len(points) == len({tuple(point) for point in points}) == 4
+                and len({x for x, _ in points}) == len({y for _, y in points}) == 2):
+            return points
+
+    points = wait("Games and Other each have two tiles", grouped_rows)
+    lime = min(x for x, _ in points), max(y for _, y in points)
+    wait("Lime at the start of Other",
+         lambda: hid("button-point", manager, "Lime") == f"{lime[0]} {lime[1]}")
     move(lime)
     pointer("down", lime)
     pointer("up", lime)
+    wait("Click selected Lime", lambda: focused_tile("Lime"))
 
-    def selected(label):
-        return hid("selected-app", manager, label)
+    def library_key(code, *flags):
+        obs.delivered_tap(driver, manager, code, *flags)
 
-    def focused_item():
-        return json.loads(hid("focus-info", manager) or "[]")
-
-    wait("Click selected Lime", lambda: selected("Lime"))
     with measure("category arrows"):
-        def grouped_rows():
-            points = json.loads(tool("app-grid", manager, "Apple", "Berry", "Lime", "Plum"))
-            if len(points) == 4 and len({x for x, _ in points}) == len({y for _, y in points}) == 2:
-                return points
-
-        wait("Games and Other each have two tiles", grouped_rows)
-        tap(126)
-        wait("Up crossed into Games", lambda: selected("Apple"))
-        tap(125)
-        wait("Down crossed into Other", lambda: selected("Lime"))
-    tap(124)
-    wait("Right arrow selected Plum", lambda: selected("Plum"))
+        library_key(126)
+        wait("Up crossed into Games", lambda: focused_tile("Apple"))
+        library_key(125)
+        wait("Down crossed into Other", lambda: focused_tile("Lime"))
+    library_key(124)
+    plum_tile = wait("Right arrow selected Plum", lambda: focused_tile("Plum"))
     with measure("tab traversal"):
-        # Plum ends the last row. Tab must stop outside the grid before
-        # returning to Apple. The number of stops depends on Keyboard navigation.
-        tap(48)
-        outside = wait("Tab left the grid", focused_item)
-        if outside[2] in ("app", "selected-app") or not selected("Plum"):
-            raise RuntimeError(f"Tab skipped the controls outside the grid: {outside}")
+        # One Tab per confirmed change. A stale AX read cannot post another.
+        def tab_stop():
+            item = focused_item()
+            if not item or item[0] in ("AXWindow", "AXApplication"):
+                return None
+            if tile(item):
+                return item if item[2] == "selected-app" else None
+            if any(item[1:]) and selected("Plum"):
+                return item
 
-        def tab_to_grid():
-            if selected("Apple"):
-                return True
-            if not selected("Plum"):
-                raise RuntimeError(f"Tab missed the first tile: {focused_item()}")
-            tap(48)
-            return False
+        library_key(48)
+        current = obs.observe(wait, "Tab left the grid", tab_stop, lambda item: not tile(item),
+                              before=plum_tile)
+        visited = set()
+        deadline = time.monotonic() + 30
 
-        wait("Tab entered the grid at Apple", tab_to_grid)
-        tap(124)
-        wait("Right confirmed keyboard focus on Berry", lambda: selected("Berry"))
-        tap(125)
-        wait("Down reached the last app in Other", lambda: selected("Plum"))
+        def next_stop():
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Tab did not return to the grid")
+            return tab_stop()
+
+        while not tile(current):
+            if tuple(current) in visited:
+                raise RuntimeError(f"Tab cycled outside the grid: {current}")
+            visited.add(tuple(current))
+            library_key(48)
+            current = obs.observe(wait, "Tab moved focus", next_stop, bool, before=current)
+        if "Apple" not in current:
+            raise RuntimeError(f"Tab missed the first tile: {current}")
+        wait("Tab entered the grid at Apple", lambda: focused_tile("Apple"))
+        library_key(124)
+        wait("Right confirmed keyboard focus on Berry", lambda: focused_tile("Berry"))
+        library_key(125)
+        wait("Down reached the last app in Other", lambda: focused_tile("Plum"))
     tap(36)  # Return on the last tile of the row.
-    wait("Return opened Plum from the grid", lambda: hid("focused", pid) == "yes")
+    wait("Return opened Plum from the grid", lambda: display_focus("Plum"))
     # Leaving the pointer over Lime can show a help tag when the library
     # reopens. AppKit includes that window in the later window count.
     move(center)
     tool("menu", manager, "Open Library")
-    wait("Library still selects Plum", lambda: selected("Plum"))
+    wait("Library still selects Plum", lambda: library() and selected("Plum"))
     with measure("search"):
         def search_focused():
             item = focused_item()
-            return item if "AXSearchField" in item else None
+            if item and "AXSearchField" in item and library() and selected("Plum"):
+                return item
 
-        def visible_apps():
-            return set(json.loads(tool("buttons", manager))) & {"Apple", "Berry", "Lime", "Plum"}
-
-        tap(3, "command")
+        library_key(3, "command")
         wait("Command-F focused Search apps", search_focused)
         for code in (123, 126, 124, 125):
-            tap(code)
-            if not search_focused() or not selected("Plum"):
-                raise RuntimeError(f"Arrow {code} escaped Search apps: {focused_item()}")
-        tap(37)  # l
-        tap(32)  # u
+            library_key(code)
+            wait(f"Arrow {code} stayed in Search apps", search_focused)
+        library_key(37)  # l
+        library_key(32)  # u
         wait("Typing lu left only Plum", lambda: visible_apps() == {"Plum"})
-        tap(36)
-        # Send a second Find before clearing, since Return can end text editing.
-        # A launch would put Plum in front and take the next shortcut away.
-        tap(3, "command")
-        wait("Return left the library in front", lambda: search_focused() and selected("Plum"))
-        tap(0, "command")
-        tap(51)
-        wait("Clearing search restored the grid", lambda: len(visible_apps()) == 4 and selected("Plum"))
+        library_key(36)
+        # A pending launch disables Open even before Plum takes focus.
+        wait("Return left the library ready to open Plum",
+             lambda: library() and selected("Plum") and visible_apps() == {"Plum"} and
+             obs.command_state(tool, manager, "File", "Open") == "enabled off")
+        # If Return left the field focused, move away so the next Find has
+        # to bring focus back. Only Plum is in the grid.
+        current = wait("Focus after Return", focused_item)
+        if "AXSearchField" in current:
+            library_key(48)
+            obs.observe(wait, "Left Search apps", focused_item,
+                        lambda item: "AXSearchField" not in item, before=current)
+        library_key(3, "command")
+        wait("Find returned to Search apps", search_focused)
+        library_key(0, "command")
+        library_key(51)
+        wait("Clearing search restored the grid", lambda: visible_apps() == apps and selected("Plum"))
 
     with measure("File > Open"):
         tool("command", manager, "File", "Open")
-        wait("File > Open activated Plum", lambda: hid("focused", pid) == "yes")
+        wait("File > Open activated Plum", lambda: display_focus("Plum"))
         hid("focus", manager)
-        wait("Plum remains selected in the library", lambda: selected("Plum"))
+        wait("Plum remains selected in the library", lambda: library() and selected("Plum"))
 
     def check_cancel(action):
         tool("command", manager, "File", action + "…")
 
-        def confirming():
-            return {"Cancel", action} <= set(json.loads(tool("buttons", manager)))
+        def confirmation_focus():
+            sheets = json.loads(tool("sheets", manager))
+            if not any({"Cancel", action} <= set(buttons) for buttons in sheets):
+                return None
+            item = focused_item()
+            if not item:
+                return None
+            if action in item:
+                raise RuntimeError(f"Destructive button has focus: {item}")
+            if (item[0] == "AXButton" and "Cancel" in item
+                    or navigation == "off" and item[0] == "AXSheet"):
+                return item
 
-        wait(f"{action} confirmation", confirming)
-        item = focused_item()
-        print(f"Initial focus for {action}", item)
-        if action in item or (navigation == "on" and "Cancel" not in item):
-            raise RuntimeError(f"Unexpected focus for {action}: {item}")
-        tap(49)  # Space presses the focused button.
-        if navigation == "off":
-            tap(53)  # A sheet without keyboard focus still needs Escape.
-        wait(f"Dismissed {action} without opening Android System",
-             lambda: not confirming() and json.loads(tool("state", manager))["titles"] == ["Applications"])
+        item = wait(f"{action} confirmation focus", confirmation_focus)
+        library_key(49)  # Space presses the focused button.
+        if item[0] == "AXSheet":
+            library_key(53)  # A sheet without keyboard focus still needs Escape.
+
+        def dismissed():
+            return (library() and json.loads(tool("sheets", manager)) == []
+                    and {"Cancel", action}.isdisjoint(json.loads(tool("buttons", manager))))
+
+        wait(f"Dismissed {action} without opening Android System", dismissed)
 
     check_cancel("Uninstall")
     with measure("force stop"):
         check_cancel("Force Stop")
     tool("close", manager, "Applications")
+    wait("Closed Applications", lambda: json.loads(tool("state", manager))["titles"] == [])
     focus("Plum")
     print("Additional keyboard checks in seconds", elapsed, "total", round(sum(elapsed.values()), 3))
