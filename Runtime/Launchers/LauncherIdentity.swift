@@ -49,6 +49,13 @@ struct LauncherIdentity {
 
 /// One Android activity to make a launcher for, as the guest describes it.
 public struct LauncherApp: Hashable, Sendable {
+  public static let stagingPrefix = ".staging-"
+
+  public static func isStaging(_ name: String) -> Bool {
+    name.hasPrefix(stagingPrefix)
+      && UUID(uuidString: String(name.dropFirst(stagingPrefix.count))) != nil
+  }
+
   public static func bundleID(forKey key: String) -> String { "org.local.emulatte.launcher.h\(key)" }
 
   public let package: String
