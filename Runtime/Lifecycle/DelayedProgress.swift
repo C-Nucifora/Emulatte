@@ -33,6 +33,11 @@ public enum DelayedProgress {
     }
   }
 
+  /// How the delay passes. Only tests bring anything else, to hold it without a clock.
+  @TaskLocal static var pause: @Sendable (Duration) async throws -> Void = {
+    try await Task.sleep(for: $0)
+  }
+
   /// Nil once `control` has a reason. What the work did doesn't matter then, not
   /// even a failure. It is cancelled, and nobody waits for it.
   ///
@@ -57,7 +62,7 @@ public enum DelayedProgress {
     }
     let presenting = Task {
       do {
-        try await Task.sleep(for: delay)
+        try await pause(delay)
         // The work can have ended while this got its turn.
         try Task.checkCancellation()
       } catch { return }
