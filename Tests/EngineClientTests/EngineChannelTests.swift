@@ -180,11 +180,12 @@ struct EngineChannelTests {
     // One answer makes room for one more.
     engine.answer(0, to: records[0])
     var again: OwnedDescriptor?
-    for _ in 0..<1000 where again == nil {
+    // The answer arrives on the app's own queue. This suite's limit ends a wait for
+    // room that never comes.
+    while again == nil {
       again = try? engine.channel.open(.control, as: .manager)
       if again == nil { try await Task.sleep(for: .milliseconds(1)) }
     }
-    #expect(again != nil)
     try await readOne()
   }
 
