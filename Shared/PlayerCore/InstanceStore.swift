@@ -557,9 +557,8 @@ extension InstanceSelection {
 }
 
 extension InstanceStore {
-  /// The space that a file or folder really takes, in bytes. It counts allocated
-  /// blocks, because the disks are sparse and their length says little. Blocks
-  /// that two clones share count for each of them, as an update that waits has.
+  /// Allocated bytes for an item on its own. Clones can share blocks, so use
+  /// InstanceStorage for the instance total instead of adding these sizes.
   public static func allocatedBytes(_ url: URL) -> Int64 {
     var info = stat()
     guard lstat(url.path, &info) == 0 else { return 0 }
@@ -587,8 +586,7 @@ extension InstanceStore {
     }
     var parts = entries.prefix(limit).map { "\($0.name) (\(size($0.bytes)))" }
     if entries.count > limit { parts.append("\(entries.count - limit) more") }
-    let total = entries.reduce(0) { $0 + $1.bytes }
-    return "The folder holds \(parts.joined(separator: ", ")). It takes \(size(total)) on disk."
+    return "The folder holds \(parts.joined(separator: ", "))."
   }
 }
 
