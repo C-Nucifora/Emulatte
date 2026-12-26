@@ -30,6 +30,19 @@
         })
     }
 
+    @Test func reportsLockedExpansionFiles() async throws {
+      try await withGuest(
+        script: { guest in
+          try guest.expectRequest(["v": 1, "op": "obb.list", "package": "org.example.game"])
+          try guest.reply(#"{"v":1,"ok":false,"code":"locked","error":"Unlock Android"}"#)
+        },
+        test: { client in
+          await expectError(GuestError.locked) {
+            _ = try await client.listObb(package: "org.example.game")
+          }
+        })
+    }
+
     @Test func streamsRawChunksAndReportsBytesSent() async throws {
       let counts = Mutex<[UInt64]>([])
       try await withGuest(
