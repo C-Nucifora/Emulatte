@@ -352,8 +352,7 @@ public struct InstanceStore: Sendable {
     }
   }
 
-  static let engineBusy = PlayerError(
-    "The engine is using this Android instance. Stop Android or wait for the update to finish, then try again.")
+  static let engineBusy = PlayerError(InstanceText.inUse)
 
   /// A previous manager may have quit while its engine is still shutting down.
   /// Under both app locks, ask about the engine's lock without creating it.

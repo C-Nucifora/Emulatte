@@ -135,6 +135,8 @@ Before removal, the app asks the engine for the state again under both app locks
 
 For removal only, an instance refusal (exit 81) naming an old layout, a new layout or damage also goes through these lock checks. A busy reply, a waiting update, an unknown answer or a failed engine launch stops removal. If Emulatte can’t check a folder, verify that Android has stopped and no update is running before moving it in the Finder.
 
+While another engine holds the selected instance, Emulatte checks again every 5 seconds. The checks stop when the engine releases it or the selection changes.
+
 State queries name the instance UUID. A passive read can see an update in progress, but only a lock holder may reconcile the record. An install offer names its instance, and a request to go back also names the pending disk number. If the selection changes, an action either finishes on its original target or stops. A late confirmation from a previous boot cannot reach the new one.
 
 ## What a start does in each state

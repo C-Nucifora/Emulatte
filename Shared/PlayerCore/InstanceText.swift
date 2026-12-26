@@ -180,6 +180,11 @@ public enum InstanceText {
   private static let restore =
     "Emulatte changed nothing, so no data is lost. Restore the instance's whole folder from a backup."
 
+  package static let checkAgain = "Check Again"
+
+  static let inUse =
+    "The engine is using this Android instance. Stop Android or wait for the update to finish, then try again. After a crash, wait for the engine to stop. It may take up to 30 seconds."
+
   static let stillConfirming =
     "Emulatte can’t confirm the update yet. It will keep trying. You can restart Android to try again."
 

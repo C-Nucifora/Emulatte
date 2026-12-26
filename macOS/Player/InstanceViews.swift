@@ -232,7 +232,7 @@ struct UpdateSection: View {
     if updates.inUse {
       Section {
         Text(UpdateDecision.Refusal.inUse.explanation)
-        Button("Check Again", action: updates.refresh)
+        Button(InstanceText.checkAgain, action: updates.refresh)
       }
     } else if updates.isWaiting || updates.notice != nil {
       Section {
