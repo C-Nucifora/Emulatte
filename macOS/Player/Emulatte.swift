@@ -150,6 +150,7 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
   func validateMenuItem(_ item: NSMenuItem) -> Bool {
     let session = model.session
     switch item.action {
+    case #selector(openSelectedApp): return canOpenApp
     case #selector(getInfo), #selector(showAppSettings), #selector(forceStopApp):
       return canManageApp
     case #selector(uninstallApp): return canUninstallApp

@@ -91,6 +91,8 @@ Right-click an app in **Applications** and choose **Get Info** to check its perm
 
 ## Check two windows
 
+With Keyboard navigation off, click an app once. Move the selection with the arrow keys and press Return. Check that the selected app opens. Repeat with **File > Open**.
+
 Select an installed app and choose **File > Uninstall…**. Check that the confirmation offers **Uninstall** and **Cancel**. Click **Cancel** and check that the app is still there.
 
 1. Double-click [Markor](https://github.com/gsantner/markor/releases) (`net.gsantner.markor`) and [Cromite](https://github.com/uazo/cromite/releases) (`org.cromite.cromite`) from **Applications**. Expect separate Dock icons and windows. Resize one and check click accuracy in both.
