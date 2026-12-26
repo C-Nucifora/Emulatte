@@ -657,7 +657,7 @@ def exercise(driver, output, home, stack, send_input):
     port = launches["Plum"]["port"]
     check([row["corner"] for row in rows] == list(places.values()), rows)
     if send_input:
-        simulator.call("test.hold", port=port)
+        simulator.call("test.hold", port=port, firstFrame=True)
     before_resize = len(events())
     delta = (96, -80)
     tool("resize", running["Plum"].pid, *delta)
@@ -676,7 +676,20 @@ def exercise(driver, output, home, stack, send_input):
             exercise_input(tool, wait, events, texts, running, simulator, launches["Plum"],
                            resized, width, height, profile)
         gone("input", 30)
+        # The first hold keeps the old layout usable for the pointer tests.
+        # Switch to the empty replacement ring before releasing its first frame.
+        def picture_state():
+            return texts("Plum") if tool("hid", "focused", running["Plum"].pid) == "yes" else None
+
+        message = "Waiting for Android…"
+        before = observations.observe(wait, "Plum ready before the new layout", picture_state,
+                                      lambda labels: message not in labels)
         simulator.call("test.resize")
+        held = observations.observe(wait, "Plum explains why input is waiting", picture_state,
+                                    lambda labels: message in labels, before=before)
+        simulator.call("test.present", port=port)
+        observations.observe(wait, "Plum removed the message after presentation", picture_state,
+                             lambda labels: message not in labels, before=held)
 
     if hosted:
         # The simulator assigns a new logical display ID on resize. Reopen must

@@ -88,6 +88,7 @@ class WindowSimulator(Simulator):
         self.densities = {}
         self.portrait_port = None
         self.hold_port = None
+        self.hold_first_frame = None
         self.pending_mode = None
         self.milestones = []
         self.asked = False
@@ -129,6 +130,15 @@ class WindowSimulator(Simulator):
                 watcher.send(self.displays_event())
             except OSError:
                 self.window_watchers.discard(watcher)
+
+    def paint(self, screen):
+        if screen.port == self.hold_first_frame and not screen.sequence:
+            # The new ring is mapped but still empty. Keep the old picture
+            # visible until the test releases the first frame.
+            screen.next_frame = None
+            self.event(screen.layout)
+            return
+        super().paint(screen)
 
     def subscribe(self, stream, command):
         self.log(command=command)
@@ -257,12 +267,23 @@ class WindowSimulator(Simulator):
             return {}
         if op == "test.hold":
             self.hold_port = req["port"]
+            if req.get("firstFrame"):
+                self.hold_first_frame = self.hold_port
             return {}
         if op == "test.resize":
             self.hold_port = None
             super().command(self.pending_mode)
             self.pending_mode = None
             self.displays_changed()
+            return {}
+        if op == "test.present":
+            screen = self.screens[req["port"]]
+            if screen.port != self.hold_first_frame or screen.sequence:
+                raise ValueError("No first frame is waiting")
+            self.hold_first_frame = None
+            # The layout was already sent. Publish only the frame and resume.
+            self.event(screen.paint())
+            self.changed.set()
             return {}
         if op in ("test.text-session", "test.editor"):
             screen = self.screens[req["port"]]
