@@ -258,6 +258,9 @@ public struct InstanceStore: Sendable {
       let folder = root.appending(path: name, directoryHint: .isDirectory)
       var info = stat()
       guard lstat(folder.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else { return nil }
+      var file = stat()
+      let regular = lstat(folder.appending(path: InstanceRecord.fileName).path, &file) == 0
+        && file.st_mode & S_IFMT == S_IFREG
       if let id = UUID(uuidString: name) {
         let state = InstanceRecord.FileState.inspect(folder)
         return InstanceEntry(
@@ -269,8 +272,8 @@ public struct InstanceStore: Sendable {
         UUID(uuidString: String(name[..<mark.lowerBound])) != nil
       else { return nil }
       // The record names the instance by its old folder, so read it without that check.
-      let record = (try? Data(contentsOf: folder.appending(path: InstanceRecord.fileName)))
-        .flatMap(InstanceRecord.decode)
+      let record = regular ? (try? Data(contentsOf: folder.appending(path: InstanceRecord.fileName)))
+        .flatMap(InstanceRecord.decode) : nil
       return InstanceEntry(
         folder: folder, instance: nil, contents: record.map(InstanceRecord.Contents.record),
         recordFile: .inspect(folder), folderCreated: Self.creationDate(of: folder),
@@ -405,6 +408,19 @@ public struct InstanceStore: Sendable {
     if case .other = state.kind, let reason = InstanceText.cannotStart(state.kind) {
       throw PlayerError(reason)
     }
+  }
+
+  /// Also used for the whole-library check and for folders set aside by recovery.
+  func withRemovalLocks<T>(_ entry: InstanceEntry, perform: () throws -> T) throws -> T {
+    guard isEntry(entry.folder), entry.stillPresent() else {
+      throw PlayerError("This Android instance changed. Try again.")
+    }
+    let manager = try SessionLock(support: support, shared: true)
+    let lock = try InstanceLock(folder: entry.folder)
+    defer { withExtendedLifetime((manager, lock)) {} }
+    guard entry.stillPresent() else { throw PlayerError("This Android instance changed. Try again.") }
+    try Self.requireIdleEngine(in: entry.folder, forRemoval: true)
+    return try perform()
   }
 
   @discardableResult
