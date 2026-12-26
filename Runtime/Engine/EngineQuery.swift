@@ -26,7 +26,11 @@ extension EngineControl {
   }
 
   public func stats() async throws -> EngineStats {
-    let body = try await reply(to: EngineQuery.stats.rawValue)
-    return try EngineStats(body: body)
+    try EngineStats(body: try await statsBody())
+  }
+
+  /// The counters as the engine sent them, to hand on to another process.
+  package func statsBody() async throws -> String {
+    try await reply(to: EngineQuery.stats.rawValue)
   }
 }

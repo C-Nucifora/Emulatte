@@ -1,5 +1,6 @@
 import APKInspector
 import AppKit
+import EngineClient
 import Foundation
 import PlayerCore
 
@@ -20,8 +21,11 @@ enum Diagnostics {
       guard output.pathExtension.lowercased() == "zip", !arguments[1].hasPrefix("--"),
         flags.isSubset(of: ["--include-apps", "--include-crashes", "--replace"])
       else { throw PlayerError(usage) }
-      let bundle = await snapshot(
+      var bundle = await snapshot(
         includeApps: flags.contains("--include-apps"), includeCrashes: flags.contains("--include-crashes"))
+      if let record = SessionRecord.current(), let service = record.service {
+        bundle.report = try? await report(from: service, manager: record.manager)
+      }
       try await bundle.save(to: output, replacing: flags.contains("--replace"))
     case "--inspect":
       let urls = arguments.dropFirst().map { URL(fileURLWithPath: $0) }
@@ -52,6 +56,28 @@ enum Diagnostics {
         },
       ])
     default: throw PlayerError(usage)
+    }
+  }
+
+  /// Asks the app that runs Android. It answers after a few seconds at most, or
+  /// closes the connection.
+  private static func report(
+    from service: String, manager: pid_t
+  ) async throws -> DiagnosticsBundle.EngineReport {
+    try await withCheckedThrowingContinuation { continuation in
+      DispatchQueue.global(qos: .userInitiated).async {
+        continuation.resume(
+          with: Result {
+            let answer = try ConnectionService.connect(to: service, for: .report) {
+              $0.process == manager && EngineTrust.isSameProgram($0)
+            }
+            let data = try FileHandle(fileDescriptor: answer.descriptor, closeOnDealloc: false)
+              .readToEnd()
+            withExtendedLifetime(answer) {}
+            return try JSONDecoder().decode(
+              DiagnosticsBundle.EngineReport.self, from: data ?? Data())
+          })
+      }
     }
   }
 
