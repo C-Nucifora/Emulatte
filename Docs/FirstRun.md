@@ -147,6 +147,8 @@ In SuperTuxKart, choose **Game > Edit Game Controls…**. Check that the blank c
 
 With the mapping on, click a text field in the game and type the bound key. It should type. Leave the field and check that the key touches again.
 
+Move and resize the editor. Change a label and check that the close button shows a dot. Save and check that the dot disappears. Close the editor and reopen it. Check that its size and position match.
+
 Change a control and close the editor. Check that **Discard** appears as a destructive action. Click **Cancel** and check that the edit remains.
 
 Change a control in the editor without saving, then click **Stop** in **Android Runtime**. Check that Emulatte warns you about closing apps. Click **Cancel** and check that the editor stays open. Click **Stop** again and confirm with **Stop Android**. Start Android, open the app and the editor again. The change should be back as an unsaved change, with a line that says so. **Revert** drops it and **Save** keeps it.

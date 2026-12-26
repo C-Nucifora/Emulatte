@@ -32,6 +32,7 @@ final class ControlsEditorWindow: NSObject, NSWindowDelegate, NSMenuItemValidati
     window.delegate = self
     model.window = window
     window.center()
+    window.setFrameAutosaveName("Emulatte.ControlsEditor")
   }
 
   func show() {
