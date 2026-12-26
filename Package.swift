@@ -51,6 +51,7 @@ let package = Package(
       exclude: ["README.md"]),
     .target(name: "FrameMemoryTestSupport", path: "Tests/FrameMemoryTestSupport"),
     .target(name: "FileLocksTestSupport", path: "Tests/FileLocksTestSupport"),
+    .target(name: "TestSupport", path: "Tests/TestSupport"),
     .testTarget(name: "FileLocksTests", dependencies: ["FileLocks", "FileLocksTestSupport"]),
     .testTarget(name: "EngineClientTests", dependencies: ["EngineClient"]),
     .testTarget(name: "ImageStoreTests", dependencies: ["ImageStore", "PlayerCore"]),
@@ -81,7 +82,7 @@ let package = Package(
   package.products = []
   package.targets.removeAll { target in
     switch target.name {
-    case "RecordIO", "Lifecycle", "LifecycleTests", "PlayerWindows", "WindowTests",
+    case "TestSupport", "RecordIO", "Lifecycle", "LifecycleTests", "PlayerWindows", "WindowTests",
       "GameControlsTests", "EngineClient", "PlayerInputTests", "LauncherTests":
       break
     case "APKInspector":
@@ -141,3 +142,7 @@ let package = Package(
   }
   package.targets.append(.systemLibrary(name: "zlib", path: "Shared/Linux/zlib"))
 #endif
+
+for target in package.targets where target.type == .test {
+  target.dependencies.append("TestSupport")
+}
