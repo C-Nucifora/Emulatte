@@ -13,7 +13,7 @@ the logical Android id on its leased port. That id can change on reconnect.
 
 ## Permission and privacy
 
-With Android running, open **Emulatte > Settings > Android accessibility**.
+With Android running, open **Emulatte > Settings… > Android accessibility**.
 Turn on VoiceOver or Switch Control. The manager asks once for each Android
 instance. Choose **Don’t Allow** to keep sharing off. To change your mind,
 use **Share Android Text and Controls…** or **Stop Sharing Android Text and
@@ -29,7 +29,8 @@ While Android is unlocked, macOS can read text and use controls, including
 in windows that block screenshots. Opening the notification shade on Android
 System can expose private notifications, even when notification mirroring
 is off. Screenshots and recording stay disabled. The prompt, Settings and
-logs contain no window text.
+logs contain no window text. On images that allow a swipe lock, dismiss it before sharing.
+If Android cannot check the lock, the guest withholds the tree.
 
 The manager first asks for `a11y.status`. This returns only a guest instance
 UUID, a permission revision and a revocation flag. The Mac stores the
@@ -139,7 +140,7 @@ or keyboard cancels permission. A mouse click still works independently.
 | scroll, toolbar | AXScrollArea with its children in AXContents, AXToolbar |
 | menu, menuItem | AXMenu, AXMenuItem |
 | label | AXTitle on named controls, AXDescription on containers |
-| hint, help, state | Placeholder, help and value description |
+| hint, help, state | Placeholder, help and value description. Help gives the field error first, then the tooltip if it differs |
 | checked, expanded, selected, enabled | Numeric value 0, 1 or 2, expansion, selection and enabled state |
 | selection | UTF-16 offsets converted to a location and length |
 | text navigation | Lines end at explicit newlines. Android sends the control frame but no visible character range or character bounds, so the bridge omits both text geometry attributes. |
@@ -179,10 +180,11 @@ Counts and direct cell lookup still work. A high index alone costs one entry.
   Keep the secure subrole and the supplied bullets.
   Selection offsets are sorted UTF-16 positions within the supplied text.
   An absent range leaves the current value and endpoints unknown.
-- Compose can report a switch or tab through a localized description. The
-  guest recognizes English and otherwise picks a fallback role. Keep that
-  role. Leave a separate label view in traversal order. Only the guest can
-  reliably supply localized roles or link a label to its field.
+- For Compose views with a role description, the guest recognises a switch
+  by its checkable state and a tab by selection, a click or a collection item.
+  This works with localised descriptions. Older views can use English role names.
+  An unnamed field can take its visible label's description or text. Keep the
+  separate label view in traversal order.
 - Only `announce` events trigger speech about live regions. The window must
   have the keyboard both when the event arrives and when it speaks. Losing
   the keyboard cancels pending speech and its priority.
