@@ -200,6 +200,7 @@ The answer is 16 bytes in the engine's answer format, with the connected descrip
 | 19 | The app can't open this content |
 | 20 | The launcher holds no panel, or more than one |
 | 21 | Android refused or failed |
+| 22 | The launcher has 64 requests waiting |
 
 - **The launcher never names a panel, an app or a role.** The manager reads the package and activity from the bundle it verified. It finds the panel by looking at the leases ([SessionRecord.swift](../../Shared/PlayerCore/SessionRecord.swift)): the one that is locked and names this session and this process.
 - Kinds 3 to 8 need a fixed panel. The manager checks the lease again for each.
@@ -284,6 +285,7 @@ Everything else is refused there, including `list`, `launch`, `content.offer`, `
 | Limit | Value | Where | Why | What a person sees |
 | --- | --- | --- | --- | --- |
 | Time for the panel byte and the first request on port 5702 | 5 seconds in total | Guest | A connection that says nothing must not hold a thread | Nothing. The Mac writes both at once |
+| Requests of one launcher waiting at the manager | 64 | Manager | One that misbehaves must not use up the manager's memory. A launcher has 13 at most when everything happens at once. Answers that it hasn't read yet count too, and at 128 the manager closes the link | An error that says to wait, or to quit the app and open it again. After a closed link the window closes |
 | Open guest connections for each window | 32 | Engine | A window that is taken over must not use up the guest's threads. A window normally holds three long ones | An error for that request. The window stays |
 | Open passed connections in all | The smaller of an eighth of the engine's file limit and a quarter of the Mac's thread limit | Engine | Android's disks and network need files too | An error for that request. It must allow 15 windows, so the engine first raises its own file limit. An app opened from the Finder starts with 256. The engine logs the result |
 | One command line from a window | 64 KiB | Engine | A window must not fill the engine's memory | The connection closes and the window reconnects |
