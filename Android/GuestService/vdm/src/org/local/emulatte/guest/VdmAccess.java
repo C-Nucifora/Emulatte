@@ -1,6 +1,6 @@
 package org.local.emulatte.guest;
 
-/** Only a confirmed credential lock should make the host ask for an unlock. */
+/** Only a confirmed lock should make the host ask for an unlock. */
 final class VdmAccess {
     private VdmAccess() {}
 

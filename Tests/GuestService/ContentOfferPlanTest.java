@@ -9,32 +9,42 @@ final class ContentOfferPlanTest {
     private static int sFailed;
 
     public static void main(String[] args) {
-        test("lock: only a confirmed lock has a code and failed queries deny sharing", () -> {
+        test("lock: only ignore a nonsecure keyguard on images without swipe", () -> {
+            for (int bits = 0; bits < 32; bits++) {
+                boolean ready = (bits & 1) != 0;
+                boolean locked = (bits & 2) != 0;
+                boolean showing = (bits & 4) != 0;
+                boolean disabled = (bits & 8) != 0;
+                boolean secure = (bits & 16) != 0;
+                SharingState state = SharingState.check(() -> ready, () -> locked, () -> showing,
+                        () -> disabled, () -> secure);
+                if (!ready) {
+                    equal(SharingState.UNAVAILABLE, state);
+                    check(denialCode(state) == null);
+                } else if (locked || (showing && (secure || !disabled))) {
+                    equal("locked", denialCode(state));
+                } else {
+                    state.require("unlock");
+                }
+            }
+        });
+        test("lock: failed queries deny sharing without asking for an unlock", () -> {
             SharingState.Query yes = () -> true;
             SharingState.Query no = () -> false;
             SharingState.Query failed = () -> { throw new java.io.IOException(); };
-            SharingState.check(yes, no, no, no).require("unlock");
-            // A PIN is set but Android is not locked.
-            SharingState.check(yes, no, no, yes).require("unlock");
             for (SharingState blocked : List.of(
-                    SharingState.check(no, no, no, no), SharingState.check(failed, no, no, no),
-                    SharingState.check(yes, failed, no, no),
-                    SharingState.check(yes, no, failed, no),
-                    SharingState.check(yes, no, yes, failed))) {
+                    SharingState.check(failed, no, no, yes, no),
+                    SharingState.check(yes, failed, no, yes, no),
+                    SharingState.check(yes, no, failed, yes, no),
+                    SharingState.check(yes, no, yes, failed, no),
+                    SharingState.check(yes, no, yes, yes, failed))) {
                 equal(SharingState.UNAVAILABLE, blocked);
                 check(denialCode(blocked) == null);
             }
-            equal("locked", denialCode(SharingState.check(yes, yes, no, no)));
-            equal("locked", denialCode(SharingState.check(yes, yes, no, failed)));
-            equal("locked", denialCode(SharingState.check(yes, no, yes, yes)));
-        });
-        test("lock: a keyguard that asks for nothing does not lock Android", () -> {
-            SharingState.Query yes = () -> true;
-            SharingState.Query no = () -> false;
-            equal(SharingState.ALLOWED, SharingState.check(yes, no, yes, no));
-            // A PIN set while the first two answers were on their way still counts.
+            equal("locked", denialCode(SharingState.check(yes, yes, failed, failed, failed)));
+            // A PIN set while the earlier answers were on their way still counts.
             boolean[] secure = {false};
-            equal(SharingState.LOCKED, SharingState.check(yes, no, () -> {
+            equal(SharingState.LOCKED, SharingState.check(yes, no, yes, () -> {
                 secure[0] = true;
                 return true;
             }, () -> secure[0]));
