@@ -293,7 +293,7 @@ extension InstanceRecord {
             "Emulatte couldn’t move this folder to the Trash or restore its settings. The settings were cleared. Camera sharing and local network access are off for this folder.")
         }
         throw PlayerError(
-          "Emulatte couldn’t move this instance to the Trash or restore its settings. The settings were cleared. Camera sharing, local network access, clipboard sharing, notifications, location and accessibility sharing are off. Android sound is back at full volume and unmuted.")
+          "Emulatte couldn’t move this instance to the Trash or restore its settings. The settings were cleared. Camera sharing, local network access, clipboard sharing, notifications and location sharing are off. Android sound is back at full volume and unmuted.")
       }
       throw error
     }
