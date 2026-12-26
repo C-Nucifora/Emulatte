@@ -9,7 +9,6 @@ import subprocess
 import sys
 import time
 
-from accessibility import accessibility_option
 from lab_cases import CASES, run_cases
 from lab_lock import check_lock
 from lab_watch import Watch
@@ -117,6 +116,11 @@ def log_check(guest, check):
             emit(elapsed=elapsed, bytes=guest.drain_log(), checked=seconds)
 
 
+def accessibility_option(parser):
+    parser.add_argument("--allow-accessibility", action="store_true",
+                        help="confirm permission to use the guest accessibility bridge directly")
+
+
 def parse_args(argv):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--runtime", required=True, type=Path)
@@ -148,6 +152,8 @@ def parse_args(argv):
     cases = commands.add_parser("cases", help="run the installed Emulatte test fixtures")
     cases.add_argument("case", choices=("all", *CASES), nargs="?", default="all")
     accessibility_option(cases)
+    cases.add_argument("--allow-temporary-pin", action="store_true",
+                       help="set and clear a temporary PIN on an empty disposable guest")
     cases.add_argument("--allow-notifications", action="store_true",
                        help="allow temporary notification access for the lock case")
     lock = commands.add_parser("lock", help="test watches and an open Mac file across a PIN lock")

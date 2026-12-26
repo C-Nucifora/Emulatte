@@ -1,10 +1,13 @@
 """Drive the synthetic picker, public posts and PIN lock on a disposable image."""
 
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import contextmanager, ExitStack
+from pathlib import Path
 import re
+import secrets
+import select
 import socket
-import sys
+import subprocess
 import time
 import uuid
 
@@ -16,6 +19,33 @@ from launch import adb
 from protocol import Rejected, require
 
 LISTENER = "org.local.emulatte.guest/.PublicNotifications"
+
+
+def pin_command(args):
+    return ["adb", "-s", args.adb, "shell", "-T", Path(__file__).with_suffix(".sh").read_text()]
+
+
+@contextmanager
+def temporary_pin(args):
+    # The shell installs its own cleanup before setting the PIN. Never include
+    # the PIN in host command arguments, exceptions or the session report.
+    with subprocess.Popen(pin_command(args), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, start_new_session=True) as proc:
+        try:
+            proc.stdin.write(f"{secrets.randbelow(90000000) + 10000000}\n".encode())
+            proc.stdin.flush()
+            ready, _, _ = select.select([proc.stdout], [], [], args.timeout)
+            require(ready and proc.stdout.readline() == b"ready\n",
+                    "Could not install and verify a temporary PIN on an empty guest")
+            yield
+        finally:
+            proc.stdin.close()
+            try:
+                status = proc.wait(timeout=args.timeout)
+            except subprocess.TimeoutExpired:
+                proc.kill()  # adbd sends the remote shell SIGHUP on disconnect.
+                raise TimeoutError("Could not confirm PIN cleanup. Discard this instance.") from None
+            require(status == 0, "Could not confirm PIN cleanup. Discard this instance.")
 
 
 class Worker:
@@ -71,6 +101,12 @@ class Worker:
                 if not pending.done():
                     folder[0].shutdown(socket.SHUT_RDWR)
 
+    @contextmanager
+    def locked(self):
+        with temporary_pin(self.args):
+            self.lock()
+            yield
+
     def lock(self):
         self.shell("input", "keyevent", "KEYCODE_SLEEP")
 
@@ -88,11 +124,6 @@ class Worker:
         self.wait(lambda: self.step("status") in ("short", "written"), "Write did not finish")
         self.step("retry")
         self.wait(lambda: self.step("status") == "blocked", "Open file access was not blocked")
-
-    def wake(self):
-        self.shell("input", "keyevent", "KEYCODE_WAKEUP")
-        self.shell("input", "keyevent", "KEYCODE_MENU")
-        print("Enter the PIN in Android System now.", file=sys.stderr, flush=True)
 
 
 def pin_case(cases):
