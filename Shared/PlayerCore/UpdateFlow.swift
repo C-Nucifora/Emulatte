@@ -15,6 +15,7 @@ public struct UpdateFlow: Equatable, Sendable {
   /// An update that waits.
   public struct Waiting: Equatable, Sendable {
     fileprivate let disks: InstanceState.Disks
+    fileprivate let previous: InstanceState.Disks?
     /// The number of the `disks-<n>` folder that holds the new release.
     public var current: Int { disks.number }
     public var attempts: Int
@@ -281,13 +282,16 @@ public struct UpdateFlow: Equatable, Sendable {
     case .reverted(let refusal, let state):
       let reason = goingBack
       goingBack = nil
+      // The engine may have switched disks before it died during cleanup.
+      let restored = state?.kind == .confirmed && state?.current != nil
+        && state?.current == waiting?.previous
       let sameRelease = waiting != nil && state?.current == waiting?.disks
       if let state, state.kind == .pending, !sameRelease {
         self = UpdateFlow()
         return [.readState]
       }
       if let state { follow(state, expected: state.current == waiting?.disks ? waiting?.expected : nil) }
-      guard let refusal else {
+      guard let refusal, !restored else {
         waiting = nil
         restarted = false
         switch reason {
@@ -346,7 +350,7 @@ public struct UpdateFlow: Equatable, Sendable {
         if waiting?.confirm != .unanswered { waiting?.confirm = .notSent }
       }
     } else {
-      waiting = Waiting(disks: current, attempts: state.attempts, expected: expected)
+      waiting = Waiting(disks: current, previous: state.previous, attempts: state.attempts, expected: expected)
       question = nil
       restarted = false
     }

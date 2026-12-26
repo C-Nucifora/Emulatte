@@ -151,6 +151,25 @@ struct UpdateFlowTests {
     #expect(app.record.release == TestRelease.make(1))
   }
 
+  @Test func aCrashAfterSwitchingBackStillReportsSuccess() {
+    for automatic in [false, true] {
+      var app = Harness()
+      _ = app.update(to: second)
+      let failure = EngineRefusal(status: 78, subject: "verified boot", word: "hash")
+      let event = UpdateFlow.Event.exited(failure, stop: nil, androidRan: false, state: app.engine.state)
+      #expect(app.flow.handle(automatic ? event : .goBack) == [.revert(automatic: automatic)])
+      var other = app.flow
+      _ = app.engine.revert()
+      let crash = EngineRefusal(status: -1)
+      app.send(.reverted(crash, state: app.engine.state))
+      #expect(app.told == [.wentBack(automatic: automatic, word: automatic ? "hash" : nil)])
+      #expect(app.engine.running == automatic && app.flow.waiting == nil)
+
+      app.engine.folders[1]?.label = "unrelated"
+      #expect(other.handle(.reverted(crash, state: app.engine.state)) == [.tell(.cannotGoBack(crash))])
+    }
+  }
+
   @Test func goingBackBeforeTheFirstStartLeavesAndroidStopped() {
     var app = Harness()
     _ = app.update(to: second)
