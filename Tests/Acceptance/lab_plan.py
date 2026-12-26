@@ -88,7 +88,7 @@ def preview(args):
     shell("pm", "path", PACKAGE)
     print("# Refuse revoked accessibility consent.")
     shell("am", "get-current-user")
-    if set(selected) & {"lock", "swipe", "install-locked"}:
+    if set(selected) & {"lock", "swipe", "install-locked", "install-lock-pending"}:
         print("# Stop if user 0 already has a credential.")
         shell("locksettings", "verify", "--user", "0")
     shell("input", "keyevent", "KEYCODE_WAKEUP")
@@ -152,25 +152,33 @@ def preview(args):
                 print("# Check the label relation and the fresh timing for this mode.")
                 trace()
             shell("setprop", LABEL_MODE, "<previous>")
-        elif name == "install-locked":
+        elif name in ("install-locked", "install-lock-pending"):
             from lab_install import INSTALLER, PROBE
             print("# Check the probe and installer are absent before setting the temporary PIN.")
             shell("pm", "list", "packages", "-u", "--user", "0")
             shell("dumpsys", "package", "installs")
             shell("dumpsys", "activity", "activities")
             print(shlex.join(pin_command(args)))
+            if name == "install-lock-pending":
+                print("# Stream the probe and wait for the guest event, session and display 0 prompt.")
             shell("input", "keyevent", "KEYCODE_SLEEP")
-            print("# Wait for lock, wake, check the lock again and stream EmulatteProbe.apk.")
+            print("# Wait for lock, wake and check the lock again.")
             shell("input", "keyevent", "KEYCODE_WAKEUP")
-            print("# Poll for a pending session and display 0 prompt. Require a quiet socket,")
-            print("# absent package and locked clipboard. Close the socket and verify abandonment.")
+            if name == "install-locked":
+                print("# Send the install header. Require locked, no session, no prompt and no probe.")
+            else:
+                print("# Require a quiet connection, pending question and absent probe under lock.")
+                print("# Clear the temporary PIN and wait for the original question after unlock.")
+                shell("input", "keyevent", "KEYCODE_BACK")
+                print("# Require aborted and no remaining session, installer or probe.")
             shell("dumpsys", "package", "installs")
             shell("dumpsys", "activity", "activities")
             shell("pm", "list", "packages", "-u", "--user", "0")
             print("# Only if a prompt or a newly installed probe remains, clean it up.")
             shell("am", "force-stop", "--user", "0", INSTALLER)
             shell("pm", "uninstall", PROBE)
-            print("# Close PIN shell stdin to clear, verify and wake.")
+            if name == "install-locked":
+                print("# Close PIN shell stdin to clear, verify and wake.")
         elif name == "service-off":
             print("# Check the idle switch and require an empty accessibility list.")
             shell("settings", "get", "secure", SERVICES)

@@ -366,7 +366,7 @@ when the [view ID is undefined](https://android.googlesource.com/platform/framew
 
 ## Sharing checks
 
-These three headless checks run separately from the seven cases. Use the same
+These four headless checks run separately from the seven cases. Use the same
 disposable development guest and run `service-off` last. It deliberately
 revokes accessibility consent. Preview any command by adding `--dry-run`.
 
@@ -375,6 +375,8 @@ python3 -B "$SOURCE/Tests/Acceptance/lab.py" --runtime "$RUNTIME" --adb "$SERIAL
   cases swipe --allow-accessibility
 python3 -B "$SOURCE/Tests/Acceptance/lab.py" --runtime "$RUNTIME" --adb "$SERIAL" \
   cases install-locked --allow-accessibility --allow-temporary-pin --probe "$BUNDLE/EmulatteProbe.apk"
+python3 -B "$SOURCE/Tests/Acceptance/lab.py" --runtime "$RUNTIME" --adb "$SERIAL" \
+  cases install-lock-pending --allow-accessibility --allow-temporary-pin --probe "$BUNDLE/EmulatteProbe.apk"
 python3 -B "$SOURCE/Tests/Acceptance/lab.py" --runtime "$RUNTIME" --adb "$SERIAL" \
   cases service-off --allow-accessibility
 ```
@@ -387,16 +389,14 @@ python3 -B "$SOURCE/Tests/Acceptance/lab.py" --runtime "$RUNTIME" --adb "$SERIAL
   on a nonexistent node. Expect `sharing: paused` on swipe-enabled images
   and `sharing: allowed` on the stock image because of the documented
   first-boot exception. The runner dismisses the screen even on failure.
-- **install-locked** requires a clean stock guest with no probe, pending probe
-  session or installer on display 0. It uses the same temporary PIN as the
-  lock case, wakes Android without unlocking and sends the bundled probe
-  through the guest install socket. It checks for an active install session
-  and a display 0 installer activity while the package is absent, the socket
-  is quiet and clipboard access remains locked. It closes the socket without
-  confirming, checks abandonment and stops any remaining installer prompt.
-  An unexpected probe installation triggers removal and fails the case.
-  Expect `installed: false` and `abandoned: true`. This checks the pending
-  decision and package state, not which pixels System UI draws.
+- **install-locked** starts with a clean guest, sets a temporary PIN and
+  locks Android. The install header must return `locked` without creating
+  a session, opening a question or installing the probe.
+- **install-lock-pending** starts on the same clean guest. It sends the probe
+  before locking and waits for the install question on display 0. The session
+  and question must stay open under the PIN lock without installing anything.
+  After unlocking, the runner presses Back and expects `aborted`. Both cases
+  remove any unexpected probe installation and fail if it happened.
 - **service-off** requires an empty Android accessibility service list. The
   runner checks the idle and active switch, removes the sole bridge entry
   from Android Settings and checks the revoked event, changed revision and
