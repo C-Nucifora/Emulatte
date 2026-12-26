@@ -29,6 +29,10 @@ final class CameraSocket: Sendable {
     }
   }
 
+  /// `cancel` can't reach the connect itself, and doesn't have to. In XNU,
+  /// `unp_connect` in bsd/kern/uipc_usrreq.c never waits for `accept`. With a full
+  /// queue, `sonewconn` in uipc_socket2.c gives it no socket, and it fails at once.
+  /// The first write looks for a cancel that came during it.
   func connect(_ route: EngineRoute) -> Bool {
     guard !cancelled, let connection = try? route.open(.control) else { return false }
     let descriptor = connection.descriptor
