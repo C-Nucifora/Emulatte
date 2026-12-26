@@ -26,6 +26,7 @@ final class WindowControls {
   private var session: ControlsSession?
   private var events: ControlsEvents?
   private var editor: ControlsEditorWindow?
+  var editorIsFrontmost: Bool { editor != nil && NSApp.keyWindow is ControlsProfileWindow }
   private var contacts: [Int: TouchContact] = [:]
   /// Gets a problem with the saved profile. The app still opens.
   var onError: ((any Error) -> Void)?

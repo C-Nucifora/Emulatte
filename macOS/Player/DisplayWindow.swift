@@ -2,6 +2,7 @@ import AccessibilityBridge
 import AppKit
 import EngineClient
 import FrameDisplay
+import OSLog
 import PlayerCore
 import PlayerInput
 import PlayerWindows
@@ -203,6 +204,9 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
         NotificationCenter.default.addObserver(
           self, selector: #selector(visibilityChanged(_:)), name: name, object: NSApp)
       }
+      NSWorkspace.shared.notificationCenter.addObserver(
+        self, selector: #selector(spaceChanged(_:)), name: NSWorkspace.activeSpaceDidChangeNotification,
+        object: nil)
       WindowEvents.shared.show(self)
     }
     visibilityChanged()
@@ -214,6 +218,10 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
       && window.occlusionState.contains(.visible) ? index : nil
   }
 
+  @objc private func spaceChanged(_ notification: Notification? = nil) {
+    if !window.isOnActiveSpace { hiddenReason = .space }
+  }
+
   @objc private func visibilityChanged(_ notification: Notification? = nil) {
     guard watching, !closing else { return }
     let wasVisible = visible
@@ -222,7 +230,9 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
       status.isVisible = visible
       surfaces.visibilityChanged(visible)
     }
-    defer { if visible != wasVisible { updateMessage() } }
+    defer {
+      if visible != wasVisible { updateMessage(cause: hiddenReason) }
+    }
     if let subscriptions = WindowEvents.shared.update(self), wasVisible && !visible {
       if !subscriptions.contains(index) { frames.didUnsubscribe() }
       // Rules 20 to 22 of SurfaceProtocol: a hidden window keeps its accepted
@@ -237,6 +247,8 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
       // The window can still be seen, in Mission Control or as it is uncovered,
       // so it keeps its last picture. The layout may change while nobody
       // watches, so touches wait for the one that comes with the next frame.
+      hiddenReason = controls.editorIsFrontmost ? .editor : .uncover
+      spaceChanged()
       setSourceSize(.zero)
       frames.releaseLayoutKeepingPicture()
     }
@@ -505,6 +517,8 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
 
   private var launched = false
   private var hasFrame = false
+  private static let inputLog = Logger(subsystem: "org.local.emulatte", category: "InputWait")
+  private var hiddenReason: InputWait.Reason = .uncover
   private var inputWait = InputWait()
   private var waitTask: Task<Void, Never>?
   private var paused = false
@@ -528,15 +542,20 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     if !value, currentDisplay != nil { resize() }
   }
 
-  private func updateMessage() {
+  private func updateMessage(cause: InputWait.Reason = .resize) {
     guard !closing else { return }
     let active = !paused && !streamFailing && hasFrame && (index == 0 || launched)
     let ready = input.sourceSize != .zero
     // Block input immediately. Only the message waits for a slow frame.
-    input.isInputEnabled = active && ready
     let previous = inputWait.deadline
-    let waiting = inputWait.update(
-      visible: visible && active, hasPicture: hasFrame, inputReady: ready, now: .now)
+    if let gap = inputWait.update(
+      visible: visible, active: active, inputReady: ready, cause: cause, now: .now)
+    {
+      let milliseconds = gap.duration / Duration.milliseconds(1)
+      Self.inputLog.notice("Input gap \(gap.reason.rawValue, privacy: .public) \(milliseconds) ms")
+    }
+    input.isInputEnabled = inputWait.enabled
+    let waiting = inputWait.showing
     if inputWait.deadline != previous {
       waitTask?.cancel()
       waitTask = nil
@@ -568,6 +587,13 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
       message.stringValue = "Click inside this window to type"
     }
     message.isHidden = active && !waiting && !needsKeyboardFocus
+    if inputWait.announce {
+      NSAccessibility.post(
+        element: window, notification: .announcementRequested,
+        userInfo: [
+          .announcement: message.stringValue, .priority: NSAccessibilityPriorityLevel.high.rawValue,
+        ])
+    }
   }
 
   private func copyText(to destination: InputView.ClipboardDestination) {
@@ -788,6 +814,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     let savePlacement = window.finishPlacement()
     closing = true
     waitTask?.cancel()
+    NSWorkspace.shared.notificationCenter.removeObserver(self)
     accessibilityWatch?.stop()
     accessibilityWatch = nil
     drops.cancel()
