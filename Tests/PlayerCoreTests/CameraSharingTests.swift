@@ -70,20 +70,53 @@ struct CameraSharingTests {
     camera.setRunning(true)
   }
 
-  @Test func aFailedSaveKeepsTheCameraChoiceAndShowsTheError() async throws {
-    try await withCamera(trustsSavedChoice: false) { camera in
+  @Test(arguments: [true, false])
+  func aFailedSaveStillStopsCapture(trustsSavedChoice: Bool) async throws {
+    try await withCamera(trustsSavedChoice: trustsSavedChoice) { camera in
       camera.setEnabled(true)
+      restart(camera)
+      camera.streaming(.front, format: format)
+      #expect(source.starts.count == 1)
       let file = store.directory(instance).appending(path: InstanceRecord.fileName)
       let saved = try Data(contentsOf: file)
       try Data("{".utf8).write(to: file)
       camera.setEnabled(false)
-      #expect(camera.isOn)
+      #expect(!camera.isOn && !camera.settings.enabled && source.stops == 1)
+      #expect(camera.needsDisableSave)
+      #expect(camera.saveError?.contains("Camera sharing is off now") == true)
+      #expect(camera.saveError?.contains("will turn back on") == trustsSavedChoice)
       #expect(camera.saveError?.contains(InstanceRecord.fileName) == true)
       #expect(try Data(contentsOf: file) == Data("{".utf8))
+      camera.setRunning(false)
+      camera.setRunning(true)
+      camera.streaming(.front, format: format)
+      camera.refresh()
+      #expect(source.starts.count == 1)
+      try saved.write(to: file)
+      restart(camera)
+      camera.streaming(.front, format: format)
+      #expect(camera.isOn == trustsSavedChoice)
+      #expect(source.starts.count == (trustsSavedChoice ? 2 : 1))
+    }
+  }
+
+  @Test func retryingAnUnsavedDisableNeverTurnsTheCameraBackOn() async throws {
+    try await withCamera { camera in
+      camera.setEnabled(true)
+      restart(camera)
+      camera.streaming(.front, format: format)
+      let file = store.directory(instance).appending(path: InstanceRecord.fileName)
+      let saved = try Data(contentsOf: file)
+      try FileManager.default.removeItem(at: file)
+      camera.setEnabled(false)
+      #expect(!camera.isOn && camera.saveError != nil)
       try saved.write(to: file)
       camera.setEnabled(false)
-      #expect(!camera.isOn && camera.saveError == nil)
+      #expect(!camera.isOn && !camera.needsDisableSave && camera.saveError == nil)
       #expect(!CameraSettings.load(instance, store: store).enabled)
+      restart(camera)
+      camera.streaming(.front, format: format)
+      #expect(source.starts.count == 1)
     }
   }
 

@@ -71,6 +71,7 @@ public final class CameraSharing {
     @Published
   #endif
   public private(set) var saveError: String?
+  public private(set) var needsDisableSave = false
   #if canImport(Combine)
     @Published
   #endif
@@ -139,6 +140,7 @@ public final class CameraSharing {
     instance = nil
     bootCamera = nil
     stream = nil
+    needsDisableSave = false
     saveError = nil
     settings = CameraSettings()
     devices = []
@@ -176,7 +178,6 @@ public final class CameraSharing {
     halted = false
     guard enabled else {
       rememberChoice(false)
-      update()
       return
     }
     guard running, let instance else { return }
@@ -198,8 +199,18 @@ public final class CameraSharing {
   }
 
   private func rememberChoice(_ enabled: Bool) {
-    guard let instance, save({ $0.enabled = enabled }) else { return }
-    if enabled { chosen.insert(instance) } else { chosen.remove(instance) }
+    guard let instance else { return }
+    if enabled {
+      if save({ $0.enabled = true }) { chosen.insert(instance) }
+    } else {
+      // Stop capture before touching the file. A refresh or resume must not
+      // restore the old grant, even when the record is unreadable.
+      needsDisableSave = needsDisableSave || settings.enabled
+      chosen.remove(instance)
+      settings.enabled = false
+      update()
+      _ = save { $0.enabled = false }
+    }
   }
 
   private func cancelPermission() {
@@ -228,10 +239,18 @@ public final class CameraSharing {
     do {
       try next.save(instance, store: store)
       settings = next
+      needsDisableSave = false
       saveError = nil
       return true
     } catch {
-      saveError = error.localizedDescription
+      if needsDisableSave {
+        let restart = trustsSavedChoice
+          ? "Unless you save this change, sharing will turn back on when Android starts with the old setting."
+          : "Even if Android starts with the old setting, you need to turn sharing on again."
+        saveError = "Camera sharing is off now. Emulatte couldn't save this change. \(restart) \(error.localizedDescription)"
+      } else {
+        saveError = error.localizedDescription
+      }
       return false
     }
   }
