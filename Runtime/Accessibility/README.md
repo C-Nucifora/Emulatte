@@ -215,6 +215,13 @@ including an ellipsis if needed. Keep the full error and tooltip in Help.
 Resolve only the direct label in the current tree. Omit the title element
 when Android has already copied its text into the field’s label.
 
+The **Form errors** rotor lists fields with an Android error in reading order
+within the current window. Each entry uses the field label or hint followed
+by the same error spoken on the field. If both are blank, use the error alone.
+Skip password fields and never use the entered value as a name. A jump
+targets the original field. Press it to start typing. The rotor disappears
+when Android clears the last error in that window.
+
 Each inline link needs a matching action and a nonempty UTF-16 range inside
 the value. Skip all links when the value exceeds 8,192 UTF-16 units. Examine
 only the first 1,024 spans in guest order, including invalid spans. When the
@@ -409,3 +416,8 @@ The test suites allow one minute per test to catch stalled reads.
    and record whether VoiceOver repeats the error automatically.
 8. Check that “Changer” still works as a switch and “Onglet” as a tab.
    Verify that a password field offers no app actions or links.
+9. In the tree lab, press VO-U and find **Form errors**. Search for “short”.
+   Check that “Postal code, Too short” takes you to the original field and
+   that typing still requires a press. In a form with two errors, correct one
+   and check that only the other remains. Correct both and check that the
+   rotor disappears. Try a second window and verify its errors stay separate.

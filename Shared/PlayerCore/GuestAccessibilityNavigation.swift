@@ -3,7 +3,7 @@ import Foundation
 /// Entries follow the reachable tree in reading order. Keep ordinary nodes
 /// as starting points for a search from the current VoiceOver cursor.
 package struct GuestAccessibilityNavigation: Equatable, Sendable {
-  package enum Kind: Sendable { case heading, landmark }
+  package enum Kind: Sendable { case heading, landmark, formError }
 
   package struct Item: Equatable, Sendable {
     package let id: Int
@@ -15,6 +15,7 @@ package struct GuestAccessibilityNavigation: Equatable, Sendable {
     let isHeading: Bool
     var heading: String?
     let landmark: String?
+    let formError: String?
     let notice: String?
     var descendantNotice: String?
   }
@@ -28,6 +29,8 @@ package struct GuestAccessibilityNavigation: Equatable, Sendable {
   private var unnamed: [UnnamedHeading] = []
   package private(set) var hasHeadings = false
   package private(set) var hasLandmarks = false
+  package private(set) var hasFormErrors = false
+  package var isEmpty: Bool { !hasHeadings && !hasLandmarks && !hasFormErrors }
 
   package init() {}
 
@@ -70,16 +73,28 @@ package struct GuestAccessibilityNavigation: Equatable, Sendable {
       }
     }
     if !titles.isEmpty { hasLandmarks = true }
+    let formError = Self.formErrorLabel(node)
+    if formError != nil { hasFormErrors = true }
     entries.append(
       Entry(
         id: node.id, isHeading: isHeading, heading: heading,
-        landmark: titles.isEmpty ? nil : titles.joined(separator: ", "), notice: node.truncationNotice))
+        landmark: titles.isEmpty ? nil : titles.joined(separator: ", "),
+        formError: formError, notice: node.truncationNotice))
+  }
+
+  private static func formErrorLabel(_ node: GuestAccessibilityNode) -> String? {
+    guard let error = node.spokenError else { return nil }
+    // Use the same error as the spoken role. Never name a field after its entered value.
+    for case let name? in [node.label, node.hint] where !name.allSatisfy(\.isWhitespace) {
+      return name == error ? error : name + ", " + error
+    }
+    return error
   }
 
   package func search(
     _ kind: Kind, from current: Int?, backwards: Bool, filter: String
   ) -> Item? {
-    guard kind == .heading ? hasHeadings : hasLandmarks else { return nil }
+    if kind == .heading && !hasHeadings { return nil }
     var index = backwards ? entries.count : -1
     if let current {
       guard let start = entries.firstIndex(where: { $0.id == current }) else { return nil }
@@ -89,8 +104,18 @@ package struct GuestAccessibilityNavigation: Equatable, Sendable {
       index += backwards ? -1 : 1
       guard entries.indices.contains(index) else { return nil }
       let entry = entries[index]
-      guard kind == .heading ? entry.isHeading : entry.landmark != nil else { continue }
-      let name = kind == .heading ? entry.heading : entry.landmark
+      let name: String?
+      switch kind {
+      case .heading:
+        guard entry.isHeading else { continue }
+        name = entry.heading
+      case .landmark:
+        guard let landmark = entry.landmark else { continue }
+        name = landmark
+      case .formError:
+        guard let error = entry.formError else { continue }
+        name = error
+      }
       guard filter.isEmpty || name?.localizedStandardContains(filter) == true else { continue }
       // For an unnamed heading let AppKit describe the original element.
       let notice = entry.notice ?? (kind == .heading ? entry.descendantNotice : nil)
