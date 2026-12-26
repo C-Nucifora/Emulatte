@@ -20,9 +20,6 @@
          The host protocol exposes shutdown only. -->
     <uses-permission android:name="android.permission.REBOOT" />
 
-    <!-- Platform signature permission for a non-secure display mirror in capture.frames. -->
-    <uses-permission android:name="android.permission.CAPTURE_VIDEO_OUTPUT" />
-
     <!-- Platform signature permission for clipboard.get and background clipboard.watch. -->
     <uses-permission android:name="android.permission.READ_CLIPBOARD_IN_BACKGROUND" />
 

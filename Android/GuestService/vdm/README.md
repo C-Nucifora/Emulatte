@@ -6,10 +6,11 @@ Build a [lab image](../../Image/remix/README.md#virtual-windows) with `--vdm` or
 
 ## Permissions
 
-The [supplement](AndroidManifest.xml) adds five permissions and declares the optional feature `android.software.companion_device_setup`. CDM checks the declaration even for self-managed associations. The Cuttlefish phone declares the feature in handheld_core_hardware.xml. Android combines the [extra grants](privapp-permissions-org.local.emulatte.guest-vdm.xml) with the existing system_ext allowlist.
+The [supplement](AndroidManifest.xml) adds six permissions and declares the optional feature `android.software.companion_device_setup`. CDM checks the declaration even for self-managed associations. The Cuttlefish phone declares the feature in handheld_core_hardware.xml. Android combines the [extra grants](privapp-permissions-org.local.emulatte.guest-vdm.xml) with the existing system_ext allowlist.
 
 | Permission | Source and use on Android 17 |
 | --- | --- |
+| `CAPTURE_VIDEO_OUTPUT` | [Platform signature permission](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/res/AndroidManifest.xml#7871) for the non-secure mirror used by `capture.frames`. |
 | `REQUEST_COMPANION_SELF_MANAGED` | Signature or privileged. Create an association without device discovery. |
 | `REQUEST_COMPANION_PROFILE_NEARBY_DEVICE_STREAMING` | Signature or privileged. Ask Android for the nearby streaming role. |
 | `CREATE_VIRTUAL_DEVICE` | Internal or role. Create a virtual device for an association. |

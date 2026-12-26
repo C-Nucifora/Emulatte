@@ -23,7 +23,6 @@ NAME = "{http://schemas.android.com/apk/res/android}name"
 # Whether each permission's protectionLevel has the privileged flag, from the API 37
 # platform manifest. Only those need a privapp allowlist entry. Look up new permissions there.
 PRIVILEGED = {
-    "android.permission.CAPTURE_VIDEO_OUTPUT": False,
     "android.permission.START_ACTIVITIES_FROM_BACKGROUND": True,
     "android.permission.REBOOT": True,
     "android.permission.MANAGE_TIME_AND_ZONE_DETECTION": True,
@@ -262,12 +261,12 @@ class ProtectedContentTests(unittest.TestCase):
         self.assertIn("case MIRROR -> mCreateMirror.check()", probe)
         self.assertLess(probe.index("panel.setContentSensitivity"), probe.index("marker.setVisibility"))
 
-    def test_only_the_guest_can_request_a_nonsecure_mirror(self):
+    def test_only_the_development_guest_can_request_a_nonsecure_mirror(self):
         for manifest in GUEST.rglob("AndroidManifest.xml"):
             names = {node.get(NAME) for node in ET.parse(manifest).iter()
                      if node.tag.startswith("uses-permission")}
             expected = ({"android.permission.CAPTURE_VIDEO_OUTPUT"}
-                        if manifest == GUEST / "AndroidManifest.xml" else set())
+                        if manifest == GUEST / "vdm/AndroidManifest.xml" else set())
             self.assertEqual({name for name in names if "CAPTURE" in name}, expected, manifest)
             self.assertNotIn("android.permission.RECORD_SENSITIVE_CONTENT", names, manifest)
             self.assertNotIn("android.permission.REQUEST_COMPANION_PROFILE_APP_STREAMING",

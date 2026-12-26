@@ -24,7 +24,8 @@ class VirtualDeviceTests(unittest.TestCase):
                       "android.permission.REQUEST_COMPANION_PROFILE_NEARBY_DEVICE_STREAMING",
                       "android.permission.SUBSCRIBE_TO_KEYGUARD_LOCKED_STATE"}
         other = {"android.permission.CREATE_VIRTUAL_DEVICE",
-                 "android.permission.ADD_TRUSTED_DISPLAY"}
+                 "android.permission.ADD_TRUSTED_DISPLAY",
+                 "android.permission.CAPTURE_VIDEO_OUTPUT"}
         manifest = ET.parse(VDM / "AndroidManifest.xml").getroot()
         self.assertEqual({p.get(NAME) for p in manifest.findall("uses-permission")},
                          privileged | other)

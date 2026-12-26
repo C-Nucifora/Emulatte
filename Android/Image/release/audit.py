@@ -218,6 +218,8 @@ def check_vdm_permissions(fs, apk):
     supplement = Path(__file__).resolve().parents[2] / "GuestService/vdm/AndroidManifest.xml"
     denied = {item.attrib["{http://schemas.android.com/apk/res/android}name"]
               for item in ET.parse(supplement).findall("uses-permission")}
+    # Keep capture forbidden even if it moves out of the development supplement.
+    denied.add("android.permission.CAPTURE_VIDEO_OUTPUT")
     report = check_output(["aapt2", "dump", "badging", apk], text=True)
     requested = set(re.findall(r"uses-permission(?:-sdk-\d+)?: name='([^']+)'", report))
     if not requested:
