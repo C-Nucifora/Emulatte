@@ -64,6 +64,9 @@
   "Tests/LauncherTests/LauncherFolderTests.swift": {
     "DispatchSemaphore.wait": [
       "done.wait()"
+    ],
+    "usleep": [
+      "usleep(300_000)"
     ]
   },
   "Tests/LauncherTests/NameScanTests.swift": {
@@ -90,6 +93,12 @@
   "Tests/PlayerCoreTests/DiagnosticsBundleTests.swift": {
     "withCheckedContinuation": [
       "await withCheckedContinuation { held.append($0) }"
+    ]
+  },
+  "Tests/PlayerCoreTests/GuestFailureTests.swift": {
+    "usleep": [
+      "usleep(400_000)",
+      "usleep(50_000)"
     ]
   },
   "Tests/PlayerCoreTests/GuestFileTests.swift": {
@@ -179,6 +188,14 @@
     "DispatchSemaphore.wait": [
       "guard finished.wait(timeout: .now()) == .success else { return true }",
       "finished.wait()"
+    ],
+    "usleep": [
+      "usleep(1_000_000 / 60)"
+    ]
+  },
+  "Tests/SurfaceProbe/main.swift": {
+    "usleep": [
+      "if delay > 0 { usleep(useconds_t(delay * 1e6)) }"
     ]
   },
   "Tests/UISmoke/main.swift": {

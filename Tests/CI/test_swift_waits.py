@@ -22,6 +22,8 @@ REVIEW = {
     "DispatchQueue.global": "rule 1, keep release work off shared queues",
     "DispatchSemaphore.wait": "rule 1, check which thread signals the semaphore",
     "DispatchGroup.wait": "rule 1, check which threads leave the group",
+    "sleep": "rules 2 and 4, prefer a controlled clock or observed event",
+    "usleep": "rules 2 and 4, prefer a controlled clock or observed event",
     "Thread.sleep": "rules 2 and 4, prefer a controlled clock or observed event",
     "withCheckedContinuation": "rule 3, bound the wait if the feature never resumes it",
     "withCheckedThrowingContinuation": "rule 3, bound the wait if the feature never resumes it",
@@ -69,12 +71,14 @@ def code_and_markers(source):
             close = re.escape(match["quote"] + hashes)
             # Skip escaped quotes, including Swift's raw string escapes.
             string = re.compile(r'\\' + hashes + r'.|' + close, re.DOTALL)
-            for token in string.finditer(source, end):
+            newline = source.find("\n", end) if match["quote"] == '"' else -1
+            limit = len(source) if newline == -1 else newline
+            for token in string.finditer(source, end, limit):
                 if token[0][0] == '"':
                     end = token.end()
                     break
             else:
-                end = len(source)
+                end = limit
         chunks.append(re.sub(r"[^\n]", " ", source[match.start():end]))
         start = end
     chunks.append(source[start:])
@@ -88,16 +92,21 @@ DECLARATION = re.compile(
 CALL = re.compile(
     r"\b(DispatchQueue\s*\.\s*global|Thread\s*\.\s*sleep)\s*\("
     r"|\b(withChecked(?:Throwing)?Continuation)\s*[({]"
-    r"|\b(\w+)\s*\??\s*\.\s*wait\s*\("
+    r"|\b(?:(?:Darwin|Glibc)\s*\.\s*)?(u?sleep)\s*\("
+    r"|\b(\w+)\s*[?!]?\s*\.\s*wait\s*\("
     r"|\b(DispatchSemaphore|DispatchGroup)\s*\([^()]*\)\s*\.\s*wait\s*\(")
 
 
 def calls(path, code):
     types = dict(DECLARATION.findall(code))
     for match in CALL.finditer(code):
-        direct, continuation, receiver, constructor = match.groups()
+        direct, continuation, sleep, receiver, constructor = match.groups()
         if direct:
             shape = re.sub(r"\s+", "", direct)
+        elif sleep:
+            if code[:match.start()].rstrip().endswith("."):
+                continue  # Task.sleep and other methods.
+            shape = sleep
         elif continuation:
             if path.startswith("Tests/TestSupport/"):
                 continue
@@ -156,7 +165,9 @@ def check(files, baseline):
         if previous[key]:
             previous[key] -= 1
         else:
-            errors.append(f"{path}:{number} {shape} needs review under {REVIEW[shape]}. See {RULES}")
+            errors.append(
+                f"{path}:{number} {shape} needs review under {REVIEW[shape]}. "
+                f"Fix the wait or add // test-wait-ok <reason> on this line. See {RULES}")
     for path, shape, line in previous.elements():
         print(f"Stale entry in {BASELINE.name} for {path} {shape} on `{line}`")
     return errors
@@ -167,15 +178,6 @@ class SwiftWaitTests(unittest.TestCase):
         errors = check(swift_files(ROOT), json.loads(BASELINE.read_text()))
         if errors:
             self.fail("\n".join(errors))
-
-    def test_repository_matches_refresh_except_for_removed_calls(self):
-        with tempfile.TemporaryDirectory() as directory:
-            output = Path(directory) / BASELINE.name
-            refresh(swift_files(ROOT), output)
-            current = counts(json.loads(output.read_text()))
-        previous = counts(json.loads(BASELINE.read_text()))
-        stale = previous - current
-        self.assertEqual(previous - stale, current)
 
     def test_refresh_preserves_duplicates_and_skips_justified_calls(self):
         path = "Tests/Example.swift"
@@ -197,7 +199,7 @@ class SwiftWaitTests(unittest.TestCase):
         line = "Thread.sleep(forTimeInterval: 1)"
         errors = check([(path, line + "\n" + line)], {path: {"Thread.sleep": [line]}})
         self.assertEqual(len(errors), 1)
-        for part in [path + ":2", "Thread.sleep", "rule", RULES]:
+        for part in [path + ":2", "Thread.sleep", "rule", RULES, "Fix the wait", "// test-wait-ok <reason>"]:
             self.assertIn(part, errors[0])
 
     def test_replacing_a_wait_still_requires_review(self):
@@ -242,6 +244,29 @@ class SwiftWaitTests(unittest.TestCase):
         errors = check([("Tests/Example.swift", source)], {})
         self.assertEqual(len(errors), 1)
         self.assertIn(":10 Thread.sleep", errors[0])
+
+    def test_unmatched_quote_in_a_regex_does_not_hide_the_next_line(self):
+        source = 'let pattern = /"/\nThread.sleep(forTimeInterval: 1)'
+        errors = check([("Tests/Example.swift", source)], {})
+        self.assertEqual(len(errors), 1)
+        self.assertIn(":2 Thread.sleep", errors[0])
+
+    def test_blocking_sleep_calls(self):
+        source = """
+        usleep(10)
+        sleep(1)
+        Darwin.sleep(1)
+        Glibc.usleep(10)
+        try await Task.sleep(for: .seconds(1))
+        try await clock . sleep(until: deadline)
+        """
+        self.assertEqual([s for _, s in calls("Tests/Example.swift", source)],
+                         ["usleep", "sleep", "sleep", "usleep"])
+
+    def test_optional_semaphore_waits(self):
+        source = "var s: DispatchSemaphore?\ns?.wait()\ns!.wait()"
+        self.assertEqual(list(calls("Tests/Example.swift", source)),
+                         [(2, "DispatchSemaphore.wait"), (3, "DispatchSemaphore.wait")])
 
     def test_waits_and_continuations(self):
         source = """
