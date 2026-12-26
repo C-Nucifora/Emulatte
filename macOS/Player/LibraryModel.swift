@@ -57,6 +57,7 @@ final class LibraryModel: ObservableObject {
   @Published private(set) var refreshState: RefreshState = .idle
   @Published private(set) var installing: UUID?
   @Published private(set) var gameDataBytes: UInt64?
+  @Published private(set) var installWait: InstallWait?
   private var installPresentation: UUID?
   @Published private(set) var opening: Set<String> = []
   @Published var icons: [String: CGImage] = [:]
@@ -307,6 +308,7 @@ final class LibraryModel: ObservableObject {
     controller.onClose = { [weak self, weak controller] in
       guard let self, self.systemDisplay === controller else { return }
       self.systemDisplay = nil
+      self.installWait?.windowVisible(false)
       // This is where people uninstall apps, so look for changes.
       if self.session.ready, self.installing == nil { self.refresh(reportsFailure: false) }
       self.session.pauseIfIdle()
@@ -316,10 +318,15 @@ final class LibraryModel: ObservableObject {
     session.wakeSystemWindow()
     controller.setPaused(session.phase == .paused)
     controller.show()
+    installWait?.windowVisible(true)
   }
 
   func openSystem() {
-    do { try showSystem() } catch {
+    do {
+      try showSystem()
+      NSApp.unhide(nil)
+      NSApp.activate()
+    } catch {
       self.error = LibraryFailure(
         "Couldn’t open Android System", error.localizedDescription, recovery: .page(.runtime))
       bringForward?()
@@ -333,28 +340,28 @@ final class LibraryModel: ObservableObject {
     guard installing == nil, let record = session.record, session.ready,
       item.canInstall(archive, forSDK: sdk)
     else { return }
-    let alreadyVisible = systemDisplay?.isClosing == false
-    do { try showSystem() } catch {
-      packages[index].result = .cannotOpen
-      return
-    }
     installing = item.id
-    let presentation = systemPresentation
-    installPresentation = presentation
-    let prompt = systemDisplay
-    let closePrompt: @MainActor @Sendable () -> Void = {
-      // An uninstall or Settings may now be using the same window.
-      if !alreadyVisible, presentation == self.systemPresentation, self.systemDisplay === prompt {
-        prompt?.close()
+    let attempt = InstallWait()
+    installWait = attempt
+    let supported = session.supportsInstallPrompt
+    let prompt = GuestClient.InstallPrompt(supported: supported) { [weak self] in
+      Task { @MainActor in
+        guard let self, self.installWait?.id == attempt.id, self.gameDataBytes == nil,
+          self.session.record?.id == record.id, self.installTask?.isCancelled == false,
+          self.installWait?.begin(confirmedPrompt: supported) == true
+        else { return }
+        let alreadyOpen = self.systemDisplay?.isClosing == false
+        self.openSystem()
+        if !alreadyOpen { self.installPresentation = self.systemPresentation }
       }
     }
     installTask = Task {
       defer {
         installing = nil
         installTask = nil
-        installPresentation = nil
         gameDataBytes = nil
-        closePrompt()
+        installWait = nil
+        closeInstallWindow()
         session.pauseIfIdle()
       }
       guard session.record?.id == record.id, session.sdk == sdk,
@@ -363,12 +370,12 @@ final class LibraryModel: ObservableObject {
       let result: InstallResult
       do {
         try await record.guest.install(
-          archive, guestSDK: sdk, resuming: item.lastCopy
+          archive, guestSDK: sdk, resuming: item.lastCopy, prompt: prompt
         ) { bytes in
           Task { @MainActor in
-            guard self.installPresentation == presentation, bytes >= (self.gameDataBytes ?? 0)
+            guard self.installWait?.id == attempt.id, bytes >= (self.gameDataBytes ?? 0)
             else { return }
-            if self.gameDataBytes == nil { closePrompt() }
+            if self.gameDataBytes == nil { self.closeInstallWindow() }
             self.gameDataBytes = bytes
           }
         }
@@ -378,8 +385,14 @@ final class LibraryModel: ObservableObject {
         result = .incomplete(failure)
       } catch is CancellationError {
         result = .cancelled
-      } catch GuestError.rejected {
-        result = .rejected
+      } catch GuestError.locked {
+        result = .locked
+      } catch GuestError.installAborted {
+        result = .declined
+      } catch GuestError.rejected(let reason) {
+        // Older guests include the installer status only in the error text.
+        let aborted = reason == "install aborted" || reason.hasPrefix("install aborted:")
+        result = aborted ? .declined : .rejected
       } catch {
         result = Task.isCancelled ? .cancelled : .unconfirmed
       }
@@ -398,6 +411,12 @@ final class LibraryModel: ObservableObject {
         appManagement.refreshOnResume = true
       }
     }
+  }
+
+  private func closeInstallWindow() {
+    // Leave a window the person opened or reused for another purpose alone.
+    if installPresentation == systemPresentation { systemDisplay?.close() }
+    installPresentation = nil
   }
 
   func cancelInstall() { installTask?.cancel() }

@@ -6,7 +6,8 @@ public enum InstallResult: Sendable {
   case ready
   case installed
   case incomplete(GameDataFailure)
-  case cannotOpen
+  case locked
+  case declined
   case rejected
   case cancelled
   case unconfirmed
@@ -33,8 +34,10 @@ public enum InstallResult: Sendable {
   public var message: String? {
     switch self {
     case .ready, .installed: nil
-    case .cannotOpen:
-      "Emulatte couldn't open Android System. Choose Show Android System and try again."
+    case .locked:
+      "Unlock Android in the Android System window, then try installing again."
+    case .declined:
+      "Installation was cancelled in Android."
     case .rejected:
       "Android declined the installation. Check the app's requirements and your free space in Android."
     case .cancelled:
@@ -112,5 +115,30 @@ public struct GameDataFailure: LocalizedError, Sendable {
       The app is installed. \(state) \(detail) \
       Choosing Install Again reinstalls the app and retries the copy.
       """
+  }
+}
+
+/// One attempt can involve both an install-source question and an app confirmation.
+package struct InstallWait: Sendable {
+  package let id = UUID()
+  private var prompt: String?
+  private var closed = false
+
+  package var message: String? {
+    closed ? "Reopen Android System to finish the installation, or choose Cancel." : prompt
+  }
+
+  package init() {}
+
+  package mutating func begin(confirmedPrompt: Bool) -> Bool {
+    guard prompt == nil else { return false }
+    prompt = confirmedPrompt
+      ? "Android is asking you to confirm the installation in the Android System window."
+      : "Check the Android System window for an installation prompt."
+    return true
+  }
+
+  package mutating func windowVisible(_ visible: Bool) {
+    closed = prompt != nil && !visible
   }
 }

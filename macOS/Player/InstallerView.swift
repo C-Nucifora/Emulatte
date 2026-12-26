@@ -123,6 +123,9 @@ struct InstallerView: View {
         VStack(alignment: .leading, spacing: 8) {
           Label(message, systemImage: "exclamationmark.triangle.fill")
             .fixedSize(horizontal: false, vertical: true)
+          if case .locked = item.result, session.ready {
+            Button("Show Android System", action: model.openSystem)
+          }
           if item.result.needsCheck {
             checkInstallation(summary)
           } else if item.lastCopy != nil && model.refreshState == .failed && session.ready {
@@ -175,12 +178,8 @@ struct InstallerView: View {
           }
         } else if model.installing == item.id {
           ProgressView().controlSize(.small)
-          VStack(alignment: .leading, spacing: 2) {
-            Text("Installing app…")
-            Text("After the transfer, confirm in Android System if prompted.")
-              .font(.caption).foregroundStyle(.secondary)
-              .fixedSize(horizontal: false, vertical: true)
-          }
+          Text(model.installWait?.message ?? "Sending the app to Android…")
+            .fixedSize(horizontal: false, vertical: true)
           Spacer()
           Button("Cancel", action: model.cancelInstall)
             .help("Stop the transfer. Android may finish an installation you already confirmed.")
