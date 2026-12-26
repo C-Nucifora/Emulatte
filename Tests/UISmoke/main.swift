@@ -41,8 +41,11 @@ func attribute(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
     case .success: break
     case .attributeUnsupported, .noValue:
       // Optional labels and the children of leaves can be absent.
-      if key == kAXRoleAttribute || key == kAXWindowsAttribute { unavailable() }
-    default: unavailable()
+      if key != kAXRoleAttribute && key != kAXWindowsAttribute { return nil }
+      fallthrough
+    default:
+      print("Unavailable \(key), AX error \(status.rawValue)")
+      unavailable()
     }
   }
   return result

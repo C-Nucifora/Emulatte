@@ -135,8 +135,10 @@ def walk(driver, program, output, home, stack):
     session = support / "Session.json"
     log = stack.enter_context((output / "updates-player.log").open("w"))
 
+    sample_reads = {}
+
     def tool(*args):
-        return observations.invoke(driver, env, *args)
+        return observations.invoke(driver, env, *args, reads=sample_reads)
 
     # A test image source keeps settings of its own. These name the engine and the key.
     settings = dict(mode="managed", executable=ENGINE.as_uri(), avbKey=releases.android.as_uri(),
@@ -182,6 +184,7 @@ def walk(driver, program, output, home, stack):
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
             check(process.poll() is None, f"The manager exited early with {process.returncode}")
+            sample_reads.clear()
             try:
                 result = test()
             except observations.Unavailable:
@@ -190,6 +193,7 @@ def walk(driver, program, output, home, stack):
                 print(description, result if isinstance(result, (str, int, bool)) else "")
                 return result
             time.sleep(0.2)
+        print("Last driver observations", sample_reads)
         try:
             print("Buttons at timeout", buttons())
             print("Texts at timeout", texts())
