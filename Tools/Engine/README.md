@@ -847,21 +847,26 @@ The baseline check on 26 December 2026 was invalid. It checked a mounted file sy
 
 The revised check passed twice on an M3 Pro with 36 GB of memory and macOS 27.0.1, in 9.4 and 8.1 seconds. Each test shut Android down cleanly and booted it cold. The unmount checkpoint showed "No error was reported" and the stored files had matching hashes. This confirms clean unmounts and that the checked files survived. It doesn't establish full file system consistency or measure how much disk space the Mac got back. Power loss and long runs remain untested. The flag stays off by default.
 
-The engine's tests punch real holes on APFS. They compare random requests with a model, also on a clone. They kill the process at random moments and check what is [promised after a kill](#what-the-disk-promises-after-a-kill), without a flush too. That shows what a crash of the engine leaves behind. macOS keeps it in memory, so it doesn't show that a flush reaches the drive or what a power cut leaves. The tests need `TMPDIR` on APFS and fail elsewhere. One mounts a small exFAT disk image and gives each `hdiutil` call at most 60 seconds.
+The engine's tests punch real holes on APFS. They compare random requests with a model, also on a clone. They kill the process at random moments and check that nothing is on the disk that [a kill can't explain](#what-is-on-the-disk-after-the-engine-is-killed), without a flush too. That shows what a crash of the engine leaves behind. macOS keeps it in memory, so it doesn't show that a flush reaches the drive or what a power cut leaves. The tests need `TMPDIR` on APFS and fail elsewhere. One mounts a small exFAT disk image and gives each `hdiutil` call at most 60 seconds.
 
-### What the disk promises after a kill
+### What is on the disk after the engine is killed
 
-This is about an engine that ends in the middle of its work, by a crash or a forced stop. To Android it is like a power cut on a real phone.
+This is what the engine is meant to leave if it ends in the middle of its work, by a crash or a forced stop, while macOS keeps running. It is not a guarantee, and one observation below doesn't fit it.
 
-- **Every request that Android got an answer for is on the disk, whole.** This holds as long as macOS keeps running, also without a flush. For a power cut of the Mac, only what Android flushed counts.
-- **At most one write was under way and got no answer.** Each byte in its range is the old one or the new one. The write can stop at any byte, also inside a sector, and a later part can be there while an earlier one isn't. Where the disk was empty before, the old bytes are zeros.
-- **Everything outside that range is as before.**
+- **A write that Android got a success for** should be there whole, until a later write or discard to the same place. That doesn't need a flush, because macOS has the data.
+- **A write that was under way** can have stopped at any byte, also inside a sector. Each byte in its range is the old one or the new one. A later part can be there while an earlier one isn't. Where the disk was empty before, the old bytes are zeros.
+- **A discard that was under way** can be done for its first ranges and not for the rest. The engine gives back one range after the other. In the range where it stopped, each 4 KiB block is as before or zeros.
+- **Everything else** should be as before.
 
-Nothing else may be in that range either, such as data from another place on the disk or from another file. **The test found that once.** On 26 December 2026, after about one kill in 5,000 on a hosted Mac, 8 KiB in the range of the unanswered write held data that Android had freed elsewhere on the same disk. The cause is still open, and the test still fails on it.
+**A power cut of the Mac is another matter.** Then only what reached the drive counts. Nobody has tested that, not even for what Android had flushed.
 
-None of this needs `--return-free-space`. The partly written sector was in a file that nobody had punched.
+**One observation doesn't fit.** On 26 December 2026 the test found 8 KiB in the range of an unfinished write that held neither the old nor the new data. It was data that Android had freed elsewhere on the same disk. That is one case in about 38,000 kills on hosted Macs. Later hunts didn't find it again, and the cause is unknown. The test fails if it comes back.
 
-**For Android,** a file that an app has synced is safe, and so are the file system's own structures. Its file system, f2fs, waits for their data before it writes down where it is. It doesn't wait for file data that no app has synced. After such a kill, that file can hold part of the new data or none. This comes from reading the Linux 6.18 source, not from a test in a guest.
+The test can't see everything. It counts a request as done once the process that gets killed has reported it, so one that was answered and not yet reported counts as under way. Wrong bytes that happen to equal the old or the new ones pass. The report names candidates for where wrong data comes from and explains the first 24 sectors.
+
+A partly written sector has also turned up in a file in which nobody had punched a hole. So that part doesn't depend on `--return-free-space`.
+
+What this means for files in Android depends on its file system, f2fs, and nobody has tested it in a guest. From reading the Linux 6.18 source, f2fs waits for a file's data before it records an `fsync`, and doesn't wait for data that no app has synced. So such unsynced data is what an unfinished write is most likely to touch.
 
 ### Instance storage
 

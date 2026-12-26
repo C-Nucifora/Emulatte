@@ -5,8 +5,8 @@ Subject: [PATCH] test hole punching against a model and kills
 
 ---
  engine/hvf/vmm/src/virtio/block.rs            |  17 +
- .../hvf/vmm/src/virtio/block/tests/punch.rs   | 794 ++++++++++++++++++
- 2 files changed, 811 insertions(+)
+ .../hvf/vmm/src/virtio/block/tests/punch.rs   | 915 ++++++++++++++++++
+ 2 files changed, 932 insertions(+)
  create mode 100644 engine/hvf/vmm/src/virtio/block/tests/punch.rs
 
 diff --git a/engine/hvf/vmm/src/virtio/block.rs b/engine/hvf/vmm/src/virtio/block.rs
@@ -53,10 +53,10 @@ index 69d56630e4540b8a36e46d0b2e46ee8930498b12..de39e666ae3f50aaac320f494d03d9e8
          let mut bytes: Vec<_> = (0..4 << 20).map(|i| (i % 251 + 1) as u8).collect();
 diff --git a/engine/hvf/vmm/src/virtio/block/tests/punch.rs b/engine/hvf/vmm/src/virtio/block/tests/punch.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..ab239509b9a6c88c9025ff70f7b5d930bdafdbf7
+index 0000000000000000000000000000000000000000..67c733230818124a12341a2e7cca61bd9aae57c6
 --- /dev/null
 +++ b/engine/hvf/vmm/src/virtio/block/tests/punch.rs
-@@ -0,0 +1,794 @@
+@@ -0,0 +1,915 @@
 +//! Hole punching on a real file: against a model, on a clone, through kills
 +//! of the process, on a volume that cannot do it and on one that is full.
 +//!
@@ -362,15 +362,54 @@ index 0000000000000000000000000000000000000000..ab239509b9a6c88c9025ff70f7b5d930
 +    }
 +}
 +
++/// The sectors of `found` that no kill during `step` explains. `before` is the
++/// disk without the step.
++fn unexplained(before: &[u8], step: &Step, found: &[u8]) -> Vec<u64> {
++    assert_eq!(before.len(), found.len());
++    let differ = |size: u64, fits: &dyn Fn(std::ops::Range<usize>) -> bool| -> Vec<u64> {
++        let units = (0..found.len() as u64 / size).filter(|unit| !fits((unit * size) as usize..((unit + 1) * size) as usize));
++        units.flat_map(|unit| unit * size / SECTOR..(unit + 1) * size / SECTOR).collect()
++    };
++    match step {
++        // A write can stop at any byte, and what is done need not be the first
++        // part of it. Where it does not go, both are the same.
++        Step::Write(..) => {
++            let mut after = before.to_vec();
++            model(&mut after, step);
++            differ(SECTOR, &|bytes| bytes.into_iter().all(|at| found[at] == before[at] || found[at] == after[at]))
++        }
++        // The engine gives back one range after the other. So some are done,
++        // at most one is under way, and none after it has begun. A block of
++        // that one is there or gone, and never a part of it.
++        Step::Discard(ranges) => {
++            let mut done = before.to_vec();
++            let mut best = differ(BLOCK, &|bytes| found[bytes.clone()] == done[bytes]);
++            for range in ranges {
++                let mut next = done.clone();
++                model(&mut next, &Step::Discard(vec![*range]));
++                let left = differ(BLOCK, &|bytes| found[bytes.clone()] == done[bytes.clone()] || found[bytes.clone()] == next[bytes]);
++                if left.len() < best.len() {
++                    best = left;
++                }
++                done = next;
++            }
++            best
++        }
++        Step::Read(..) | Step::Flush => differ(SECTOR, &|bytes| found[bytes.clone()] == before[bytes]),
++    }
++}
++
++/// Sectors that `wrong_after_a_kill` explains one by one. It lists the rest.
++const EXPLAINED: usize = 24;
++
 +/// What a kill left where it should not have: which steps there were, which of
-+/// them were answered, and where each wrong sector's bytes come from. `first`
-+/// is the disk before step 1, and the last of `steps` got no answer.
++/// them the child had reported, and where the wrong bytes may come from.
++/// `first` is the disk before step 1. The last of `steps` was not reported. The
++/// child may have finished it all the same, or not have begun.
 +///
-+/// None if the disk keeps the promise in the engine guide. Where the unanswered
-+/// step does not go, everything is as before it. Where it goes, each byte is as
-+/// before it or as after it: a kill can stop a write at any byte, and the parts
-+/// that are done need not be the first ones. Where there was nothing before,
-+/// that is zero. Data from another place never fits, and that is the point.
++/// None if `unexplained` finds nothing. This decides nothing itself. A source
++/// is a candidate: another place can hold the same bytes, and data that happens
++/// to be the old or the new one byte for byte is never seen here.
 +fn wrong_after_a_kill(first: &[u8], steps: &[Step], found: &[u8]) -> Option<String> {
 +    let of = |bytes: &[u8], sector: u64| bytes[(sector * SECTOR) as usize..][..SECTOR as usize].to_vec();
 +    let last = steps.len();
@@ -378,18 +417,12 @@ index 0000000000000000000000000000000000000000..ab239509b9a6c88c9025ff70f7b5d930
 +    let mut touched: Vec<Vec<u64>> = steps[..last - 1].iter().map(|step| model(&mut before, step)).collect();
 +    let mut after = before.clone();
 +    touched.push(model(&mut after, &steps[last - 1]));
-+    let wrong: Vec<u64> = (0..found.len() as u64 / SECTOR)
-+        .filter(|&sector| {
-+            let (is, before, after) = (of(found, sector), of(&before, sector), of(&after, sector));
-+            // Both are the same where the step does not go.
-+            !is.iter().zip(before.iter().zip(&after)).all(|(is, (before, after))| is == before || is == after)
-+        })
-+        .collect();
++    let wrong = unexplained(&before, &steps[last - 1], found);
 +    if wrong.is_empty() {
 +        return None;
 +    }
 +    // Every version that the wrong ones had, with the step it is from.
-+    let explained = &wrong[..wrong.len().min(24)];
++    let explained = &wrong[..wrong.len().min(EXPLAINED)];
 +    let mut versions: Vec<Vec<(usize, Vec<u8>)>> = explained.iter().map(|&sector| vec![(0, of(first, sector))]).collect();
 +    let mut disk = first.to_vec();
 +    for (n, step) in steps.iter().enumerate() {
@@ -400,18 +433,29 @@ index 0000000000000000000000000000000000000000..ab239509b9a6c88c9025ff70f7b5d930
 +            }
 +        }
 +    }
-+    let mut text = format!("{} of {last} steps were answered. These sectors are wrong: {wrong:?}\n", last - 1);
++    let mut text = format!("{} of {last} steps were reported. These sectors are wrong: {wrong:?}\n", last - 1);
 +    for (n, step) in steps.iter().enumerate().map(|(n, step)| (n + 1, step)) {
 +        if n + 8 > last || explained.iter().any(|sector| touched[n - 1].contains(sector)) {
-+            text += &format!("  step {n}{}: {}\n", if n == last { ", not answered" } else { "" }, step.text());
++            text += &format!("  step {n}{}: {}\n", if n == last { ", not reported" } else { "" }, step.text());
 +        }
 +    }
 +    let name = |n: usize| if n == 0 { "the start".into() } else { format!("step {n}") };
 +    for (sector, versions) in explained.iter().zip(&versions) {
 +        let is = of(found, *sector);
-+        text += &format!("  sector {sector}: ");
-+        if let Some((n, _)) = versions.iter().find(|(_, bytes)| *bytes == is) {
-+            text += &format!("OLD DATA, all of it as {} left it", name(*n));
++        // The first byte that is neither the old nor the new one here.
++        let (old, new) = (of(&before, *sector), of(&after, *sector));
++        let bad = (0..is.len()).find(|&at| is[at] != old[at] && is[at] != new[at]);
++        let shown = bad.unwrap_or(0) / 32 * 32;
++        text += &format!("  sector {sector}, ");
++        text += &match bad {
++            Some(at) => format!("byte {at} is the first that is neither old nor new"),
++            None => "each byte is old or new, and together they fit no kill".into(),
++        };
++        text += &format!(". From byte {shown}: {:02x?}\n    ", &is[shown..shown + 32]);
++        text += &if let Some((n, _)) = versions.iter().find(|(_, bytes)| *bytes == is) {
++            format!("OLD DATA: all of it may be as {} left it", name(*n))
++        } else if is.iter().all(|&byte| byte == is[0]) {
++            format!("ONE BYTE all over: {:02x}", is[0])
 +        } else {
 +            // One version up to some byte and another one from there.
 +            let parts = versions.iter().find_map(|(a, head)| {
@@ -419,21 +463,23 @@ index 0000000000000000000000000000000000000000..ab239509b9a6c88c9025ff70f7b5d930
 +                let rest = versions.iter().find(|(_, tail)| cut > 0 && is[cut..] == tail[cut..]);
 +                rest.map(|(b, _)| (cut, name(*a), name(*b)))
 +            });
-+            text += &match parts {
-+                Some((cut, a, b)) => format!("{cut} bytes as {a} left them, the rest as {b}"),
-+                None if is.iter().all(|&byte| byte == 0) => "ZEROS, which it never had".into(),
-+                None => match steps.iter().enumerate().find_map(|(n, step)| {
-+                    let Step::Write(at, bytes) = step else { return None };
-+                    let from = bytes.chunks_exact(SECTOR as usize).position(|bytes| *bytes == is[..])?;
-+                    Some((n + 1, at + from as u64))
-+                }) {
-+                    Some((n, at)) => format!("FROM ANOTHER PLACE, as step {n} wrote it to sector {at}"),
-+                    None => format!("UNKNOWN, no version it ever had: {:02x?} ...", &is[..32]),
-+                },
-+            };
-+        }
++            let place = |bytes: &[u8]| bytes.chunks_exact(SECTOR as usize).position(|bytes| *bytes == is[..]);
++            let written = steps.iter().enumerate().find_map(|(n, step)| match step {
++                Step::Write(at, bytes) => Some((n + 1, at + place(bytes)? as u64)),
++                _ => None,
++            });
++            match (parts, written, place(first)) {
++                (Some((cut, a, b)), ..) => format!("{cut} bytes may be as {a} left them, the rest as {b}"),
++                (_, Some((n, at)), _) => format!("FROM ANOTHER PLACE: maybe as step {n} wrote it to sector {at}"),
++                (.., Some(at)) => format!("FROM ANOTHER PLACE: maybe as the start had it in sector {at}"),
++                _ => "UNKNOWN: no whole sector of this round or of its start".into(),
++            }
++        };
 +        let from = versions.iter().map(|(n, _)| name(*n)).collect::<Vec<_>>().join(", ");
 +        text += &format!(". Its versions, newest first: {from}\n");
++    }
++    if wrong.len() > EXPLAINED {
++        text += &format!("  and {} more sectors, not explained here\n", wrong.len() - EXPLAINED);
 +    }
 +    Some(text)
 +}
@@ -456,23 +502,97 @@ index 0000000000000000000000000000000000000000..ab239509b9a6c88c9025ff70f7b5d930
 +    assert_eq!(with(1, &[7; 1024]), None);
 +    assert_eq!(with(2, &[7; 100]), None, "it stopped inside a sector");
 +    assert_eq!(with(1, &[[7; 100], [0; 100], [7; 100]].concat()), None, "and not in order");
-+    let kept = vec![Step::Write(1, vec![7; 512])];
-+    let mut zeros = first.clone();
-+    zeros[512..1024].fill(0);
-+    assert!(wrong_after_a_kill(&first, &kept, &zeros).unwrap().contains("sector 1: ZEROS"), "only where there was nothing");
++    let mut other = [7; 512];
++    other[300] = 9;
 +    for (sector, bytes, expected) in [
-+        (1, vec![3; 512], "sector 1: OLD DATA, all of it as step 1 left it"),
-+        (3, first[3 * 512..4 * 512].to_vec(), "sector 3: OLD DATA, all of it as the start left it"),
-+        (0, vec![3; 100], "sector 0: 100 bytes as step 1 left them, the rest as step 2"),
-+        (0, vec![7; 512], "sector 0: FROM ANOTHER PLACE, as step 4 wrote it to sector 1"),
-+        (2, [vec![7; 100], vec![9; 1], vec![7; 411]].concat(), "sector 2: UNKNOWN"),
-+        (2, vec![0xdb; 512], "sector 2: UNKNOWN"),
-+        (9, vec![0; 512], "sector 9: ZEROS"),
++        (1, vec![3; 512], "sector 1, byte 0 is the first that is neither old nor new"),
++        (1, vec![3; 512], "OLD DATA: all of it may be as step 1 left it"),
++        (3, first[3 * 512..4 * 512].to_vec(), "OLD DATA: all of it may be as the start left it"),
++        (0, vec![3; 100], "100 bytes may be as step 1 left them, the rest as step 2"),
++        (2, first[9 * 512..10 * 512].to_vec(), "FROM ANOTHER PLACE: maybe as the start had it in sector 9"),
++        (2, other.to_vec(), "sector 2, byte 300 is the first that is neither old nor new. From byte 288: [07, 07, 07, 07, 07, 07, 07, 07, 07, 07, 07, 07, 09,"),
++        (2, other.to_vec(), "UNKNOWN"),
++        (2, vec![0xdb; 512], "ONE BYTE all over: db"),
++        (9, vec![0; 512], "ONE BYTE all over: 00"),
 +    ] {
 +        let text = with(sector, &bytes).unwrap();
-+        assert!(text.contains(expected), "{text}");
-+        assert!(text.contains("3 of 4 steps were answered") && text.contains("step 4, not answered: write 1..3"), "{text}");
++        assert!(text.contains(expected), "{expected}: {text}");
++        assert!(text.contains("3 of 4 steps were reported") && text.contains("step 4, not reported: write 1..3"), "{text}");
 +    }
++
++    // Data of a place that this round gave back, in 32 sectors under a write.
++    let first = pattern(128 * SECTOR as usize);
++    let mut random = Random::new(7);
++    let data = random.bytes(32);
++    let steps = vec![Step::Write(64, data.clone()), Step::Discard(vec![(64, 32)]), Step::Discard(vec![(0, 32)]), Step::Write(0, vec![7; 32 * 512])];
++    let mut found = first.clone();
++    steps[..3].iter().for_each(|step| drop(model(&mut found, step)));
++    assert_eq!(wrong_after_a_kill(&first, &steps, &found), None);
++    found[..32 * 512].copy_from_slice(&data);
++    let text = wrong_after_a_kill(&first, &steps, &found).unwrap();
++    assert_eq!(text.matches("FROM ANOTHER PLACE: maybe as step 1 wrote it").count(), EXPLAINED, "{text}");
++    assert!(text.contains("and 8 more sectors, not explained here"), "{text}");
++}
++
++#[test]
++fn a_write_may_stop_anywhere_and_nothing_else_may() {
++    // Two sectors that were written apart, and one write over both.
++    let before = [[1; 512], [2; 512], [4; 512]].concat();
++    let write = Step::Write(0, [[5; 512], [6; 512]].concat());
++    let with = |changes: &[(usize, u8)]| {
++        let mut found = before.clone();
++        changes.iter().for_each(|&(at, byte)| found[at] = byte);
++        found
++    };
++    assert_eq!(unexplained(&before, &write, &with(&[])), []);
++    assert_eq!(unexplained(&before, &write, &with(&[(0, 5), (511, 5), (700, 6)])), []);
++    assert_eq!(unexplained(&before, &write, &with(&[(0, 6)])), [0], "the new data of another sector");
++    assert_eq!(unexplained(&before, &write, &with(&[(600, 0)])), [1], "zero, where neither was");
++    assert_eq!(unexplained(&before, &write, &with(&[(1024, 5)])), [2], "past its end");
++    for step in [Step::Flush, Step::Read(0, 3)] {
++        assert_eq!(unexplained(&before, &step, &with(&[(0, 5)])), [0]);
++    }
++}
++
++#[test]
++fn a_discard_gives_back_whole_blocks_and_one_range_after_the_other() {
++    let block = BLOCK as usize;
++    let before = pattern(8 * block);
++    // The first range has two whole blocks, 0 and 1. The second has 4 and 5,
++    // and sectors before and after them.
++    let discard = Step::Discard(vec![(0, 16), (31, 18)]);
++    let without = |blocks: &[usize]| {
++        let mut found = before.clone();
++        blocks.iter().for_each(|at| found[at * block..(at + 1) * block].fill(0));
++        found
++    };
++    for fits in [&[][..], &[0], &[1], &[0, 1], &[0, 1, 4], &[0, 1, 5], &[0, 1, 4, 5]] {
++        assert_eq!(unexplained(&before, &discard, &without(fits)), [], "{fits:?}");
++    }
++    assert_eq!(unexplained(&before, &discard, &without(&[4])), (32..40).collect::<Vec<_>>(), "the second range before the first");
++    assert_eq!(unexplained(&before, &discard, &without(&[0, 5])).len(), 8, "or before the end of the first");
++    assert_eq!(unexplained(&before, &discard, &without(&[0, 1, 3])), (24..32).collect::<Vec<_>>(), "a block that is only partly in it");
++    let mut byte = before.clone();
++    byte[17] = 0;
++    assert_eq!(unexplained(&before, &discard, &byte), (0..8).collect::<Vec<_>>(), "one byte of a block");
++    let mut sector = without(&[0, 1]);
++    sector[4 * block..4 * block + 512].fill(0);
++    assert_eq!(unexplained(&before, &discard, &sector), (32..40).collect::<Vec<_>>(), "one sector of a block");
++}
++
++/// The case that the review found: seed 100 begins with a flush and a discard,
++/// and one byte in its second range was zero.
++#[test]
++fn one_byte_of_a_later_range_is_no_kill() {
++    let first = pattern(4 << 20);
++    let mut random = Random::new(100);
++    let steps: Vec<Step> = std::iter::from_fn(|| Some(next(&mut random, 8192))).flatten().take(2).collect();
++    assert!(matches!(steps[..], [Step::Flush, Step::Discard(_)]));
++    let mut found = first.clone();
++    assert_eq!(wrong_after_a_kill(&first, &steps, &found), None);
++    assert_ne!(std::mem::replace(&mut found[5400 * 512 + 17], 0), 0);
++    let text = wrong_after_a_kill(&first, &steps, &found).unwrap();
++    assert!(text.contains("sector 5400") && text.contains("together they fit no kill"), "{text}");
 +}
 +
 +/// The next step that the child says is done. A last line without its end is
@@ -496,9 +616,10 @@ index 0000000000000000000000000000000000000000..ab239509b9a6c88c9025ff70f7b5d930
 +    }
 +}
 +
-+/// Every request that got its answer is there after the process was killed,
-+/// also without a flush. This is about the engine and the kernel: it passes
-+/// with flushes that do nothing.
++/// Every request that the child reported is there after it was killed, also
++/// without a flush. It reports each one after its answer, so a kill in between
++/// leaves a request that is answered and counts as the one under way. This is
++/// about the engine and the kernel: it passes with flushes that do nothing.
 +#[test]
 +fn a_killed_process_leaves_every_answered_request() {
 +    let _timed = timed("the kills");
@@ -525,7 +646,7 @@ index 0000000000000000000000000000000000000000..ab239509b9a6c88c9025ff70f7b5d930
 +        child.wait().unwrap();
 +
 +        // All of what it reported counts. It may have been in the middle of
-+        // one more step, which `wrong_after_a_kill` allows for.
++        // one more step, or done with it, which `unexplained` allows for.
 +        let mut random = Random::new(seed);
 +        let steps = std::iter::from_fn(|| Some(next(&mut random, sectors))).flatten();
 +        let steps: Vec<Step> = steps.take(answered as usize + 1).collect();
