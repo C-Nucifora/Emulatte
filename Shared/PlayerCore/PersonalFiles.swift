@@ -34,7 +34,10 @@
     package func protect(_ url: URL) {
       let parent = url.deletingLastPathComponent().resolvingSymlinksInPath()
       var target = parent.appending(component: url.lastPathComponent)
-      guard managed(target), let defaults = UserDefaults(suiteName: PlayerPaths.identifier) else { return }
+      guard managed(target) else { return }
+      let preferences = Bundle.main.bundleIdentifier == PlayerPaths.identifier
+        ? UserDefaults.standard : UserDefaults(suiteName: PlayerPaths.identifier)
+      guard let defaults = preferences else { return }
       defaults.set(true, forKey: "saved." + Self.exclusion(target))
       while managed(target) {
         defaults.set(true, forKey: "containsSaved." + Self.exclusion(target))
