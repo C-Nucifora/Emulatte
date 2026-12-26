@@ -518,6 +518,21 @@ final class A11yTreeTest {
             check(!ids.isSecret(view(1)));
             A11yEditor.current().finish();
         });
+        test("keyboard: a single rejection after idle leaves the next field readable", () -> {
+            A11yIds ids = new A11yIds();
+            A11ySchedule schedule = new A11ySchedule(0);
+            A11yEditor.start(7, 0x81);
+            A11yRead read = schedule.begin(7, 4500);
+            A11yEditor.start(7, 1);
+            check(!read.accept(schedule, A11ySchedule.Work.READ, ids, 4500));
+            A11yNode email = text(2, "email");
+            email.editable = email.focused = true;
+            A11yRead retry = schedule.begin(7, 4600);
+            String body = A11yJson.body(retry.build(List.of(window(email)), ids, false));
+            check(body.contains("email") && !email.isSecret());
+            check(retry.accept(schedule, A11ySchedule.Work.READ, ids, 4600));
+            A11yEditor.current().finish();
+        });
         test("keyboard: a changing editor cannot starve other controls", () -> {
             A11yIds ids = new A11yIds();
             A11ySchedule schedule = new A11ySchedule(0);
@@ -538,11 +553,12 @@ final class A11yTreeTest {
                     String body = A11yJson.body(snapshot);
                     check(!body.contains("secret") && body.contains("Continue"));
                     check(!ids.isSecret(view(1)));
+                    equal((accepted + 1) * 1100, now);
                     accepted++;
                 }
                 schedule.finished(now);
             }
-            equal(5, accepted);
+            equal(4, accepted);
             A11yEditor.current().finish();
             check(schedule.begin(7, 5100).current());
         });
