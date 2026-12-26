@@ -24,6 +24,7 @@ If you see **Couldn't save the file from Android**, read the message below it. I
 | What you see | What to try |
 | --- | --- |
 | **Emulatte couldn't check the available space here. Android didn't report the file size.** | Choose another location for the file. |
+| **The file is larger than the `<size>` this disk has room for. Free up space or choose another disk.** | The size shown is the limit for this transfer. [Make room on your Mac](Storage.md#when-the-mac-disk-is-full), then try again. |
 | **The file is larger than Android reported. Emulatte couldn't check the available space here.** | Save to another location where Emulatte can check the free space. |
 | **There isn't enough space available on this disk.** | [Free up space](Storage.md#when-the-mac-disk-is-full) or choose another disk, then try again. |
 | **Emulatte couldn't delete an unfinished file** | In Finder, open the folder in the alert. Press Command-Shift-Period if the file is hidden. Move only the file named in the alert to the Trash. |

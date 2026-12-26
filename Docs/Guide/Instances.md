@@ -26,6 +26,8 @@ If an old instance can't open, use **Manage Instances**. Click **Show in Finder*
 
 If any launchers or saved window positions stay behind, Emulatte tries to move them to the Trash again when you open or quit Emulatte.
 
-If Emulatte says it couldn't tell which launchers to remove, the instance is already in the Trash. You can also see this warning if checking the launcher folder takes longer than 5 seconds. In Finder, press Shift-Command-G and review the launchers in `~/Applications/Emulatte/`. Keep the ones that belong to other instances.
+If Emulatte says it couldn't tell which launchers to remove, the instance is already in the Trash. You can also see this warning if checking the launcher folder takes longer than 5 seconds. In Finder, press Shift-Command-G and review the launchers in `~/Applications/Emulatte/`.
+
+Open a launcher to check it. If the app opens or Emulatte asks to switch instances, keep the launcher. Choose **Move to Trash** only when the alert says "Its Android instance was removed or set aside. You can move this launcher to the Trash."
 
 [Check storage](Storage.md) · [Remove Emulatte](Remove.md) · [User guide](README.md)
