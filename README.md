@@ -28,7 +28,7 @@ The guest is 64-bit only, so apps that ship only 32-bit native code do not run.
 
 The release engine also booted two Android 17 images signed with test keys. On the same M3 Pro, five starts with software rendering covered an [update, a manual rollback, confirmation and a restart](Tools/Engine/README.md#test-status). An ad hoc Mac bundle supplied the engine and GPU renderer for two more starts. Android Settings drew on its own display, resized and reopened on a new display. All seven starts reported verified boot. These checks ran from the command line. Starting the release engine from the packaged app's windows still needs testing.
 
-On 26 December 2026 we ran a development image headless from the command line with `avo-vmm-dev` on the same M3 Pro. An Android app could reach the Mac's LAN address over TCP only with `--allow-local-network`. The Mac's `127.0.0.1` stayed closed and public internet addresses answered either way. Without `--return-free-space`, Android reported about 11 MiB of free blocks and about 0.5 GiB after `sm fstrim`. The Mac got none back. In one run with the flag, the data disk's allocation on the Mac fell from about 700 MiB to 184 MiB. The data we kept was intact. The Mac app passes `--return-free-space` only when the engine lists `return-free-space` and the instance has `returnFreeSpace` turned on. The setting is off by default. The app has no switch for it. A PIN lock blocked clipboard reads and log collection until unlock. Status queries still worked. The guest refused a second log request during the cooldown. We didn't test the full one-minute and six-minute waits.
+On 26 December 2026 we ran a development image headless from the command line with `avo-vmm-dev` on the same M3 Pro. An Android app could reach the Mac's LAN address over TCP only with `--allow-local-network`. The Mac's `127.0.0.1` stayed closed and public internet addresses answered either way. Without `--return-free-space`, Android reported about 11 MiB of free blocks and about 0.5 GiB after `sm fstrim`. The Mac got none back. In an earlier run with the flag, the data disk's allocation on the Mac fell from about 700 MiB to 184 MiB. The data we kept was intact. The Mac app passes `--return-free-space` only when the engine lists `return-free-space` and the instance has `returnFreeSpace` turned on. The setting is off by default. The app has no switch for it. A PIN lock blocked clipboard reads and log collection until unlock. Status queries still worked. The guest refused a second log request during the cooldown. We didn't test the full one-minute and six-minute waits.
 
 ### 26 December 2026 on a Mac
 
@@ -49,6 +49,20 @@ The hosted tests use a simulated guest. These checks still need a Mac running a 
 - VoiceOver
 - Downloading the Android image on first run
 - Game controls
+
+### Lab runs on 26 December 2026
+
+Two lab sessions used the developer engine and an Android guest on an M3 Pro with 36 GB of memory and macOS 27.0.1. With the engine built from `f4ca07f8`, the [device suite](Tests/Acceptance/README.md#run-the-device-suite) ran twice. Each run passed 103 checks, skipped 72 and failed none.
+
+All eight apps installed, started, drew a picture and stayed alive for 30 seconds. They were Fossify Calculator, Markor, Binary Eye, Open Camera, Puzzles, App Manager, Cromite and SuperTuxKart. Open Camera stopped at the camera permission prompt. App Manager used a split install. Cromite showed `about:blank` after setup. SuperTuxKart reached the control selector. Its picture changed 93 times in the first 20 seconds. We didn't measure the frame rate.
+
+We saw no crashes, "app not responding" messages, renderer errors or audio errors. Nobody listened to the sound.
+
+Two engines ran side by side with separate runtime folders, adb servers and GPU caches. We saw no interference. We didn't try three.
+
+The [disk test](Tools/Engine/README.md#free-disk-space) failed its baseline check on a quota file before it could measure disk space returned to the Mac. The capture diagnostic failed before its first frame.
+
+In a separate [memory test](Tests/Lab/README.md#memory-results-on-26-december-2026), the engine's median idle footprint was 5,262 MiB with memory return off and 5,201 MiB with it on. Both boots shared the Mac's file cache. One run on one Mac can't tell us what a second guest would cost.
 
 ## What you need
 

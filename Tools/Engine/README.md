@@ -816,7 +816,9 @@ This is a 2 GiB test guest with the Android 17 kernel on an M3 Pro. It uses 1,20
 | 30 seconds after freeing it | 1,489 MiB | 307 MiB |
 | Time to use 1,200 MiB again | 0.12 s | 0.67 to 0.74 s |
 
-The last row is the price. Memory that went back has to come from the Mac again, and this Mac was short of memory at the time. Memory that Android holds as file cache is not free, and stays. Android 17 has not run with the flag yet.
+The last row is the price. Memory that went back has to come from the Mac again, and this Mac was short of memory at the time. Memory that Android holds as file cache is not free, and stays.
+
+On 26 December 2026 a separate [Android 17 lab run](../../Tests/Lab/README.md#memory-results-on-26-december-2026) on an M3 Pro recorded a median idle footprint of 5,262 MiB with the flag off and 5,201 MiB with it on. The two boots shared the Mac's file cache. This single run can't predict the cost of a second guest.
 
 The footprint of the engine, which Activity Monitor shows as its memory, can be larger than what it uses. macOS counts a page twice when both the guest and the engine have touched it, as with data read from the disk. In a test, 512 MiB of guest memory that the process then read counted as 1,026 MiB.
 
@@ -836,7 +838,9 @@ With the flag, the engine punches holes in `userdata.img` where Android says tha
 
 This is not a way to erase data safely.
 
-Android has run with the flag once, on one Mac. The engine punched about 522 MiB, `userdata.img` went from 701 to 184 MiB, and the files that were checked were intact. Nobody has cut the power, run it for long or checked the file system afterwards. The flag stays off by default until that is done.
+In an earlier Android run on one Mac, the engine punched about 522 MiB with the flag on. The allocation for `userdata.img` went from 701 to 184 MiB, and the files that were checked were intact.
+
+The disk test on 26 December 2026 failed at the baseline. The file system checker hit an assertion on a quota file. The test gave no measurement of space returned to the Mac. Nobody has cut the power, run it for long or checked the file system after a successful test. The flag stays off by default until that is done.
 
 The engine's tests punch real holes on APFS. They compare random requests with a model, also on a clone. They kill the process at random moments and check that every request that had its answer is there, flushed or not. That shows what a crash of the engine leaves behind. macOS keeps it in memory, so it doesn't show that a flush reaches the drive or what a power cut leaves. The tests need `TMPDIR` on APFS and fail elsewhere. One mounts a small exFAT disk image and gives each `hdiutil` call at most 60 seconds.
 
@@ -1013,7 +1017,7 @@ The engine's own tests pass for both engines, with 335 passed and 5 ignored for 
 
 Before verified boot, both engines booted stock and remixed Android 17 images on an M3 Pro. The release engine now refuses those images. Device tests covered the features of patches 0001 to 0018. Patches 0027 and 0028 ran on a guest as separate changes. A second start of a remixed instance opened its data without an image folder. Current [Android images](../../Android/Image/README.md#boot-milestones) include the four init actions. Older images can boot without sending milestones.
 
-An ARM64 Linux diagnostic booted the Android 17 r2 4 KiB kernel, version 6.18.32, with a test init program. On an M3 Pro it exchanged requests over virtio-vsock and registered keyboard, touch and controller events. Three KMS displays produced distinct red, green and blue pixels in the host frame rings with gfxstream. The surviving displays retained the expected colours after a resize and unplug. This exercises the display transport. Games still need testing.
+An ARM64 Linux diagnostic booted the Android 17 r2 4 KiB kernel, version 6.18.32, with a test init program. On an M3 Pro it exchanged requests over virtio-vsock and registered keyboard, touch and controller events. Three KMS displays produced distinct red, green and blue pixels in the host frame rings with gfxstream. The surviving displays retained the expected colours after a resize and unplug. This exercises the display transport. In a separate [Android run](../../README.md#lab-runs-on-26-december-2026), SuperTuxKart reached its control selector. That run did not measure frame rate.
 
 The same kernel ran patches 0015 and 0017 with its own `virtio-media` and `virtio_balloon` drivers. The test program made the camera provider's calls and found the right direction on both cameras. For memory, three threads took and freed up to 300 MiB each for a minute while 9.9 GiB went back to the Mac. All pages held what was written, and all new ones were zero. [check.py](../../Tests/KernelGuest/README.md#check-the-engine) repeats both checks. It also starts, reopens, damages and repairs an instance, and checks the milestones.
 
