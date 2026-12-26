@@ -640,7 +640,7 @@ The Mac filters the log before preview and writes those same bytes to `android.l
 
 The picker and the Mac's save panel have no deadline. The temporary activity moves to the back after selection, keeps the read grant and finishes when the connection ends. A lost connection can end the stream without a final frame. Keep the output only after a zero length and `ok: true`.
 
-The reply in step 3 also has `size` if the app that supplies the file gave one. That app can leave it out or get it wrong. `limit` is the most bytes the Mac will take: the free space on the destination disk less 2 GiB, or half of the free space if that is more. The guest stops at a chunk boundary and reports an error rather than go past it. The Mac counts the bytes too. Without `limit`, the guest sends the whole file.
+The reply in step 3 also has `size` if the app that supplies the file gave one. That app can leave it out or get it wrong. `limit` is the most bytes the Mac will take: the free space on the destination disk less 2 GiB, or half of the free space if that is more. If the Mac can't read the free space, it leaves `limit` out and takes at most `size`. If there is no `size` either, it closes the connection. The guest stops at a chunk boundary and reports an error rather than go past it. The Mac counts the bytes too. Without `limit`, the guest sends the whole file.
 
 The app that supplies the file can stall any call into it. The guest makes those calls on a separate thread and checks the connection twice a second, so a cancelled export releases its connection and read grant even if the app never answers. The separate thread ends when the app answers or dies.
 

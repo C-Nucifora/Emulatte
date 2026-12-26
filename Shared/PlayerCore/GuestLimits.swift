@@ -25,6 +25,8 @@ enum GuestLimits {
 
   /// Disk space that a file from Android leaves free, if the disk has that much.
   static let reservedDiskBytes: Int64 = 2 << 30
+  /// If the free space is unknown, the size that Android gives is the limit. Without one, the
+  /// file is refused.
   static func receivedBytes(free: Int64) -> Int64 { max(free / 2, free - reservedDiskBytes) }
 
   // MARK: Notifications
