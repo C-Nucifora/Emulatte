@@ -455,6 +455,70 @@ extension RecoveredSettingsTests {
   }
 
   @Test(arguments: [true, false])
+  func aFullFolderKeepsTwoCopiesWhenPossible(onlySingletons: Bool) throws {
+    let files = FileManager.default
+    let root = files.temporaryDirectory.appending(component: UUID().uuidString)
+    defer { try? files.removeItem(at: root) }
+    let folder = RecoveredSettings.folder(in: root)
+    try PlayerPaths.privateDirectory(root)
+    try PlayerPaths.privateDirectory(folder)
+    var old: [URL] = []
+    // Either 128 singletons or 100 singletons and 14 older pairs.
+    var key = ""
+    for i in 0..<RecoveredSettings.fileCount {
+      if onlySingletons || i < 100 || i.isMultiple(of: 2) {
+        key = "accessibilitySharing.attached." + UUID().uuidString
+      }
+      let url = folder.appending(component: key + "-" + String(repeating: "0", count: 61)
+        + String(format: "%03d", i) + ".json")
+      try Data([1]).write(to: url)
+      try files.setAttributes([.posixPermissions: 0o600, .modificationDate: Date(timeIntervalSince1970: Double(i))],
+                              ofItemAtPath: url.path)
+      old.append(url)
+    }
+    func save(_ byte: UInt8) throws -> URL {
+      try #require(RecoveredSettings.preserve(
+        Data([byte]), record: "runtimeConfiguration", message: "", support: root))
+    }
+    let first = try save(2)
+    let second = try save(3)
+    #expect(try Data(contentsOf: second) == Data([3]))
+    #expect(files.fileExists(atPath: first.path) == !onlySingletons)
+    let lost = old.filter { !files.fileExists(atPath: $0.path) }
+    #expect(lost == (onlySingletons ? [old[0]] : [old[100], old[102]]))
+    #expect(try files.contentsOfDirectory(atPath: folder.path).count == RecoveredSettings.fileCount)
+  }
+
+  @Test func bytePressureSkipsLargeFilesAndPrefersSurplusCopies() throws {
+    let files = FileManager.default
+    let root = files.temporaryDirectory.appending(component: UUID().uuidString)
+    defer { try? files.removeItem(at: root) }
+    // Distinct dates after ctime keep the free large file first even on a coarse clock.
+    let base = Date.now.addingTimeInterval(60)
+    func save(_ record: String, _ byte: UInt8, size: Int) throws -> URL {
+      let url = try #require(RecoveredSettings.preserve(
+        Data([byte]), record: record, message: "", support: root))
+      let handle = try FileHandle(forWritingTo: url)
+      try handle.truncate(atOffset: UInt64(size))
+      try handle.close()
+      try files.setAttributes([.modificationDate: base.addingTimeInterval(Double(byte))],
+                              ofItemAtPath: url.path)
+      return url
+    }
+    let limit = RecoveredSettings.valueBytes
+    let key = "runtimeConfiguration"
+    let large = try save(key, 1, size: limit + 1)
+    let single = try save("launcherApps", 2, size: limit)
+    let oldest = try save(key, 3, size: limit)
+    let newer = try save(key, 4, size: limit)
+    let pair = try save("testRuntimeConfiguration", 5, size: limit)
+    let fresh = try #require(RecoveredSettings.preserve(
+      Data([6]), record: "testRuntimeConfiguration", message: "", support: root))
+    #expect(!files.fileExists(atPath: oldest.path))
+    for kept in [large, single, newer, pair, fresh] { #expect(files.fileExists(atPath: kept.path)) }
+  }
+
+  @Test(arguments: [true, false])
   func aNewlyMovedRecordSurvivesTheNextRotation(metadataFailure: Bool) throws {
     let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
     let files = FileManager.default

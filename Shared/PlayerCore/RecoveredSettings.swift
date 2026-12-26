@@ -268,7 +268,7 @@ package enum RecoveredSettings {
         guard !record.contains("/"), !record.utf8.contains(0), owns(target.lastPathComponent) else {
           throw CocoaError(.fileWriteInvalidFileName)
         }
-        let previous = try copies(in: directory, record: record)
+        let previous = try copies(in: directory)
         let parent = file.deletingLastPathComponent()
         var folder = stat()
         guard lstat(parent.path, &folder) == 0, folder.st_mode & S_IFMT == S_IFDIR else {
@@ -310,7 +310,7 @@ package enum RecoveredSettings {
         } catch {
           warning = " Emulatte couldn’t update the copy’s date or permissions. Check the copy in Finder."
         }
-        prune(previous, adding: 0)
+        prune(previous, record: record, adding: 0)
         return target
       }
       report(moveMessage(for: file) + warning + keepCopy, at: moved, record: record, support: support)
@@ -369,7 +369,7 @@ package enum RecoveredSettings {
       // from the same tick. Otherwise the modification date breaks ties.
       return (later.0, later.1, info.st_size > valueBytes ? 1 : 0, m.0, m.1)
     }
-    let sameSetting: Bool
+    let record: String
 
     // Large preferences and renamed records count as files only.
     var bytes: Int { info.st_size > valueBytes ? 0 : Int(info.st_size) }
@@ -381,7 +381,7 @@ package enum RecoveredSettings {
     }
   }
 
-  private static func copies(in directory: URL, record: String) throws -> [Copy] {
+  private static func copies(in directory: URL) throws -> [Copy] {
     let files = FileManager.default
     let entries = try files.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
     // A crash between link and unlink can leave two names for one completed copy.
@@ -394,26 +394,37 @@ package enum RecoveredSettings {
     }
     return entries.compactMap { url -> Copy? in
       let name = url.lastPathComponent
-      guard !name.hasPrefix("."), let info = managed(url) else { return nil }
-      return Copy(url: url, info: info, sameSetting: name.hasPrefix(record + "-"))
-    }.sorted {
-      if $0.sameSetting != $1.sameSetting { return $0.sameSetting }
-      return $0.rotationOrder < $1.rotationOrder
-    }
+      guard !name.hasPrefix("."), let info = managed(url),
+        let separator = name.lastIndex(of: "-") else { return nil }
+      return Copy(url: url, info: info, record: String(name[..<separator]))
+    }.sorted { $0.rotationOrder < $1.rotationOrder }
   }
 
-  /// Publish first. A locked old copy must never invalidate a successful save.
-  private static func prune(_ previous: [Copy], adding bytes: Int) {
-    var same = previous.filter(\.sameSetting).count + 1
+  /// The new copy counts toward the budgets but is never a deletion candidate.
+  private static func prune(_ previous: [Copy], record: String, adding bytes: Int) {
+    var counts = [record: 1]
+    for copy in previous { counts[copy.record, default: 0] += 1 }
     var count = previous.count + 1
     var total = previous.reduce(bytes) { $0 + $1.bytes }
-    for copy in previous {
-      guard (copy.sameSetting && same > 4) || count > fileCount || total > folderBytes else { break }
-      if count <= fileCount, same <= 4, copy.bytes == 0 { continue }
-      if copy.remove() {
-        if copy.sameSetting { same -= 1 }
-        count -= 1
-        total -= copy.bytes
+    var attempted: Set<URL> = []
+    func remove(_ copy: Copy) {
+      guard attempted.insert(copy.url).inserted, copy.remove() else { return }
+      counts[copy.record, default: 0] -= 1
+      count -= 1
+      total -= copy.bytes
+    }
+    for copy in previous where copy.record == record {
+      guard counts[record, default: 0] > 4 else { break }
+      remove(copy)
+    }
+
+    // Two copies per setting is a goal, not a guarantee. 65 × 2 is 130 files,
+    // and 3 × 2 × 64 MiB is 384 MiB. Give up singletons last.
+    for floor in [2, 1, 0] {
+      for copy in previous {
+        guard count > fileCount || total > folderBytes else { return }
+        if count <= fileCount && copy.bytes == 0 { continue }
+        if counts[copy.record, default: 0] > floor { remove(copy) }
       }
     }
   }
@@ -448,8 +459,8 @@ package enum RecoveredSettings {
     guard !record.contains("/"), !record.utf8.contains(0), owns(url.lastPathComponent) else {
       throw CocoaError(.fileWriteInvalidFileName)
     }
-    let previous = try copies(in: directory, record: record)
-    for old in previous where old.sameSetting && old.url.pathExtension == suffix
+    let previous = try copies(in: directory)
+    for old in previous where old.record == record && old.url.pathExtension == suffix
       && old.info.st_size == data.count {
       if (try? matches(old.url, data: data)) == true { return (old.url, false) }
     }
@@ -468,7 +479,7 @@ package enum RecoveredSettings {
     try handle.close()
     guard try matches(temporary, data: data) else { throw RecoveryError.verification }
     guard link(temporary.path, url.path) == 0 else { throw fileError() }
-    prune(previous, adding: data.count > valueBytes ? 0 : data.count)
+    prune(previous, record: record, adding: data.count > valueBytes ? 0 : data.count)
     return (url, true)
   }
 }
