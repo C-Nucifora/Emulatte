@@ -469,27 +469,25 @@ public struct InstanceStore: Sendable {
     }
   }
 
-  /// Also used for the whole-library check and for folders set aside by recovery.
-  func withRemovalLocks<T>(_ entry: InstanceEntry, perform: () throws -> T) throws -> T {
-    guard isEntry(entry.folder), entry.stillPresent() else {
-      throw PlayerError("This Android instance changed. Try again.")
-    }
-    let manager = try SessionLock(support: support, shared: true)
+  func checkIdleForRemoval(_ entry: InstanceEntry, holding manager: SessionLock) throws {
+    try manager.requireExclusive(in: support)
+    try checkRemovalTarget(entry)
     let lock = try InstanceLock(folder: entry.folder)
-    defer { withExtendedLifetime((manager, lock)) {} }
-    guard entry.stillPresent() else { throw PlayerError("This Android instance changed. Try again.") }
+    defer { withExtendedLifetime(lock) {} }
+    try checkRemovalTarget(entry)
     try Self.requireIdleEngine(in: entry.folder, forRemoval: true)
-    return try perform()
   }
 
   @discardableResult
   func remove(
     _ entry: InstanceEntry, state: () throws -> InstanceState, confirmed: InstanceState? = nil,
-    defaults: UserDefaults = .standard, move: (URL) throws -> URL? = Self.trash
+    holding libraryLock: SessionLock? = nil, defaults: UserDefaults = .standard,
+    move: (URL) throws -> URL? = Self.trash
   ) throws -> URL? {
     try checkRemovalTarget(entry)
     // Serialize removals of dated copies so the last one clears preferences.
-    let manager = try SessionLock(support: support, shared: entry.setAside == nil)
+    try libraryLock?.requireExclusive(in: support)
+    let manager = try libraryLock ?? SessionLock(support: support, shared: entry.setAside == nil)
     let lock = try InstanceLock(folder: entry.folder)
     defer { withExtendedLifetime((manager, lock)) {} }
     let current = try state()
