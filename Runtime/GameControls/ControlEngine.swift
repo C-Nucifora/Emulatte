@@ -121,11 +121,11 @@ public struct ControlEngine: Sendable {
     return output
   }
 
-  /// Takes one input. Timers due by `time` run first.
+  /// Takes one input. Cancellation takes priority over due timers.
   public mutating func handle(_ input: GameInput, at time: TimeInterval) -> EngineResponse {
     output = []
     if time.isFinite { now = max(now, time) }
-    advance()
+    if input != .focusLost { advance() }
     let consumed = apply(input)
     return EngineResponse(updates: output, consumed: consumed, motion: motion.sample(at: now))
   }
@@ -305,7 +305,9 @@ public struct ControlEngine: Sendable {
     case .swipe(let body):
       if !wasHeld { play(steps(for: body), on: index) }
     case .macro(let body):
-      if !wasHeld { play(body.steps, on: index) }
+      if !wasHeld {
+        play(body.steps, on: index, count: body.repeatCount, speed: body.speed)
+      }
     case .pinchRotate(let body): updatePinch(index, body)
     }
     return true
@@ -354,7 +356,8 @@ public struct ControlEngine: Sendable {
       play([.tap(at: body.at, duration: Self.momentaryTap)], on: index)
     case .toggle(let body): flip(index, at: body.at)
     case .swipe(let body): play(steps(for: body), on: index)
-    case .macro(let body): play(body.steps, on: index)
+    case .macro(let body):
+      play(body.steps, on: index, count: body.repeatCount, speed: body.speed)
     case .mouseLook: setCapture(!isMouseLookCaptured)
     case .shake(let body): motion.shake(body, at: now)
     case .joystick, .pinchRotate, .tilt: break

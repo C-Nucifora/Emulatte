@@ -100,6 +100,52 @@ struct SwipeTests {
     #expect(!rig.engine.needsTicks)
   }
 
+  @Test(arguments: MacroSpeed.allCases)
+  func scalesEveryStepAndRestartsAtTheFirst(_ speed: MacroSpeed) throws {
+    var control = macro
+    guard case .macro(var body) = control.kind else { return }
+    body.repeatCount = 2
+    body.speed = speed
+    body.bindings = [.scroll(.up)]
+    control.kind = .macro(body)
+    var rig = try Rig([control])
+    let unit = 0.1 / speed.rawValue
+    #expect(rig.send(.scroll(dx: 0, dy: 1)).phases == [.down])
+    for run in 0..<2 {
+      let start = Double(run) * 4 * unit
+      #expect(rig.tick(start + 0.99 * unit).isEmpty)
+      #expect(rig.tick(start + unit).phases == [.up])
+      #expect(rig.tick(start + 2.99 * unit).isEmpty)
+      #expect(rig.tick(start + 3 * unit).phases == [.down])
+      #expect(rig.tick(start + 3.5 * unit).events == [.move(500, 250)])
+      let end = rig.tick(start + 4 * unit)
+      #expect(end.phases == (run == 0 ? [.move, .up, .down] : [.move, .up]))
+    }
+    #expect(!rig.engine.needsTicks)
+  }
+
+  @Test func maximumCountEndsWithoutAnotherPress() throws {
+    let body = MacroControl(
+      bindings: [.controller(.y)], steps: [.tap(at: point(0, 0), duration: 0.01)],
+      repeatCount: 999, speed: .quadruple)
+    var rig = try Rig([Control(id: "a", label: "Tap", kind: .macro(body))])
+    var events = rig.send(.controller(ControllerState(buttons: [.y])))
+    for i in 1...999 { events += rig.tick(Double(i) * 0.01) }
+    #expect(events.filter { $0.phase == .down }.count == 999)
+    #expect(events.filter { $0.phase == .up }.count == 999)
+    #expect(!rig.engine.needsTicks)
+  }
+
+  @Test func focusLossWinsOverADueRepeat() throws {
+    let body = MacroControl(
+      bindings: [.key(Keys.r)], steps: [.wait(duration: 0), .tap(at: point(0, 0), duration: 1)],
+      repeatCount: 2)
+    var rig = try Rig([Control(id: "a", label: "Tap", kind: .macro(body))])
+    rig.send(.keyDown(Keys.r))
+    #expect(rig.send(.focusLost, at: 1).isEmpty)
+    #expect(!rig.engine.needsTicks)
+  }
+
   @Test func lateTickDoesNotSkipSteps() throws {
     var rig = try Rig([macro])
     rig.send(.controller(ControllerState(buttons: [.y])), at: 0)

@@ -109,6 +109,22 @@ public final class ControlsSession {
   public var isPointerCaptured: Bool { engine.isMouseLookCaptured || engine.mouseTiltIndex != nil }
   /// Whether anything moves with time alone, so `tick` is due each refresh.
   public var needsTicks: Bool { engine.needsTicks }
+
+  public struct MacroProgress: Equatable, Sendable {
+    public let label: String
+    /// Runs after the current one, including any queued press.
+    public let repeatsLeft: Int
+  }
+
+  public var repeatingMacros: [MacroProgress] {
+    engine.states.indices.compactMap { index in
+      guard let play = engine.states[index].playback, play.runCount > 1 else { return nil }
+      let label = profile.controls[index].label
+      return MacroProgress(
+        label: label.isEmpty ? "Macro" : label,
+        repeatsLeft: play.repeatsLeft + (play.runsAgain ? play.runCount : 0))
+    }
+  }
   /// Fingers the controls have down.
   public var contactCount: Int { engine.contactCount }
   /// Whether a controller drives the game, and so must not also reach the guest.
