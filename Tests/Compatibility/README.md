@@ -1,18 +1,18 @@
 # Android compatibility corpus
 
-This directory holds a pinned set of 126 open-source Android apps and games (6.17 GiB total across all packages) for repeatable compatibility and performance checks on Emulatte. Each entry in [apps.json](apps.json) pins one release URL, its exact byte size, SHA-256 digest, package metadata, native ABI status, detected engine and graphics API, APK-declared requirements, a short smoke test, and first-minute playtest steps for games.
+This directory holds a pinned set of 125 open-source Android apps and games (6.20 GiB total across all packages and expansion files) for repeatable compatibility and performance checks on Emulatte. Each entry in [apps.json](apps.json) pins one release URL, its exact byte size, SHA-256 digest, package metadata, native ABI status, detected engine and graphics API, APK-declared requirements, a short smoke test, and first-minute playtest steps for games.
 
 Emulatte runs one ARM64 AOSP 17 guest without Google services. Every entry ships either `arm64-v8a` native libraries or pure Java and Kotlin bytecode. No 32-bit-only native packages are included.
 
 ## Licence position
 
-Every package in this set is free and open-source software whose licence permits redistribution and automated download. URLs point only to each project's own GitHub releases, official download server, or F-Droid. Nothing comes from Google Play, APK mirror sites, or proprietary vendors.
+This corpus records where to fetch each package and its SHA-256 hash. Emulatte never redistributes binary packages. Every app's source code is open source under the SPDX licence recorded in its `license` field in [apps.json](apps.json), while bundled assets or third-party runtimes (such as artwork, audio, fonts, or the Unity, Unreal Engine, and GameMaker runtimes) can carry separate terms recorded in `asset_or_runtime_terms`.
 
-Binary packages stay out of this repository. `fetch.py` downloads them on demand into a cache directory you provide outside the checkout.
+URLs point only to each project's own GitHub releases, official download server, or F-Droid. Nothing comes from Google Play, APK mirror sites, or third-party repackagers. Binary packages stay out of this repository; `fetch.py` downloads them on demand into a cache directory you provide outside the checkout.
 
 ## Fetch packages and run tests
 
-Use `fetch.py` with Python 3.9 or later to download a subset into an external cache folder. The script verifies byte size and SHA-256 on every file, resumes partial downloads, refuses to write inside the repository, refuses mismatched hashes, and never executes downloaded files.
+Use `fetch.py` with Python 3.9 or later to download a subset into an external cache folder. The script verifies byte size and SHA-256 on every package and any companion `.obb` expansion file declared under `obb`, resumes partial downloads, refuses to write inside the repository, refuses missing or mismatched files, and never executes downloaded files.
 
 ```sh
 python3 Tests/Compatibility/fetch.py --list
@@ -103,8 +103,7 @@ the source for that session. The runner waits for your answer with no deadline.
 Ctrl-C closes pending install connections before waiting for workers to exit.
 Android can still finish an install you already confirmed. Check the disposable
 guest for leftover apps before restarting an interrupted run.
-It checks each cached file's size and SHA-256 before sending it. For App Manager
-it sends the base, ARM64, language and density APKs in one guest request.
+It checks each cached file's size and SHA-256 before sending it, including any companion `.obb` expansion file. For App Manager it sends the base, ARM64, language and density APKs in one guest request. For apps with a companion `.obb` (such as `ue-pong`), it installs the APK first, checks free space via `obb.list`, and streams the `.obb` with `obb.import`.
 
 To continue with the full set, use the same output folder.
 
@@ -227,9 +226,9 @@ python3 -B Tests/Compatibility/inspect_apk.py --engines --json
 | `qt` | 4 |
 | `react-native` | 4 |
 | `dotnet` | 3 |
-| `ebitengine` | 3 |
 | `love` | 3 |
 | `unity` | 3 |
+| `ebitengine` | 2 |
 | `gecko` | 2 |
 | `allegro` | 1 |
 | `android-ndk` | 1 |
@@ -246,7 +245,31 @@ Of the 14 target engines (`unity`, `unreal`, `godot`, `cocos`, `libgdx`, `sdl`, 
 - Uncovered target engine (0 apps): `defold` (no open-source `arm64-v8a` Android APK release found upstream).
 - Target engines with fewer than 3 apps: `unreal` (1), `cocos` (1, Axmol fork), `gamemaker` (1), `renpy` (1).
 
-`ue-pong` also pins a verified 89 MB companion `.obb` expansion (`main.9.br.com.nfsindustries.Pong.obb`). No open-source upstream project was found publishing an `arm64-v8a` `.xapk` bundle; `inspect_apk.py` supports inspecting `.xapk` archives when one is added.
+`ue-pong` also pins a verified 89 MB companion `.obb` expansion (`main.9.br.com.nfsindustries.Pong.obb`), which `fetch.py` downloads and verifies alongside the APK and `run.py` installs via `obb.list` and `obb.import`. No open-source upstream project was found publishing an `arm64-v8a` `.xapk` bundle; `inspect_apk.py` supports inspecting `.xapk` archives when one is added.
+
+## Inspector safety bounds
+
+`inspect_apk.py` reads untrusted archives strictly in memory (never extracting files to disk) and rejects hostile inputs before allocating unbounded memory. Path traversal (`..`), absolute paths, drive prefixes, backslashes, and control characters in archive member names are rejected in both outer and nested archives.
+
+| Bound | Limit | Purpose |
+| --- | --- | --- |
+| `MAX_ARCHIVE_ENTRIES` | 65,536 | Maximum ZIP entries in an outer or nested archive |
+| `MAX_NESTED_APKS` | 32 | Maximum nested `.apk` splits inside one `.apks` or `.xapk` |
+| `MAX_NESTED_DEPTH` | 1 | Nested archives inside a nested `.apk` are rejected |
+| `MAX_DECLARED_ENTRY_BYTES` | 4 GiB | Maximum declared uncompressed size for any archive entry |
+| `MAX_MANIFEST_BYTES` | 16 MiB | Maximum size of `AndroidManifest.xml` |
+| `MAX_META_JSON_BYTES` | 4 MiB | Maximum size of XAPK `manifest.json` |
+| `MAX_MEMBER_BYTES` | 256 MiB | Maximum size of a single inspected binary or asset member |
+| `MAX_NESTED_APK_BYTES` | 512 MiB | Maximum size of a single nested split `.apk` |
+| `MAX_TOTAL_READ_BYTES` | 512 MiB | Shared cap on all decompressed bytes read from one package |
+| `MAX_COMPRESSION_RATIO` | 100:1 | Zip-bomb limit applied once a member decompresses past 1 MiB (`COMPRESSION_RATIO_MIN_BYTES`) |
+| `MAX_AXML_STRINGS` | 65,536 | Maximum string pool entries in binary XML |
+| `MAX_AXML_CHUNKS` | 200,000 | Maximum chunks parsed in binary XML |
+| `MAX_AXML_DEPTH` | 128 | Maximum element nesting depth in binary XML |
+| `MAX_ELF_SECTIONS` | 4,096 | Maximum ELF64 section headers |
+| `MAX_ELF_DYNAMIC_ENTRIES` / `MAX_ELF_DYNAMIC_BYTES` | 4,096 / 64 KiB | Maximum `SHT_DYNAMIC` entries and section size |
+| `MAX_ELF_STRTAB_BYTES` | 16 MiB | Maximum referenced ELF `.dynstr` table size |
+| `MAX_ELF_SONAME_BYTES` | 512 bytes | Maximum length of one `DT_NEEDED` soname string |
 
 ## Missing Google services checks
 
@@ -308,7 +331,7 @@ Fourteen entries are official open-source builds whose bytecode references Googl
 | `mindustry` | Mindustry | `io.anuke.mindustry` | `8-fdroid-160.8` | GPL-3.0-or-later | arm64-v8a / apk | opengl_es, 2d_game, large_assets, network_access, audio_output |
 | `unciv` | Unciv | `com.unciv.app` | `5.0.9` | MPL-2.0 | arm64-v8a / apk | opengl_es, 2d_game, network_access |
 | `supertux` | SuperTux | `org.supertux.supertux2` | `0.7.0` | GPL-3.0-or-later | arm64-v8a / apk | opengl_es, 2d_game, landscape_only, large_assets, audio_output, gamepad |
-| `anuto-td` | Anuto TD | `ch.logixisland.anuto` | `0.13` | GPL-3.0-or-later | none / apk | 2d_game, portrait_only |
+| `anuto-td` | Anuto TD | `ch.logixisland.anuto` | `0.13` | GPL-2.0-only | none / apk | 2d_game, portrait_only |
 | `sgtpuzzles` | Simon Tatham's Puzzles | `name.boyle.chris.sgtpuzzles` | `2025-09-12-1919-23762278` | MIT | arm64-v8a / apk | 2d_game |
 | `collective-club-maze` | Collective Club Maze | `com.qwde.ccm` | `first` | GPL-3.0-or-later | arm64-v8a / apk | vulkan, opengl_es, 2d_game, portrait_only, large_assets |
 | `ball2box` | Ball2Box | `com.simondalvai.ball2box` | `4.1.9` | AGPL-3.0-or-later | arm64-v8a / apk | opengl_es, 2d_game, portrait_only, audio_output |
@@ -325,13 +348,12 @@ Fourteen entries are official open-source builds whose bytecode references Googl
 | `wuxian` | WuXian | `com.sukakanger.wuxian` | `1.28.21` | MIT | arm64-v8a / apk | opengl_es, vulkan, 2d_game, landscape_only, large_assets, audio_output, gms_check |
 | `cat-a-shooter` | Cat a shooter | `org.xolatgames.catashoot` | `1.0.0` | Apache-2.0 | arm64-v8a / apk | opengl_es, vulkan, 2d_game, portrait_only, audio_output |
 | `aaaaxy` | AAAAXY | `io.github.divverent.aaaaxy` | `1.8.34+20261016.4235.88c7a979` | Apache-2.0 | arm64-v8a / apk | opengl_es, 2d_game, landscape_only, audio_output, gamepad, hardware_keyboard |
-| `skulls` | Skulls! | `org.golang.todo.skullsgomobile` | `1.0` | GPL-2.0-only | arm64-v8a / apk | opengl_es, 2d_game, audio_output |
 | `osu-lazer` | osu! (lazer) | `sh.ppy.osulazer` | `2026.1223.1-lazer` | MIT | arm64-v8a / apk | opengl_es, vulkan, 2d_game, large_assets, audio_output, low_latency_audio, network_access |
 | `gcompris` | GCompris | `net.gcompris.full` | `26.2` | AGPL-3.0-only | arm64-v8a / apk | opengl_es, vulkan, 2d_game, large_assets, audio_output, tablet_layout |
 | `lichess` | Lichess | `org.lichess.mobileV2` | `0.32.4` | GPL-3.0-or-later | arm64-v8a / apk | opengl_es, vulkan, 2d_game, large_assets, network_access, notifications, tablet_layout |
 | `cards-with-cats` | Cards with Cats | `com.dozingcatsoftware.cardswithcats` | `1.7.0` | GPL-3.0-only | arm64-v8a / apk | opengl_es, vulkan, 2d_game, portrait_only, large_assets |
-| `sanmill` | Mill (Sanmill) | `com.calcitem.sanmill` | `7.4.6` | GPL-3.0-only | arm64-v8a / apk | opengl_es, vulkan, 2d_game, audio_output |
-| `endless-sky` | Endless Sky | `com.github.thewierdnut.endless_mobile` | `0.11.4-64` | GPL-3.0-only | arm64-v8a / apk | opengl_es, vulkan, 2d_game, landscape_only, large_assets, audio_output, hardware_keyboard |
+| `sanmill` | Mill (Sanmill) | `com.calcitem.sanmill` | `7.4.6` | AGPL-3.0-or-later | arm64-v8a / apk | opengl_es, vulkan, 2d_game, audio_output |
+| `endless-sky` | Endless Sky | `com.github.thewierdnut.endless_mobile` | `0.11.4-64` | GPL-3.0-or-later | arm64-v8a / apk | opengl_es, vulkan, 2d_game, landscape_only, large_assets, audio_output, hardware_keyboard |
 
 ### Video, audio, low-latency audio, and microphone
 
@@ -340,12 +362,12 @@ Fourteen entries are official open-source builds whose bytecode references Googl
 | `mpv-android` | mpv-android | `is.xyz.mpv` | `2026-09-17-release` | MIT | arm64-v8a / apk | video_decode, audio_output, saf_file_picker |
 | `vlc` | VLC for Android | `org.videolan.vlc` | `3.7.2` | GPL-3.0-or-later | arm64-v8a / apk | video_decode, audio_output, background_service, notifications, saf_file_picker, tablet_layout |
 | `newpipe` | NewPipe | `org.schabi.newpipe` | `0.29.3` | GPL-3.0-or-later | arm64-v8a / apk | video_decode, audio_output, network_access, background_service, notifications |
-| `antennapod` | AntennaPod | `de.danoeh.antennapod` | `3.13.0` | MIT | arm64-v8a / apk | audio_output, background_service, notifications, network_access |
+| `antennapod` | AntennaPod | `de.danoeh.antennapod` | `3.13.0` | GPL-3.0-only | arm64-v8a / apk | audio_output, background_service, notifications, network_access |
 | `accordion` | Accordion | `org.billthefarmer.accordion` | `1.22` | GPL-3.0-or-later | arm64-v8a / apk | low_latency_audio, audio_output, portrait_only |
 | `siggen` | Signal Generator | `org.billthefarmer.siggen` | `1.37` | GPL-3.0-or-later | none / apk | low_latency_audio, audio_output, landscape_only |
 | `tuner` | Tuner | `de.moekadu.tuner` | `10.1.0` | GPL-3.0-or-later | arm64-v8a / apk | microphone, low_latency_audio |
 | `metronome` | Metronome | `de.moekadu.metronome` | `4.14.0` | GPL-3.0-or-later | none / apk | low_latency_audio, audio_output, notifications |
-| `fossify-voice-recorder` | Fossify Voice Recorder | `org.fossify.voicerecorder` | `1.7.5` | GPL-3.0-or-later | arm64-v8a / apk | microphone, audio_output, notifications, saf_file_picker |
+| `fossify-voice-recorder` | Fossify Voice Recorder | `org.fossify.voicerecorder` | `1.7.5` | GPL-3.0-only | arm64-v8a / apk | microphone, audio_output, notifications, saf_file_picker |
 | `moonlight` | Moonlight | `com.limelight` | `12.2` | GPL-3.0-or-later | arm64-v8a / apk | video_decode, audio_output, network_access, gamepad, hardware_keyboard |
 | `nova-video-player` | NOVA Video Player | `org.courville.nova` | `6.4.3` | Apache-2.0 | arm64-v8a / apk | video_decode, audio_output, multi_window, notifications, network_access, tablet_layout |
 | `libretube` | LibreTube | `com.github.libretube` | `32.1` | GPL-3.0-or-later | none / apk | video_decode, audio_output, network_access, background_service, notifications |
@@ -361,8 +383,8 @@ Fourteen entries are official open-source builds whose bytecode references Googl
 | `open-camera` | Open Camera | `net.sourceforge.opencamera` | `1.57` | GPL-3.0-or-later | none / apk | camera, microphone, sensors_tilt, saf_file_picker |
 | `grapheneos-camera` | GrapheneOS Camera | `app.grapheneos.camera` | `95` | MIT | arm64-v8a / apk | camera, microphone |
 | `libre-camera` | Libre Camera | `com.iakmds.librecamera` | `2.0.2` | GPL-3.0-or-later | arm64-v8a / apk | camera, microphone, saf_file_picker |
-| `binary-eye` | Binary Eye | `de.markusfisch.android.binaryeye` | `1.77.4` | Unlicense | arm64-v8a / apk | camera, saf_file_picker |
-| `aegis` | Aegis Authenticator | `com.beemdevelopment.aegis` | `3.4.3` | GPL-3.0-or-later | arm64-v8a / apk | camera, saf_file_picker |
+| `binary-eye` | Binary Eye | `de.markusfisch.android.binaryeye` | `1.77.4` | MIT | arm64-v8a / apk | camera, saf_file_picker |
+| `aegis` | Aegis Authenticator | `com.beemdevelopment.aegis` | `3.4.3` | GPL-3.0-only | arm64-v8a / apk | camera, saf_file_picker |
 | `catima` | Catima | `me.hackerchick.catima` | `2.46.1` | GPL-3.0-or-later | arm64-v8a / apk | camera, saf_file_picker |
 
 ### Location and tilt sensors
@@ -373,10 +395,10 @@ Fourteen entries are official open-source builds whose bytecode references Googl
 | `comaps` | CoMaps | `app.comaps.fdroid` | `2026.11.07-16-FDroid` | Apache-2.0 | arm64-v8a / apk | opengl_es, vulkan, location, sensors_tilt, large_assets, network_access, gms_check |
 | `osmand` | OsmAnd~ | `net.osmand.plus` | `5.4.11` | GPL-3.0-or-later | arm64-v8a / apk | opengl_es, location, background_service, notifications, large_assets, network_access |
 | `gpstest` | GPSTest | `com.android.gpstest` | `3.11.0` | Apache-2.0 | none / apk | location, sensors_tilt, gms_check |
-| `phyphox` | phyphox | `de.rwth_aachen.phyphox` | `1.3.0` | GPL-3.0-or-later | arm64-v8a / apk | sensors_tilt, microphone, location, network_access |
+| `phyphox` | phyphox | `de.rwth_aachen.phyphox` | `1.3.0` | GPL-3.0-only | arm64-v8a / apk | sensors_tilt, microphone, location, network_access |
 | `trail-sense` | Trail Sense | `com.kylecorry.trail_sense` | `8.3.1` | MIT | arm64-v8a / apk | sensors_tilt, location, camera, notifications, portrait_only |
 | `aat` | AAT Another Activity Tracker | `ch.bailu.aat` | `v1.30.1` | GPL-3.0-or-later | none / apk | location, background_service, notifications, network_access |
-| `qfield` | QField | `ch.opengis.qfield` | `4.4.2 - Euphrates` | GPL-2.0-only | arm64-v8a / apk | opengl_es, location, saf_file_picker, large_assets, network_access, tablet_layout |
+| `qfield` | QField | `ch.opengis.qfield` | `4.4.2 - Euphrates` | GPL-2.0-or-later | arm64-v8a / apk | opengl_es, location, saf_file_picker, large_assets, network_access, tablet_layout |
 
 ### Rich text editors and non-Latin input
 
@@ -384,7 +406,7 @@ Fourteen entries are official open-source builds whose bytecode references Googl
 | --- | --- | --- | --- | --- | --- | --- |
 | `markor` | Markor | `net.gsantner.markor` | `2026.10.0` | Apache-2.0 | none / apk | rich_text_editor, saf_file_picker, multi_window, hardware_keyboard |
 | `joplin` | Joplin | `net.cozic.joplin` | `3.7.14` | AGPL-3.0-or-later | arm64-v8a / apk | rich_text_editor, webview, saf_file_picker, network_access, large_assets, hardware_keyboard, tablet_layout |
-| `quillpad` | Quillpad | `io.github.quillpad` | `1.5.17` | GPL-3.0-or-later | arm64-v8a / apk | rich_text_editor, saf_file_picker |
+| `quillpad` | Quillpad | `io.github.quillpad` | `1.5.17` | GPL-3.0-only | arm64-v8a / apk | rich_text_editor, saf_file_picker |
 | `emacs` | GNU Emacs | `org.gnu.emacs` | `31.1` | GPL-3.0-or-later | arm64-v8a / apk | rich_text_editor, large_assets, multi_window, notifications, hardware_keyboard, non_latin_input |
 | `squircle-ce` | Squircle CE | `com.blacksquircle.ui` | `2025.1.3` | Apache-2.0 | arm64-v8a / apk | rich_text_editor, saf_file_picker, multi_window, notifications, hardware_keyboard |
 | `orgzly-revived` | Orgzly Revived | `com.orgzlyrevived` | `1.26.0` | GPL-3.0-or-later | arm64-v8a / apk | rich_text_editor, saf_file_picker, notifications, multi_window, hardware_keyboard, tablet_layout |
@@ -396,7 +418,7 @@ Fourteen entries are official open-source builds whose bytecode references Googl
 
 | ID | App | Package | Version | Licence | ABI / Format | Exercises |
 | --- | --- | --- | --- | --- | --- | --- |
-| `cromite` | Cromite | `org.cromite.cromite` | `153.0.8010.37` | GPL-3.0-or-later | arm64-v8a / apk | full_browser, network_access, multi_window, large_assets, tablet_layout |
+| `cromite` | Cromite | `org.cromite.cromite` | `153.0.8010.37` | GPL-3.0-only | arm64-v8a / apk | full_browser, network_access, multi_window, large_assets, tablet_layout |
 | `fennec` | Fennec F-Droid | `org.mozilla.fennec_fdroid` | `162.0.1` | MPL-2.0 | arm64-v8a / apk | full_browser, network_access, multi_window, large_assets, tablet_layout |
 | `iceraven` | Iceraven | `io.github.forkmaintainers.iceraven` | `iceraven-2.55.0` | MPL-2.0 | arm64-v8a / apk | full_browser, network_access, multi_window, large_assets, notifications, gms_check, tablet_layout |
 | `privacy-browser` | Privacy Browser | `com.stoutner.privacybrowser.standard` | `3.20.1` | GPL-3.0-or-later | none / apk | webview, network_access, saf_file_picker |
@@ -427,15 +449,15 @@ Fourteen entries are official open-source builds whose bytecode references Googl
 | ID | App | Package | Version | Licence | ABI / Format | Exercises |
 | --- | --- | --- | --- | --- | --- | --- |
 | `ntfy` | ntfy | `io.heckel.ntfy` | `1.26.0` | Apache-2.0 | arm64-v8a / apk | notifications, background_service, network_access, gms_check |
-| `syncthing-fork` | Syncthing-Fork | `com.github.catfriend1.syncthingfork` | `2.2.1.0` | GPL-3.0-or-later | arm64-v8a / apk | background_service, saf_file_picker, network_access, notifications |
-| `feeder` | Feeder | `com.nononsenseapps.feeder` | `2.26.0` | GPL-3.0-or-later | arm64-v8a / apk | background_service, notifications, network_access, webview |
-| `breezy-weather` | Breezy Weather | `org.breezyweather` | `6.2.3` | LGPL-3.0-or-later | arm64-v8a / apk | notifications, background_service, location, network_access |
+| `syncthing-fork` | Syncthing-Fork | `com.github.catfriend1.syncthingfork` | `2.2.1.0` | MPL-2.0 | arm64-v8a / apk | background_service, saf_file_picker, network_access, notifications |
+| `feeder` | Feeder | `com.nononsenseapps.feeder` | `2.26.0` | GPL-3.0-only | arm64-v8a / apk | background_service, notifications, network_access, webview |
+| `breezy-weather` | Breezy Weather | `org.breezyweather` | `6.2.3` | LGPL-3.0-only | arm64-v8a / apk | notifications, background_service, location, network_access |
 | `thunderbird` | Thunderbird for Android | `net.thunderbird.android` | `26.1` | Apache-2.0 | arm64-v8a / apk | notifications, background_service, network_access, rich_text_editor, saf_file_picker |
 | `kde-connect` | KDE Connect | `org.kde.kdeconnect_tp` | `1.37.6` | GPL-2.0-or-later | arm64-v8a / apk | background_service, network_access, notifications, saf_file_picker, share |
 | `f-droid` | F-Droid | `org.fdroid.fdroid` | `2.0.3` | GPL-3.0-or-later | arm64-v8a / apk | network_access, background_service, notifications, tablet_layout |
-| `fossify-clock` | Fossify Clock | `org.fossify.clock` | `1.6.0` | GPL-3.0-or-later | arm64-v8a / apk | notifications, background_service |
+| `fossify-clock` | Fossify Clock | `org.fossify.clock` | `1.6.0` | GPL-3.0-only | arm64-v8a / apk | notifications, background_service |
 | `home-assistant` | Home Assistant | `io.homeassistant.companion.android` | `2026.12.4-full` | Apache-2.0 | arm64-v8a / apk | webview, notifications, background_service, network_access, gms_check |
-| `element` | Element | `im.vector.app` | `1.6.68` | Apache-2.0 | arm64-v8a / apk | network_access, notifications, background_service, gms_check |
+| `element` | Element | `im.vector.app` | `1.6.68` | AGPL-3.0-only | arm64-v8a / apk | network_access, notifications, background_service, gms_check |
 | `loop-habit-tracker` | Loop Habit Tracker | `org.isoron.uhabits` | `2.3.2` | GPL-3.0-only | none / apk | notifications, background_service, multi_window |
 | `tasks-org` | Tasks.org | `org.tasks` | `15.14.2` | GPL-3.0-only | arm64-v8a / apk | notifications, background_service, share, tablet_layout, rich_text_editor, multi_window |
 | `bluesky` | Bluesky | `xyz.blueskyweb.app` | `1.139.1` | MIT | arm64-v8a / apk | network_access, notifications, large_assets, share, gms_check |
@@ -445,9 +467,9 @@ Fourteen entries are official open-source builds whose bytecode references Googl
 
 | ID | App | Package | Version | Licence | ABI / Format | Exercises |
 | --- | --- | --- | --- | --- | --- | --- |
-| `termux` | Termux | `com.termux` | `0.119.0-beta.3` | GPL-3.0-or-later | arm64-v8a / apk | terminal_emulator, multi_window, background_service, notifications, network_access, hardware_keyboard |
+| `termux` | Termux | `com.termux` | `0.119.0-beta.3` | GPL-3.0-only | arm64-v8a / apk | terminal_emulator, multi_window, background_service, notifications, network_access, hardware_keyboard |
 | `connectbot` | ConnectBot | `org.connectbot` | `v1.12.2` | Apache-2.0 | arm64-v8a / apk | terminal_emulator, network_access, background_service, notifications, multi_window, hardware_keyboard |
-| `fossify-calculator` | Fossify Calculator | `org.fossify.math` | `1.4.0` | GPL-3.0-or-later | arm64-v8a / apk | multi_window |
+| `fossify-calculator` | Fossify Calculator | `org.fossify.math` | `1.4.0` | GPL-3.0-only | arm64-v8a / apk | multi_window |
 | `mtg-counter` | MTG Counter | `org.shagu.mtgcounter` | `1.1` | MIT | arm64-v8a / apk | opengl_es, vulkan, landscape_only |
 | `compy` | Compy | `com.example.loveputer.love` | `0.0.2.3` | GPL-3.0-only | arm64-v8a / apk | opengl_es, vulkan, landscape_only, hardware_keyboard |
 | `open-habit-tracker` | Open Habit Tracker | `net.openhabittracker` | `1.2.7` | GPL-3.0-only | arm64-v8a / apk | multi_window, saf_file_picker, gms_check |

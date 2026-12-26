@@ -75,7 +75,7 @@ MULTI_APP_EXERCISES = {
     "documents",
 }
 
-# Open-source licences that allow fetching and installing an unmodified APK for testing.
+# Open-source licences for app source code (bundled assets or runtimes may carry separate terms).
 ALLOWED_LICENSES = {
     "AGPL-3.0-only",
     "AGPL-3.0-or-later",
@@ -88,6 +88,7 @@ ALLOWED_LICENSES = {
     "GPL-3.0-or-later",
     "ISC",
     "LGPL-2.1-or-later",
+    "LGPL-3.0-only",
     "LGPL-3.0-or-later",
     "MIT",
     "MPL-2.0",
@@ -160,6 +161,10 @@ class TestAppsManifest(unittest.TestCase):
             self.assertRegex(str(entry.get("verified_date", "")), DATE_RE)
 
             self.assertIn(entry.get("license"), ALLOWED_LICENSES, f"unexpected license for {app_id}")
+            if "asset_or_runtime_terms" in entry:
+                terms = entry["asset_or_runtime_terms"]
+                self.assertIsInstance(terms, str, f"bad asset_or_runtime_terms for {app_id}")
+                self.assertTrue(terms.strip(), f"empty asset_or_runtime_terms for {app_id}")
             self.assertIsInstance(entry.get("min_sdk"), int)
             self.assertGreaterEqual(entry["min_sdk"], 1)
             self.assertLessEqual(entry["min_sdk"], 40)
@@ -209,7 +214,7 @@ class TestAppsManifest(unittest.TestCase):
                 obb = entry["obb"]
                 self.assertIsInstance(obb, dict, f"bad obb for {app_id}")
                 self.assertIsInstance(obb.get("name"), str, f"bad obb name for {app_id}")
-                self.assertTrue(obb["name"].endswith(".obb"), f"obb name must end with .obb on {app_id}")
+                fetch.validate_obb_name(obb["name"])
                 obb_parsed = urlparse(str(obb.get("url", "")))
                 self.assertEqual(obb_parsed.scheme, "https", f"non-https obb url for {app_id}")
                 self.assertTrue(obb_parsed.netloc, f"missing obb host for {app_id}")
@@ -358,7 +363,11 @@ class TestAppsManifest(unittest.TestCase):
         stated_count = int(match.group(1))
         stated_gib = match.group(2)
         actual_count = len(self.apps)
-        actual_gib = f"{sum(entry['size'] for entry in self.apps) / (1024 ** 3):.2f}"
+        total_bytes = sum(
+            entry["size"] + (entry["obb"]["size"] if "obb" in entry else 0)
+            for entry in self.apps
+        )
+        actual_gib = f"{total_bytes / (1024 ** 3):.2f}"
         self.assertEqual(
             stated_count,
             actual_count,
@@ -392,7 +401,12 @@ class TestAppsManifest(unittest.TestCase):
         marker = "## Corpus entries"
         self.assertIn(marker, readme)
         corpus_section = readme[readme.index(marker) :]
-        table_ids = re.findall(r"^\| `([a-z0-9-]+)` \|", corpus_section, re.MULTILINE)
+        table_rows = re.findall(
+            r"^\| `([a-z0-9-]+)` \| [^|]+ \| `[^`]+` \| `[^`]+` \| ([^|]+) \|",
+            corpus_section,
+            re.MULTILINE,
+        )
+        table_ids = [row_id for row_id, _ in table_rows]
         self.assertEqual(len(table_ids), len(set(table_ids)), "duplicate IDs in README.md corpus tables")
         manifest_ids = {entry["id"] for entry in self.apps}
         self.assertEqual(
@@ -400,6 +414,13 @@ class TestAppsManifest(unittest.TestCase):
             manifest_ids,
             f"README.md corpus tables differ from apps.json: "
             f"missing={sorted(manifest_ids - set(table_ids))}, extra={sorted(set(table_ids) - manifest_ids)}",
+        )
+        readme_licenses = {row_id: lic.strip() for row_id, lic in table_rows}
+        manifest_licenses = {entry["id"]: entry["license"] for entry in self.apps}
+        self.assertEqual(
+            readme_licenses,
+            manifest_licenses,
+            "README.md corpus table licences differ from apps.json",
         )
 
 
@@ -412,9 +433,11 @@ class TestFetcherOffline(unittest.TestCase):
     def setUp(self):
         self.files = {
             "/good.apk": b"PK\x03\x04" + b"emulatte-test-payload-" * 512,
+            "/good.obb": b"OBB-expansion-payload-" * 400,
             "/resume.apk": bytes(range(256)) * 64,
             "/no-range.apk": b"no-range-support-" * 300,
             "/corrupt.apk": b"this-does-not-match-the-manifest",
+            "/corrupt.obb": b"bad-obb-payload",
         }
         self.requests_log = []
         self.ignore_range_paths = {"/no-range.apk"}
@@ -471,8 +494,18 @@ class TestFetcherOffline(unittest.TestCase):
         self.thread.join(timeout=5)
         self.tmpdir.cleanup()
 
-    def _entry(self, app_id, path, payload, fmt="apk", sha_override=None, size_override=None, exercises=None):
-        return {
+    def _entry(
+        self,
+        app_id,
+        path,
+        payload,
+        fmt="apk",
+        sha_override=None,
+        size_override=None,
+        exercises=None,
+        obb=None,
+    ):
+        entry = {
             "id": app_id,
             "name": app_id,
             "package_name": f"org.example.{app_id.replace('-', '_')}",
@@ -483,6 +516,9 @@ class TestFetcherOffline(unittest.TestCase):
             "format": fmt,
             "exercises": exercises or ["opengl_es"],
         }
+        if obb is not None:
+            entry["obb"] = obb
+        return entry
 
     def test_download_and_reuse_cached_file(self):
         payload = self.files["/good.apk"]
@@ -574,6 +610,93 @@ class TestFetcherOffline(unittest.TestCase):
 
         rc_bad = fetch.main(["--manifest", str(manifest_file), "--cache-dir", str(REPO_ROOT / "bad-cache"), "--apps", "a"])
         self.assertEqual(rc_bad, 1)
+
+    def test_download_and_reuse_app_with_obb(self):
+        apk_payload = self.files["/good.apk"]
+        obb_payload = self.files["/good.obb"]
+        obb_name = "main.9.org.example.obb_app.obb"
+        entry = self._entry(
+            "obb-app",
+            "/good.apk",
+            apk_payload,
+            obb={
+                "name": obb_name,
+                "url": f"http://127.0.0.1:{self.port}/good.obb",
+                "size": len(obb_payload),
+                "sha256": hashlib.sha256(obb_payload).hexdigest(),
+            },
+        )
+        dest = fetch.fetch_app(entry, self.cache_dir)
+        obb_dest = self.cache_dir / obb_name
+        self.assertEqual(dest, self.cache_dir / "obb-app.apk")
+        self.assertEqual(dest.read_bytes(), apk_payload)
+        self.assertTrue(obb_dest.exists())
+        self.assertEqual(obb_dest.read_bytes(), obb_payload)
+        self.assertEqual(stat.S_IMODE(obb_dest.stat().st_mode) & 0o111, 0)
+        self.assertEqual(len(self.requests_log), 2)
+
+        # Second call reuses both verified files with no new HTTP requests.
+        fetch.fetch_app(entry, self.cache_dir)
+        self.assertEqual(len(self.requests_log), 2)
+
+    def test_refuses_missing_corrupt_or_tampered_obb(self):
+        apk_payload = self.files["/good.apk"]
+        obb_payload = self.files["/corrupt.obb"]
+        obb_name = "main.1.org.example.bad_obb.obb"
+
+        # Hash mismatch on OBB fails and cleans up the partial file.
+        bad_hash = self._entry(
+            "bad-obb-hash",
+            "/good.apk",
+            apk_payload,
+            obb={
+                "name": obb_name,
+                "url": f"http://127.0.0.1:{self.port}/corrupt.obb",
+                "size": len(obb_payload),
+                "sha256": "0" * 64,
+            },
+        )
+        with self.assertRaises(fetch.VerificationError):
+            fetch.fetch_app(bad_hash, self.cache_dir)
+        self.assertFalse((self.cache_dir / obb_name).exists())
+        self.assertFalse((self.cache_dir / f"{obb_name}.part").exists())
+
+        # Missing upstream OBB (HTTP 404) fails instead of succeeding with only the APK.
+        missing_obb = self._entry(
+            "missing-obb",
+            "/good.apk",
+            apk_payload,
+            obb={
+                "name": "main.1.org.example.missing.obb",
+                "url": f"http://127.0.0.1:{self.port}/does-not-exist.obb",
+                "size": 128,
+                "sha256": "1" * 64,
+            },
+        )
+        with self.assertRaises(fetch.FetchError):
+            fetch.fetch_app(missing_obb, self.cache_dir)
+
+        # Tampered cached OBB fails verification even when the APK is intact.
+        good_obb = self.files["/good.obb"]
+        tampered = self._entry(
+            "tampered-obb",
+            "/good.apk",
+            apk_payload,
+            obb={
+                "name": "main.2.org.example.tampered.obb",
+                "url": f"http://127.0.0.1:{self.port}/good.obb",
+                "size": len(good_obb),
+                "sha256": hashlib.sha256(good_obb).hexdigest(),
+            },
+        )
+        fetch.fetch_app(tampered, self.cache_dir)
+        (self.cache_dir / "main.2.org.example.tampered.obb").write_bytes(b"X" * len(good_obb))
+        with self.assertRaises(fetch.VerificationError):
+            fetch.fetch_app(tampered, self.cache_dir)
+
+        # Unsafe OBB filename is rejected.
+        with self.assertRaises(fetch.FetchError):
+            fetch.validate_obb_name("../escape.obb")
 
 
 if __name__ == "__main__":
