@@ -7,7 +7,7 @@ import Testing
 
 @MainActor
 struct LibraryLayoutTests {
-  @Test func libraryMinimumSize() {
+  @Test func libraryMinimumSize() throws {
     _ = NSApplication.shared
     let model = LibraryModel(lock: nil)
     let reopened = GetApps.shared.reopened
@@ -24,17 +24,17 @@ struct LibraryLayoutTests {
           }
           model.session.setLibraryForLayoutTest(phase: phase, apps: apps)
           model.page = .apps
-          check(model, "\(phase) guide=\(guide) apps=\(count)")
+          try check(model, "\(phase) guide=\(guide) apps=\(count)")
         }
       }
       for page in LibraryPage.allCases where page != .apps {
         model.page = page
-        check(model, "\(phase) \(page)")
+        try check(model, "\(phase) \(page)")
       }
     }
   }
 
-  private func check(_ model: LibraryModel, _ state: String) {
+  private func check(_ model: LibraryModel, _ state: String) throws {
     let root = LibraryView(model: model, session: model.session)
     let host = NSHostingController(rootView: root)
     let window = NSWindow(contentViewController: host)
@@ -44,11 +44,12 @@ struct LibraryLayoutTests {
     window.isReleasedWhenClosed = false
     defer { window.close() }
     host.view.layoutSubtreeIfNeeded()
-    let minimum = host.sizeThatFits(in: .zero)
+    // The hosting controller includes the unified toolbar in its fitting size.
+    var minimum = host.sizeThatFits(in: .zero)
+    minimum.height -= host.view.safeAreaInsets.top
     #expect(minimum == NSSize(width: 720, height: 470), "\(state)")
-    if let split = splitView(in: host.view) {
-      #expect(split.frame.height <= 620, "\(state)")
-    }
+    let split = try #require(splitView(in: host.view))
+    #expect(split.frame.height <= 620, "\(state)")
   }
 
   private func splitView(in view: NSView) -> NSSplitView? {
