@@ -1,3 +1,4 @@
+import Foundation
 import Synchronization
 import Testing
 
@@ -73,6 +74,22 @@ struct EngineQueryTests {
     #expect(stats.syncs == 0)
     #expect(stats.tcp == 0)
     #expect(stats.udp == 1)
+  }
+
+  @Test func diagnosticsIncludeOnlyReportedPunchCounters() throws {
+    func encoded(_ reply: String) throws -> [String: Any] {
+      let data = try JSONEncoder().encode(EngineStats(body: reply))
+      return try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
+    let old = try encoded(body)
+    #expect(old["disk.punched_bytes"] == nil)
+    #expect(old["disk.punch_errors"] == nil)
+    let new = try encoded(body + """
+       disk.discards=3 disk.discard_bytes=8192 disk.discard_rejected=1 disk.discard_errors=0       disk.punched_bytes=4096 disk.punch_errors=0 disk.future=1024
+      """)
+    #expect(Set(new.keys).subtracting(old.keys) == ["disk.punched_bytes", "disk.punch_errors"])
+    #expect(new["disk.punched_bytes"] as? Int == 4096)
+    #expect(new["disk.punch_errors"] as? Int == 0)
   }
 
   @Test func sparseCountersAndFutureFields() throws {
