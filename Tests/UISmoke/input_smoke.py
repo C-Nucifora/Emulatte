@@ -661,6 +661,30 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
          lambda: starting_layout_button(editor_stop()))
     if profile.read_bytes() != saved:
         raise RuntimeError("Choosing a layout changed the saved profile")
+    wait("No pad marker is selected", lambda: tool("button-state", pid, "Delete") == "disabled")
+    with obs.pressed(tool, "click", pid, "Button 1"):
+        wait("Button 1 selected", lambda: hid("label-value", pid) == "Button 1"
+             and tool("button-state", pid, "Delete") == "enabled")
+
+    def pad_centers():
+        first = hid("button-point", pid, "Button 1")
+        second = hid("button-point", pid, "Button 2")
+        if first and second:
+            return tuple(map(int, first.split())), tuple(map(int, second.split()))
+
+    unaligned = wait("Both pad button centers", pad_centers)
+    (x, y), reference = unaligned
+    if y == reference[1]:
+        raise RuntimeError(f"Pad buttons already on the same row: {unaligned}")
+    aligned = ((x, reference[1]), reference)
+    with obs.pressed(tool, "command", pid, "Game", "Align Controls", "Match Row With", "Button 2"):
+        obs.observe(wait, "Button 1 moved to Button 2’s row and Button 2 stayed put",
+                    pad_centers, lambda centers: centers == aligned, before=unaligned)
+    obs.delivered_tap(driver, pid, 6, "command")
+    obs.observe(wait, "Undo restored both pad button centers",
+                pad_centers, lambda centers: centers == unaligned, before=aligned)
+    if profile.read_bytes() != saved:
+        raise RuntimeError("Matching a row changed the saved profile")
     obs.delivered_tap(driver, pid, 6, "command")
     check_history("One undo restored the tap and recorded macro", True)
     obs.delivered_tap(driver, pid, 13, "command")

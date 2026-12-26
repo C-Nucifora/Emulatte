@@ -344,8 +344,12 @@ from one trace, including input on the wrong display.
   opens the chooser. Return and Escape each cancel a replacement. Down
   selects **Direction Pad and Two Buttons**. **Replace Controls** puts six
   targets on the canvas and leaves the saved file alone. Focus returns to
-  **Starting Layout…** after each dismissal. One Command-Z
-  restores the tap and the recorded macro.
+  **Starting Layout…** after each dismissal.
+* With **Button 1** selected, the driver chooses **Game > Align Controls >
+  Match Row With > Button 2**. It reads both marker centers before and after
+  the command. Only Button 1’s row may change, and it must match Button 2’s.
+  Command-Z restores both positions. The next Command-Z restores the tap
+  and the recorded macro.
 * On the second boot, Apple and Berry are in Games. Lime and Plum are in
   Other. The driver checks every app name after excluding known controls.
   It logs the static text, groups and headings on the Applications page once

@@ -777,7 +777,8 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
     for label, row in zip(bundles, rows):
         capture(row["window"], output / f"{label}.png")
 
-    controls = {"Edit Game Controls\u2026", "Place Game Controls…", "Enable Game Controls", "Shake"}
+    controls = {"Edit Game Controls\u2026", "Place Game Controls…", "Snap to Controls",
+                "Align Controls", "Enable Game Controls", "Shake"}
     captures = {"Save Screenshot", "Copy Screenshot", "Start Recording",
                 "Capture off to protect private content"}
     for label in bundles:

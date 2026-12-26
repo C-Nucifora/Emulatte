@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import Carbon.HIToolbox
+import CoreGraphics
 import CryptoKit
 
 func fail(_ message: String) -> Never {
@@ -26,7 +27,7 @@ func isObservation() -> Bool {
   case "instance": return args.count == 3
   case "hid":
     return ["focused", "focus-info", "button-point", "text-point", "selected-app",
-            "label-ready", "label-text", "label-range"].contains(args[2])
+            "label-ready", "label-value", "label-text", "label-range"].contains(args[2])
   default: return false
   }
 }
@@ -504,7 +505,7 @@ case "hid":
                 kAXDescriptionAttribute]
     let info = keys.map { attribute(element, $0) as? String ?? "" }
     print(String(decoding: try JSONEncoder().encode(info), as: UTF8.self))
-  case "label-ready", "label-focus", "label-caret", "label-selection", "label-range", "label-text":
+  case "label-ready", "label-value", "label-focus", "label-caret", "label-selection", "label-range", "label-text":
     let pid = pid_t(args[3])!
     guard NSRunningApplication(processIdentifier: pid)?.isActive == true,
       let field = find(appWindows(pid), matching: { element in
@@ -517,6 +518,13 @@ case "hid":
     }
     if args[2] == "label-ready" {
       print("ready")
+      exit(0)
+    }
+    if args[2] == "label-value" {
+      // Check which marker was selected without sending Undo to a text field.
+      guard let value = attribute(field, kAXValueAttribute, required: true) as? String
+      else { unavailable() }
+      print(value)
       exit(0)
     }
     if args[2] == "label-focus" {
@@ -989,13 +997,27 @@ case "command", "command-state":
   requireHostedRunner()
   let pid = pid_t(args[2])!
   let (root, roots) = menuRoot(pid, named: args[3])
-  let menu = openMainMenu(root, roots: roots, pid: pid)
-  let item = menuItem(menu, named: args[4])
+  var menu = openMainMenu(root, roots: roots, pid: pid)
+  for name in args.dropFirst(4).dropLast() {
+    let parent = menuItem(menu, named: name)
+    guard menuEnabled(parent) else { fail("\(name) is disabled") }
+    menu = openMenu(parent)
+  }
+  let item = menuItem(menu, named: args.last!)
   if args[1] == "command-state" {
     print(menuState(item))
     AXUIElementPerformAction(menu, kAXCancelAction as CFString)
-  } else if !menuEnabled(item) || press(item) != .success {
-    fail("Cannot select \(args[3]) > \(args[4])")
+  } else {
+    let path = args.dropFirst(3).joined(separator: " > ")
+    guard menuEnabled(item) else { fail("\(path) is disabled") }
+    let result = press(item)
+    if args.count > 5, result == .cannotComplete || result == .attributeUnsupported {
+      // The caller checks the effect of the nested command before continuing.
+      waitForMenuToClose(pid, root: root)
+      print("AXPress \(path) returned \(result.rawValue)")
+      exit(2)
+    }
+    guard result == .success else { fail("Cannot select \(path)") }
   }
   waitForMenuToClose(pid, root: root)
 case "preset":
