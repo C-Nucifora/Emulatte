@@ -10,6 +10,7 @@ final class A11yEditor {
     private static volatile A11yEditor sCurrent = new A11yEditor(-1, 0);
     private final int mDisplay;
     private final State mState;
+    private boolean mMatched;
 
     private A11yEditor(int display, int inputType) {
         mDisplay = display;
@@ -40,8 +41,17 @@ final class A11yEditor {
         return mDisplay == display || mDisplay < 0 ? mState : State.NONE;
     }
 
-    /** Mask this read. Only a unique focused field can be confirmed by a later read. */
-    A11yNode.Key mark(int display, List<A11yNode> windows) {
+    /** A focus event can arrive before the next input connection replaces this editor. */
+    synchronized boolean firstMatch() {
+        if (mMatched) {
+            return false;
+        }
+        mMatched = true;
+        return true;
+    }
+
+    /** Mask this read. Return the field only when the observed focus is unambiguous. */
+    A11yNode mark(int display, List<A11yNode> windows) {
         State state = on(display);
         if (state == State.NONE) {
             return null;
@@ -62,7 +72,7 @@ final class A11yEditor {
                 field.editorMasked = true;
             }
         }
-        return exact && inputs.get(0).editorMasked ? inputs.get(0).key : null;
+        return exact && inputs.get(0).editorMasked ? inputs.get(0) : null;
     }
 
     private static void collect(A11yNode node, List<A11yNode> fields) {
