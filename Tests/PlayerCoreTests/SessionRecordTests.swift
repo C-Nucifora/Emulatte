@@ -18,6 +18,23 @@
       }
     }
 
+    @Test func aLargeSessionCannotSupplySocketsOrGrants() throws {
+      try withSession { session in
+        var data = try Data(contentsOf: session.file)
+        data.append(Data(repeating: 32, count: (64 << 10) - data.count))
+        try data.write(to: session.file)
+        #expect(SessionRecord.trusted(at: session.file)?.id == session.record.id)
+        data.append(32)
+        try data.write(to: session.file)
+        #expect(SessionRecord.trusted(at: session.file) == nil)
+        #expect(SessionRecord.current(at: session.file) == nil)
+        session.record.withdraw(at: session.file)
+        #expect(try Data(contentsOf: session.file) == data)
+        try session.record.publish(at: session.file)
+        #expect(SessionRecord.trusted(at: session.file)?.id == session.record.id)
+      }
+    }
+
     @Test func grantsBelongOnlyToTheCurrentManagerConnection() throws {
       try withSession { session in
         let first = UUID()
