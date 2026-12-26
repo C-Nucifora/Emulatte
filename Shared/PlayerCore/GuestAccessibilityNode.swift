@@ -162,20 +162,26 @@ extension GuestAccessibilityNode {
     let fields = try decoder.container(keyedBy: Key.self)
     var cut = false
     id = try fields.decode(Int.self, forKey: .id)
-    role = try fields.decode(Role.self, forKey: .role)
+    let roleName = try fields.decode(String.self, forKey: .role)
+    role = Role(rawValue: roleName) ?? .unknown
+    if roleName.utf8.count > AccessibilityBudget.stringBytes { cut = true }
     bounds = try fields.decode(Bounds.self, forKey: .bounds)
     var ids = try fields.nestedUnkeyedContainer(forKey: .children)
     children = try budget.readIDs(&ids, cut: &cut)
-    label = try fields.decodeIfPresent(String.self, forKey: .label)
-    value = try fields.decodeIfPresent(String.self, forKey: .value)
-    hint = try fields.decodeIfPresent(String.self, forKey: .hint)
-    state = try fields.decodeIfPresent(String.self, forKey: .state)
-    help = try fields.decodeIfPresent(String.self, forKey: .help)
-    error = try fields.decodeIfPresent(String.self, forKey: .error)
-    roleDescription = try fields.decodeIfPresent(String.self, forKey: .roleDescription)
-    paneTitle = try fields.decodeIfPresent(String.self, forKey: .paneTitle)
-    containerTitle = try fields.decodeIfPresent(String.self, forKey: .containerTitle)
-    live = try fields.decodeIfPresent(String.self, forKey: .live)
+    label = try budget.text(fields.decodeIfPresent(String.self, forKey: .label), cut: &cut)
+    var shortened = false
+    let original = try fields.decodeIfPresent(String.self, forKey: .value)
+    value = budget.text(original, cut: &shortened)
+    let retainedLength = shortened ? (value?.utf16.count ?? 0) : nil
+    if shortened { cut = true }
+    hint = try budget.text(fields.decodeIfPresent(String.self, forKey: .hint), cut: &cut)
+    state = try budget.text(fields.decodeIfPresent(String.self, forKey: .state), cut: &cut)
+    help = try budget.text(fields.decodeIfPresent(String.self, forKey: .help), cut: &cut)
+    error = try budget.text(fields.decodeIfPresent(String.self, forKey: .error), cut: &cut)
+    roleDescription = try budget.text(fields.decodeIfPresent(String.self, forKey: .roleDescription), cut: &cut)
+    paneTitle = try budget.text(fields.decodeIfPresent(String.self, forKey: .paneTitle), cut: &cut)
+    containerTitle = try budget.text(fields.decodeIfPresent(String.self, forKey: .containerTitle), cut: &cut)
+    live = try budget.text(fields.decodeIfPresent(String.self, forKey: .live), cut: &cut, allowPrefix: false)
     labeledBy = try fields.decodeIfPresent(Int.self, forKey: .labeledBy)
     checked = try fields.decodeIfPresent(Int.self, forKey: .checked)
     rows = try fields.decodeIfPresent(Int.self, forKey: .rows)
@@ -193,14 +199,20 @@ extension GuestAccessibilityNode {
     range = try fields.decodeIfPresent(Range.self, forKey: .range)
     if fields.contains(.links), try !fields.decodeNil(forKey: .links) {
       var spans = try fields.nestedUnkeyedContainer(forKey: .links)
+      // A text cut must not make a previously oversized value eligible for links.
+      let oversized = shortened && (original?.utf16.count ?? 0) > GuestAccessibilityActions.linkValueLimit
       var kept: [Link] = []
       // Charge every examined span, including rejected ones, before sorting.
-      while !spans.isAtEnd && spans.currentIndex < 1024 && budget.spans > 0 {
-        kept.append(try spans.decode(Link.self))
+      while !oversized && !spans.isAtEnd && spans.currentIndex < 1024 && budget.spans > 0 {
+        let span = try spans.decode(Link.self)
         budget.spans -= 1
+        if let retainedLength, span.start < 0 || span.start >= span.end || span.end > retainedLength {
+          continue
+        }
+        kept.append(span)
       }
       links = kept
-      omittedLinks = !spans.isAtEnd
+      omittedLinks = !spans.isAtEnd || kept.count != spans.currentIndex
       if omittedLinks { cut = true }
     } else {
       links = nil
@@ -218,7 +230,11 @@ extension GuestAccessibilityNode {
       var ends: [Int] = []
       while !values.isAtEnd && ends.count < 8 { ends.append(try values.decode(Int.self)) }
       // Never turn an oversized array into a valid selection.
-      selection = values.isAtEnd ? ends : nil
+      if let retainedLength, ends.contains(where: { $0 < 0 || $0 > retainedLength }) {
+        selection = nil
+      } else {
+        selection = values.isAtEnd ? ends : nil
+      }
       if !values.isAtEnd { cut = true }
     } else {
       selection = nil
