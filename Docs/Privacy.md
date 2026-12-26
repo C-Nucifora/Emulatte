@@ -28,7 +28,7 @@ Android can still use your Mac's DNS server. Access to the Mac's `127.0.0.1` nee
 
 ## Accessibility and screen capture
 
-When you use VoiceOver or Switch Control, Emulatte asks once per instance for permission to let macOS read text and use controls while Android is unlocked. This includes windows that block screenshots and private notifications in the open notification shade, even with mirroring off. Emulatte masks recognised password fields.
+When you use VoiceOver or Switch Control, Emulatte asks once per instance for permission to let macOS read text and use controls while Android is unlocked. This includes windows that block screenshots and private notifications in the open notification shade, even with mirroring off. Emulatte masks recognised password fields. If the guest service first sees a password already revealed, the text can reach the Mac.
 
 Turning both Mac features off pauses sharing. To withdraw permission, choose **Emulatte > Settings > Android accessibility > Stop Sharing Android Text and Controls**. You can do this while a local instance is stopped. Select it in **Android Runtime** first. If another program runs Android, connect to that instance first.
 

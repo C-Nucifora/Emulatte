@@ -5,6 +5,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Numbers nodes for one session. A number is never reused, so an old one is stale and cannot reach
@@ -20,15 +21,26 @@ final class A11yIds {
     private final int mMaxKept;
     private final Map<A11yNode.Key, Integer> mIds = new HashMap<>();
     private final Map<Integer, Set<A11yNode.Key>> mShown = new HashMap<>();
-    private final Set<A11yNode.Key> mSecret = new HashSet<>();
+    // Only keys survive a reconnect. Never retain the nodes or their text.
+    private static final Set<A11yNode.Key> SECRET_FIELDS = ConcurrentHashMap.newKeySet();
+    private final Set<A11yNode.Key> mSecret;
     private int mLast;
+
+    static A11yIds forSession() {
+        return new A11yIds(MAX_KEPT, SECRET_FIELDS);
+    }
 
     A11yIds() {
         this(MAX_KEPT);
     }
 
     A11yIds(int maxKept) {
+        this(maxKept, new HashSet<>());
+    }
+
+    private A11yIds(int maxKept, Set<A11yNode.Key> secret) {
         mMaxKept = maxKept;
+        mSecret = secret;
     }
 
     synchronized int of(A11yNode.Key key) {
@@ -37,7 +49,8 @@ final class A11yIds {
 
     /**
      * Compose and web pages drop every sign of a password field when they reveal the password. So
-     * a view that was one stays one until the session ends. Returns whether this is such a view.
+     * remember the key for the life of the guest process. A field first seen revealed can still
+     * look like ordinary text.
      */
     synchronized boolean isSecret(A11yNode node) {
         if (node.isSecret()) {
@@ -53,7 +66,6 @@ final class A11yIds {
             Set<A11yNode.Key> kept = new HashSet<>();
             mShown.values().forEach(kept::addAll);
             mIds.keySet().retainAll(kept);
-            mSecret.retainAll(kept);
         }
     }
 }

@@ -285,7 +285,7 @@ final class A11yTreeTest {
             check(!A11yJson.body(build(button)).contains("hunt"));
         });
         test("password: a field stays one after an app reveals it without a trace", () -> {
-            A11yIds ids = new A11yIds();
+            A11yIds ids = A11yIds.forSession();
             A11yNode masked = text(1, BULLETS);
             masked.password = true;
             A11yTree.build(List.of(window(masked)), ids, false);
@@ -300,10 +300,15 @@ final class A11yTreeTest {
             check(!body.contains("\"label\""));
             check(body.contains("\"value\":\"•••••••\""));
             check(body.contains("\"password\":true"));
-            // Another field, and the same one in a new session, are read as they are.
+            // A reconnect gets fresh node numbers but remembers the secret field.
+            A11yIds next = A11yIds.forSession();
+            revealed.password = false;  // A fresh snapshot has no password flag.
+            String again = A11yJson.body(A11yTree.build(List.of(window(revealed)), next, false));
+            check(!again.contains("hunter2") && again.contains("\"password\":true"));
+            // Another field and a field first seen revealed are still ordinary text.
             check(A11yJson.body(A11yTree.build(List.of(window(text(3, "plain"))), ids, false))
                     .contains("plain"));
-            check(A11yJson.body(build(text(1, "plain"))).contains("plain"));
+            check(A11yJson.body(build(text(1, "hunter2"))).contains("hunter2"));
         });
         test("password: neither source of an empty field's hint leaves Android", () -> {
             A11yNode field = text(1, "Last entry hunt");

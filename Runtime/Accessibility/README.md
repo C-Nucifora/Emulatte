@@ -173,8 +173,10 @@ Counts and direct cell lookup still work. A high index alone costs one entry.
   where Android offers it. Selection within the visible prefix and ordinary
   keyboard input still work. A per-value flag from Android would let complete
   fields stay writable when a different node caused truncation.
-- Android masks even revealed passwords, including ordinary fields that use
-  `textVisiblePassword`. Keep the secure subrole and the supplied bullets.
+- The guest masks recognised passwords and fields that use `textVisiblePassword`.
+  It remembers password fields across reconnects while the guest process lives.
+  A field first seen revealed can reach the Mac as plain text.
+  Keep the secure subrole and the supplied bullets.
   Selection offsets are sorted UTF-16 positions within the supplied text.
   An absent range leaves the current value and endpoints unknown.
 - Compose can report a switch or tab through a localized description. The
@@ -241,7 +243,7 @@ The test suites allow one minute per test to catch stalled reads.
 3. Move the VoiceOver cursor onto a field in another window. Check that the
    window stays in the background. In the key window, verify that focus alone
    leaves typing off. Press a field, type and switch windows. Confirm that
-   the next window waits for a click or press and passwords show only bullets.
+   the next window waits for a click or press and recognised passwords show only bullets.
 4. Move between screens, resize, enter full screen and check the pointer
    against both edges of the video. Letterbox bars must miss Android nodes.
    Check the corners at each quarter turn and after the first frame of a
