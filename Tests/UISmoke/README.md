@@ -171,8 +171,8 @@ An image set says in `init_boot.img` how it behaves, such as `behaviour=refuse`.
   clears after presentation. The hosted log prints input gaps in milliseconds
   for editor, uncover, Space and resize events. The two holds include test time.
 
-  When Applications closed over Plum in [one hosted Mac run](https://github.com/C-Nucifora/Emulatte/actions/runs/51945155966/job/160604428490),
-  Plum took about two seconds (2,085.9 ms) to regain input coordinates and
+  When Applications closed over Plum in one hosted Mac run, Plum took about
+  two seconds (2,085.9 ms) to regain input coordinates and
   showed the message once. On a physical Mac, the first clicks reached Android
   59 to 83 ms after closing the covering window. The driver checks that Plum
   can accept input before it clicks.
