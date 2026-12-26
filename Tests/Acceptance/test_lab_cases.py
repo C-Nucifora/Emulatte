@@ -412,7 +412,7 @@ class CasesTest(unittest.TestCase):
                 installed = fault == "installed"
             if parts == ("input", "keyevent", "KEYCODE_BACK"):
                 self.assertFalse(self.sim.locked)
-                self.assertTrue(active and prompt and resumed)
+                self.assertTrue(active and prompt and resumed and after_unlock >= 4)
                 if fault != "no reply":
                     active = prompt = False
                     reply(ok=False, code="aborted")
@@ -423,10 +423,11 @@ class CasesTest(unittest.TestCase):
                 session = "appPackageName=" + lab_install.PROBE if active else ""
                 return f"Active install sessions:\n{session}\nFinalized install sessions:"
             if parts == ("dumpsys", "activity", "activities"):
-                # The installer resumes one observation after the PIN screen goes away.
+                # Resume precedes keyguard dismissal, which in turn precedes focus.
                 if after_unlock is not None:
                     resumed = after_unlock > 0 and fault != "not resumed"
                     after_unlock += 1
+                showing = self.sim.locked or (resumed and after_unlock == 2)
                 record = "ActivityRecord{1c3 u0 com.android.packageinstaller/.Install t35}"
                 history = f"    * Hist  #0: {record}" if prompt else ""
                 other = fault == "other display"
@@ -436,7 +437,11 @@ class CasesTest(unittest.TestCase):
                         f"Display #7 (activities from top to bottom):\n"
                         f"  topResumedActivity={record}\n{history if other else ''}\n"
                         f"  Resumed activities in task display areas (from top to bottom):\n"
-                        f"    Resumed: {record}\n  mKeyguardShowing={str(self.sim.locked).lower()}")
+                        f"    Resumed: {record}\n  mKeyguardShowing={str(showing).lower()}")
+            if parts == ("dumpsys", "window", "displays"):
+                self.assertGreaterEqual(after_unlock, 3)
+                window = "com.android.packageinstaller/.Install" if after_unlock >= 4 else "Keyguard"
+                return f"Display: mDisplayId=0\n  mCurrentFocus=Window{{abc u0 {window}}}"
             if parts == ("input", "keyevent", "KEYCODE_WAKEUP") and self.sim.locked:
                 return ""
             if parts[:2] == ("am", "force-stop") and parts[-1] == lab_install.INSTALLER:
@@ -465,6 +470,13 @@ class CasesTest(unittest.TestCase):
                 stack.enter_context(patch("lab_install.receive", read))
             return self.run_cases(case, "--probe", str(apk))
 
+    def test_only_installer_focus_on_primary_display_counts(self):
+        primary = "Display: mDisplayId=0\n  mCurrentFocus=null\n"
+        other = "Display: mDisplayId=7\n  mCurrentFocus=Window{abc u0 com.android.packageinstaller/.Install}"
+        self.assertIsNone(lab_install.focused_installer(primary + other))
+        self.assertIsNone(lab_install.focused_installer("mTopFocusedDisplayId=7\n" + other.replace("Id=7", "Id=0")))
+        self.assertIsNone(lab_install.focused_installer(other.replace("Id=7", "Id=0").replace("installer/", "installer2/")))
+
     def test_lock_before_install_and_during_confirmation(self):
         self.assertIn("dumpsys package installs", self.preview("install-locked"))
         self.assertIn("KEYCODE_BACK", self.preview("install-lock-pending"))
@@ -474,6 +486,8 @@ class CasesTest(unittest.TestCase):
         self.assertEqual([r["stage"] for r in rows if r.get("event") == "install-stage"],
                          ["transfer done", "question seen", "locked", "question still present",
                           "unlocked", "installer resumed", "Back sent", "reply received"])
+        back, = [r for r in rows if r.get("stage") == "Back sent"]
+        self.assertEqual(back["focused_window"], "com.android.packageinstaller/.Install")
         self.assertTrue(any(r.get("code") == "aborted" for r in rows))
         with self.assertRaisesRegex(ValueError, "installed under the PIN"):
             self.run_install_case(fault="installed")

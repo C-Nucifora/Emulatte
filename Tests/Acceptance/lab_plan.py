@@ -169,6 +169,8 @@ def preview(args):
             else:
                 print("# Require a quiet connection, pending question and absent probe under lock.")
                 print("# Clear the temporary PIN and wait for the original question after unlock.")
+                print("# Wait for the keyguard to disappear and the installer to have focus on display 0.")
+                shell("dumpsys", "window", "displays")
                 shell("input", "keyevent", "KEYCODE_BACK")
                 print("# Require aborted and no remaining session, installer or probe.")
             shell("dumpsys", "package", "installs")

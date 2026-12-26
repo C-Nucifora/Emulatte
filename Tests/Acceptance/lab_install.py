@@ -35,6 +35,19 @@ def installer_state(dump):
                 keyguard_showing=keyguard[1] == "true" if keyguard else None)
 
 
+def focused_installer(dump):
+    """Keep only the focused installer component, never other window titles."""
+    top = re.search(r"\bmTopFocusedDisplayId=(\d+)\b", dump)
+    if top and top[1] != "0":
+        return None
+    sections = re.split(r"(?m)^\s*Display:\s*mDisplayId=(\d+)\b", dump)
+    primary = dict(zip(sections[1::2], sections[2::2])).get("0", "")
+    focus = re.search(r"(?m)^\s*mCurrentFocus=Window\{[^\n}]*?\bu0 (\S+?)\}", primary)
+    if focus and focus[1].startswith(INSTALLER + "/"):
+        return focus[1]
+    return None
+
+
 def connection_state(pair):
     # A frame may already be buffered after reading the prompt event. Never consume it.
     sock, stream = pair
@@ -183,13 +196,18 @@ def install_locked(cases):
                 if not state["guest_locked"] and not unlocked:
                     unlocked = True
                     stage("unlocked", **state)
-                return (not state["guest_locked"] and state["session_active"]
-                        and 0 in state["prompt_displays"] and state["resumed_on_0"])
+                if (state["guest_locked"] or state["keyguard_showing"] is not False
+                        or not state["session_active"] or 0 not in state["prompt_displays"]
+                        or not state["resumed_on_0"]):
+                    return False
+                # Resumed activities can still be behind the dismissing keyguard.
+                last["focused_window"] = focused_installer(shell("dumpsys", "window", "displays"))
+                return last["focused_window"] is not None
 
             wait("installer resume on display 0 after unlock", ready, pair)
             stage("installer resumed", **last)
             shell("input", "keyevent", "KEYCODE_BACK")
-            stage("Back sent")
+            stage("Back sent", focused_window=last["focused_window"], display=0)
             refused(lambda: reply(pair, "install reply after Back"), "aborted")
         wait("declined install cleanup", lambda s: not s["session_active"] and 0 not in s["prompt_displays"])
         require(not installed(), "Probe installed after refusal")
