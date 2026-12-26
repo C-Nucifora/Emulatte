@@ -35,10 +35,10 @@ struct PanelHandoverTests {
   }
 
   private func panels(
-    _ engine: SlowEngine, reclaimLimit: Duration = LinkLimits.reclaim,
-    onStall: @escaping @Sendable (Bool) -> Void = { _ in }
+    _ engine: SlowEngine, watch: AnswerWatch = AnswerWatch()
   ) async -> WindowPanels<String> {
-    let panels = WindowPanels<String>(reclaimLimit: reclaimLimit, onStall: onStall) {
+    engine.control.report(to: watch)
+    let panels = WindowPanels<String>(isStalled: { watch.isStalled }) {
       [control = engine.control] in
       _ = await control.unplug($0.display)
     }
@@ -92,15 +92,16 @@ struct PanelHandoverTests {
     let engine = try SlowEngine()
     defer { engine.stop() }
     let news = Mutex<[Bool]>([])
-    let panels = await panels(engine, reclaimLimit: .milliseconds(50)) { isStalled in
+    let watch = AnswerWatch(limit: .milliseconds(500)) { isStalled in
       news.withLock { $0.append(isStalled) }
     }
+    let panels = await panels(engine, watch: watch)
     for number in 1...15 {
       await panels.add("w\(number)")
       _ = try await panels.fix(number, for: "w\(number)", within: .seconds(5))
     }
     var closing = [Task { await panels.close("w1") }]
-    while await !panels.isStalled { try await Task.sleep(for: .milliseconds(1)) }
+    while !watch.isStalled { try await Task.sleep(for: .milliseconds(1)) }
     // Refused at once with the truth, whichever panel it wants, not after a wait.
     let start = SuspendingClock.now
     for display in [1, 2] {
@@ -120,14 +121,14 @@ struct PanelHandoverTests {
     try await Task.detached { for _ in 0..<30 { try engine.answerNext() } }.value
     for task in closing { await task.value }
     #expect(await panels.unavailable.isEmpty)
-    #expect(await !panels.isStalled)
+    #expect(!watch.isStalled)
     #expect(news.withLock { $0 } == [true, false])
     #expect(try await panels.fix(1, for: "a", within: .seconds(5)).number == 16)
   }
 
   @Test func aStallDuringAWaitSaysSo() async throws {
     let engine = try SlowEngine()
-    let panels = await panels(engine, reclaimLimit: .milliseconds(50))
+    let panels = await panels(engine, watch: AnswerWatch(limit: .milliseconds(50)))
     _ = try await panels.fix(3, for: "a", within: .seconds(5))
     let closing = Task { await panels.close("a") }
     await #expect(throws: LinkRefusal.engineStalled) {
