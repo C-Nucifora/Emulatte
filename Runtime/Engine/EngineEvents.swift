@@ -25,12 +25,18 @@ public final class EngineEvents: AsyncSequence, Sendable {
 
   /// Connects and subscribes. Throws at once if the engine is not listening
   /// yet; see `EngineError.cannotConnect`.
-  public init(socketPath: String, frames: FrameSubscription = .all) throws(EngineError) {
+  public convenience init(
+    socketPath: String, frames: FrameSubscription = .all
+  ) throws(EngineError) {
+    try self.init(route: .socket(socketPath), frames: frames)
+  }
+
+  public init(route: EngineRoute, frames: FrameSubscription = .all) throws(EngineError) {
     let command = try frames.encoded()
     let mailbox = EventMailbox(command: command)
     self.mailbox = mailbox
-    socket = try LineSocket(
-      path: socketPath, keepLine: { mailbox.keepLine(bytes: $0) },
+    socket = LineSocket(
+      connection: try route.open(.control), keepLine: { mailbox.keepLine(bytes: $0) },
       onLine: { line throws(EngineError) in try mailbox.receive(line) },
       onEnd: { mailbox.end($0) })
     socket.send(command)

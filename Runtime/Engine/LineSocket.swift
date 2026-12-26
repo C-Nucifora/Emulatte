@@ -18,9 +18,11 @@ final class LineSocket: Sendable {
   typealias EndHandler = @Sendable (EngineError) -> Void
 
   #if canImport(Darwin)
-  /// The process that held the other end when this side connected, or nil if it
-  /// had already gone. Read early, since a process ID can be reused later.
-  let peer: audit_token_t?
+  /// The process at the other end, or nil if it had already gone. Read early,
+  /// since a process ID can be reused later. The manager made both ends of a
+  /// passed connection, so there this is nil until the engine has answered.
+  var peer: audit_token_t? { knownPeer.withLock { $0 } }
+  private let knownPeer: Mutex<audit_token_t?>
   #endif
   private let descriptor: Int32
   private let source: any DispatchSourceRead
@@ -31,19 +33,16 @@ final class LineSocket: Sendable {
   // Nil discards the rest of a rejected line up to the next newline.
   private let partial = Mutex<[UInt8]?>([])
 
-  /// Connects, then calls the handlers on a private queue. An error thrown by
+  /// Takes over the connection and calls the handlers on a private queue. An error thrown by
   /// `onLine` ends the connection. `onEnd` is called once, after the last line.
   init(
-    path: String, keepLine: @escaping @Sendable (Int) -> Bool = { $0 <= LineSocket.lineBytes },
+    connection: EngineConnection,
+    keepLine: @escaping @Sendable (Int) -> Bool = { $0 <= LineSocket.lineBytes },
     onLine: @escaping LineHandler, onEnd: @escaping EndHandler
-  ) throws(EngineError) {
-    descriptor = try Self.connect(to: path)
+  ) {
+    descriptor = connection.descriptor
     #if canImport(Darwin)
-      guard EnginePeer.accepts(descriptor) else {
-        Self.closeSocket(descriptor)
-        throw .untrustedPeer
-      }
-      peer = EnginePeer.token(of: descriptor)
+      knownPeer = Mutex(connection.isPassed ? nil : EnginePeer.token(of: connection.descriptor))
     #endif
     let reads = DispatchQueue(label: "EngineClient.read", qos: .userInteractive)
     source = DispatchSource.makeReadSource(fileDescriptor: descriptor, queue: reads)
@@ -91,6 +90,12 @@ final class LineSocket: Sendable {
       return finish(code == ECONNRESET ? .disconnected : .transport(code: code))
     }
     if count == 0 { return finish(.disconnected) }
+    #if canImport(Darwin)
+      // Whoever wrote this is the last process that used the other end.
+      knownPeer.withLock { peer in
+        if peer == nil { peer = EnginePeer.token(of: descriptor) }
+      }
+    #endif
 
     let newline = UInt8(ascii: "\n")
     let pieces = bytes.split(separator: newline, omittingEmptySubsequences: false)
