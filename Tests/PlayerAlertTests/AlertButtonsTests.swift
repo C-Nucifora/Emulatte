@@ -58,6 +58,19 @@ struct AlertButtonsTests {
     }
   }
 
+  @Test func blockedRemovalOffersToKeepAllInstancesAndDefaultsToCancel() {
+    _ = NSApplication.shared
+    let (alert, instances) = LibraryDelegate.removalSheet(
+      running: false, blocked: "An Android update is waiting.") { _ in 1024 }
+    #expect(instances.state == .off)
+    #expect(!instances.isEnabled)
+    #expect(alert.window.defaultButtonCell?.title == "Cancel")
+    #expect(alert.informativeText.contains("update is waiting"))
+    #expect(alert.informativeText.contains("downloaded Android images"))
+    #expect(alert.informativeText.contains("game control layouts"))
+    #expect(instances.title.contains("up to"))
+  }
+
   @Test func diagnosticsNamesTheActionAndLeavesExtrasOff() {
     _ = NSApplication.shared
     let (sheet, apps, crashes, android) = LibraryDelegate.diagnosticsSheet()
