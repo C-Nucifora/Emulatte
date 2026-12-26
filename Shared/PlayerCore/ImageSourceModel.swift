@@ -179,7 +179,7 @@ public final class ImageSourceModel {
     if let failure = error as? PlayerError { return failure.message }
     guard let failure = error as? ImageStoreError else {
       SetupDiagnostics.record(.installation((error as NSError).code))
-      return "Emulatte couldn’t finish setting up Android. \(RuntimeLabels.report)"
+      return "Emulatte couldn’t finish setting up Android. \(RuntimeLabels.restartMac)"
     }
     switch failure {
     case .insecureURL:

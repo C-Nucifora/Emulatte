@@ -29,6 +29,9 @@ package struct RuntimeLabels: Sendable {
   package static let report =
     "To report this, choose Help > \(diagnostics) in the library. Review the saved file before sharing it."
 
+  package static let retryStart = "Start Android again. \(report)"
+  package static let restartMac = "Restart your Mac and try again. \(report)"
+
   package static let incomplete = "This copy of Emulatte is incomplete. Reinstall Emulatte."
   package static let cannotVerify = "Emulatte can’t verify Android. Reinstall Emulatte."
   static let localOnly = "Choose \(local) in \(page) to let Emulatte start Android on this Mac."

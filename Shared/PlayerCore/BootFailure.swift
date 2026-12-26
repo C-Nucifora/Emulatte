@@ -40,7 +40,7 @@ public enum BootFailure {
     case .disconnected, .closed, .transport:
       return "Emulatte lost its connection to Android. Restart Android and try again."
     case .invalidCommand, .socketPathTooLong, .rejected, .protocolViolation:
-      return "\(communication) \(RuntimeLabels.report)"
+      return "\(communication) Restart Android and try again. \(RuntimeLabels.report)"
     }
   }
 
@@ -91,7 +91,7 @@ public enum BootFailure {
     case "rollback":
       return "This Android version is too old for Emulatte or for this instance. Install a newer Android update if one is available in \(RuntimeLabels.page). The update keeps your apps and data. If no update is available, restore a backup with a supported version."
     default:
-      return "Android failed verification. \(RuntimeLabels.report)"
+      return "Android failed verification. \(RuntimeLabels.retryStart)"
     }
   }
 }
