@@ -260,7 +260,10 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
       session.onTermination = { sender.reply(toApplicationShouldTerminate: $0) }
       return .terminateLater
     }
-    if session.phase == .stopped { return .terminateNow }
+    if session.phase == .stopped {
+      session.dropSwitch()
+      return .terminateNow
+    }
     if isSystemQuit {
       confirmedDownload = nil
       return waitForAndroid(sender)
