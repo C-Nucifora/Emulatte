@@ -133,6 +133,7 @@ struct InstancePicker: View {
     let name = "\(entry.isolatedName) · \(entry.identifier(in: entries))"
     return VStack(alignment: .leading, spacing: 6) {
       Text(title(entry)).font(.headline)
+      if let advice = entry.recoveryAdvice { Text(advice) }
       Text(sizes[entry.id] ?? "Checking disk space…").foregroundStyle(.secondary)
       HStack {
         Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([entry.folder]) }
