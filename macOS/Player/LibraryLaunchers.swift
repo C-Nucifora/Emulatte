@@ -197,15 +197,15 @@ extension LibraryModel {
       let complete = updated.forget(instance: folder.path) { id in
         let parts = id.split(separator: "/", maxSplits: 1).map(String.init)
         guard parts.count == 2 else { return }
-        let bundle = try AppLauncher.trash(
+        let launcher = try AppLauncher.trash(
           package: parts[0], activity: parts[1], in: PlayerPaths.launchers)
-        let file = WindowStateKeys.placementFile(for: bundle, in: PlayerPaths.support)
-        if FileManager.default.fileExists(atPath: file.path) {
-          try FileManager.default.trashItem(at: file, resultingItemURL: nil)
+        guard let defaults = UserDefaults(suiteName: launcher.bundleID) else {
+          throw CocoaError(.fileReadUnknown)
         }
-        let defaults = UserDefaults(suiteName: bundle)
-        defaults?.removeObject(forKey: WindowStateKeys.placement(for: id))
-        defaults?.removeObject(forKey: "NSWindow Frame " + WindowStateKeys.legacyFrame(for: bundle))
+        try WindowPlacementStore.forget(
+          appID: launcher.appID, bundleID: launcher.bundleID, support: PlayerPaths.support,
+          defaults: defaults
+        ) { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
       }
       return (updated, complete)
     }

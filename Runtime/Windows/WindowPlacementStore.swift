@@ -37,6 +37,24 @@ package final class WindowPlacementStore {
 
   deinit { changes.finish() }
 
+  /// A missing launcher can still have a snapshot and a fallback in its
+  /// preferences. Keep game controls and other unrelated choices.
+  package static func forget(
+    appID: String, bundleID: String, support: URL, defaults: UserDefaults,
+    trash: (URL) throws -> Void
+  ) throws {
+    let file = WindowStateKeys.placementFile(for: bundleID, in: support)
+    var info = stat()
+    if lstat(file.path, &info) == 0 {
+      guard info.st_mode & S_IFMT == S_IFREG else { throw CocoaError(.fileReadUnknown) }
+      try trash(file)
+    } else if errno != ENOENT {
+      throw CocoaError(.fileReadUnknown)
+    }
+    defaults.removeObject(forKey: WindowStateKeys.placement(for: appID))
+    defaults.removeObject(forKey: "NSWindow Frame " + WindowStateKeys.legacyFrame(for: bundleID))
+  }
+
   package func load() -> WindowPlacement? {
     let decoder = JSONDecoder()
     if let data = try? Data(contentsOf: file),

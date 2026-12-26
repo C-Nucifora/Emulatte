@@ -45,6 +45,32 @@ struct WindowPlacementStoreTests {
     #expect(launcher().load() == changed)
   }
 
+  @Test func removingAPlacementTrashesOnlyItsSnapshotAndClearsBothFallbacks() throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let file = WindowStateKeys.placementFile(for: suite, in: folder)
+    let other = WindowStateKeys.placementFile(for: "other", in: folder)
+    let trash = folder.appending(path: "Trash")
+    try Data("mine".utf8).write(to: file)
+    try Data("other".utf8).write(to: other)
+    let current = WindowStateKeys.placement(for: app)
+    let legacy = "NSWindow Frame " + WindowStateKeys.legacyFrame(for: suite)
+    defaults.set("frame", forKey: current)
+    defaults.set("frame", forKey: legacy)
+    defaults.set(true, forKey: WindowStateKeys.usesGameControls)
+    try WindowPlacementStore.forget(appID: app, bundleID: suite, support: folder, defaults: defaults) {
+      try FileManager.default.moveItem(at: $0, to: trash)
+    }
+    #expect(try Data(contentsOf: trash) == Data("mine".utf8))
+    #expect(try Data(contentsOf: other) == Data("other".utf8))
+    #expect(defaults.object(forKey: current) == nil && defaults.object(forKey: legacy) == nil)
+    #expect(defaults.bool(forKey: WindowStateKeys.usesGameControls))
+  }
+
   @Test func nextLauncherSeesFinalFrameEvenWithStaleOrMissingDefaults() async throws {
     let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
