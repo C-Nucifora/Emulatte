@@ -61,6 +61,33 @@ struct AccessibilityTests {
     #expect(actions == [.named("setSelection"), .named("setText")])
   }
 
+  @Test func speaksAnErrorOnceAndKeepsTheUnderlyingControl() throws {
+    let tree = makeTree()
+    tree.apply(try snapshot("""
+      {"id":1,"role":"textField","bounds":[0,0,80,20],"children":[],
+       "label":"Postal code","value":"123","error":"Too short","help":"Too short. Enter four digits"},
+      {"id":2,"role":"switch","bounds":[0,20,80,40],"children":[],"roleDescription":"Changer",
+       "actions":["click"],"truncated":true}
+      """, roots: [1, 2]))
+    let field = try #require(tree.element(id: 1))
+    let role = try #require(NSAccessibility.Role.textField.description(with: nil))
+    #expect(field.accessibilityRoleDescription() == "invalid " + role + ", Too short")
+    #expect(field.accessibilityHelp() == "Enter four digits")
+    #expect(field.accessibilityValue() as? String == "123")
+    #expect(field.accessibilityLabel() == "Postal code")
+    let toggle = try #require(tree.element(id: 2))
+    #expect(toggle.accessibilityRoleDescription() == "incomplete Changer")
+    #expect(toggle.accessibilityRole() == .checkBox && toggle.accessibilityPerformPress())
+    var changed = false
+    tree.post = { _, name in if name == .valueChanged { changed = true } }
+    tree.apply(try snapshot("""
+      {"id":1,"role":"textField","bounds":[0,0,80,20],"children":[],
+       "value":"123","label":"Postal code"}
+      """, seq: 2))
+    #expect(changed && field.accessibilityHelp() == nil)
+    #expect(field.accessibilityRoleDescription()?.contains("Too short") != true)
+  }
+
   @Test func windowActionsAreUnavailableAndRevealDoesNotSetInputFocus() throws {
     let tree = makeTree()
     tree.apply(

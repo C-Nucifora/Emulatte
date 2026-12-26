@@ -93,8 +93,29 @@ public struct GuestAccessibilityNode: Decodable, Sendable {
   // A missing action or label can set the flag even if the value is complete.
   var truncationNotice: String? { truncated == true ? "Some content was omitted." : nil }
 
+  package var fieldError: String? {
+    guard role.isField, password != true, let error, !error.allSatisfy(\.isWhitespace) else {
+      return nil
+    }
+    return error
+  }
+
+  package var spokenRole: String? {
+    guard password != true, let roleDescription, !roleDescription.allSatisfy(\.isWhitespace)
+    else { return nil }
+    return roleDescription
+  }
+
   package var accessibilityHelp: String? {
-    let detail = help ?? (role.isField ? nil : hint)
+    var detail = help ?? (role.isField ? nil : hint)
+    // Android puts the error first, optionally followed by ". " and a tooltip.
+    if let error = fieldError, let help {
+      if help == error {
+        detail = nil
+      } else if help.hasPrefix(error + ". ") {
+        detail = String(help.dropFirst(error.count + 2))
+      }
+    }
     guard let notice = truncationNotice else { return detail }
     guard let detail, !detail.isEmpty, password != true else { return notice }
     return notice + " " + detail
