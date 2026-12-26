@@ -4,10 +4,12 @@ from contextlib import ExitStack
 import re
 import shutil
 
+from activity_history import history_entries
 from device_common import refused
 from device_state import StateChecks
 from lab_cases import PACKAGE
 from lab_pin import Worker, temporary_pin
+from launch import foreground
 from protocol import Rejected, receive, require
 
 PROBE = "org.local.emulatte.probe"
@@ -31,12 +33,19 @@ def install_locked(cases):
         require(section, "Could not read Android install sessions")
         return "appPackageName=" + PROBE in section[1].split()
 
-    def prompt():
+    def prompt(*, resumed=False):
         dump = shell("dumpsys", "activity", "activities")
         displays = re.split(r"(?m)^\s*Display #(\d+)\b", dump)
         primary = dict(zip(displays[1::2], displays[2::2])).get("0")
         require(primary, "Could not read display 0 activities")
-        return any(INSTALLER + "/" in line for line in primary.splitlines() if "Hist #" in line)
+        present = any(INSTALLER + "/" in entry.partition("\n")[0] for entry in history_entries(primary))
+        if not present or not resumed:
+            return present
+        try:
+            return foreground(dump, 0, INSTALLER)
+        except ValueError:
+            # The activity dump can lack a resumed record during unlock.
+            return False
 
     def locked():
         try:
@@ -83,7 +92,8 @@ def install_locked(cases):
                 require(not installed() and active() and prompt(), "Install changed under the PIN lock")
                 refused(lambda: guest.call("clipboard.get"), "locked")
             # PIN cleanup wakes and unlocks Android. Decline the original question.
-            worker.wait(lambda: not locked() and active() and prompt(), "Install did not survive unlock")
+            worker.wait(lambda: not locked() and active() and prompt(resumed=True),
+                        "Installer did not resume on display 0 after unlocking")
             shell("input", "keyevent", "KEYCODE_BACK")
             refused(lambda: receive(pair[1]), "aborted")
         worker.wait(lambda: not active() and not prompt(), "The declined install remained open")

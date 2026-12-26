@@ -323,6 +323,46 @@ class CasesTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, message):
                     self.run_cases("tree")
 
+    def install_with_existing_prompt(self, *, initially_open):
+        apk = self.root / "EmulatteProbe.apk"
+        apk.write_bytes(b"probe")
+        opened = initially_open
+        stopped = []
+
+        def shell(args, command, *parts):
+            if parts[:3] == ("pm", "list", "packages"):
+                return "package:" + lab_cases.PACKAGE
+            if parts == ("dumpsys", "package", "installs"):
+                return "Active install sessions:\nFinalized install sessions:"
+            if parts == ("dumpsys", "activity", "activities"):
+                history = "* Hist  #0: com.android.packageinstaller/.Install"
+                return "Display #0\n  " + (history if opened else "home")
+            if parts[:2] == ("am", "force-stop") and parts[-1] == lab_install.INSTALLER:
+                stopped.append(parts)
+                return ""
+            return self.adb(args, command, *parts)
+
+        def pin(args):
+            nonlocal opened
+            opened = True
+            raise TimeoutError("lock failed")
+
+        with patch("lab_pin.adb", shell), patch("lab_install.temporary_pin", pin):
+            if initially_open:
+                with self.assertRaisesRegex(ValueError, "Use a clean guest"):
+                    self.run_cases("install-locked", "--probe", str(apk))
+            else:
+                with self.assertRaisesRegex(TimeoutError, "lock failed"):
+                    self.run_cases("install-locked", "--probe", str(apk))
+        return stopped
+
+    def test_install_refuses_existing_prompt_without_closing_it(self):
+        self.assertEqual(self.install_with_existing_prompt(initially_open=True), [])
+
+    def test_install_cleans_up_new_prompt_on_failure(self):
+        self.assertEqual(self.install_with_existing_prompt(initially_open=False),
+                         [("am", "force-stop", "--user", "0", lab_install.INSTALLER)])
+
     def test_lock_before_install_and_during_confirmation(self):
         self.assertIn("dumpsys package installs", self.preview("install-locked"))
         self.assertIn("KEYCODE_BACK", self.preview("install-lock-pending"))
@@ -331,12 +371,16 @@ class CasesTest(unittest.TestCase):
         original = lab.Guest.request
         active = prompt = installed = False
         peer = None
+        after_unlock = None
+        resumed = False
 
         @contextmanager
         def pin(args):
+            nonlocal after_unlock
             try:
                 yield
             finally:
+                after_unlock = 0 if active else None
                 self.sim.locked = False
 
         @contextmanager
@@ -362,13 +406,13 @@ class CasesTest(unittest.TestCase):
             peer.sendall(len(data).to_bytes(4, "big") + data)
 
         def shell(args, command, *parts):
-            nonlocal prompt, installed, active
+            nonlocal prompt, installed, active, after_unlock, resumed
             if parts == ("input", "keyevent", "KEYCODE_SLEEP") and active:
                 self.assertEqual(peer.recv(5), b"probe")
                 installed = broken
             if parts == ("input", "keyevent", "KEYCODE_BACK"):
                 self.assertFalse(self.sim.locked)
-                self.assertTrue(active and prompt)
+                self.assertTrue(active and prompt and resumed)
                 active = prompt = False
                 reply(ok=False, code="aborted")
                 return ""
@@ -378,7 +422,15 @@ class CasesTest(unittest.TestCase):
                 session = "appPackageName=" + lab_install.PROBE if active else ""
                 return f"Active install sessions:\n{session}\nFinalized install sessions:"
             if parts == ("dumpsys", "activity", "activities"):
-                return "Display #0\n  " + ("* Hist #0: com.android.packageinstaller/.Install" if prompt else "home")
+                if not prompt:
+                    return "Display #0\n  home"
+                # The installer resumes one observation after the PIN screen goes away.
+                if after_unlock is not None:
+                    resumed = after_unlock > 0
+                    after_unlock += 1
+                return ("Display #0\n  * Hist  #0: com.android.packageinstaller/.Install\n"
+                        "  topResumedActivity=" + ("com.android.packageinstaller/.Install" if resumed else "null")
+                        + "\nDisplay #7\n  topResumedActivity=com.android.packageinstaller/.Install")
             if parts == ("input", "keyevent", "KEYCODE_WAKEUP") and self.sim.locked:
                 return ""
             if parts[:2] == ("am", "force-stop") and parts[-1] == lab_install.INSTALLER:
