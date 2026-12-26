@@ -19,6 +19,10 @@ CASES = ("fields", "timing", "forms", "revealed", "lists", "nested", "lock")
 FIELDS = ("textField", "textArea")
 
 
+class BrowserUnavailable(Exception):
+    """The browser never fetched the page, for example during first-run setup."""
+
+
 def named(nodes, title):
     """Return the clickable ancestor when Android splits a control and its text."""
     for node in nodes.values():
@@ -146,8 +150,8 @@ class Cases:
                         "--ei", "form", str(form)]
         output = adb(self.args, *command)
         require("Status: ok" in output, f"Could not start {kind} on the test display")
-        if kind == "browser":
-            require(loaded.wait(self.args.timeout), "Browser did not request the lab page")
+        if kind == "browser" and not loaded.wait(self.args.timeout):
+            raise BrowserUnavailable("Browser did not request the lab page")
         if revealed:
             # Give the newly launched app a chance to focus its already revealed editor.
             time.sleep(0.5)
@@ -254,7 +258,7 @@ class Cases:
                         self.inspect("browser")
                         for animated in (False, True):
                             self.inspect("browser", True, animated)
-                    except TimeoutError as error:
+                    except BrowserUnavailable as error:
                         self.emit(event="unavailable", fixture="browser", reason=str(error))
                 else:
                     self.emit(event="unavailable", fixture="browser", reason="no supported browser")
