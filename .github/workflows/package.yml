@@ -54,14 +54,20 @@ jobs:
 
       - name: Build release engine
         run: |
-          # Rust can also record source paths outside the Cargo registry.
-          export RUSTFLAGS="--remap-path-prefix=$HOME=home"
           archive="$RUNNER_TEMP/avo.tar.gz"
           if [[ -f "$archive" ]]; then
             Tools/Engine/build-avo-vmm.sh "$archive"
           else
             Tools/Engine/build-avo-vmm.sh
           fi
+
+      - name: Identify embedded engine paths
+        run: |
+          rustc -vV
+          rustc --print sysroot
+          echo "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo} TMPDIR=$TMPDIR"
+          strip -S -o "$RUNNER_TEMP/engine" build/Engine/avo-vmm
+          LC_ALL=C strings -a "$RUNNER_TEMP/engine" | grep -F "$HOME/"
 
       - name: Restore renderer archives
         id: renderer
@@ -83,6 +89,14 @@ jobs:
           mkdir -p build/release
           dsymutil build/Emulatte.app/Contents/MacOS/Emulatte -o build/release/Emulatte.dSYM
           test -s build/release/Emulatte.dSYM/Contents/Resources/DWARF/Emulatte
+
+      - name: Inspect renderer and app paths after stripping
+        run: |
+          strip -S -o "$RUNNER_TEMP/app" build/Emulatte.app/Contents/MacOS/Emulatte
+          for file in "$RUNNER_TEMP/app" build/Renderer/lib64/{,vulkan/}*.dylib; do
+            echo "$file"
+            LC_ALL=C strings -a "$file" | grep -E "$HOME/|/private/var/folders/|/var/folders/" || true
+          done
 
       - name: Make a throwaway Android key and test manifest
         run: |
