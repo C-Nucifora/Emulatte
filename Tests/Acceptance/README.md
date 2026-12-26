@@ -109,7 +109,7 @@ The stock guest lacks input callback timestamps and a mark counter. For those
 two measurements only, use a clean developer checkout with the
 [remix build inputs](../../Android/Image/remix/README.md#update-the-guest-service)
 in `$work`. Set `PATCHES` to the absolute path of **this** Tests/Acceptance
-directory. The focus trace applies to the train at `b95b6160` and the password
+directory. The focus trace applies to the tree at `b95b6160` and the password
 changes at `ab6e49e1`. The additional mark counter requires the latter.
 On Linux, run this in the guest source checkout at `ab6e49e1`:
 
