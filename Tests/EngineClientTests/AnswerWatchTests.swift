@@ -3,6 +3,7 @@
 #else
   import Glibc
 #endif
+import Foundation
 import Synchronization
 import Testing
 
@@ -25,6 +26,15 @@ struct AnswerWatchTests {
     while !condition() { try await Task.sleep(for: .milliseconds(1)) }
   }
 
+  /// Lets the limit pass, and checks that nothing comes a tick early.
+  private func reach(_ limit: Duration, _ news: News, _ watch: AnswerWatch) {
+    let before = watch.isStalled
+    news.time.pass(limit - ManualTime.tick)
+    #expect(watch.isStalled == before)
+    news.time.pass(ManualTime.tick)
+    #expect(watch.isStalled)
+  }
+
   /// Two connections, each with commands of its own.
   @Test func theOldestOverdueOperationIsNamed() {
     let news = News()
@@ -34,10 +44,10 @@ struct AnswerWatchTests {
     channel.report(to: watch)
     let pause = control.add(.init(line: "pause"))
     control.sent(pause)
-    news.time.pass(Self.limit)
+    reach(Self.limit, news, watch)
     let lease = channel.add(.other)
     channel.sent(lease)
-    news.time.pass(Self.limit)
+    reach(Self.limit, news, watch)
     #expect(news.all.withLock { $0 } == [.pause])
     control.answered(pause)
     #expect(watch.isStalled)
@@ -53,22 +63,21 @@ struct AnswerWatchTests {
     times.report(to: watch)
     let late = times.add(.other)
     news.time.pass(Self.limit * 2)
-    times.sent(late)
-    news.time.pass(Self.limit - .seconds(1))
     #expect(!watch.isStalled)
+    times.sent(late)
+    // Ten seconds from here, and not from when it was added.
+    reach(Self.limit, news, watch)
     times.answered(late)
+    #expect(!watch.isStalled)
     // The writer can say so after the answer, and that starts nothing.
     let quick = times.add(.other)
     times.answered(quick)
     times.sent(quick)
     news.time.pass(.seconds(1000))
-    #expect(news.all.withLock { $0 }.isEmpty)
+    #expect(news.all.withLock { $0 } == [.other, nil])
     // A writer that never gets anywhere is noticed too.
     let stuck = times.add(.other)
-    news.time.pass(LinkLimits.channelStall - .seconds(1))
-    #expect(!watch.isStalled)
-    news.time.pass(.seconds(1))
-    #expect(watch.isStalled)
+    reach(LinkLimits.channelStall, news, watch)
     times.sent(stuck)
     #expect(!watch.isStalled)
   }
@@ -100,9 +109,9 @@ struct AnswerWatchTests {
       // Its own time has started, and not before the last answer.
       try await news.time.started(number, of: Self.limit)
       news.time.pass(.milliseconds(3500))
-      try await blocking {
+      try await onOwnThread {
         _ = try readLine(from: end.descriptor)
-        #expect(write(end.descriptor, "ok\n", 3) == 3)
+        try writeAll(Data("ok\n".utf8), to: end.descriptor)
       }
     }
     #expect(await unplug.value && answered.withLock { $0 } == 2)
@@ -118,8 +127,7 @@ struct AnswerWatchTests {
     let watch = news.watch
     control.report(to: watch)
     try await news.time.started(1, of: Self.limit)
-    news.time.pass(Self.limit)
-    #expect(watch.isStalled)
+    reach(Self.limit, news, watch)
     end.close()
     try await waitUntil { !watch.isStalled }
     #expect(news.all.withLock { $0 } == [.pause, nil])
@@ -127,11 +135,13 @@ struct AnswerWatchTests {
 
   /// Answers the next record on the channel as the engine does.
   private func answerRecord(on engineEnd: OwnedDescriptor) async throws {
-    try await blocking {
+    try await onOwnThread {
       var record = [UInt8](repeating: 0, count: 16)
-      #expect(recv(engineEnd.descriptor, &record, 16, Int32(MSG_WAITALL)) == 16)
+      guard recv(engineEnd.descriptor, &record, 16, Int32(MSG_WAITALL)) == 16 else {
+        throw POSIXError(.EIO)
+      }
       let answer = [UInt8(1), 0] + [UInt8](repeating: 0, count: 6) + record[8...]
-      #expect(write(engineEnd.descriptor, answer, 16) == 16)
+      try writeAll(Data(answer), to: engineEnd.descriptor)
     }
   }
 
@@ -162,16 +172,14 @@ struct AnswerWatchTests {
     let lease = try #require(WindowLease(display: 3, number: 1))
     let ending = Task { try await channel.end(lease) }
     try await news.time.started(1, of: Self.limit)
-    news.time.pass(Self.limit)
-    #expect(watch.isStalled)
+    reach(Self.limit, news, watch)
     try await answerRecord(on: engineEnd)
     try await ending.value
     #expect(!watch.isStalled)
     // The end of Android leaves nothing overdue either.
     let last = Task { try? await channel.end(lease) }
     try await news.time.started(2, of: Self.limit)
-    news.time.pass(Self.limit)
-    #expect(watch.isStalled)
+    reach(Self.limit, news, watch)
     channel.close()
     await last.value
     #expect(news.all.withLock { $0 } == [.other, nil, .other, nil])

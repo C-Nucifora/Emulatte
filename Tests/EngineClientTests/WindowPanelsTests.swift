@@ -50,11 +50,11 @@ struct WindowPanelsTests {
       events.withLock { $0.append("got") }
       return lease
     }
+    // The new one waits now, because its request is what began this.
     while engine.released.isEmpty { await Task.yield() }
     #expect(await panels.lease(of: "old") == nil)
     let closing = Task { await panels.close("old") }
     #expect(await panels.unavailable == [1])
-    for _ in 0..<100 { await Task.yield() }
     events.withLock { $0.append("ended") }
     engine.allow()
     await closing.value
@@ -187,7 +187,7 @@ struct WindowPanelsTests {
     let delivery = Task {
       try await panels.run(for: "a") { _ in
         started.withLock { $0 = true }
-        do { try await Task.sleep(for: .seconds(60)) } catch {
+        do { try await Task.sleep(for: .seconds(1000)) } catch {
           events.withLock { $0.append("stopped") }
           throw error
         }
@@ -204,7 +204,7 @@ struct WindowPanelsTests {
     let panels = WindowPanels<String> { _ in }
     await panels.add("a")
     _ = await panels.take(1, for: "a")
-    let work = Task { try await panels.run(for: "a") { _ in try await Task.sleep(for: .seconds(60)) } }
+    let work = Task { try await panels.run(for: "a") { _ in try await Task.sleep(for: .seconds(1000)) } }
     work.cancel()
     await #expect(throws: CancellationError.self) { try await work.value }
     #expect(await panels.lease(of: "a") != nil)

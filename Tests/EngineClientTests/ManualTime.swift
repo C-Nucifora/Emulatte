@@ -1,9 +1,9 @@
-import Dispatch
 import Synchronization
 
 @testable import EngineClient
 
-/// Time that passes only when a test says so, however busy the machine is.
+/// Time that passes only when a test says so, however busy the machine is. Let all
+/// but `tick` of a limit pass to see that nothing came early.
 final class ManualTime: Sendable {
   private struct State {
     var now = Duration.zero
@@ -11,6 +11,7 @@ final class ManualTime: Sendable {
     var started: [Duration] = []
   }
   private let state = Mutex(State())
+  static let tick = Duration.nanoseconds(1)
 
   var later: Later {
     { limit, action in
@@ -32,20 +33,13 @@ final class ManualTime: Sendable {
     for timer in due { timer.action() }
   }
 
+  /// The limits of all timers so far.
+  var limits: [Duration] { state.withLock { $0.started } }
+
   /// Returns once this many timers with this limit have started, also earlier ones.
   func started(_ count: Int, of limit: Duration) async throws {
     while state.withLock({ $0.started.count { $0 == limit } }) < count {
       try await Task.sleep(for: .milliseconds(1))
     }
-  }
-}
-
-/// Runs something that blocks on a thread of its own. Swift has few threads for
-/// tasks, sometimes one, and whatever ends the wait may need it.
-func blocking<Value: Sendable>(
-  _ work: @escaping @Sendable () throws -> Value
-) async throws -> Value {
-  try await withCheckedThrowingContinuation { continuation in
-    DispatchQueue.global().async { continuation.resume(with: Result { try work() }) }
   }
 }
