@@ -18,3 +18,27 @@ The worker uses Android's document picker for access to `lab.bin`. It checks
 the selected URI and never opens a Mac path. The web page uses no network
 resources. WebView loads it from APK assets. The browser uses the same page
 served on loopback by the runner.
+
+## Collect binaries on a builder
+
+Use a clean checkout of the desired commit on Linux x86-64 with JDK 21,
+Python 3, curl, unzip, the [guest build prerequisites](../../CONTRIBUTING.md)
+and Android SDK platform 35 and build tools 35.0.0 under `ANDROID_HOME`.
+The Android guest workflow runs the same collector and publishes the
+`emulatte-lab` artifact. The Gradle distribution is pinned by SHA-256.
+Keep the work folder private and outside the repository.
+
+```sh
+revision=$(env -u HTTPS_PROXY -u https_proxy -u HTTP_PROXY -u http_proxy -u ALL_PROXY -u all_proxy git rev-parse HEAD)
+python3 -B Tests/Lab/collect.py "$revision" "$work"
+(cd "$work/lab-$revision" && sha256sum -c SHA256SUMS)
+```
+
+Transfer only the contents of `$work/lab-$revision` to the Mac or an orphan
+`lab/` branch. The collector never pushes. Each bundle has five APKs, the
+source commit, install instructions and checksums. Never publish the build
+directory or its caches. The APK signing keys for standalone apps are local
+to the build. The instrumented guest has the development platform signature.
+The build applies the timing and mark patches only in a temporary source
+directory. On the earlier harness base the mark set only grows, so its size
+counts all insertions. On the bounded guest a separate counter tracks them.
