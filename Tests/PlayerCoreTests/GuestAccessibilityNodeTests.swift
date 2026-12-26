@@ -91,6 +91,19 @@ struct GuestAccessibilityNodeTests {
     #expect(GuestAccessibilityActions(secret).menuLinks.isEmpty)
   }
 
+  @Test func rejectsEitherEndpointInsideAJoinedEmoji() throws {
+    let text = try node("""
+      "role":"text","value":"a👩‍💻b",
+      "links":[{"start":0,"end":3,"action":1},{"start":4,"end":7,"action":2},
+               {"start":1,"end":6,"action":3}],
+      "actions":[{"id":1,"label":"prefix"},{"id":2,"label":"suffix"},{"id":3,"label":"developer"}]
+      """)
+    let offered = GuestAccessibilityActions(text)
+    #expect(offered.links.map(\.text) == ["👩‍💻"])
+    #expect(offered.links.first?.range == NSRange(location: 1, length: 5))
+    #expect(offered.menuLinks == offered.links && offered.menu.isEmpty)
+  }
+
   @Test(arguments: [64, 65, 25_171])
   func boundsLinksInReadingOrder(count: Int) throws {
     let ids = (1...count).reversed()

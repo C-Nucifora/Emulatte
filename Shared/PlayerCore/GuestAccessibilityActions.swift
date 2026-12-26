@@ -51,7 +51,8 @@ package struct GuestAccessibilityActions: Sendable {
     }
 
     guard !targets.isEmpty, let value = node.value else { return }
-    let length = value.utf16.count
+    let units = value.utf16
+    let length = units.count
     // Take the first 64 valid spans by UTF-16 start offset, keeping guest order for ties.
     // Give spare menu slots to links without a child first. Stop before
     // copying any text that won't be used by either navigation path.
@@ -65,7 +66,13 @@ package struct GuestAccessibilityActions: Sendable {
         incomplete = true
         continue
       }
-      guard let indices = Range(range, in: value) else { continue }
+      // Foundation on macOS can turn a partial character into a substring.
+      // Require both UTF-16 positions to be exact Swift Character boundaries.
+      let lower = units.index(units.startIndex, offsetBy: span.start)
+      let upper = units.index(lower, offsetBy: range.length)
+      guard let start = String.Index(lower, within: value),
+        let end = String.Index(upper, within: value) else { continue }
+      let indices = start..<end
       // Android normally sends a single whole-text link as a link control.
       // If it also sends a span, don't make a second stop for the same text.
       let whole = range.length == length
