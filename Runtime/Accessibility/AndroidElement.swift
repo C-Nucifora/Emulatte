@@ -28,8 +28,6 @@ extension GuestAccessibilityNode.Role {
     case .web: .init(rawValue: "AXWebArea")
     }
   }
-
-  var isField: Bool { self == .textField || self == .textArea }
 }
 
 extension GuestAccessibilityAction {
@@ -68,11 +66,8 @@ final class ElementState {
   }
 
   func offers(_ action: GuestAccessibilityAction) -> Bool {
-    guard let tree, availableActions?.contains(action) == true else { return false }
-    // The guest marks the snapshot, not the field whose value lost its suffix.
-    if action == .named("setText") { return node?.role.isField == true && !tree.truncated }
-    if action == .named("setSelection") { return node?.role.isField == true }
-    return true
+    guard let tree, let node, availableActions?.contains(action) == true else { return false }
+    return node.permits(action, snapshotTruncated: tree.truncated)
   }
 
   func updateTable() {
@@ -168,9 +163,7 @@ final class AndroidElement: NSAccessibilityElement {
     }
   }
 
-  override func accessibilityHelp() -> String? {
-    cached?.help ?? (cached?.role.isField == true ? nil : cached?.hint)
-  }
+  override func accessibilityHelp() -> String? { cached?.accessibilityHelp }
 
   override func accessibilityPlaceholderValue() -> String? { cached?.hint }
   override func accessibilityValueDescription() -> String? { cached?.state }
