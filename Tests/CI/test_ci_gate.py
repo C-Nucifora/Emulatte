@@ -68,6 +68,14 @@ class BranchTests(unittest.TestCase):
                     ".github/workflows/ui-smoke.yml")
         self.check_gate(False)
 
+    def test_android_test_apps_need_no_mac(self):
+        self.commit("Tests/Lab/collect.py", "Tests/Lab/src/main/java/Lab.java",
+                    "Tests/Probe/src/Probe.java", "Tests/VdmRedaction/transitions.py")
+        self.check_gate(False)
+        # Swift tests read this folder.
+        self.commit("Tests/Fixtures/instance-engine.sh")
+        self.check_gate(True)
+
     def test_engine_contract_is_a_swift_input(self):
         self.commit("Tools/Engine/other.json", "Tools/Engine/patches/contract.json")
         self.check_gate(False)

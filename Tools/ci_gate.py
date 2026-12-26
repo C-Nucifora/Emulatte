@@ -8,6 +8,8 @@ import sys
 CI_EXCLUDED_DIRS = (
     "Android/", "Docs/", "ThirdParty/", "Tools/Engine/",
     "Tests/Android/", "Tests/Acceptance/", "Tests/Compatibility/", "Tests/GuestService/",
+    # Android test apps and their Python runners. The guest workflow builds them on Linux.
+    "Tests/Lab/", "Tests/Probe/", "Tests/VdmRedaction/",
     ".github/workflows/",
 )
 
