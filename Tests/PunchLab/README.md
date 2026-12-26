@@ -12,18 +12,44 @@ It works in a private folder in your own account. It needs no second Mac user an
 - `adb` from platform-tools that know `--one-device`.
 - Python 3.9 or later, as in Xcode's command line tools.
 
-## Run it
+## Start with these two runs
 
-Start with the small check. It takes about 10 minutes and shows whether the method works at all.
+**Run nothing larger before both have passed.** Use a new private folder and a disposable Android image. Don't connect or eject a disk meanwhile. Stop at the first thing that differs from the tables, also if the script goes on, and keep the folder.
 
 ```sh
 lab() { caffeinate -is python3 -B Tests/PunchLab/punch_lab.py "$@"; }
-use="--engine build/Engine/avo-vmm-dev --images /path/to/images --adb $(command -v adb)"
+use=(--home ~/punch-lab-first --engine build/Engine/avo-vmm-dev --images /path/to/images --adb "$(command -v adb)")
 
-lab soak ${=use} --cycles 1 --churn-mib 128 --keep-mib 128 --cap-gb 5 --hours 0.5
+lab soak "${use[@]}" --cycles 1 --churn-mib 64 --keep-mib 32 --cap-gb 5 --hours 0.5
 ```
 
-`${=use}` is for zsh, the Mac's shell. In bash write `$use`. If this fails before `baseline is clean`, the method is at fault and not the punching.
+| Watch for | In `results.jsonl`, which also comes on the screen |
+| --- | --- |
+| The script's own adb server knows no device | `adb lists no device` |
+| Android has the token of this run | `Android is up and showed the token`, at each start |
+| The Mac's counters rise | `gb` is larger at `cycle` than at `baseline is clean`. If it stays at 0, stop. The cap can't work then |
+| The method works without any punch | `baseline is clean` |
+| Punches happen and none fails | At `cycle`, `punched_bytes` is above 0, and `punch_errors` and `punch_unsupported` are 0 |
+| Android starts again with its files | `PASSED`. It comes only after another start, the sums and `fsck.f2fs` |
+| Nothing is left | No line with `STILL THERE`. `lab cleanup --home ~/punch-lab-first` prints nothing |
+
+If it fails before `baseline is clean`, the method is at fault and not the punching.
+
+The second run needs at least 44 GB free. It uses the default volume of 24 GB.
+
+```sh
+lab full "${use[@]}" --cycles 1 --churn-mib 64 --keep-mib 32 --cap-gb 8 --hours 1
+```
+
+| Watch for | In `results.jsonl` |
+| --- | --- |
+| The volume is the one of this run | `the volume is ours`, with an `image` in `~/punch-lab-first/disks-<random>`. `hdiutil info` shows the same path |
+| The room is really gone | `took the room` with `left_mib` at about 200, twice |
+| The engine says that the disk is full, and that it has room again | `disk full on` twice. `disk full off` once, because the second time the engine is killed |
+| Android recovers both times | Two lines `full`, with `end` as `free space` and `force quit`, then `PASSED` |
+| The volume is gone | No line with `STILL THERE`. `hdiutil info` no longer shows the image |
+
+## The larger plans
 
 | Plan | Full night | Small |
 | --- | --- | --- |
@@ -33,7 +59,7 @@ lab soak ${=use} --cycles 1 --churn-mib 128 --keep-mib 128 --cap-gb 5 --hours 0.
 | `full` | `--cycles 2 --cap-gb 15 --hours 1` | `--cycles 1 --churn-mib 256 --keep-mib 512 --cap-gb 8 --hours 0.5` |
 | All four together | At most 155 GB and 10 hours. About 100 GB expected | At most 43 GB and 3.5 hours. About 22 GB expected |
 
-The times are caps. Nobody has measured a cycle yet. The small plan gives up confidence about rare faults. If nothing fails, 100 cycles rule out a fault in more than about 3% of them, and 25 cycles only one in more than about 12%. For kills it is 6% with 50 and 20% with 15.
+Run them like the two above, with `--home` left out or another folder. The times are caps. Nobody has measured a cycle yet. The small plan gives up confidence about rare faults. If nothing fails, 100 cycles rule out a fault in more than about 3% of them, and 25 cycles only one in more than about 12%. For kills it is 6% with 50 and 20% with 15.
 
 | Plan | What it does |
 | --- | --- |
@@ -65,13 +91,13 @@ Outside there is only `/tmp/punchlab-<random>` for sockets, the mounted volume o
 | `--floor-gb`, free space on the Mac | 20 | The same |
 | `--image-gb`, the size of the volume for `full` | 24 | The volume is full. It can't grow |
 
-The cap counts what the whole Mac writes to all its disks, also other programs. Quit those that write a lot. Each disk has its own counter. **Don't connect or eject a disk or a disk image during a run.** If one goes away or its counter falls, nobody can say how much was written, and the run fails. A disk that comes counts with all it has written since then. The volume of `full` doesn't count, because its data also goes to the disk below it. macOS counts data only once it reaches the disk, so the script stops up to 1 GB before the cap. A fast disk can still pass the cap by what it writes in that second, and then the run fails too. The last look comes after everything has ended and gone, right before the verdict. A plan that has to write more than its cap doesn't start.
+The cap counts what the whole Mac writes to all its disks, also other programs. Quit those that write a lot. Each disk has its own counter. **Don't connect or eject a disk or a disk image during a run.** If one goes away or its counter falls, nobody can say how much was written, and the run fails. A disk that comes counts with all it has written since then. The volume of `full` doesn't count, because its data also goes to the disk below it. macOS counts data only once it reaches the disk, so the script stops up to 1 GB before the cap. A fast disk can still pass the cap by what it writes in that second, and then the run fails too. One last look comes after everything has ended and gone. The verdict and the log both use it. A plan that has to write more than its cap doesn't start.
 
 ## What it ends, and what it leaves alone
 
-- **Only processes it started.** It looks for its program with the random name of the run in the command line. It never uses `killall`. If one doesn't end, its record and all folders stay until it has.
+- **Only processes it started.** The kernel has to say that a process runs our file, and its arguments need the random folder of the run. A command line that only mentions them is not enough. If nobody can say what a process runs, the script doesn't end it. While one is still there, its record, its volume and all folders stay.
 - **Only its own Android gets commands.** The engine gives Android a random token before it starts. Until the guest shows it, the script only asks three questions. Each later command checks the token again in the same shell and does nothing without it.
-- **Your adb devices stay out of reach.** The script has its own adb server on a socket in its own folder. USB, emulators and network discovery are off, and it stops if that server lists any device. It reaches Android through a port that it binds itself, and stops if it can't.
+- **Your adb devices stay out of reach.** The script has its own adb server on a socket in its own folder. USB, emulators and network discovery are off. It stops unless that server says that it has no device. It reaches Android through a port that it binds itself, and stops if it can't.
 - **Only its own volume is detached.** It asks which device its image has before every try, and names that device and not the folder. Another volume in the same place stays.
 - **No folder is removed across a mount.** The script looks at every folder below first, without asking `hdiutil`. If any is on another file system, nothing goes.
 - **The filler can't land on the Mac's disk.** `full` checks a marker on its volume before each start and each fill. It makes the filler through the open folder of the volume, not through its path. The filler takes room without writing it, and the script checks that the room is gone.
@@ -88,7 +114,18 @@ python3 -B Tests/PunchLab/punch_lab.py cleanup
 
 It removes only what the record names, checks each thing first and says what it couldn't remove. It keeps disks of failed runs. Add `--disks` to delete those too.
 
-macOS can't list shared memory. The script writes down the names that the engine tells it, and removes those. The engine makes more only for a display that somebody watches. The script never does, so don't connect a window to this engine.
+### Shared memory
+
+macOS can't list shared memory. The script writes down the names that the engine tells it, and removes those. **Names that the engine never told can stay after an abrupt end.** The engine makes them only for a display that somebody watches. The script never does, so don't connect a window to this engine.
+
+To look, take the number from `engine` in the lines `Android is up and showed the token` of `results.jsonl`. An engine that ended before that has no such line.
+
+```sh
+python3 -B Tests/PunchLab/punch_lab.py memory 12345
+python3 -B Tests/PunchLab/punch_lab.py memory 12345 --remove
+```
+
+The first shows what is there and the second removes it. It tries the names for sound and for the first 16,383 frame layouts of all 16 displays. It refuses if a process has that number now, because the memory can be its own. A restart of the Mac removes all shared memory, also what this can't find.
 
 ## What it does not cover
 
