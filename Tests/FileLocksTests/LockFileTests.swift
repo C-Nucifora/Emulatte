@@ -31,29 +31,17 @@ struct LockFileTests {
   @Test func aReleasedLockIsFreeWhileOtherProgramsStart() throws {
     try withFolder { folder in
       let path = folder + "/lock"
-      let starting = DispatchGroup()
-      for _ in 0..<4 {
-        starting.enter()
-        Thread.detachNewThread {
-          defer { starting.leave() }
-          for _ in 0..<50 {
-            let process = Process()
-            process.executableURL = URL(filePath: "/usr/bin/true")
-            if (try? process.run()) != nil { process.waitUntilExit() }
-          }
-        }
+      let probe = open(path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+      try #require(probe >= 0)
+      defer { close(probe) }
+
+      // A copy held between fork and exec keeps the lock after our last close.
+      for protected in [false, true] {
+        let holder = protected ? LockFile.open(path, O_RDWR) : open(path, O_RDWR | O_CLOEXEC)
+        try #require(holder >= 0)
+        let available = player_lock_after_close(holder, probe)
+        #expect(available == (protected ? 1 : 0))
       }
-      var taken = 0
-      var refused = 0
-      while starting.wait(timeout: .now()) == .timedOut {
-        let descriptor = LockFile.open(path, O_CREAT | O_RDWR, 0o600)
-        try #require(descriptor >= 0)
-        if flock(descriptor, LOCK_EX | LOCK_NB) == 0 { taken += 1 } else { refused += 1 }
-        // Like a process that ends: no unlock, only the last close.
-        close(descriptor)
-      }
-      #expect(refused == 0, "Refused \(refused) times, taken \(taken) times")
-      #expect(taken > 100)
     }
   }
 
