@@ -28,6 +28,11 @@ public enum LinkRefusal: UInt8, Error, Sendable {
   case cannotOpen = 19
   case noPanel = 20
   case failed = 21
+  /// The launcher has `LauncherConnection.waitingLimit` requests open.
+  case tooMany = 22
+
+  public static let tooManyText =
+    "Emulatte is still working on this app’s earlier requests. Wait a moment and try again. If that doesn’t help, quit this app and open it again."
 }
 
 public enum LinkAnswer: Sendable {
@@ -121,6 +126,11 @@ public final class LauncherConnection: Sendable {
     deinit { self(.refused(.failed)) }
   }
 
+  /// How many requests of one launcher can wait for an answer, or for the
+  /// launcher to read it. A launcher has 13 at most when everything happens at
+  /// once. More would let one that misbehaves use up the manager's memory.
+  public static let waitingLimit = 64
+
   private let socket: RecordSocket
 
   /// `onRequest` runs on a private queue, in the order of the requests. Answers
@@ -130,14 +140,21 @@ public final class LauncherConnection: Sendable {
     onRequest: @escaping @Sendable (LinkRequest, Reply) -> Void,
     onEnd: @escaping @Sendable () -> Void
   ) {
+    let waiting = Waiting()
     socket = RecordSocket(
       descriptor, bodyLength: LinkRecord.bodyLength,
       onRecord: { socket, record throws(EngineError) in
+        let count = waiting.add(1)
+        // It doesn't even read the refusals.
+        guard count <= 2 * Self.waitingLimit else {
+          throw .protocolViolation(line: "A launcher that sends without reading")
+        }
         guard let request = LinkRecord.request(record) else {
           throw .protocolViolation(line: "A request that no launcher makes")
         }
         let id = record.bytes.recordID
-        onRequest(request, Reply { Self.send($0, id: id, on: socket) })
+        let reply = Reply { Self.send($0, id: id, on: socket, waiting) }
+        if count > Self.waitingLimit { reply(.refused(.tooMany)) } else { onRequest(request, reply) }
       },
       onEnd: { _ in onEnd() })
   }
@@ -146,11 +163,24 @@ public final class LauncherConnection: Sendable {
 
   public func close() { socket.close() }
 
-  private static func send(_ answer: LinkAnswer, id: UInt64, on socket: RecordSocket) {
+  private final class Waiting: Sendable {
+    private let count = Mutex(0)
+
+    @discardableResult func add(_ change: Int) -> Int {
+      count.withLock { count in
+        count += change
+        return count
+      }
+    }
+  }
+
+  private static func send(
+    _ answer: LinkAnswer, id: UInt64, on socket: RecordSocket, _ waiting: Waiting
+  ) {
     var passed: OwnedDescriptor?
     if case .connection(let descriptor) = answer { passed = descriptor }
     // Fails only if the launcher is gone, and then nobody waits.
-    try? socket.send(LinkRecord.bytes(of: answer, id: id), passing: passed)
+    try? socket.send(LinkRecord.bytes(of: answer, id: id), passing: passed) { waiting.add(-1) }
   }
 }
 

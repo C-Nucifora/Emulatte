@@ -44,6 +44,8 @@ extension EngineError: LocalizedError {
       "Cannot connect to the engine at \(path): \(String(cString: strerror(code)))"
     case .untrustedPeer:
       "Another program is answering in place of Android's engine, so Emulatte sent it nothing. Stop Android and start it again."
+    case .connectionRefused(LinkRefusal.tooMany.rawValue):
+      LinkRefusal.tooManyText
     case .connectionRefused(let result):
       "The engine refused a connection with result \(result)."
     case .rejected(let command, let reason):
