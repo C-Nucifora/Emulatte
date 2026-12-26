@@ -35,7 +35,7 @@ public final class EngineControl: Sendable {
     let replies = ReplyQueue()
     self.replies = replies
     socket = try LineSocket(
-      path: socketPath,
+      path: socketPath, acceptsLength: { replies.acceptsLength($0) },
       onLine: { line throws(EngineError) in try replies.receive(line) },
       onEnd: { replies.end($0) })
   }
@@ -120,6 +120,12 @@ final class ReplyQueue: Sendable {
       state.waiting.append((command, completion))
       send()
     }
+  }
+
+  // A single read can contain several answers and the start of another.
+  // Only the command at the head of the queue owns the current line.
+  func acceptsLength(_ bytes: Int) -> Bool {
+    bytes <= OutputLevel.replyBytes || state.withLock { $0.waiting.first?.command != OutputLevel.query }
   }
 
   func receive(_ line: String) throws(EngineError) {

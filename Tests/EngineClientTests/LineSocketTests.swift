@@ -46,6 +46,25 @@ struct LineSocketTests {
     #expect(try readLine(from: peer) == "key 143 0")
   }
 
+  @Test func anUnterminatedOutputReplyCannotGrowWithoutBound() async throws {
+    let listener = try openControlSocket(at: path)
+    defer {
+      close(listener)
+      unlink(path)
+    }
+    let control = try EngineControl(socketPath: path)
+    defer { control.close() }
+    let peer = try acceptPeer(listener)
+    defer { close(peer) }
+
+    let query = Task.detached { try await control.outputLevel() }
+    #expect(try readLine(from: peer) == "output-level")
+    try writeAll(Data(repeating: 65, count: OutputLevel.replyBytes + 1), to: peer)
+    await #expect(throws: EngineError.protocolViolation(line: "Reply too long")) {
+      try await query.value
+    }
+  }
+
   @Test func aMalformedFeatureReplyFailsTheQuery() async throws {
     let listener = try openControlSocket(at: path)
     defer {

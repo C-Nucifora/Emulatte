@@ -31,8 +31,10 @@ final class LineSocket: Sendable {
 
   /// Connects, then calls the handlers on a private queue. An error thrown by
   /// `onLine` ends the connection. `onEnd` is called once, after the last line.
-  init(path: String, onLine: @escaping LineHandler, onEnd: @escaping EndHandler) throws(EngineError)
-  {
+  init(
+    path: String, acceptsLength: @escaping @Sendable (Int) -> Bool = { _ in true },
+    onLine: @escaping LineHandler, onEnd: @escaping EndHandler
+  ) throws(EngineError) {
     descriptor = try Self.connect(to: path)
     #if canImport(Darwin)
       guard EnginePeer.accepts(descriptor) else {
@@ -43,7 +45,7 @@ final class LineSocket: Sendable {
     #endif
     let reads = DispatchQueue(label: "EngineClient.read", qos: .userInteractive)
     source = DispatchSource.makeReadSource(fileDescriptor: descriptor, queue: reads)
-    source.setEventHandler { self.receive(onLine) }
+    source.setEventHandler { self.receive(onLine, acceptsLength: acceptsLength) }
     source.setCancelHandler {
       onEnd(self.end.withLock { $0 } ?? .closed)
       // Nothing can queue a write any more, so this runs after the last one.
@@ -76,7 +78,7 @@ final class LineSocket: Sendable {
     }
   }
 
-  private func receive(_ onLine: LineHandler) {
+  private func receive(_ onLine: LineHandler, acceptsLength: (Int) -> Bool) {
     let (count, code, bytes) = withUnsafeTemporaryAllocation(byteCount: 65536, alignment: 1) {
       buffer in
       let count = recv(descriptor, buffer.baseAddress, buffer.count, Int32(MSG_DONTWAIT))
@@ -88,19 +90,20 @@ final class LineSocket: Sendable {
     }
     if count == 0 { return finish(.disconnected) }
 
-    let lines = partial.withLock { partial in
+    let (lines, remaining) = partial.withLock { partial in
       partial += bytes
       var pieces = partial.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false)
       let rest = pieces.removeLast()
-      let lines = pieces.map { String(decoding: $0, as: UTF8.self) }
       partial = Array(rest)
-      return lines
+      return (pieces, rest.count)
     }
     do throws(EngineError) {
       for line in lines {
         guard end.withLock({ $0 == nil }) else { return }
-        try onLine(line)
+        guard acceptsLength(line.count) else { throw .protocolViolation(line: "Reply too long") }
+        try onLine(String(decoding: line, as: UTF8.self))
       }
+      if remaining > 0, !acceptsLength(remaining) { throw .protocolViolation(line: "Reply too long") }
     } catch {
       finish(error)
     }
