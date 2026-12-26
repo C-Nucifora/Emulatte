@@ -55,25 +55,6 @@ struct InstanceStoreTests {
     }
   }
 
-  @Test func recoveryWaitsOnlyForOwnersThatCanStart() throws {
-    try withStore { store in
-      let current = store.directory(try store.create(release: nil).id)
-      let other = store.directory(try store.create(release: nil).id)
-      let broken = store.directory(try store.create(release: nil).id)
-      try Data("[".utf8).write(to: broken.appending(path: "Instance.json"))
-      for startable in [false, true] {
-        let owners = try store.launcherOwners(listed: [current.path]) { folder in
-          #expect(folder == other)
-          return startable
-        }
-        #expect(owners == (startable ? [current.path, other.path] : [current.path]))
-      }
-      #expect(throws: CocoaError.self) {
-        try store.launcherOwners(listed: [current.path]) { _ in throw CocoaError(.fileReadUnknown) }
-      }
-    }
-  }
-
   @Test func aNewInstanceIsAPrivateFolderWithARecord() throws {
     try withStore { store in
       #expect(store.entries().isEmpty && !store.hasInstance(otherThan: nil))

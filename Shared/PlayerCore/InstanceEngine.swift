@@ -84,14 +84,6 @@ public struct InstanceEngine: Sendable {
     }
   }
 
-  /// State exits with 1 when it cannot open this folder. Launch errors,
-  /// timeouts, crashes and unreadable replies still postpone cleanup.
-  func launcherState(of instance: URL) throws -> InstanceState? {
-    let result = try run(["state", "--instance", instance.path], timeout: Self.stateTimeout)
-    if result.status == 1 { return nil }
-    return try InstanceState.forRemoval(result, features: [EngineWord.instanceState])
-  }
-
   func removalState(of instance: URL, features: Set<String>) throws -> InstanceState {
     let result: Output
     do {

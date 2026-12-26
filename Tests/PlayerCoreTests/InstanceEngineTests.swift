@@ -49,17 +49,6 @@ struct InstanceEngineTests {
     try InstanceEngine.checkRuntime(folder.appending(path: "instance-2"), outside: instance)
   }
 
-  @Test func launcherRecoverySkipsOnlyAnUnusableFolder() throws {
-    let (refused, folder) = try engine("exit 1")
-    defer { try? FileManager.default.removeItem(at: folder) }
-    #expect(try refused.launcherState(of: folder) == nil)
-    for script in ["exit 2", "echo nonsense", "kill -KILL $$"] {
-      let (broken, directory) = try engine(script)
-      defer { try? FileManager.default.removeItem(at: directory) }
-      #expect(throws: PlayerError.self) { try broken.launcherState(of: directory) }
-    }
-  }
-
   @Test func removalRequiresARecognisedEngineReply() throws {
     let features: Set<String> = [EngineWord.instanceState]
     let damage = InstanceEngine.Output(status: 0, output: "state=damaged reason=disks", errors: "")
