@@ -132,7 +132,7 @@ struct AppInfoSheet: View {
         Button("Cancel") {
           if info == nil { model.appManagement.sheet = nil } else { selection.action = .info }
         }.keyboardShortcut(.cancelAction)
-        Button(uninstall ? "Continue" : "Force Stop", role: .destructive) {
+        Button(uninstall ? "Uninstall" : "Force Stop", role: .destructive) {
           model.confirmAppAction(selection)
         }
         .disabled(!session.ready)

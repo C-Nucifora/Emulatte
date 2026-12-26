@@ -87,6 +87,8 @@ Start installing another new app. Click **Cancel** in **Installer** while Androi
 
 ## Check two windows
 
+Select an installed app and choose **File > Uninstall…**. Check that the confirmation offers **Uninstall** and **Cancel**. Click **Cancel** and check that the app is still there.
+
 1. Double-click [Markor](https://github.com/gsantner/markor/releases) (`net.gsantner.markor`) and [Cromite](https://github.com/uazo/cromite/releases) (`org.cromite.cromite`) from **Applications**. Expect separate Dock icons and windows. Resize one and check click accuracy in both.
 2. Save `https://example.org/` in Markor. Open it in Cromite from the note preview. Record which window shows the URL. Markor's window keeps its Dock icon even if it shows Cromite.
 3. Switch away and back with Cmd-Tab. Click inside before typing because Android shares one keyboard. Copy the URL with Cmd-C, choose **File > Back** and record where you land. Paste in Markor with Cmd-V. Verify that the URL appears in the note. While clipboard sync is off, the Mac clipboard stays unchanged.
@@ -136,6 +138,8 @@ Opting in grants Emulatte Guest Service broad notification access. It filters al
 In SuperTuxKart, choose **Game > Edit Game Controls…**. Check that the blank canvas has the same proportions as the game and the editor explains why the preview is off. Put the game window beside the editor. Choose **Add > Tap**, drag the marker to the position of a touch control, click **Add Key**, press a key and click **Save**. Click inside the game and hold the key. The touch should last until you release the key or switch windows. Check that the mapping survives relaunch. Uncheck **Game > Enable Game Controls**, or press the key above Tab, to restore normal keys.
 
 With the mapping on, click a text field in the game and type the bound key. It should type. Leave the field and check that the key touches again.
+
+Change a control and close the editor. Check that **Discard** appears as a destructive action. Click **Cancel** and check that the edit remains.
 
 Change a control in the editor without saving, then click **Stop** in **Android Runtime**. Check that Emulatte warns you about closing apps. Click **Cancel** and check that the editor stays open. Click **Stop** again and confirm with **Stop Android**. Start Android, open the app and the editor again. The change should be back as an unsaved change, with a line that says so. **Revert** drops it and **Save** keeps it.
 
