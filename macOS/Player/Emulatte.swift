@@ -322,9 +322,9 @@ func installMenus(name: String, library: LibraryDelegate? = nil) {
   file.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
   let edit = addMenu("Edit")
   edit.addItem(
-    withTitle: "Undo", action: #selector(ControlsEditorWindow.undo(_:)), keyEquivalent: "z")
+    withTitle: "Undo", action: #selector(ControlsProfileWindow.undoProfile(_:)), keyEquivalent: "z")
   edit.addItem(
-    withTitle: "Redo", action: #selector(ControlsEditorWindow.redo(_:)), keyEquivalent: "z"
+    withTitle: "Redo", action: #selector(ControlsProfileWindow.redoProfile(_:)), keyEquivalent: "z"
   ).keyEquivalentModifierMask = [.command, .shift]
   edit.addItem(.separator())
   for (title, action, key) in [
