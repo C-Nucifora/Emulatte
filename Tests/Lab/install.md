@@ -7,6 +7,7 @@ its private runtime directory and `SOURCE` to the Emulatte checkout at the
 commit above. Run from the extracted bundle.
 
 ```sh
+set -e
 shasum -a 256 -c SHA256SUMS
 python3 -B "$SOURCE/Tests/Acceptance/lab.py" --runtime "$RUNTIME" --adb "$SERIAL" displays
 adb -s "$SERIAL" install -t -g EmulatteLab.apk
@@ -15,7 +16,17 @@ adb -s "$SERIAL" reboot
 ```
 
 Unlock Android with the PIN after reboot. Only the test app is granted
-notification posting. Run the session described in Tests/Lab/README.md.
+notification posting. From an unlocked home screen run the following command.
+At the final prompt enter the PIN in Android System again. Never type it in
+the terminal.
+
+```sh
+umask 077
+python3 -B "$SOURCE/Tests/Acceptance/lab.py" --runtime "$RUNTIME" --adb "$SERIAL" \
+  cases --allow-accessibility --allow-notifications > session.jsonl
+```
+
+See Tests/Lab/README.md for prerequisites and report fields.
 Discard the instance afterwards. Use a new disposable guest for another
 build because test APKs can have different signing keys.
 
