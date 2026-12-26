@@ -13,24 +13,48 @@ package struct GuestAccessibilityNavigation: Equatable, Sendable {
   private struct Entry: Equatable, Sendable {
     let id: Int
     let isHeading: Bool
-    let heading: String?
+    var heading: String?
     let landmark: String?
     let notice: String?
+    var descendantNotice: String?
+  }
+
+  private struct UnnamedHeading: Equatable, Sendable {
+    let index: Int
+    let depth: Int
   }
 
   private var entries: [Entry] = []
+  private var unnamed: [UnnamedHeading] = []
   package private(set) var hasHeadings = false
   package private(set) var hasLandmarks = false
 
   package init() {}
 
-  package mutating func append(_ node: GuestAccessibilityNode) {
+  package mutating func append(_ node: GuestAccessibilityNode, depth: Int = 0) {
+    // The tree visits each subtree in full. Drop unnamed headings before
+    // visiting their siblings, even when some children were omitted.
+    while let last = unnamed.last, last.depth >= depth { unnamed.removeLast() }
     let isHeading = node.password != true && (node.heading == true || node.role == .heading)
+    // Only borrow static text. A field's value is never a heading name.
+    let isText = node.password != true && (node.role == .text || node.role == .heading)
     var heading: String?
+    if isHeading || (isText && !unnamed.isEmpty) {
+      let name = [isText ? node.value : nil, node.displayLabel].compactMap { $0 }
+        .first { !$0.allSatisfy(\.isWhitespace) }
+      if isText, let name {
+        for ancestor in unnamed {
+          entries[ancestor.index].heading = name
+          entries[ancestor.index].descendantNotice = node.truncationNotice
+        }
+        unnamed.removeAll()
+      }
+      if isHeading { heading = name }
+    }
     if isHeading {
-      // Keep the control's own name. Never use an editor's contents as a heading.
-      let text = node.role == .text || node.role == .heading ? node.value : nil
-      heading = [text, node.displayLabel].compactMap { $0 }.first { !$0.allSatisfy(\.isWhitespace) }
+      if heading == nil && !node.children.isEmpty {
+        unnamed.append(UnnamedHeading(index: entries.count, depth: depth))
+      }
       // Legacy headings already use AXHeading. Only add the custom rotor
       // when the guest supplies a heading flag, then include both kinds.
       if node.heading == true { hasHeadings = true }
@@ -69,7 +93,8 @@ package struct GuestAccessibilityNavigation: Equatable, Sendable {
       let name = kind == .heading ? entry.heading : entry.landmark
       guard filter.isEmpty || name?.localizedStandardContains(filter) == true else { continue }
       // For an unnamed heading let AppKit describe the original element.
-      let label = name.map { title in entry.notice.map { title + ". " + $0 } ?? title }
+      let notice = entry.notice ?? (kind == .heading ? entry.descendantNotice : nil)
+      let label = name.map { title in notice.map { title + ". " + $0 } ?? title }
       return Item(id: entry.id, label: label)
     }
   }

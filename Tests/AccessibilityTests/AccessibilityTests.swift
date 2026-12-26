@@ -748,6 +748,27 @@ struct AccessibilityTests {
     #expect(item.accessibilityRoleDescription() == original)
   }
 
+  @Test func headingRotorUsesTheFirstTextInTheGroupAndTargetsTheGroup() throws {
+    let tree = makeTree()
+    tree.apply(try snapshot("""
+      {"id":1,"role":"window","bounds":[0,0,80,100],"children":[2]},
+      {"id":2,"role":"group","bounds":[0,0,80,60],"children":[3,4],"heading":true},
+      {"id":3,"role":"group","bounds":[0,0,80,20],"children":[5]},
+      {"id":4,"role":"text","bounds":[0,20,80,40],"children":[],"value":"Later"},
+      {"id":5,"role":"text","bounds":[0,0,80,20],"children":[],"value":"Inbox"}
+      """))
+    let window = try #require(tree.roots.first as? AndroidElement)
+    let group = try #require(window.state.children.first)
+    let rotor = try #require(window.accessibilityCustomRotors().first)
+    let search = NSAccessibilityCustomRotor.SearchParameters()
+    search.searchDirection = .next
+    search.filterString = ""
+    let result = try #require(window.rotor(rotor, resultFor: search))
+    #expect(result.customLabel == "Inbox")
+    #expect(result.targetElement === group)
+    #expect(group.accessibilityLabel() == nil)
+  }
+
   @Test func mapsTablesRangesAndState() throws {
     let tree = makeTree()
     tree.apply(

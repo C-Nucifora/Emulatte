@@ -139,4 +139,32 @@ struct GuestAccessibilityNodeTests {
     let button = try node(#""role":"button","containerTitle":"Inbox""#)
     #expect(button.displayLabel == nil)
   }
+
+  @Test func headingNamesStayWithinTheirOwnSubtree() throws {
+    let json = """
+      {"seq":1,"roots":[1,7,8],"truncated":false,"nodes":[
+        {"id":1,"role":"group","bounds":[0,0,80,80],"children":[2,3,4,6],"heading":true},
+        {"id":2,"role":"textField","bounds":[0,0,80,20],"children":[],"value":"Draft"},
+        {"id":3,"role":"text","bounds":[0,20,80,40],"children":[],"password":true,"value":"••"},
+        {"id":4,"role":"group","bounds":[0,40,80,60],"children":[5],"heading":true},
+        {"id":5,"role":"text","bounds":[0,40,80,60],"children":[],"value":"Inbox","truncated":true},
+        {"id":6,"role":"text","bounds":[0,60,80,80],"children":[],"value":"Later"},
+        {"id":7,"role":"group","bounds":[0,80,80,100],"children":[99],"heading":true},
+        {"id":8,"role":"text","bounds":[0,100,80,120],"children":[],"value":"Outside"}]}
+      """
+    let snapshot = try JSONDecoder().decode(GuestAccessibilitySnapshot.self, from: Data(json.utf8))
+    var navigation = GuestAccessibilityNavigation()
+    for (node, depth) in zip(snapshot.nodes, [0, 1, 1, 1, 2, 1, 0, 0]) {
+      navigation.append(node, depth: depth)
+    }
+    let first = try #require(navigation.search(.heading, from: nil, backwards: false, filter: "inbox"))
+    #expect(first.id == 1)
+    #expect(first.label == "Inbox. Some content was omitted.")
+    let nested = try #require(navigation.search(.heading, from: 7, backwards: true, filter: ""))
+    #expect(nested.id == 4)
+    #expect(nested.label == first.label)
+    let empty = try #require(navigation.search(.heading, from: 4, backwards: false, filter: ""))
+    #expect(empty.id == 7)
+    #expect(empty.label == nil)
+  }
 }
