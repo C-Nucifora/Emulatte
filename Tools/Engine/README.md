@@ -880,9 +880,9 @@ These places read the free space. None of them takes the number as proof that a 
 | Storage choice at setup (`InstanceStore`, `RuntimeView`) | Shows it |
 | Message after a refused update (`UpdateFlow`) | Shows the numbers from the engine's refusal |
 | Check of the Linux build host (`Android/Image/preflight.sh`) | Warns below 400 GB, or 150 GB for an existing checkout. It doesn't stop the build |
-| Android download (`ImageStore`) | Refuses with `insufficientSpace` |
-| APK inspection (`InspectionBudget`) | Unpacks at most half of it |
-| Receiving a file from Android (`GuestFiles`) | Takes at most the free space less 2 GiB, or half of it if that is more. If the number is unknown, there is no cap |
+| Android download (`ImageStore`) | Refuses with `insufficientSpace`, or `freeSpaceUnknown` if the number is unknown |
+| APK inspection (`InspectionBudget`) | Unpacks at most half of it. Refuses if the number is unknown |
+| Receiving a file from Android (`GuestFiles`) | Takes at most the free space less 2 GiB, or half of it if that is more. If the number is unknown, it takes at most the size that Android gave, and refuses a file without one |
 | Shared folders (`FolderAccess`) | Refuses to extend a file with `EFBIG` if both of its readings are too small. Appending isn't checked |
 | Engine update (`instance.rs`) | Refuses with `no-space`, as above |
 | `--shared-dir` (`virtio/fs/server.rs`) | Passes the Mac's numbers on to Android |
