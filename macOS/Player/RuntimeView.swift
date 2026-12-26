@@ -4,6 +4,20 @@ import PlayerCore
 import PlayerWindows
 import SwiftUI
 
+// A grouped form can lay out sibling views as a label and a value.
+// Give the form a single footer, even when some paragraphs are conditional.
+struct RuntimeFooter<Content: View>: View {
+  @ViewBuilder let content: () -> Content
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 6, content: content)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .multilineTextAlignment(.leading)
+      .accessibilityElement(children: .contain)
+      .fixedSize(horizontal: false, vertical: true)
+  }
+}
+
 struct RuntimeView: View {
   @ObservedObject var model: LibraryModel
   @ObservedObject var session: RuntimeManager
@@ -192,32 +206,36 @@ struct RuntimeView: View {
       } header: {
         Text("Runtime")
       } footer: {
-        Text(runtimeHelp)
-        if bundled != nil, session.settings.mode == .managed {
-          Text(Self.teamStatus)
-        }
-        if session.settings.mode == .managed, !needsImage {
-          if session.settings.selection == nil {
-            Text(
-              "The suggested capacity is \(RuntimeConfiguration.suggestedDataSizeGiB) GiB. The disk grows as Android writes data."
-            ).task(id: session.phase) {
-              availableGiB =
-                session.phase == .stopped ? RuntimeConfiguration.availableInstanceSpaceGiB : nil
-            }
-            if let availableGiB {
+        RuntimeFooter {
+          Text(runtimeHelp)
+            .accessibilityIdentifier("runtime-help")
+          if bundled != nil, session.settings.mode == .managed {
+            Text(Self.teamStatus)
+          }
+          if session.settings.mode == .managed, !needsImage {
+            if session.settings.selection == nil {
               Text(
-                availableGiB == 0
-                  ? "Less than 1 GiB is free on the volume for Android data."
-                  : "\(availableGiB) GiB is free on the volume for Android data."
-              )
-              if session.settings.dataSizeGiB > availableGiB {
-                Text("You can choose a larger disk. Android waits if the volume fills up.")
+                "The suggested capacity is \(RuntimeConfiguration.suggestedDataSizeGiB) GiB. The disk grows as Android writes data."
+              ).task(id: session.phase) {
+                availableGiB =
+                  session.phase == .stopped ? RuntimeConfiguration.availableInstanceSpaceGiB : nil
               }
+              if let availableGiB {
+                Text(
+                  availableGiB == 0
+                    ? "Less than 1 GiB is free on the volume for Android data."
+                    : "\(availableGiB) GiB is free on the volume for Android data."
+                )
+                if session.settings.dataSizeGiB > availableGiB {
+                  Text("You can choose a larger disk. Android waits if the volume fills up.")
+                }
+              }
+            } else {
+              Text(
+                "Choosing a different image folder sets up Android with an empty data disk. To return to your apps and data, choose this instance from the list above."
+              )
+              .accessibilityIdentifier("runtime-data-help")
             }
-          } else {
-            Text(
-              "Choosing a different image folder sets up Android with an empty data disk. To return to your apps and data, choose this instance from the list above."
-            )
           }
         }
       }.disabled(!session.canChangeInstance)
@@ -230,20 +248,22 @@ struct RuntimeView: View {
         } header: {
           Text("Virtual machine")
         } footer: {
-          Text(
-            "This Mac has \(ProcessInfo.processInfo.processorCount) CPU cores and \(ProcessInfo.processInfo.physicalMemory >> 30) GiB of memory. All Android displays use the same refresh rate. Each app window sets its own size."
-          )
-          if let maximum = RuntimeConfiguration.maximumCPUs,
-            session.settings.cpus > ProcessInfo.processInfo.processorCount
-          {
+          RuntimeFooter {
             Text(
-              "The hypervisor allows up to \(maximum) virtual CPUs. Assigning more than the physical core count can slow Android down."
+              "This Mac has \(ProcessInfo.processInfo.processorCount) CPU cores and \(ProcessInfo.processInfo.physicalMemory >> 30) GiB of memory. All Android displays use the same refresh rate. Each app window sets its own size."
             )
-          }
-          if session.settings.rendererFolder(with: bundled) != nil,
-            ProcessInfo.processInfo.physicalMemory >> 30 > 30
-          {
-            Text("GPU rendering supports up to 30,720 MiB of guest memory.")
+            if let maximum = RuntimeConfiguration.maximumCPUs,
+              session.settings.cpus > ProcessInfo.processInfo.processorCount
+            {
+              Text(
+                "The hypervisor allows up to \(maximum) virtual CPUs. Assigning more than the physical core count can slow Android down."
+              )
+            }
+            if session.settings.rendererFolder(with: bundled) != nil,
+              ProcessInfo.processInfo.physicalMemory >> 30 > 30
+            {
+              Text("GPU rendering supports up to 30,720 MiB of guest memory.")
+            }
           }
         }.disabled(session.phase != .stopped)
         if session.gates.memoryReturn {
@@ -270,16 +290,18 @@ struct RuntimeView: View {
       } header: {
         Text("Background activity")
       } footer: {
-        if session.settings.mode == .managed {
-          Text("Turn on Keep Android ready to start Android when Emulatte opens.")
-          Text(
-            "Android pauses 10 seconds after the last app closes, once the library and Android System are closed too. Pausing keeps Android in memory and stops background work, including notifications. Opening an app resumes Android."
-          )
-          Text(
-            "Installs, transfers and folder sharing keep Android awake. So does showing Android notifications on this Mac, for as long as it is on."
-          )
-        } else {
-          Text("Keep Android ready requires a local engine.")
+        RuntimeFooter {
+          if session.settings.mode == .managed {
+            Text("Turn on Keep Android ready to start Android when Emulatte opens.")
+            Text(
+              "Android pauses 10 seconds after the last app closes, once the library and Android System are closed too. Pausing keeps Android in memory and stops background work, including notifications. Opening an app resumes Android."
+            )
+            Text(
+              "Installs, transfers and folder sharing keep Android awake. So does showing Android notifications on this Mac, for as long as it is on."
+            )
+          } else {
+            Text("Keep Android ready requires a local engine.")
+          }
         }
       }
     }.formStyle(.grouped)
