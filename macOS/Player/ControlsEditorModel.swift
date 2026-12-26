@@ -15,10 +15,13 @@ struct ControlsEditorSlot: Hashable {
 @MainActor
 @Observable
 final class ControlsEditorModel {
-  let canvas: ControlCanvas
+  var canvas: ControlCanvas
+  var placementTarget: PlacementTarget?
+  @ObservationIgnored var markerSizes: [PlacementTarget: CGSize] = [:]
+  @ObservationIgnored var placeInGame: (() -> Void)?
   let toggleKey: UInt16
   let document: ProfileDocument
-  private let onSaved: @MainActor (ControlProfile) -> Void
+  private let onSaved: @MainActor (ControlProfile, Bool) -> Void
   @ObservationIgnored weak var window: NSWindow?
 
   @ObservationIgnored weak var input: InputView?
@@ -33,7 +36,7 @@ final class ControlsEditorModel {
 
   init(
     document: ProfileDocument, displaySize: CGSize, toggleKey: UInt16,
-    onSaved: @escaping @MainActor (ControlProfile) -> Void
+    onSaved: @escaping @MainActor (ControlProfile, Bool) -> Void
   ) {
     self.document = document
     canvas = ControlCanvas(displaySize: displaySize)
@@ -84,9 +87,14 @@ final class ControlsEditorModel {
     self.selection = nil
   }
 
+  func select(_ target: PlacementTarget?) {
+    placementTarget = target
+    selection = target?.id
+  }
+
   func drag(_ id: String, _ handle: ControlHandle, by translation: CGSize, in picture: CGSize) {
     if dragOrigin?.id != id {
-      window?.makeFirstResponder(nil)
+      if window?.isKeyWindow == true { window?.makeFirstResponder(nil) }
       selection = id
       dragOrigin = draft.controls.first { $0.id == id }
       document.history.endMerge()
@@ -95,17 +103,10 @@ final class ControlsEditorModel {
     guard let origin = dragOrigin, picture.width > 0, picture.height > 0,
       hypot(translation.width, translation.height) >= 3 || draft.controls.first(where: {
         $0.id == id
-      }) != origin,
-      let start = origin.handles(aspect: aspect).first(where: { $0.0 == handle })?.1
+      }) != origin
     else { return }
-    var control = origin
-    control.drag(
-      handle,
-      to: ControlPoint(
-        x: start.x + translation.width / picture.width,
-        y: start.y + translation.height / picture.height),
-      aspect: aspect)
-    update(control, merging: "drag")
+    let moved = ControlPlacement(size: picture).moving(origin, handle, by: translation)
+    update(moved, merging: "drag")
   }
 
   func endDrag() {
@@ -142,9 +143,9 @@ final class ControlsEditorModel {
 
   // MARK: - Files
 
-  func save() {
+  func save(placing: Bool = false) {
     stopCapture()
-    document.save(onSaved: onSaved)
+    document.save { [onSaved] profile in onSaved(profile, placing) }
   }
 
   func importFile() {

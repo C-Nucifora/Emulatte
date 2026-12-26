@@ -71,16 +71,18 @@ final class ControlsEditorWindow: NSObject, NSWindowDelegate, NSMenuItemValidati
   private let window: ControlsProfileWindow
   private var awaitingClose = false
   var onClose: (() -> Void)?
+  var placementChanged: (() -> Void)?
+  private(set) var placement: ControlsPlacementView?
 
   /// - Parameters:
   ///   - document: the saved controls and any changes a forced close left unsaved.
   ///   - input: the Android window that supplies pointer gestures.
   ///   - displaySize: the display's size in pixels.
-  ///   - onSaved: gets each saved profile.
+  ///   - onSaved: gets each saved profile and whether it was saved during placement.
   init(
     document: ProfileDocument, input: InputView, displaySize: CGSize,
     toggleKey: UInt16 = ControlsEvents.toggleKey,
-    onSaved: @escaping @MainActor (ControlProfile) -> Void
+    onSaved: @escaping @MainActor (ControlProfile, Bool) -> Void
   ) {
     model = ControlsEditorModel(
       document: document, displaySize: displaySize, toggleKey: toggleKey, onSaved: onSaved)
@@ -97,12 +99,71 @@ final class ControlsEditorWindow: NSObject, NSWindowDelegate, NSMenuItemValidati
     window.delegate = self
     model.input = input
     model.window = window
+    model.placeInGame = { [weak self] in self?.place() }
     window.center()
     window.setFrameAutosaveName("Emulatte.ControlsEditor")
   }
 
   func show() {
-    window.makeKeyAndOrderFront(nil)
+    if placement != nil {
+      finishPlacement(returnToEditor: true)
+    } else {
+      window.makeKeyAndOrderFront(nil)
+    }
+  }
+
+  var canPlace: Bool {
+    placement == nil && recording == nil && document.pending == nil && model.draft.hasPositions
+  }
+
+  func place() {
+    guard canPlace, let input = model.input, let display = input.window,
+      let content = display.contentView, display.attachedSheet == nil
+    else { return show() }
+    window.makeFirstResponder(nil)
+    model.stopCapture()
+    model.endDrag()
+    let wasVisible = window.isVisible
+    let layer = ControlsPlacementView(model: model) { [weak self] in
+      guard let self else { return }
+      let needsEditor = wasVisible || document.hasUnsavedChanges
+        || document.pending != nil || document.message != nil
+      finishPlacement(returnToEditor: needsEditor)
+    }
+    placement = layer
+    layer.frame = content.bounds
+    content.addSubview(layer)
+    alignPlacement()
+    if let selected = model.selected, let handle = selected.handles(aspect: model.aspect).first?.0 {
+      model.select(PlacementTarget(selected.id, handle))
+    }
+    placementChanged?()
+    window.orderOut(nil)
+    display.makeKeyAndOrderFront(nil)
+    display.makeFirstResponder(layer)
+    NSAccessibility.post(
+      element: layer, notification: .announcementRequested,
+      userInfo: [
+        .announcement:
+          "Editing game controls. Press Tab to select a handle and use the arrow keys to move it. Press Escape to finish.",
+        .priority: NSAccessibilityPriorityLevel.high.rawValue,
+      ])
+  }
+
+  func alignPlacement() {
+    guard let placement, let input = model.input else { return }
+    placement.align(to: input.convert(input.pictureRect, to: placement))
+  }
+
+  private func finishPlacement(returnToEditor: Bool) {
+    guard let placement else { return }
+    placement.endDrag()
+    placement.removeFromSuperview()
+    self.placement = nil
+    model.placementTarget = nil
+    model.markerSizes.removeAll()
+    placementChanged?()
+    if returnToEditor { window.makeKeyAndOrderFront(nil) }
   }
 
   var document: ProfileDocument { model.document }
@@ -153,7 +214,7 @@ final class ControlsEditorWindow: NSObject, NSWindowDelegate, NSMenuItemValidati
       guard document.hasUnsavedChanges else { return true }
       let alert = Self.saveChangesAlert()
       switch alert.runModal() {
-      case .alertFirstButtonReturn: model.save()
+      case .alertFirstButtonReturn: model.save(placing: placement != nil)
       case .alertThirdButtonReturn: model.revert()
       default: return false
       }
@@ -188,6 +249,7 @@ final class ControlsEditorWindow: NSObject, NSWindowDelegate, NSMenuItemValidati
 
   func windowWillClose(_ notification: Notification) {
     awaitingClose = false
+    finishPlacement(returnToEditor: false)
     model.recording?.finish(showEditor: false)
     model.stopCapture()
     onClose?()
