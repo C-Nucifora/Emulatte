@@ -16,11 +16,12 @@ struct LeftoverAlertsTests {
   @Test func launchClearsTheAlertsEmulatteLeft() async throws {
     let relay = NotificationRelay()
     let removed = Removed()
-    let task = try #require(
-      relay.removeLeftoversAtLaunch(
-        holdsLauncherLock: true, managedElsewhere: false,
-        delivered: { ["org.local.emulatte.relay.left", "org.local.emulatte.other"] },
-        withdraw: { removed.identifiers.append($0) }))
+    // Outside the macro, which cannot pass these closures on.
+    let started = relay.removeLeftoversAtLaunch(
+      holdsLauncherLock: true, managedElsewhere: false,
+      delivered: { ["org.local.emulatte.relay.left", "org.local.emulatte.other"] },
+      withdraw: { removed.identifiers.append($0) })
+    let task = try #require(started)
     try await bounded { await task.value }
     #expect(removed.identifiers == [["org.local.emulatte.relay.left"]])
   }
