@@ -255,6 +255,48 @@
         }
       }
 
+      @Test func aDuplicateInTheFinderIsNotRemovedWithTheOriginal() throws {
+        try withFolder { root in
+          let files = FileManager.default
+          let app = try make(in: root).url
+          let copy = app.deletingLastPathComponent().appending(path: "Notes copy.app")
+          try files.copyItem(at: app, to: copy)
+          func trash(_ opened: OpenedBundle, isCurrent: Bool = true) throws -> AppLauncher.Removed {
+            try AppLauncher.trash(
+              opened, owner: owner, package: "com.example.notes", activity: ".MainActivity",
+              in: root, isCurrent: { isCurrent })
+          }
+          let duplicate = try #require(OpenedBundle(copy))
+          let original = try #require(OpenedBundle(app))
+          let first = try trash(duplicate)
+          #expect(!first.isLast)
+          #expect(!files.fileExists(atPath: copy.path) && files.fileExists(atPath: app.path))
+          // The instance came back while the question was open.
+          #expect(throws: AppLauncherError.changed) { try trash(original, isCurrent: false) }
+          #expect(files.fileExists(atPath: app.path))
+          let second = try trash(original)
+          #expect(second.isLast)
+          #expect(!files.fileExists(atPath: app.deletingLastPathComponent().path))
+        }
+      }
+
+      @Test func aNewLauncherAtTheOldPathIsNotRemoved() throws {
+        try withFolder { base in
+          let files = FileManager.default
+          let root = base.appending(path: "Launchers")
+          let app = try make(in: root).url
+          let opened = try #require(OpenedBundle(app))
+          try files.moveItem(at: app, to: base.appending(path: "Moved.app"))
+          #expect(try make(in: root).url.lastPathComponent == app.lastPathComponent)
+          #expect(throws: AppLauncherError.changed) {
+            _ = try AppLauncher.trash(
+              opened, owner: owner, package: "com.example.notes", activity: ".MainActivity",
+              in: root, isCurrent: { true })
+          }
+          #expect(files.fileExists(atPath: app.path))
+        }
+      }
+
       @Test func removalKeepsAFolderWithTheFindersName() throws {
         try withFolder { root in
           let app = try make(in: root).url

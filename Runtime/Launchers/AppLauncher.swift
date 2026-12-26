@@ -194,6 +194,34 @@ public enum AppLauncher {
     return (identity.bundleIdentifier, identity.package + "/" + identity.activity)
   }
 
+  public struct Removed: Sendable {
+    public let bundleID: String
+    public let appID: String
+    /// Nothing else on disk uses what is kept for this launcher.
+    public let isLast: Bool
+  }
+
+  /// Moves the launcher that a person opened to the Trash. A duplicate beside it
+  /// stays, because nobody was asked about that one.
+  ///
+  /// `isCurrent` says whether the reason still holds. It is checked under the
+  /// lock that `make` takes, so a launcher made meanwhile is safe.
+  public static func trash(
+    _ opened: OpenedBundle, owner: LauncherOwner, package: String, activity: String,
+    in directory: URL, isCurrent: () -> Bool
+  ) throws -> Removed {
+    let identity = try LauncherIdentity(owner: owner, package: package, activity: activity)
+    guard let folder = try LockedFolder(for: identity, in: directory, create: false)
+    else { throw AppLauncherError.changed }
+    defer { folder.unlock() }
+    guard isCurrent(), opened.isStillThere, isPlaced(opened.url, in: directory, as: identity)
+    else { throw AppLauncherError.changed }
+    let isLast = try folder.trash(opened, of: identity)
+    return Removed(
+      bundleID: identity.bundleIdentifier, appID: identity.package + "/" + identity.activity,
+      isLast: isLast)
+  }
+
   /// The launchers in `directory`, and how many bundles there are in all.
   public static func installed(in directory: URL) -> InstalledLaunchers {
     let bundles = bundles(in: directory).filter {
@@ -499,14 +527,35 @@ private struct LockedFolder {
 
   func removeIfEmpty() { FolderCleanup.removeIfEmpty(url) }
 
-  func removeLauncher(of identity: LauncherIdentity, trash: Bool = false, isCurrent: () -> Bool) throws {
-    let files = FileManager.default
-    let names = try files.contentsOfDirectory(atPath: url.path)
+  /// Everything in the folder, and what of it belongs to the launcher.
+  private func contents(of identity: LauncherIdentity) throws -> (all: [String], owned: [String]) {
+    let names = try FileManager.default.contentsOfDirectory(atPath: url.path)
     let owned = try names.filter { name in
       let item = url.appending(path: name)
       return try Self.isStaging(name) || name == ".DS_Store"
         || (name.hasSuffix(".app") && LauncherBundle.owns(item, identity: identity))
     }
+    return (names, owned)
+  }
+
+  /// Returns whether that was the only bundle.
+  func trash(_ opened: OpenedBundle, of identity: LauncherIdentity) throws -> Bool {
+    let (names, owned) = try contents(of: identity)
+    guard let removal = opened.removal(owned: owned, all: names) else {
+      throw AppLauncherError.changed
+    }
+    let items =
+      switch removal {
+      case .folder: [url]
+      case .items(let names): names.map { url.appending(path: $0) }
+      }
+    for item in items { try FileManager.default.trashItem(at: item, resultingItemURL: nil) }
+    return !names.contains { $0 != opened.url.lastPathComponent && $0.hasSuffix(".app") }
+  }
+
+  func removeLauncher(of identity: LauncherIdentity, trash: Bool = false, isCurrent: () -> Bool) throws {
+    let files = FileManager.default
+    let (names, owned) = try contents(of: identity)
     if trash {
       let items = owned.count == names.count ? [url] : owned.map { url.appending(path: $0) }
       for item in items { try files.trashItem(at: item, resultingItemURL: nil) }
