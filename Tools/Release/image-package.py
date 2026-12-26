@@ -15,6 +15,7 @@ import codecs
 import collections
 import hashlib
 import importlib.util
+import ipaddress
 import json
 import lzma
 import os
@@ -44,6 +45,9 @@ MAX_CHUNK = 256 << 20
 MAX_IMAGE = 1 << 40
 MAX_MANIFEST = 16 << 20
 MAX_SIGNATURE = 1024
+# Leave space for a newline and a terminator in OpenSSL's 1024-byte input buffer.
+MAX_PASSPHRASE_BYTES = 1022
+PBKDF2_ROUNDS = 600_000
 MAX_SEQUENCE = 2**53
 MAX_FACTS = 64 << 10
 DECODER_MEMORY = 128 << 20
@@ -162,6 +166,15 @@ def passphrase(path):
     return ["-passin", "file:%s" % path if path else "pass:"]
 
 
+def check_encryption(private, openssl):
+    # The first integer in PBKDF2 parameters is the iteration count, after the salt.
+    fields = run_openssl(openssl, ["asn1parse", "-in", str(private)], "Cannot inspect the encrypted key.")
+    _, marker, parameters = fields.partition(b":PBKDF2")
+    rounds = re.search(rb"prim:\s+INTEGER\s+:([0-9a-fA-F]+)\s*$", parameters, re.MULTILINE)
+    if not marker or not rounds or int(rounds[1], 16) != PBKDF2_ROUNDS:
+        raise PackageError("The encrypted key must use %d PBKDF2 rounds." % PBKDF2_ROUNDS)
+
+
 def keygen(private, public, openssl="openssl", passphrase_file=None):
     private, public = Path(private), Path(public)
     for path in (private, public):
@@ -169,7 +182,13 @@ def keygen(private, public, openssl="openssl", passphrase_file=None):
             raise PackageError("%s already exists. A signing key is never overwritten." % path)
     if passphrase_file is not None:
         with open(passphrase_file, "rb") as source:
-            line = source.readline().rstrip(b"\n")
+            line = source.read(MAX_PASSPHRASE_BYTES + 2).removesuffix(b"\n")
+        if line.startswith(codecs.BOM_UTF8):
+            raise PackageError("Save the passphrase as UTF-8 without a byte order mark.")
+        if len(line) > MAX_PASSPHRASE_BYTES:
+            raise PackageError("The passphrase must be at most %d UTF-8 bytes." % MAX_PASSPHRASE_BYTES)
+        if b"\n" in line:
+            raise PackageError("Use just one line in the passphrase file.")
         if not line:
             raise PackageError("The signing key passphrase is empty.")
         if b"\r" in line:
@@ -185,7 +204,7 @@ def keygen(private, public, openssl="openssl", passphrase_file=None):
     if passphrase_file is not None:
         # Send the plaintext key through a pipe. Only encrypted PKCS#8 reaches disk.
         pem = run_openssl(
-            openssl, ["pkcs8", "-topk8", "-v2", "aes-256-cbc", "-iter", "600000",
+            openssl, ["pkcs8", "-topk8", "-v2", "aes-256-cbc", "-iter", str(PBKDF2_ROUNDS),
                       "-passout", "file:%s" % passphrase_file], "Could not encrypt the key.", pem)
         if not pem.startswith(b"-----BEGIN ENCRYPTED PRIVATE KEY-----"):
             raise PackageError("OpenSSL did not encrypt the key.")
@@ -198,6 +217,8 @@ def keygen(private, public, openssl="openssl", passphrase_file=None):
             created.append(path)
             with os.fdopen(fd, "wb") as output:
                 output.write(contents)
+            if path == private and passphrase_file is not None:
+                check_encryption(private, openssl)
     except BaseException:
         for path in created:
             path.unlink(missing_ok=True)
@@ -606,6 +627,25 @@ def release_version():
     return re.search(r"^VERSION=(\S+)$", text, re.MULTILINE)[1]
 
 
+def check_manifest_url(url):
+    try:
+        parts = urlsplit(url) if isinstance(url, str) else None
+        if not (parts and parts.scheme == "https" and parts.hostname and parts.path.endswith("/manifest.json")
+                and "?" not in url and "#" not in url and url.isprintable()
+                and not any(char.isspace() for char in url)):
+            raise ValueError
+        # Check the whole authority. urlsplit accepts stray text after a closing bracket.
+        host = re.fullmatch(r"([A-Za-z0-9.-]+|\[[A-Fa-f0-9:.]+\])(?::[0-9]+)?", parts.netloc)
+        if not host:
+            raise ValueError
+        if host[1].startswith("["):
+            ipaddress.IPv6Address(host[1][1:-1])
+        _ = parts.port
+    except ValueError:
+        raise PackageError("Pass an HTTPS --manifest-url with a valid host and a path ending in /manifest.json "
+                           "without a query or fragment.") from None
+
+
 def check_download(args):
     path = Path(args.manifest)
     data = read_bounded(path, MAX_MANIFEST)
@@ -624,15 +664,10 @@ def check_download(args):
         info["EmulatteImagePublicKeys"] = public_keys(args.public_key)
     url = info.get("EmulatteImageManifestURL")
     keys = info.get("EmulatteImagePublicKeys")
-    try:
-        parts = urlsplit(url) if isinstance(url, str) else None
-        if not (parts and parts.scheme == "https" and parts.hostname and parts.path.endswith("/manifest.json")
-                and parts.username is None and "?" not in url and "#" not in url
-                and not any(char.isspace() for char in url)):
-            raise ValueError
-        _ = parts.port
-    except ValueError:
-        raise PackageError("Pass an HTTPS --manifest-url ending in /manifest.json without a query or fragment.")
+    check_manifest_url(url)
+    version = info.get("CFBundleShortVersionString")
+    if not isinstance(version, str) or not version or version != args.app_version:
+        raise PackageError("CFBundleShortVersionString must be text matching --app-version.")
     if not isinstance(keys, list):
         raise PackageError("Pass at least one --public-key for image downloads.")
     cleaned, digests = check_signature(data, signature, keys, args.openssl)

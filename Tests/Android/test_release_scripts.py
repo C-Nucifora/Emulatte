@@ -271,6 +271,7 @@ class VerifyTests(ScriptCase):
     def test_good_apps_pass(self):
         result = self.run_script("verify.sh", self.app)
         self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("WARN  No Android download settings", result.stdout)
         self.make_notarized()
         checks = ("--notarized", "--avb-digest", DIGEST, *FLOORS)
         self.fails("needs --newest-release", *checks)
@@ -445,6 +446,21 @@ class VerifyTests(ScriptCase):
         self.fails("a release needs --min-image-sequence", "--avb-digest", DIGEST)
         self.info(**dict.fromkeys(keys))
         self.fails("needs EmulatteMinimumImageSequence", "--avb-digest", DIGEST)
+
+    def test_app_version_must_be_text(self):
+        self.info(CFBundleShortVersionString=1)
+        self.fails("CFBundleShortVersionString must be text")
+        newest = self.folder / "manifest.json"
+        private, public = self.folder / "download.pem", self.folder / "download.pub"
+        image_package.keygen(private, public)
+        write_manifest(newest, private)
+        self.info(EmulatteImagePublicKeys=[public.read_text()],
+                  EmulatteImageManifestURL="https://images.example.org/manifest.json")
+        self.fails("CFBundleShortVersionString must be text", "--newest-release", newest)
+        self.info(CFBundleShortVersionString="0.1.0")
+        result = self.run_script("verify.sh", self.app)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertNotIn("No Android download settings", result.stdout)
 
     def test_the_newest_release_must_fit_the_bundle(self):
         newest = self.folder / "manifest.json"
@@ -719,10 +735,14 @@ class PackageTests(ScriptCase):
         self.assertIn("together", self.package(*base, "--manifest-url", url).stdout)
         self.assertIn("together", self.package(*base, "--public-key", public).stdout)
         arguments = (*base, "--manifest-url", url, "--public-key", public)
-        for bad_url in ("http://example.org/manifest.json", url + "?query", url + "#fragment", url + "/other"):
+        bad_hosts = ("<h>", "a%", "h|x", "x_y", "user@host", "[::1]x", "[v1.example]", "a:65536", "h:")
+        for bad_url in ("http://example.org/manifest.json", url + "?query", url + "#fragment", url + "/other",
+                        *("https://%s/manifest.json" % host for host in bad_hosts)):
             result = self.package(*base, "--manifest-url", bad_url, "--public-key", public)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("HTTPS --manifest-url", result.stdout)
+        for host in ("a-b.example:443", "127.0.0.1", "[2001:db8::1]:8443", "[::ffff:192.0.2.1]"):
+            image_package.check_manifest_url("https://%s/releases/manifest.json" % host)
         signature = newest.with_suffix(".json.sig")
         signature.unlink()
         self.assertIn("Cannot read manifest.json.sig", self.package(*arguments).stdout)
