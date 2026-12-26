@@ -125,7 +125,7 @@ The service does not dismiss the keyguard or put the display to sleep. The first
 
 The guest asks these services directly, because the public wrappers report an unlocked device on some Binder failures. A failed query denies access. An operation that the lock refuses replies with `"code":"locked"`. A failed query or another user in the foreground gives an error without that code, except in `a11y.action`. Android's own prompts and pickers still need interaction in the guest.
 
-**Guest apps.** Apps cannot call the vsock protocol through any Android component. They can affect the Mac in two ways. An app can post a public notification, whose label and text are untrusted. Both sides strip and cut them, and the Mac puts "Android:" in front of the label. An app that the user grants a Mac file or folder through the picker can read it, and write it if it is writable. The Mac issues new random document IDs for each share, so a saved grant does not carry over to the next one.
+**Guest apps.** Apps cannot call the vsock protocol through any Android component. Apps can send text to the Mac through clipboard sync and the accessibility bridge when the user enables them. An app can post a public notification, whose label and text are untrusted. Both sides strip and cut them, and the Mac puts "Android:" in front of the label. An app that the user grants a Mac file or folder through the picker can read it, and write it if it is writable. The Mac issues new random document IDs for each share, so a saved grant does not carry over to the next one.
 
 **Android to Mac.** The guest never opens a connection. For a folder share, the Mac opens one and then serves requests on it, limited to the folder the user picked. The Mac does the path checks. It skips hidden files, links, aliases, packages, executables, hard-linked files and other volumes. It quarantines files that Android creates or changes, and exported files.
 
@@ -447,9 +447,9 @@ The inspector reads names and sizes only. It does not unpack game data. Loose `.
 2. It sends each file with `obb.import`, streamed from the archive. It holds back the last chunk until the size and checksum match, so a damaged file never replaces a good one.
 3. If a transfer fails or is cancelled, the APKs and the files already copied stay in Android. The Installer page says which file failed and why.
 
-Click **Install** again to retry. The retry skips a file only if an earlier try in the same Installer entry copied it and Android still lists it with the same size. A new install replaces every file, because a file from another archive can have the same name and size.
+Click **Install Again…** to retry. The retry skips a file only if an earlier try in the same Installer entry copied it and Android still lists it with the same size. A new install replaces every file, because a file from another archive can have the same name and size.
 
-Android checks the signatures of APKs. Nothing signs game data, so a changed archive can carry a genuine APK with altered data. The Installer page says so above the **Install** button.
+Android checks the signatures of APKs. Nothing signs game data, so a changed archive can carry a genuine APK with altered data. The Installer page says so above **Install…** or **Install Again…**.
 
 Quitting Emulatte during an install asks first and says what is lost. If the user quits anyway, the Mac closes the connection before it asks Android to shut down, and the guest deletes the unfinished file. If Android is forced to stop instead, the next `obb.list` or `obb.import` for that app deletes it.
 
@@ -495,7 +495,7 @@ The file stays pending under a random name until it is complete. Import and expo
 
 ### Android log
 
-The Mac sends `{"v":1,"op":"diagnostics.log"}` only when someone selects Android logs in Collect Diagnostics. This option starts off. The guest checks [lock state](#lock-state) before opening the reader, while waiting and before each write. A lock, failed check, disconnect or timeout ends the request. Both sides allow 60 seconds, including time for consent.
+The Mac sends `{"v":1,"op":"diagnostics.log"}` only when someone chooses **Help > Collect Diagnostics…** and selects **Include Android logs with app names, account names and anything apps print**. This option starts off. The guest checks [lock state](#lock-state) before opening the reader, while waiting and before each write. A lock, failed check, disconnect or timeout ends the request. Both sides allow 60 seconds, including time for consent.
 
 Android [remembers a log decision for one minute](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/logcat/LogcatManagerService.java#84). The [prompt can stay open for five minutes](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/packages/SystemUI/src/com/android/systemui/logcat/LogAccessDialogActivity.java#57) on a user build. To prevent reuse of a late approval, the guest returns `log_cooldown` while a request runs and for 60 seconds after it ends if the reader confirmed its final size, or 360 seconds if it did not. A retry during that time opens no reader and the bundle omits Android logs. Sleep does not count. The guest stores the boot count and the earliest allowed uptime, marking a request in progress before opening the reader. If the process dies during collection, the six minutes start at restart.
 
