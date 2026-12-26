@@ -209,7 +209,7 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
     else { throw PlayerError(RuntimeLabels.needsSetup) }
     let state = try InstanceTools(files: files).validateSelection(
       entry, boot: files.boot.state, canChooseKey: files.canChooseKey,
-      downloaded: source?.knownReleases.first)
+      downloaded: source?.knownReleases.first, hasSelection: selection != nil)
     if state.kind == .none {
       chosen.images = source?.images
       chosen.selection = InstanceSelection(id: id)
