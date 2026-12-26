@@ -53,6 +53,22 @@ struct RecoveredSettingsTests {
     #expect(try Data(contentsOf: backup) == bytes)
   }
 
+  @Test func ledgerByteBoundary() throws {
+    let value = String(repeating: "x", count: (32 << 20) - 2)
+    let data = try SavedRecord<String>.ledgerData(value)
+    #expect(data.count == 32 << 20)
+    #expect(throws: JSONScan.Failure.tooLarge) { try SavedRecord<String>.ledgerData(value + "x") }
+  }
+
+  @Test(arguments: [4_096, 8_192, 131_074])
+  func smallRecordsLegacyControlsAndLedgerValues(_ count: Int) throws {
+    let prefix = "[" + String(repeating: "0,", count: count - 2)
+    try JSONScan.read(Data((prefix + "0]").utf8), maxValues: count)
+    #expect(throws: JSONScan.Failure.tooLarge) {
+      try JSONScan.read(Data((prefix + "0,0]").utf8), maxValues: count)
+    }
+  }
+
   @Test func countLedgerAssociationsAcrossOwners() throws {
     let entries = Array(repeating: "a", count: 32_768)
     let ledger = ["one": entries, "two": entries]
