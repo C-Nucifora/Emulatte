@@ -209,9 +209,11 @@ An image set says in `init_boot.img` how it behaves, such as `behaviour=refuse`.
   `denied` on the first instance and `revoked` on the second. They have the
   same guest UUID. No guest starts during withdrawal.
 * **Sharing disabled in Android.** The driver reopens the same copy and
-  connects to a separate simulated guest through Android Runtime. The guest
-  reports that sharing was revoked, even though its revision matches a saved
-  allowance. Settings records `revoked` and shows no sharing buttons or
+  connects to a separate simulated guest through Android Runtime. The first
+  status check fails. Settings keeps the approval and shows it after a retry.
+  On the next launch Android reports a withdrawal with the same revision.
+  Android Runtime and Sharing show the withdrawal. Settings records
+  `revoked` and shows no sharing buttons or
   permission sheet. The manager publishes no grant. The only accessibility
   operation the guest sees is `a11y.status`. The driver checks that both
   local decisions survived. This walk
