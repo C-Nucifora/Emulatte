@@ -43,6 +43,8 @@ public final class FrameDisplayView: NSView {
   /// rejects them once it has replaced a pool, and the offer that says so comes
   /// on another socket. A second is ample for that and short for a stuck window.
   var retirementGrace = Duration.seconds(1)
+  // Tests can hold a rejected release and observe the decision after the wait.
+  var retirementForTesting: (wait: @MainActor () async -> Void, finished: @MainActor () -> Void)?
   /// The ring that the active pool replaced, if it had the same layout, and the
   /// host's callback for it. Kept until the pool's first frame is on screen. The
   /// producer has given its memory up by then, and announces a new ring after a
@@ -205,8 +207,13 @@ public final class FrameDisplayView: NSView {
   ) {
     guard active == id else { return }
     if case .rejected = error, command != .accept(id) {
-      Task { [weak self, retirementGrace] in
-        try? await Task.sleep(for: retirementGrace)
+      Task { [weak self, retirementGrace, retirementForTesting] in
+        defer { retirementForTesting?.finished() }
+        if let retirementForTesting {
+          await retirementForTesting.wait()
+        } else {
+          try? await Task.sleep(for: retirementGrace)
+        }
         // An offer on its way settles the question, whichever way it ends.
         guard let self, self.active == id, self.connecting == nil else { return }
         self.fallback(from: id)
