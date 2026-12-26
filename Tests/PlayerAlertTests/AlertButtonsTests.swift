@@ -31,7 +31,7 @@ struct AlertButtonsTests {
     }
   }
 
-  @Test func dataRemovalDefaultsToCancelEvenWhenAndroidIsRunning() {
+  @Test func dataRemovalDefaultsToCancelEvenWhenAndroidIsRunning() throws {
     _ = NSApplication.shared
     for running in [true, false] {
       let (alert, instances) = LibraryDelegate.removalSheet(running: running) { _ in 1024 }
@@ -42,7 +42,19 @@ struct AlertButtonsTests {
       #expect(alert.buttons.first?.keyEquivalent == "")
       #expect(alert.window.defaultButtonCell?.title == "Cancel")
       #expect(alert.window.initialFirstResponder === alert.buttons.last)
-      #expect(alert.buttons.last?.keyEquivalent == "\u{1b}")
+      let cancel = try #require(alert.buttons.last)
+      #expect(cancel.keyEquivalent == "\r")
+      let target = Acknowledgement()
+      cancel.target = target
+      cancel.action = #selector(Acknowledgement.accept(_:))
+      for (key, code) in [("\r", UInt16(36)), ("\u{1b}", UInt16(53))] {
+        let event = try #require(NSEvent.keyEvent(
+          with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+          windowNumber: alert.window.windowNumber, context: nil, characters: key,
+          charactersIgnoringModifiers: key, isARepeat: false, keyCode: code))
+        #expect(alert.pressSafeDefault(with: event))
+      }
+      #expect(target.count == 2)
     }
   }
 

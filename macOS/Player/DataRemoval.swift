@@ -36,9 +36,9 @@ extension LibraryDelegate {
       alert.addActions(destructive: "Remove Data")
     }
     let cancel = alert.buttons.last
+    cancel?.keyEquivalent = "\r"
     alert.window.defaultButtonCell = cancel?.cell as? NSButtonCell
     alert.window.initialFirstResponder = cancel
-    cancel?.keyEquivalent = "\u{1b}"
     return (alert, android)
   }
 
@@ -57,7 +57,7 @@ extension LibraryDelegate {
         let session = model.session
         let running = session.phase != .stopped
         let (alert, android) = Self.removalSheet(running: running, bytes: plan.bytes)
-        guard await alert.beginSheetModal(for: window) == .alertFirstButtonReturn else { return }
+        guard await alert.beginRemovalSheet(for: window) == .alertFirstButtonReturn else { return }
         if running {
           if session.phase != .stopped { session.requestStop() }
           return
