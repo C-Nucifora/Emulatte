@@ -175,7 +175,7 @@ public struct InstanceTools: Sendable {
     let folder = store.directory(id)
     let lock = try InstanceLock(folder: folder)
     defer { withExtendedLifetime(lock) {} }
-    try InstanceEngine.requireImages(in: images)
+    try InstanceEngine.requireImages(in: images, canDownload: true)
     // The offer can outlive the instance state it was based on. In particular,
     // never overwrite the record of an update that started in the meantime.
     let before = try snapshot(of: id, holding: lock)
