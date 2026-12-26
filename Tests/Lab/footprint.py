@@ -144,7 +144,7 @@ class Lab:
             time.sleep(min(remaining, 0.5))
 
     @contextmanager
-    def engine(self, root, returning, info, *, extra_env=None):
+    def engine(self, root, returning, info, *, extra_env=None, on_start=None):
         runtime = root / "r"
         runtime.mkdir(mode=0o700)
         require(len(os.fsencode(runtime / "vsock.sock_4294967295")) < 104,
@@ -163,6 +163,9 @@ class Lab:
         info["pid"] = child.pid
         ready = False
         try:
+            if on_start is not None:
+                on_start(child)
+
             def service():
                 guest.timeout = self.timeout()
                 image = guest.call("image.info")["image"]
