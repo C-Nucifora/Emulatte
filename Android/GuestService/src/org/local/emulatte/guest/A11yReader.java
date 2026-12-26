@@ -1,9 +1,15 @@
 package org.local.emulatte.guest;
 
+import android.content.res.Resources;
 import android.graphics.Rect;
+import android.os.Bundle;
+import android.os.Parcel;
 import android.os.SystemClock;
 import android.text.Spanned;
+import android.text.style.AccessibilityClickableSpan;
+import android.text.style.AccessibilityURLSpan;
 import android.text.style.ClickableSpan;
+import android.text.style.URLSpan;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction;
 import android.view.accessibility.AccessibilityWindowInfo;
@@ -166,13 +172,19 @@ final class A11yReader {
         }
     }
 
-    /** Reads traversal hints last. By then the views they name are in Android's cache. */
+    /** Reads traversal hints and labels last. By then the views they name are in Android's cache. */
+    @SuppressWarnings("deprecation") // getLabeledBy resolves a single view through ask's timeout.
     private void hint(A11yNode node) {
         if (node.handle instanceof AccessibilityNodeInfo info) {
             AccessibilityNodeInfo before = ask(info::getTraversalBefore);
             AccessibilityNodeInfo after = ask(info::getTraversalAfter);
             node.before = before == null ? null : key(before);
             node.after = after == null ? null : key(after);
+            if (!node.isSecret() && A11yRole.isField(A11yRole.of(node))
+                    && A11yTree.isBlank(node.description) && A11yTree.isBlank(node.title)) {
+                AccessibilityNodeInfo label = ask(info::getLabeledBy);
+                node.labeledBy = label == null ? null : key(label);
+            }
         }
         for (A11yNode child : node.children) {
             hint(child);
@@ -184,16 +196,24 @@ final class A11yReader {
         return new A11yNode.Key(info.getRealWindowId(), info.getSourceNodeId());
     }
 
-    private static A11yNode copy(AccessibilityNodeInfo info) {
+    static A11yNode copy(AccessibilityNodeInfo info) {
         A11yNode node = new A11yNode(key(info), info);
         node.className = plain(info.getClassName());
         node.webRole = plain(info.getExtras().getCharSequence("AccessibilityNodeInfo.chromeRole"));
         node.roleDescription = plain(
                 info.getExtras().getCharSequence("AccessibilityNodeInfo.roleDescription"));
 
+        node.compose = info.getAvailableExtraData().contains("androidx.compose.ui.semantics.id");
         CharSequence text = info.getText();
         node.text = string(text);
-        node.link = isLink(text);
+        if (text instanceof Spanned spanned) {
+            for (ClickableSpan span : spanned.getSpans(0, text.length(), ClickableSpan.class)) {
+                // Android uses the original span ID to find the link in the app at click time.
+                node.addLink(spanned.getSpanStart(span), spanned.getSpanEnd(span),
+                        () -> clickSpan(info, span));
+            }
+        }
+        node.error = string(info.getError());
         node.description = string(info.getContentDescription());
         node.title = string(info.getPaneTitle());
         node.hint = string(info.getHintText());
@@ -269,17 +289,33 @@ final class A11yReader {
         node.bottom = bounds.bottom;
     }
 
-    /** True if one link covers all the text. A paragraph that contains links stays text. */
-    private static boolean isLink(CharSequence text) {
-        if (text instanceof Spanned spanned && spanned.length() > 0) {
-            for (ClickableSpan span : spanned.getSpans(0, spanned.length(), ClickableSpan.class)) {
-                if (spanned.getSpanStart(span) == 0
-                        && spanned.getSpanEnd(span) == spanned.length()) {
-                    return true;
-                }
-            }
+    /** Span.onClick drops Android's result. Send the same action through the refreshed node. */
+    private static boolean clickSpan(AccessibilityNodeInfo info, ClickableSpan span) {
+        int action = Resources.getSystem().getIdentifier(
+                "accessibilityActionClickOnClickableSpan", "id", "android");
+        if (action == 0) {
+            return false;
         }
-        return false;
+        AccessibilityClickableSpan target;
+        if (span instanceof AccessibilityClickableSpan clickable) {
+            target = clickable;
+        } else if (span instanceof AccessibilityURLSpan url) {
+            // Android 17 parcels the URL first, then the private clickable span the action needs.
+            Parcel parcel = Parcel.obtain();
+            try {
+                url.writeToParcel(parcel, 0);
+                parcel.setDataPosition(0);
+                new URLSpan(parcel);
+                target = new AccessibilityClickableSpan(parcel);
+            } finally {
+                parcel.recycle();
+            }
+        } else {
+            return false;
+        }
+        Bundle args = new Bundle();
+        args.putParcelable(AccessibilityNodeInfo.ACTION_ARGUMENT_ACCESSIBLE_CLICKABLE_SPAN, target);
+        return info.performAction(action, args);
     }
 
     private static String string(CharSequence value) {

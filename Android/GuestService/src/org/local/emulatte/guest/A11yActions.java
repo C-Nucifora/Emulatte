@@ -56,6 +56,21 @@ final class A11yActions {
         return Math.min(max, Math.max(min, current + (up ? step : -step)));
     }
 
+    /** Match against the refreshed paragraph without letting an edit redirect an old action. */
+    static boolean clickLink(A11yNode shown, A11yNode current, long id) {
+        if (id < 1 || id > shown.offeredLinks || id > current.links.size()
+                || shown.isSecret() || current.isSecret() || !current.enabled || !current.visible
+                || !shown.text.equals(current.text)) {
+            return false;
+        }
+        A11yNode.InlineLink old = shown.links.get((int) id - 1);
+        A11yNode.InlineLink fresh = current.links.get((int) id - 1);
+        if (old.start() != fresh.start() || old.end() != fresh.end()) {
+            return false;
+        }
+        return fresh.click().getAsBoolean();
+    }
+
     /** Android's standard actions have IDs below 0x02000000. All others are custom. */
     static boolean isCustom(int id, CharSequence label) {
         return (id >>> 24) > 1 && label != null && !label.toString().isBlank();

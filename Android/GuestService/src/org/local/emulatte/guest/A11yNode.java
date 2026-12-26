@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 
 /** One window or view as Android reported it, before pruning. Has no Android types. */
 final class A11yNode {
@@ -19,6 +20,8 @@ final class A11yNode {
 
     record CustomAction(int id, String label) {}
 
+    record InlineLink(int start, int end, BooleanSupplier click) {}
+
     final Key key;
     /** Whatever the reader needs to act on this node later. Never inspected or sent. */
     final Object handle;
@@ -28,6 +31,7 @@ final class A11yNode {
     /** Chromium's role name on WebView nodes, for example {@code rootWebArea}. */
     String webRole = "";
     String roleDescription = "";
+    boolean compose;
 
     String text;
     String description;
@@ -36,6 +40,8 @@ final class A11yNode {
     String hint;
     String state;
     String tooltip;
+    String error;
+    Key labeledBy;
 
     boolean visible = true;
     boolean enabled = true;
@@ -80,6 +86,8 @@ final class A11yNode {
     /** Names from {@link A11yActions}, including the ones that are not sent. */
     final Set<String> actions = new LinkedHashSet<>();
     final List<CustomAction> customActions = new ArrayList<>();
+    final List<InlineLink> links = new ArrayList<>();
+    int offeredLinks;
 
     /** This node comes directly before {@code before}, or directly after {@code after}. */
     Key before;
@@ -88,6 +96,18 @@ final class A11yNode {
     A11yNode(Key key, Object handle) {
         this.key = key;
         this.handle = handle;
+    }
+
+    /** A whole link keeps its role. Shorter spans become actions on the paragraph. */
+    void addLink(int start, int end, BooleanSupplier click) {
+        if (start < 0 || start >= end || end > text.length()) {
+            return;
+        }
+        if (start == 0 && end == text.length()) {
+            link = true;
+        } else {
+            links.add(new InlineLink(start, end, click));
+        }
     }
 
     boolean isWindow() {
