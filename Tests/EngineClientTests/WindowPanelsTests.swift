@@ -21,6 +21,7 @@ struct WindowPanelsTests {
   @Test func aLinkKeepsItsPanelAndNumber() async {
     let engine = Engine()
     let panels = WindowPanels<String>(release: engine.release)
+    for link in ["a", "b", "old", "new", "one", "two", "later"] { await panels.add(link) }
     #expect(await panels.lease(of: "a") == nil)
     #expect(await panels.fix(3, for: "a") == WindowLease(display: 3, number: 1))
     #expect(await panels.fix(3, for: "a") == WindowLease(display: 3, number: 1))
@@ -33,6 +34,7 @@ struct WindowPanelsTests {
   @Test func theNextWindowWaitsUntilTheLastOneHasEnded() async throws {
     let engine = Engine()
     let panels = WindowPanels<String>(release: engine.release)
+    for link in ["a", "b", "old", "new", "one", "two", "later"] { await panels.add(link) }
     let old = try #require(await panels.fix(1, for: "old"))
     let got = Mutex(false)
     // The new launcher can ask before the manager hears that the old one is gone.
@@ -56,6 +58,7 @@ struct WindowPanelsTests {
     let engine = Engine()
     engine.allow()
     let panels = WindowPanels<String>(release: engine.release)
+    for link in ["a", "b", "old", "new", "one", "two", "later"] { await panels.add(link) }
     _ = await panels.fix(1, for: "old")
     async let one = panels.fix(1, for: "one")
     async let two = panels.fix(1, for: "two")
@@ -69,6 +72,7 @@ struct WindowPanelsTests {
   @Test func aLinkThatClosedWhileItWaitedGetsNothing() async {
     let engine = Engine()
     let panels = WindowPanels<String>(release: engine.release)
+    for link in ["a", "b", "old", "new", "one", "two", "later"] { await panels.add(link) }
     _ = await panels.fix(1, for: "old")
     let next = Task { await panels.fix(1, for: "new") }
     while engine.released.isEmpty { await Task.yield() }
@@ -76,5 +80,110 @@ struct WindowPanelsTests {
     engine.allow()
     #expect(await next.value == nil)
     #expect(await panels.fix(1, for: "later")?.display == 1)
+  }
+
+  /// Android's answers, held until the test gives them.
+  private final class Lookup: Sendable {
+    let started = Mutex(false)
+    let answer = Pending<Int>()
+
+    func find() async throws -> Int {
+      started.withLock { $0 = true }
+      return try await answer.value()
+    }
+
+    /// Ignores cancellation, as a call that is stuck does.
+    func findStubbornly() async throws -> Int {
+      started.withLock { $0 = true }
+      return try await withCheckedThrowingContinuation { continuation in
+        answer.whenFinished { continuation.resume(with: $0) }
+      }
+    }
+  }
+
+  /// The reviewer's order: A looks up its display and closes, B gets the panel,
+  /// and Android answers with B's display.
+  @Test(arguments: [false, true])
+  func aLateLookupNeverReachesTheNextWindow(isStuck: Bool) async throws {
+    let panels = WindowPanels<String>(workLimit: .milliseconds(50)) { _ in }
+    await panels.add("a")
+    await panels.add("b")
+    #expect(await panels.fix(3, for: "a")?.number == 1)
+    let lookup = Lookup()
+    let launched = Mutex<[Int]>([])
+    let launch = Task {
+      try await panels.run(
+        for: "a", looking: { _ in try await isStuck ? lookup.findStubbornly() : lookup.find() },
+        then: { display in launched.withLock { $0.append(display) } })
+    }
+    while !lookup.started.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(1)) }
+    await panels.close("a")
+    #expect(await panels.fix(3, for: "b")?.number == 2)
+    lookup.answer.finish(.success(98))
+    await #expect(throws: (any Error).self) { try await launch.value }
+    #expect(launched.withLock { $0 }.isEmpty)
+    // B's own launch still works.
+    try await panels.run(
+      for: "b", looking: { _ in 98 }, then: { display in launched.withLock { $0.append(display) } })
+    #expect(launched.withLock { $0 } == [98])
+  }
+
+  /// A delivery that has begun is stopped before the panel changes hands.
+  @Test func thePanelWaitsForTheOldWindowsWork() async throws {
+    let events = Mutex<[String]>([])
+    let panels = WindowPanels<String> { _ in events.withLock { $0.append("released") } }
+    await panels.add("a")
+    await panels.add("b")
+    _ = await panels.fix(3, for: "a")
+    let started = Mutex(false)
+    let delivery = Task {
+      try await panels.run(for: "a") { _ in
+        started.withLock { $0 = true }
+        do { try await Task.sleep(for: .seconds(60)) } catch {
+          events.withLock { $0.append("stopped") }
+          throw error
+        }
+      }
+    }
+    while !started.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(1)) }
+    #expect(await panels.fix(3, for: "b") != nil)
+    #expect(events.withLock { $0 } == ["stopped", "released"])
+    await #expect(throws: CancellationError.self) { try await delivery.value }
+    await #expect(throws: LinkRefusal.noPanel) { try await panels.run(for: "a") { _ in } }
+  }
+
+  @Test func aCallerThatGivesUpStopsItsWork() async throws {
+    let panels = WindowPanels<String> { _ in }
+    await panels.add("a")
+    _ = await panels.fix(1, for: "a")
+    let work = Task { try await panels.run(for: "a") { _ in try await Task.sleep(for: .seconds(60)) } }
+    work.cancel()
+    await #expect(throws: CancellationError.self) { try await work.value }
+    #expect(await panels.lease(of: "a") != nil)
+  }
+
+  @Test func aClosedLinkIsForgotten() async {
+    let panels = WindowPanels<Int> { _ in }
+    #expect(await panels.fix(1, for: 0) == nil)
+    for link in 1...100 {
+      await panels.add(link)
+      #expect(await panels.fix(1, for: link)?.number == UInt32(link))
+      await panels.close(link)
+      #expect(await panels.fix(1, for: link) == nil)
+    }
+    #expect(await panels.linkCount == 0)
+  }
+
+  @Test func anImportThatOutlivesItsDropIsNotOffered() {
+    let drop = DropFiles()
+    let cancelled = Mutex(0)
+    let first = drop.begin { cancelled.withLock { $0 += 1 } }
+    #expect(drop.arrived("one.txt", for: first))
+    #expect(drop.end() == ["one.txt"] && cancelled.withLock { $0 } == 1)
+    // It finished copying after the window or the drop had ended.
+    #expect(!drop.arrived("late.txt", for: first))
+    let second = drop.begin {}
+    #expect(second != first && drop.arrived("two.txt", for: second))
+    #expect(drop.end() == ["two.txt"])
   }
 }
