@@ -133,8 +133,9 @@ struct Refusing: ImageTransport {
     await requests.record(request)
     if let code { throw URLError(code) }
     let url = try #require(request.url)
+    let answer = try #require(status)
     let reply = try #require(HTTPURLResponse(
-      url: url, statusCode: try #require(status), httpVersion: nil, headerFields: nil))
+      url: url, statusCode: answer, httpVersion: nil, headerFields: nil))
     _ = try response(reply)
   }
 }
