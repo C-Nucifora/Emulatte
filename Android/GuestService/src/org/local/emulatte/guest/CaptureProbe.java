@@ -25,7 +25,6 @@ final class CaptureProbe {
     private final CaptureSession mSession;
     private final Wire.AccessCheck mCheck;
     private final Wire.AccessCheck mCreateMirror;
-    private RequestException mFailure;
     private CaptureSession.Probe mStage = CaptureSession.Probe.INITIAL;
 
     CaptureProbe(CaptureSession session, Wire.AccessCheck check, Wire.AccessCheck createMirror) {
@@ -35,9 +34,6 @@ final class CaptureProbe {
     }
 
     void verify(Context context, DisplayManager manager) throws RequestException {
-        // This connection has its own thread. Never wait for a display on the app's main thread.
-        Looper.prepare();
-        Handler handler = new Handler(Looper.myLooper());
         try (ImageReader reader = ImageReader.newInstance(SIZE, SIZE, PixelFormat.RGBA_8888, 2)) {
             mSession.trace.step("probe_reader_created");
             VirtualDisplay test = manager.createVirtualDisplay("Emulatte redaction check",
@@ -52,18 +48,23 @@ final class CaptureProbe {
                         != Display.FLAG_PRIVATE) {
                     throw mSession.trace.unavailable("private_flags");
                 }
-                show(context, display, reader, handler);
+                // This connection has its own thread. Keep window work off the app's main thread.
+                Looper.prepare();
+                try (ProbeLoop loop = new ProbeLoop(Looper.myLooper()::quit)) {
+                    show(context, display, reader, loop);
+                    loop.checkFailure();
+                }
             } finally {
                 test.release();
             }
-        } finally {
-            handler.getLooper().quit();
         }
-        if (mFailure != null) throw mFailure;
         if (mStage != CaptureSession.Probe.VERIFIED) throw mSession.trace.unavailable("probe_ended");
     }
 
-    private void show(Context context, Display display, ImageReader reader, Handler handler) {
+    private void show(Context context, Display display, ImageReader reader, ProbeLoop loop)
+            throws RequestException {
+        // A pending layout must not prevent deadline and disconnect checks.
+        Handler handler = Handler.createAsync(Looper.myLooper());
         Presentation background = new Presentation(context, display,
                 android.R.style.Theme_Material_NoActionBar_Fullscreen);
         background.getWindow().addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
@@ -79,38 +80,41 @@ final class CaptureProbe {
         // A separate window token lets Android hide the panel and leave both strips visible.
         PopupWindow panel = new PopupWindow(yellow, SIZE / 2, SIZE / 2);
         panel.setAnimationStyle(0);
+        panel.setExitTransition(null); // Dismiss synchronously while the queue is alive.
         panel.setTouchable(false);
-        try {
-            background.show();
-            mSession.trace.step("background_shown");
-            green.post(() -> {
-                panel.showAtLocation(green, Gravity.CENTER, 0, 0);
-                mSession.trace.step("panel_shown", "showing=" + panel.isShowing());
-            });
-            reader.setOnImageAvailableListener(r -> observe(r, yellow, marker), handler);
-            handler.post(new Runnable() {
-                @Override
-                public void run() {
-                    try {
-                        mCheck.check();
-                        handler.postDelayed(this, CaptureSession.CHECK_MS);
-                    } catch (RequestException e) {
-                        mFailure = e;
-                        handler.getLooper().quit();
+        Runnable showPanel = () -> loop.dispatch(() -> {
+            panel.showAtLocation(green, Gravity.CENTER, 0, 0);
+            mSession.trace.step("panel_shown", "showing=" + panel.isShowing());
+        });
+        Runnable check = new Runnable() {
+            @Override
+            public void run() {
+                loop.dispatch(() -> {
+                    mCheck.check();
+                    if (!handler.postDelayed(this, CaptureSession.CHECK_MS)) {
+                        throw mSession.trace.unavailable("probe_check_post");
                     }
-                }
-            });
-            Looper.loop();
-        } finally {
-            try {
-                panel.dismiss();
-            } finally {
-                background.dismiss();
+                });
             }
-        }
+        };
+        loop.attach(() -> {
+            reader.setOnImageAvailableListener(null, null);
+            green.removeCallbacks(showPanel);
+            handler.removeCallbacks(check);
+        }, panel::dismiss, background::dismiss);
+
+        background.show();
+        mSession.trace.step("background_shown");
+        if (!green.post(showPanel)) throw mSession.trace.unavailable("probe_panel_post");
+        reader.setOnImageAvailableListener(r -> loop.dispatch(() -> {
+            observe(r, yellow, marker);
+            if (mStage == CaptureSession.Probe.VERIFIED) loop.close();
+        }), handler);
+        if (!handler.post(check)) throw mSession.trace.unavailable("probe_check_post");
+        Looper.loop();
     }
 
-    private void observe(ImageReader reader, View panel, View marker) {
+    private void observe(ImageReader reader, View panel, View marker) throws RequestException {
         try (Image image = reader.acquireLatestImage()) {
             if (image == null) return;
             ByteBuffer pixels = CaptureMirror.pixels(mSession, image, SIZE, SIZE);
@@ -128,15 +132,9 @@ final class CaptureProbe {
                     mSession.trace.step("marker_hidden");
                 }
                 case MIRROR -> mCreateMirror.check();
-                case VERIFIED -> {
-                    mSession.trace.step("panel_black");
-                    Looper.myLooper().quit();
-                }
+                case VERIFIED -> mSession.trace.step("panel_black");
                 default -> throw CaptureSession.unavailable();
             }
-        } catch (RequestException e) {
-            mFailure = e;
-            Looper.myLooper().quit();
         }
     }
 }

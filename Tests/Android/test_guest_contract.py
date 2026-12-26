@@ -261,6 +261,17 @@ class ProtectedContentTests(unittest.TestCase):
         self.assertIn("case MIRROR -> mCreateMirror.check()", probe)
         self.assertLess(probe.index("panel.setContentSensitivity"), probe.index("marker.setVisibility"))
 
+    def test_probe_callbacks_cannot_quit_before_window_cleanup(self):
+        probe = (GUEST / "src/org/local/emulatte/guest/CaptureProbe.java").read_text()
+        self.assertNotIn(".quit(", probe)
+        self.assertEqual(probe.count("::quit"), 1)
+        self.assertIn("new ProbeLoop(Looper.myLooper()::quit)", probe)
+        self.assertLess(probe.index("loop.attach("), probe.index("background.show()"))
+        self.assertIn("panel::dismiss, background::dismiss", probe)
+        self.assertIn("reader.setOnImageAvailableListener(null, null)", probe)
+        self.assertIn("green.removeCallbacks(showPanel)", probe)
+        self.assertIn("handler.removeCallbacks(check)", probe)
+
     def test_mirroring_flag_uses_the_class_in_the_stock_framework(self):
         mirror = (GUEST / "src/org/local/emulatte/guest/CaptureMirror.java").read_text()
         # SYSTEM/framework/framework.jar in Cuttlefish target files 17174557.

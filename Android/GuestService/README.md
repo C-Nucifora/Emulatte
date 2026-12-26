@@ -363,6 +363,14 @@ or use the transition runner's `--cases diagnose` command. Keep the output surfa
 detached until `panel_black`. A timeout after `mirror_checked` alone cannot tell
 whether the window was registered or Android needed a surface.
 
+After `panel_black`, expect `probe_released` before `surface_attached`.
+On success or failure, cancel the image listener, pending popup and periodic
+check, then dismiss the popup and presentation on their own Looper.
+Android [removes each window's pending traversal barrier](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/view/ViewRootImpl.java#3614)
+on [detach](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/view/ViewRootImpl.java#7518).
+Quitting first [clears the queue](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/os/CombinedDeliMessageQueue/MessageQueue.java#590)
+and can leave the window trying to [remove a missing barrier](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/os/CombinedDeliMessageQueue/MessageQueue.java#1344).
+
 Other engines can run on the Mac. Point the runner at the lab engine's
 private runtime directory and set `ADB_SERVER_SOCKET` and `--adb` to its
 private server and serial. The runner cannot tell if the two endpoints
