@@ -72,4 +72,69 @@ struct DelayedProgressTests {
       }, show: { sheet.show() }, isDismissed: { sheet.isDismissed }, hide: { sheet.hide() })
     #expect(sheet.events == ["show"] && SuspendingClock.now - start < .seconds(10))
   }
+
+  /// The reviewer's case: the scan fails, and Cancel comes while the progress
+  /// only stays on for reading.
+  @Test func cancellingHidesAFailure() async throws {
+    struct Failed: Error {}
+    let sheet = Sheet()
+    let value: Int? = try await DelayedProgress.run(
+      delay: .milliseconds(1), minimum: .seconds(30),
+      {
+        while sheet.events.isEmpty { try await Task.sleep(for: .milliseconds(1)) }
+        Task {
+          try? await Task.sleep(for: .milliseconds(20))
+          sheet.isDismissed = true
+        }
+        throw Failed()
+      }, show: { sheet.show() }, isDismissed: { sheet.isDismissed }, hide: { sheet.hide() })
+    #expect(value == nil && sheet.events == ["show"])
+  }
+
+  /// The system can take its time to show it, also longer than the work takes.
+  @Test func theMinimumStartsOnTheScreen() async throws {
+    let sheet = Sheet()
+    var isRequested = false
+    let value = try await DelayedProgress.run(
+      delay: .milliseconds(1), minimum: .milliseconds(200),
+      {
+        while !isRequested { try await Task.sleep(for: .milliseconds(1)) }
+        return 7
+      },
+      show: {
+        isRequested = true
+        try? await Task.sleep(for: .milliseconds(300))
+        sheet.show()
+      }, hide: { sheet.hide() })
+    #expect(value == 7 && sheet.events == ["show", "hide"] && sheet.time >= .milliseconds(190))
+  }
+
+  @Test func nothingWaitsBehindAnotherSheet() async throws {
+    let sheet = Sheet()
+    var asked = 0
+    var isFree = false
+    func canShow() -> Bool {
+      asked += 1
+      return isFree
+    }
+    // The work ends while something else is in the way.
+    try await DelayedProgress.run(
+      delay: .milliseconds(1),
+      { while asked < 3 { try await Task.sleep(for: .milliseconds(1)) } },
+      canShow: { canShow() }, show: { sheet.show() }, hide: { sheet.hide() })
+    isFree = true
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(sheet.events.isEmpty)
+    // It goes away while the work still runs.
+    isFree = false
+    asked = 0
+    try await DelayedProgress.run(
+      delay: .milliseconds(1), minimum: .milliseconds(1),
+      {
+        while asked < 3 { try await Task.sleep(for: .milliseconds(1)) }
+        isFree = true
+        while sheet.events.isEmpty { try await Task.sleep(for: .milliseconds(1)) }
+      }, canShow: { canShow() }, show: { sheet.show() }, hide: { sheet.hide() })
+    #expect(sheet.events == ["show", "hide"])
+  }
 }

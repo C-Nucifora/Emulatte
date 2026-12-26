@@ -181,10 +181,11 @@ extension LibraryDelegate {
     alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
     let state = ProgressState()
     let result = try await DelayedProgress.run(
-      {
+      { () -> Value? in
         for try await value in values { return value }
         return nil
       },
+      canShow: { window.attachedSheet == nil },
       show: {
         Task {
           guard await alert.beginSheetModal(for: window) == .alertFirstButtonReturn else { return }
@@ -193,21 +194,20 @@ extension LibraryDelegate {
           value.yield(nil)
           value.finish()
         }
-      },
-      isDismissed: { state.isCancelled },
-      hide: {
-        // It may still wait for another sheet to close.
+        // AppKit attaches it later, or not at all once the window has closed.
         while !state.isCancelled, window.isVisible, alert.window.sheetParent == nil {
           try? await Task.sleep(for: .milliseconds(10))
         }
+      },
+      isDismissed: { state.isCancelled },
+      hide: {
         alert.endSheet()
         // The next step shows a sheet of its own, or nothing if one is there.
         while window.isVisible, window.attachedSheet === alert.window {
           try? await Task.sleep(for: .milliseconds(10))
         }
       })
-    // Cancel also counts when the work ended while the sheet was still there.
-    return state.isCancelled ? nil : result
+    return result ?? nil
   }
 
   private final class ProgressState {
