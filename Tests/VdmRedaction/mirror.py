@@ -192,13 +192,15 @@ def live(engine, scene, since, deadline):
 
 
 @contextmanager
-def engine_display(engine, guest):
+def engine_display(engine, guest, *, on_failure=None):
     def attached():
         return [d for d in guest.call("displays")["displays"] if d["port"] == engine.port]
 
-    require(not attached(), f"Port {engine.port} is in use")
-    engine.send(f"display {engine.port} {WIDTH} {HEIGHT} 60")
+    opened = False
     try:
+        require(not attached(), f"Port {engine.port} is in use")
+        engine.send(f"display {engine.port} {WIDTH} {HEIGHT} 60")
+        opened = True
         deadline = time.monotonic() + engine.timeout
         while time.monotonic() < deadline:
             rows = attached()
@@ -207,9 +209,15 @@ def engine_display(engine, guest):
                 return
             time.sleep(0.1)
         raise TimeoutError("Guest did not report the engine display")
+    except Exception:
+        if on_failure:
+            with cleanup("display diagnostics"):
+                on_failure()
+        raise
     finally:
-        with cleanup(f"display {engine.port} release"):
-            engine.send(f"display {engine.port} off")
+        if opened:
+            with cleanup(f"display {engine.port} release"):
+                engine.send(f"display {engine.port} off")
 
 
 class Lab:

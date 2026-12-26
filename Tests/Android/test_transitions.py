@@ -426,10 +426,42 @@ class Transitions(unittest.TestCase):
             with tempfile.TemporaryDirectory() as directory, patch.object(lab, name) as share, \
                     patch.object(lab, "capture", return_value=capture), \
                     patch.object(lab, "transitions", return_value=dict(untested=0, complete=True)):
-                report = lab.sharing(None, name, Path(directory))
+                report = lab.sharing(None, name, Path(directory), share)
                 self.assertEqual([c.args[0] for c in share.call_args_list], [capture, None] * 20)
                 self.assertTrue(report["valid"])
                 self.assertEqual(report["trials"], 20)
+
+    def test_overlap_retains_the_other_display_and_diagnoses_replacement_before_release(self):
+        args = SimpleNamespace(runtime=Path("/missing"), adb="lab", timeout=1, other=2)
+        lab = transitions.Lab(args)
+        other = Mock(port=2, timeout=1)
+        rows = []
+        lab.guest = Mock()
+        lab.guest.call.side_effect = lambda op: dict(displays=rows)
+        lab.shell = Mock(return_value=display_dump("enabled"))
+        lab.component = Mock()
+
+        def send(command):
+            if command.endswith(" off"):
+                rows.clear()
+            else:
+                rows.append(dict(ROW, port=2))
+
+        def trials(engine, name, folder, share):
+            self.assertEqual(share.keywords["unique_id"], ROW["uniqueID"])
+            rows[0]["uniqueID"] = "replaced"
+            share(None, folder)
+
+        other.send.side_effect = send
+        lab.sharing = trials
+        with tempfile.TemporaryDirectory() as tmp, patch.object(transitions, "Engine", return_value=other):
+            folder = Path(tmp)
+            with self.assertRaisesRegex(ValueError, "changed identity"):
+                lab.overlap_trials(None, folder)
+            self.assertEqual(other.send.call_count, 2)
+            self.assertFalse(rows)
+            self.assertIn("replaced", (folder / "guest-displays.json").read_text())
+            self.assertIn("local:3", (folder / "server-displays.json").read_text())
 
     @patch("builtins.print")
     def test_share_first_needs_an_active_projection_and_unavailable(self, output):

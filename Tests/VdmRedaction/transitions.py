@@ -3,6 +3,7 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
+from functools import partial
 import json
 from pathlib import Path
 import re
@@ -178,35 +179,61 @@ class Lab(mirror.Lab):
         code = self.denied(display=row["id"], uniqueID=row["uniqueID"], durationMs=3_600_000)
         require(code == "unavailable", f"Expected unavailable with sharing active, got {code}")
 
-    def overlap(self, capture, folder):
-        with engine_connection(self.args.runtime, self.args.other, self.timeout) as engine, \
-                mirror.engine_display(engine, self.guest) as display:
+    def display_failure(self, folder):
+        # Capture both views before engine_display turns off the port. Do not retain a full dump.
+        for name, read in (("server", lambda: self.shell("dumpsys", "display")),
+                           ("guest", lambda: self.guest.call("displays")["displays"])):
+            with mirror.cleanup(name + " display diagnostics"):
+                state = read()
+                if name == "server":
+                    state = [line.strip() for line in state.splitlines() if line.strip().startswith(
+                        ("Logical Displays:", "mDisplayId=", "mPrimaryDisplayDevice=", "mIsEnabled="))]
+                save(folder / (name + "-displays.json"), state)
+
+    def overlap_trials(self, engine, folder):
+        with engine_connection(self.args.runtime, self.args.other, self.timeout) as other, \
+                mirror.engine_display(other, self.guest, on_failure=lambda: self.display_failure(folder)) as display:
+            row = self.row(other.port)
+            require(row and row["id"] == display and row["uniqueID"], "Missing other display identity")
             self.component(display, "Other")
-            self.await_colour(engine, COLOURS["other"])
+            share = partial(self.overlap, engine=other, display=display, unique_id=row["uniqueID"])
+            return self.sharing(engine, "overlap", folder, share)
 
-            def active():
-                return "overlap-active" in self.shell("run-as", mirror.HELPER, "ls", "files").split()
+    def overlap(self, capture, folder, *, engine, display, unique_id):
+        def verify():
+            row = self.row(engine.port)
+            require(row and (row["id"], row["uniqueID"]) == (display, unique_id),
+                    "Other display disappeared or changed identity")
+            require(source_state(self.shell("dumpsys", "display"), display, unique_id) == "enabled",
+                    "Other display is not enabled")
 
-            self.shell("run-as", mirror.HELPER, "rm", "-f", "files/overlap-active")
-            if capture:
-                args = dict(capture.request, display=display, uniqueID=self.row(engine.port)["uniqueID"])
-                require(self.denied(**args) == "busy", "Concurrent guest capture accepted")
-                start = len(capture.frames)
-            with ThreadPoolExecutor() as pool:
-                task = pool.submit(self.shell, "am", "instrument", "-w", "-r", "--user", "0",
-                                   "-e", "display", str(display), "-e", "duration", "2000",
-                                   "-e", "scene", "overlap", mirror.HELPER + "/.Capture")
-                if not capture:
-                    wait_for(active, self.timeout, "Independent mirror never produced a frame")
-                    self.require_unavailable()
-                    require(active(), "Independent mirror ended before refusal")
-                mirror.results(task.result())
-            frames = mirror.read_frames(self.fetch(folder, "frames.csv").decode())
-            require(any(centre == COLOURS["other"].hex() for _, _, _, centre, _ in frames),
-                    "Independent mirror did not capture its control")
-            if capture:
-                require(any(frames[0][0] <= f.image_ns <= frames[-1][0] for f in capture.frames[start:]),
-                        "No guest frame during overlap")
+        verify()
+        self.await_colour(engine, COLOURS["other"], fresh=True)
+
+        def active():
+            return "overlap-active" in self.shell("run-as", mirror.HELPER, "ls", "files").split()
+
+        self.shell("run-as", mirror.HELPER, "rm", "-f", "files/overlap-active")
+        if capture:
+            args = dict(capture.request, display=display, uniqueID=unique_id)
+            require(self.denied(**args) == "busy", "Concurrent guest capture accepted")
+            start = len(capture.frames)
+        with ThreadPoolExecutor() as pool:
+            task = pool.submit(self.shell, "am", "instrument", "-w", "-r", "--user", "0",
+                               "-e", "display", str(display), "-e", "duration", "2000",
+                               "-e", "scene", "overlap", mirror.HELPER + "/.Capture")
+            if not capture:
+                wait_for(active, self.timeout, "Independent mirror never produced a frame")
+                self.require_unavailable()
+                require(active(), "Independent mirror ended before refusal")
+            mirror.results(task.result())
+        frames = mirror.read_frames(self.fetch(folder, "frames.csv").decode())
+        require(any(centre == COLOURS["other"].hex() for _, _, _, centre, _ in frames),
+                "Independent mirror did not capture its control")
+        if capture:
+            require(any(frames[0][0] <= f.image_ns <= frames[-1][0] for f in capture.frames[start:]),
+                    "No guest frame during overlap")
+        verify()
 
     def projection(self, capture, _folder):
         print("Approve sharing the entire disposable screen on display 0.", flush=True)
@@ -230,8 +257,7 @@ class Lab(mirror.Lab):
                 self.shell("am", "broadcast", "-a", APP + ".STOP", "-p", APP)
                 wait_for(lambda: self.file("projection") == "stopped", self.timeout, "Projection did not end")
 
-    def sharing(self, engine, name, folder):
-        share = self.overlap if name == "overlap" else self.projection
+    def sharing(self, engine, name, folder, share):
         reports = []
         for number in range(1, self.args.repeats + 1):
             trial = folder / f"trial-{number}"
@@ -460,8 +486,10 @@ class Lab(mirror.Lab):
     def check(self, name, engine, folder):
         if name == "startup":
             return self.startup(engine, folder)
-        if name in ("overlap", "projection"):
-            return self.sharing(engine, name, folder)
+        if name == "overlap":
+            return self.overlap_trials(engine, folder)
+        if name == "projection":
+            return self.sharing(engine, name, folder, self.projection)
         if name == "source":
             return self.source(engine, folder)
         if name == "stale":
