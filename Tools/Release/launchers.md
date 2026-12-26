@@ -1,6 +1,6 @@
 # Launchers from a notarised app
 
-The app writes one small bundle per Android app into `~/Applications/Emulatte/` and signs it ad hoc on the user's Mac. This note asks whether that still works once the app itself is notarised and hardened, what `Runtime/Launchers` does about it and what is still open.
+The app writes a bundle for each launchable activity into `~/Applications/Emulatte/` and signs it ad hoc on the user's Mac. It creates up to four per package and 256 in total without waiting for you to open an app. Open any other entry from the library to make its launcher. This note asks whether that still works once the app itself is notarised and hardened, what `Runtime/Launchers` does about it and what is still open.
 
 ## Answer
 
@@ -39,10 +39,12 @@ An Android app with the same name as a Mac app is shown as "Name (Android)":
 - `MacAppNames` looks three folders deep in the folders macOS keeps apps in, then asks Spotlight for apps anywhere else. It leaves out Emulatte's launchers, programs inside other apps, macOS's own background helpers, simulator apps and the Trash. With Spotlight turned off, only the first part works.
 - The check runs when Emulatte starts and whenever the library gets a new list of apps. Nothing watches for new Mac apps in between.
 - A Mac app that arrives later adds the suffix at the next check. The suffix then stays, even if the Mac app is deleted, so it changes a name at most once.
-- The launcher's own `Info.plist` records it as `PlayerNameHasSuffix`, and a rebuild copies that over. Uninstalling the Android app deletes the launcher and the record, so a later install is judged afresh.
+- The launcher's own `Info.plist` records it as `PlayerNameHasSuffix`, and a rebuild copies that over. Emulatte checks a second app list before removing a missing activity's launcher. It keeps the launcher while another instance owns it. An app missing from an external engine's list alone never triggers removal.
 - Only the shown name changes. The file, its path, the bundle identifier and the label in the Emulatte library stay as they were.
 
 Two Android apps with the same label get separate launchers that show the same name. The library shows the package under each of them.
+
+Each launcher saves its window position in preferences and in `Window-<bundle-id>.json` under Application Support/Emulatte. It reads the file first when it opens again.
 
 ## A signed stub instead of ad hoc signing
 
