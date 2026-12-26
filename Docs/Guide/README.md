@@ -8,10 +8,11 @@ Emulatte runs Android apps in separate windows on your Mac. They share one runni
 2. [Install an Android app](Install.md) from an APK, a set of splits or an archive.
 3. [Open and arrange app windows](Windows.md), change the size of text or return to Android System.
 4. [Choose when Android runs](Background.md) at login and after you close the last window.
+5. [Uninstall an app](Uninstall.md) from Android.
 
 ## Play a game
 
-- [Set up keys and mouse look](Controls.md)
+- [Place game controls, use a controller or shake the device](Controls.md)
 - [Record and repeat a macro](Macros.md)
 - [Save, import or export a layout](Layouts.md)
 
