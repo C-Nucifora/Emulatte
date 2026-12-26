@@ -207,7 +207,12 @@ def check_lab_features(fs, apex, *, lab_log_stream=False):
     apk = fs / "system_ext/priv-app" / packages.GUEST / f"{packages.GUEST}.apk"
     with ZipFile(apk) as guest:
         for entry in guest.infolist():
-            if entry.filename.endswith(".dex") and b"Lorg/local/emulatte/guest/SwipeLock;" in guest.read(entry):
+            if not entry.filename.endswith(".dex"):
+                continue
+            dex = guest.read(entry)
+            if b"EmulatteLab" in dex:
+                raise ValueError(f"{apk} contains the EmulatteLab trace in {entry.filename}")
+            if b"Lorg/local/emulatte/guest/SwipeLock;" in dex:
                 raise ValueError(f"{apk} contains the lab-only SwipeLock helper in {entry.filename}")
 
     check_vdm_permissions(fs, apk)
