@@ -5,12 +5,12 @@ Subject: [PATCH] developer capture accepted speaker buffers as wav
 
 ---
  engine/hvf/vmm/src/virtio/sound.rs     |  28 ++-
- engine/hvf/vmm/src/virtio/sound/wav.rs | 260 +++++++++++++++++++++++++
- 2 files changed, 281 insertions(+), 7 deletions(-)
+ engine/hvf/vmm/src/virtio/sound/wav.rs | 264 +++++++++++++++++++++++++
+ 2 files changed, 285 insertions(+), 7 deletions(-)
  create mode 100644 engine/hvf/vmm/src/virtio/sound/wav.rs
 
 diff --git a/engine/hvf/vmm/src/virtio/sound.rs b/engine/hvf/vmm/src/virtio/sound.rs
-index 32cf59d0e4df0710d254d3955b45f602e1106fff..0fdaed837e023ddb4692bd85c0de89eb3c64c962 100644
+index 32cf59d0e4df0710d254d3955b45f602e1106fff..74f702427c562e3f2dd621395945ae31ab36afcf 100644
 --- a/engine/hvf/vmm/src/virtio/sound.rs
 +++ b/engine/hvf/vmm/src/virtio/sound.rs
 @@ -37,6 +37,7 @@
@@ -25,7 +25,7 @@ index 32cf59d0e4df0710d254d3955b45f602e1106fff..0fdaed837e023ddb4692bd85c0de89eb
  
  impl Sound {
      pub fn new() -> Sound {
-+        wav::start();
++        wav::start(muted());
          Self::with_gate(&crate::pause::GATE)
      }
  
@@ -118,10 +118,10 @@ index 32cf59d0e4df0710d254d3955b45f602e1106fff..0fdaed837e023ddb4692bd85c0de89eb
                  let samples = std::slice::from_raw_parts_mut((*buffer.0).data as *mut i16, params.period_bytes as usize / 2);
 diff --git a/engine/hvf/vmm/src/virtio/sound/wav.rs b/engine/hvf/vmm/src/virtio/sound/wav.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..141908741bcf35e7d59fbb7851001c345520868f
+index 0000000000000000000000000000000000000000..20af5048885421559ef0c8e7d57f4e382779c77c
 --- /dev/null
 +++ b/engine/hvf/vmm/src/virtio/sound/wav.rs
-@@ -0,0 +1,260 @@
+@@ -0,0 +1,264 @@
 +//! Optional lab trace. Only the writer touches the file. The speaker worker
 +//! copies before enqueue (Core Audio owns the buffer after success) and
 +//! publishes only successful submissions, including silent lead-in buffers.
@@ -153,14 +153,18 @@ index 0000000000000000000000000000000000000000..141908741bcf35e7d59fbb7851001c34
 +    failed: AtomicBool,
 +}
 +
-+pub(crate) fn start() {
++pub(crate) fn start(muted: bool) {
 +    TAP.get_or_init(|| {
 +        let path = std::env::var_os("AVO_VMM_OUTPUT_WAV").filter(|s| !s.is_empty())?;
 +        let tap = Arc::new(Tap::new());
 +        let writer = tap.clone();
 +        let run = move || {
-+            let result = OpenOptions::new().create_new(true).write(true).mode(0o600).open(path)
-+                .and_then(|file| writer.drain(file));
++            let result = OpenOptions::new().create_new(true).write(true).mode(0o600).open(&path)
++                .and_then(|file| {
++                    let mode = if muted { "AVO_VMM_MUTE=1" } else { "Mac output enabled" };
++                    eprintln!("[vmm] recording speaker audio ({mode}) to {path:?}");
++                    writer.drain(file)
++                });
 +            if let Err(err) = result {
 +                writer.failed.store(true, Ordering::Release);
 +                eprintln!("[vmm] output WAV stopped: {err}");

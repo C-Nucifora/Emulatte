@@ -776,7 +776,7 @@ Android's mixer and clock keep running. Screen recordings keep Android's origina
 
 ### Developer output capture
 
-Only `avo-vmm-dev` accepts `AVO_VMM_OUTPUT_WAV`. Leave it unset for ordinary runs. A new file saves all speaker PCM after gain and mute, including lead-in silence. It can contain private audio. Use a disposable test guest. See the [speaker lab](../../Tests/Lab/README.md#check-speaker-output) for the format, limits and checks. This is independent of the original audio used for screen recordings.
+Only `avo-vmm-dev` accepts `AVO_VMM_OUTPUT_WAV`. Set it for one invocation only. The development app inherits its environment. The engine prints the path to stderr when recording starts. A new file saves all speaker PCM after gain and mute, including lead-in silence. It can contain private audio. Use a disposable test guest. See the [speaker lab](../../Tests/Lab/README.md#check-speaker-output) for the format, limits and checks. This is independent of the original audio used for screen recordings.
 
 ### Sound timing
 
