@@ -17,6 +17,7 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
   private var wakeReply: AsyncStream<Bool>.Continuation?
   private var manager: NSRunningApplication?
   private var sessionID: UUID?
+  let muteItem = NSMenuItem(title: "", action: #selector(LauncherDelegate.setMute(_:)), keyEquivalent: "")
   private var reopenAfterClose = false
 
   private var relaunch = LoginRelaunch()
@@ -26,6 +27,10 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
   init(app: GuestApp) { self.app = app }
 
   func applicationWillFinishLaunching(_ notification: Notification) {
+    muteItem.target = self
+    muteItem.isHidden = true
+    managerDefaults?.addObserver(
+      self, forKeyPath: RuntimeManager.speakerKey, options: [], context: nil)
     updateRelaunch()
     managerDefaults?.addObserver(
       self, forKeyPath: BackgroundActivity.keepReadyKey, options: [], context: nil)
@@ -35,7 +40,9 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     forKeyPath keyPath: String?, of object: Any?, change: [NSKeyValueChangeKey: Any]?,
     context: UnsafeMutableRawPointer?
   ) {
-    Task { @MainActor in updateRelaunch() }
+    Task { @MainActor in
+      if keyPath == RuntimeManager.speakerKey { updateMute() } else { updateRelaunch() }
+    }
   }
 
   private func updateRelaunch() {
@@ -81,6 +88,7 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
       do {
         let record = try await findSession(request)
         sessionID = record.id
+        updateMute()
         center.addObserver(
           self, selector: #selector(ended(_:)), name: RuntimeManager.sessionEnded,
           object: record.id.uuidString)
@@ -229,6 +237,24 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     waiting?.delegate = nil
     waiting?.close()
     waiting = nil
+  }
+
+  private func updateMute() {
+    guard let sessionID,
+      let muted = managerDefaults?.dictionary(forKey: RuntimeManager.speakerKey)?[sessionID.uuidString] as? Bool
+    else {
+      muteItem.isHidden = true
+      return
+    }
+    muteItem.title = muted ? "Unmute Android" : "Mute Android"
+    muteItem.representedObject = !muted
+    muteItem.isHidden = false
+  }
+
+  @objc func setMute(_ sender: NSMenuItem) {
+    guard let muted = sender.representedObject as? Bool else { return }
+    post(muted ? RuntimeManager.requestMute : RuntimeManager.requestUnmute,
+         RuntimeManager.WakeRequest(session: sessionID))
   }
 
   @objc func openSystem(_ sender: Any?) { showInLibrary(RuntimeManager.requestSystem) }
