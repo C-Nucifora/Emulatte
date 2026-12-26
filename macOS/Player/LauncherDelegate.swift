@@ -231,9 +231,12 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     waiting = nil
   }
 
-  @objc func openSystem(_ sender: Any?) {
+  @objc func openSystem(_ sender: Any?) { showInLibrary(RuntimeManager.requestSystem) }
+  @objc func settings() { showInLibrary(RuntimeManager.requestSettings) }
+
+  private func showInLibrary(_ name: Notification.Name) {
     if let manager { NSApp.yieldActivation(to: manager) }
-    post(RuntimeManager.requestSystem, RuntimeManager.WakeRequest(session: sessionID))
+    post(name, RuntimeManager.WakeRequest(session: sessionID))
   }
 
   private func post(_ name: Notification.Name, _ request: RuntimeManager.WakeRequest) {

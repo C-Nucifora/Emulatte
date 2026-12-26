@@ -343,6 +343,8 @@ def exercise(driver, output, home, stack, send_input):
     captures = {"Save Screenshot", "Copy Screenshot", "Start Recording",
                 "Capture off to protect private content"}
     for label in bundles:
+        wait(f"{label} Settings",
+             lambda: "Settings…" in json.loads(tool("bar", running[label].pid, "application")))
         wait(f"{label} game menu",
              lambda: controls <= set(json.loads(tool("bar", running[label].pid, "Game"))))
         wait(f"{label} capture items disabled",
