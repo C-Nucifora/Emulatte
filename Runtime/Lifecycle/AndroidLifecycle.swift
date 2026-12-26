@@ -31,6 +31,15 @@ public struct AndroidLifecycle {
   /// Stopping an attached Android only disconnects from it.
   public enum Ending: CaseIterable, Sendable { case stop, quit }
 
+  /// A second Quit during shutdown can offer Force Stop. The engine's exit
+  /// also retries Quit. Neither should repeat a warning for the same download.
+  package static func needsQuitConfirmation(
+    phase: Phase, installingImage: Bool, download: Int?, confirmedDownload: Int?
+  ) -> Bool {
+    guard phase == .stopping || phase == .stopped else { return true }
+    return installingImage || (download != nil && download != confirmedDownload)
+  }
+
   public struct Warning: Equatable {
     public let title: String
     public let detail: String

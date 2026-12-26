@@ -300,6 +300,20 @@ struct AndroidLifecycleTests {
     }
   }
 
+  @Test func repeatedQuitOnlyAsksAboutNewDownloads() {
+    for phase in [AndroidLifecycle.Phase.stopping, .stopped] {
+      func asks(download: Int?, confirmed: Int?, image: Bool = false) -> Bool {
+        AndroidLifecycle.needsQuitConfirmation(
+          phase: phase, installingImage: image, download: download, confirmedDownload: confirmed)
+      }
+      #expect(asks(download: 7, confirmed: nil))
+      #expect(!asks(download: 7, confirmed: 7))
+      #expect(!asks(download: nil, confirmed: 7))
+      #expect(asks(download: 8, confirmed: 7))
+      #expect(asks(download: 7, confirmed: 7, image: true))
+    }
+  }
+
   @Test mutating func downloadsDoNotReplaceTheWarningAboutOpenApps() throws {
     state.phase = .running
     state.hasApps = true
