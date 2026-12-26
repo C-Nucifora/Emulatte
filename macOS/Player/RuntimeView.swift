@@ -1,4 +1,3 @@
-import AccessibilityBridge
 import AppKit
 import PlayerCore
 import PlayerWindows
@@ -9,20 +8,12 @@ struct RuntimeView: View {
   @ObservedObject var session: RuntimeManager
   @ObservedObject var updates: InstanceUpdates
   @State private var availableGiB: Int?
-  @State private var savedSharing: UUID?
   private let bundled = BundledRuntime.current
   private static let teamStatus = SystemSignatures().teamStatus
   private static let acceptsOwnParts = SystemSignatures().isDevelopmentBuild
 
   private var imageFolder: Binding<URL?> {
     Binding(get: { session.settings.images }, set: session.chooseImages)
-  }
-
-  private var stoppedInstance: UUID? {
-    guard session.canChangeInstance, session.settings.mode == .managed,
-      model.accessibilitySession == nil
-    else { return nil }
-    return session.settings.selection?.id
   }
 
   private var needsImage: Bool {
@@ -116,31 +107,7 @@ struct RuntimeView: View {
           LabeledContent("Last GPU stall", value: "\(stall) ms")
         }
       }
-      if let accessibility = model.accessibilitySession {
-        AndroidAccessibilitySettings(access: accessibility)
-          .task(id: session.ready) {
-            if session.ready { await accessibility.inspectPermission() }
-          }
-          .id(ObjectIdentifier(accessibility))
-      } else {
-        Section("Android accessibility") {
-          if let id = stoppedInstance, savedSharing == id {
-            Text("Android is stopped. You can withdraw this instance’s saved permission now.")
-            Button("Stop Sharing Android Text and Controls") {
-              guard stoppedInstance == id else { return }
-              AccessibilityConsent.withdraw(managedInstance: id)
-              savedSharing = nil
-            }
-          } else {
-            Text("Start Android to manage sharing with VoiceOver and Switch Control.")
-          }
-        }
-        .onChange(of: stoppedInstance, initial: true) {
-          savedSharing = stoppedInstance.flatMap { id in
-            AccessibilityConsent(managedInstance: id).canTurnOff ? id : nil
-          }
-        }
-      }
+      AndroidAccessibilitySection(model: model, session: session)
       if let pid = session.enginePID {
         EngineMetricsView(pid: pid, session: session)
       }
@@ -514,46 +481,6 @@ private struct AndroidImageSetup: View {
       }
       .fixedSize(horizontal: false, vertical: true)
       .padding(.vertical, 6)
-    }
-  }
-}
-
-private struct AndroidAccessibilitySettings: View {
-  @ObservedObject var access: AccessibilitySession
-
-  var body: some View {
-    Section {
-      Text(status)
-      if access.state == .off || access.state == .revoked {
-        Button("Share Android Text and Controls…") { access.requestPermission() }
-      }
-      if access.canTurnOff {
-        if access.state == .off || access.state == .revoked {
-          Button("Withdraw Saved Permission") { access.turnOff() }
-        } else {
-          Button("Stop Sharing Android Text and Controls") { access.turnOff() }
-        }
-      }
-    } header: {
-      Text("Android accessibility")
-    } footer: {
-      Text(AccessibilitySession.explanation)
-    }
-  }
-
-  private var status: String {
-    switch access.state {
-    case .inactive:
-      access.canTurnOff
-        ? "Sharing is inactive. You can withdraw the saved permission now."
-        : "To allow sharing, run Android and turn on VoiceOver or Switch Control."
-    case .checking: "Checking Android accessibility permission…"
-    case .unsupported: "Sharing is off. This guest needs an updated accessibility service."
-    case .unavailable: "Sharing is off. Android could not confirm accessibility permission."
-    case .asking: "Waiting for your permission."
-    case .off: "Sharing is off for this Android instance."
-    case .revoked: "Sharing was turned off in Android. Allow it again here to resume."
-    case .sharing: "Sharing text and controls from this Android instance."
     }
   }
 }

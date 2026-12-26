@@ -427,6 +427,10 @@ def exercise(driver, output, home, stack, send_input):
         check(json.loads(session.read_text())["manager"] == manager, "Wrong session owner")
         installer.review(manager, tool, wait, texts)
     wait("Sharing page", lambda: tool("select-row", manager, "Sharing"))
+    observations.observe(
+        wait, "Sharing explains how to choose accessibility access", lambda: texts("manager"),
+        lambda shown: "Turn on VoiceOver or Switch Control to choose whether to share Android text and controls."
+        in shown)
     wait("Allow local network access", lambda: tool("toggle", manager, "allowLocalNetwork"))
     tool("menu", manager, "Stop Android")
     wait("Android stopped", lambda: "Start Android" in json.loads(tool("items", manager)))
