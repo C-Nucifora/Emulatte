@@ -7,7 +7,10 @@ import TestSupport
 
 @testable import ImageStore
 
-@Suite("Signed image packages")
+// One test at a time, so no test spends its own time queued behind its neighbours. The limit is
+// for each test. A healthy hosted run took 55 s for a whole suite, so 3 minutes leaves load room
+// and still ends a wait that would never return.
+@Suite("Signed image packages", .serialized, .timeLimit(.minutes(3)))
 struct InstallTests {
   @Test func roundTrip() async throws {
     let fixture = try Fixture()
