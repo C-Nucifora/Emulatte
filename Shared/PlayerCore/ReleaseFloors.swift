@@ -33,7 +33,6 @@ struct ReleaseFloors: Equatable, Sendable {
 
 extension BundledRuntime {
   func floors(isRelease: Bool) throws -> ReleaseFloors? {
-    let plist = NSDictionary(contentsOf: app.appending(path: "Contents/Info.plist"))
-    return try ReleaseFloors.read(plist as? [String: Any] ?? [:], isRelease: isRelease)
+    try ReleaseFloors.read(Self.info(in: app) ?? [:], isRelease: isRelease)
   }
 }
