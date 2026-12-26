@@ -214,8 +214,10 @@ def exercise(driver, output, home, stack, send_input):
     system = "Android System"
     log = stack.enter_context((output / "player.log").open("w"))
 
+    sample_reads = {}
+
     def tool(*args):
-        return observations.invoke(driver, env, *args)
+        return observations.invoke(driver, env, *args, reads=sample_reads)
 
     def start(name, *args, bundle=None, stdin=None, stdout=log):
         if bundle:
@@ -266,6 +268,7 @@ def exercise(driver, output, home, stack, send_input):
         while time.monotonic() < deadline:
             for name, process in running.items():
                 check(process.poll() is None, f"{name} exited early with {process.returncode}")
+            sample_reads.clear()
             try:
                 result = test()
             except observations.Unavailable:
@@ -274,6 +277,7 @@ def exercise(driver, output, home, stack, send_input):
                 print(description, result)
                 return result
             time.sleep(0.1)
+        print("Last driver observations", sample_reads)
         try:
             if send_input and "Plum" in running:
                 print(tool("hid", "input-state"))
