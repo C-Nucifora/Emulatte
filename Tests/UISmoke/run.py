@@ -9,6 +9,7 @@ import os
 import re
 from pathlib import Path
 import plistlib
+import pwd
 import select
 import shutil
 import signal
@@ -1172,6 +1173,11 @@ def exercise(driver, output, home, stack, send_input):
     if hosted:
         # Never confirm removal in the home used for the other walks, or on
         # a developer Mac. Verify the manager took its lock in the new home.
+        # The preferences service can use the account home independently
+        # of the paths Foundation sees in the child process.
+        account = Path(pwd.getpwuid(os.getuid()).pw_dir)
+        real_plist = account / "Library/Preferences/org.local.emulatte.plist"
+        before_removal = preference_snapshot(real_plist)
         disposable = home / "removal"
         temporary = disposable / "tmp"
         temporary.mkdir(parents=True, mode=0o700)
@@ -1218,9 +1224,23 @@ def exercise(driver, output, home, stack, send_input):
         wait("Removed test data", report)
         tool("open-dialog", manager, "Quit Emulatte")
         gone("manager", 20)
+        after_removal = preference_snapshot(real_plist)
+        check(before_removal == after_removal,
+              f"Runner preferences changed during removal: {before_removal} to {after_removal}")
+        print("Runner preferences unchanged after removal")
         for path in (instance, preferences, runtime):
             check(not path.exists(), f"Removal left {path.relative_to(disposable)}")
         check_removed(disposable)
+
+
+def preference_snapshot(path):
+    try:
+        file = path.open("rb")
+    except FileNotFoundError:
+        return None
+    with file:
+        info = os.fstat(file.fileno())
+        return info.st_size, info.st_mtime_ns, hashlib.sha256(file.read()).hexdigest()
 
 
 def check_removed(home):
