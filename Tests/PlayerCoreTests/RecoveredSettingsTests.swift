@@ -95,7 +95,37 @@ struct RecoveryNoticeTests {
     save("runtimeConfiguration")
     #expect(notices.withLock { $0.count } == 4)
   }
+  @Test func instanceMoveFailuresAppearOnlyInTheSaveError() throws {
+    let files = FileManager.default
+    let root = files.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
+    defer { try? files.removeItem(at: root) }
+    let store = InstanceStore(support: root)
+    let id = try store.create(release: nil).id
+    let source = store.directory(id).appending(path: InstanceRecord.fileName)
+    let handle = try FileHandle(forWritingTo: source)
+    try handle.truncate(atOffset: UInt64(RecoveredSettings.valueBytes + 1))
+    try handle.close()
+    let notices = Mutex<[String]>([])
+    RecoveredSettings.onNotice { message, file in
+      if file.pathComponents.contains(root.lastPathComponent) { notices.withLock { $0.append(message) } }
+    }
+    defer { RecoveredSettings.onNotice(nil) }
+    let folder = RecoveredSettings.folder(in: root)
+    try Data().write(to: folder)
+    let failure = #expect(throws: PlayerError.self) { try store.save(true, as: "camera", of: id) }
+    #expect(failure?.message.contains("couldn’t move") == true)
+    #expect(notices.withLock { $0.isEmpty })
 
+    try files.removeItem(at: folder)
+    let moved = try RecoveredSettings.moveLargeFile(
+      source, record: "Instance." + id.uuidString, support: root,
+      updateAttributes: { _ in throw POSIXError(.EPERM) })
+    #expect(moved)
+    #expect(try files.contentsOfDirectory(atPath: folder.path).count == 1)
+    let messages = notices.withLock { $0 }
+    #expect(messages.count == 1)
+    #expect(messages.first?.contains("date or permissions") == true)
+  }
 }
 
 struct RecoveredSettingsTests {
