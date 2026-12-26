@@ -41,7 +41,10 @@ def block_devices():
         found[2] = (1, [1000 * lab.GB])
     if (MAC / "plugged").exists():
         found[3] = (4 * lab.GB, [64 * lab.GB])
-    if any(disk == OURS for _, disk in attached().values()):
+    # Its counter would also give away a volume that goes. The scenarios about
+    # that are there for the check of the volume, so they keep the counter.
+    stays = HURT in ("unmounted", "unmounted-late") and (MAC / "came").exists()
+    if stays or any(disk == OURS for _, disk in attached().values()):
         # Our image: what goes there also went to the disk below it.
         found[7] = (100 * lab.GB, [24 * lab.GB])
     return found
@@ -89,6 +92,7 @@ def hdiutil(command):
         Path(command[-1]).write_text("image")
     elif verb == "attach":
         now[os.path.realpath(command[-2])] = (os.path.realpath(command[-1]), OURS)
+        (MAC / "came").touch()
     elif verb == "detach":
         if HURT == "detach":
             return 1

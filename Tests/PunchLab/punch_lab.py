@@ -1028,6 +1028,10 @@ class Lab:
     def finish(self, passed):
         """Ends and removes everything outside the folder, and after a pass
         the disks too. The logs and results stay."""
+        if self.engine and self.engine.poll() is None:
+            # A start can fail before anybody has asked.
+            with contextlib.suppress(OSError, KeyError):
+                self.learn_names()
         for process in (self.engine, self.adb_server):
             if process:
                 if process.poll() is None:
