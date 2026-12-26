@@ -265,7 +265,21 @@ final class A11yPlatformTest {
         String fresh = once();
         check(fresh.contains("Send") && !fresh.contains("\"password\":true"));
 
-        // A covered window can still return without its password signal.
+        // Two different processes may both have a password at these numbers.
+        AccessibilityNodeInfo second = next.children.get(0);
+        second.password = true;
+        second.text = "second secret";
+        check(!once().contains("second secret"));
+        AccessibilityNodeInfo third = new AccessibilityNodeInfo(102, 91, "");
+        third.children.add(new AccessibilityNodeInfo(102, 92, "Next"));
+        BRIDGE.windows.put(7, List.of(new AccessibilityWindowInfo(102, 7, third, task)));
+        check(once().contains("Next"));
+
+        // Both covered windows can still return without their password signal.
+        second.password = false;
+        BRIDGE.windows.put(7, List.of(new AccessibilityWindowInfo(101, 7, next, task)));
+        String previous = once();
+        check(previous.contains("snapshot") && !previous.contains("second secret"));
         password.password = false;
         BRIDGE.windows.put(7, List.of(old));
         String back = once();

@@ -240,6 +240,23 @@ final class A11yTreeTest {
             check(!ids.isSecret(new A11yNode(foreign, null)));
             check(ids.of(embedded) != ids.of(foreign));
         });
+        test("ids: registrations share the host budget and repeat reads cost nothing", () -> {
+            A11yIds ids = new A11yIds();
+            A11yNode.Field field = new A11yNode.Field(1, 2);
+            for (int i = 1; i <= A11yIds.MAX_SECRETS; i++) {
+                A11yNode.Mark mark = new A11yNode.Mark(1, field, i);
+                check(!ids.markSecret(mark));
+                check(!ids.markSecret(mark));
+            }
+            A11yNode other = view(3);
+            other.editable = true;
+            check(!ids.isSecret(other));
+            check(ids.markSecret(new A11yNode.Mark(1, field, A11yIds.MAX_SECRETS + 1)));
+            check(ids.isSecret(other));
+            A11yNode.Mark overflow = new A11yNode.Mark(1, field, A11yIds.MAX_SECRETS + 1);
+            check(ids.isSecret(new A11yNode(new A11yNode.Key(overflow.window(), 2), null, overflow)));
+            check(!ids.isSecret(view(4)));
+        });
         test("ids: a full page cannot exhaust the browser window", () -> {
             A11yIds ids = new A11yIds();
             for (int i = 1; i <= 6000; i++) {
