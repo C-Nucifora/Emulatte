@@ -95,6 +95,10 @@ public final class EngineControl: Sendable {
     }
   }
 
+  /// From now on `watch` times the commands on this connection. The engine reads
+  /// one only after it has finished the last, so the time of each starts then.
+  public func report(to watch: AnswerWatch) { replies.report(to: watch) }
+
   /// Linux KEY_WAKEUP is idempotent. The power button would toggle the screen.
   public func wakeDisplay() {
     post(.key(code: 143, isDown: true))
@@ -115,9 +119,30 @@ final class ReplyQueue: Sendable {
   private struct State {
     var waiting: [(command: String, completion: Completion)] = []
     var end: EngineError?
+    var watch: AnswerWatch?
+    /// The command that the engine works on.
+    var timed: Int?
+
+    /// Call this whenever another command comes to the head of the queue.
+    mutating func timeNext() {
+      if let timed { watch?.ended(timed) }
+      timed = waiting.isEmpty ? nil : watch?.began()
+    }
+
+    mutating func takeFirst() -> (command: String, completion: Completion) {
+      defer { timeNext() }
+      return waiting.removeFirst()
+    }
   }
 
   private let state = Mutex(State())
+
+  func report(to watch: AnswerWatch) {
+    state.withLock { state in
+      state.watch = watch
+      state.timeNext()
+    }
+  }
 
   /// Registers a command and sends it in one step, so both stay in order.
   func expect(
@@ -127,6 +152,7 @@ final class ReplyQueue: Sendable {
       if let end = state.end { throw end }
       state.waiting.append((command, completion))
       send()
+      if state.waiting.count == 1 { state.timeNext() }
     }
   }
 
@@ -136,7 +162,7 @@ final class ReplyQueue: Sendable {
     guard bytes > OutputLevel.replyBytes else { return true }
     let failed = state.withLock { state -> Completion? in
       guard state.waiting.first?.command == OutputLevel.query else { return nil }
-      return state.waiting.removeFirst().completion
+      return state.takeFirst().completion
     }
     guard let failed else { return true }
     failed(.failure(.protocolViolation(line: "Reply too long")))
@@ -147,7 +173,7 @@ final class ReplyQueue: Sendable {
     let isError = line.hasPrefix("error ")
     let isSuccess = line == "ok" || line.hasPrefix("ok ")
     let next = state.withLock { state in
-      (isSuccess || isError) && !state.waiting.isEmpty ? state.waiting.removeFirst() : nil
+      (isSuccess || isError) && !state.waiting.isEmpty ? state.takeFirst() : nil
     }
     guard let next else { throw .protocolViolation(line: line) }
     next.completion(
@@ -159,7 +185,10 @@ final class ReplyQueue: Sendable {
   func end(_ reason: EngineError) {
     let waiting = state.withLock { state in
       state.end = reason
-      defer { state.waiting = [] }
+      defer {
+        state.waiting = []
+        state.timeNext()
+      }
       return state.waiting
     }
     for entry in waiting { entry.completion(.failure(reason)) }
