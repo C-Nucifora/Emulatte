@@ -13,20 +13,46 @@ extension NSAlert {
     danger?.keyEquivalent = ""
     action?.keyEquivalent = "\r"
     action?.keyEquivalentModifierMask = []
-    // A single acknowledgement dismisses the alert with either key.
-    // AppKit assigns Return when it sets the default cell, so set Escape last.
-    let preferred = buttons.count == 1 ? dismiss : action
-    window.defaultButtonCell = preferred?.cell as? NSButtonCell
+    window.defaultButtonCell = action?.cell as? NSButtonCell
     dismiss.keyEquivalent = "\u{1b}"
     dismiss.keyEquivalentModifierMask = []
   }
 
+  /// A button can have only one key equivalent. Leave Return on OK and
+  /// accept Escape only while this window is asking for acknowledgement.
+  func runUpdateModal() -> NSApplication.ModalResponse {
+    guard buttons.count == 1 else { return runModal() }
+    let monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+      self.acknowledgeUpdate(with: event) ? nil : event
+    }
+    defer { if let monitor { NSEvent.removeMonitor(monitor) } }
+    return runModal()
+  }
+
+  func acknowledgeUpdate(with event: NSEvent) -> Bool {
+    guard buttons.count == 1, let ok = buttons.first, !ok.hasDestructiveAction,
+      event.windowNumber == window.windowNumber, event.type == .keyDown,
+      event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+      let key = event.charactersIgnoringModifiers, key == "\u{1b}" || key == ok.keyEquivalent
+    else { return false }
+    ok.performClick(nil)
+    return true
+  }
+
   func addUpdateActions(for question: UpdateFlow.Question, previousTooOld: Bool) -> [UpdateFlow.Choice] {
     let canRetry = question != .erase
+    if previousTooOld && !canRetry {
+      let ok = addButton(withTitle: "OK")
+      ok.keyEquivalent = "\r"
+      ok.keyEquivalentModifierMask = []
+      layout()
+      window.defaultButtonCell = ok.cell as? NSButtonCell
+      return [.later]
+    }
     addActions(
       primary: canRetry ? "Try Again" : nil,
       destructive: previousTooOld ? nil : "Go Back",
-      cancel: previousTooOld && !canRetry ? "OK" : "Not Now")
+      cancel: "Not Now")
     var choices: [UpdateFlow.Choice] = []
     if canRetry { choices.append(.tryAgain) }
     if !previousTooOld { choices.append(.goBack) }

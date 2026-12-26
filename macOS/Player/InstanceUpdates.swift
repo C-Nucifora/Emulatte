@@ -336,7 +336,7 @@ final class InstanceUpdates: ObservableObject {
     let choices = alert.addUpdateActions(for: question, previousTooOld: previousTooOld)
     session.onShowLibrary?()
     NSApp.activate()
-    let index = alert.runModal().rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+    let index = alert.runUpdateModal().rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
     guard !busy, target == id, snapshot?.id == id, flow.waiting?.current == current,
       flow.question == question else { return }
     let choice = choices.indices.contains(index) ? choices[index] : .later

@@ -15,7 +15,7 @@ struct AlertButtonsTests {
     #expect(preferred == primary)
     for button in alert.buttons {
       #expect(button.hasDestructiveAction == (button.title == destructive))
-      let key = button.title == titles.last ? "\u{1b}" : button.title == primary ? "\r" : ""
+      let key = button.title == primary ? "\r" : button.title == titles.last ? "\u{1b}" : ""
       #expect(button.keyEquivalent == key)
       if !key.isEmpty { #expect(button.keyEquivalentModifierMask.isEmpty) }
     }
@@ -50,6 +50,30 @@ struct AlertButtonsTests {
       let alert = NSAlert()
       alert.addActions(destructive: action, cancel: cancel)
       check(alert, titles: [action, cancel], primary: nil, destructive: action)
+    }
+  }
+
+  @MainActor private final class Acknowledgement: NSObject {
+    var count = 0
+    @objc func accept(_ sender: NSButton) { count += 1 }
+  }
+
+  @Test func returnAndEscapeBothAcknowledgeTheOnlyChoice() throws {
+    _ = NSApplication.shared
+    let alert = NSAlert()
+    #expect(alert.addUpdateActions(for: .erase, previousTooOld: true) == [.later])
+    let ok = try #require(alert.buttons.first)
+    let target = Acknowledgement()
+    ok.target = target
+    ok.action = #selector(Acknowledgement.accept(_:))
+    for (key, code) in [("\r", UInt16(36)), ("\u{1b}", UInt16(53))] {
+      let event = try #require(NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+        windowNumber: alert.window.windowNumber, context: nil, characters: key,
+        charactersIgnoringModifiers: key, isARepeat: false, keyCode: code))
+      let before = target.count
+      #expect(alert.acknowledgeUpdate(with: event))
+      #expect(target.count == before + 1)
     }
   }
 
