@@ -16,10 +16,7 @@ struct InstalledRecord: Codable, Sendable {
 struct Manifest: Sendable {
   static let maxBytes = 16 << 20
   static let maxSignature = 1024
-  static let names = [
-    "boot.img", "init_boot.img", "super.img", "userdata.img", "vbmeta.img",
-    "vbmeta_system.img", "vbmeta_system_dlkm.img", "vbmeta_vendor_dlkm.img", "vendor_boot.img",
-  ]
+  static let names = ImageFiles.names
 
   struct Chunk: Equatable, Sendable {
     let size: Int

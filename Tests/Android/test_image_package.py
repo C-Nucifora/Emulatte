@@ -106,7 +106,7 @@ class ImagePackageTests(unittest.TestCase):
             self.assertIsNotNone(block, field)
             return tuple(sorted(re.findall(r'"([^"]+)"', block[1])))
 
-        self.assertEqual(names("Runtime/ImageStore/Manifest.swift", "names"), image_package.IMAGE_NAMES)
+        self.assertEqual(names("Runtime/ImageStore/ImageFiles.swift", "names"), image_package.IMAGE_NAMES)
         # Updates keep the instance's data disks.
         system = tuple(name for name in image_package.IMAGE_NAMES if name != "userdata.img")
         self.assertEqual(names("Shared/PlayerCore/InstanceEngine.swift", "systemImages"), system)
