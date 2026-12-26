@@ -80,8 +80,9 @@ On macOS, Foundation can use the runner’s real per-user temporary folder
 even when the test sets `TMPDIR`. The test creates a marked runtime folder
 there in that case. Run this check only on a disposable GitHub-hosted Mac.
 After waiting for the managers and launchers to exit, the job lists any
-paths that appear during cleanup. It retries every 0.2 seconds for up to
-five seconds and fails with the remaining paths if cleanup still fails.
+paths that appear during cleanup. It saves each failed attempt’s file sizes,
+owners and modification times in `late-writes.txt`. It retries every 0.2 seconds
+for up to five seconds and reports any paths left when cleanup fails.
 
 A second part, [updates.py](updates.py), runs in a home of its own. It builds
 signed packages of made-up images with [image-package.py](../../Tools/Release/image-package.py)

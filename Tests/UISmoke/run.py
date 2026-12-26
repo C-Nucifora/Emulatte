@@ -1362,8 +1362,8 @@ def check_removed(home, runtime=None):
     print("No Emulatte files after removal and quit")
 
 
-def record_late_writes(home, remaining, output):
-    lines = [f"Smoke home {home}", "UID:GID  Bytes  Modified (UTC)  Path"]
+def record_late_writes(home, remaining, output, attempt):
+    lines = [f"Cleanup attempt {attempt}", f"Smoke home {home}", "UID:GID  Bytes  Modified (UTC)  Path"]
     for name in remaining:
         try:
             info = (home / name).lstat()
@@ -1375,7 +1375,8 @@ def record_late_writes(home, remaining, output):
         lines.append(f"{info.st_uid}:{info.st_gid}  {info.st_size}  {modified}  {name!r}")
     listing = "\n".join(lines) + "\n"
     print(listing, end="")
-    (output / "late-writes.txt").write_text(listing, encoding="utf-8")
+    with (output / "late-writes.txt").open("a", encoding="utf-8") as log:
+        log.write(listing)
 
 
 @contextmanager
@@ -1389,7 +1390,7 @@ def smoke_home(output):
         # A system service can still write between the last read and rmdir.
         deadline = time.monotonic() + 5
         failures = []
-        first_failure = True
+        attempt = 0
         while True:
             try:
                 directory.cleanup()
@@ -1397,9 +1398,9 @@ def smoke_home(output):
             except OSError as error:
                 remaining = sorted(str(p.relative_to(home)) for p in home.rglob("*"))
                 print("Late writes during smoke cleanup", remaining)
-                if first_failure:
-                    record_late_writes(home, remaining, output)
-                    first_failure = False
+                attempt += 1
+                with removal_check(failures, "Saving late writes"):
+                    record_late_writes(home, remaining, output, attempt)
                 # A matching process is a lead. A system service may also have written the file.
                 listing = subprocess.run(["ps", "-axo", "pid,etime,command"], capture_output=True, text=True)
                 print("Processes still running", [
