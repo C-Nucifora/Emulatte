@@ -48,6 +48,36 @@
       }
     }
 
+    @Test(arguments: [
+      #"{"v":1,"ok":true,"event":"progress"}"#,
+      #"{"v":1,"ok":true,"event":1}"#,
+      #"{"v":1,"event":"installPrompt"}"#,
+      #"{"ok":true,"event":"installPrompt"}"#,
+      #"{"v":1,"ok":true,"event":"#,
+    ])
+    func rejectsAnInvalidInstallEvent(reply: String) async throws {
+      let base = try makeAPK()
+      try await withTemporaryFolder { folder in
+        let url = folder.appending(path: "example.apk")
+        try base.write(to: url)
+        let archive = try PackageArchive(url: url)
+        try await withGuest(
+          script: { guest in
+            _ = try guest.request()
+            _ = try guest.read(base.count)
+            try guest.reply(reply)
+          },
+          test: { client in
+            let prompt = GuestClient.InstallPrompt(supported: true) {
+              Issue.record("An invalid event opened the install prompt.")
+            }
+            await expectError(GuestError.invalidReply) {
+              try await client.install(archive, prompt: prompt)
+            }
+          })
+      }
+    }
+
     @Test func canCancelAPendingInstallAfterInspectingAnotherPackage() async throws {
       let base = try makeAPK()
       let (received, signal) = AsyncStream.makeStream(of: Void.self)

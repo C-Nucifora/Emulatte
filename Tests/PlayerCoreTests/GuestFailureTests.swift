@@ -20,6 +20,49 @@
       try await expectListFailure(GuestError.invalidReply) { try $0.reply(reply) }
     }
 
+    @Test(arguments: [
+      ("list", #""sdk":1,"apps":[{"package":"example","activity":".Main","label":3}]"#),
+      ("list", #""sdk":-1,"apps":[]"#),
+      ("list", #""sdk":1,"apps":["#),
+      ("app.info", #""label":"Notes","versionCode":"1""#),
+      ("icon", #""adaptive":true"#),
+      ("icon", #""png":"not base64""#),
+      ("icon", #""png":"AQI=","adaptive":1"#),
+      ("displays", #""displays":[{"id":0,"port":0,"width":1,"height":1}]"#),
+      ("displays", #""displays":{}"#),
+    ])
+    func mapsMalformedPayloadsToInvalidReply(operation: String, fields: String) async throws {
+      try await withGuest(
+        script: { guest in
+          _ = try guest.request()
+          try guest.reply(#"{"v":1,"ok":true,\#(fields)}"#)
+        },
+        test: { client in
+          await expectError(GuestError.invalidReply) {
+            switch operation {
+            case "list": _ = try await client.list()
+            case "app.info": _ = try await client.appInfo(package: "example")
+            case "icon": _ = try await client.icon(package: "example", size: 192)
+            case "displays": _ = try await client.displays()
+            default: Issue.record("Unknown test operation \(operation)")
+            }
+          }
+        })
+    }
+
+    @Test(arguments: [48, 49, 1023, 1024])
+    func iconRequestsKeepPixelSizeSeparateFromReplyBytes(size: Int) async throws {
+      try await withGuest(
+        script: { guest in
+          try guest.expectRequest(["v": 1, "op": "icon", "package": "example", "size": size])
+          try guest.reply(#"{"v":1,"ok":true,"png":"AQI=","adaptive":true}"#)
+        },
+        test: { client in
+          let icon = try await client.icon(package: "example", size: size)
+          #expect(icon.adaptive && icon.png == Data([1, 2]))
+        })
+    }
+
     @Test(arguments: [0, (16 << 20) + 1] as [UInt32])
     func rejectsAReplyLengthOutsideTheLimits(length: UInt32) async throws {
       try await expectListFailure(GuestError.invalidReply) { guest in
