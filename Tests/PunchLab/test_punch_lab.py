@@ -32,7 +32,7 @@ import punch_lab as lab
 RUNS = {
     "soak": ("soak", None, ()), "kill": ("kill", None, ()), "clone": ("clone", None, ()), "full": ("full", None, ()),
     **{hurt: ("soak", hurt, ()) for hurt in
-       ("file", "fsck", "punch", "stranger", "another-guest", "port", "counter", "slow", "mac-full", "die", "phone", "daemon",
+       ("file", "fsck", "scan", "punch", "stranger", "another-guest", "port", "counter", "slow", "mac-full", "die", "phone", "daemon",
         "no-list", "empty-list")},
     **{hurt: ("soak", hurt, ("--cap-gb", "1")) for hurt in
        ("unplugged", "backwards", "plugged", "write-cleanup", "write-later", "unplugged-last")},
@@ -129,6 +129,7 @@ class PlanTests(unittest.TestCase):
     def test_damage_fails(self):
         self.failed("file", r"FILES CHANGED: \['keep0'\]")
         self.failed("fsck", r"fsck\.f2fs: .*\[Fail\]")
+        self.failed("scan", "SIT bitmap is 0x0")
         self.failed("punch", "punches failed")
         self.failed("kept", "THE KEPT COPY CHANGED")
 
@@ -517,6 +518,53 @@ class RecordTests(unittest.TestCase):
         self.home.will_make("disks", path=str(link))
         self.assertFalse(self.clean(disks=True)[0])
         self.assertTrue((photos / "one").exists())
+
+
+class ScanTests(unittest.TestCase):
+    """What a full scan may say. The quota lines are what the lab saw in a
+    healthy guest. The checks around them are from the source of Android 17 r2."""
+
+    TEXT = (HERE / "standins/scan.txt").read_text() + "status=4\n"
+    QUOTA = "[ASSERT] (fsck_chk_quota_files:2427)  --> Quota file is missing or invalid quota file content found.\n"
+    FIXING = "[fsck_chk_quota_files:2414] Fixing Quota file ([  0] ino [0x4])\n"
+
+    def fails(self, text, why):
+        self.assertNotEqual(text, self.TEXT)
+        with self.assertRaisesRegex(lab.Failed, why):
+            lab.judge_scan(text)
+
+    def test_only_the_known_quota_lines_pass(self):
+        self.assertEqual(lab.judge_scan(self.TEXT), "clean but for quota files")
+        clean = self.TEXT.replace(self.QUOTA, "").replace(self.FIXING, "").replace("[Fail]", "[Ok..]").replace("status=4", "status=0")
+        self.assertEqual(lab.judge_scan(clean), "clean")
+        # Not half of one and half of the other.
+        self.fails(clean.replace("status=0", "status=4"), "status 4")
+        self.fails(self.TEXT.replace("status=4", "status=0"), "status 0")
+        self.fails(self.TEXT.replace(self.QUOTA, "").replace(self.FIXING, ""), "other bugs Fail")
+
+    def test_another_quota_line_or_count_fails(self):
+        for text in (self.TEXT.replace(self.QUOTA, "", 1), self.TEXT.replace(self.QUOTA, self.QUOTA * 2, 1),
+                     self.TEXT.replace(self.FIXING, ""), self.TEXT.replace(self.FIXING, self.FIXING * 2),
+                     self.TEXT.replace("ino [0x4]", "ino [0x5]"), self.TEXT.replace("[  0] ino", "[  1] ino"),
+                     self.TEXT.replace(":2427", ":2424", 1), self.TEXT.replace(self.FIXING, "") + self.FIXING):
+            self.fails(text, "status 4, other bugs Fail, and it says")
+
+    def test_anything_else_wrong_fails(self):
+        for line in ("[ASSERT] (sanity_check_nid: 455)  --> nid[0x1a] is not unique", "[FIX] (fix_nat_entries: 12)  --> x",
+                     "\tERROR: something", "[fsck_chk_inode_blk:900] Fixing something"):
+            self.fails(self.TEXT.replace("\n\n[FSCK]", f"\n{line}\n\n[FSCK]", 1), "other bugs Fail, and it says")
+
+    def test_each_check_has_to_be_there_once_and_fine(self):
+        for name in lab.CHECKS:
+            (line,) = [line for line in self.TEXT.splitlines(True) if line.startswith(f"[FSCK] {name} ")]
+            self.fails(self.TEXT.replace(line, ""), "never said")
+            self.fails(self.TEXT.replace(line, line.replace("[Ok..]", "[Fail] [0x1]")), "failed")
+            self.fails(self.TEXT.replace(line, line * 2), "says it twice")
+        self.fails(self.TEXT.replace("[FSCK] other corrupted bugs                           [Fail]\n", ""), "never said")
+        self.fails("", "never said")
+        self.fails(self.TEXT.replace("status=4\n", ""), "status None")
+        # A check that only newer versions have counts too.
+        self.fails(self.TEXT.replace("[FSCK] fixing", "[FSCK] Write pointers consistency [Fail] [0x2]\n[FSCK] fixing"), "failed")
 
 
 class PunchCheckTests(unittest.TestCase):

@@ -30,7 +30,7 @@ lab soak "${use[@]}" --cycles 1 --churn-mib 64 --keep-mib 32 --cap-gb 5 --hours 
 | The Mac's counters rise | `gb` is larger at `cycle` than at `baseline is clean`. If it stays at 0, stop. The cap can't work then |
 | The method works without any punch | `baseline is clean` |
 | Punches happen and none fails | At `cycle`, `punched_bytes` is above 0, and `punch_errors` and `punch_unsupported` are 0 |
-| Android starts again with its files | `PASSED`. It comes only after another start, the sums and the check that Android makes as it boots |
+| Android starts again with its files | `PASSED`. It comes only after a full scan, another start and the sums |
 | Nothing is left | No line with `STILL THERE`. `lab cleanup --home ~/punch-lab-first` prints nothing |
 
 If it fails before `baseline is clean`, the method is at fault and not the punching.
@@ -72,7 +72,27 @@ Run them like the two above, with `--home` left out or another folder. The times
 
 Android sends discards up to a minute after a delete, without being asked. So the punch check looks every 5 seconds for up to 120 seconds, until more is punched than before the step, and records the seconds and the counters each time. Punch errors fail at once.
 
-Each verification compares SHA-256 sums before and after a clean shutdown and cold boot. It requires an unmount checkpoint and Android's "No error was reported" message. Android can skip a full F2FS scan. A pass establishes that the tracked files survived and the boot check accepted the checkpoint. It cannot rule out damage elsewhere or repairs during an earlier recovery boot.
+Each check of a guest does this.
+
+1. It compares the SHA-256 of the kept files with the sum of what was sent.
+2. It stops Android's services, freezes `/data` and runs `fsck.f2fs --dry-run -f` on a read-only loop device over it. That reads all of the file system's own structures and changes nothing.
+3. It turns Android off, starts it again and compares the files again. The check that Android makes at that start has to report a clean unmount and no error. That one is quick and scans nothing.
+
+**The full scan never says that all is well while `/data` is mounted.** In a healthy guest that was never killed, the lab got these lines and exit status 4.
+
+```text
+[fsck_chk_quota_files:2414] Fixing Quota file ([  0] ino [0x4])
+[ASSERT] (fsck_chk_quota_files:2427)  --> Quota file is missing or invalid quota file content found.
+[ASSERT] (fsck_chk_quota_files:2427)  --> Quota file is missing or invalid quota file content found.
+[ASSERT] (fsck_chk_quota_files:2427)  --> Quota file is missing or invalid quota file content found.
+[FSCK] other corrupted bugs                           [Fail]
+```
+
+The script accepts exactly these lines in this order, and nothing else that sounds like a problem. All nine other checks have to be there once and say `[Ok..]`, for example that the block and node counts match. A scan without any complaint passes too. The line numbers belong to the tool in Android 17 r2, so another version fails until somebody has looked at its output.
+
+`fsck.log` also has the scan without `-f`. Nothing judges that yet. **To be captured on the next lab run:** what it says about a healthy guest.
+
+The scan doesn't look at the content of files, so only the kept files say something about that. After a kill it can't rule out what Android repaired as it started.
 
 Exit status 0 means passed, 1 failed or over a limit, and 2 refused to start.
 

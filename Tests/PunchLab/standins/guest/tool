@@ -6,6 +6,9 @@ id) echo 0 ;;
 awk) echo /dev/null ;;
 losetup) echo /dev/loop9 ;;
 reboot) kill -USR1 "$ENGINE" ;;
-fsck.f2fs) echo "[FSCK] one [Ok..]"; [ "$HURT" != fsck ] || echo "[FSCK] two [Fail]" ;;
+fsck.f2fs)
+    cat "$(dirname "$0")/../scan.txt"
+    [ "$HURT" != scan ] || echo "[ASSERT] (fsck_chk_data_blk:1980)  --> SIT bitmap is 0x0. blk_addr[0x5a00]"
+    exit 4 ;;
 esac
 exit 0

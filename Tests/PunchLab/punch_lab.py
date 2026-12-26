@@ -38,6 +38,16 @@ STRANGER = 97  # exit status of a guest command that did not find the token
 GB = 10 ** 9
 
 
+# What `fsck.f2fs --dry-run -f` of Android 17 r2 says at its end. Each of these has to be there once, and fine.
+CHECKS = ("Unreachable nat entries", "SIT valid block bitmap checking", "Hard link checking for regular file",
+          "valid_block_count matching with CP", "valid_node_count matching with CP (de lookup)",
+          "valid_node_count matching with CP (nat lookup)", "valid_inode_count matched with CP",
+          "free segment_count matched with CP", "next block offset is free")
+# What it says about a healthy guest that was never killed, because /data is mounted. Only this, and all of it.
+QUOTA = ["[fsck_chk_quota_files:2414] Fixing Quota file ([  0] ino [0x4])",
+         *["[ASSERT] (fsck_chk_quota_files:2427)  --> Quota file is missing or invalid quota file content found."] * 3]
+
+
 class Failed(Exception):
     """A check failed."""
 
@@ -68,6 +78,36 @@ def block_devices():
     if not found:
         raise Over("ioreg does not say how much was written")
     return found
+
+
+def judge_scan(text):
+    """Raises unless a full scan found nothing, or only what it finds in every
+    guest whose /data is mounted. Returns which of the two it was."""
+    # One check can come on the line of the one before, so go by where each begins.
+    lines = [line.strip() for line in text.replace("[FSCK]", "\n[FSCK]").splitlines() if line.strip()]
+    results, complaints, status = {}, [], None
+    for line in lines:
+        check = re.fullmatch(r"\[FSCK\] (.+?) *\[(Ok\.\.|Fail)\](?: \[.*\])?", line)
+        if check:
+            name, result = check.groups()
+            if name in results:
+                raise Failed(f"fsck.f2fs says it twice: {line}")
+            results[name] = result
+        elif re.fullmatch(r"status=\d+", line) and status is None:
+            status = int(line[7:])
+        elif re.search(r"\[ASSERT\]|\[FIX\]|\[Fail\]|Fixing |Quota file|status=|corrupt|[Ii]nvalid|Unable|ERR|Error", line):
+            complaints.append(line)
+    bugs = results.pop("other corrupted bugs", None)
+    wrong = [name for name, result in results.items() if result != "Ok.."]
+    missing = [name for name in CHECKS if name not in results]
+    if wrong or missing or bugs is None:
+        raise Failed(f"fsck.f2fs: failed {wrong}, never said {missing + ['other corrupted bugs'] * (bugs is None)}")
+    if (bugs, status, complaints) == ("Ok..", 0, []):
+        return "clean"
+    # 4 is FSCK_ERRORS_LEFT_UNCORRECTED, which the quota lines are.
+    if (bugs, status, complaints) == ("Fail", 4, QUOTA):
+        return "clean but for quota files"
+    raise Failed(f"fsck.f2fs: status {status}, other bugs {bugs}, and it says {complaints}")
 
 
 def free_bytes(path):
@@ -863,9 +903,27 @@ class Lab:
         if wrong:
             raise Failed(f"FILES CHANGED: {wrong}")
 
+    def scan(self):
+        """A full scan of /data. fsck.f2fs refuses a mounted disk, so freeze it
+        and let it read the same blocks through a read-only loop device. That
+        changes nothing. Only before `power_off`: Android's services stay off."""
+        self.sh("stop; sync")
+        out = self.sh(
+            "set -e; dev=$(readlink -f $(awk '$2==\"/data\" && $3==\"f2fs\" {print $1; exit}' /proc/mounts)); "
+            "loop=$(losetup -f); toybox fsfreeze -f /data; trap 'losetup -d $loop; toybox fsfreeze -u /data' EXIT; "
+            "echo 3 > /proc/sys/vm/drop_caches; losetup -r $loop $dev; "
+            # Without -f nobody judges it yet. It is there to be read in fsck.log.
+            "set +e; fsck.f2fs --dry-run $loop 2>&1; echo status=$?; echo; echo ---- forced; "
+            "fsck.f2fs --dry-run -f $loop 2>&1; echo status=$?", timeout=1800)
+        with open(self.home.path / "fsck.log", "a") as log:
+            log.write(f"---- scan {self.token}\n{out}\n")
+        self.note("scanned /data", result=judge_scan(out.partition("---- forced\n")[2]))
+
     def verify(self):
-        """Check retained files across a clean boot. Android may skip a full scan."""
+        """The kept files, a full scan, and both again across a clean start.
+        The check that Android makes at that start is a quick one."""
         self.verify_files()
+        self.scan()
         self.power_off()
         self.boot()
         kernel = self.instance / "kernel.log"
@@ -890,7 +948,7 @@ class Lab:
             self.put(f"keep{i}", KEEP)
         self.sh("sync")
         self.verify()
-        self.note("baseline is clean", checked="unmount and file hashes", boot_seconds=took, seed=self.args.seed, gb=round(self.limits.used(), 2))
+        self.note("baseline is clean", checked="files, full scan, unmount", boot_seconds=took, seed=self.args.seed, gb=round(self.limits.used(), 2))
 
     def cycle(self, number, what="cycle", **more):
         self.note(what, n=number, of=self.args.cycles, gb=round(self.limits.used(), 2), **more)
