@@ -36,6 +36,8 @@ public enum LinkRefusal: UInt8, Error, Sendable {
   case panelBusy = 23
   /// The engine has stopped answering. Open windows go on.
   case engineStalled = 24
+  /// The launcher and the manager speak different versions of the link.
+  case otherVersion = 25
 
   public static let stalledText =
     "Android has stopped answering. Restart Android to open more windows."
@@ -53,6 +55,8 @@ public enum LinkRefusal: UInt8, Error, Sendable {
     case (.panelBusy, _):
       "The last window on this Android display hasn’t closed yet. Quit this app and open it again."
     case (.engineStalled, _): stalledText
+    case (.otherVersion, _):
+      "This app and Emulatte are different versions. Quit this app and open it again. If that doesn’t help, quit Emulatte and open it again too."
     // 5 is the engine's word for the same thing.
     case (.noPanel, _), (_, 5):
       "This window is no longer connected to Android. Quit this app and open it again."
@@ -75,8 +79,12 @@ public enum LinkAnswer: Sendable {
 }
 
 /// The format of the private link. `Docs/Design/Admission.md` has the details.
+///
+/// Every version keeps the places of the version, the result, the length and the
+/// ID. Either side can then say that the other has another version.
 enum LinkRecord {
-  static let version: UInt8 = 1
+  /// 2 added the launcher's deadline.
+  static let version: UInt8 = 2
   /// The guest takes no longer request than this. `Docs/Design/Admission.md` lists it.
   static let maximumText = 1 << 20
 
@@ -120,8 +128,8 @@ enum LinkRecord {
     return Int64(time.tv_sec) * 100 + Int64(time.tv_nsec) / 10_000_000
   }
 
-  /// How long the launcher still waits, or nil without an end. A launcher can
-  /// write anything here. That only makes its own answer come early.
+  /// How long the launcher says that it still waits, or nil without an end. It
+  /// can write anything here, so only `budget` counts.
   static func timeLeft(_ bytes: [UInt8]) -> Duration? {
     let ticks = UInt16(bytes[2]) | UInt16(bytes[3]) << 8
     guard ticks != 0 else { return nil }
@@ -129,12 +137,21 @@ enum LinkRecord {
     return .milliseconds(max(0, Int(left)) * 10)
   }
 
+  /// How long the manager works on a request. A launcher can make this shorter
+  /// than usual, but not longer. Only a file may take as long as it needs.
+  static func budget(for request: LinkRequest, _ bytes: [UInt8]) -> Duration? {
+    let left = timeLeft(bytes)
+    guard let usual = request.limit else { return left }
+    return min(left ?? usual, usual)
+  }
+
   /// How much text follows, or nil if a launcher would never send this.
   static func bodyLength(_ bytes: [UInt8]) -> Int? {
     let length = bytes[4..<8].reversed().reduce(0) { $0 << 8 | Int($1) }
-    guard bytes[0] == version, 1...8 ~= bytes[1],
-      bytes.recordID != 0, length == 0 || bytes[1] == 7 && length <= maximumText
-    else { return nil }
+    guard bytes.recordID != 0, length <= maximumText else { return nil }
+    // It gets a refusal that says so.
+    if bytes[0] != version { return length }
+    guard 1...8 ~= bytes[1], length == 0 || bytes[1] == 7 else { return nil }
     return length
   }
 
@@ -172,28 +189,49 @@ enum LinkRecord {
 public final class LauncherConnection: Sendable {
   /// Answers one request, once, from any thread. Later answers do nothing.
   public final class Reply: Sendable {
-    private let send: Mutex<(@Sendable (LinkAnswer) -> Void)?>
-    private let late = Mutex<(@Sendable () -> Void)?>(nil)
+    private struct State {
+      var send: (@Sendable (LinkAnswer) -> Void)?
+      var isLate = false
+      var stop: (@Sendable () -> Void)?
+    }
+    /// One lock, so that the end of the time can't fall between two steps.
+    private let state: Mutex<State>
 
-    init(_ send: @escaping @Sendable (LinkAnswer) -> Void) { self.send = Mutex(send) }
+    init(_ send: @escaping @Sendable (LinkAnswer) -> Void) { state = Mutex(State(send: send)) }
 
-    /// Calls this if the launcher's time runs out first. It has its answer then.
-    public func whenLate(_ stop: @escaping @Sendable () -> Void) { late.withLock { $0 = stop } }
+    /// Calls this if the launcher's time runs out before the answer, at once if it
+    /// has. The launcher has a refusal then.
+    public func whenLate(_ stop: @escaping @Sendable () -> Void) {
+      let isLate = state.withLock { state in
+        if state.send != nil { state.stop = stop }
+        return state.isLate
+      }
+      if isLate { stop() }
+    }
 
     fileprivate func expire(after limit: Duration) {
       DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + limit.interval) {
-        [weak self] in
-        guard let self else { return }
-        let isLate = send.withLock { $0 != nil }
-        self(.refused(.notReady))
-        if isLate { late.withLock { $0 }?() }
+        [weak self] in self?.expire()
       }
     }
 
+    fileprivate func expire() {
+      let old = state.withLock { state -> State in
+        let old = state
+        if old.send != nil { state = State(isLate: true) }
+        return old
+      }
+      old.send?(.refused(.notReady))
+      old.stop?()
+    }
+
     public func callAsFunction(_ answer: LinkAnswer) {
-      let send = send.withLock { send in
-        defer { send = nil }
-        return send
+      let send = state.withLock { state in
+        defer {
+          state.send = nil
+          state.stop = nil
+        }
+        return state.send
       }
       send?(answer)
     }
@@ -226,7 +264,8 @@ public final class LauncherConnection: Sendable {
   /// can go out in another order. `onEnd` is called once, after the last request.
   ///
   /// A request whose launcher is about to give up is refused `margin` before that,
-  /// so the person gets a reason. The time counts from the arrival, and so covers
+  /// so the person gets a reason. One that has no time left when it arrives never
+  /// reaches `onRequest`, except the end of a drop. The time counts from the arrival, and so covers
   /// everything that `onRequest` does with it.
   public init(
     _ descriptor: OwnedDescriptor, margin: Duration = LinkLimits.margin,
@@ -241,13 +280,24 @@ public final class LauncherConnection: Sendable {
         guard admission != .close else {
           throw .protocolViolation(line: "A launcher that sends without reading")
         }
+        let id = record.bytes.recordID
+        let reply = Reply { Self.send($0, id: id, on: socket, waiting) }
+        guard record.bytes[0] == LinkRecord.version else { return reply(.refused(.otherVersion)) }
         guard let request = LinkRecord.request(record) else {
           throw .protocolViolation(line: "A request that no launcher makes")
         }
-        let id = record.bytes.recordID
-        let reply = Reply { Self.send($0, id: id, on: socket, waiting) }
-        if let left = LinkRecord.timeLeft(record.bytes) { reply.expire(after: max(.zero, left - margin)) }
-        if admission == .refuse { reply(.refused(.tooMany)) } else { onRequest(request, reply) }
+        var starts = true
+        if admission == .refuse {
+          reply(.refused(.tooMany))
+          starts = false
+        } else if let budget = LinkRecord.budget(for: request, record.bytes) {
+          starts = budget > margin
+          if starts { reply.expire(after: budget - margin) } else { reply.expire() }
+        }
+        // This one only ends things. Without it, the files that have arrived would
+        // go with the next drop.
+        if case .cancelDrop = request { starts = true }
+        if starts { onRequest(request, reply) }
       },
       onEnd: { _ in onEnd() })
   }
@@ -291,6 +341,9 @@ public final class ManagerLink: Sendable {
     func answer(_ record: RecordSocket.Record) throws(EngineError) {
       let bytes = record.bytes
       let waiting = state.withLock { $0.waiting.removeValue(forKey: bytes.recordID) }
+      if bytes[0] != LinkRecord.version, let waiting {
+        return waiting.completion(.success(.refused(.otherVersion)))
+      }
       guard bytes[0] == LinkRecord.version, let (request, completion) = waiting,
         let answer = Self.read(bytes, record.descriptors, for: request)
       else {
