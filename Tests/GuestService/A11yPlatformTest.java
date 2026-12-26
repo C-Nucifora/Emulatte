@@ -5,8 +5,10 @@ import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -32,6 +34,7 @@ final class A11yPlatformTest {
             watch();
             silentClick();
             announcements();
+            leasedDisplay();
         } finally {
             BRIDGE.onDestroy();
         }
@@ -137,13 +140,13 @@ final class A11yPlatformTest {
         refused("refused");
         check(AccessibilityNodeInfo.performed == 0);
         info.refreshed.text = "é".repeat(2048);
-        A11yActor.act(BRIDGE, REQUEST);
+        A11yActor.act(BRIDGE, new Displays(BRIDGE), REQUEST);
         check(AccessibilityNodeInfo.performed == 1);
         AccessibilityNodeInfo inner = new AccessibilityNodeInfo(44, 11, "nested");
         inner.host = 43;
         inner.outer = 42;
         BRIDGE.nodes.put(7, Map.of(1, new A11yNode(new A11yNode.Key(42, 44, 11), inner)));
-        A11yActor.act(BRIDGE, REQUEST);
+        A11yActor.act(BRIDGE, new Displays(BRIDGE), REQUEST);
         check(AccessibilityNodeInfo.performed == 2);
         inner.outer = 45;
         refused("stale");
@@ -151,7 +154,7 @@ final class A11yPlatformTest {
 
     private static void refused(String code) throws Exception {
         try {
-            A11yActor.act(BRIDGE, REQUEST);
+            A11yActor.act(BRIDGE, new Displays(BRIDGE), REQUEST);
             throw new AssertionError("applied a stale or incomplete edit");
         } catch (RequestException expected) {
             check(code.equals(expected.getCode()));
@@ -170,7 +173,7 @@ final class A11yPlatformTest {
 
     private static String stream(A11yBridge bridge) throws Exception {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        A11yWatch.stream(bridge, new Displays(), REQUEST, null, out);
+        A11yWatch.stream(bridge, new Displays(bridge), REQUEST, null, out);
         return out.toString(StandardCharsets.UTF_8);
     }
 
@@ -339,7 +342,7 @@ final class A11yPlatformTest {
                     JSONObject click = new JSONObject(Map.of("display", 7, "node", id,
                             "grant", "test", "action", "click"));
                     try {
-                        A11yActor.act(BRIDGE, click);
+                        A11yActor.act(BRIDGE, new Displays(BRIDGE), click);
                     } catch (RequestException e) {
                         throw new AssertionError(e);
                     }
@@ -358,6 +361,37 @@ final class A11yPlatformTest {
         };
         String wire = stream();
         check(wire.contains("Hide") && wire.contains("Reveal") && BRIDGE.clears == clears + 2);
+    }
+
+    private static void leasedDisplay() throws Exception {
+        GuestAccess access = GuestAccess.read(5702, new ByteArrayInputStream(new byte[] {3}));
+        Displays manager = new Displays(BRIDGE);
+        Displays window = manager.forAccess(access);
+        JSONObject reply = new JSONObject();
+        window.list(reply);
+        JSONArray rows = (JSONArray) reply.opt("displays");
+        check(rows.length() == 1 && ((JSONObject) rows.opt(0)).opt("id").equals(7));
+        check(window.require(7) == 7 && !window.stillAllowed(12));
+
+        AccessibilityNodeInfo node = new AccessibilityNodeInfo(42, 15, "window text");
+        show(node);
+        node.onRead = () -> BRIDGE.displays.panels[1].port = 5;
+        int[] reads = {0};
+        A11ySession.stop = () -> reads[0]++ > 0;
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        A11yWatch.stream(BRIDGE, window, REQUEST, null, out);
+        check(!out.toString(StandardCharsets.UTF_8).contains("snapshot"));
+        window.list(reply);
+        check(((JSONArray) reply.opt("displays")).length() == 0);
+        manager.list(reply);
+        check(((JSONArray) reply.opt("displays")).length() == 3);
+        BRIDGE.nodes.put(7, Map.of(1, A11yReader.copy(node)));
+        try {
+            A11yActor.act(BRIDGE, window, REQUEST);
+            throw new AssertionError("acted after the port changed");
+        } catch (RequestException expected) {
+            check("stale".equals(expected.getCode()));
+        }
     }
 
     private static void announcements() throws Exception {
@@ -391,7 +425,7 @@ final class A11yPlatformTest {
                 }
             }
         };
-        A11yWatch.stream(BRIDGE, new Displays(), REQUEST, null, out);
+        A11yWatch.stream(BRIDGE, new Displays(BRIDGE), REQUEST, null, out);
         // The second snapshot changed the editor. Only the third read may announce.
         check(reads[0] == 4 && out.toString(StandardCharsets.UTF_8).contains("announce"));
         A11yEditor.current().finish();

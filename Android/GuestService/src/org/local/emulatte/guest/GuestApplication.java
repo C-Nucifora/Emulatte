@@ -18,11 +18,13 @@ public final class GuestApplication extends Application {
             return;
         }
         A11ySession.recover(this);
-        VsockServer server = new VsockServer(new RequestHandler(this));
+        RequestHandler handler = new RequestHandler(this);
         new Thread(() -> {
             // This can end the process, so it comes before the Mac can connect.
             Obb.awaitAccess(this);
-            server.run();
+            new Thread(new VsockServer(handler, GuestAccess.WINDOW_PORT),
+                    "window-vsock-listener").start();
+            new VsockServer(handler, GuestAccess.MANAGER_PORT).run();
         }, "vsock-listener").start();
         new Thread(new VirtualWifi(this), "virtual-wifi").start();
     }

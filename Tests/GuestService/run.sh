@@ -18,6 +18,7 @@ javac --release 17 -encoding UTF-8 -Xlint:all -cp "$work" -d "$work" \
     "$guest/LogReader/src/org/local/emulatte/logreader/LogSlice.java" "$tests/LogSliceTest.java" \
     "$source/LogRequests.java" "$tests/LogRequestsTest.java" \
     "$source/Wire.java" "$source/Arguments.java" "$source/RequestException.java" \
+    "$source/GuestAccess.java" "$tests/GuestAccessTest.java" \
     "$source/NotificationMirror.java" "$source/GuestLimits.java" "$source/MacFolderUsage.java" \
     "$source/ExportStream.java" "$source/HostStateRules.java" "$source/ManageRules.java" \
     "$source/SharingState.java" "$source/WifiRetry.java" "$tests/WifiRetryTest.java" \
@@ -36,7 +37,7 @@ javac --release 17 -encoding UTF-8 -Xlint:all -cp "$work" -d "$work" \
     "$tests/TextInputTest.java" "$tests/TextInputOrderTest.java"
 # Only the Android-facing tests use the small framework doubles in platform.
 javac --release 17 -encoding UTF-8 -Xlint:all -cp "$work" -d "$work" \
-    -sourcepath "$tests/platform" "$source/A11yBridge.java" "$source/A11yReader.java" \
+    -sourcepath "$tests/platform" "$source/Displays.java" "$source/A11yBridge.java" "$source/A11yReader.java" \
     "$source/A11yWatch.java" "$source/A11yActor.java" "$tests/A11yPlatformTest.java"
 java -cp "$work" org.local.emulatte.guest.A11yPlatformTest
 # Replace the watch tests' session double with the real session for the status test.
@@ -46,6 +47,7 @@ java -cp "$work" org.local.emulatte.guest.A11yStatusTest
 java -cp "$work" org.local.emulatte.logreader.LogSliceTest
 java -cp "$work" org.local.emulatte.guest.LogRequestsTest
 java -cp "$work" org.local.emulatte.guest.WireTest
+java -cp "$work" org.local.emulatte.guest.GuestAccessTest
 java -cp "$work" org.local.emulatte.guest.WifiRetryTest
 java -cp "$work" org.local.emulatte.guest.ArgumentsTest
 java -cp "$work" org.local.emulatte.guest.NotificationMirrorTest

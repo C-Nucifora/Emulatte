@@ -202,7 +202,7 @@ public final class PublicNotifications extends NotificationListenerService {
             PendingIntent intent = notification.contentIntent;
             if (intent == null) {
                 action.check();
-                apps.launch(packageName, activity, display);
+                apps.launch(displays, packageName, activity, display);
             } else {
                 int displayId = displays.require(display);
                 ActivityOptions options = ActivityOptions.makeBasic()

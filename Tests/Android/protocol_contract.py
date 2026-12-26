@@ -122,6 +122,9 @@ class Java:
                     self.cases[name] = "\n".join([body, *called])
         self.members = dict((member, kind) for kind, member in
                             re.findall(r"\bfinal\s+(\w+)\s+(m[A-Z]\w*);", handler))
+        # Typed locals before the switch can also supply a case with its receiver.
+        self.members.update((name, kind) for kind, name in
+                            re.findall(r"^        ([A-Z]\w+) (\w+) = ", self.prelude, re.M))
 
     def references(self, text):
         words = set(re.findall(r"\b\w+\b", text))

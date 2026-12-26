@@ -33,11 +33,11 @@ final class RequestHandler {
     RequestHandler(Context context) {
         mContext = context;
         mDisplays = new Displays(context);
-        mApps = new Apps(context, mDisplays);
+        mApps = new Apps(context);
         mInstaller = new Installer(context);
         mPower = context.getSystemService(PowerManager.class);
         mClipboard = new TextClipboard(context);
-        mContentOffer = new ContentOffer(context, mDisplays);
+        mContentOffer = new ContentOffer(context);
         mClock = new Clock(context);
         mHostState = new HostState(context);
         mSettingsPages = new SettingsPages(context, mDisplays);
@@ -45,25 +45,27 @@ final class RequestHandler {
     }
 
     /** Returns true when a streaming operation has already sent its own replies. */
-    boolean handle(FileInputStream in, OutputStream out, JSONObject reply)
+    boolean handle(GuestAccess access, FileInputStream in, OutputStream out, JSONObject reply)
             throws RequestException, IOException, JSONException {
         JSONObject request = parse(Wire.readRequest(in));
         if (requireInteger(request, "v") != VERSION) {
             throw new RequestException("unsupported protocol version");
         }
         String op = requireString(request, "op");
+        access.authorize(op, name -> requireInteger(request, name), mDisplays::enabledPort);
+        Displays displays = mDisplays.forAccess(access);
         switch (op) {
             case "list" -> mApps.list(reply);
             case "image.info" -> reply.put("image", ImageInfo.read());
-            case "displays" -> mDisplays.list(reply);
+            case "displays" -> displays.list(reply);
             case "displays.watch" -> {
-                DisplayWatch.stream(mContext, mDisplays, in, out);
+                DisplayWatch.stream(mContext, displays, in, out);
                 return true;
             }
-            case "display.density" -> DisplayDensity.set(mContext, mDisplays,
+            case "display.density" -> DisplayDensity.set(mContext, displays,
                     requireInteger(request, "display"), requireInteger(request, "port"),
                     requireInteger(request, "density"));
-            case "launch" -> mApps.launch(
+            case "launch" -> mApps.launch(displays,
                     requireString(request, "package"),
                     requireString(request, "activity"),
                     requireInteger(request, "display"));
@@ -93,7 +95,7 @@ final class RequestHandler {
                 ClipboardWatch.watch(mContext, in);
                 return true;
             }
-            case "content.offer" -> mContentOffer.offer(request);
+            case "content.offer" -> mContentOffer.offer(displays, request);
             case "clock.set" -> mClock.set(request);
             case "host.state" -> mHostState.apply(request, reply);
             case "file.import" -> reply.put("name", DownloadImport.receive(mContext, request, in));
@@ -132,10 +134,10 @@ final class RequestHandler {
                 return true;
             }
             case "a11y.watch" -> {
-                A11yWatch.stream(mContext, mDisplays, request, in, out);
+                A11yWatch.stream(mContext, displays, request, in, out);
                 return true;
             }
-            case "a11y.action" -> A11yActor.act(mContext, request);
+            case "a11y.action" -> A11yActor.act(mContext, displays, request);
             // Return as soon as Android accepts the request. The Mac observes VMM exit.
             case "shutdown" -> mPower.shutdown(false);
             default -> throw new RequestException("unknown operation");
