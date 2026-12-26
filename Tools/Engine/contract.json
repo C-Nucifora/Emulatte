@@ -9,6 +9,7 @@
     "data-size": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"]},
     "guarded-revert": {"status": "guarded", "variants": ["avo-vmm"], "app": "guarded", "smoke": "guarded"},
     "guest-shutdown": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"]},
+    "instance-adopt": {"status": "locked", "variants": ["avo-vmm", "avo-vmm-dev"], "smoke": "locked"},
     "instance-held": {"status": "locked", "variants": ["avo-vmm", "avo-vmm-dev"], "smoke": "locked"},
     "instance-state": {"status": "instances", "variants": ["avo-vmm", "avo-vmm-dev"], "app": "held", "smoke": "held"},
     "live-microphone": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"]},
@@ -103,6 +104,13 @@
       "engineOnly": ["--userdata", "--disks", "--density", "--timeout", "--properties", "--hwc", "--shared-dir", "--bluetooth", "--init-boot", "--cellular", "--cpu-clusters", "--hardware", "--support-dir", "--verbose", "--allow-host-loopback"]
     },
     "state": {"status": "instances", "args": ["--instance <dir>"], "app": "held"},
+    "adopt": {
+      "status": "locked", "feature": "instance-adopt",
+      "args": [
+        "--instance <dir> --avb-key <file>",
+        "--instance <dir> --avb-key <file> --avb-min-rollback <index>"
+      ]
+    },
     "update": {
       "status": "updates", "app": "held", "feature": "updates-in-place",
       "args": [
