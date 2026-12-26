@@ -1,5 +1,13 @@
 # macOS window smoke test
 
+**The window walks use the account’s real Emulatte preferences.** A temporary
+home does not isolate the macOS preferences service. Use a disposable account.
+Outside GitHub-hosted runners, `run.py` requires
+`EMULATTE_SMOKE_USE_REAL_PREFERENCES=1` and refuses to run removal.
+Removal clears the account’s Emulatte preferences. It requires
+`GITHUB_ACTIONS=true`, `RUNNER_ENVIRONMENT=github-hosted` and
+`EMULATTE_SMOKE_REMOVE_DATA=1`. Only the app window step sets the last flag.
+
 [UI smoke](../../.github/workflows/ui-smoke.yml) runs on GitHub's hosted
 `xcode-27` image for pushes to `main` and `work/**`, and for pull requests.
 The [path filters](../../.github/workflows/ui-smoke.yml) cover the Mac app,
@@ -62,12 +70,11 @@ On the GitHub-hosted Mac only, the driver waits for the manager, launchers
 and engine to exit. It starts a new manager with its own temporary home
 and cache, checks its lock there and confirms **Remove All Emulatte Data**.
 It checks that a new instance, a preferences file, a graphics cache and a
-marked runtime folder are gone after quitting from the report. It checks
-that the first manager wrote preferences in its test home. It records the
-runner’s preferences file metadata and checksum before adding a unique key
-to the runner’s Emulatte domain with `defaults`. It reads the key back after
-removal and deletes it. It also checks for files written back at exit and
-again after the update walk.
+marked runtime folder are gone after quitting from the report. It records
+the runner’s preferences file metadata and checksum, then writes a unique
+key in the real Emulatte domain with `defaults`. It reads that key before
+removal and checks that it is gone after quit and again after the update
+walk. Both checks also look for files written back to the temporary home.
 On macOS, Foundation can use the runner’s real per-user temporary folder
 even when the test sets `TMPDIR`. The test creates a marked runtime folder
 there in that case. Run this check only on a disposable GitHub-hosted Mac.
