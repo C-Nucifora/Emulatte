@@ -47,6 +47,7 @@
         log.recordConnectionFailure(EngineError.rejected(command: "resume", reason: details))
         log.recordConnectionFailure(EngineError.protocolViolation(line: details))
         log.recordConnectionFailure(EngineError.transport(code: 32))
+        log.recordConnectionFailure(GuestError.unavailable)
         log.recordUpdateMismatch()
         log.recordExit(70)
         log.recordExit(97)
@@ -66,7 +67,8 @@
           for cause in [
             "Invalid command: invalid display number", "Request rejected (resume): device busy",
             "Unexpected protocol line: unexpected reply", "Reply timed out (output-gain)", "errno 32",
-            "Guest fingerprint differs", "Exit status 70 (virtual CPU failure)", "Exit status 97",
+            "Guest service unavailable on port 5701", "Guest fingerprint differs",
+            "Exit status 70 (virtual CPU failure)", "Exit status 97",
           ] {
             #expect(saved.contains(cause))
           }
