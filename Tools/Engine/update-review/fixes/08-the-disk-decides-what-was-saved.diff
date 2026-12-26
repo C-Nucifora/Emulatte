@@ -1,4 +1,4 @@
-Finding 7. A change that reached the disk counts as saved, also when the sync after the rename failed.
+A change that reached the disk counts as saved, also when the sync after the rename failed.
 Apply after the patch series, in name order: patch -p1 < this file.
 
 diff --git a/engine/hvf/vmm/src/instance.rs b/engine/hvf/vmm/src/instance.rs

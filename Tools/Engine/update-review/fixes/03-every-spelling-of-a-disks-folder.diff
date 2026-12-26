@@ -1,4 +1,4 @@
-Finding 3. A disks- folder counts whatever way its number is written.
+A disks- folder counts whatever way its number is written.
 Apply after the patch series, in name order: patch -p1 < this file.
 
 diff --git a/engine/hvf/vmm/src/instance.rs b/engine/hvf/vmm/src/instance.rs

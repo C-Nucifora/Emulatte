@@ -9,7 +9,7 @@ fn private(path: &Path) {
     fs::DirBuilder::new().mode(0o700).create(path).unwrap();
 }
 
-/// Finding 1. control.sock listens before `begin` counts the start, so a
+/// Finding 3. control.sock listens before `begin` counts the start, so a
 /// confirm can come first.
 #[test]
 fn a_confirm_before_android_runs_changes_nothing() {
@@ -38,7 +38,7 @@ fn a_replaced_lock_file_lets_no_second_engine_in() {
     place.start();
 }
 
-/// Finding 3. A `disks-` folder is one whatever way its number is written.
+/// Finding 5. A `disks-` folder is one whatever way its number is written.
 #[test]
 fn a_disks_folder_under_another_spelling_is_not_overlooked() {
     let place = Place::new("spelling");
@@ -54,7 +54,7 @@ fn a_disks_folder_under_another_spelling_is_not_overlooked() {
     }
 }
 
-/// Finding 4. `state` prints what the manifest says, so the manifest may say
+/// Finding 6. `state` prints what the manifest says, so the manifest may say
 /// only what fits in a line of `key=value` pairs.
 #[test]
 fn a_manifest_holds_only_words_that_state_can_print() {
@@ -85,7 +85,7 @@ fn a_manifest_holds_only_words_that_state_can_print() {
     assert!(place.state().contains(" android=17.1 patch-system=2026-12-05 patch-vendor=2026-12-05 patch-boot=2026-12-05 rollback=5 "), "{}", place.state());
 }
 
-/// Finding 5. A start that is refused changes nothing, and that includes the
+/// Finding 7. A start that is refused changes nothing, and that includes the
 /// lock file of a folder that never had one.
 #[test]
 fn a_refused_start_leaves_no_lock_file() {
@@ -289,7 +289,7 @@ fn moved_under_an_engine(name: &str) -> (Place, Instance, Place) {
     (place, engine, other)
 }
 
-/// Finding 2, and question 16. The engine's lock is on a file, and its writes
+/// Finding 1, and question 16. The engine's lock is on a file, and its writes
 /// go by the folder's path for as long as it lives. After the folder moved,
 /// they may not land in whatever is at that path now.
 #[test]

@@ -1,4 +1,4 @@
-Question 16. state appends held=yes while an engine or an update holds the instance.
+state appends held=yes while an engine or an update holds the instance.
 Apply after the patch series, in name order: patch -p1 < this file.
 
 diff --git a/engine/hvf/vmm/src/instance.rs b/engine/hvf/vmm/src/instance.rs

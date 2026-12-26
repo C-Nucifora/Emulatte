@@ -1,4 +1,4 @@
-Finding 2. The instance folder is locked as well as vm.lock.
+The instance folder is locked as well as vm.lock.
 Apply after the patch series, in name order: patch -p1 < this file.
 
 diff --git a/engine/hvf/vmm/src/instance.rs b/engine/hvf/vmm/src/instance.rs

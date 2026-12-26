@@ -1,4 +1,4 @@
-Finding 1. An engine whose folder was moved writes and removes nothing at the old path. Needs fix 02.
+An engine whose folder was moved writes and removes nothing at the old path. Needs fix 02.
 Apply after the patch series, in name order: patch -p1 < this file.
 
 diff --git a/engine/hvf/vmm/src/instance.rs b/engine/hvf/vmm/src/instance.rs

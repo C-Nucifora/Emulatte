@@ -1,4 +1,4 @@
-Finding 5. A start or update that is refused makes no vm.lock.
+A start or update that is refused makes no vm.lock.
 Apply after the patch series, in name order: patch -p1 < this file.
 
 diff --git a/engine/hvf/vmm/src/instance.rs b/engine/hvf/vmm/src/instance.rs
