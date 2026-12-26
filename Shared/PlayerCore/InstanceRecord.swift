@@ -228,7 +228,12 @@ extension InstanceRecord {
     do {
       return try move(folder)
     } catch {
-      try original.write(in: folder)
+      do {
+        try original.write(in: folder)
+      } catch {
+        throw PlayerError(
+          "Emulatte couldn’t move this instance to the Trash or restore its settings. The settings were cleared. Camera sharing and local network access are off.")
+      }
       throw error
     }
   }

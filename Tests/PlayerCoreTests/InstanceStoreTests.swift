@@ -395,6 +395,34 @@ struct InstanceStoreTests {
     }
   }
 
+  @Test func aFailedUndoReportsClearedSettingsAndDefaultsToOff() throws {
+    try withStore { store in
+      let id = try store.create(release: nil).id
+      var camera = CameraSettings()
+      camera.enabled = true
+      try camera.save(id, store: store)
+      var features = InstanceFeatures()
+      features.allowLocalNetwork = true
+      try features.save(id, store: store)
+      let entry = try #require(store.entries().first)
+      let failure = #expect(throws: PlayerError.self) {
+        try store.remove(entry, state: { InstanceState(kind: .none) }) { folder in
+          let cleared = try #require(try InstanceRecord.read(in: folder))
+          #expect(cleared.settings.isEmpty)
+          // Keep the folder but make replacing the record impossible even as root.
+          let record = folder.appending(path: InstanceRecord.fileName)
+          try FileManager.default.moveItem(at: record, to: folder.appending(path: "cleared"))
+          try FileManager.default.createDirectory(at: record, withIntermediateDirectories: false)
+          throw CocoaError(.fileWriteNoPermission)
+        }
+      }
+      #expect(failure?.message.contains("settings were cleared") == true)
+      #expect(entry.stillPresent())
+      #expect(!CameraSettings.load(id, store: store).enabled)
+      #expect(!InstanceFeatures.load(id, store: store).allowLocalNetwork)
+    }
+  }
+
   @Test func onlyAnIdleInstanceCanGoToTheTrash() throws {
     try withStore { store in
       let record = try store.create(release: nil)
