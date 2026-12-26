@@ -220,8 +220,10 @@ public final class DisplayLease: Sendable {
     await abandoned(session: session, pid: pid, support: PlayerPaths.support)
   }
 
+  // Tests can release a shared lock once recovery has seen it busy.
   static func abandoned(
-    session: UUID, pid: pid_t, support: URL, patience: Duration = reclaimPatience
+    session: UUID, pid: pid_t, support: URL, patience: Duration = reclaimPatience,
+    onRetry: () -> Void = {}
   ) async -> [DisplayLease] {
     let clock = SuspendingClock()
     let deadline = clock.now + patience
@@ -229,6 +231,7 @@ public final class DisplayLease: Sendable {
     for index in 1..<16 {
       var attempt = reclaim(index, session: session, pid: pid, support: support)
       while case .busy = attempt, clock.now < deadline, !Task.isCancelled {
+        onRetry()
         try? await clock.sleep(for: .milliseconds(10))
         attempt = reclaim(index, session: session, pid: pid, support: support)
       }
