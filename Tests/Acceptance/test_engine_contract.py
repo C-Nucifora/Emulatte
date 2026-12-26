@@ -32,7 +32,8 @@ def examples(name, entry):
 class SchemaTests(unittest.TestCase):
     def test_schema(self):
         fields = {
-            "features": {"variants", "sim", "smoke", "releaseRequired", "diskCounters"},
+            "features": {"variants", "sim", "smoke", "releaseRequired", "diskCounters",
+                         "measuredDiskCounters"},
             "commands": {"args", "sim", "reply", "errors"},
             "events": {"args", "sim"},
             "verbs": {"args", "options", "engineOnly", "feature"},
@@ -42,7 +43,7 @@ class SchemaTests(unittest.TestCase):
         }
         metadata = {"version", "variants", "samples", "engineStages", "activeEngine"}
         self.assertEqual(set(CONTRACT), fields.keys() | metadata)
-        self.assertEqual(ENGINES, ["main", "instances", "updates", "extended", "guarded"])
+        self.assertEqual(ENGINES, ["main", "instances", "updates", "extended", "guarded", "measured"])
         self.assertEqual(CONTRACT["version"], 2)
         self.assertIn(CONTRACT["activeEngine"], ENGINES)
         self.assertEqual(set(CONTRACT["variants"]), {"avo-vmm", "avo-vmm-dev"})
@@ -110,6 +111,13 @@ class SchemaTests(unittest.TestCase):
         self.assertEqual(CONTRACT["state"]["started"], {"status": "guarded", "values": ["yes", "no"]})
         self.assertEqual(CONTRACT["exits"]["80"]["guardedWords"], ["not-unused"])
 
+    def test_later_disk_counters(self):
+        # Engines of earlier stages have the same words without these, so `diskCounters` must not list them.
+        later = CONTRACT["features"]["stats"]["measuredDiskCounters"]
+        self.assertEqual(later, ["disk.punch_unsupported", "disk.punch_us", "disk.punch_max_us"])
+        for feature in CONTRACT["features"].values():
+            self.assertFalse(set(later) & set(feature.get("diskCounters", [])))
+
 
 class SwiftSourceTests(unittest.TestCase):
     """The Linux package omits the Mac launch code. Check its literals here."""
@@ -121,7 +129,7 @@ class SwiftSourceTests(unittest.TestCase):
                      for p in (ROOT / folder).glob("*.swift")}
         cls.held = "InstanceState" in cls.files
         cls.network = "public let localNetworkGuard: Bool" in cls.files["RuntimeGates"]
-        cls.guarded = (CONTRACT["activeEngine"] == "guarded"
+        cls.guarded = (ENGINES.index(CONTRACT["activeEngine"]) >= ENGINES.index("guarded")
                        or "guardedRevert" in cls.files.get("InstanceState", "")
                        or "ifUnstarted" in cls.files.get("InstanceEngine", ""))
 
@@ -443,7 +451,7 @@ class SimulatorTests(unittest.TestCase):
                 self.assertIn(f"{counter}=0", source)
         if "allowLocalNetwork=" in source:
             stages.add("network")
-        if CONTRACT["activeEngine"] == "guarded" or "args.if_unstarted" in source:
+        if ENGINES.index(CONTRACT["activeEngine"]) >= ENGINES.index("guarded") or "args.if_unstarted" in source:
             stages.add("guarded")
             self.assertIn('parser.add_argument("--if-unstarted", type=disk_number)', source)
             self.assertIn("args.avb_min_rollback, args.if_unstarted", source)
