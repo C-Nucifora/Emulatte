@@ -2,6 +2,7 @@ import Dispatch
 import Foundation
 import Synchronization
 import Testing
+import TestSupport
 
 @testable import AppLaunchers
 
@@ -14,15 +15,23 @@ struct LauncherCleanupTests {
   /// Blocks a background thread until the test opens it.
   private final class Gate: Sendable {
     private let semaphore = DispatchSemaphore(value: 0)
+    private let timedOut = Mutex(false)
     private let reached = Mutex(false)
     var isReached: Bool { reached.withLock { $0 } }
 
     func pass() {
       reached.withLock { $0 = true }
-      semaphore.wait()
+      // The worker belongs to the global queue. Free it even if the
+      // waiting test cannot get a thread to run its cleanup.
+      if semaphore.wait(timeout: .now() + 45) == .timedOut {
+        timedOut.withLock { $0 = true }
+      }
       semaphore.signal()
     }
-    func open() { semaphore.signal() }
+    func open() {
+      semaphore.signal()
+      #expect(!timedOut.withLock { $0 }, "The test never released the disk.")
+    }
   }
 
   /// Time that is up when the test says so.
@@ -57,8 +66,14 @@ struct LauncherCleanupTests {
     return ledger
   }
 
+  private struct WaitFailed: Error {}
+
   private func waitUntil(_ condition: () -> Bool) async throws {
-    while !condition() { try await Task.sleep(for: .milliseconds(1)) }
+    let deadline = ContinuousClock.now + .seconds(45)
+    while !condition() {
+      guard ContinuousClock.now < deadline else { throw WaitFailed() }
+      try await Task.sleep(for: .milliseconds(1))
+    }
   }
 
   /// The app's side: a saved ledger that lists from Android also change.
@@ -100,27 +115,32 @@ struct LauncherCleanupTests {
     }
     try await waitUntil { gate.isReached }
     if quitting { scan.abandon() } else { limit.pass() }
-    let absent = await result.value
+    let absent = try await bounded { await result.value }
     #expect(!absent && !finished.withLock { $0 })
     gate.open()
     try await waitUntil { finished.withLock { $0 } }
     #expect(reads.withLock { $0 } == 1)
-    #expect(await scan.run(until: Limit().deadline) { wanted in wanted() })
+    let found = try await bounded { @MainActor in
+      await scan.run(until: Limit().deadline) { wanted in wanted() }
+    }
+    #expect(found)
   }
 
-  @Test func aCleanUpSavesOnlyWhatIsGone() async {
+  @Test func aCleanUpSavesOnlyWhatIsGone() async throws {
     let cleanup = LauncherCleanup()
     let saved = Saved(ledger())
     let moved = Mutex<Set<String>>([])
-    await cleanup.run(
-      within: .seconds(20), latest: { saved.ledger },
-      .init(
-        isDeleted: { $0 == "/gone" },
-        remove: { instance, id, _ in moved.withLock { _ = $0.insert(instance + " " + id) } },
-        keep: { gone, updated, snapshot in
-          #expect(gone == ["/gone"])
-          saved.keep(gone, updated, snapshot)
-        }))
+    try await bounded { @MainActor in
+      await cleanup.run(
+        until: Limit().deadline, latest: { saved.ledger },
+        .init(
+          isDeleted: { $0 == "/gone" },
+          remove: { instance, id, _ in moved.withLock { _ = $0.insert(instance + " " + id) } },
+          keep: { gone, updated, snapshot in
+            #expect(gone == ["/gone"])
+            saved.keep(gone, updated, snapshot)
+          }))
+    }
     #expect(moved.withLock { $0 } == ["/gone a/a.A", "/gone b/b.B"])
     #expect(saved.ledger.deleted(where: { _ in true }) == ["/kept"] && !cleanup.isRunning)
   }
@@ -131,6 +151,7 @@ struct LauncherCleanupTests {
   func aStalledDiskNeverHoldsUpTheQuit(_ place: String) async throws {
     let cleanup = LauncherCleanup()
     let gate = Gate()
+    defer { gate.open() }
     let hasMoved = Mutex(false)
     let looks = Mutex(0)
     let saved = Saved(ledger(["a/A"]))
@@ -155,7 +176,7 @@ struct LauncherCleanupTests {
     // The disk stalls in the place that this case is about, and stays that way.
     try await waitUntil { gate.isReached }
     limit.pass()
-    await quit.value
+    try await bounded { await quit.value }
     // Whoever removes the same files has to wait for the operation itself.
     #expect(cleanup.isRunning)
     gate.open()
@@ -170,6 +191,7 @@ struct LauncherCleanupTests {
   @Test func anExpiredAttemptBeginsNoOtherMove() async throws {
     let cleanup = LauncherCleanup()
     let gate = Gate()
+    defer { gate.open() }
     let moved = Mutex(0)
     let saved = Saved(ledger())
     let limit = Limit()
@@ -187,7 +209,7 @@ struct LauncherCleanupTests {
     }
     try await waitUntil { gate.isReached }
     limit.pass()
-    await quit.value
+    try await bounded { await quit.value }
     gate.open()
     try await waitUntil { !cleanup.isRunning }
     #expect(moved.withLock { $0 } == 0 && saved.saves == 0)
@@ -198,6 +220,7 @@ struct LauncherCleanupTests {
   @Test func aRestoredInstanceKeepsItsNewClaims() async throws {
     let cleanup = LauncherCleanup()
     let gate = Gate()
+    defer { gate.open() }
     var start = LauncherLedger()
     _ = start.update(["a/A"], instance: "/first")
     _ = start.update(["b/B"], instance: "/second")
@@ -217,7 +240,7 @@ struct LauncherCleanupTests {
     _ = saved.ledger.update(["a/A", "new/N"], instance: "/first")
     let restored = saved.ledger
     gate.open()
-    await running.value
+    try await bounded { await running.value }
     #expect(saved.saves == 1)
     var expected = restored
     expected.adopt("/second", from: LauncherLedger(), since: restored)
@@ -227,6 +250,7 @@ struct LauncherCleanupTests {
   @Test func allDataCanGoOnceAnAttemptHasStopped() async throws {
     let cleanup = LauncherCleanup()
     let gate = Gate()
+    defer { gate.open() }
     let moved = Mutex(0)
     let saved = Saved(ledger())
     let running = Task {
@@ -243,17 +267,18 @@ struct LauncherCleanupTests {
     let stopping = try await started { await cleanup.stop() }
     #expect(cleanup.isRunning)
     gate.open()
-    await stopping.value
+    try await bounded { await stopping.value }
     #expect(!cleanup.isRunning)
-    await running.value
+    try await bounded { await running.value }
     #expect(moved.withLock { $0 } == 1 && saved.saves == 0)
-    await cleanup.stop()
+    try await bounded { await cleanup.stop() }
   }
 
   /// Each look can stall, so none follows a stop.
   @Test func nothingIsLookedAtAfterAStop() async throws {
     let cleanup = LauncherCleanup()
     let gate = Gate()
+    defer { gate.open() }
     let looks = Mutex(0)
     let saved = Saved(ledger())
     let running = Task {
@@ -269,8 +294,8 @@ struct LauncherCleanupTests {
     try await waitUntil { gate.isReached }
     let stopping = try await started { await cleanup.stop() }
     gate.open()
-    await stopping.value
-    await running.value
+    try await bounded { await stopping.value }
+    try await bounded { await running.value }
     #expect(looks.withLock { $0 } == 1 && saved.saves == 0)
   }
 
@@ -279,6 +304,7 @@ struct LauncherCleanupTests {
   @Test func quittingAlsoTakesWhatWentMeanwhile() async throws {
     let cleanup = LauncherCleanup()
     let gate = Gate()
+    defer { gate.open() }
     let saved = Saved(ledger(["a/A"]))
     let gone = Mutex<Set<String>>(["/gone"])
     let moved = Mutex<[String]>([])
@@ -295,8 +321,8 @@ struct LauncherCleanupTests {
       await cleanup.run(until: Limit().deadline, latest: { saved.ledger }, work)
     }
     gate.open()
-    await first.value
-    await quit.value
+    try await bounded { await first.value }
+    try await bounded { await quit.value }
     #expect(moved.withLock { $0 } == ["/gone", "/kept"])
     #expect(!LauncherCleanup.mayBeNeeded(saved.ledger) && !cleanup.isRunning)
   }
@@ -304,29 +330,34 @@ struct LauncherCleanupTests {
   @Test func bothAttemptsShareOneDeadline() async throws {
     let cleanup = LauncherCleanup()
     let gate = Gate()
+    defer { gate.open() }
     let saved = Saved(ledger(["a/A"]))
     let work = LauncherCleanup.Work(
       isDeleted: { $0 == "/gone" }, remove: { _, _, _ in gate.pass() }, keep: saved.keep)
     let first = Task { await cleanup.run(latest: { saved.ledger }, work) }
     try await waitUntil { gate.isReached }
     // This one goes by the real clock. The gate holds the first attempt past it.
-    await cleanup.run(within: .milliseconds(20), latest: { saved.ledger }, work)
+    try await bounded { @MainActor in
+      await cleanup.run(within: .milliseconds(20), latest: { saved.ledger }, work)
+    }
     #expect(cleanup.isRunning)
     gate.open()
-    await first.value
+    try await bounded { await first.value }
     #expect(saved.saves == 0)
   }
 
-  @Test func nothingToDoEndsAtOnce() async {
+  @Test func nothingToDoEndsAtOnce() async throws {
     let cleanup = LauncherCleanup()
     var empty = LauncherLedger()
     empty.replaceAttached(["a/A"])
     #expect(!LauncherCleanup.mayBeNeeded(empty))
-    await cleanup.run(
-      latest: { empty },
-      .init(
-        isDeleted: { _ in true }, remove: { _, _, _ in Issue.record("Moved") },
-        keep: { _, _, _ in Issue.record("Saved") }))
+    try await bounded { @MainActor in
+      await cleanup.run(
+        latest: { empty },
+        .init(
+          isDeleted: { _ in true }, remove: { _, _, _ in Issue.record("Moved") },
+          keep: { _, _, _ in Issue.record("Saved") }))
+    }
     #expect(!cleanup.isRunning)
   }
 
@@ -347,6 +378,7 @@ struct LauncherCleanupTests {
   @Test func anAttemptUpdatesOnlyMatchingClaimsAfterDamage() async throws {
     let cleanup = LauncherCleanup()
     let gate = Gate()
+    defer { gate.open() }
     var original = ledger(["a/A"])
     _ = original.record(["b/B"], instance: "/unknown")
     let saved = Saved(original)
@@ -361,7 +393,7 @@ struct LauncherCleanupTests {
     _ = rebuilt.record(["c/C", "d/D"], instance: "/kept")
     saved.ledger = rebuilt
     gate.open()
-    await running.value
+    try await bounded { await running.value }
     var expected = LauncherLedger(rebuilding: true)
     _ = expected.record(["c/C", "d/D"], instance: "/kept")
     #expect(saved.saves == 1 && saved.ledger == expected)

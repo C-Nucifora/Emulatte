@@ -1,6 +1,7 @@
 import AppLaunchers
 import Foundation
 import Testing
+import TestSupport
 
 @MainActor
 @Suite("Launcher removal after a pause")
@@ -8,11 +9,23 @@ struct LauncherRecheckTests {
   private let id = UUID()
   private let start = SuspendingClock.now
 
+  private func finish(_ timers: Task<Void, Never>?...) async throws {
+    try await bounded {
+      for timer in timers { await timer?.value }
+    }
+  }
+
   @Test func anHourOfMacSleepDoesNotConfirmAnUninstall() async throws {
     let check = LauncherRecheck(session: id, missing: ["notes"])
     let (ticks, clock) = AsyncStream.makeStream(of: SuspendingClock.Instant.self)
     let (waiting, signal) = AsyncStream.makeStream(of: Duration.self)
-    var remaining = waiting.makeAsyncIterator()
+    defer { clock.finish() }
+    func remaining() async throws -> Duration? {
+      try await bounded {
+        var iterator = waiting.makeAsyncIterator()
+        return await iterator.next()
+      }
+    }
     var requests = 0
     let timer = check.resume(
       runningSession: { id }, now: start,
@@ -31,17 +44,17 @@ struct LauncherRecheckTests {
       clock.yield(start + (elapsed - asleep))
     }
     tick(elapsed: .seconds(5))
-    #expect(await remaining.next() == .seconds(10))
+    #expect(try await remaining() == .seconds(10))
     tick(elapsed: .seconds(3605), asleep: .seconds(3600))
-    #expect(await remaining.next() == .seconds(10))
+    #expect(try await remaining() == .seconds(10))
     #expect(requests == 0)
     tick(elapsed: .seconds(3615), asleep: .seconds(3600))
     clock.finish()
-    await task.value
+    try await finish(task)
     #expect(requests == 1)
   }
 
-  @Test func removalNeedsTwoListsAndFifteenRunningSeconds() async {
+  @Test func removalNeedsTwoListsAndFifteenRunningSeconds() async throws {
     var ledger = LauncherLedger()
     _ = ledger.update(["notes", "maps", "chess"], instance: "a")
     let first = ledger.record(["chess"], instance: "a")
@@ -69,8 +82,7 @@ struct LauncherRecheckTests {
         }
         ledger.forget(apps, instance: instance) { removed.append($0) }
       })
-    await old?.value
-    await current?.value
+    try await finish(old, current)
     #expect(removed == ["maps"])
     #expect(ledger.update([], instance: "a") == ["notes", "chess"])
     #expect(
@@ -78,7 +90,7 @@ struct LauncherRecheckTests {
   }
 
   @Test(arguments: [false, true])
-  func aQueuedWakeupCannotQueryAPausedOrSwitchedGuest(switched: Bool) async {
+  func aQueuedWakeupCannotQueryAPausedOrSwitchedGuest(switched: Bool) async throws {
     let check = LauncherRecheck(session: id, missing: ["notes"])
     var running: UUID? = id
     var commands = 0
@@ -87,13 +99,13 @@ struct LauncherRecheckTests {
       sleep: { _ in
         running = switched ? UUID() : nil
       }, confirm: { _ in commands += 1 })
-    await timer?.value
+    try await finish(timer)
     #expect(commands == 0)
     #expect(!check.confirming)
     #expect(check.resume(runningSession: { running }, confirm: { _ in commands += 1 }) == nil)
   }
 
-  @Test func replacingAListCancelsItsTimer() async {
+  @Test func replacingAListCancelsItsTimer() async throws {
     var check: LauncherRecheck? = LauncherRecheck(session: id, missing: ["notes"])
     let timer = check?.resume(
       runningSession: { id }, sleep: { _ in },
@@ -101,12 +113,12 @@ struct LauncherRecheckTests {
         Issue.record("A superseded list cannot confirm removal")
       })
     check = nil
-    await timer?.value
+    try await finish(timer)
     #expect(timer?.isCancelled == true)
   }
 
   @Test(arguments: [false, true])
-  func aCancelledTimerCanBeStartedAgain(sleepThrows: Bool) async {
+  func aCancelledTimerCanBeStartedAgain(sleepThrows: Bool) async throws {
     let check = LauncherRecheck(session: id, missing: ["notes"])
     var requests = 0
     let first = check.resume(
@@ -114,15 +126,15 @@ struct LauncherRecheckTests {
       sleep: { _ in if sleepThrows { try Task.checkCancellation() } },
       confirm: { _ in requests += 1 })
     first?.cancel()
-    await first?.value
+    try await finish(first)
     #expect(requests == 0)
     let retry = check.resume(
       runningSession: { id }, sleep: { _ in }, confirm: { _ in requests += 1 })
-    await retry?.value
+    try await finish(retry)
     #expect(requests == 1)
   }
 
-  @Test func repeatedPausesPreserveTheRemainingDelay() async {
+  @Test func repeatedPausesPreserveTheRemainingDelay() async throws {
     let check = LauncherRecheck(session: id, missing: ["notes"])
     var requests = 0
     let first = check.resume(
@@ -137,27 +149,26 @@ struct LauncherRecheckTests {
       runningSession: { id }, now: start + .seconds(100),
       sleep: { deadline in #expect(deadline == start + .seconds(105)) },
       confirm: { _ in requests += 1 })
-    await first?.value
-    await second?.value
-    await last?.value
+    try await finish(first, second, last)
     #expect(requests == 1)
   }
 
-  @Test func anInterruptedRequestIsDueOnResume() async {
+  @Test func anInterruptedRequestIsDueOnResume() async throws {
     let check = LauncherRecheck(session: id, missing: ["maps"])
     var requests: [Set<String>] = []
-    await check.resume(runningSession: { id }, sleep: { _ in }, confirm: { requests.append($0) })?
-      .value
+    let first = check.resume(runningSession: { id }, sleep: { _ in }, confirm: { requests.append($0) })
+    try await finish(first)
     #expect(check.confirming)
     check.pause()
     let resume = start + .seconds(60)
-    await check.resume(
+    let resumed = check.resume(
       runningSession: { id }, now: resume, sleep: { deadline in #expect(deadline == resume) },
-      confirm: { requests.append($0) })?.value
+      confirm: { requests.append($0) })
+    try await finish(resumed)
     #expect(requests == [["maps"], ["maps"]])
   }
 
-  @Test func aPauseAfterTheSecondListRequiresANewListBeforeRemoval() async {
+  @Test func aPauseAfterTheSecondListRequiresANewListBeforeRemoval() async throws {
     var ledger = LauncherLedger()
     _ = ledger.update(["maps", "notes", "chess"], instance: "a")
     let first = ledger.record([], instance: "a")
@@ -192,8 +203,7 @@ struct LauncherRecheckTests {
         }
         ledger.forget(absent, instance: owner) { removed.append($0) }
       })
-    await queued.value
-    await refresh?.value
+    try await finish(queued, refresh)
     #expect(requests == 1)
     #expect(removed == ["notes"])
     #expect(ledger.update([], instance: "a") == ["maps", "chess"])
