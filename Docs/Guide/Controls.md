@@ -42,11 +42,11 @@ Press Command-S to save in place. If game controls were off, they stay off. Clic
 
 ## Line up controls
 
-In the editor or over the game, drag a button, joystick or mouse-look area close to another control’s row or column. A dashed line shows when their centers line up. Hold Option to drag freely. To turn snapping off for all games, clear **Game > Snap to Controls**. Emulatte remembers your choice.
+In the editor or over the game, drag a button, joystick or mouse-look area close to the row or column of another button, joystick or mouse-look area. A dashed line shows when their centers line up. Hold Option to drag freely. To turn snapping off for all games, clear **Game > Snap to Controls**. Emulatte remembers your choice.
 
 To line up two controls exactly, select the one you want to move. Choose **Game > Align Controls > Match Row With** or **Match Column With**, then choose the other control. These commands work even with snapping off. If a joystick or mouse-look area won’t fit at that position, it stays where it is.
 
-**Edit > Undo** reverses one drag or command. Click **Save** to keep the new positions. You can still move each control independently.
+**Edit > Undo** reverses one drag or command. Press Command-S to keep the new positions. You can still move each control independently.
 
 ## Look around with the mouse
 
