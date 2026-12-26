@@ -176,11 +176,11 @@ Choosing the same image folder again keeps the selected instance. To try a fresh
 
 ## Check what macOS reopens at login
 
-1. Turn off **Keep Android ready** in the menu bar. Open two Android apps and the Emulatte library.
+1. Turn off **Keep Android Ready** in the menu bar. Open two Android apps and the Emulatte library.
 2. Log out with **Reopen windows when logging back in** ticked, then log in.
 3. Check that the library says **Offline**. Both Android apps should stay closed, with no running dot in the Dock. Check that Activity Monitor shows no `avo-vmm`. Wait a minute and check again.
 4. Click one of the apps in the Dock. Android starts and the app opens.
-5. Turn on **Keep Android ready**, open both apps, then log out and in the same way. Expect Android to start and both apps to open again.
+5. Turn on **Keep Android Ready**, open both apps, then log out and in the same way. Expect Android to start and both apps to open again.
 
 ## Record each run
 
@@ -193,7 +193,7 @@ Log Mac model, macOS, player and guest builds, vCPUs, assigned MiB, graphics bac
 | CPU and memory | Keep **Android Runtime > Engine usage on this Mac** expanded and visible for a local engine. Log **CPU usage** as a percentage and **Physical memory footprint** in MiB. One busy core counts as 100%. Use Activity Monitor for an attached `avo-vmm`, Emulatte and each launcher separately. Name the memory column. |
 | Frame times | Choose **View > Show Frame Rates**. The choice is remembered for each app. Keep the game visible and log the title bar each second over the same race segment. **fps shown** counts Metal presentations per second. **published** counts the frames the engine made for that display in the same second, when the engine reports them. A lower **shown** means frames are being lost on the Mac. **ms p95** shows the 95th percentile of gaps between presentations when available. Log freezes separately because p95 excludes gaps of a second or longer. Use an in-game counter for game FPS. |
 
-For a local engine, leave **Pause Android when the last app closes** and **Keep Android ready** off during measurement. Record mean CPU and peak memory for 60 seconds each during play, idle with guest windows closed and paused. **Pause** retains memory and suspends guest work, including notifications. Click **Resume** and reopen the saved note.
+For a local engine, leave **Pause Android when the last app closes** and **Keep Android Ready** off during measurement. Record mean CPU and peak memory for 60 seconds each during play, idle with guest windows closed and paused. **Pause** retains memory and suspends guest work, including notifications. Click **Resume** and reopen the saved note.
 
 To check automatic pause, enable the setting, finish installations and transfers, stop folder sharing and turn off notification mirroring. Close **Android System** and the library window, then the last app. An open library keeps Android running. After 10 seconds the menu bar item should change from **Running** to **Paused**. Open the app's launcher under `~/Applications/Emulatte/` to resume Android.
 
