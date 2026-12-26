@@ -306,7 +306,8 @@ def seed_runtime(tool, temporary, first_runtime, stack, failures):
 
 def hosted_runner():
     return (os.environ.get("GITHUB_ACTIONS") == "true"
-            and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted")
+            and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+            and pwd.getpwuid(os.getuid()).pw_name == "runner")
 
 
 def check_environment():
@@ -1219,7 +1220,7 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
         # Removal clears the runner's real preferences even with a temporary home.
         verify_marker = None
         with removal_check(failures, "Runner preferences setup"):
-            verify_marker = runner_preference(cleanup, failures)
+            verify_marker = runner_preference(driver, cleanup, failures)
         disposable = home / "removal"
         temporary = disposable / "tmp"
         temporary.mkdir(parents=True, mode=0o700)
@@ -1279,7 +1280,7 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
         return verify_marker
 
 
-def runner_preference(stack, failures):
+def runner_preference(driver, stack, failures):
     # Ask the service directly. Its writes to disk can lag behind the app.
     account = Path(pwd.getpwuid(os.getuid()).pw_dir)
     real_env = dict(os.environ, HOME=str(account))
@@ -1292,24 +1293,32 @@ def runner_preference(stack, failures):
         print("Runner preferences before marker", snapshot)
 
     def defaults(action, *args):
-        result = subprocess.run(["/usr/bin/defaults", action, domain, marker, *args],
-                                env=real_env, capture_output=True, text=True, timeout=30)
-        if action == "read" and result.returncode and "does not exist" in result.stderr:
-            return None
-        result.check_returncode()
-        return result.stdout.strip()
+        return subprocess.run(["/usr/bin/defaults", action, domain, marker, *args],
+                              env=real_env, capture_output=True, text=True, timeout=30)
+
+    def present():
+        state = observations.invoke(driver, real_env, "removal-marker", marker, value)
+        check(state in ("value present", "key absent"), f"Unexpected marker response {state!r}")
+        return state == "value present"
 
     def verify_removed():
-        check(defaults("read") is None, "The runner preferences marker is still present")
+        # Keep the command output for diagnosis. Only the Swift driver decides.
+        try:
+            result = defaults("read")
+            print("defaults read marker", result.returncode, result.stdout.strip(), result.stderr.strip())
+        except (OSError, subprocess.SubprocessError) as error:
+            print("defaults read unavailable", error)
+        check(not present(), "The runner preferences marker is still present")
 
     def cleanup():
         with removal_check(failures, "Runner preferences cleanup"):
-            if defaults("read") is not None:
-                defaults("delete")
+            if present():
+                defaults("delete").check_returncode()
+                raise RuntimeError("The runner preferences marker was still present at cleanup")
 
     stack.callback(cleanup)
-    defaults("write", "-string", value)
-    check(defaults("read") == value, "Could not read the runner preferences marker before removal")
+    defaults("write", "-string", value).check_returncode()
+    check(present(), "Could not read the runner preferences marker before removal")
     print("Runner preferences marker readable before removal")
     return verify_removed
 
