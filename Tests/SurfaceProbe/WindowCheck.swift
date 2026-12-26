@@ -7,12 +7,21 @@ func windowTrace(_ message: String) {
   FileHandle.standardError.write(Data("SurfaceProbe: \(message)\n".utf8))
 }
 
+/// The picture carries no colour space, so a capture holds either the
+/// pattern's own values or the display's conversion of them. A converted
+/// colour must still lead with this generation's channel.
+private func shows(_ generation: UInt32, green: Int, blue: Int, converted: Bool) -> Bool {
+  let expected = generation == 1 ? (47, 181) : (205, 55)
+  let limit = converted ? 45 : 20
+  let lead = generation == 1 ? blue - green : green - blue
+  return abs(green - expected.0) <= limit && abs(blue - expected.1) <= limit && lead >= 60
+}
+
 /// The hosted display reports zero presentation times even for visible
 /// pictures. Read only this synthetic window, in the broker's private folder.
 @MainActor
 private func checkPicture(in window: NSWindow, generation: UInt32) async throws {
   let number = window.windowNumber
-  let expected = generation == 1 ? (47, 181) : (205, 55)
   var logged = false
   while true {
     // Give Core Animation a chance to commit the layer change. The probe's
@@ -32,19 +41,27 @@ private func checkPicture(in window: NSWindow, generation: UInt32) async throws 
       return try Data(contentsOf: file)
     }.value
     guard let bitmap = NSBitmapImageRep(data: data),
-      let colour = bitmap.colorAt(x: bitmap.pixelsWide / 2, y: bitmap.pixelsHigh / 2)?
-        .usingColorSpace(.sRGB)
+      let stored = bitmap.colorAt(x: bitmap.pixelsWide / 2, y: bitmap.pixelsHigh / 2),
+      stored.colorSpace.colorSpaceModel == .rgb,
+      let colour = stored.usingColorSpace(.sRGB)
     else { fatalError("Cannot read the synthetic window") }
-    // Red moves with the sequence number. Allow for display colour conversion.
-    let green = Int((colour.greenComponent * 255).rounded())
-    let blue = Int((colour.blueComponent * 255).rounded())
-    if abs(green - expected.0) <= 20 && abs(blue - expected.1) <= 20 {
+    // Red moves with the sequence number.
+    func level(_ component: CGFloat) -> Int { Int((component * 255).rounded()) }
+    let own = (level(stored.greenComponent), level(stored.blueComponent))
+    let green = level(colour.greenComponent)
+    let blue = level(colour.blueComponent)
+    if shows(generation, green: own.0, blue: own.1, converted: false)
+      || shows(generation, green: green, blue: blue, converted: true)
+    {
       windowTrace(
-        "generation \(generation) visible in window \(number), green \(green) blue \(blue)")
+        "generation \(generation) visible in window \(number), green \(green) blue \(blue), "
+          + "stored green \(own.0) blue \(own.1)")
       return
     }
     if !logged {
-      windowTrace("waiting for generation \(generation), saw green \(green) blue \(blue)")
+      windowTrace(
+        "waiting for generation \(generation), saw green \(green) blue \(blue), "
+          + "stored green \(own.0) blue \(own.1)")
       logged = true
     }
   }
