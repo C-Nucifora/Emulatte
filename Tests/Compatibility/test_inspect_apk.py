@@ -13,7 +13,8 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
-from typing import Any, List, Optional, Tuple
+from typing import Any, List, Optional, Sequence, Tuple
+from unittest.mock import patch
 
 COMPAT_DIR = Path(__file__).resolve().parent
 if str(COMPAT_DIR) not in sys.path:
@@ -57,6 +58,65 @@ def _encode_utf8_string(text: str) -> bytes:
 def _encode_utf16_string(text: str) -> bytes:
     raw = text.encode("utf-16-le")
     return struct.pack("<H", len(raw) // 2) + raw + b"\x00\x00"
+
+
+def build_elf64(
+    needed: Sequence[str] = (),
+    extra_dyn: Sequence[Tuple[int, int]] = (),
+    trailing_dyn: Sequence[Tuple[int, int]] = (),
+    strtab_extra: bytes = b"",
+    include_dt_null: bool = True,
+) -> bytes:
+    """Build a valid little-endian ELF64 shared object with optional .dynstr and .dynamic."""
+    if not needed and not extra_dyn and not trailing_dyn and not strtab_extra:
+        e_ident = b"\x7fELF\x02\x01\x01" + b"\x00" * 9
+        return e_ident + struct.pack("<HHIQQQIHHHHHH", 3, 183, 1, 0, 0, 0, 0, 64, 0, 0, 64, 0, 0)
+
+    strtab = bytearray(b"\x00")
+    offsets: List[int] = []
+    for name in needed:
+        offsets.append(len(strtab))
+        strtab.extend(name.encode("utf-8") + b"\x00")
+    strtab.extend(strtab_extra)
+
+    dyn_entries: List[Tuple[int, int]] = list(extra_dyn)
+    for off in offsets:
+        dyn_entries.append((1, off))  # DT_NEEDED
+    if include_dt_null:
+        dyn_entries.append((0, 0))  # DT_NULL
+    dyn_entries.extend(trailing_dyn)
+    dyn_blob = b"".join(struct.pack("<qQ", tag, val) for tag, val in dyn_entries)
+
+    strtab_off = 64
+    dyn_off = strtab_off + len(strtab)
+    if dyn_off % 8:
+        strtab.extend(b"\x00" * (8 - (dyn_off % 8)))
+        dyn_off = strtab_off + len(strtab)
+    sh_off = dyn_off + len(dyn_blob)
+
+    def shdr(sh_type: int, sh_offset: int, sh_size: int, sh_link: int = 0) -> bytes:
+        return struct.pack(
+            "<IIQQQQIIQQ",
+            0,  # sh_name
+            sh_type,
+            0,  # sh_flags
+            0,  # sh_addr
+            sh_offset,
+            sh_size,
+            sh_link,
+            0,  # sh_info
+            8 if sh_type == 6 else 1,  # sh_addralign
+            16 if sh_type == 6 else 0,  # sh_entsize
+        )
+
+    e_ident = b"\x7fELF\x02\x01\x01" + b"\x00" * 9
+    ehdr = e_ident + struct.pack("<HHIQQQIHHHHHH", 3, 183, 1, 0, 0, sh_off, 0, 64, 0, 0, 64, 3, 0)
+    shdrs = (
+        shdr(0, 0, 0, 0)  # SHT_NULL
+        + shdr(3, strtab_off, len(strtab), 0)  # SHT_STRTAB (.dynstr)
+        + shdr(6, dyn_off, len(dyn_blob), 1)  # SHT_DYNAMIC (.dynamic -> .dynstr)
+    )
+    return ehdr + bytes(strtab) + dyn_blob + shdrs
 
 
 def build_axml(tree: Tuple[str, List[Tuple[Optional[str], str, Any]], List[Any]], utf8: bool = True) -> bytes:
@@ -253,8 +313,8 @@ class TestInspectApk(unittest.TestCase):
         apk_path = self.root / "sample.apk"
         with zipfile.ZipFile(apk_path, "w", zipfile.ZIP_DEFLATED) as zf:
             zf.writestr("AndroidManifest.xml", axml)
-            zf.writestr("lib/arm64-v8a/libnative.so", b"\x7fELF")
-            zf.writestr("lib/armeabi-v7a/libnative.so", b"\x7fELF")
+            zf.writestr("lib/arm64-v8a/libnative.so", build_elf64())
+            zf.writestr("lib/armeabi-v7a/libnative.so", build_elf64())
 
         result = inspect_apk.inspect_apk(apk_path)
         raw = apk_path.read_bytes()
@@ -299,7 +359,7 @@ class TestInspectApk(unittest.TestCase):
         arm32_path = self.root / "arm32.apk"
         with zipfile.ZipFile(arm32_path, "w") as zf:
             zf.writestr("AndroidManifest.xml", axml)
-            zf.writestr("lib/armeabi-v7a/libold.so", b"\x7fELF")
+            zf.writestr("lib/armeabi-v7a/libold.so", build_elf64())
 
         arm32 = inspect_apk.inspect_apk(arm32_path)
         self.assertEqual(arm32["orientation"], "unspecified")
@@ -312,7 +372,7 @@ class TestInspectApk(unittest.TestCase):
             zf.writestr("AndroidManifest.xml", build_axml(make_manifest_tree(package="org.example.split")))
         split_buf = io.BytesIO()
         with zipfile.ZipFile(split_buf, "w") as zf:
-            zf.writestr("lib/arm64-v8a/libsplit.so", b"\x7fELF")
+            zf.writestr("lib/arm64-v8a/libsplit.so", build_elf64())
 
         apks_path = self.root / "bundle.apks"
         with zipfile.ZipFile(apks_path, "w") as zf:
@@ -431,7 +491,7 @@ class TestInspectApk(unittest.TestCase):
         apk_path = self.root / "fullreqs.apk"
         with zipfile.ZipFile(apk_path, "w") as zf:
             zf.writestr("AndroidManifest.xml", build_axml(tree))
-            zf.writestr("lib/arm64-v8a/libapp.so", b"\x7fELF")
+            zf.writestr("lib/arm64-v8a/libapp.so", build_elf64())
 
         res = inspect_apk.inspect_apk(apk_path)
         self.assertEqual(res["max_sdk"], 38)
@@ -519,7 +579,7 @@ class TestInspectApk(unittest.TestCase):
         apk_path = self.root / "godot.apk"
         with zipfile.ZipFile(apk_path, "w") as zf:
             zf.writestr("AndroidManifest.xml", build_axml(tree))
-            zf.writestr("lib/arm64-v8a/libgodot.so", b"\x7fELF")
+            zf.writestr("lib/arm64-v8a/libgodot.so", build_elf64())
 
         res = inspect_apk.inspect_apk(apk_path)
         self.assertEqual(res["required_features"], ["android.hardware.vulkan.version"])
@@ -676,6 +736,308 @@ class TestInspectApk(unittest.TestCase):
         self.assertIn("Engine summary (3 apps):", text)
         self.assertIn("Uncovered target engines:", text)
         self.assertIn("defold", text)
+
+
+class TestElf64Needed(unittest.TestCase):
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmpdir.name)
+
+    def tearDown(self):
+        self.tmpdir.cleanup()
+
+    def test_reads_dt_needed_ignores_other_tags_and_stops_at_dt_null(self):
+        # Put an unreferenced string in .dynstr and a fake DT_NEEDED after DT_NULL.
+        extra_str = b"libafter_null.so\x00libunreferenced.so\x00"
+        elf = build_elf64(
+            needed=["libGLESv3.so", "libvulkan.so", "liblog.so"],
+            extra_dyn=[(14, 1), (4, 0x1000)],  # DT_SONAME, DT_HASH
+            trailing_dyn=[(1, 1)],  # DT_NEEDED after DT_NULL must be ignored
+            strtab_extra=extra_str,
+        )
+        self.assertEqual(
+            inspect_apk._read_elf64_needed(elf),
+            ["libGLESv3.so", "libvulkan.so", "liblog.so"],
+        )
+
+    def test_inspect_apk_and_detect_engine_rely_on_elf64_dt_needed(self):
+        # Use GLES/Vulkan sonames that do NOT match the literal fallback strings
+        # (libGLESv3.so, libGLESv2.so, libGLESv1_CM.so, libEGL.so, libvulkan.so, vkCreateInstance).
+        needed_elf = build_elf64(needed=["libGLES_mali.so", "libvulkan_loader.so", "liblog.so"])
+        self.assertEqual(
+            inspect_apk._read_elf64_needed(needed_elf),
+            ["libGLES_mali.so", "libvulkan_loader.so", "liblog.so"],
+        )
+
+        apk_path = self.root / "elf_deps.apk"
+        with zipfile.ZipFile(apk_path, "w") as zf:
+            zf.writestr("AndroidManifest.xml", build_axml(make_manifest_tree(package="org.example.elfdeps")))
+            zf.writestr("lib/arm64-v8a/libcustom.so", needed_elf)
+
+        res = inspect_apk.inspect_apk(apk_path)
+        self.assertEqual(res["graphics_api"], "both")
+
+        # Same strings sitting unreferenced in .dynstr (no DT_NEEDED) must NOT trigger detection.
+        unreferenced_elf = build_elf64(
+            extra_dyn=[(4, 0x1000)],
+            strtab_extra=b"libGLES_mali.so\x00libvulkan_loader.so\x00",
+        )
+        self.assertEqual(inspect_apk._read_elf64_needed(unreferenced_elf), [])
+        unreferenced_apk = self.root / "elf_unref.apk"
+        with zipfile.ZipFile(unreferenced_apk, "w") as zf:
+            zf.writestr("AndroidManifest.xml", build_axml(make_manifest_tree(package="org.example.elfunref")))
+            zf.writestr("lib/arm64-v8a/libcustom.so", unreferenced_elf)
+        self.assertEqual(inspect_apk.inspect_apk(unreferenced_apk)["graphics_api"], "none")
+
+
+class TestHostileInputs(unittest.TestCase):
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmpdir.name)
+
+    def tearDown(self):
+        self.tmpdir.cleanup()
+
+    def _patch_zip_declared_size(self, zip_bytes: bytes, target_name: str, fake_size: int) -> bytes:
+        """Patch the uncompressed file_size in both local and central directory headers."""
+        data = bytearray(zip_bytes)
+        name_bytes = target_name.encode("utf-8")
+        # Patch central directory header (PK\x01\x02).
+        cd_pos = data.find(b"PK\x01\x02")
+        found = False
+        while cd_pos != -1:
+            fname_len, extra_len, comment_len = struct.unpack_from("<HHH", data, cd_pos + 28)
+            entry_name = bytes(data[cd_pos + 46 : cd_pos + 46 + fname_len])
+            if entry_name == name_bytes:
+                struct.pack_into("<I", data, cd_pos + 24, fake_size)
+                local_off = struct.unpack_from("<I", data, cd_pos + 42)[0]
+                struct.pack_into("<I", data, local_off + 22, fake_size)
+                found = True
+                break
+            cd_pos = data.find(b"PK\x01\x02", cd_pos + 46 + fname_len + extra_len + comment_len)
+        self.assertTrue(found, f"Entry {target_name} not found in test ZIP")
+        return bytes(data)
+
+    def test_rejects_zip_bomb_in_native_lib_and_manifest(self):
+        bomb_payload = b"\x00" * (2 * 1024 * 1024)  # 2 MiB of zeros (~1000:1 deflate ratio)
+        apk_lib = self.root / "lib_bomb.apk"
+        with zipfile.ZipFile(apk_lib, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("AndroidManifest.xml", build_axml(make_manifest_tree(package="org.example.bomb")))
+            zf.writestr("lib/arm64-v8a/libbomb.so", bomb_payload)
+        with self.assertRaisesRegex(ValueError, "compression ratio"):
+            inspect_apk.inspect_apk(apk_lib)
+
+        apk_manifest = self.root / "manifest_bomb.apk"
+        with zipfile.ZipFile(apk_manifest, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("AndroidManifest.xml", bomb_payload)
+        with self.assertRaisesRegex(ValueError, "compression ratio"):
+            inspect_apk.inspect_apk(apk_manifest)
+
+    def test_rejects_huge_declared_entry_size(self):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("AndroidManifest.xml", build_axml(make_manifest_tree(package="org.example.huge")))
+            zf.writestr("assets/dummy.bin", b"small")
+
+        # Declared manifest size above MAX_MANIFEST_BYTES fails before reading.
+        huge_manifest = self.root / "huge_manifest.apk"
+        huge_manifest.write_bytes(
+            self._patch_zip_declared_size(
+                buf.getvalue(), "AndroidManifest.xml", inspect_apk.MAX_MANIFEST_BYTES + 1
+            )
+        )
+        with self.assertRaisesRegex(ValueError, "declares .* exceeding limit"):
+            inspect_apk.inspect_apk(huge_manifest)
+
+        # Declared size above MAX_DECLARED_ENTRY_BYTES fails during archive validation.
+        huge_entry = self.root / "huge_entry.apk"
+        huge_entry.write_bytes(
+            self._patch_zip_declared_size(buf.getvalue(), "assets/dummy.bin", 0xFFFFFFFF)
+        )
+        with patch.object(inspect_apk, "MAX_DECLARED_ENTRY_BYTES", 1024 * 1024):
+            with self.assertRaisesRegex(ValueError, "declares size"):
+                inspect_apk.inspect_apk(huge_entry)
+
+    def test_rejects_nested_archive_depth_count_and_total_budget(self):
+        # Depth > 1: .apks containing base.apk containing inner.apk.
+        inner_buf = io.BytesIO()
+        with zipfile.ZipFile(inner_buf, "w") as zf:
+            zf.writestr("AndroidManifest.xml", build_axml(make_manifest_tree(package="org.example.inner")))
+        base_buf = io.BytesIO()
+        with zipfile.ZipFile(base_buf, "w") as zf:
+            zf.writestr("AndroidManifest.xml", build_axml(make_manifest_tree(package="org.example.outer")))
+            zf.writestr("nested.apk", inner_buf.getvalue())
+        deep_apks = self.root / "deep.apks"
+        with zipfile.ZipFile(deep_apks, "w") as zf:
+            zf.writestr("base.apk", base_buf.getvalue())
+        with self.assertRaisesRegex(ValueError, "depth exceeds limit"):
+            inspect_apk.inspect_apk(deep_apks)
+
+        # Too many nested APKs (> MAX_NESTED_APKS).
+        clean_base = io.BytesIO()
+        with zipfile.ZipFile(clean_base, "w") as zf:
+            zf.writestr("AndroidManifest.xml", build_axml(make_manifest_tree(package="org.example.many")))
+        many_apks = self.root / "many.apks"
+        with zipfile.ZipFile(many_apks, "w") as zf:
+            zf.writestr("base.apk", clean_base.getvalue())
+            for i in range(inspect_apk.MAX_NESTED_APKS):
+                zf.writestr(f"config.s{i}.apk", b"PK\x05\x06" + b"\x00" * 18)
+        with self.assertRaisesRegex(ValueError, "nested APKs, exceeding limit"):
+            inspect_apk.inspect_apk(many_apks)
+
+        # Shared total decompressed read budget across members.
+        budget_apk = self.root / "budget.apk"
+        with zipfile.ZipFile(budget_apk, "w", zipfile.ZIP_STORED) as zf:
+            zf.writestr("AndroidManifest.xml", build_axml(make_manifest_tree(package="org.example.budget")))
+            zf.writestr("lib/arm64-v8a/liba.so", b"A" * 4096)
+            zf.writestr("lib/arm64-v8a/libb.so", b"B" * 4096)
+        with patch.object(inspect_apk, "MAX_TOTAL_READ_BYTES", 6000):
+            with self.assertRaisesRegex(ValueError, "total read limit|Total decompressed bytes"):
+                inspect_apk.inspect_apk(budget_apk)
+
+    def test_rejects_truncated_and_lying_elf_headers(self):
+        # Truncated ELF header (4 bytes and 32 bytes).
+        for bad in (b"\x7fELF", b"\x7fELF\x02\x01\x01" + b"\x00" * 25):
+            with self.assertRaisesRegex(ValueError, "Truncated ELF header"):
+                inspect_apk._read_elf64_needed(bad)
+
+        # Invalid class / endianness.
+        bad_class = b"\x7fELF\x99\x01\x01" + b"\x00" * 57
+        with self.assertRaisesRegex(ValueError, "Invalid ELF header"):
+            inspect_apk._read_elf64_needed(bad_class)
+
+        # Absurd section header count (> MAX_ELF_SECTIONS).
+        too_many_sh = (
+            b"\x7fELF\x02\x01\x01"
+            + b"\x00" * 9
+            + struct.pack("<HHIQQQIHHHHHH", 3, 183, 1, 0, 0, 64, 0, 64, 0, 0, 64, inspect_apk.MAX_ELF_SECTIONS + 1, 0)
+        )
+        with self.assertRaisesRegex(ValueError, "section header count"):
+            inspect_apk._read_elf64_needed(too_many_sh)
+
+        # Lying e_shoff past EOF.
+        lying_shoff = (
+            b"\x7fELF\x02\x01\x01"
+            + b"\x00" * 9
+            + struct.pack("<HHIQQQIHHHHHH", 3, 183, 1, 0, 0, 0xFFFF0000, 0, 64, 0, 0, 64, 2, 0)
+        )
+        with self.assertRaisesRegex(ValueError, "exceeds file size"):
+            inspect_apk._read_elf64_needed(lying_shoff)
+
+        # Lying e_shentsize < 64.
+        bad_entsize = (
+            b"\x7fELF\x02\x01\x01"
+            + b"\x00" * 9
+            + struct.pack("<HHIQQQIHHHHHH", 3, 183, 1, 0, 0, 64, 0, 64, 0, 0, 16, 1, 0)
+            + b"\x00" * 64
+        )
+        with self.assertRaisesRegex(ValueError, "Invalid ELF section header table"):
+            inspect_apk._read_elf64_needed(bad_entsize)
+
+        # SHT_DYNAMIC claiming sh_size above MAX_ELF_DYNAMIC_BYTES.
+        e_ident = b"\x7fELF\x02\x01\x01" + b"\x00" * 9
+        ehdr = e_ident + struct.pack("<HHIQQQIHHHHHH", 3, 183, 1, 0, 0, 64, 0, 64, 0, 0, 64, 2, 0)
+        null_sh = struct.pack("<IIQQQQIIQQ", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        huge_dyn_sh = struct.pack(
+            "<IIQQQQIIQQ", 0, 6, 0, 0, 0, inspect_apk.MAX_ELF_DYNAMIC_BYTES + 16, 1, 0, 8, 16
+        )
+        with self.assertRaisesRegex(ValueError, "SHT_DYNAMIC size"):
+            inspect_apk._read_elf64_needed(ehdr + null_sh + huge_dyn_sh)
+
+        # SHT_DYNAMIC pointing past EOF.
+        oob_dyn_sh = struct.pack("<IIQQQQIIQQ", 0, 6, 0, 0, 99999, 32, 1, 0, 8, 16)
+        with self.assertRaisesRegex(ValueError, "SHT_DYNAMIC range"):
+            inspect_apk._read_elf64_needed(ehdr + null_sh + oob_dyn_sh)
+
+        # SHT_DYNAMIC with invalid sh_link = 0.
+        bad_link_sh = struct.pack("<IIQQQQIIQQ", 0, 6, 0, 0, 0, 16, 0, 0, 8, 16)
+        with self.assertRaisesRegex(ValueError, "sh_link"):
+            inspect_apk._read_elf64_needed(ehdr + null_sh + bad_link_sh)
+
+        # DT_NEEDED offset outside .dynstr.
+        bad_needed = build_elf64(extra_dyn=[(1, 99999)])
+        with self.assertRaisesRegex(ValueError, "DT_NEEDED offset"):
+            inspect_apk._read_elf64_needed(bad_needed)
+
+        # DT_NEEDED pointing to unterminated string in .dynstr.
+        unterminated = bytearray(build_elf64(needed=["libfoo.so"]))
+        # Overwrite the NUL terminator right after "libfoo.so" (at offset 64 + 1 + len("libfoo.so"))
+        # and any trailing alignment padding up to dyn_off with non-zero bytes.
+        str_start = 64 + 1
+        for i in range(str_start, str_start + 15):
+            if unterminated[i] == 0:
+                unterminated[i] = ord("x")
+        with self.assertRaisesRegex(ValueError, "NUL-terminated"):
+            inspect_apk._read_elf64_needed(bytes(unterminated))
+
+        # Oversized soname (> MAX_ELF_SONAME_BYTES).
+        long_soname = build_elf64(needed=["lib" + ("a" * (inspect_apk.MAX_ELF_SONAME_BYTES + 10)) + ".so"])
+        with self.assertRaisesRegex(ValueError, "soname length"):
+            inspect_apk._read_elf64_needed(long_soname)
+
+        # End-to-end: hostile ELF inside an APK fails cleanly.
+        corrupt_apk = self.root / "corrupt_elf.apk"
+        with zipfile.ZipFile(corrupt_apk, "w") as zf:
+            zf.writestr("AndroidManifest.xml", build_axml(make_manifest_tree(package="org.example.badelf")))
+            zf.writestr("lib/arm64-v8a/libbad.so", lying_shoff)
+        with self.assertRaisesRegex(ValueError, "exceeds file size"):
+            inspect_apk.inspect_apk(corrupt_apk)
+
+    def test_rejects_path_tricks_and_never_writes_files(self):
+        bad_names = [
+            "../escape.txt",
+            "lib/arm64-v8a/../../escape.so",
+            "/etc/passwd",
+            "C:/Windows/evil.so",
+            "assets\\evil.txt",
+            "assets/bad\x01name.txt",
+        ]
+        axml = build_axml(make_manifest_tree(package="org.example.pathtrick"))
+        for idx, bad_name in enumerate(bad_names):
+            with self.subTest(bad_name=bad_name):
+                apk_path = self.root / f"trick_{idx}.apk"
+                with zipfile.ZipFile(apk_path, "w") as zf:
+                    zf.writestr("AndroidManifest.xml", axml)
+                    zf.writestr(bad_name, b"payload")
+                before = sorted(p.relative_to(self.root) for p in self.root.rglob("*"))
+                with self.assertRaises(ValueError):
+                    inspect_apk.inspect_apk(apk_path)
+                after = sorted(p.relative_to(self.root) for p in self.root.rglob("*"))
+                self.assertEqual(before, after, "inspect_apk must never create or extract files")
+
+        # Also reject path traversal hidden inside a nested split APK.
+        bad_split = io.BytesIO()
+        with zipfile.ZipFile(bad_split, "w") as zf:
+            zf.writestr("AndroidManifest.xml", axml)
+            zf.writestr("../../nested_escape.so", b"payload")
+        apks_path = self.root / "nested_trick.apks"
+        with zipfile.ZipFile(apks_path, "w") as zf:
+            zf.writestr("base.apk", bad_split.getvalue())
+        before = sorted(p.relative_to(self.root) for p in self.root.rglob("*"))
+        with self.assertRaisesRegex(ValueError, "path traversal"):
+            inspect_apk.inspect_apk(apks_path)
+        after = sorted(p.relative_to(self.root) for p in self.root.rglob("*"))
+        self.assertEqual(before, after)
+
+    def test_rejects_hostile_axml(self):
+        # Absurd string pool count (> MAX_AXML_STRINGS).
+        sp_hdr = struct.pack("<HHI", 0x0001, 28, 28) + struct.pack(
+            "<IIIII", inspect_apk.MAX_AXML_STRINGS + 1, 0, 0x100, 28, 0
+        )
+        doc = struct.pack("<HHI", 0x0003, 8, 8 + len(sp_hdr)) + sp_hdr
+        with self.assertRaisesRegex(ValueError, "string pool count"):
+            inspect_apk.parse_axml(doc)
+
+        # Invalid zero-length chunk (would infinite-loop without validation).
+        bad_chunk = struct.pack("<HHI", 0x0003, 8, 16) + struct.pack("<HHI", 0x0102, 8, 0)
+        with self.assertRaisesRegex(ValueError, "Invalid AXML chunk size"):
+            inspect_apk.parse_axml(bad_chunk)
+
+        # Excessive nesting depth (> MAX_AXML_DEPTH).
+        with patch.object(inspect_apk, "MAX_AXML_DEPTH", 3):
+            deep_tree = ("manifest", [(None, "package", "org.example.deep")], [("a", [], [("b", [], [("c", [], [])])])])
+            with self.assertRaisesRegex(ValueError, "nesting depth"):
+                inspect_apk.parse_axml(build_axml(deep_tree))
 
 
 if __name__ == "__main__":
