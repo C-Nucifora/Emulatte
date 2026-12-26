@@ -36,7 +36,7 @@ struct EngineMetricsView: View {
           }
         }
         .monospacedDigit()
-        .background(MetricsWindowVisibility(visible: $windowVisible))
+        .background(RuntimeWindowVisibility(visible: $windowVisible))
         .onScrollVisibilityChange(threshold: 0.01) { inView = $0 }
         .task(id: activePID) {
           guard let activePID else { return }
@@ -160,7 +160,7 @@ private struct EngineSample {
 }
 
 // The library keeps its hosting controller alive when the window closes.
-private struct MetricsWindowVisibility: NSViewRepresentable {
+struct RuntimeWindowVisibility: NSViewRepresentable {
   @Binding var visible: Bool
 
   func makeNSView(context: Context) -> Observer {

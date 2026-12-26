@@ -98,7 +98,9 @@ public struct InstanceStorage: Equatable, Sendable {
 
     func walk(_ fd: Int32, depth: Int, folder: Int?) throws {
       guard let stream = fdopendir(fd) else {
+        let missing = errno == ENOENT
         close(fd)
+        if missing { return }
         throw POSIXError(.EIO)
       }
       defer { closedir(stream) }

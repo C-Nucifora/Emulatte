@@ -5,16 +5,31 @@ import SwiftUI
 struct InstancePicker: View {
   @ObservedObject var session: RuntimeManager
   @ObservedObject var updates: InstanceUpdates
-  @State private var entries: [InstanceEntry] = []
+  @State private var snapshot: InstanceStorageReader.Snapshot?
+  @State private var expanded = false
+  @State private var visible = false
   @State private var reload = UUID()
+
+  private var entries: [InstanceEntry] { snapshot?.entries ?? [] }
 
   private struct ListKey: Equatable {
     let selected: UUID?
     let ready: Bool
+    let phase: RuntimeManager.Phase
+    let state: InstanceState?
+    let diskFull: Bool
+    let visible: Bool
     let reload: UUID
   }
 
   private var selected: UUID? { session.settings.selection?.id }
+
+  private var listKey: ListKey {
+    ListKey(
+      selected: selected, ready: session.canChangeInstance, phase: session.phase,
+      state: updates.problem == nil && updates.snapshot?.id == selected ? updates.snapshot?.state : nil,
+      diskFull: session.diskWarning != nil, visible: visible, reload: reload)
+  }
 
   var body: some View {
     Section {
@@ -40,11 +55,21 @@ struct InstancePicker: View {
       .disabled(entries.isEmpty || !session.canChangeInstance)
       .accessibilityIdentifier("android-instance")
       .help("Choose the Android instance and data disk to start")
-      if let selected, let entry = entries.first(where: { $0.instance == selected }) {
-        StorageRow(
-          entry: entry, state: updates.snapshot?.id == selected ? updates.snapshot?.state : nil,
-          session: session, reload: reload
-        ).id(entry.id)
+      .background(RuntimeWindowVisibility(visible: $visible))
+      if let selected, let snapshot, snapshot.selected == selected,
+        let entry = entries.first(where: { $0.instance == selected })
+      {
+        if let usage = snapshot.usage {
+          StorageRow(
+            entry: entry, storage: usage,
+            state: snapshot.canShowBreakdown && snapshot.state == listKey.state ? snapshot.state : nil,
+            session: session, expanded: $expanded
+          ).id(entry.id)
+        } else {
+          Text("Emulatte couldn’t measure the space this Android instance uses.")
+        }
+      } else if selected != nil && snapshot?.selected != selected {
+        ProgressView("Checking disk space…").controlSize(.small)
       }
       if session.selectingInstance {
         ProgressView("Checking Android instance…").controlSize(.small)
@@ -53,13 +78,21 @@ struct InstancePicker: View {
           .disabled(!session.canChangeInstance)
       }
     }
-    .task(id: ListKey(selected: selected, ready: session.canChangeInstance, reload: reload)) {
-      let found = await Task.detached {
-        InstanceStore().entries().filter { $0.instance != nil }
-      }.value
-      guard !Task.isCancelled else { return }
-      entries = found
+    .task(id: listKey) {
+      guard visible else { return }
+      let key = listKey
+      repeat {
+        InstanceStorageReader.shared.refresh(selected: key.selected, state: key.state) {
+          snapshot = $0
+        }
+        guard let interval = InstanceStorageReader.refreshInterval(
+          running: key.phase == .running, visible: key.visible)
+        else { return }
+        do { try await Task.sleep(for: interval) } catch { return }
+      } while !Task.isCancelled
     }
+    .onChange(of: expanded) { if expanded { reload = UUID() } }
+    .onChange(of: selected) { expanded = false }
     .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
       reload = UUID()
     }
@@ -76,72 +109,59 @@ struct InstancePicker: View {
 
 private struct StorageRow: View {
   let entry: InstanceEntry
+  let storage: InstanceStorage
   let state: InstanceState?
   @ObservedObject var session: RuntimeManager
-  let reload: UUID
-  @State private var expanded = false
-  @State private var storage: InstanceStorage?
-  @State private var unavailable = false
+  @Binding var expanded: Bool
 
   private var checksSpaceReturn: Bool {
     expanded && session.runningInstanceID == entry.instance && session.gates.spaceReturn
       && session.instanceFeatures.returnFreeSpace
   }
 
-  private struct Scan: Equatable {
-    let entry: InstanceEntry
-    let state: InstanceState?
-    let phase: RuntimeManager.Phase
-    let reload: UUID
+  private var summary: some View {
+    Text(storage.summary)
+      .accessibilityLabel("\(entry.name), \(entry.folder.lastPathComponent.prefix(8)). \(storage.summary)")
   }
 
   var body: some View {
-    Group {
-      if let storage {
-        DisclosureGroup(isExpanded: $expanded) {
-          row("Android data", storage.data)
-          row("System images", storage.system)
-          if state?.previous != nil {
-            row("Kept for going back", storage.kept)
-          }
-          row("Other files", storage.other)
-          if entry.record?.setting("features", as: InstanceFeatures.self)?.returnFreeSpace == true {
-            Text("This instance is set to return unused space to this Mac.")
-              .font(.callout).fixedSize(horizontal: false, vertical: true)
-          }
-          if checksSpaceReturn, let notice = session.spaceReturnNotice {
-            Text(notice).font(.callout).fixedSize(horizontal: false, vertical: true)
-          }
-          if let note = storage.sharingNote {
-            Text(note).font(.callout).foregroundStyle(.secondary)
-              .fixedSize(horizontal: false, vertical: true)
-          }
-        } label: {
-          Text(storage.summary)
-            .accessibilityLabel("\(entry.name), \(entry.folder.lastPathComponent.prefix(8)). \(storage.summary)")
+    if let state {
+      DisclosureGroup(isExpanded: $expanded) {
+        row("Android data", storage.data)
+        row("System images", storage.system)
+        if state.previous != nil {
+          row("Kept for going back", storage.kept)
         }
-      } else if unavailable {
-        Text("Emulatte couldn’t measure the space this Android instance uses.")
-      } else {
-        ProgressView("Checking disk space…").controlSize(.small)
+        row("Other files", storage.other)
+        setting
+        if checksSpaceReturn, let notice = session.spaceReturnNotice {
+          Text(notice).font(.callout).fixedSize(horizontal: false, vertical: true)
+        }
+        sharingNote
+      } label: {
+        summary
       }
+      .task(id: checksSpaceReturn ? session.enginePID : nil) {
+        guard checksSpaceReturn, session.spaceReturnNotice == nil else { return }
+        _ = try? await session.engineStats()
+      }
+    } else {
+      summary
+      setting
+      sharingNote
     }
-    .task(id: checksSpaceReturn ? session.enginePID : nil) {
-      guard checksSpaceReturn, session.spaceReturnNotice == nil else { return }
-      _ = try? await session.engineStats()
+  }
+
+  @ViewBuilder private var setting: some View {
+    if entry.record?.setting("features", as: InstanceFeatures.self)?.returnFreeSpace == true {
+      Text("This instance is set to return unused space to this Mac.")
+        .font(.callout).fixedSize(horizontal: false, vertical: true)
     }
-    .task(id: Scan(entry: entry, state: state, phase: session.phase, reload: reload)) {
-      let scan = Task.detached { [entry, state] in
-        InstanceStorage.measure(entry, state: state)
-      }
-      let result = await withTaskCancellationHandler {
-        await scan.value
-      } onCancel: {
-        scan.cancel()
-      }
-      guard !Task.isCancelled else { return }
-      storage = result
-      unavailable = result == nil
+  }
+
+  @ViewBuilder private var sharingNote: some View {
+    if let note = storage.sharingNote {
+      Text(note).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
   }
 

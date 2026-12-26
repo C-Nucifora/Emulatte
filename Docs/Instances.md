@@ -34,6 +34,8 @@ Android Runtime shows how much space the selected instance uses. Expand the tota
 
 [InstanceStorage.swift](../Shared/PlayerCore/InstanceStorage.swift) reads file metadata without taking the instance lock. It records both the file length and the space allocated on disk (`st_blocks` in 512-byte units). It counts hard links once. On the same volume, files with the same nonzero clone ID share a data stream. The total counts that stream once, against the current version first. After a write the versions can still share some blocks. When disks of the same name in different versions may still share blocks, Emulatte shows an upper bound. Sharing with the download store alone doesn't affect the total. These numbers measure the instance's files. They don't predict how much space removing a folder would free.
 
+While Android runs and the Runtime page is visible, the app checks space once a minute. Opening the breakdown and changes to the disk-full warning also refresh it. If a scan is still running, the app waits for its result before checking another instance. Without a current state from the engine it shows only the total. Capacity and space in use both use decimal units like the Finder. The setup field uses GiB, so 64 GiB appears as 68.72 GB.
+
 ## The app's record
 
 `Instance.json` is the app's own. The engine leaves it alone.
