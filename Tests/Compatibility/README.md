@@ -255,7 +255,7 @@ Of the 14 target engines (`unity`, `unreal`, `godot`, `cocos`, `libgdx`, `sdl`, 
 | --- | --- | --- |
 | `MAX_ARCHIVE_ENTRIES` | 65,536 | Maximum ZIP entries in one outer or nested archive |
 | `MAX_TOTAL_ARCHIVE_ENTRIES` | 65,536 | Shared cap on total entries across the outer archive and all nested split APKs |
-| `MAX_CENTRAL_DIRECTORY_BYTES` | 16 MiB | Maximum ZIP central directory, checked from the ZIP/ZIP64 end record before `zipfile` reads it |
+| `MAX_CENTRAL_DIRECTORY_BYTES` | 16 MiB | Largest single read `zipfile` may make, which bounds the ZIP central directory |
 | `MAX_NESTED_APKS` | 32 | Maximum nested `.apk` splits inside one `.apks` or `.xapk` |
 | `MAX_NESTED_DEPTH` | 1 | Nested `.apks`/`.xapk` bundles or manifest-less archive wrappers are rejected; `.apk` assets inside a valid APK are not opened |
 | `MAX_DECLARED_ENTRY_BYTES` | 4 GiB | Maximum declared uncompressed size for any archive entry |

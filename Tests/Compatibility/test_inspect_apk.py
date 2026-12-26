@@ -1191,46 +1191,47 @@ class TestInspectorBounds(unittest.TestCase):
         ):
             self._refuses(apks_path, "Total archive entries across package exceed limit 10")
 
-    def test_reads_zip_and_zip64_eocd_without_private_zipfile_api(self):
-        # Normal ZIP with a comment (including a decoy EOCD signature inside the comment).
-        commented = self.root / "commented.apk"
-        with zipfile.ZipFile(commented, "w", zipfile.ZIP_STORED) as zf:
-            zf.writestr("AndroidManifest.xml", self.manifest)
-            zf.writestr("assets/a.txt", b"hello")
-            zf.comment = b"comment with decoy PK\x05\x06 bytes"
-        with commented.open("rb") as handle:
-            eocd = inspect_apk._read_zip_eocd(handle)
-        self.assertIsNotNone(eocd)
-        assert eocd is not None
-        entries, cd_size = eocd
-        self.assertEqual(entries, 2)
-        self.assertGreater(cd_size, 0)
+    def test_bounds_the_directory_that_zipfile_reads_not_a_decoy(self):
+        name = b"AndroidManifest.xml"
+        local = struct.pack("<4s5H3I2H", b"PK\x03\x04", 20, 0, 0, 0, 0, 0, 0, 0, len(name), 0) + name
 
-        # Synthetic ZIP64 EOCD + locator + EOCD reporting oversized central directory / entries.
-        z64_offset = 0
-        z64_entries = 100_000
-        z64_cd_size = inspect_apk.MAX_CENTRAL_DIRECTORY_BYTES + 4096
-        z64_eocd = struct.pack(
-            "<4sQHHIIQQQQ",
-            b"PK\x06\x06",
-            44,
-            45,
-            45,
-            0,
-            0,
-            z64_entries,
-            z64_entries,
-            z64_cd_size,
-            0,
+        def record(comment=b""):
+            return (
+                struct.pack(
+                    "<4s6H3I5H2I", b"PK\x01\x02", 20, 20, 0, 0, 0, 0, 0, 0, 0,
+                    len(name), 0, len(comment), 0, 0, 0, 0,
+                )
+                + name
+                + comment
+            )
+
+        def end(size, comment_length=0, count=1):
+            return struct.pack(
+                "<4s4H2IH", b"PK\x05\x06", 0, 0, count, count, size, len(local), comment_length
+            )
+
+        small = len(record())
+        # An end record whose comment reaches the end of the file hides in the last
+        # directory record. zipfile takes the later one, which stops a byte short.
+        directory = record() * 3 + record(end(small, comment_length=23))
+        decoy = local + directory + end(len(directory), count=4) + b"\0"
+        # The ZIP64 locator points one byte early, so zipfile falls back to the record
+        # in front of the locator. The ordinary record stays small.
+        directory = record() * 4
+        zip64 = struct.pack(
+            "<4sQ2H2I4Q", b"PK\x06\x06", 44, 45, 45, 0, 0, 4, 4, len(directory), len(local) - 1
         )
-        z64_locator = struct.pack("<4sIQI", b"PK\x06\x07", 0, z64_offset, 1)
-        eocd_rec = struct.pack("<4sHHHHIIH", b"PK\x05\x06", 0, 0, 0xFFFF, 0xFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0)
-        buf = io.BytesIO(z64_eocd + z64_locator + eocd_rec)
-        self.assertEqual(inspect_apk._read_zip_eocd(buf), (z64_entries, z64_cd_size))
-        self.assertEqual(buf.tell(), 0)
-        with self.assertRaisesRegex(ValueError, "central directory exceeds"):
-            inspect_apk._open_archive(buf)
-
+        locator = struct.pack(
+            "<4sIQI", b"PK\x06\x07", 0, len(local) + len(directory) - 1, 1
+        )
+        fallback = local + directory + zip64 + locator + end(small)
+        for data in (decoy, fallback):
+            path = self.root / "directory.apk"
+            path.write_bytes(data)
+            with zipfile.ZipFile(path) as archive:
+                self.assertEqual(len(archive.infolist()), 4)
+            with patch.object(inspect_apk, "MAX_CENTRAL_DIRECTORY_BYTES", 2 * small):
+                self._refuses(path, "central directory exceeds")
 
 if __name__ == "__main__":
     unittest.main()
