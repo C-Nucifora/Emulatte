@@ -11,6 +11,7 @@ import threading
 import time
 
 from accessibility import text_session
+from mirror import cleanup
 from protocol import receive, require, send_json
 from transition_report import Frame, scan
 
@@ -134,12 +135,14 @@ class Capture:
             finally:
                 self.resume.set()
                 try:
-                    if not self.task.done() and hasattr(self, "token"):
-                        self.stop()
-                    self.wait_end("EOF after stop")
+                    with cleanup("capture stop"):
+                        if not self.task.done() and hasattr(self, "token"):
+                            self.stop()
+                        self.wait_end("EOF after stop")
                 finally:
-                    if not self.task.done() and getattr(self, "socket", None):
-                        self.socket.shutdown(socket.SHUT_RDWR)
+                    with cleanup("capture socket shutdown"):
+                        if not self.task.done() and getattr(self, "socket", None):
+                            self.socket.shutdown(socket.SHUT_RDWR)
 
     def report(self):
         frames = self.frames
@@ -205,4 +208,5 @@ def performance(lab, folder):
         finally:
             stop.set()
             lab.sampling.set()
-            task.result()
+            with cleanup("performance sampling"):
+                task.result()

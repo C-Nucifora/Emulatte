@@ -16,6 +16,7 @@ LAB = Path(__file__).resolve().parents[1] / "VdmRedaction"
 with patch.object(sys, "path", [str(LAB), *sys.path]):
     import capture_log
     import transitions
+    import capture_stream
     from capture_stream import Capture, memory, read_frame
     from transition_report import COLOURS, GREEN, Frame, analyse, contains, coverage_ok, scan, startup_sample
 
@@ -54,6 +55,51 @@ def trace():
 
 
 class Transitions(unittest.TestCase):
+    def test_sampler_failure_cannot_replace_capture_failure(self):
+        lab = SimpleNamespace(args=SimpleNamespace(port=1), guest=Mock())
+        failure = ValueError("wrong display")
+        with tempfile.TemporaryDirectory() as directory, patch("sys.stderr", new_callable=io.StringIO) as errors, \
+                patch.object(capture_stream, "typing", side_effect=OSError("sampler offline")):
+            with self.assertRaises(ValueError) as caught:
+                with capture_stream.performance(lab, Path(directory)):
+                    lab.sampling.set()
+                    raise failure
+            self.assertIs(caught.exception, failure)
+            self.assertIn("sampler offline", errors.getvalue())
+            with self.assertRaisesRegex(OSError, "sampler offline"):
+                with capture_stream.performance(lab, Path(directory)):
+                    lab.sampling.set()
+
+    def test_capture_cleanup_reports_stop_and_socket_errors_without_masking_failure(self):
+        capture = Capture(Mock(timeout=1), ROW, Path("password"), 5000)
+        capture.socket = Mock()
+        capture.socket.shutdown.side_effect = OSError("socket closed")
+        capture.token = "private"
+        capture.started.set()
+        with patch.object(capture_stream, "ThreadPoolExecutor") as pool, \
+                patch.object(capture, "stop", side_effect=OSError("stop failed")), \
+                patch("sys.stderr", new_callable=io.StringIO) as errors:
+            pool.return_value.__enter__.return_value.submit.return_value.done.return_value = False
+            with self.assertRaisesRegex(ValueError, "no clear frame"):
+                with capture.running():
+                    raise ValueError("no clear frame")
+            self.assertIn("stop failed", errors.getvalue())
+            self.assertIn("socket closed", errors.getvalue())
+            with self.assertRaisesRegex(OSError, "stop failed"):
+                with capture.running():
+                    pass
+
+    def test_failed_projection_cleanup_keeps_original_refusal(self):
+        args = SimpleNamespace(runtime=Path("/missing"), adb="lab", timeout=1, port=1, consent=1)
+        lab = transitions.Lab(args)
+        with patch.object(lab, "component"), patch.object(lab, "file", return_value="active"), \
+                patch.object(lab, "shell", side_effect=OSError("stop broadcast failed")), \
+                patch.object(lab, "require_unavailable", side_effect=ValueError("unexpected grant")), \
+                patch("sys.stderr", new_callable=io.StringIO) as errors:
+            with self.assertRaisesRegex(ValueError, "unexpected grant"):
+                lab.projection(None, None)
+            self.assertIn("stop broadcast failed", errors.getvalue())
+
     def test_wait_reports_condition_attempt_elapsed_time_and_last_frame(self):
         capture = Capture(Mock(timeout=0), ROW, Path("startup/start-17"), 5000)
         capture.task = Mock()
@@ -430,6 +476,18 @@ ns=16 source=fixture step=palette_committed
                 with self.assertRaisesRegex(ValueError, "Display 0"):
                     lab.run()
             self.assertEqual(shell.call_args_list[-2].args, ("settings", "delete", "global", transitions.SWITCH))
+
+    def test_switch_cleanup_error_is_visible_beside_the_preflight_failure(self):
+        with tempfile.TemporaryDirectory() as directory, patch("sys.stderr", new_callable=io.StringIO) as errors:
+            args = SimpleNamespace(runtime=Path("/missing"), adb="lab", timeout=1,
+                                   output=Path(directory) / "out")
+            lab = transitions.Lab(args)
+            with patch.object(lab, "shell", side_effect=["1", "0", "null", "", "1", OSError("adb lost")]), \
+                    patch.object(lab, "row", return_value=ROW), patch.object(lab, "denied", return_value="busy"):
+                with self.assertRaisesRegex(ValueError, "Display 0"):
+                    lab.run()
+            self.assertIn("emulatte_lab_capture removal", errors.getvalue())
+            self.assertIn("adb lost", errors.getvalue())
 
 
 if __name__ == "__main__":

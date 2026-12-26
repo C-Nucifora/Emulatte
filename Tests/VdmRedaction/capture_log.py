@@ -8,6 +8,8 @@ import threading
 import time
 import uuid
 
+from mirror import cleanup
+
 TAG = "EmulatteCapture"
 RECORD = re.compile(r"ns=\d+ source=(guest|fixture) (step=\w+|sample=\d+|failed|ended)(?: .*)?")
 
@@ -94,8 +96,9 @@ class CaptureLog:
                 except (OSError, ValueError, subprocess.SubprocessError) as error:
                     print(f"Could not finish capture.log: {error}", flush=True)
                 finally:
-                    process.terminate()
-                    reader.join()
+                    with cleanup("logcat shutdown"):
+                        process.terminate()
+                        reader.join()
                     self.file = None
 
 

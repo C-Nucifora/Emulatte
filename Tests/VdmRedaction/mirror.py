@@ -33,6 +33,19 @@ class NotTestable(Exception):
     """The image cannot exercise the requested classification."""
 
 
+@contextmanager
+def cleanup(action):
+    """In a finally block, report secondary errors without replacing the original failure."""
+    primary = sys.exc_info()[1]
+    try:
+        yield
+    except Exception as error:
+        if primary is None:
+            raise
+        if error is not primary:
+            print(f"Also failed during {action}: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
+
+
 def results(output):
     fields = dict(re.findall(r"(?m)^INSTRUMENTATION_RESULT: (\w+)=(.*)$", output))
     require(fields.get("mirror") == "complete" and "INSTRUMENTATION_CODE: -1" in output,
@@ -195,7 +208,8 @@ def engine_display(engine, guest):
             time.sleep(0.1)
         raise TimeoutError("Guest did not report the engine display")
     finally:
-        engine.send(f"display {engine.port} off")
+        with cleanup(f"display {engine.port} release"):
+            engine.send(f"display {engine.port} off")
 
 
 class Lab:

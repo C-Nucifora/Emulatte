@@ -8,9 +8,9 @@ The draft lacks app-issued connections and a Mac consent prompt. Keep product ca
 ## Build on x86-64 Linux
 
 Use the [repacker prerequisites](../../../Android/Image/remix/README.md#build-on-linux).
-Run the first block from the repository root at **work/capture-mirror-guest-2**,
-commit `6f1259c3e2bb8e374e6a9f2070e0817cf6bb4bc3`. Keep the same private output directory
-for both checkouts.
+Build the guest and run the client from the same **work/redaction-mirror-test**
+checkout. The Android guest workflow also publishes the signed development guest
+as `emulatte-vdm-gate-apk`. Check its source commit and SHA-256 before installation.
 
 ```sh
 out=$(mktemp -d)
@@ -18,9 +18,9 @@ python3 -B Android/Image/remix/check_guest.py "$out/guest" --probe --vdm
 cp "$out/guest/gate/EmulatteGuestService-vdm.apk" "$out/Guest-CAPTURE-ONLY.apk"
 ```
 
-From this **work/redaction-mirror-test** checkout, build the two helper APKs and
-the debug fixture. Use JDK 21, Gradle 8.11.1 and an Android SDK with platform 35
-and build tools 35.0.0. Gradle fetches the Android and Kotlin plugins, AndroidX
+Build the two helper APKs and the debug fixture. Use JDK 21, Gradle 8.11.1
+and an Android SDK with platform 35 and build tools 35.0.0.
+Gradle fetches the Android and Kotlin plugins, AndroidX
 Activity 1.10.1 and Compose Foundation 1.7.8. The lab deliberately tests these field
 implementations. A different WebView provider or Compose version can change the result.
 
@@ -38,8 +38,9 @@ cp "$fixture/build/outputs/apk/debug/Transitions-debug.apk" "$out/"
 Copy the four top-level APKs and SHA256SUMS privately to the Mac. The guest and
 Mirror use the public development platform signer. Sensitive has a disposable
 test key and Transitions uses a debug key. Never include any of these in a release.
-The guest built alongside the helpers belongs to a different branch. Only the
-capture guest above has the two streaming operations.
+For a repeat run with the B8 fixtures already installed, update just the
+development guest and reboot. The separate accessibility timing guest lacks
+the capture grant.
 
 ## Prepare the Mac and guest
 
@@ -114,6 +115,21 @@ probe image timestamp, stage and RGB regions for one acquired image. Android
 can coalesce frames. `mixed` means at least two RGB values in a region.
 The log excludes source pixels and session tokens. Return the filtered file
 instead of a full system log.
+
+After `first_frame_sent`, the development guest writes an `ended` line to
+`capture.log` with the reason and guest call site. Expect `stopped` on a normal
+stop. Rotation can produce `source_changed`, removal `source_unavailable`,
+and loss of the client `peer_event` or `write_peer_event`. A new `accepted`
+starts a fresh trace in the summary. Read the full file for earlier starts.
+Older guests stop logging after the first frame. A missing end record alone
+cannot explain EOF.
+
+When a frame wait times out, the runner prints the condition, attempt directory,
+elapsed milliseconds and last frame sequence and region. For example,
+`sequence=none region=none` means no complete frame arrived. Keep stderr with
+stdout. A line starting with `Also failed during` reports a secondary problem
+while the original failure was already being handled. Check the switch and
+display state before trying again if cleanup failed.
 
 | Last step or evidence | Where to look |
 | --- | --- |

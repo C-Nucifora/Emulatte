@@ -2,7 +2,7 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, nullcontext
+from contextlib import contextmanager, nullcontext
 import json
 from pathlib import Path
 import statistics
@@ -30,6 +30,16 @@ def verdict(name, result):
 
 def save(path, value):
     path.write_text(json.dumps(value, indent=2) + "\n")
+
+
+@contextmanager
+def engine_connection(runtime, port, timeout):
+    engine = Engine(runtime, port, timeout)
+    try:
+        yield engine
+    finally:
+        with mirror.cleanup(f"engine port {port} close"):
+            engine.close()
 
 
 def wait_for(fn, timeout, reason):
@@ -149,7 +159,7 @@ class Lab(mirror.Lab):
         require(code == "unavailable", f"Expected unavailable with sharing active, got {code}")
 
     def overlap(self, capture, folder):
-        with closing(Engine(self.args.runtime, self.args.other, self.timeout)) as engine, \
+        with engine_connection(self.args.runtime, self.args.other, self.timeout) as engine, \
                 mirror.engine_display(engine, self.guest) as display:
             self.component(display, "Other")
             self.await_colour(engine, COLOURS["other"])
@@ -196,8 +206,9 @@ class Lab(mirror.Lab):
                 self.require_unavailable()
             require(started(), "Projection ended before overlap")
         finally:
-            self.shell("am", "broadcast", "-a", APP + ".STOP", "-p", APP)
-            wait_for(lambda: self.file("projection") == "stopped", self.timeout, "Projection did not end")
+            with mirror.cleanup("MediaProjection stop"):
+                self.shell("am", "broadcast", "-a", APP + ".STOP", "-p", APP)
+                wait_for(lambda: self.file("projection") == "stopped", self.timeout, "Projection did not end")
 
     def sharing(self, engine, name, folder):
         share = self.overlap if name == "overlap" else self.projection
@@ -268,8 +279,8 @@ class Lab(mirror.Lab):
 
     def source(self, engine, folder):
         reports = []
-        with closing(Engine(self.args.runtime, 0, self.timeout)) as primary, \
-                closing(Engine(self.args.runtime, self.args.other, self.timeout)) as other, \
+        with engine_connection(self.args.runtime, 0, self.timeout) as primary, \
+                engine_connection(self.args.runtime, self.args.other, self.timeout) as other, \
                 mirror.engine_display(other, self.guest) as other_id:
             for cycle in range(1, self.args.losses + 1):
                 # Keep the opposite colours visible while the captured source changes.
@@ -295,7 +306,8 @@ class Lab(mirror.Lab):
                                  "Guest did not rotate")
                         turn.wait_end("EOF after rotation")
                 finally:
-                    self.shell(*rotation, *original)
+                    with mirror.cleanup("rotation restore"):
+                        self.shell(*rotation, *original)
                 wait_for(lambda: self.row(engine.port)["rotation"] == row["rotation"], self.timeout,
                          "Guest did not restore rotation")
                 lost = self.capture(folder / f"remove-{cycle}")
@@ -456,7 +468,7 @@ class Lab(mirror.Lab):
                 self.trace = CaptureLog()
                 try:
                     with self.trace.collect(self, folder), \
-                            closing(Engine(self.args.runtime, self.args.port, self.timeout)) as engine, \
+                            engine_connection(self.args.runtime, self.args.port, self.timeout) as engine, \
                             mirror.engine_display(engine, self.guest) as display:
                         self.trace.host("display_open")
                         self.component(display, "Target")
@@ -482,16 +494,19 @@ class Lab(mirror.Lab):
                     failed = True
                 finally:
                     if name == "shade":
-                        self.shell("cmd", "statusbar", "collapse")
+                        with mirror.cleanup("shade collapse"):
+                            self.shell("cmd", "statusbar", "collapse")
                     packages = (APP,) if name == "control" else (APP, mirror.HELPER, mirror.SENSITIVE)
                     for package in packages:
-                        self.shell("am", "force-stop", "--user", "0", package)
+                        with mirror.cleanup(f"force-stop {package}"):
+                            self.shell("am", "force-stop", "--user", "0", package)
                 if name == "control" and (failed or skipped):
                     return 1
         finally:
-            self.shell("settings", "delete", "global", SWITCH)
-            require(self.shell("settings", "get", "global", SWITCH).strip() == "null",
-                    "Remove emulatte_lab_capture manually")
+            with mirror.cleanup("emulatte_lab_capture removal and verification"):
+                self.shell("settings", "delete", "global", SWITCH)
+                require(self.shell("settings", "get", "global", SWITCH).strip() == "null",
+                        "Remove emulatte_lab_capture manually")
         return 1 if failed else 2 if skipped else 0
 
 
