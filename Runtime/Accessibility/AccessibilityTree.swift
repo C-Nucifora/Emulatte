@@ -152,10 +152,11 @@ final class AccessibilityTree: InputAccessibility {
           || old.rows != node.rows || old.columns != node.columns || old.row != node.row
           || old.column != node.column || old.rowSpan != node.rowSpan || old.columnSpan != node.columnSpan
           || old.actions != node.actions || old.password != node.password
-          || old.links != node.links || old.omittedLinks != node.omittedLinks
-          || (node.links != nil && old.value != node.value)
+          || old.omittedLinks != node.omittedLinks
           || old.truncated != node.truncated || old.spokenRole != node.spokenRole
-          || old.fieldError != node.fieldError || old.labeledBy != node.labeledBy
+          || old.labeledBy != node.labeledBy || (old.fieldError != nil) != (node.fieldError != nil)
+          || (old.heading == true) != (node.heading == true)
+          || old.paneTitle != node.paneTitle || old.containerTitle != node.containerTitle
           || element.state.parent !== parent
         {
           layoutChanged = true
@@ -182,8 +183,19 @@ final class AccessibilityTree: InputAccessibility {
         layoutChanged = true
       }
       let previousLinks = element.state.links
+      let previousPresentation = element.state.presentation
       element.state.node = node
+      let presentation = element.state.presentation
+      // An edit outside a link can leave every child and action intact.
+      if previousLinks.count != element.state.links.count
+        || previousPresentation.menuLinks != presentation.menuLinks
+        || previousPresentation.incomplete != presentation.incomplete
+        || !previousPresentation.menu.elementsEqual(presentation.menu, by: { $0.action == $1.action })
+      {
+        layoutChanged = true
+      }
       for link in previousLinks where link.target.owner == nil {
+        layoutChanged = true
         changes.append((link, .uiElementDestroyed))
       }
       element.state.children = []
@@ -197,7 +209,8 @@ final class AccessibilityTree: InputAccessibility {
       root.state.collectNavigation(into: &items, depth: 0, inWebArea: false)
       if !items.isEmpty { nextNavigation[root.state.id] = items }
     }
-    if nextNavigation != navigation { layoutChanged = true }
+    // Refresh search labels even when the targets haven't moved. Comparing
+    // the entire index would announce a layout change on a field rename.
     navigation = nextNavigation
     for element in next.values { element.state.updateTable() }
     let removed = elements.values

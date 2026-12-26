@@ -227,7 +227,9 @@ struct AccessibilityTests {
        "links":[{"start":5,"end":9,"action":1}],"actions":[{"id":1,"label":"help"}]}
       """
     var removed: [InlineLink] = []
+    var layoutChanged = false
     tree.post = { [weak tree] element, name in
+      if name == .layoutChanged { layoutChanged = true }
       guard name == .uiElementDestroyed, let link = element as? InlineLink else { return }
       #expect(!link.isAccessibilityElement())
       #expect(tree?.element(id: 1)?.state.links.first !== link)
@@ -235,9 +237,13 @@ struct AccessibilityTests {
     }
     tree.apply(try snapshot(paragraph))
     let first = try #require(tree.element(id: 1)?.state.links.first)
-    tree.apply(try snapshot(paragraph, seq: 2))
-    #expect(removed.isEmpty)
-    tree.apply(try snapshot(paragraph.replacingOccurrences(of: "help", with: "more"), seq: 3))
+    layoutChanged = false
+    let edited = paragraph.replacingOccurrences(of: "Read", with: "Show")
+    tree.apply(try snapshot(edited, seq: 2))
+    #expect(removed.isEmpty && !layoutChanged)
+    let replaced = edited.replacingOccurrences(of: "Show help", with: "Show more")
+    tree.apply(try snapshot(replaced, seq: 3))
+    #expect(layoutChanged)
     let second = try #require(tree.element(id: 1)?.state.links.first)
     #expect(removed.count == 1 && removed.first === first)
     tree.apply(try snapshot("", roots: [], seq: 4))
@@ -402,6 +408,12 @@ struct AccessibilityTests {
       """
     tree.apply(try snapshot(field))
     let element = try #require(tree.roots.first as? AndroidElement)
+    let rotor = try #require(element.accessibilityCustomRotors().first)
+    #expect(rotor.type == .textField)
+    let search = NSAccessibilityCustomRotor.SearchParameters()
+    search.searchDirection = .next
+    search.filterString = "Query"
+    #expect(element.rotor(rotor, resultFor: search)?.targetElement === element)
     posts = []
     var requests: [ElementAction] = []
     tree.send = { requests.append($0) }
@@ -429,11 +441,30 @@ struct AccessibilityTests {
     #expect(posts.contains(.titleChanged))
     #expect(posts.contains(.focusedUIElementChanged))
     #expect(!posts.contains(.layoutChanged))
+    #expect(element.rotor(rotor, resultFor: search) == nil)
+    search.filterString = "Search"
+    let renamed = try #require(element.rotor(rotor, resultFor: search))
+    #expect(renamed.targetElement === element)
+    #expect(renamed.customLabel == "Search")
     posts = []
     tree.apply(try snapshot(field))
     tree.apply(try snapshot(changed, focus: 1, seq: 3))
     #expect(posts.isEmpty)
-    tree.apply(try snapshot("", roots: [], seq: 4))
+
+    let typed = """
+      {"id":1,"role":"textField","bounds":[0,0,100,90],"children":[],"links":[],
+       "label":"Search","value":"📖a","selection":[3,3],"actions":["setText","setSelection"]}
+      """
+    tree.apply(try snapshot(typed, focus: 1, seq: 4))
+    #expect(posts == [.valueChanged, .selectedTextChanged])
+    posts = []
+    let relabeled = typed.replacingOccurrences(of: "Search", with: "Find")
+    tree.apply(try snapshot(relabeled, focus: 1, seq: 5))
+    #expect(posts == [.titleChanged])
+    search.filterString = "Find"
+    #expect(element.rotor(rotor, resultFor: search)?.targetElement === element)
+    posts = []
+    tree.apply(try snapshot("", roots: [], seq: 6))
     #expect(posts.contains(.uiElementDestroyed))
     #expect(posts.contains(.layoutChanged))
     #expect(tree.focusedElement == nil)
@@ -1003,11 +1034,15 @@ struct AccessibilityTests {
     #expect(window.rotor(rotor, resultFor: search) == nil)
 
     search.currentItem = nil
+    var layoutChanged = false
+    tree.post = { _, name in if name == .layoutChanged { layoutChanged = true } }
     tree.apply(try snapshot(nodes("Not found"), roots: [1, 3], seq: 2))
+    #expect(!layoutChanged)
     let updated = try #require(window.rotor(rotor, resultFor: search))
     #expect(updated.targetElement === field)
     #expect(updated.customLabel == "Postal code, Not found")
     tree.apply(try snapshot(nodes(""), roots: [1, 3], seq: 3))
+    #expect(layoutChanged)
     #expect(window.accessibilityCustomRotors().map(\.type) == [.textField])
     #expect(window.rotor(rotor, resultFor: search) == nil)
     #expect(tree.element(id: 3)?.accessibilityCustomRotors().map(\.type) == [.custom, .textField])
