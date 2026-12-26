@@ -109,11 +109,18 @@ final class RecordSocket: Sendable {
   }
 
   /// Queues a record without waiting. The descriptor stays open until it is sent.
-  /// Throws the reason if the connection has ended.
-  func send(_ bytes: [UInt8], passing passed: OwnedDescriptor? = nil) throws(EngineError) {
+  /// Throws the reason if the connection has ended. Otherwise `onSent` runs once
+  /// the record no longer waits here.
+  func send(
+    _ bytes: [UInt8], passing passed: OwnedDescriptor? = nil,
+    onSent: (@Sendable () -> Void)? = nil
+  ) throws(EngineError) {
     try end.withLock { end throws(EngineError) in
       if let end { throw end }
-      writes.async { self.write(bytes, passing: passed) }
+      writes.async {
+        self.write(bytes, passing: passed)
+        onSent?()
+      }
     }
   }
 
