@@ -54,6 +54,7 @@ public struct InstanceRecord: Codable, Equatable, Sendable {
   /// Saved before launching the engine. Only confirmation of these exact
   /// previous disks proves that the return finished.
   struct ReturnIntent: Codable, Equatable, Sendable {
+    let current: InstanceState.Disks?
     let previous: InstanceState.Disks
     let identity: String?
     let automatic: Bool
@@ -120,7 +121,10 @@ public struct InstanceRecord: Codable, Equatable, Sendable {
       release = find(state.current)
       waiting = nil
     case .pending:
-      returning = nil
+      // The engine may still be switching disks after the app relaunched.
+      if returning?.current != state.current || returning?.previous != state.previous {
+        returning = nil
+      }
       returnNotice = nil
       release = find(state.previous)
       waiting = find(state.current, pending: true)

@@ -162,6 +162,15 @@ struct InstanceEngineTests {
     other.follow(try InstanceState(line: InstanceStateTests.confirmed(2, label: InstanceStateTests.other)))
     #expect(other.returning == nil && other.wentBack == nil && other.returnNotice == nil)
 
+    // A new app can read the old state before the engine has switched disks.
+    try FileManager.default.removeItem(at: folder.appending(path: "interrupted"))
+    let pending = try tools.snapshot(of: id)
+    #expect(pending.record.returning == interrupted.returning)
+    #expect(pending.record.wentBack == nil && pending.record.returnNotice == nil)
+    var replaced = interrupted
+    replaced.follow(try InstanceState(line: InstanceStateTests.pending(attempts: 0, label: "different")))
+    #expect(replaced.returning == nil)
+
     try Data().write(to: folder.appending(path: "done"))
     let recovered = try tools.snapshot(of: id)
     let notice = try #require(recovered.record.returnNotice)

@@ -74,7 +74,7 @@ public struct InstanceTools: Sendable {
 
   func snapshot(
     of id: UUID, known: [InstanceRecord.Release] = [], holding lock: InstanceLock?,
-    requiresDisks: Bool = false
+    requiresDisks: Bool = false, revertFinished: Bool = false
   ) throws -> InstanceSnapshot {
     guard features.contains(EngineWord.instanceState) else {
       throw PlayerError(InstanceText.engineTooOld)
@@ -87,20 +87,25 @@ public struct InstanceTools: Sendable {
       throw PlayerError(InstanceText.noDisks, damagedInstance: folder)
     }
     if InstanceText.cannotStart(state.kind) == nil {
-      record.follow(state, known: known)
+      func reconcile(_ record: inout InstanceRecord) {
+        record.follow(state, known: known)
+        if revertFinished && state.kind == .pending { record.returning = nil }
+      }
+      reconcile(&record)
       if !opened.saved || record != opened.record {
         // A passive read can see the old state after an updater has recorded
         // the new release. Recheck under the lock before saving any change.
         if let lock {
           try lock.whileHeld {
             if opened.saved {
-              record = try InstanceRecord.update(in: folder) { $0.follow(state, known: known) } ?? record
+              record = try InstanceRecord.update(in: folder, reconcile) ?? record
             } else {
               try record.write(in: folder)
             }
           }
         } else if let writer = try? InstanceLock(folder: folder) {
-          return try snapshot(of: id, known: known, holding: writer, requiresDisks: requiresDisks)
+          return try snapshot(
+            of: id, known: known, holding: writer, requiresDisks: requiresDisks, revertFinished: revertFinished)
         }
       }
     }
@@ -219,7 +224,8 @@ public struct InstanceTools: Sendable {
         try Task.checkCancellation()
         guard try InstanceRecord.update(in: folder, { record in
           record.returning = .init(
-            previous: previous, identity: before.state.current?.label, automatic: automatic,
+            current: before.state.current, previous: previous, identity: before.state.current?.label,
+            automatic: automatic,
             date: .now, id: UUID())
         }) != nil else {
           throw PlayerError("Emulatte couldn't find this Android instance. Check its folder and try again.")
@@ -230,10 +236,10 @@ public struct InstanceTools: Sendable {
           ifUnstarted: automatic ? current : nil)
       }
     } catch {
-      _ = try? snapshot(of: id, holding: lock)
+      _ = try? snapshot(of: id, holding: lock, revertFinished: true)
       throw error
     }
-    let after = try snapshot(of: id, holding: lock)
+    let after = try snapshot(of: id, holding: lock, revertFinished: true)
     if refusal?.confirmsRevertRefusal == true, after.state.kind == .pending,
       after.state.current == before.state.current,
       after.state.previous == before.state.previous
