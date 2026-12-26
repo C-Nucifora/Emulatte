@@ -73,10 +73,11 @@ public struct RuntimeGates: Sendable {
   /// The engine can change between starts. Only reuse the image's answer.
   static func bootOptions(
     for instance: UUID, engine: Set<String>, cameraAuthorized: Bool,
+    imageIdentity: String? = nil, pending: Bool = false,
     store: InstanceStore = InstanceStore(), output: OutputPreferences = .standard
   ) -> (camera: EngineCamera?, arguments: [String]) {
     let saved = InstanceFeatures.load(instance, store: store)
-    let gates = Self(engine: engine, image: saved.image)
+    let gates = Self(engine: engine, image: saved.cachedImage(for: imageIdentity, pending: pending))
     let camera = gates.camera
       ? CameraSettings.load(instance, store: store).bootCamera(authorized: cameraAuthorized)
       : nil

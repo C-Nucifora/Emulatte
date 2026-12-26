@@ -65,7 +65,7 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
 
   private static func read(_ key: String, in defaults: UserDefaults) -> SavedRecord<Self> {
     .json(key, defaults: defaults,
-          message: "Emulatte reset processors, memory, storage and display to their defaults. Check them in Runtime before starting Android.",
+          message: "Emulatte reset the connection, processors, memory, storage, display, engine, images, public key and graphics. Your Android instances are still there. In Android Runtime, choose your instance again and check the settings before starting Android.",
           bytes: RecordFile.small)
   }
 
@@ -369,7 +369,8 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
       throw error
     }
     let options = RuntimeGates.bootOptions(
-      for: selected.id, engine: features, cameraAuthorized: cameraAuthorized)
+      for: selected.id, engine: features, cameraAuthorized: cameraAuthorized,
+      imageIdentity: snapshot.imageIdentity, pending: snapshot.state.kind == .pending)
     process.arguments = arguments + options.arguments
     process.standardInput = FileHandle.nullDevice
     return RuntimePlan(

@@ -27,6 +27,23 @@ struct RuntimeGatesTests {
     #expect(unknown.localNetworkMessage(allowed: false).contains("couldn’t check"))
   }
 
+  @Test func bootUsesOnlyThisImagesFeatures() throws {
+    try withInstance { id, store in
+      var saved = InstanceFeatures()
+      saved.image = image
+      saved.returnFreeMemory = true
+      saved.imageIdentity = "previous"
+      try saved.save(id, store: store)
+      func arguments(_ identity: String) -> [String] {
+        RuntimeGates.bootOptions(
+          for: id, engine: engine, cameraAuthorized: true, imageIdentity: identity,
+          pending: true, store: store).arguments
+      }
+      #expect(arguments("previous").contains("--return-free-memory"))
+      #expect(arguments("new").isEmpty)
+    }
+  }
+
   @Test func instanceKeepsItsOwnImageReportAndPreference() throws {
     try withInstance { instance, store in try keepsItsOwn(instance, store) }
   }
