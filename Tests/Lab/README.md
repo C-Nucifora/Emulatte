@@ -419,7 +419,11 @@ python3 -B "$SOURCE/Tests/Acceptance/lab.py" --runtime "$RUNTIME" --adb "$SERIAL
   It checks the keyguard before and after a new watch and a harmless action
   on a nonexistent node. Expect `sharing: paused` on swipe-enabled images
   and `sharing: allowed` on the stock image because of the documented
-  first-boot exception. The runner dismisses the screen even on failure.
+  first-boot exception. A successful show request does not guarantee a
+  visible keyguard. On timeout the runner reports the last state, whether
+  the show call returned and Android's lock screen disabled setting. A
+  hidden keyguard leaves sharing untested. The runner dismisses the
+  screen even on failure.
 - **install-locked** starts with a clean guest, sets a temporary PIN and
   locks Android. The install header must return `locked` without creating
   a session, opening a question or installing the probe.

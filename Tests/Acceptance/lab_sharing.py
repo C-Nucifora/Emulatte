@@ -56,11 +56,18 @@ def swipe(cases):
     def helper(action):
         return adb(args, *swipe_command(match[1], action))
 
+    shown = False
+
     def wait_for(expected):
         deadline = time.monotonic() + args.timeout
-        while helper("state") != expected:
+        while (last := helper("state")) != expected:
+            require(last in ("hidden", "swipe"), "Unknown keyguard state")
             if time.monotonic() >= deadline:
-                raise TimeoutError("Android did not report keyguard state " + expected)
+                disabled = adb(args, "shell", "locksettings", "get-disabled", "--user", "0")
+                if disabled not in ("true", "false"):
+                    disabled = "unknown"
+                raise TimeoutError(f"Waiting for keyguard {expected}, last={last} "
+                                   f"show={shown} disabled={disabled}")
             time.sleep(0.1)
 
     cases.launch("blank")
@@ -70,6 +77,7 @@ def swipe(cases):
         wait_for("hidden")
         try:
             helper("show")
+            shown = True
             wait_for("swipe")
             # Open a fresh watch after the transition to exclude buffered pre-lock snapshots.
             pair = watch(stack, guest, args.display, grant)
