@@ -367,6 +367,7 @@ struct LibraryView: View {
     .focusable(true, interactions: .edit)
     .focused($focusedApp, equals: app.id)
     .simultaneousGesture(TapGesture(count: 2).onEnded { model.launch(app) })
+    .accessibilityIdentifier(selected ? "selected-app" : "app")
     .accessibilityAddTraits(selected ? .isSelected : [])
     .accessibilityAction(.default) { model.launch(app) }
     .help(details(app))

@@ -249,13 +249,13 @@ case "hid":
       else { fail("Cannot place the caret in the control label") }
     }
     print(attribute(field, kAXValueAttribute) as? String ?? "")
-  case "focused-button", "button-point":
+  case "selected-app", "button-point":
     let pid = pid_t(args[3])!
     guard NSRunningApplication(processIdentifier: pid)?.isActive == true,
       let button = find(appWindows(pid), matching: { buttonLabels($0)?.contains(args[4]) == true })
     else { exit(0) }
-    if args[2] == "focused-button" {
-      if attribute(button, kAXFocusedAttribute) as? Bool == true { print(args[4]) }
+    if args[2] == "selected-app" {
+      if attribute(button, kAXIdentifierAttribute) as? String == "selected-app" { print(args[4]) }
       exit(0)
     }
     guard let origin = attribute(button, kAXPositionAttribute),
