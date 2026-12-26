@@ -280,22 +280,29 @@ struct LibraryView: View {
           max(1, Int((geometry.size.width + gap) / (minimum + gap)))
         } action: { columns = $0 }
         .padding(24)
-        .onMoveCommand { direction in
-          guard let focusedApp else { return }
+        .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow]) { key in
+          guard let id = model.appManagement.selectedID else { return .ignored }
           let step: AppGridNavigation.Direction
-          switch direction {
-          case .left: step = layoutDirection == .leftToRight ? .left : .right
-          case .right: step = layoutDirection == .leftToRight ? .right : .left
-          case .up: step = .up
-          case .down: step = .down
-          @unknown default: return
+          switch key.key {
+          case .leftArrow: step = layoutDirection == .leftToRight ? .left : .right
+          case .rightArrow: step = layoutDirection == .leftToRight ? .right : .left
+          case .upArrow: step = .up
+          case .downArrow: step = .down
+          default: return .ignored
           }
           let sections = groups.isEmpty ? [results.map(\.id)] : groups.map { $0.items.map(\.id) }
           let grid = AppGridNavigation(sections: sections, columns: columns)
-          if let next = grid.neighbor(of: focusedApp, toward: step) {
+          if let next = grid.neighbor(of: id, toward: step) {
             scroll.scrollTo(next)
-            self.focusedApp = next
+            selectApp(next)
           }
+          return .handled
+        }
+        .onKeyPress(.return) {
+          guard let app = results.first(where: { $0.id == model.appManagement.selectedID })
+          else { return .ignored }
+          model.launch(app)
+          return .handled
         }
       }
     }
@@ -305,7 +312,9 @@ struct LibraryView: View {
       }
     }
     .onChange(of: focusedApp) {
-      if let focusedApp { model.appManagement.selectedID = focusedApp }
+      if let focusedApp, focusedApp != model.appManagement.selectedID {
+        model.appManagement.selectedID = focusedApp
+      }
     }
     .overlay { if results.isEmpty { ContentUnavailableView.search(text: search) } }
     .searchable(text: $search, prompt: "Search apps")
@@ -318,11 +327,16 @@ struct LibraryView: View {
     }
   }
 
+  // The next key can arrive before SwiftUI has moved focus to the new tile.
+  private func selectApp(_ id: String) {
+    model.appManagement.selectedID = id
+    focusedApp = id
+  }
+
   private func tile(_ app: GuestApp, showsPackage: Bool) -> some View {
     let selected = model.appManagement.selectedID == app.id
     return Button {
-      model.appManagement.selectedID = app.id
-      focusedApp = app.id
+      selectApp(app.id)
     } label: {
       VStack(spacing: 4) {
         ZStack {
@@ -353,10 +367,6 @@ struct LibraryView: View {
     .focusable(true, interactions: .edit)
     .focused($focusedApp, equals: app.id)
     .simultaneousGesture(TapGesture(count: 2).onEnded { model.launch(app) })
-    .onKeyPress(.return) {
-      model.launch(app)
-      return .handled
-    }
     .accessibilityAddTraits(selected ? .isSelected : [])
     .accessibilityAction(.default) { model.launch(app) }
     .help(details(app))
