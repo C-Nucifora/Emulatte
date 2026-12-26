@@ -104,6 +104,12 @@ Select an installed app and choose **File > Uninstall…**. Check that the confi
 
 Each launcher gets an ad hoc signature for this Mac and one of 15 app displays. Closing a window releases its display. Android may keep the app alive.
 
+Choose **Window > Rotate** to switch between portrait and landscape. The app
+lays out its content for the new size. Android can turn the window back if
+the app requires one orientation. **Lock Aspect Ratio** turns with the window.
+Rotate is unavailable in full screen, in Split View, during a resize or when
+the content is square.
+
 Choose **Window > Always on Top** to keep an Android app above ordinary windows.
 The launcher remembers the choice for that app. Full screen and Split View
 suspend it until the window returns to the desktop.
