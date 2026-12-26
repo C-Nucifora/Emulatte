@@ -2,23 +2,31 @@ package org.local.emulatte.guest;
 
 import java.nio.ByteBuffer;
 
+import static org.local.emulatte.guest.CaptureSession.Probe;
+
 /** Capture invariants independent of the Android display stack. */
 final class CaptureSessionTest {
     public static void main(String[] args) throws RequestException {
         refused("refused", () -> CaptureSession.open(0, 0, 100));
         refused("refused", () -> CaptureSession.open(1L << 32, 0, 100));
         refused("refused", () -> CaptureSession.open(1, 0, 0));
+        refused("refused", () -> CaptureSession.open(1, 0, 3_600_001));
+        try (CaptureSession other = CaptureSession.open(2, 10, 50)) {
+            check(other.remaining(59, SharingState.ALLOWED) == 1);
+            refused("unavailable", () -> other.remaining(60, SharingState.ALLOWED));
+            refused("unavailable", () -> other.observe(panel(0), 16));
+        }
         String old;
-        try (CaptureSession first = CaptureSession.open(1, 10, 10_000);
-                CaptureSession other = CaptureSession.open(2, 10, 50)) {
+        try (CaptureSession first = CaptureSession.open(1, 10, 3_600_000)) {
             old = first.token;
             refused("busy", () -> CaptureSession.open(1, 10, 100));
             refused("locked", () -> first.remaining(20, SharingState.LOCKED));
             refused("unavailable", () -> first.remaining(20, SharingState.UNAVAILABLE));
             refused("unavailable", () -> first.remaining(5_010, SharingState.ALLOWED));
-            check(other.remaining(59, SharingState.ALLOWED) == 1);
-            refused("unavailable", () -> other.remaining(60, SharingState.ALLOWED));
-            CaptureSession.stop(1, other.token);
+            refused("busy", () -> CaptureSession.open(2, 10, 50));
+            check(first.observe(marked(), 16) == Probe.SENSITIVE);
+            refused("unavailable", () -> first.observe(panel(0), 16));
+            CaptureSession.stop(2, old);
             check(first.remaining(20, SharingState.ALLOWED) == 100);
             CaptureSession.stop(1, old);
             refused("unavailable", () -> first.remaining(21, SharingState.ALLOWED));
@@ -40,20 +48,27 @@ final class CaptureSessionTest {
     private static void proof(CaptureSession session) throws RequestException {
         ByteBuffer blank = ByteBuffer.allocate(16 * 16 * 4);
         ByteBuffer hidden = panel(0);
-        check(!session.observe(blank, 16));
-        check(!session.observe(hidden, 16)); // No visible control yet.
+        check(session.observe(blank, 16) == Probe.INITIAL);
+        check(session.observe(panel(0xffff00), 16) == Probe.INITIAL);
         refused("unavailable", session::start);
-        check(session.observe(panel(0xffff00), 16));
-        check(!session.observe(panel(0xffff00), 16));
-        check(!session.observe(blank, 16));
-        check(!session.observe(panel(1), 16));
+        check(session.observe(marked(), 16) == Probe.SENSITIVE);
+        check(session.observe(marked(), 16) == Probe.SENSITIVE); // queued old draw
+        check(session.observe(panel(0xffff00), 16) == Probe.MIRROR);
+        check(session.observe(blank, 16) == Probe.MIRROR);
+        check(session.observe(panel(1), 16) == Probe.MIRROR);
         hidden.put((8 * 16 + 5) * 4, (byte) 1); // One visible red pixel.
-        check(!session.observe(hidden, 16));
+        check(session.observe(hidden, 16) == Probe.MIRROR);
         refused("unavailable", session::start);
         check(!session.started());
         session.observe(panel(0), 16);
         session.start();
         check(session.started());
+    }
+
+    private static ByteBuffer marked() {
+        ByteBuffer data = panel(0xffff00);
+        for (int y = 4; y < 12; y++) data.putInt((y * 16 + 4) * 4, 0x0000ffff);
+        return data;
     }
 
     private static ByteBuffer panel(int colour) {

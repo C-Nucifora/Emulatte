@@ -256,6 +256,10 @@ class ProtectedContentTests(unittest.TestCase):
         probe = (guest / "CaptureProbe.java").read_text()
         self.assertIn("panel.setContentSensitivity(View.CONTENT_SENSITIVITY_SENSITIVE)", probe)
         self.assertNotIn("LayoutParams.FLAG_SECURE", probe)
+        self.assertIn("!Build.IS_DEBUGGABLE", mirror)
+        self.assertIn('"emulatte_lab_capture", 0) != 1', mirror)
+        self.assertIn("case MIRROR -> mCreateMirror.check()", probe)
+        self.assertLess(probe.index("panel.setContentSensitivity"), probe.index("marker.setVisibility"))
 
     def test_only_the_guest_can_request_a_nonsecure_mirror(self):
         for manifest in GUEST.rglob("AndroidManifest.xml"):
