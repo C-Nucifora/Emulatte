@@ -57,7 +57,8 @@ final class A11yEditor {
         // A WebView or button may have focus before the input connection catches up.
         boolean exact = mDisplay == display && focused == 1 && inputs.size() == 1;
         for (A11yNode field : exact ? inputs : fields) {
-            if (state == State.PASSWORD || (field.focused && !field.webRole.isEmpty())) {
+            if (state == State.PASSWORD
+                    || (!field.webRole.isEmpty() && (inputs.isEmpty() || field.focused))) {
                 field.editorMasked = true;
             }
         }
