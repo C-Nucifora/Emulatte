@@ -94,7 +94,7 @@ The engine answers every record with 16 bytes on the same channel.
 | Offset | Size | Field | Values |
 | --- | --- | --- | --- |
 | 0 | 1 | Version | 1 |
-| 1 | 1 | Result | 0 accepted, 1 unknown version, 2 bad kind, role or display, 3 wrong number of descriptors, 4 no resources, 5 this window has 32 guest connections open |
+| 1 | 1 | Result | 0 accepted, 1 unknown version, 2 bad kind, role or display, 3 wrong number or kind of descriptors, 4 no room, also when this window has 32 guest connections open |
 | 2 | 6 | Reserved | 0 |
 | 8 | 8 | ID | From the record |
 
@@ -102,6 +102,7 @@ The engine answers every record with 16 bytes on the same channel.
 - Set close-on-exec on every received descriptor at once. Close every descriptor of a refused record, including extra ones.
 - A stream can split a record. Read exactly 16 bytes for each record, and accept the descriptor with any part of it. Rights that arrive with more than one part count as more than one descriptor.
 - After results 1 to 3 the channel stays usable, because the length is fixed. A channel that ends inside a record counts as closed.
+- The first answer comes only after the engine has set up Android's devices. That can take long and is no failure. Never wait for an answer on the app's main thread.
 - The answer must not wait for the new connection to do anything. A slow window must not hold up the others.
 
 #### End a window
@@ -115,7 +116,7 @@ The manager can't close a window's connections itself. The engine has one end an
 3. Enforce [the roles](#roles) before a command runs. A refused command gets `error not allowed` and the connection stays open.
 4. For a guest connection, read the `CONNECT <port>` line as now, ignore its number and choose the port from the role. On a connection to port 5702, first write the display from the record as one unsigned byte, exactly once and before anything from the client. Never take that byte from the client. Port 5701 gets no such byte. If port 5702 can't be reached, end the connection. Never try 5701 instead.
 5. Ask Android to shut down over a guest connection made inside the process. `vsock.sock` will be gone.
-6. Allow 32 open guest connections for each window. Refuse the next one with result 5 and close its descriptor.
+6. Allow 32 open guest connections for each window. Refuse the next one with result 4 and close its descriptor.
 7. When the channel closes, close every passed connection first and then begin the existing shutdown.
 8. In a `harden` patch, remove both listeners from `avo-vmm` and refuse to start a guest without `--connections-stdin`. Remove the paths for connections that the guest starts, such as `vsock.sock_<port>`, after checking upstream for users. `avo-vmm-dev` keeps its named sockets.
 9. Add the word, the flag and the refusal to [contract.json](../../Tools/Engine/contract.json) and the engine guide.
@@ -130,7 +131,7 @@ A manager connection may use every command. A window connection may use these.
 | --- | --- |
 | `features` | Yes |
 | `stats` | Yes. The frame rate line reads it |
-| `subscribe none` | Yes. It carries surface offers and the pause state |
+| `subscribe none` | Yes. It carries surface offers, `paused` and `resumed` |
 | `subscribe <display>` | Its own display only |
 | `subscribe` with no word | No. It covers every display |
 | `display <display> ...` and `display <display> off` | Its own display only |
@@ -139,6 +140,8 @@ A manager connection may use every command. A window connection may use these.
 | `surface-enable`, `surface-accept`, `surface-fallback`, `surface-refresh`, `surface-release` | Its own display only |
 | `camera`, `cellular`, `location`, `microphone`, `network`, `pause`, `resume`, `shake`, `snapshot`, `swipe`, `tap`, `update-confirm` | No |
 | Any command added later | No, until this table says so |
+
+A window's event stream carries only `frames`, `frame` and `frames-off` for its own display, `surfaces` and `surface` for its own process, and `paused` and `resumed`. Events about the microphone, the camera, sound, the GPU, milestones and the disk are for the manager. An event added later stays out until it is listed here. The Window menu's sound commands go through the manager.
 
 `key` is the weak point. A launcher that is taken over can still type into whatever Android shows.
 
@@ -186,7 +189,7 @@ The answer is 16 bytes in the engine's answer format, with the connected descrip
 
 | Result | Meaning |
 | --- | --- |
-| 0 to 5 | As from the engine |
+| 0 to 4 | As from the engine |
 | 16 | Android is not ready |
 | 17 | Android is locked |
 | 18 | Android no longer lists the app |
@@ -196,6 +199,7 @@ The answer is 16 bytes in the engine's answer format, with the connected descrip
 
 - **The launcher never names a panel, an app or a role.** The manager reads the package and activity from the bundle it verified. It finds the panel by looking at the leases ([SessionRecord.swift](../../Shared/PlayerCore/SessionRecord.swift)): the one that is locked and names this session and this process.
 - Kinds 3 to 8 need a fixed panel. The manager checks the lease again for each.
+- The client sends `CONNECT`, waits for `OK`, and only then sends its request. On port 5702 the guest's five seconds have begun by then.
 - The guest answers one request on each connection. A launcher asks for a fresh connection for every request and never keeps one for later.
 - To launch, the manager first resolves the panel to Android's current display ID over its own connection. A refusal because Android is locked is result 17, so the launcher can ask for the unlock as today.
 
@@ -276,6 +280,9 @@ Everything else is refused there, including `list`, `launch`, `content.offer`, `
 | --- | --- | --- | --- | --- |
 | Time for the panel byte and the first request on port 5702 | 5 seconds in total | Guest | A connection that says nothing must not hold a thread | Nothing. The Mac writes both at once |
 | Open guest connections for each window | 32 | Engine | A window that is taken over must not use up the guest's threads. A window normally holds three long ones | An error for that request. The window stays |
+| Open passed connections in all | The smaller of an eighth of the engine's file limit and a quarter of the Mac's thread limit | Engine | Android's disks and network need files too | An error for that request. It must allow 15 windows, so the engine first raises its own file limit. An app opened from the Finder starts with 256 |
+| One command line from a window | 64 KiB | Engine | A window must not fill the engine's memory | The connection closes and the window reconnects |
+| The `CONNECT` line | 256 bytes within 10 seconds | Engine | Same | An error for that request |
 
 ## Tests and tools
 
