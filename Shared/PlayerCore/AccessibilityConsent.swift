@@ -87,7 +87,7 @@ package final class AccessibilityConsent {
   }
 
   /// Withdraw stored allowances for one managed instance. Stop any live session separately.
-  package static func withdraw(managedInstance: UUID, defaults: UserDefaults = .standard) {
+  nonisolated package static func withdraw(managedInstance: UUID, defaults: UserDefaults = .standard) {
     for choice in Choice.related(to: managedInstance, in: defaults) {
       choice.withdraw(in: defaults, as: "denied")
     }

@@ -165,7 +165,11 @@ public enum InstanceText {
   }
 
   static func adoption(entry: InstanceEntry, state: InstanceState, folders: [String]) -> String {
-    var lines = [recovery(.replaced), "", entry.folder.path]
+    var lines = [
+      recovery(.replaced),
+      "Using these disks turns off accessibility sharing for this instance. You can allow it again in Emulatte Settings.",
+      "", entry.folder.path,
+    ]
     if let release = entry.record?.release {
       lines.append("Current version · Android \(isolatedName(release.version))")
     } else {
