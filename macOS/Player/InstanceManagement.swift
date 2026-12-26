@@ -18,11 +18,15 @@ extension LibraryModel {
     let alert = NSAlert()
     alert.messageText = "Rename \(name)?"
     let field = NSTextField(string: entry.name)
+    field.cell?.usesSingleLineMode = true
+    field.cell?.isScrollable = true
     field.sizeToFit()
     field.setAccessibilityLabel("Android instance name")
     field.setAccessibilityIdentifier("android-instance-name")
     alert.accessoryView = field
     alert.addActions(primary: "Rename")
+    // Size the field for the short label, then let the full name scroll.
+    field.stringValue = entry.editableName
     alert.window.initialFirstResponder = field
     guard alert.runModal() == .alertFirstButtonReturn else { return nil }
     return field.stringValue
