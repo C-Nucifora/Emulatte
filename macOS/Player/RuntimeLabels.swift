@@ -4,6 +4,12 @@ import PlayerCore
 extension RuntimeLabels {
   static let current = RuntimeLabels(development: SystemSignatures().isDevelopmentBuild)
 
+  static func number(_ value: Int) -> String { String(value) }
+
+  static func footprint(_ bytes: UInt64) -> String {
+    "Android using \(number(Int(bytes >> 20))) \(memoryUnit)"
+  }
+
   var graphicsFailure: String {
     "Android graphics stopped working. Click \(Self.software) next to \(graphics) in \(Self.page)."
   }
