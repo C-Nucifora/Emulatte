@@ -634,6 +634,39 @@ struct AccessibilityTests {
     for name in setters { #expect(item.isAccessibilitySelectorAllowed(NSSelectorFromString(name))) }
   }
 
+  @Test func headingRotorTargetsTheControlInItsOwnWindow() throws {
+    let tree = makeTree()
+    tree.apply(try snapshot("""
+      {"id":1,"role":"window","bounds":[0,0,80,100],"children":[3,2]},
+      {"id":2,"role":"heading","bounds":[0,20,80,40],"children":[],"value":"Next"},
+      {"id":3,"role":"button","heading":true,"label":"Open","bounds":[0,0,80,20],
+       "children":[],"actions":["click"]},
+      {"id":4,"role":"heading","bounds":[0,0,80,20],"children":[],"value":"Other"}
+      """, roots: [1, 4]))
+    let window = try #require(tree.roots.first as? AndroidElement)
+    let button = try #require(window.state.children.first)
+    let rotor = try #require(window.accessibilityCustomRotors().first)
+    #expect(rotor.type == .heading)
+    #expect(rotor.itemSearchDelegate === window)
+    #expect(button.accessibilityCustomRotors().isEmpty)
+    #expect(button.accessibilityRole() == .button)
+    #expect(button.accessibilityPerformPress())
+    let search = NSAccessibilityCustomRotor.SearchParameters()
+    search.searchDirection = .next
+    search.filterString = ""
+    let first = try #require(window.rotor(rotor, resultFor: search))
+    #expect(first.targetElement === button)
+    #expect(first.customLabel == "Open")
+    search.currentItem = first
+    let second = try #require(window.rotor(rotor, resultFor: search))
+    #expect(second.customLabel == "Next")
+    search.currentItem = second
+    #expect(window.rotor(rotor, resultFor: search) == nil)
+    tree.clear()
+    search.currentItem = nil
+    #expect(window.rotor(rotor, resultFor: search) == nil)
+  }
+
   @Test func mapsTablesRangesAndState() throws {
     let tree = makeTree()
     tree.apply(

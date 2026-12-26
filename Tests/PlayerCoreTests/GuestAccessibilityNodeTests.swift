@@ -37,6 +37,9 @@ struct GuestAccessibilityNodeTests {
     #expect(old.paneTitle == nil)
     #expect(old.containerTitle == nil)
     #expect(old.truncated == nil)
+    var navigation = GuestAccessibilityNavigation()
+    navigation.append(old)
+    #expect(!navigation.hasHeadings)
   }
 
   @Test func keepsTruncationOutOfTheValueAndBlocksBothEdits() throws {
@@ -57,5 +60,28 @@ struct GuestAccessibilityNodeTests {
     let text = try node(#""role":"text","value":"Prefix","truncated":true"#)
     #expect(text.accessibilityHelp == "Some content was omitted.")
     #expect(!text.permits(.named("setSelection"), snapshotTruncated: false))
+  }
+
+  @Test func headingSearchKeepsReadingOrderAndStopsAtTheEnds() throws {
+    let json = """
+      {"seq":1,"roots":[1,2,3,4,5],"truncated":false,"nodes":[
+        {"id":1,"role":"heading","bounds":[0,0,80,20],"children":[],"value":"Inbox"},
+        {"id":2,"role":"group","bounds":[0,20,80,40],"children":[]},
+        {"id":3,"role":"button","bounds":[0,40,80,60],"children":[],"heading":true,"label":"Café"},
+        {"id":4,"role":"textField","bounds":[0,60,80,80],"children":[],"heading":true,"value":"Edit"},
+        {"id":5,"role":"textField","bounds":[0,80,80,100],"children":[],"heading":true,
+         "password":true,"label":"Secret","value":"••"}]}
+      """
+    let snapshot = try JSONDecoder().decode(GuestAccessibilitySnapshot.self, from: Data(json.utf8))
+    var navigation = GuestAccessibilityNavigation()
+    for node in snapshot.nodes { navigation.append(node) }
+    #expect(navigation.hasHeadings)
+    #expect(navigation.search(from: nil, backwards: false, filter: "")?.label == "Inbox")
+    #expect(navigation.search(from: 2, backwards: false, filter: "")?.id == 3)
+    #expect(navigation.search(from: nil, backwards: true, filter: "")?.label == "Café")
+    #expect(navigation.search(from: 3, backwards: true, filter: "")?.id == 1)
+    #expect(navigation.search(from: nil, backwards: false, filter: "CAF")?.id == 3)
+    #expect(navigation.search(from: 3, backwards: false, filter: "") == nil)
+    #expect(navigation.search(from: 100, backwards: false, filter: "") == nil)
   }
 }

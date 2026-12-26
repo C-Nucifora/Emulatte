@@ -86,7 +86,9 @@ struct CallbackResult<Value>: @unchecked Sendable {
   let value: Value
 }
 
-final class AndroidElement: NSAccessibilityElement {
+final class AndroidElement: NSAccessibilityElement, NSAccessibilityElementProtocol,
+  NSAccessibilityCustomRotorItemSearchDelegate
+{
   let state: ElementState
 
   @MainActor
@@ -116,6 +118,34 @@ final class AndroidElement: NSAccessibilityElement {
 
   override func accessibilitySelectedChildren() -> [Any]? {
     onMain(nil) { state in state.children.filter { $0.state.node?.selected == true } }
+  }
+
+  override func accessibilityCustomRotors() -> [NSAccessibilityCustomRotor] {
+    onMain([]) { state in
+      guard let owner = state.proxy, let navigation = state.tree?.navigation[state.id],
+        navigation.hasHeadings else { return [] }
+      return [NSAccessibilityCustomRotor(rotorType: .heading, itemSearchDelegate: owner)]
+    }
+  }
+
+  func rotor(
+    _ rotor: NSAccessibilityCustomRotor,
+    resultFor parameters: NSAccessibilityCustomRotor.SearchParameters
+  ) -> NSAccessibilityCustomRotor.ItemResult? {
+    guard Thread.isMainThread, rotor.type == .heading else { return nil }
+    let current = (parameters.currentItem?.targetElement as? AndroidElement)?.state
+    if parameters.currentItem != nil && current == nil { return nil }
+    let backwards = parameters.searchDirection == .previous
+    let filter = parameters.filterString
+    return onMain(nil) { state in
+      guard let tree = state.tree, let navigation = tree.navigation[state.id] else { return nil }
+      if let current, tree.element(id: current.id)?.state !== current { return nil }
+      guard let item = navigation.search(from: current?.id, backwards: backwards, filter: filter),
+        let target = tree.element(id: item.id) else { return nil }
+      let result = NSAccessibilityCustomRotor.ItemResult(targetElement: target)
+      result.customLabel = item.label
+      return result
+    }
   }
 
   override func accessibilityTabs() -> [Any]? {
