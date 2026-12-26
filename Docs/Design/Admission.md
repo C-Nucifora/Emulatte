@@ -75,7 +75,7 @@ A record is 16 bytes, sent with one `sendmsg`. A connection record carries exact
 | 1 | 1 | Kind | 1 control, 2 guest, 3 end a window |
 | 2 | 1 | Role | 1 manager, 2 window |
 | 3 | 1 | Display | See below |
-| 4 | 4 | Reserved | 0 |
+| 4 | 4 | Lease | For a window the number of its lease, from 1. For the manager 0 |
 | 8 | 8 | ID | Chosen by the manager, never 0 and never repeated in one run |
 
 The display is the physical panel number, which is also the number of the lease. Android's own display IDs can change and never go here.
@@ -89,12 +89,14 @@ The display is the physical panel number, which is also the number of the lease.
 
 Any other value is refused with result 2. There is no value for a window without a panel.
 
+The manager numbers the leases. One counter covers all panels in a run, and every new lease gets the next number. A record names the lease and not only the panel, because the engine otherwise can't tell a late request of the old window from one of the next window. The version of the format stays 1, because nothing that uses it has shipped.
+
 The engine answers every record with 16 bytes on the same channel.
 
 | Offset | Size | Field | Values |
 | --- | --- | --- | --- |
 | 0 | 1 | Version | 1 |
-| 1 | 1 | Result | 0 accepted, 1 unknown version, 2 bad kind, role or display, 3 wrong number or kind of descriptors, 4 no room, also when this window has 32 guest connections open |
+| 1 | 1 | Result | 0 accepted, 1 unknown version, 2 fields that don't go together, such as a window without a lease number, 3 wrong number or kind of descriptors, 4 no room, also when this window has 32 guest connections open, 5 the lease is over |
 | 2 | 6 | Reserved | 0 |
 | 8 | 8 | ID | From the record |
 
@@ -107,7 +109,9 @@ The engine answers every record with 16 bytes on the same channel.
 
 #### End a window
 
-The manager can't close a window's connections itself. The engine has one end and the launcher the other. On a record of kind 3 the engine closes every control and guest connection with that panel number, both ways, including the streams to Android. It refuses new ones for that panel from the moment it reads the record. It answers 0 once all of them have ended, and accepts the panel again after that. The answer is the same if there was nothing to close.
+The manager can't close a window's connections itself. The engine has one end and the launcher the other. A record of kind 3 names the panel and the lease. The engine closes every control and guest connection of that lease and of earlier ones of the panel, both ways, including the streams to Android. It answers 0 once all of them have ended, also if there was nothing to close. From then on it refuses a record with that lease or an earlier one with result 5.
+
+If the manager forgets the record, the first one with a higher lease number for that panel does the same.
 
 ### Engine
 
@@ -131,7 +135,7 @@ A manager connection may use every command. A window connection may use these.
 | --- | --- |
 | `features` | Yes |
 | `stats` | Yes. The frame rate line reads it |
-| `subscribe none` | Yes. It carries surface offers, `paused` and `resumed` |
+| `subscribe none` | Yes. It carries `paused` and `resumed`. Surface offers come on the stream for the display |
 | `subscribe <display>` | Its own display only |
 | `subscribe` with no word | No. It covers every display |
 | `display <display> ...` and `display <display> off` | Its own display only |
@@ -177,7 +181,7 @@ Every message from the launcher is 16 bytes. A file or a text follows the rules 
 | Kind | The launcher asks for | The manager |
 | --- | --- | --- |
 | 1 | The free panels | Checks over its own connection that Android lists the app, and answers with the occupied panels |
-| 2 | Its panel | Finds the lease that this process holds and fixes the panel for the life of the link |
+| 2 | Its panel | Finds the lease that this process holds, gives it the next lease number, and fixes both for the life of the link |
 | 3 | A control connection | Passes one with the window role and the fixed panel |
 | 4 | A guest connection | The same, for one request |
 | 5 | To open or reopen its app | Launches it on the panel |
@@ -189,7 +193,7 @@ The answer is 16 bytes in the engine's answer format, with the connected descrip
 
 | Result | Meaning |
 | --- | --- |
-| 0 to 4 | As from the engine |
+| 0 to 5 | As from the engine |
 | 16 | Android is not ready |
 | 17 | Android is locked |
 | 18 | Android no longer lists the app |
@@ -199,6 +203,7 @@ The answer is 16 bytes in the engine's answer format, with the connected descrip
 
 - **The launcher never names a panel, an app or a role.** The manager reads the package and activity from the bundle it verified. It finds the panel by looking at the leases ([SessionRecord.swift](../../Shared/PlayerCore/SessionRecord.swift)): the one that is locked and names this session and this process.
 - Kinds 3 to 8 need a fixed panel. The manager checks the lease again for each.
+- Every record for a link carries the number that kind 2 fixed. Never look up the panel's current number when passing a connection. A late request would then get the next window's lease.
 - The client sends `CONNECT`, waits for `OK`, and only then sends its request. On port 5702 the guest's five seconds have begun by then.
 - The guest answers one request on each connection. A launcher asks for a fresh connection for every request and never keeps one for later.
 - To launch, the manager first resolves the panel to Android's current display ID over its own connection. A refusal because Android is locked is result 17, so the launcher can ask for the unlock as today.
@@ -220,7 +225,7 @@ A path would be enough while the app is not sandboxed. A descriptor is as easy h
 A lease ends when the launcher closes its window, quits or crashes. The kernel frees the lock at once when a process ends, so another launcher can take the same number before anything is closed. The manager therefore does this in order:
 
 1. Refuse kinds 3 to 8 on the old link and stop its import.
-2. Send the record that ends the window and wait for the answer. That closes typing, the display watch, accessibility and every other connection of that panel.
+2. Send the record that ends the window, with the lease number of the link, and wait for the answer. That closes typing, the display watch, accessibility and every other connection of that panel.
 3. Unplug the panel if the launcher didn't.
 4. Only then answer kind 2 for that number on another link. Until then that launcher waits.
 
@@ -280,7 +285,7 @@ Everything else is refused there, including `list`, `launch`, `content.offer`, `
 | --- | --- | --- | --- | --- |
 | Time for the panel byte and the first request on port 5702 | 5 seconds in total | Guest | A connection that says nothing must not hold a thread | Nothing. The Mac writes both at once |
 | Open guest connections for each window | 32 | Engine | A window that is taken over must not use up the guest's threads. A window normally holds three long ones | An error for that request. The window stays |
-| Open passed connections in all | The smaller of an eighth of the engine's file limit and a quarter of the Mac's thread limit | Engine | Android's disks and network need files too | An error for that request. It must allow 15 windows, so the engine first raises its own file limit. An app opened from the Finder starts with 256 |
+| Open passed connections in all | The smaller of an eighth of the engine's file limit and a quarter of the Mac's thread limit | Engine | Android's disks and network need files too | An error for that request. It must allow 15 windows, so the engine first raises its own file limit. An app opened from the Finder starts with 256. The engine logs the result |
 | One command line from a window | 64 KiB | Engine | A window must not fill the engine's memory | The connection closes and the window reconnects |
 | The `CONNECT` line | 256 bytes within 10 seconds | Engine | Same | An error for that request |
 
@@ -303,7 +308,7 @@ Everything else is refused there, including `list`, `launch`, `content.offer`, `
 8. Surfaces work over passed descriptors, also after a launcher restarts.
 9. The launcher refuses an answer from a process that is not its manager.
 10. The engine's child processes and `codesign` do not inherit the channel or a passed descriptor.
-11. A launcher is killed and another takes the same panel at once. The new one gets no connection until the engine has ended the old ones. Text sent on the old typing connection reaches no app.
+11. A record that the manager was still preparing when its lease ended gets result 5. A launcher is killed and another takes the same panel at once. The new one gets no connection until the engine has ended the old ones. Text sent on the old typing connection reaches no app.
 12. A launcher can't open another app or activity, launch on another panel, or offer a file that the manager did not import in this drop.
 13. A drop of a FIFO, a folder, a deleted file and a file that changes during the import fails cleanly. Cancelling leaves the window usable.
 14. The 33rd guest connection of a window is refused, and the next window still gets one.
