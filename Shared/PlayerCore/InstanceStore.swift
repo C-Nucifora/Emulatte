@@ -429,12 +429,38 @@ public struct InstanceStore: Sendable {
     return target
   }
 
+  private func checkRemovalTarget(_ entry: InstanceEntry) throws {
+    if entry.instance != nil {
+      try check(entry)
+      return
+    }
+    let name = entry.folder.lastPathComponent
+    guard entry.canRemove, root.appending(path: name).path == entry.id, entry.stillPresent()
+    else { throw PlayerError(InstanceText.changedInstance) }
+  }
+
+  /// A live instance or a second copy can still use the same Mac preferences.
+  /// Check again under Manager.lock, even if the list looked empty earlier.
+  private func sharesPreferences(_ entry: InstanceEntry) throws -> Bool {
+    guard entry.setAside != nil else { return false }
+    let names = try FileManager.default.contentsOfDirectory(atPath: root.path)
+    for name in names where name != entry.folder.lastPathComponent {
+      guard InstanceFolderName(name)?.id == entry.originalID else { continue }
+      var info = stat()
+      guard lstat(root.appending(path: name).path, &info) == 0 else {
+        throw PlayerError(InstanceText.changedInstance)
+      }
+      if info.st_mode & S_IFMT == S_IFDIR { return true }
+    }
+    return false
+  }
+
   /// Check twice, before asking and again under both locks after confirmation.
   func checkRemoval(_ entry: InstanceEntry, state: InstanceState) throws {
-    try check(entry)
+    try checkRemovalTarget(entry)
     try entry.checkRemovalRecord()
     guard state.held != true else { throw Self.engineBusy }
-    if state.kind == .pending {
+    if state.kind == .pending, entry.setAside == nil {
       throw PlayerError("An Android update is waiting. Start Android to finish the update or go back to the previous version before removing this instance.")
     }
     if case .other = state.kind, let reason = InstanceText.cannotStart(state.kind) {
@@ -444,20 +470,26 @@ public struct InstanceStore: Sendable {
 
   @discardableResult
   func remove(
-    _ entry: InstanceEntry, state: () throws -> InstanceState, defaults: UserDefaults = .standard,
-    move: (URL) throws -> URL? = Self.trash
+    _ entry: InstanceEntry, state: () throws -> InstanceState, confirmed: InstanceState? = nil,
+    defaults: UserDefaults = .standard, move: (URL) throws -> URL? = Self.trash
   ) throws -> URL? {
-    let id = try check(entry)
-    let manager = try SessionLock(support: support, shared: true)
+    try checkRemovalTarget(entry)
+    // Serialize removals of dated copies so the last one clears preferences.
+    let manager = try SessionLock(support: support, shared: entry.setAside == nil)
     let lock = try InstanceLock(folder: entry.folder)
     defer { withExtendedLifetime((manager, lock)) {} }
-    try checkRemoval(entry, state: state())
+    let current = try state()
+    try checkRemoval(entry, state: current)
+    if entry.setAside != nil, current.kind == .pending, confirmed != current {
+      throw PlayerError(InstanceText.changedInstance)
+    }
     try Self.requireIdleEngine(in: entry.folder, forRemoval: true)
+    let shared = try sharesPreferences(entry)
     return try InstanceRecord.moveWithoutSettings(in: entry) { folder in
-      try InstancePreferences.forget(id, defaults: defaults)
+      if !shared { try InstancePreferences.forget(entry.originalID, defaults: defaults) }
       do {
         // Recheck after the preference write, immediately before the move.
-        try check(entry)
+        try checkRemovalTarget(entry)
         if entry.record == nil {
           let expected: InstanceRecord.FileState = entry.needsRecordSetAside ? .setAside : entry.recordFile
           guard InstanceRecord.FileState.inspect(folder) == expected else {
@@ -467,6 +499,7 @@ public struct InstanceStore: Sendable {
         try Self.requireIdleEngine(in: folder, forRemoval: true)
         return try move(folder)
       } catch {
+        if shared { throw error }
         throw PlayerError(
           "\(error.localizedDescription) Clipboard sharing, notifications, location and accessibility sharing are off. Match this Mac uses its defaults. Android sound is back at full volume and unmuted.")
       }

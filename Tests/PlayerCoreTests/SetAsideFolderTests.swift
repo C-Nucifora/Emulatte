@@ -55,4 +55,137 @@ struct SetAsideFolderTests {
       }
     }
   }
+
+  @Test func removingOneOfThreeCopiesKeepsTheLiveInstanceAndPreferences() throws {
+    try withStore { store, original in
+      let live = store.directory(original.id)
+      var camera = CameraSettings()
+      camera.enabled = true
+      try camera.save(original.id, store: store)
+      var features = InstanceFeatures()
+      features.allowLocalNetwork = true
+      try features.save(original.id, store: store)
+      let record = try store.record(of: original.id).record
+      let a = try copy(record, in: store, stamp: stamp)
+      let b = try copy(record, in: store, stamp: "2026-12-24 12.34.57")
+      let entries = store.entries()
+      let entry = try #require(entries.first { $0.folder == a })
+      let second = try #require(entries.first { $0.folder == b })
+      #expect(entry.managementName(in: entries) != second.managementName(in: entries))
+      let pending = try InstanceState(line: InstanceStateTests.pending(attempts: 0))
+      let liveEntry = try #require(entries.first { $0.instance == original.id })
+      #expect(throws: PlayerError.self) { try store.checkRemoval(liveEntry, state: pending) }
+      try store.checkRemoval(entry, state: pending)
+      let question = InstanceText.removal(kind: pending.kind, usage: nil, entry: entry)
+      #expect(question.contains("Both Android versions") && question.contains("waiting update"))
+      let suite = UUID().uuidString
+      let defaults = try #require(UserDefaults(suiteName: suite))
+      defer { defaults.removePersistentDomain(forName: suite) }
+      let key = InstancePreferences.clipboard
+      defaults.set([original.id.uuidString], forKey: key)
+      let trash = store.support.appending(path: "Trash")
+      #expect(throws: PlayerError.self) {
+        try store.remove(entry, state: { pending }, confirmed: .init(kind: .confirmed), defaults: defaults) { _ in
+          Issue.record("An update appeared after the question")
+          return nil
+        }
+      }
+      try store.remove(entry, state: {
+        #expect(throws: PlayerError.self) { try SessionLock(support: store.support, shared: true) }
+        #expect(throws: PlayerError.self) { try InstanceLock(folder: a) }
+        return pending
+      }, confirmed: pending, defaults: defaults) { target in
+        #expect(target == a)
+        try files.moveItem(at: target, to: trash)
+        return trash
+      }
+      #expect(defaults.stringArray(forKey: key) == [original.id.uuidString])
+      #expect(try store.record(of: original.id).record == record)
+      #expect(store.entries().first { $0.folder == b }?.record == record)
+      try files.moveItem(at: trash, to: a)
+      let restored = try #require(store.entries().first { $0.folder == a })
+      #expect(restored.instance == nil && restored.record?.settings.isEmpty == true)
+      try files.moveItem(at: live, to: store.support.appending(path: "live"))
+      try files.moveItem(at: a, to: live)
+      #expect(!CameraSettings.load(original.id, store: store).enabled)
+      #expect(!InstanceFeatures.load(original.id, store: store).allowLocalNetwork)
+    }
+  }
+
+  @Test func aLiveFolderAloneKeepsItsPreferencesWhenAnotherRecordCannotBeRead() throws {
+    try withStore { store, record in
+      let folder = try copy(record, in: store, stamp: stamp)
+      let foreign = InstanceRecord(name: "Another")
+      try foreign.write(in: folder)
+      let entry = try #require(store.entries().first { $0.folder == folder })
+      #expect(entry.record == nil && entry.needsRecordSetAside)
+      let suite = UUID().uuidString
+      let defaults = try #require(UserDefaults(suiteName: suite))
+      defer { defaults.removePersistentDomain(forName: suite) }
+      let key = InstancePreferences.notifications
+      defaults.set([record.id.uuidString], forKey: key)
+      let trash = store.support.appending(path: "Trash")
+      try store.remove(entry, state: { .init(kind: .none) }, defaults: defaults) { target in
+        try files.moveItem(at: target, to: trash)
+        return trash
+      }
+      #expect(defaults.stringArray(forKey: key) == [record.id.uuidString])
+      #expect(!files.fileExists(atPath: trash.appending(path: InstanceRecord.fileName).path))
+      #expect(files.fileExists(atPath: trash.appending(path: InstanceRecord.setAsideName).path))
+      #expect(try store.record(of: record.id).record == record)
+    }
+  }
+
+  @Test func onlyTheLastFolderClearsPreferences() throws {
+    try withStore { store, record in
+      _ = try store.setAside(store.directory(record.id), now: Date(timeIntervalSince1970: 1_800_000_000))
+      _ = try copy(record, in: store, stamp: stamp)
+      let suite = UUID().uuidString
+      let defaults = try #require(UserDefaults(suiteName: suite))
+      defer { defaults.removePersistentDomain(forName: suite) }
+      let permission = "accessibilitySharing.\(record.id).\(UUID())"
+      defaults.set("denied", forKey: permission)
+      let entries = store.entries()
+      try #require(entries.count == 2)
+      for (index, entry) in entries.enumerated() {
+        try store.remove(entry, state: { .init(kind: .confirmed) }, defaults: defaults) { folder in
+          let trash = store.support.appending(path: "Trash \(index)")
+          try files.moveItem(at: folder, to: trash)
+          return trash
+        }
+        #expect(defaults.string(forKey: permission) == (index == 0 ? "denied" : nil))
+      }
+    }
+  }
+
+  @Test func datedFolderMustStillBeTheSameAndUnlocked() throws {
+    try withStore { store, record in
+      let folder = try copy(record, in: store, stamp: stamp)
+      let entry = try #require(store.entries().first { $0.folder == folder })
+      let idle = InstanceState(kind: .confirmed)
+      try store.checkRemoval(entry, state: idle)
+      func attempt() throws {
+        try store.remove(entry, state: { idle }) { _ in
+          Issue.record("Moved a busy or replaced folder")
+          return nil
+        }
+      }
+      do {
+        let manager = try SessionLock(support: store.support)
+        defer { withExtendedLifetime(manager) {} }
+        #expect(throws: PlayerError.self) { try attempt() }
+      }
+      let lock = try InstanceLock(folder: folder)
+      #expect(throws: PlayerError.self) { try attempt() }
+      lock.unlock()
+      try files.moveItem(at: folder, to: store.support.appending(path: "original"))
+      _ = try copy(record, in: store, stamp: stamp)
+      #expect(throws: PlayerError.self) { try attempt() }
+      #expect(store.entries().first { $0.folder == folder }?.record == record)
+      try files.removeItem(at: folder)
+      try files.createSymbolicLink(at: folder, withDestinationURL: store.directory(record.id))
+      #expect(throws: PlayerError.self) { try attempt() }
+      #expect(store.entries().count == 1)
+    }
+  }
 }
