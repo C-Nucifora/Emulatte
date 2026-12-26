@@ -3,6 +3,13 @@ import Testing
 
 @testable import EngineClient
 
+extension WindowPanels {
+  /// Nil for any refusal.
+  fileprivate func take(_ display: Int, for link: Link) async -> WindowLease? {
+    try? await fix(display, for: link, within: .seconds(20))
+  }
+}
+
 @Suite("Window panels", .timeLimit(.minutes(1)))
 struct WindowPanelsTests {
   /// Holds every release until the test allows it.
@@ -23,10 +30,10 @@ struct WindowPanelsTests {
     let panels = WindowPanels<String>(release: engine.release)
     for link in ["a", "b", "old", "new", "one", "two", "later"] { await panels.add(link) }
     #expect(await panels.lease(of: "a") == nil)
-    #expect(await panels.fix(3, for: "a") == WindowLease(display: 3, number: 1))
-    #expect(await panels.fix(3, for: "a") == WindowLease(display: 3, number: 1))
-    #expect(await panels.fix(4, for: "a") == nil)
-    #expect(await panels.fix(4, for: "b") == WindowLease(display: 4, number: 2))
+    #expect(await panels.take(3, for: "a") == WindowLease(display: 3, number: 1))
+    #expect(await panels.take(3, for: "a") == WindowLease(display: 3, number: 1))
+    #expect(await panels.take(4, for: "a") == nil)
+    #expect(await panels.take(4, for: "b") == WindowLease(display: 4, number: 2))
     #expect(await panels.lease(of: "a") == WindowLease(display: 3, number: 1))
     #expect(engine.released.isEmpty)
   }
@@ -35,11 +42,11 @@ struct WindowPanelsTests {
     let engine = Engine()
     let panels = WindowPanels<String>(release: engine.release)
     for link in ["a", "b", "old", "new", "one", "two", "later"] { await panels.add(link) }
-    let old = try #require(await panels.fix(1, for: "old"))
+    let old = try #require(await panels.take(1, for: "old"))
     let got = Mutex(false)
     // The new launcher can ask before the manager hears that the old one is gone.
     let next = Task {
-      let lease = await panels.fix(1, for: "new")
+      let lease = await panels.take(1, for: "new")
       got.withLock { $0 = true }
       return lease
     }
@@ -59,9 +66,9 @@ struct WindowPanelsTests {
     engine.allow()
     let panels = WindowPanels<String>(release: engine.release)
     for link in ["a", "b", "old", "new", "one", "two", "later"] { await panels.add(link) }
-    _ = await panels.fix(1, for: "old")
-    async let one = panels.fix(1, for: "one")
-    async let two = panels.fix(1, for: "two")
+    _ = await panels.take(1, for: "old")
+    async let one = panels.take(1, for: "one")
+    async let two = panels.take(1, for: "two")
     let leases = [await one, await two].compactMap(\.self)
     #expect(Set(leases.map(\.number)).count == leases.count)
     let held = [await panels.lease(of: "one"), await panels.lease(of: "two")].compactMap(\.self)
@@ -73,13 +80,13 @@ struct WindowPanelsTests {
     let engine = Engine()
     let panels = WindowPanels<String>(release: engine.release)
     for link in ["a", "b", "old", "new", "one", "two", "later"] { await panels.add(link) }
-    _ = await panels.fix(1, for: "old")
-    let next = Task { await panels.fix(1, for: "new") }
+    _ = await panels.take(1, for: "old")
+    let next = Task { await panels.take(1, for: "new") }
     while engine.released.isEmpty { await Task.yield() }
     await panels.close("new")
     engine.allow()
     #expect(await next.value == nil)
-    #expect(await panels.fix(1, for: "later")?.display == 1)
+    #expect(await panels.take(1, for: "later")?.display == 1)
   }
 
   /// Android's answers, held until the test gives them.
@@ -101,14 +108,14 @@ struct WindowPanelsTests {
     }
   }
 
-  /// The reviewer's order: A looks up its display and closes, B gets the panel,
+  /// The reviewer's order: A looks up its display and closes, B wants the panel,
   /// and Android answers with B's display.
   @Test(arguments: [false, true])
   func aLateLookupNeverReachesTheNextWindow(isStuck: Bool) async throws {
-    let panels = WindowPanels<String>(workLimit: .milliseconds(50)) { _ in }
+    let panels = WindowPanels<String> { _ in }
     await panels.add("a")
     await panels.add("b")
-    #expect(await panels.fix(3, for: "a")?.number == 1)
+    #expect(await panels.take(3, for: "a")?.number == 1)
     let lookup = Lookup()
     let launched = Mutex<[Int]>([])
     let launch = Task {
@@ -117,15 +124,54 @@ struct WindowPanelsTests {
         then: { display in launched.withLock { $0.append(display) } })
     }
     while !lookup.started.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(1)) }
-    await panels.close("a")
-    #expect(await panels.fix(3, for: "b")?.number == 2)
+    let closing = Task { await panels.close("a") }
+    if isStuck {
+      while await panels.unavailable.isEmpty { try await Task.sleep(for: .milliseconds(1)) }
+      await #expect(throws: LinkRefusal.panelBusy) {
+        _ = try await panels.fix(3, for: "b", within: .milliseconds(50))
+      }
+    } else {
+      #expect(await panels.take(3, for: "b")?.number == 2)
+    }
     lookup.answer.finish(.success(98))
     await #expect(throws: (any Error).self) { try await launch.value }
+    await closing.value
     #expect(launched.withLock { $0 }.isEmpty)
-    // B's own launch still works.
+    // B's own launch works.
+    #expect(await panels.take(3, for: "b")?.number == 2)
     try await panels.run(
       for: "b", looking: { _ in 98 }, then: { display in launched.withLock { $0.append(display) } })
     #expect(launched.withLock { $0 } == [98])
+  }
+
+  /// Android has A's launch already. Nobody can call it back, so B waits for its
+  /// answer, however long that takes.
+  @Test func anActionThatHasBegunSettlesBeforeThePanelIsFree() async throws {
+    let events = Mutex<[String]>([])
+    let panels = WindowPanels<String> { _ in events.withLock { $0.append("released") } }
+    await panels.add("a")
+    await panels.add("b")
+    _ = await panels.take(3, for: "a")
+    let android = Lookup()
+    let launch = Task {
+      try await panels.run(for: "a", looking: { _ in 97 }) { _ in
+        _ = try await android.find()
+        #expect(!Task.isCancelled)
+        events.withLock { $0.append("a launched") }
+      }
+    }
+    while !android.started.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(1)) }
+    let closing = Task { await panels.close("a") }
+    while await panels.unavailable.isEmpty { try await Task.sleep(for: .milliseconds(1)) }
+    await #expect(throws: LinkRefusal.panelBusy) {
+      _ = try await panels.fix(3, for: "b", within: .milliseconds(50))
+    }
+    #expect(events.withLock { $0 }.isEmpty)
+    android.answer.finish(.success(0))
+    await closing.value
+    _ = try? await launch.value
+    #expect(await panels.take(3, for: "b")?.number == 2)
+    #expect(events.withLock { $0 } == ["a launched", "released"])
   }
 
   /// A delivery that has begun is stopped before the panel changes hands.
@@ -134,7 +180,7 @@ struct WindowPanelsTests {
     let panels = WindowPanels<String> { _ in events.withLock { $0.append("released") } }
     await panels.add("a")
     await panels.add("b")
-    _ = await panels.fix(3, for: "a")
+    _ = await panels.take(3, for: "a")
     let started = Mutex(false)
     let delivery = Task {
       try await panels.run(for: "a") { _ in
@@ -146,7 +192,7 @@ struct WindowPanelsTests {
       }
     }
     while !started.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(1)) }
-    #expect(await panels.fix(3, for: "b") != nil)
+    #expect(await panels.take(3, for: "b") != nil)
     #expect(events.withLock { $0 } == ["stopped", "released"])
     await #expect(throws: CancellationError.self) { try await delivery.value }
     await #expect(throws: LinkRefusal.noPanel) { try await panels.run(for: "a") { _ in } }
@@ -155,7 +201,7 @@ struct WindowPanelsTests {
   @Test func aCallerThatGivesUpStopsItsWork() async throws {
     let panels = WindowPanels<String> { _ in }
     await panels.add("a")
-    _ = await panels.fix(1, for: "a")
+    _ = await panels.take(1, for: "a")
     let work = Task { try await panels.run(for: "a") { _ in try await Task.sleep(for: .seconds(60)) } }
     work.cancel()
     await #expect(throws: CancellationError.self) { try await work.value }
@@ -164,12 +210,12 @@ struct WindowPanelsTests {
 
   @Test func aClosedLinkIsForgotten() async {
     let panels = WindowPanels<Int> { _ in }
-    #expect(await panels.fix(1, for: 0) == nil)
+    #expect(await panels.take(1, for: 0) == nil)
     for link in 1...100 {
       await panels.add(link)
-      #expect(await panels.fix(1, for: link)?.number == UInt32(link))
+      #expect(await panels.take(1, for: link)?.number == UInt32(link))
       await panels.close(link)
-      #expect(await panels.fix(1, for: link) == nil)
+      #expect(await panels.take(1, for: link) == nil)
     }
     #expect(await panels.linkCount == 0)
   }

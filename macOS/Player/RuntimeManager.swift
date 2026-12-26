@@ -1115,6 +1115,9 @@ final class RuntimeManager: NSObject, ObservableObject {
       try Task.checkCancellation()
       do {
         let result = try await initialLibrary(session.guest)
+        // Before launchers hear of the session, because their first connection
+        // depends on it and can't wait as long as Android may take.
+        await host?.learnImage()
         try Task.checkCancellation()
         guard identifier == token, plan.process?.isRunning != false else { return }
         try session.publish()

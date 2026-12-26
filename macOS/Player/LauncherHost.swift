@@ -92,16 +92,13 @@ final class LauncherHost: Sendable {
     self.channel = channel
     guest = GuestClient(route: .passed(channel))
     panels = WindowPanels { [processes] lease in
-      // Every step has a limit. A stalled engine must not keep the panel, and it
-      // can't take the next window's connections before it has ended these.
+      // No step has a limit. A command that was sent can still reach the engine
+      // after we stop waiting, and would then hit the next window. Each ends when
+      // the engine answers or goes.
       try? await channel.end(lease)
       guard let process = processes[lease.display] else { return }
       for lock in await DisplayLease.abandoned(session: session, pid: process) {
-        let limit = LinkLimits.panelCommand
-        try? await control.perform(.touch(display: lock.index, contacts: []), timeout: limit)
-        if (try? await control.perform(.displayOff(lock.index), timeout: limit)) != nil {
-          lock.markDisconnected()
-        }
+        if await control.unplug(lock.index) { lock.markDisconnected() }
       }
     }
     let service = try ConnectionService { [weak self] request in
@@ -228,13 +225,15 @@ final class LauncherHost: Sendable {
       let apps = try await guest.list().apps
       guard apps.contains(where: { $0.package == app.package && $0.activity == app.activity })
       else { throw LinkRefusal.notInstalled }
-      reply(.panels(Set(try await guest.displays().map(\.port))))
+      // One whose last window hasn't settled looks free to Android.
+      let used = Set(try await guest.displays().map(\.port))
+      reply(.panels(used.union(await panels.unavailable)))
     case .panel:
       let held = (1...15).filter {
         DisplayLease.owns(port: $0, session: session, pid: launcher.process)
       }
       guard held.count == 1 else { throw LinkRefusal.noPanel }
-      guard let lease = await panels.fix(held[0], for: launcher.id) else { throw LinkRefusal.noPanel }
+      let lease = try await panels.fix(held[0], for: launcher.id)
       processes[lease.display] = launcher.process
       reply(.done)
     case .control:
@@ -304,12 +303,19 @@ final class LauncherHost: Sendable {
       }, then: action)
   }
 
+  /// Asks Android once what its image can do, before the first launcher needs it.
+  func learnImage() async { _ = try? await keepsWindowsApart(within: GuestClient.usualLimit) }
+
   /// An older image has one port for everybody. That is no reason to refuse its
   /// windows, but Diagnostics says so.
-  private func keepsWindowsApart() async throws -> Bool {
+  private func keepsWindowsApart(
+    within limit: Duration = LinkLimits.imageAnswers
+  ) async throws -> Bool {
     if let known = isolatesWindows { return known }
     // An error is no answer. Never take it for an older image.
-    guard let image = await guest.imageFeatures() else { throw LinkRefusal.notReady }
+    guard let image = await guest.answering(within: limit).imageFeatures() else {
+      throw LinkRefusal.notReady
+    }
     let isolates = image.contains("window-port")
     windowPort.withLock { $0 = isolates }
     return isolates

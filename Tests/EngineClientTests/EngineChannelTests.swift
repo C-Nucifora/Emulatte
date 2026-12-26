@@ -138,22 +138,49 @@ struct EngineChannelTests {
     withExtendedLifetime(own) {}
   }
 
-  @Test func aStalledEngineCannotKeepAPanel() async throws {
+  /// The engine reads every record and answers none.
+  @Test func anEngineThatNeverAnswersCannotCollectConnections() async throws {
     let engine = try StandInEngine()
-    let channel = engine.channel
-    let panels = WindowPanels<String> { try? await channel.end($0, within: .milliseconds(50)) }
-    await panels.add("old")
-    await panels.add("new")
-    _ = await panels.fix(1, for: "old")
-    await panels.close("old")
-    #expect(await panels.fix(1, for: "new")?.number == 2)
-    // The record that ends the old window is still first in line.
-    let own = try channel.open(.control, as: .window(try #require(await panels.lease(of: "new"))))
-    #expect(try engine.next(passing: false).record.prefix(8) == [1, 3, 2, 1, 1, 0, 0, 0])
-    let (record, passed) = try engine.next()
-    defer { close(passed) }
-    #expect(record.prefix(8) == [1, 1, 2, 1, 2, 0, 0, 0])
-    withExtendedLifetime(own) {}
+    let windows = EngineChannel.outstandingWindowLimit
+    var passed: [Int32] = []
+    defer { for descriptor in passed { close(descriptor) } }
+    var records: [[UInt8]] = []
+    func readOne() throws {
+      let (record, descriptor) = try engine.next()
+      records.append(record)
+      passed.append(descriptor)
+    }
+    for _ in 0..<windows {
+      // Giving up doesn't make room, because the record still holds an open file.
+      engine.channel.accepted(.guest, as: .window(window)).cancel()
+      try readOne()
+    }
+    await #expect(throws: EngineError.connectionRefused(result: 4)) {
+      _ = try await engine.channel.accepted(.guest, as: .window(window)).value()
+    }
+    // The manager still has room, up to its own limit.
+    for _ in windows..<EngineChannel.outstandingLimit {
+      _ = try engine.channel.open(.control, as: .manager)
+      try readOne()
+    }
+    #expect(throws: EngineError.connectionRefused(result: 4)) {
+      try engine.channel.open(.control, as: .manager)
+    }
+    // A window can always end.
+    let ending = Task { try await engine.channel.end(window) }
+    let end = try await Task.detached { try engine.next(passing: false).record }.value
+    #expect(end[1] == 3)
+    engine.answer(0, to: end)
+    try await ending.value
+    // One answer makes room for one more.
+    engine.answer(0, to: records[0])
+    var again: OwnedDescriptor?
+    for _ in 0..<1000 where again == nil {
+      again = try? engine.channel.open(.control, as: .manager)
+      if again == nil { try await Task.sleep(for: .milliseconds(1)) }
+    }
+    #expect(again != nil)
+    try readOne()
   }
 
   @Test func anAnswerToNothingEndsTheChannel() async throws {
