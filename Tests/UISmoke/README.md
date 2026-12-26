@@ -4,8 +4,8 @@
 home does not isolate the macOS preferences service. Use a disposable account.
 Outside GitHub-hosted runners, `run.py` requires
 `EMULATTE_SMOKE_USE_REAL_PREFERENCES=1` and refuses to run removal.
-Removal clears the account’s Emulatte preferences. It requires
-`GITHUB_ACTIONS=true`, `RUNNER_ENVIRONMENT=github-hosted` and
+Removal clears the account’s Emulatte preferences. It requires the
+`runner` account, `GITHUB_ACTIONS=true`, `RUNNER_ENVIRONMENT=github-hosted` and
 `EMULATTE_SMOKE_REMOVE_DATA=1`. Only the app window step sets the last flag.
 
 [UI smoke](../../.github/workflows/ui-smoke.yml) runs on GitHub's hosted
@@ -72,9 +72,10 @@ and cache, checks its lock there and confirms **Remove All Emulatte Data**.
 It checks that a new instance, a preferences file, a graphics cache and a
 marked runtime folder are gone after quitting from the report. It records
 the runner’s preferences file metadata and checksum, then writes a unique
-key in the real Emulatte domain with `defaults`. It reads that key before
-removal and checks that it is gone after quit and again after the update
-walk. Both checks also look for files written back to the temporary home.
+key in the real Emulatte domain with `defaults`. The Swift driver reads the
+exact value through Foundation before removal and checks that the key is gone
+after quit, after the update walk and at cleanup. The job logs `defaults read`
+for diagnosis. Both walks also check for files written back to the temporary home.
 On macOS, Foundation can use the runner’s real per-user temporary folder
 even when the test sets `TMPDIR`. The test creates a marked runtime folder
 there in that case. Run this check only on a disposable GitHub-hosted Mac.

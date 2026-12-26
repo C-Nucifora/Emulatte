@@ -536,6 +536,21 @@ case "hid":
   default:
     fail("Unknown HID action")
   }
+case "removal-marker":
+  requireHostedRunner()
+  guard args.count == 4, args[2].hasPrefix("removalSmoke"), !args[3].isEmpty else {
+    fail("Expected a removal marker key and value")
+  }
+  let defaults = UserDefaults.standard
+  guard defaults.synchronize() else { fail("Could not read the runner’s preferences") }
+  if let value = defaults.persistentDomain(forName: "org.local.emulatte")?[args[2]] {
+    guard let string = value as? String, string == args[3] else {
+      fail("Unexpected runner preferences marker value")
+    }
+    print("value present")
+  } else {
+    print("key absent")
+  }
 case "temporary-directory":
   requireHostedRunner()
   print(FileManager.default.temporaryDirectory.path)
