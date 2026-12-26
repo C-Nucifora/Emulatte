@@ -287,6 +287,19 @@
         }
       }
 
+      @Test func removingAnInstanceTakesDuplicatesButNothingElse() throws {
+        try withFolder { root in
+          let files = FileManager.default
+          let app = try make(in: root).url
+          let folder = app.deletingLastPathComponent()
+          try files.copyItem(at: app, to: folder.appending(path: "Notes copy.app"))
+          try Data("mine".utf8).write(to: folder.appending(path: "Keep.txt"))
+          _ = try AppLauncher.trash(
+            owner: owner, package: "com.example.notes", activity: ".MainActivity", in: root)
+          #expect(try files.contentsOfDirectory(atPath: folder.path) == ["Keep.txt"])
+        }
+      }
+
       @Test func aNewLauncherAtTheOldPathIsNotRemoved() throws {
         try withFolder { base in
           let files = FileManager.default
