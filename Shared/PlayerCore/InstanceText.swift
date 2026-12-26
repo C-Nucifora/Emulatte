@@ -11,7 +11,23 @@ public enum InstanceText {
   // A single character can contain an arbitrary number of stacked accents.
   private static let maximumMarksPerCharacter = 16
 
-  static func cleanedName(_ name: String) -> String {
+  /// Never turn a proposed rename into a shorter name without asking.
+  static func proposedName(_ name: String) throws -> String {
+    let result = boundedName(name)
+    guard !result.overflow else {
+      throw PlayerError("Choose a shorter name. This name takes more than 1,024 bytes.")
+    }
+    guard !result.name.isEmpty else { throw PlayerError("Enter a name with visible characters.") }
+    guard result.name.count <= maximumNameLength else {
+      throw PlayerError("Choose a name with at most \(maximumNameLength) characters.")
+    }
+    return result.name
+  }
+
+  /// An older record may already exceed the limit. Leave it alone on disk.
+  static func cleanedName(_ name: String) -> String { boundedName(name).name }
+
+  private static func boundedName(_ name: String) -> (name: String, overflow: Bool) {
     var scalars = String.UnicodeScalarView()
     var previous: Unicode.Scalar?
     for scalar in name.unicodeScalars {
@@ -57,8 +73,8 @@ public enum InstanceText {
       case .format, .spaceSeparator, .nonspacingMark, .spacingMark, .enclosingMark, .unassigned: return false
       default: return !scalar.properties.isDefaultIgnorableCodePoint
       }
-    }) else { return "" }
-    return String(result).trimmingCharacters(in: .whitespacesAndNewlines)
+    }) else { return ("", bytes > maximumNameBytes) }
+    return (String(result).trimmingCharacters(in: .whitespacesAndNewlines), bytes > maximumNameBytes)
   }
 
   static func shortName(_ name: String) -> String {
