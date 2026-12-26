@@ -95,6 +95,17 @@ class SchemaTests(unittest.TestCase):
         self.assertEqual(node["paneTitle?"], "string")
         self.assertEqual(node["containerTitle?"], "string")
 
+    def test_accessibility_node_details_are_optional(self):
+        watch = OPERATIONS["a11y.watch"]
+        node, = watch["events"]["snapshot"]["nodes"]
+        self.assertEqual(node["error?"], "string")
+        self.assertEqual(node["roleDescription?"], "string")
+        self.assertEqual(node["labeledBy?"], "integer")
+        self.assertEqual(node["links?"], [{"start": "integer", "end": "integer", "action": "integer"}])
+        self.assertEqual(set(watch["node_rules"]), {"links", "labeledBy"})
+        self.assertIn("UTF-16", watch["node_rules"]["links"])
+        self.assertIn("same window", watch["node_rules"]["labeledBy"])
+
     def test_log_is_an_unlocked_download_without_arguments(self):
         self.assertEqual(OPERATIONS["diagnostics.log"],
                          {"reply_bytes": True, "codes": ["locked", "log_cooldown"], "lock": "unlocked"})
@@ -108,7 +119,7 @@ class SchemaTests(unittest.TestCase):
         for name, op in (OPERATIONS | VDM).items():
             with self.subTest(op=name):
                 self.assertRegex(name, r"^[a-z0-9]+(\.[a-z]+)*$")
-                self.message(op, name, extra)
+                self.message(op, name, extra + ("node_rules",) if name == "a11y.watch" else extra)
                 self.assertIn(op.get("lock"), pc.LOCKS)
                 for key in ("codes", "matched_text", "one_of"):
                     if key in op:

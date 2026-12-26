@@ -30,9 +30,24 @@ struct GuestAccessibilityNodeTests {
     #expect(snapshot.nodes.last?.truncated == nil)
   }
 
+  @Test func decodesFieldDetailsAndInlineLinkActions() throws {
+    let field = try node(#""role":"textField","error":"Too short","labeledBy":7"#)
+    #expect(field.error == "Too short")
+    #expect(field.labeledBy == 7)
+    let control = try node(#""role":"switch","roleDescription":"Schalter""#)
+    #expect(control.roleDescription == "Schalter")
+    let text = try node(
+      #""role":"text","value":"😀 Help","links":[{"start":3,"end":7,"action":2}]"#)
+    #expect(text.links == [.init(start: 3, end: 7, action: 2)])
+  }
+
   @Test func acceptsOlderGuestsWithoutNodeMetadata() throws {
     let old = try node(#""role":"heading","value":"Inbox""#)
     #expect(old.role == .heading)
+    #expect(old.error == nil)
+    #expect(old.roleDescription == nil)
+    #expect(old.labeledBy == nil)
+    #expect(old.links == nil)
     #expect(old.heading == nil)
     #expect(old.paneTitle == nil)
     #expect(old.containerTitle == nil)

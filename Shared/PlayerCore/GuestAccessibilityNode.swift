@@ -60,11 +60,18 @@ public struct GuestAccessibilityNode: Decodable, Sendable {
     public let min, max, current: Double
   }
 
+  public struct Link: Decodable, Equatable, Sendable {
+    public let start, end, action: Int
+  }
+
   public let id: Int
   public let role: Role
   public let bounds: Bounds
   public let children: [Int]
   public let label, value, hint, state, help: String?
+  public let error, roleDescription: String?
+  public let labeledBy: Int?
+  public let links: [Link]?
   public let heading, truncated: Bool?
   public let paneTitle, containerTitle: String?
   public let focused, selected, password, expanded: Bool?
