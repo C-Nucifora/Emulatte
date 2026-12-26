@@ -17,8 +17,8 @@ final class A11yIds {
      */
     static final int MAX_KEPT = 100_000;
 
-    /** About 64 KiB of keys per host window. Embedded views share the host's budget. */
-    static final int MAX_SECRETS = 1_024;
+    /** About 512 KiB of keys per host window. Embedded views share the host's budget. */
+    static final int MAX_SECRETS = 8_192;
 
     private final int mMaxKept;
     private final Map<A11yNode.Key, Integer> mIds = new HashMap<>();
@@ -35,14 +35,41 @@ final class A11yIds {
         }
 
         private final Map<Integer, Window> mWindows = new HashMap<>();
+        private final A11yHistory mHistory = new A11yHistory();
+
+        synchronized void removed(int id) {
+            Window window = mWindows.remove(id);
+            if (window != null) {
+                window.keys.forEach(mHistory::add);
+                if (window.overflow) {
+                    mHistory.add(new A11yNode.Key(id, A11yNode.WINDOW));
+                }
+            }
+        }
+
+        synchronized int windowCount() {
+            return mWindows.size();
+        }
 
         synchronized boolean add(A11yNode.Key key) {
-            Window window = mWindows.computeIfAbsent(key.window(), unused -> new Window());
-            if (window.overflow || window.keys.contains(key)) {
+            if (mHistory.contains(key)) {
+                return false;
+            }
+            Window window = mWindows.get(key.window());
+            if ((window != null && window.overflow)
+                    || mHistory.contains(new A11yNode.Key(key.window(), A11yNode.WINDOW))) {
+                mHistory.add(key);
+                return false;
+            }
+            if (window == null) {
+                window = new Window();
+                mWindows.put(key.window(), window);
+            } else if (window.keys.contains(key)) {
                 return false;
             }
             if (window.keys.size() == MAX_SECRETS) {
                 window.overflow = true;
+                mHistory.add(key);
                 return true;
             }
             window.keys.add(key);
@@ -52,8 +79,14 @@ final class A11yIds {
         synchronized boolean contains(A11yNode node) {
             Window window = mWindows.get(node.key.window());
             // A reveal can turn a formerly editable field into an ordinary label.
-            return window != null && (window.keys.contains(node.key)
-                    || (window.overflow && A11yRole.isField(A11yRole.of(node))));
+            if (node.isWindow()) {
+                return false;
+            }
+            if ((window != null && window.keys.contains(node.key)) || mHistory.contains(node.key)) {
+                return true;
+            }
+            return A11yRole.isField(A11yRole.of(node)) && ((window != null && window.overflow)
+                    || mHistory.contains(new A11yNode.Key(node.key.window(), A11yNode.WINDOW)));
         }
     }
 
@@ -94,6 +127,14 @@ final class A11yIds {
     /** True when this mark changes the policy for the rest of the window. */
     boolean markSecret(A11yNode.Key key) {
         return mSecret.add(key);
+    }
+
+    void removed(int window) {
+        mSecret.removed(window);
+    }
+
+    int markedWindows() {
+        return mSecret.windowCount();
     }
 
     /** Records what a display shows now, and forgets old views once there are too many. */
