@@ -503,11 +503,19 @@ def walk(driver, program, output, home, stack):
     legacy.mkdir(mode=0o700)
     marker = legacy / "userdata.img"
     marker.write_bytes(b"old disk")
+    fixture = Path(f"{offline_trace}.instance")
+    fixture.write_text("held")
     process = launch(executable)
     manager = process.pid
     wait("Status item", lambda: tool("status", manager))
     tool("menu", manager, "Open Library")
     wait("Android Runtime page", lambda: tool("select-row", manager, "Android Runtime"))
+    wait("The selected instance is in use",
+         lambda: any("The engine is using this Android instance" in text for text in texts()))
+    for action in ("Rename Instance…", "Remove Instance…"):
+        check(not tool("enabled-button", manager, action), f"{action} available while held")
+    fixture.unlink()
+    click("Check Again")
     wait("Rename is available", lambda: tool("enabled-button", manager, "Rename Instance…"))
     folder = sharing_session.parent / "Instances" / first
     before = record(folder)

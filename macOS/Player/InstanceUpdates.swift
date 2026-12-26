@@ -34,6 +34,9 @@ final class InstanceUpdates: ObservableObject {
     self.session = session
   }
 
+  // Our own engine normally holds the folder. Go Back stops it first.
+  var inUse: Bool { boot == nil && snapshot?.id == target && snapshot?.inUse == true }
+
   var isWaiting: Bool { flow.waiting != nil }
   var previousTooOld: Bool { flow.waiting?.previousTooOld == true }
 
@@ -214,7 +217,7 @@ final class InstanceUpdates: ObservableObject {
   /// The command that is on offer for as long as an update waits.
   func goBack() {
     guard let record = snapshot?.record, record.id == target, let current = flow.waiting?.current,
-      !session.selectingInstance, !previousTooOld, !flow.isGoingBack, !busy else { return }
+      !session.selectingInstance, !inUse, !previousTooOld, !flow.isGoingBack, !busy else { return }
     let id = record.id
     let alert = NSAlert()
     alert.alertStyle = .warning
@@ -222,7 +225,7 @@ final class InstanceUpdates: ObservableObject {
     alert.informativeText = UpdateText.goBackWarning
     alert.addActions(destructive: "Go Back")
     NSApp.activate()
-    guard alert.runModal() == .alertFirstButtonReturn, !busy, target == id,
+    guard alert.runModal() == .alertFirstButtonReturn, !busy, !inUse, target == id,
       snapshot?.id == id, flow.waiting?.current == current else { return }
     perform(flow.handle(.goBack))
   }

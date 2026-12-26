@@ -65,6 +65,22 @@ public struct InstanceTools: Sendable {
     return state
   }
 
+  /// Recheck after the dialog, under the app locks. A stopped app can
+  /// still have an engine finishing work on its behalf.
+  private func requireIdle(_ folder: URL) throws {
+    if features.contains(EngineWord.instanceHeld), try engine.state(of: folder).held == true {
+      throw InstanceStore.engineBusy
+    }
+  }
+
+  package func rename(_ entry: InstanceEntry, to name: String) throws {
+    try store.rename(entry, to: name) { try requireIdle(entry.folder) }
+  }
+
+  package func setAside(_ folder: URL) throws {
+    _ = try store.setAside(folder) { try requireIdle(folder) }
+  }
+
   public func checkRemoval(_ entry: InstanceEntry) throws -> InstanceState {
     guard features.contains(EngineWord.instanceState) else { throw PlayerError(InstanceText.cannotCheckRemoval) }
     let state = try engine.removalState(of: entry.folder, features: features)
@@ -85,7 +101,7 @@ public struct InstanceTools: Sendable {
 
   func snapshot(
     of id: UUID, known: [InstanceRecord.Release] = [], holding lock: InstanceLock?,
-    requiresDisks: Bool = false, revertFinished: Bool = false
+    requiresDisks: Bool = false, revertFinished: Bool = false, runningHere: Bool = false
   ) throws -> InstanceSnapshot {
     guard features.contains(EngineWord.instanceState) else {
       throw PlayerError(InstanceText.engineTooOld)
@@ -94,10 +110,11 @@ public struct InstanceTools: Sendable {
     var record = opened.record
     let folder = store.directory(id)
     let state = try engine.state(of: folder)
-    if requiresDisks, state.kind == .none {
+    let inUse = !runningHere && state.isHeld(by: features)
+    if !inUse, requiresDisks, state.kind == .none {
       throw PlayerError(InstanceText.noDisks, damagedInstance: folder)
     }
-    if InstanceText.cannotStart(state.kind) == nil {
+    if !inUse, InstanceText.cannotStart(state.kind) == nil {
       func reconcile(_ record: inout InstanceRecord) {
         record.follow(state, known: known)
         if revertFinished && state.kind == .pending { record.returning = nil }
@@ -122,7 +139,7 @@ public struct InstanceTools: Sendable {
     }
     return InstanceSnapshot(
       folder: folder, record: record, state: state, engine: features,
-      developerEngine: developerEngine, minimumRollback: boot.minimumRollback)
+      developerEngine: developerEngine, minimumRollback: boot.minimumRollback, runningHere: runningHere)
   }
 
   /// Notes the release that the first start of a new instance installs.
@@ -142,6 +159,7 @@ public struct InstanceTools: Sendable {
     let lock = try InstanceLock(folder: store.directory(id))
     defer { withExtendedLifetime(lock) {} }
     let before = try snapshot(of: id, holding: lock)
+    guard !before.inUse else { throw InstanceStore.engineBusy }
     guard before.state.kind == .none else {
       throw PlayerError("This Android instance changed. Check for updates again.")
     }
@@ -211,6 +229,7 @@ public struct InstanceTools: Sendable {
     let lock = try InstanceLock(folder: folder)
     defer { withExtendedLifetime(lock) {} }
     let before = try snapshot(of: id, holding: lock)
+    guard !before.inUse else { throw InstanceStore.engineBusy }
     if let problem = InstanceText.cannotStart(before.state.kind) { throw PlayerError(problem) }
     guard before.state.kind == .pending else {
       return (EngineRefusal(status: 80, subject: "update", word: "not-pending"), before)
@@ -291,7 +310,7 @@ extension RuntimeConfiguration {
     let lock = running?.selection?.id == id ? running?.lock : nil
     return try tools.snapshot(
       of: id, known: source?.knownReleases(for: id) ?? [], holding: lock,
-      requiresDisks: selection?.id == id && images == nil)
+      requiresDisks: selection?.id == id && images == nil, runningHere: lock != nil)
   }
 
   /// Goes back from the update that waits in one instance, with Android stopped.

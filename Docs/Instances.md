@@ -32,6 +32,9 @@ Choosing an installed instance saves its UUID and clears the old image path. The
 
 In **Android Runtime**, click **Manage Instances** to see when each folder was created and how much space it uses. **Show in Finder** and **Move to Trash…** work from the row, even when Emulatte can’t open an older or damaged instance. Stop Android before removing a folder. Removing a different instance leaves your selection and its settings alone.
 
+When the engine reports that another process is using the instance, Emulatte waits to change its name, move its folder, install an update or go back. Choose **Check Again** after the other process finishes.
+
+
 To rename or remove the selected instance, use the buttons below the picker or the **Android** menu.
 
 - **Rename Instance…** changes the display name. Enter a different name. Adding or removing spaces alone doesn't count. A name can have up to 100 characters and 1,024 UTF-8 bytes. Some characters, such as emoji, take more space than others. If the name is too long, Emulatte asks for a shorter one and keeps the original. Older names over the limit are shortened at a character boundary for display and editing. Opening an instance leaves its saved name alone. Emulatte keeps up to 16 combining marks per character so a stack of accents can’t make a label impractically large. Line breaks become spaces. Emulatte keeps the joiners and emoji tags used in names and flags. It removes other formatting characters and control characters. A name needs at least one visible character. The picker and alerts shorten names longer than 40 characters with an ellipsis to leave room for the ID and buttons. Rename shows up to 100 characters within the byte limit. Two instances can share a name. The picker shows the first eight characters of each UUID, or the full UUID if those characters match.
