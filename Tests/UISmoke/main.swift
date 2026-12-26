@@ -661,6 +661,12 @@ case "library-visible":
       let role = attribute(element, kAXRoleAttribute) as? String
       let row = role == kAXRowRole
       let labels = role == kAXButtonRole ? buttonText(element) : []
+      if role == kAXButtonRole, labels.isEmpty,
+        let id = attribute(element, kAXIdentifierAttribute) as? String,
+        id == "app" || id == "selected-app"
+      {
+        unavailable(["Unnamed app button \(describeElement(element))"])
+      }
       let matches = apps.intersection(labels)
       guard matches.count <= 1 else {
         print("Ambiguous app button \(labels)")
