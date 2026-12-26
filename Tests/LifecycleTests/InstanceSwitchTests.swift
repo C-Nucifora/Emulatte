@@ -82,6 +82,48 @@ struct InstanceSwitchTests {
     #expect(state.checked(id, running: nil) == .start)
   }
 
+  @Test func quittingNeverStartsTheTarget() throws {
+    for stage in [Switch.Stage.checking, .stopping, .starting] {
+      var state = Switch()
+      let id = try #require(began(state.receive("work", agreed: home.id, running: home)))
+      if stage != .checking { #expect(state.checked(id, running: home) == .stop) }
+      if stage == .starting {
+        let starts = state.stopped()
+        #expect(starts)
+      }
+      #expect(state.active?.stage == stage)
+      let ending = state.engineEnded(isQuitting: true)
+      #expect(ending == .drop)
+      // The caller drops it, and then there is nothing left to start.
+      _ = state.end()
+      let after = state.engineEnded(isQuitting: false)
+      #expect(after == .nothing)
+    }
+  }
+
+  @Test func whatFollowsTheEndOfAnEngine() throws {
+    var state = Switch()
+    let none = state.engineEnded(isQuitting: false)
+    #expect(none == .nothing)
+    let id = try #require(began(state.receive("work", agreed: home.id, running: home)))
+    // Home ended by itself. The check goes on, and then starts Work.
+    let during = state.engineEnded(isQuitting: false)
+    #expect(during == .nothing && state.active?.stage == .checking)
+    #expect(state.checked(id, running: home) == .stop)
+    let next = state.engineEnded(isQuitting: false)
+    #expect(next == .start && state.active?.stage == .starting)
+    let failed = state.engineEnded(isQuitting: false)
+    #expect(failed == .failed(target: "work", stopped: "home"))
+  }
+
+  @Test func aTargetThatFailsAloneNamesNobodyElse() throws {
+    var state = Switch()
+    let id = try #require(began(state.receive("work", agreed: nil, running: nil)))
+    #expect(state.checked(id, running: nil) == .start)
+    let failed = state.engineEnded(isQuitting: false)
+    #expect(failed == .failed(target: "work", stopped: nil))
+  }
+
   @Test func aRestartDuringTheCheckIsNeverStopped() throws {
     var state = Switch()
     let id = try #require(began(state.receive("work", agreed: home.id, running: home)))

@@ -273,6 +273,19 @@ struct InstanceStoreTests {
     #expect(question.proceed == "Stop and Open")
   }
 
+  @Test func aFailedSwitchSaysWhyAndWhatRunsNow() {
+    let own = "“\u{2068}Work\u{2069}”", home = "“\u{2068}Home\u{2069}”"
+    #expect(
+      LauncherText.cannotReplace(own: "Work", running: "Home", problem: "The disk is full.")
+        == "Emulatte can’t start \(own). The disk is full. \(home) is still running.")
+    #expect(
+      LauncherText.cannotReplace(own: "Work", running: nil, problem: "The disk is full.")
+        == "Emulatte can’t start \(own). The disk is full. No Android instance is running.")
+    #expect(
+      LauncherText.stoppedForNothing(own: "Work", stopped: "Home", problem: "The engine failed.")
+        == "Emulatte stopped \(home), but couldn’t start \(own). The engine failed. No Android instance is running.")
+  }
+
   @Test func failedPreparationDiscardsOnlyItsOwnUnusedFolder() throws {
     try withStore { store in
       let empty = try store.create(release: nil)
