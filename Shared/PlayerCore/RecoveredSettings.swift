@@ -415,19 +415,17 @@ package enum RecoveredSettings {
   static func prune(
     _ copies: [Copy], record: String, adding bytes: Int, delete: (Copy) -> Bool = { $0.remove() }
   ) {
-    let previous = copies.sorted(by: Copy.older)
+    var remaining = copies.sorted(by: Copy.older)
     var failed: Set<URL> = []
-    var removed: Set<URL> = []
     planning: while true {
-      let plan = removalPlan(previous, record: record, adding: bytes, failed: failed)
-      let needed = plan.needed(alreadyRemoved: removed)
-      for copy in needed where !removed.contains(copy.url) {
+      let plan = removalPlan(remaining, record: record, adding: bytes, failed: failed)
+      for copy in plan.needed() {
         guard delete(copy) else {
-          // Recompute the original choices with this file still in place.
+          // Plan again from the files that are left, with this one in place.
           failed.insert(copy.url)
           continue planning
         }
-        removed.insert(copy.url)
+        remaining.removeAll { $0.url == copy.url }
       }
       return
     }
@@ -441,7 +439,7 @@ package enum RecoveredSettings {
 
     /// Put back only copies from the plan. Help settings with none left,
     /// then those with one, then any. Prefer newer copies within each pass.
-    func needed(alreadyRemoved: Set<URL>) -> [Copy] {
+    func needed() -> [Copy] {
       guard count < fileCount, total <= folderBytes else { return copies }
       let newest = copies.sorted { Copy.older($1, $0) }
       var kept = counts
@@ -451,8 +449,7 @@ package enum RecoveredSettings {
         for copy in newest {
           guard count + spared.count < fileCount else { break }
           guard kept[copy.record, default: 0] <= most,
-            copy.bytes <= room, !alreadyRemoved.contains(copy.url),
-            spared.insert(copy.url).inserted else { continue }
+            copy.bytes <= room, spared.insert(copy.url).inserted else { continue }
           kept[copy.record, default: 0] += 1
           room -= copy.bytes
         }
