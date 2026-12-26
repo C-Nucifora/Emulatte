@@ -176,6 +176,32 @@ class Service(socketserver.StreamRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
+    def capture(self, req):
+        sim = self.server.sim
+        with sim.lock:
+            source = next((d for d in sim.displays() if d["id"] == req["display"]
+                           and d["uniqueID"] == req["uniqueID"] and d["port"] > 0), None)
+            if not source or not 0 < req["durationMs"] <= 3_600_000:
+                self.reply(dict(ok=False, code="refused", error="Invalid source or duration"))
+                return
+            if sim.capture:
+                self.reply(dict(ok=False, code="busy", error="Already capturing"))
+                return
+            identity = dict(display=req["display"], session=secrets.token_hex(16))
+            stop = threading.Event()
+            sim.capture = identity, stop
+        try:
+            self.reply(dict(event="ready", **identity))
+            pixels = b"\x00\xff\x00\xff" * (source["width"] * source["height"])
+            self.reply(dict(event="FRAME", sequence=1, timestampNs=time.monotonic_ns(),
+                            width=source["width"], height=source["height"], format="RGBX8888",
+                            bytes=len(pixels)))
+            self.wfile.write(pixels)
+            stop.wait(req["durationMs"] / 1000)
+        finally:
+            with sim.lock:
+                sim.capture = None
+
     def serve(self):
         if self.rfile.readline() != b"CONNECT 5701\n":
             return
@@ -198,6 +224,15 @@ class Service(socketserver.StreamRequestHandler):
             if op in ("clipboard.watch", "displays.watch", "notifications.watch",
                       "folder.attach", "text.attach", "a11y.connect", "a11y.watch"):
                 self.stream(req)
+                return
+            if op == "capture.frames":
+                self.capture(req)
+                return
+            if op == "capture.stop":
+                with sim.lock:
+                    if sim.capture and sim.capture[0] == dict(display=req["display"], session=req["session"]):
+                        sim.capture[1].set()
+                self.reply({})
                 return
             if op == "install":
                 if not req["parts"]:

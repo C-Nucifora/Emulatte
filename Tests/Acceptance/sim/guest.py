@@ -9,7 +9,7 @@ import uuid
 import zlib
 
 SERVICE = "org.local.emulatte.guest"
-PERSONAL = {"diagnostics.log", "clipboard.get", "clipboard.set", "file.import", "file.export",
+PERSONAL = {"capture.frames", "diagnostics.log", "clipboard.get", "clipboard.set", "file.import", "file.export",
             "folder.attach"}
 MANAGE = {"uninstall", "app.info", "app.stop", "app.settings", "app.clear.request"}
 DEFAULTS = dict(appearance="light", languages=["en-US"], hour24=False, fontScale=1.0,
@@ -57,6 +57,7 @@ class Android:
         self.text_operations = []
         self.stopped = set()
         self.shutdown = None
+        self.capture = None
 
     def deny(self, op, req):
         if self.locked:
