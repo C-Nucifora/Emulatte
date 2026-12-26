@@ -16,13 +16,14 @@ TESTS = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(TESTS / "UISmoke"), str(TESTS / "Fixtures"), str(TESTS / "Acceptance")]
 import image_fixture
 import instances
+from instance_changes import InstanceChanges
 from protocol import command, connect
 import sim
 
 ENGINE = TESTS / "UISmoke/avo-vmm"
 
 
-class InstanceLayoutTests(unittest.TestCase):
+class InstanceLayoutTests(InstanceChanges, unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory(prefix="instances-")
         self.addCleanup(directory.cleanup)
