@@ -11,8 +11,10 @@
     private static let ready = #"{"v":1,"ok":true,"event":"ready"}"#
 
     @Test func attachesToThePortAndSendsEachOperationAsOneFrame() async throws {
+      let (frames, read) = AsyncStream<Void>.makeStream()
       try await withGuest(
         script: { guest in
+          defer { read.finish() }
           try guest.expectRequest(["v": 1, "op": "text.attach", "port": 3])
           try guest.reply(Self.ready)
           try guest.expectRequest(["v": 1, "op": "commit", "seq": 1, "text": "café 你好 😀"])
@@ -30,6 +32,7 @@
           try guest.expectRequest(["v": 1, "op": "action", "seq": 9, "id": 3])
           try guest.expectRequest(["v": 1, "op": "key", "seq": 10, "code": 66])
           try guest.expectRequest(["v": 1, "op": "key", "seq": 11, "code": 21, "meta": 4097])
+          read.yield()
           try guest.waitForClose()
         },
         test: { client in
@@ -51,8 +54,8 @@
           for (index, operation) in operations.enumerated() {
             connection.send(try operation.frame(sequence: UInt64(index + 1)))
           }
-          // The guest has read them all once it starts waiting for the close.
-          try await Task.sleep(for: .milliseconds(200))
+          var received = frames.makeAsyncIterator()
+          try #require(await received.next() != nil)
           connection.close()
         })
     }
@@ -194,8 +197,13 @@
         },
         test: { client in
           let connection = try await TextInputConnection.open(client, port: 5)
-          let reading = Task { try await connection.next() }
-          try await Task.sleep(for: .milliseconds(100))
+          let (started, signal) = AsyncStream<Void>.makeStream()
+          let reading = Task {
+            defer { signal.finish() }
+            return try await connection.next { signal.yield() }
+          }
+          var reads = started.makeAsyncIterator()
+          try #require(await reads.next() != nil)
           reading.cancel()
           await expectError(CancellationError()) { _ = try await reading.value }
         })
@@ -289,21 +297,27 @@
     }
 
     @Test func aGuestThatStopsAnsweringIsDroppedAndNumbersKeepGrowing() async throws {
+      let (frames, read) = AsyncStream<Void>.makeStream()
       try await withGuest(
         script: { guest in
+          defer { read.finish() }
           try guest.expectRequest(["v": 1, "op": "text.attach", "port": 1])
           try guest.reply(Self.ready)
           try guest.reply(#"{"v":1,"ok":true,"event":"idle"}"#)
           try guest.expectRequest(["v": 1, "op": "commit", "seq": 1, "text": "a"])
+          read.yield()
           // Never acknowledged.
           try guest.waitForClose()
         },
         test: { client in
           let probe = await SessionProbe(client: client, port: 1)
-          await probe.session.setTimings(patience: .milliseconds(150), retryDelay: .seconds(30))
+          await probe.session.setWatchdog {
+            var received = frames.makeAsyncIterator()
+            try #require(await received.next() != nil)
+          }
           await probe.start()
           #expect(await probe.next() == .lost)
-          #expect(await probe.session.commit("a", replacing: 0) == 1)
+          try #require(await probe.session.commit("a", replacing: 0) == 1)
           // The session gives the guest up, which the view takes as losing the editor.
           #expect(await probe.next() == .lost)
           #expect(await probe.session.commit("b", replacing: 0) == 0)
@@ -354,39 +368,68 @@
     /// An app that hangs is not a guest that hangs. Dropping the session would type the rest of
     /// a password as raw keys, in Android's layout.
     @Test func aGuestThatWaitsForAnAppIsKept() async throws {
+      let (requests, read) = AsyncStream<GuestConnection>.makeStream()
+      let (intervals, waiting) = AsyncStream<AsyncStream<Void>.Continuation>.makeStream()
       try await withGuest(
         script: { guest in
+          defer {
+            read.finish()
+            waiting.finish()
+          }
           try guest.expectRequest(["v": 1, "op": "text.attach", "port": 1])
-          try guest.reply(#"{"v":1,"ok":true,"event":"ready"}"#)
+          try guest.reply(Self.ready)
           try guest.reply(#"{"v":1,"ok":true,"event":"idle"}"#)
           try guest.expectRequest(["v": 1, "op": "commit", "seq": 1, "text": "a"])
-          // Three times as long as the session would wait in silence.
-          for _ in 0..<15 {
-            Thread.sleep(forTimeInterval: 0.1)
-            try guest.reply(#"{"v":1,"ok":true,"event":"busy"}"#)
-          }
-          try guest.reply(#"{"v":1,"ok":true,"event":"applied","seq":1}"#)
+          read.yield(guest)
           try guest.expectRequest(["v": 1, "op": "commit", "seq": 2, "text": "b"])
+          read.yield(guest)
           try guest.waitForClose()
         },
         test: { client in
           let probe = await SessionProbe(client: client, port: 1)
-          await probe.session.setTimings(patience: .milliseconds(500), retryDelay: .seconds(30))
+          await probe.session.setWatchdog {
+            let (interval, advance) = AsyncStream<Void>.makeStream()
+            waiting.yield(advance)
+            for await _ in interval {}
+          }
           await probe.start()
           #expect(await probe.next() == .lost)
-          #expect(await probe.session.commit("a", replacing: 0) == 1)
-          #expect(await probe.next() == .applied(1))
-          #expect(await probe.session.commit("b", replacing: 0) == 2)
-          try await Task.sleep(for: .milliseconds(200))
+          try #require(await probe.session.commit("a", replacing: 0) == 1)
+          var frames = requests.makeAsyncIterator()
+          let guest = try #require(await frames.next())
+          var waits = intervals.makeAsyncIterator()
+          // The caret event proves the session handled the preceding busy report.
+          for _ in 0..<3 {
+            let advance = try #require(await waits.next())
+            try await reply(guest, #"{"v":1,"ok":true,"event":"busy"}"#)
+            try await reply(guest, #"{"v":1,"ok":true,"event":"caret"}"#)
+            try #require(await probe.next() == .caret(nil, .zero))
+            advance.finish()
+          }
+          // The watchdog must have decided to keep the session each time.
+          _ = try #require(await waits.next())
+          try await reply(guest, #"{"v":1,"ok":true,"event":"applied","seq":1}"#)
+          try #require(await probe.next() == .applied(1))
+          try #require(await probe.session.commit("b", replacing: 0) == 2)
+          try #require(await frames.next() != nil)
           await probe.session.stop()
         })
+    }
+
+    // Write on behalf of the fake guest while its own thread reads the next operation.
+    private func reply(_ guest: GuestConnection, _ body: String) async throws {
+      try await withCheckedThrowingContinuation { continuation in
+        DispatchQueue.global().async {
+          continuation.resume(with: Result { try guest.reply(body) })
+        }
+      }
     }
   }
 
   extension TextInputSession {
-    fileprivate func setTimings(patience: Duration, retryDelay: Duration) {
-      self.patience = patience
-      self.retryDelay = retryDelay
+    fileprivate func setWatchdog(_ wait: @escaping @MainActor () async throws -> Void) {
+      waitForWatchdog = { _ in try await wait() }
+      retryDelay = .seconds(30)
     }
   }
 
