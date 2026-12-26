@@ -1,6 +1,8 @@
 # Review what Android can access
 
-Use the main Android user and unlock Android before sharing files, folder contents, clipboard text, notifications, accessibility content or Android logs. If Android can't check the lock, it blocks these features. A PIN, pattern or password protects Android when locked. Turning off sharing can't take back data an app has already received.
+Unlock Android before you share anything. If you switched users in Android, switch back to the main user. Until Android can confirm that user is active and unlocked, it blocks clipboard transfers, files, shared folders, notifications, accessibility access and Android logs.
+
+Turning off sharing can't take back data an app has already received.
 
 ## Check your choices
 
@@ -10,7 +12,7 @@ Use the main Android user and unlock Android before sharing files, folder conten
 
 ## Screenshots and recordings
 
-Emulatte doesn't offer screenshots or recordings of Android windows. Android can leave passwords visible in captured frames, even when it hides other protected content. The game controls editor also leaves its preview blank. Other Mac tools may still share the visible window.
+Emulatte doesn't offer screenshots or recordings of Android windows. Android can leave passwords visible in captured frames, even when it hides other protected content. The editor leaves its preview blank. You can still [place controls over the live game](Controls.md#move-controls-over-the-game). Other Mac tools may still share the visible window.
 
 Read the [full privacy guide](../Privacy.md) for the capture tests, saved settings, logs and removal details.
 

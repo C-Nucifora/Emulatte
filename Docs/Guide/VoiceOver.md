@@ -16,6 +16,7 @@ Use VoiceOver to explore the Android window. You can press buttons, follow links
 
 - Use the heading rotor to move between headings in reading order.
 - Use the landmark rotor to find named panes and groups. These rotors appear when the window has matching items.
+- Use **Form errors** to find fields the app says you need to correct. You can search for a word in the error message. The rotor appears only when Android reports an error.
 - To type, move to an editable field and press it with VoiceOver. Moving the VoiceOver cursor alone doesn't put the keyboard in the field. Wait for Android to focus it before typing.
 
 ## Stop sharing

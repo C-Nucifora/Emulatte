@@ -5,11 +5,13 @@ Start Android and unlock it. Clipboard sync starts off. You can copy plain text 
 - To send text to Android, copy it on your Mac. In the Android app window choose **Edit > Copy Mac Text to Android Clipboard**. Paste in the Android app.
 - To send text to your Mac, copy it in the Android app. Choose **Edit > Copy Android Text to Mac Clipboard**. Paste in the Mac app.
 
+While you [place controls over a game](Controls.md#move-controls-over-the-game), both copy commands are unavailable. Automatic sync continues if you turned it on. Click **Done**, then click in the game to copy manually again.
+
 Keep each clip to 1 MiB of plain text or less. Images and formatting don't travel with it.
 
 ## Keep the clipboards in sync
 
-Open **Sharing > Clipboard** in the library and turn on **Sync plain text**. If the switch is unavailable, start or resume Android. Some Android images support only manual copying.
+Open **Sharing > Clipboard** in the library and turn on **Sync plain text**. If the switch is unavailable, start or resume Android. If Emulatte says you can only copy manually, use the two **Edit** commands above.
 
 Text copied on your Mac goes to Android when you switch to an Emulatte window or copy while one is active. Text copied before you started Android or enabled sync stays on the Mac.
 

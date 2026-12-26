@@ -12,6 +12,6 @@ A macro plays taps, straight swipes and waits. It stores where you tap. **Do not
 
 Use **Add Step** to add a **Tap**, **Swipe** or **Wait**. Change **Seconds** to adjust a step. The up arrow moves it earlier. The trash button removes it. Keep at least one step.
 
-A gesture that ends less than 4 Android display pixels from its start counts as a tap. Otherwise playback follows a straight line between the two points. The recorder limits holds to 60 seconds and splits longer pauses into waits of up to 60 seconds each. Recording stops when no more steps fit. A macro holds up to 1,000 steps including waits.
+Click in one spot to record a tap. To record a swipe, drag to a different spot and release. The macro swipes in a straight line, even if you dragged in a curve. The recorder limits holds to 60 seconds and splits longer pauses into waits of up to 60 seconds each. Recording stops when no more steps fit. A macro holds up to 1,000 steps including waits.
 
 [Edit game controls](Controls.md) · [User guide](README.md)

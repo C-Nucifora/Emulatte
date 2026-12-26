@@ -4,6 +4,10 @@ In the library, open **Applications**. Choose **Edit > Find…** to search by na
 
 Each app opens in its own Mac window with its own Dock icon. You can have up to 15 app windows at once. Click inside a window before typing. Android shares one keyboard across its displays.
 
+## Use a mouse or trackpad
+
+Click inside the Android picture to tap. Hold the button down and drag to swipe. To scroll, click in the window first, then use the mouse wheel or slide two fingers on the trackpad. Right-click inside the picture to go back. In a game, [game controls](Controls.md) can give these buttons other jobs.
+
 ## Get back to your app
 
 - Choose **Android > Back** to go back one screen. If you back out of the app, choose **File > Reopen App** to start it again in the same window. Clicking its Dock icon brings the window forward.
