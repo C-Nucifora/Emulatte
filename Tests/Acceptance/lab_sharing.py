@@ -47,8 +47,19 @@ def swipe_command(apk, action):
     return ("shell", "CLASSPATH=" + apk, "app_process", "/", SERVICE + ".SwipeLock", action)
 
 
+SWIPE_DEFAULT = ("cmd", "overlay", "lookup", "--user", "0", "android",
+                 "android:bool/config_disableLockscreenByDefault")
+SWIPE_POLICY = ("locksettings", "get-disabled", "--user", "0")
+
+
 def swipe(cases):
     args, guest = cases.args, cases.lab.guest
+    default = adb(args, "shell", *SWIPE_DEFAULT)
+    disabled = adb(args, "shell", *SWIPE_POLICY)
+    require(default in ("true", "false") and disabled in ("true", "false"),
+            "Expected boolean framework and effective lock screen policies")
+    policy = dict(disabled_by_default=default == "true", disabled=disabled == "true")
+    cases.emit(event="swipe-policy", **policy)
     path = adb(args, "shell", "pm", "path", SERVICE)
     match = re.fullmatch(r"package:(/[a-zA-Z0-9_./=+~-]+[.]apk)", path)
     require(match, "Expected a single installed development guest APK")
@@ -63,12 +74,12 @@ def swipe(cases):
         while (last := helper("state")) != expected:
             require(last in ("hidden", "swipe"), "Unknown keyguard state")
             if time.monotonic() >= deadline:
-                disabled = adb(args, "shell", "locksettings", "get-disabled", "--user", "0")
-                if disabled not in ("true", "false"):
-                    disabled = "unknown"
+                if expected == "swipe" and default == disabled == "true":
+                    return False
                 raise TimeoutError(f"Waiting for keyguard {expected}, last={last} "
-                                   f"show={shown} disabled={disabled}")
+                                   f"show={shown} disabled={disabled} default={default}")
             time.sleep(0.1)
+        return True
 
     cases.launch("blank")
     grant = str(uuid.uuid4())
@@ -78,7 +89,11 @@ def swipe(cases):
         try:
             helper("show")
             shown = True
-            wait_for("swipe")
+            if not wait_for("swipe"):
+                cases.emit(event="swipe", last="hidden", **policy,
+                           verdict="swipe lock screen unreachable on this image: "
+                                   "lock screen disabled by default")
+                return
             # Open a fresh watch after the transition to exclude buffered pre-lock snapshots.
             pair = watch(stack, guest, args.display, grant)
             frame = receive(pair[1])
@@ -90,7 +105,7 @@ def swipe(cases):
             refused(lambda: guest.call("a11y.action", display=args.display, grant=grant,
                                        node=0, action="focus"), "locked" if paused else "stale")
             require(helper("state") == "swipe", "Nonsecure keyguard disappeared during the check")
-            cases.emit(event="swipe", sharing="paused" if paused else "allowed")
+            cases.emit(event="swipe", **policy, sharing="paused" if paused else "allowed")
         finally:
             adb(args, "shell", "wm", "dismiss-keyguard")
             wait_for("hidden")

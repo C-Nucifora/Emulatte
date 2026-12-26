@@ -159,6 +159,10 @@ class CasesTest(unittest.TestCase):
             return "swipe" if self.swipe else "hidden"
         if parts[:2] == ("am", "get-current-user"):
             return "0"
+        if parts[:3] == ("cmd", "overlay", "lookup"):
+            return str(self.swipe_disabled).lower()
+        if parts[:2] == ("locksettings", "get-disabled"):
+            return str(self.swipe_disabled).lower()
         if parts[:2] == ("locksettings", "verify"):
             return "Lock credential verified successfully"
         if parts[:2] == ("setprop", lab_tree.LABEL_MODE):
@@ -431,14 +435,21 @@ class CasesTest(unittest.TestCase):
         def hidden(args, command, *parts):
             if parts[0].startswith("CLASSPATH="):
                 return "hidden"
-            if parts[:2] == ("locksettings", "get-disabled"):
-                return "true"
             return self.adb(args, command, *parts)
 
         with patch("lab_sharing.adb", hidden), patch("lab_sharing.time") as clock:
             clock.monotonic.side_effect = [0, 0, 11, 12]
-            with self.assertRaisesRegex(TimeoutError, "swipe.*last=hidden.*show=True.*disabled=true"):
+            rows = self.run_cases("swipe")
+            row, = [r for r in rows if r.get("event") == "swipe"]
+            self.assertEqual(row["verdict"], "swipe lock screen unreachable on this image: "
+                             "lock screen disabled by default")
+            self.assertTrue(row["disabled_by_default"] and row["disabled"])
+            self.assertNotIn("sharing", row)
+            self.swipe_disabled = False
+            clock.monotonic.side_effect = [0, 0, 11, 12]
+            with self.assertRaisesRegex(TimeoutError, "swipe.*last=hidden.*show=True.*disabled=false"):
                 self.run_cases("swipe")
+        self.assertFalse(any(cmd[:2] == ("locksettings", "set-disabled") for cmd in self.commands))
         self.assertIn(("wm", "dismiss-keyguard"), self.commands)
 
     def test_swipe_dismisses_on_failure(self):
