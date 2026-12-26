@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
-"""Inspect Android APK and APKS packages using only the Python standard library.
+"""Inspect Android APK, APKS, and XAPK packages using only the Python standard library.
 
-Reads package size, SHA-256, native ABIs under lib/, and binary AndroidManifest.xml
-metadata (package, version, SDK levels, launcher activity, screen orientation,
-required uses-feature declarations and versions, OpenGL ES version, GL texture
-formats, screen requirements, and required shared/native libraries).
+Reads package size, SHA-256, native ABIs under lib/, engine and version signals,
+graphics API usage, and binary AndroidManifest.xml metadata (package, version,
+SDK levels, launcher activity, screen orientation, required uses-feature
+declarations and versions, OpenGL ES version, GL texture formats, screen
+requirements, and required shared/native libraries).
 """
 
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import hashlib
 import io
 import json
+import re
 import struct
 import sys
 import zipfile
@@ -20,6 +23,40 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 CHUNK_SIZE = 262144
+DEFAULT_MANIFEST = Path(__file__).resolve().parent / "apps.json"
+
+# Target game and cross-platform engines tracked for corpus coverage.
+TARGET_ENGINES: Tuple[str, ...] = (
+    "unity",
+    "unreal",
+    "godot",
+    "cocos",
+    "libgdx",
+    "sdl",
+    "flutter",
+    "react-native",
+    "dotnet",
+    "qt",
+    "defold",
+    "gamemaker",
+    "renpy",
+    "love",
+)
+
+KNOWN_ENGINES: Tuple[str, ...] = TARGET_ENGINES + (
+    "arc",
+    "allegro",
+    "ebitengine",
+    "kivy",
+    "libretro",
+    "gecko",
+    "chromium",
+    "android-ndk",
+    "android-sdk",
+)
+
+VALID_ENGINES = frozenset(KNOWN_ENGINES)
+VALID_GRAPHICS_APIS = frozenset({"opengl_es", "vulkan", "both", "none"})
 
 CHUNK_STRING_POOL = 0x0001
 CHUNK_XML = 0x0003
@@ -258,33 +295,570 @@ def _abis_in_zip(archive: zipfile.ZipFile) -> set[str]:
     return abis
 
 
-def _read_manifest_and_abis(path: Path) -> Tuple[bytes, List[str]]:
+def _find_nested_base_apk(archive: zipfile.ZipFile, names: set[str]) -> Optional[str]:
+    for candidate in ("base.apk", "splits/base-master.apk"):
+        if candidate in names:
+            return candidate
+    if "manifest.json" in names:
+        try:
+            meta = json.loads(archive.read("manifest.json").decode("utf-8", errors="replace"))
+        except ValueError:
+            meta = {}
+        if isinstance(meta, dict):
+            split_apks = meta.get("split_apks")
+            if isinstance(split_apks, list):
+                for item in split_apks:
+                    if isinstance(item, dict) and item.get("id") == "base":
+                        fname = item.get("file")
+                        if isinstance(fname, str) and fname in names:
+                            return fname
+            pkg = meta.get("package_name")
+            if isinstance(pkg, str) and f"{pkg}.apk" in names:
+                return f"{pkg}.apk"
+    apk_members = sorted(n for n in names if n.endswith(".apk") and not Path(n).name.startswith("config."))
+    return apk_members[0] if apk_members else None
+
+
+def _should_read_blob(member: str) -> bool:
+    """Return True for APK members worth reading for ELF, Vulkan, and engine version signals."""
+    low = member.lower()
+    if low.startswith("lib/arm64-v8a/") and low.endswith(".so"):
+        return True
+    if low in (
+        "assets/bin/data/globalgamemanagers",
+        "assets/bin/data/data.unity3d",
+        "assets/bin/data/boot.config",
+    ):
+        return True
+    if ("renpy" in low) and low.endswith(("vc_version.py", "version.txt", "__init__.py")):
+        return True
+    if low.endswith(("x-script_version.txt", "script_version.txt")):
+        return True
+    return False
+
+
+def _read_package_contents(
+    path: Path,
+) -> Tuple[bytes, List[str], List[str], Dict[str, bytes]]:
+    """Read manifest bytes, sorted ABIs, member file list, and selected binary blobs."""
     with zipfile.ZipFile(path, "r") as archive:
-        names = set(archive.namelist())
+        names_list = archive.namelist()
+        names = set(names_list)
         if "AndroidManifest.xml" in names:
-            return archive.read("AndroidManifest.xml"), sorted(_abis_in_zip(archive))
+            abis = sorted(_abis_in_zip(archive))
+            blobs: Dict[str, bytes] = {}
+            for member in names_list:
+                if _should_read_blob(member):
+                    blobs[member] = archive.read(member)
+            return archive.read("AndroidManifest.xml"), abis, names_list, blobs
 
-        # Split APKS bundle: read base.apk manifest and union ABIs across APK parts.
-        base_name = None
-        for candidate in ("base.apk", "splits/base-master.apk"):
-            if candidate in names:
-                base_name = candidate
-                break
+        base_name = _find_nested_base_apk(archive, names)
         if base_name is None:
-            raise ValueError(f"Archive {path.name} contains neither AndroidManifest.xml nor base.apk")
+            raise ValueError(f"Archive {path.name} contains neither AndroidManifest.xml nor a base APK")
 
-        abis: set[str] = set()
+        abis_set: set[str] = set()
         manifest_bytes: Optional[bytes] = None
-        for member in archive.namelist():
+        all_files: List[str] = list(names_list)
+        blobs = {}
+        for member in names_list:
             if not member.endswith(".apk"):
                 continue
             with zipfile.ZipFile(io.BytesIO(archive.read(member)), "r") as part:
-                abis.update(_abis_in_zip(part))
-                if member == base_name:
+                part_names = part.namelist()
+                all_files.extend(part_names)
+                abis_set.update(_abis_in_zip(part))
+                if member == base_name and "AndroidManifest.xml" in part_names:
                     manifest_bytes = part.read("AndroidManifest.xml")
+                for pmember in part_names:
+                    if _should_read_blob(pmember) and pmember not in blobs:
+                        blobs[pmember] = part.read(pmember)
         if manifest_bytes is None:
             raise ValueError(f"Missing AndroidManifest.xml in {base_name}")
-        return manifest_bytes, sorted(abis)
+        return manifest_bytes, sorted(abis_set), all_files, blobs
+
+
+def _read_manifest_and_abis(path: Path) -> Tuple[bytes, List[str]]:
+    manifest_bytes, abis, _files, _blobs = _read_package_contents(path)
+    return manifest_bytes, abis
+
+
+def _read_elf64_needed(data: bytes) -> List[str]:
+    """Read DT_NEEDED sonames from an ELF64 little-endian shared object."""
+    if len(data) < 64 or data[:4] != b"\x7fELF" or data[4] != 2 or data[5] != 1:
+        return []
+    e_shoff = struct.unpack_from("<Q", data, 40)[0]
+    e_shentsize, e_shnum = struct.unpack_from("<HH", data, 58)
+    if e_shoff == 0 or e_shnum == 0 or e_shentsize < 64:
+        return []
+    if e_shoff + e_shentsize * e_shnum > len(data):
+        return []
+    sections: List[Tuple[int, int, int, int]] = []
+    for i in range(e_shnum):
+        off = e_shoff + i * e_shentsize
+        sh_type = struct.unpack_from("<I", data, off + 4)[0]
+        sh_offset, sh_size = struct.unpack_from("<QQ", data, off + 24)
+        sh_link = struct.unpack_from("<I", data, off + 40)[0]
+        sections.append((sh_type, sh_offset, sh_size, sh_link))
+    needed: List[str] = []
+    for sh_type, sh_offset, sh_size, sh_link in sections:
+        if sh_type != 6 or sh_link >= len(sections):  # SHT_DYNAMIC
+            continue
+        _, str_off, str_size, _ = sections[sh_link]
+        if str_off + str_size > len(data) or sh_offset + sh_size > len(data):
+            continue
+        strtab = data[str_off : str_off + str_size]
+        pos = sh_offset
+        end_pos = sh_offset + sh_size
+        while pos + 16 <= end_pos:
+            d_tag, d_val = struct.unpack_from("<qQ", data, pos)
+            pos += 16
+            if d_tag == 0:  # DT_NULL
+                break
+            if d_tag == 1 and d_val < len(strtab):  # DT_NEEDED
+                nul = strtab.find(b"\x00", d_val)
+                if nul != -1:
+                    needed.append(strtab[d_val:nul].decode("utf-8", errors="replace"))
+    return needed
+
+
+def _collect_manifest_signals(root: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    components: set[str] = set()
+    meta_names: set[str] = set()
+    has_gles_feature = False
+    has_vulkan_feature = False
+    if not root or root.get("tag") != "manifest":
+        return {
+            "components": components,
+            "meta_names": meta_names,
+            "has_gles_feature": False,
+            "has_vulkan_feature": False,
+        }
+    package = str(root.get("attrs", {}).get("package") or "")
+
+    def walk(node: Dict[str, Any]) -> None:
+        nonlocal has_gles_feature, has_vulkan_feature
+        tag = node.get("tag", "")
+        attrs = node.get("attrs", {})
+        if tag == "uses-feature":
+            fname = attrs.get("name")
+            if _parse_int(attrs.get("glEsVersion")) is not None:
+                has_gles_feature = True
+            if isinstance(fname, str):
+                if fname.startswith("android.hardware.vulkan."):
+                    has_vulkan_feature = True
+                elif fname == "android.hardware.opengles.aep":
+                    has_gles_feature = True
+        elif tag in ("activity", "activity-alias", "service", "provider", "receiver", "application"):
+            raw = attrs.get("name")
+            if isinstance(raw, str) and raw:
+                components.add(raw)
+                if package:
+                    components.add(_resolve_class_name(package, raw))
+        elif tag == "meta-data":
+            mname = attrs.get("name")
+            if isinstance(mname, str) and mname:
+                meta_names.add(mname)
+        for ch in node.get("children", ()):
+            walk(ch)
+
+    walk(root)
+    return {
+        "components": components,
+        "meta_names": meta_names,
+        "has_gles_feature": has_gles_feature,
+        "has_vulkan_feature": has_vulkan_feature,
+    }
+
+
+def _first_regex_match(blobs: Dict[str, bytes], keys: Sequence[str], pattern: bytes, group: int = 1) -> Optional[str]:
+    for key in keys:
+        raw = blobs.get(key)
+        if not raw:
+            continue
+        match = re.search(pattern, raw)
+        if match:
+            return match.group(group).decode("utf-8", errors="replace")
+    return None
+
+
+def _matching_blob_keys(blobs: Dict[str, bytes], predicate: Any) -> List[str]:
+    return sorted(k for k in blobs if predicate(k.lower()))
+
+
+def detect_engine(
+    file_list: Sequence[str],
+    manifest_root: Optional[Dict[str, Any]] = None,
+    binary_blobs: Optional[Dict[str, bytes]] = None,
+) -> Dict[str, Any]:
+    """Detect engine, engine version (if present), and graphics API from APK contents.
+
+    Works on synthetic archive file lists as well as full APKs with manifest and binary data.
+    """
+    files = [str(f).replace("\\", "/") for f in file_list]
+    files_low = [f.lower() for f in files]
+    files_low_set = set(files_low)
+    so_names = {
+        Path(f).name
+        for f in files
+        if f.startswith("lib/") and f.endswith(".so")
+    }
+    so_low = {s.lower() for s in so_names}
+    blobs = binary_blobs or {}
+    msig = _collect_manifest_signals(manifest_root)
+    comps = msig["components"]
+    comps_low = {c.lower() for c in comps}
+    metas_low = {m.lower() for m in msig["meta_names"]}
+
+    def has_comp_prefix(*prefixes: str) -> bool:
+        return any(c.startswith(p) for c in comps_low for p in prefixes)
+
+    def has_comp_exact(*names: str) -> bool:
+        return any(n in comps_low for n in names)
+
+    def has_file_prefix(*prefixes: str) -> bool:
+        return any(f.startswith(p) for f in files_low for p in prefixes)
+
+    engine = "android-sdk"
+    version: Optional[str] = None
+
+    # 1. Unity
+    if (
+        "libunity.so" in so_low
+        or ("libil2cpp.so" in so_low and ("libmain.so" in so_low or has_file_prefix("assets/bin/data/")))
+        or any(
+            f in files_low_set
+            for f in (
+                "assets/bin/data/globalgamemanagers",
+                "assets/bin/data/data.unity3d",
+                "assets/bin/data/unity default resources",
+                "assets/bin/data/boot.config",
+            )
+        )
+        or has_comp_prefix("com.unity3d.player.")
+        or "unity.splash-mode" in metas_low
+    ):
+        engine = "unity"
+        data_keys = _matching_blob_keys(
+            blobs, lambda k: k in ("assets/bin/data/globalgamemanagers", "assets/bin/data/data.unity3d")
+        )
+        lib_keys = _matching_blob_keys(blobs, lambda k: k.endswith("/libunity.so"))
+        version = _first_regex_match(
+            blobs,
+            data_keys + lib_keys,
+            rb"((?:20[12][0-9]|6000)\.[0-9]+\.[0-9]+[abfp][0-9]+)",
+        )
+
+    # 2. Unreal Engine
+    elif (
+        "libunreal.so" in so_low
+        or "libue4.so" in so_low
+        or "assets/ue4commandline.txt" in files_low_set
+        or "assets/main.obb.png" in files_low_set
+        or has_comp_prefix("com.epicgames.unreal.", "com.epicgames.ue4.")
+    ):
+        engine = "unreal"
+        ue_keys = _matching_blob_keys(blobs, lambda k: k.endswith(("/libue4.so", "/libunreal.so")))
+        version = _first_regex_match(
+            blobs, ue_keys, rb"\+\+UE[45]\+Release-([0-9]+\.[0-9]+(?:\.[0-9]+)?)"
+        )
+        if version is None:
+            if "libunreal.so" in so_low or has_comp_prefix("com.epicgames.unreal."):
+                version = "5"
+            elif "libue4.so" in so_low or has_comp_prefix("com.epicgames.ue4."):
+                version = "4"
+
+    # 3. Godot
+    elif (
+        "libgodot_android.so" in so_low
+        or "libgodot.so" in so_low
+        or has_file_prefix("assets/.godot/", "assets/.import/")
+        or "assets/project.binary" in files_low_set
+        or has_comp_prefix("org.godotengine.godot.", "com.godot.game.")
+    ):
+        engine = "godot"
+        godot_keys = _matching_blob_keys(blobs, lambda k: "libgodot" in k and k.endswith(".so"))
+        version = _first_regex_match(
+            blobs,
+            godot_keys,
+            rb"Godot Engine v([0-9]+\.[0-9]+(?:\.[0-9]+)?(?:\.[a-z0-9]+)?)",
+        )
+        if version is None:
+            if has_file_prefix("assets/.godot/"):
+                version = "4"
+            elif has_file_prefix("assets/.import/"):
+                version = "3"
+
+    # 4. Defold
+    elif (
+        "libdmengine.so" in so_low
+        or any(
+            f in files_low_set
+            for f in (
+                "assets/game.dmanifest",
+                "assets/game.arcd",
+                "assets/game.arci",
+                "assets/game.projectc",
+            )
+        )
+        or has_comp_prefix("com.dynamo.android.")
+    ):
+        engine = "defold"
+        dm_keys = _matching_blob_keys(blobs, lambda k: k.endswith("/libdmengine.so"))
+        version = _first_regex_match(blobs, dm_keys, rb"Defold ([0-9]+\.[0-9]+\.[0-9]+)")
+
+    # 5. GameMaker
+    elif (
+        "libyoyo.so" in so_low
+        or "assets/game.droid" in files_low_set
+        or has_comp_prefix("com.yoyogames.runner.")
+    ):
+        engine = "gamemaker"
+        yy_keys = _matching_blob_keys(blobs, lambda k: k.endswith("/libyoyo.so"))
+        version = _first_regex_match(
+            blobs, yy_keys, rb"YoYo[^0-9\x00]{0,16}((?:202[0-9]|2)\.[0-9]+\.[0-9]+\.[0-9]+)"
+        )
+
+    # 6. Ren'Py
+    elif (
+        "librenpython.so" in so_low
+        or has_file_prefix("assets/x-renpy/", "assets/renpy/")
+        or has_comp_prefix("org.renpy.android.")
+    ):
+        engine = "renpy"
+        sv_keys = _matching_blob_keys(
+            blobs, lambda k: k.endswith(("x-script_version.txt", "script_version.txt"))
+        )
+        for key in sv_keys:
+            m = re.search(rb"\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)", blobs[key])
+            if m:
+                version = f"{m.group(1).decode()}.{m.group(2).decode()}.{m.group(3).decode()}"
+                break
+        if version is None:
+            rp_keys = _matching_blob_keys(
+                blobs, lambda k: k.endswith("/librenpython.so") or ("renpy" in k and k.endswith((".py", ".txt")))
+            )
+            version = _first_regex_match(
+                blobs, rp_keys, rb"Ren'Py ([0-9]+\.[0-9]+(?:\.[0-9]+)?)"
+            )
+
+    # 7. LÖVE (Love2D)
+    elif (
+        "liblove.so" in so_low
+        or "libliblove.so" in so_low
+        or "assets/game.love" in files_low_set
+        or has_comp_prefix("org.love2d.android.")
+    ):
+        engine = "love"
+        love_keys = _matching_blob_keys(blobs, lambda k: k.endswith(("/liblove.so", "/libliblove.so")))
+        version = _first_regex_match(blobs, love_keys, rb"\b(1[12]\.[0-9]+(?:\.[0-9]+)?)\b")
+
+    # 8. Cocos (Cocos2d-x, Cocos Creator, and Axmol)
+    elif (
+        any(
+            s in so_low
+            for s in (
+                "libcocos.so",
+                "libcocos2dcpp.so",
+                "libcocos2dlua.so",
+                "libcocos2djs.so",
+                "libcocos2d.so",
+                "libcocos2dx.so",
+                "libaxmol.so",
+            )
+        )
+        or has_file_prefix("assets/src/cocos-js/", "assets/jsb-adapter/", "assets/axslc/")
+        or has_comp_prefix("org.cocos2dx.lib.", "com.cocos.lib.", "dev.axmol.app.")
+    ):
+        engine = "cocos"
+        so_keys = _matching_blob_keys(blobs, lambda k: k.endswith(".so"))
+        version = _first_regex_match(
+            blobs,
+            so_keys,
+            rb"(axmol-[0-9]+\.[0-9]+\.[0-9]+|cocos2d-x-[0-9]+\.[0-9]+(?:\.[0-9]+)?)",
+        )
+
+    # 9. Flutter
+    elif (
+        "libflutter.so" in so_low
+        or has_file_prefix("assets/flutter_assets/")
+        or has_comp_prefix("io.flutter.embedding.android.")
+    ):
+        engine = "flutter"
+
+    # 10. React Native
+    elif (
+        any(s in so_low for s in ("libreactnative.so", "libreactnativejni.so", "libhermes.so"))
+        or "assets/index.android.bundle" in files_low_set
+        or has_comp_prefix("com.facebook.react.")
+    ):
+        engine = "react-native"
+
+    # 11. Xamarin / .NET / .NET MAUI
+    elif (
+        any(
+            s in so_low
+            for s in (
+                "libmonodroid.so",
+                "libmonosgen-2.0.so",
+                "libxamarin-app.so",
+                "libmonodroid_bundle_app.so",
+                "libsystem.native.so",
+            )
+        )
+        or any(s.startswith("libaot-") and s.endswith(".dll.so") for s in so_low)
+        or has_file_prefix("assemblies/")
+        or has_comp_exact("mono.monoruntimeprovider", "microsoft.maui.essentials.fileprovider")
+    ):
+        engine = "dotnet"
+
+    # 12. Qt
+    elif (
+        any(
+            s.startswith(("libqt5core", "libqt6core", "libplugins_platforms_qtforandroid"))
+            for s in so_low
+        )
+        or has_file_prefix("assets/--added-by-androiddeployqt--/")
+        or "assets/android_rcc_bundle.rcc" in files_low_set
+        or has_comp_prefix("org.qtproject.qt.android.", "org.qtproject.qt5.android.")
+        or "android.app.qt_libs_resource_id" in metas_low
+    ):
+        engine = "qt"
+        qt_keys = _matching_blob_keys(
+            blobs, lambda k: ("libqt5core" in k or "libqt6core" in k) and k.endswith(".so")
+        )
+        version = _first_regex_match(blobs, qt_keys, rb"Qt ([56]\.[0-9]+\.[0-9]+)")
+        if version is None:
+            if any(s.startswith("libqt6") for s in so_low):
+                version = "6"
+            elif any(s.startswith("libqt5") for s in so_low):
+                version = "5"
+
+    # 13. libGDX (exclude standalone libgdx-box2d.so JNI wrappers without libgdx.so)
+    elif "libgdx.so" in so_low or has_file_prefix("assets/gdx/"):
+        engine = "libgdx"
+
+    # 14. Arc (Anuken's libGDX fork)
+    elif "libarc.so" in so_low:
+        engine = "arc"
+
+    # 15. Allegro
+    elif (
+        "liballegro.so" in so_low
+        or "liballegro_main.so" in so_low
+        or has_comp_prefix("org.liballeg.android.")
+    ):
+        engine = "allegro"
+        al_keys = _matching_blob_keys(blobs, lambda k: k.endswith("/liballegro.so"))
+        version = _first_regex_match(blobs, al_keys, rb"\b(5\.[0-9]+\.[0-9]+)\b")
+
+    # 16. Ebitengine (Go)
+    elif "libebitenmobile.so" in so_low or any(
+        b"hajimehoshi/ebiten" in raw for k, raw in blobs.items() if k.endswith(".so")
+    ):
+        engine = "ebitengine"
+        go_keys = _matching_blob_keys(blobs, lambda k: k.endswith(".so"))
+        version = _first_regex_match(
+            blobs,
+            go_keys,
+            rb"hajimehoshi/ebiten(?:/v\d+)?[\t ]+v([0-9]+\.[0-9]+\.[0-9]+)",
+        )
+        if version is None:
+            version = _first_regex_match(blobs, go_keys, rb"hajimehoshi/ebiten/(v[0-9]+)")
+
+    # 17. SDL (dynamic or statically linked)
+    elif (
+        any(
+            s in so_low
+            for s in (
+                "libsdl3.so",
+                "libsdl2.so",
+                "libsdl-1.2.so",
+                "libsdl.so",
+                "libsdl2_image.so",
+                "libsdl3_image.so",
+            )
+        )
+        or has_comp_prefix("org.libsdl.app.")
+        or any(
+            b"SDL_Init\x00" in raw or b"SDL_CreateWindow\x00" in raw
+            for k, raw in blobs.items()
+            if k.endswith(".so")
+        )
+    ):
+        engine = "sdl"
+        dedicated_sdl = _matching_blob_keys(
+            blobs, lambda k: k.endswith(".so") and "sdl" in Path(k).name
+        )
+        version = _first_regex_match(
+            blobs,
+            dedicated_sdl,
+            rb"(?:release-|SDL[_ -]+|libsdl-)([123]\.[0-9]+(?:\.[0-9]+)?)",
+        )
+        if version is None:
+            if "libsdl3.so" in so_low or "libsdl3_image.so" in so_low:
+                version = "3"
+            elif "libsdl2.so" in so_low or "libsdl2_image.so" in so_low:
+                version = "2"
+            elif "libsdl-1.2.so" in so_low:
+                version = "1.2"
+
+    # 18. Kivy (python-for-android)
+    elif has_comp_prefix("org.kivy.android.") or (
+        any(s.startswith("libpython") for s in so_low) and "assets/private.tar" in files_low_set
+    ):
+        engine = "kivy"
+
+    # 19. Libretro
+    elif "liblibretrodroid.so" in so_low or any(s.endswith("_libretro_android.so") for s in so_low):
+        engine = "libretro"
+
+    # 20. GeckoView
+    elif "libxul.so" in so_low:
+        engine = "gecko"
+
+    # 21. Chromium
+    elif "libchrome.so" in so_low or "libmonochrome.so" in so_low:
+        engine = "chromium"
+
+    # 22. NativeActivity (custom NDK without a recognized engine)
+    elif has_comp_exact("android.app.nativeactivity"):
+        engine = "android-ndk"
+
+    # Graphics API detection from manifest, ELF64 DT_NEEDED, dynamic loader strings, and engine defaults.
+    uses_gles = bool(msig["has_gles_feature"])
+    uses_vulkan = bool(msig["has_vulkan_feature"])
+
+    for key, raw in blobs.items():
+        if not key.endswith(".so"):
+            continue
+        for dep in _read_elf64_needed(raw):
+            if dep.startswith(("libGLES", "libEGL")):
+                uses_gles = True
+            elif "vulkan" in dep.lower():
+                uses_vulkan = True
+        if b"libGLESv3.so\x00" in raw or b"libGLESv2.so\x00" in raw or b"libGLESv1_CM.so\x00" in raw or b"libEGL.so\x00" in raw:
+            uses_gles = True
+        if b"libvulkan.so\x00" in raw or b"vkCreateInstance\x00" in raw:
+            uses_vulkan = True
+
+    if engine in ("libgdx", "arc"):
+        # libGDX and Arc call OpenGL ES through android.opengl.GLES20 in Java bytecode.
+        uses_gles = True
+
+    if uses_gles and uses_vulkan:
+        graphics_api = "both"
+    elif uses_vulkan:
+        graphics_api = "vulkan"
+    elif uses_gles:
+        graphics_api = "opengl_es"
+    else:
+        graphics_api = "none"
+
+    return {
+        "engine": engine,
+        "engine_version": version,
+        "graphics_api": graphics_api,
+    }
 
 
 def _parse_bool(raw_value: Any, default: Optional[bool] = None) -> Optional[bool]:
@@ -515,31 +1089,93 @@ def _parse_manifest_metadata(root: Dict[str, Any], preferred_activity: Optional[
 
 
 def inspect_apk(path: Path, preferred_activity: Optional[str] = None) -> Dict[str, Any]:
-    """Inspect an APK or APKS file and return its verified metadata dictionary."""
+    """Inspect an APK, APKS, or XAPK file and return its verified metadata dictionary."""
     apk_path = Path(path)
     size, sha256 = compute_size_and_sha256(apk_path)
-    manifest_bytes, abis = _read_manifest_and_abis(apk_path)
+    manifest_bytes, abis, file_list, blobs = _read_package_contents(apk_path)
     root = parse_axml(manifest_bytes)
     meta = _parse_manifest_metadata(root, preferred_activity=preferred_activity)
+    engine_info = detect_engine(file_list, manifest_root=root, binary_blobs=blobs)
     native_code = "arm64-v8a" if "arm64-v8a" in abis else ("none" if not abis else "unsupported")
     return {
         "file": apk_path.name,
         "size": size,
         "sha256": sha256,
         **meta,
+        **engine_info,
         "abis": abis,
         "native_code": native_code,
     }
 
 
+def summarize_engines(manifest: Dict[str, Any]) -> Dict[str, Any]:
+    """Return engine counts and uncovered target engines for an apps.json manifest."""
+    apps = manifest.get("apps", [])
+    counts = Counter(str(app.get("engine") or "unknown") for app in apps)
+    ordered_counts = dict(sorted(counts.items(), key=lambda item: (-item[1], item[0])))
+    uncovered = [eng for eng in TARGET_ENGINES if counts.get(eng, 0) == 0]
+    under_three = [eng for eng in TARGET_ENGINES if 0 < counts.get(eng, 0) < 3]
+    return {
+        "total": len(apps),
+        "counts": ordered_counts,
+        "uncovered_engines": uncovered,
+        "under_three_engines": under_three,
+    }
+
+
+def format_engine_summary(summary: Dict[str, Any]) -> str:
+    """Format an engine coverage summary as plain text."""
+    lines = [f"Engine summary ({summary['total']} apps):"]
+    counts = summary["counts"]
+    width = max((len(name) for name in counts), default=6)
+    for name, count in counts.items():
+        lines.append(f"  {name:<{width}}  {count:3d}")
+    uncovered = summary["uncovered_engines"]
+    lines.append("")
+    lines.append(
+        "Uncovered target engines: " + (", ".join(uncovered) if uncovered else "none")
+    )
+    under_three = summary.get("under_three_engines") or []
+    if under_three:
+        lines.append("Target engines with fewer than 3 apps: " + ", ".join(under_three))
+    return "\n".join(lines)
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="Inspect Android APK/APKS metadata.")
-    parser.add_argument("paths", nargs="+", type=Path, help="APK or APKS file(s) to inspect.")
+    parser = argparse.ArgumentParser(description="Inspect Android APK/APKS/XAPK metadata.")
+    parser.add_argument("paths", nargs="*", type=Path, help="APK, APKS, or XAPK file(s) to inspect.")
     parser.add_argument(
         "--activity",
         help="Optional launcher activity name to select when reading orientation.",
     )
+    parser.add_argument(
+        "--engines",
+        action="store_true",
+        help="Print engine coverage summary from apps.json instead of inspecting files.",
+    )
+    parser.add_argument(
+        "--manifest",
+        type=Path,
+        default=DEFAULT_MANIFEST,
+        help="Path to apps.json when using --engines.",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        dest="as_json",
+        help="Emit JSON output when using --engines.",
+    )
     args = parser.parse_args(argv)
+    if args.engines:
+        manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
+        summary = summarize_engines(manifest)
+        if args.as_json:
+            print(json.dumps(summary, indent=2))
+        else:
+            print(format_engine_summary(summary))
+        return 0
+    if not args.paths:
+        parser.error("provide one or more package paths, or pass --engines")
     results = [inspect_apk(p, preferred_activity=args.activity) for p in args.paths]
     output = results[0] if len(results) == 1 else results
     print(json.dumps(output, indent=2))

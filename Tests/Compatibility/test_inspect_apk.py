@@ -525,6 +525,157 @@ class TestInspectApk(unittest.TestCase):
         self.assertEqual(res["required_features"], ["android.hardware.vulkan.version"])
         self.assertEqual(res["optional_features"], ["android.hardware.vulkan.level"])
         self.assertEqual(res["required_feature_versions"], {"android.hardware.vulkan.version": 0x400003})
+        self.assertEqual(res["engine"], "godot")
+        self.assertEqual(res["graphics_api"], "vulkan")
+
+    def test_detect_engine_from_synthetic_file_lists(self):
+        cases = [
+            (["lib/arm64-v8a/libunity.so", "assets/bin/Data/globalgamemanagers"], "unity"),
+            (["lib/arm64-v8a/libil2cpp.so", "lib/arm64-v8a/libmain.so"], "unity"),
+            (["lib/arm64-v8a/libUE4.so", "assets/UE4CommandLine.txt"], "unreal"),
+            (["lib/arm64-v8a/libUnreal.so"], "unreal"),
+            (["lib/arm64-v8a/libgodot_android.so", "assets/.godot/uid_cache.bin"], "godot"),
+            (["assets/.import/icon.png.stex"], "godot"),
+            (["lib/arm64-v8a/libcocos2dcpp.so"], "cocos"),
+            (["assets/axslc/default.frag"], "cocos"),
+            (["lib/arm64-v8a/libgdx.so"], "libgdx"),
+            (["lib/arm64-v8a/libgdx-box2d.so"], "android-sdk"),
+            (["lib/arm64-v8a/libarc.so"], "arc"),
+            (["lib/arm64-v8a/libSDL2.so"], "sdl"),
+            (["lib/arm64-v8a/libSDL3.so"], "sdl"),
+            (["lib/arm64-v8a/libsdl-1.2.so"], "sdl"),
+            (["lib/arm64-v8a/libflutter.so", "assets/flutter_assets/kernel_blob.bin"], "flutter"),
+            (["lib/arm64-v8a/libreactnative.so", "assets/index.android.bundle"], "react-native"),
+            (["lib/arm64-v8a/libmonodroid.so", "assemblies/App.dll"], "dotnet"),
+            (["lib/arm64-v8a/libSystem.Native.so", "lib/arm64-v8a/libSDL3.so"], "dotnet"),
+            (["lib/arm64-v8a/libQt6Core_arm64-v8a.so", "assets/android_rcc_bundle.rcc"], "qt"),
+            (["lib/arm64-v8a/libdmengine.so", "assets/game.dmanifest"], "defold"),
+            (["lib/arm64-v8a/libyoyo.so", "assets/game.droid"], "gamemaker"),
+            (["lib/arm64-v8a/librenpython.so", "assets/x-renpy/common.rpyc"], "renpy"),
+            (["lib/arm64-v8a/liblove.so", "lib/arm64-v8a/libSDL3.so", "assets/game.love"], "love"),
+            (["lib/arm64-v8a/liballegro.so"], "allegro"),
+            (["lib/arm64-v8a/libebitenmobile.so"], "ebitengine"),
+            (["lib/arm64-v8a/liblibretrodroid.so"], "libretro"),
+            (["lib/arm64-v8a/libxul.so"], "gecko"),
+            (["lib/arm64-v8a/libchrome.so"], "chromium"),
+            (["AndroidManifest.xml", "classes.dex"], "android-sdk"),
+        ]
+        for file_list, expected_engine in cases:
+            with self.subTest(expected_engine=expected_engine, file_list=file_list):
+                info = inspect_apk.detect_engine(file_list)
+                self.assertEqual(info["engine"], expected_engine)
+
+    def test_detect_engine_from_manifest_components(self):
+        cases = [
+            ("com.unity3d.player.UnityPlayerActivity", "unity"),
+            ("com.epicgames.unreal.GameActivity", "unreal"),
+            ("org.godotengine.godot.GodotActivity", "godot"),
+            ("org.cocos2dx.lib.Cocos2dxActivity", "cocos"),
+            ("org.libsdl.app.SDLActivity", "sdl"),
+            ("io.flutter.embedding.android.FlutterActivity", "flutter"),
+            ("com.facebook.react.ReactActivity", "react-native"),
+            ("org.qtproject.qt.android.bindings.QtActivity", "qt"),
+            ("com.dynamo.android.DefoldActivity", "defold"),
+            ("com.yoyogames.runner.RunnerActivity", "gamemaker"),
+            ("org.renpy.android.PythonSDLActivity", "renpy"),
+            ("org.love2d.android.GameActivity", "love"),
+            ("android.app.NativeActivity", "android-ndk"),
+        ]
+        for activity, expected_engine in cases:
+            with self.subTest(activity=activity):
+                root = inspect_apk.parse_axml(
+                    build_axml(make_manifest_tree(package="org.example.app", activity_name=activity))
+                )
+                info = inspect_apk.detect_engine(["AndroidManifest.xml"], manifest_root=root)
+                self.assertEqual(info["engine"], expected_engine)
+
+    def test_detect_engine_versions_and_graphics_api(self):
+        unity = inspect_apk.detect_engine(
+            ["lib/arm64-v8a/libunity.so", "assets/bin/Data/globalgamemanagers"],
+            binary_blobs={
+                "assets/bin/Data/globalgamemanagers": b"\x00\x002022.3.55f1\x00",
+                "lib/arm64-v8a/libunity.so": b"libGLESv3.so\x00libvulkan.so\x00",
+            },
+        )
+        self.assertEqual(unity, {"engine": "unity", "engine_version": "2022.3.55f1", "graphics_api": "both"})
+
+        unreal = inspect_apk.detect_engine(
+            ["lib/arm64-v8a/libUE4.so"],
+            binary_blobs={"lib/arm64-v8a/libUE4.so": b"++UE4+Release-4.15\x00libGLESv2.so\x00"},
+        )
+        self.assertEqual(unreal, {"engine": "unreal", "engine_version": "4.15", "graphics_api": "opengl_es"})
+
+        godot = inspect_apk.detect_engine(
+            ["lib/arm64-v8a/libgodot_android.so", "assets/.godot/uid"],
+            binary_blobs={"lib/arm64-v8a/libgodot_android.so": b"Godot Engine v4.6.3.stable\x00vkCreateInstance\x00"},
+        )
+        self.assertEqual(godot, {"engine": "godot", "engine_version": "4.6.3.stable", "graphics_api": "vulkan"})
+
+        qt = inspect_apk.detect_engine(
+            ["lib/arm64-v8a/libQt6Core_arm64-v8a.so"],
+            binary_blobs={"lib/arm64-v8a/libQt6Core_arm64-v8a.so": b"Qt 6.10.1\x00"},
+        )
+        self.assertEqual(qt, {"engine": "qt", "engine_version": "6.10.1", "graphics_api": "none"})
+
+        ebiten = inspect_apk.detect_engine(
+            ["lib/arm64-v8a/libgojni.so"],
+            binary_blobs={"lib/arm64-v8a/libgojni.so": b"dep\tgithub.com/hajimehoshi/ebiten/v2\tv2.10.5\nlibGLESv2.so\x00"},
+        )
+        self.assertEqual(ebiten, {"engine": "ebitengine", "engine_version": "2.10.5", "graphics_api": "opengl_es"})
+
+        renpy = inspect_apk.detect_engine(
+            ["lib/arm64-v8a/librenpython.so", "assets/x-game/x-script_version.txt"],
+            binary_blobs={"assets/x-game/x-script_version.txt": b"(8, 5, 2)\n"},
+        )
+        self.assertEqual(renpy, {"engine": "renpy", "engine_version": "8.5.2", "graphics_api": "none"})
+
+        sdl = inspect_apk.detect_engine(
+            ["lib/arm64-v8a/libSDL3.so"],
+            binary_blobs={"lib/arm64-v8a/libSDL3.so": b"release-3.4.2\x00libGLESv2.so\x00vkCreateInstance\x00"},
+        )
+        self.assertEqual(sdl, {"engine": "sdl", "engine_version": "3.4.2", "graphics_api": "both"})
+
+        libgdx = inspect_apk.detect_engine(["lib/arm64-v8a/libgdx.so"])
+        self.assertEqual(libgdx, {"engine": "libgdx", "engine_version": None, "graphics_api": "opengl_es"})
+
+    def test_inspects_xapk_and_summarizes_engines(self):
+        base_buf = io.BytesIO()
+        with zipfile.ZipFile(base_buf, "w") as zf:
+            zf.writestr("AndroidManifest.xml", build_axml(make_manifest_tree(package="org.example.xapkgame")))
+        split_buf = io.BytesIO()
+        with zipfile.ZipFile(split_buf, "w") as zf:
+            zf.writestr("lib/arm64-v8a/libunity.so", b"libGLESv3.so\x00")
+
+        xapk_path = self.root / "game.xapk"
+        with zipfile.ZipFile(xapk_path, "w") as zf:
+            zf.writestr("manifest.json", '{"package_name":"org.example.xapkgame"}')
+            zf.writestr("org.example.xapkgame.apk", base_buf.getvalue())
+            zf.writestr("config.arm64_v8a.apk", split_buf.getvalue())
+            zf.writestr("Android/obb/org.example.xapkgame/main.1.org.example.xapkgame.obb", b"obbdata")
+
+        res = inspect_apk.inspect_apk(xapk_path)
+        self.assertEqual(res["package_name"], "org.example.xapkgame")
+        self.assertEqual(res["native_code"], "arm64-v8a")
+        self.assertEqual(res["engine"], "unity")
+        self.assertEqual(res["graphics_api"], "opengl_es")
+
+        manifest = {
+            "apps": [
+                {"id": "a", "engine": "unity"},
+                {"id": "b", "engine": "unity"},
+                {"id": "c", "engine": "godot"},
+            ]
+        }
+        summary = inspect_apk.summarize_engines(manifest)
+        self.assertEqual(summary["total"], 3)
+        self.assertEqual(summary["counts"], {"unity": 2, "godot": 1})
+        self.assertIn("defold", summary["uncovered_engines"])
+        self.assertNotIn("unity", summary["uncovered_engines"])
+        self.assertEqual(summary["under_three_engines"], ["unity", "godot"])
+        text = inspect_apk.format_engine_summary(summary)
+        self.assertIn("Engine summary (3 apps):", text)
+        self.assertIn("Uncovered target engines:", text)
+        self.assertIn("defold", text)
 
 
 if __name__ == "__main__":
