@@ -192,8 +192,17 @@ Every message from the launcher is 16 bytes. A file or a text follows the rules 
 | 6 | To import a file | Takes one read-only descriptor and imports the file |
 | 7 | To deliver a drop | Offers the files imported since the last kind 7 or 8, or the text that follows |
 | 8 | To cancel a drop | Stops the import and forgets the files of this drop |
+| 9 | Nothing. It says that it has the connection that came with the answer to this ID | Closes its own copy. It sends no answer |
 
 The answer is 16 bytes in the engine's answer format, with the connected descriptor attached for kinds 3 and 4. For kind 1 the two bytes after the result are a mask of the occupied panels, bit 1 for panel 1. Answers can come in another order than the requests, so match the ID.
+
+**Never close a socket that is still in transit.** The manager keeps its copy of a passed connection until kind 9 arrives or the link ends. macOS destroys a socket in transit if its sender has closed it. `unp_gc` in XNU's `bsd/kern/uipc_usrreq.c` runs whenever a local socket on the Mac is freed, by any program. It looks only at files in transit and never at the socket that waits to receive them. A file that nobody has open any more counts as abandoned, and `sorflush` then empties it and ends reading. The launcher gets a valid descriptor that is dead, and the other end can still write without an error. On a Mac with macOS 27.0.1, 7,798 of about 113,000 sockets arrived dead that way, and none of 110,900 when the sender kept its copy. Linux doesn't do this.
+
+- The same holds for the engine's channel, where the engine's answer is the sign.
+- Only sockets are harmed. A regular file or shared memory in transit is found by the same search, but nothing is flushed, and it arrives intact.
+- A port made with `fileport_makeport` holds the file open by itself, so the Mach service may close its copy at once.
+- A launcher that never sends kind 9 keeps its connections counted among its 64 waiting requests. It runs out of requests itself, and no other launcher notices. There is no time limit. The manager holds up to 64 descriptors for it until its link ends.
+- Kind 9 for a connection that nobody sent, or a second time, ends the link.
 
 | Result | Meaning |
 | --- | --- |
@@ -260,6 +269,8 @@ A launch or drop that waits for Android doesn't count for this. Its panel is lis
 
 The manager refuses a request 2 seconds before its launcher stops waiting, so that the person gets a reason and not only silence. The time counts from the arrival of the request and covers everything the manager does with it. A launcher can make that time shorter than usual but not longer. A request that arrives with no time left is refused and never started. Only the end of a drop still counts then, because its files would otherwise go with the next drop.
 
+The deadline has 16 bits, so it comes round every 655.36 seconds, and it is read correctly only within 327.67 seconds either way. No request may have a limit of 327 seconds or more. The longest is 130, and a test checks them all. The other direction has a gap that we accept: a request that the manager first reads more than 327 seconds after its deadline looks fresh again and gets its usual time, although nobody waits for it. For that the manager would have to hang for over five minutes, awake, with the link still open.
+
 Lookups and imports of a closed window are cancelled. After Android has named the display, the manager checks that the lease is still the same one before it acts. A launch or drop that has gone out is not cancelled, because closing the connection would only hide its answer.
 
 One case is left. Android answers such a request within 60 seconds or the manager closes the connection. Android may still carry it out after that. It names the display of the old window, which has been unplugged by then. That is acceptable as long as Android doesn't give the same number to a new display. The lab has to check that. The manager can't.
@@ -321,7 +332,7 @@ Everything else is refused there, including `list`, `launch`, `content.offer`, `
 | Limit | Value | Where | Why | What a person sees |
 | --- | --- | --- | --- | --- |
 | Time for the panel byte and the first request on port 5702 | 5 seconds in total | Guest | A connection that says nothing must not hold a thread | Nothing. The Mac writes both at once |
-| Requests of one launcher waiting at the manager | 64 | Manager | One that misbehaves must not use up the manager's memory. A launcher has 13 at most when everything happens at once. Answers that it hasn't read yet count too. The manager refuses requests 65 to 128, and request 129 closes the link | An error that says to wait, or to quit the app and open it again. After a closed link the window closes |
+| Requests of one launcher waiting at the manager | 64 | Manager | One that misbehaves must not use up the manager's memory. A launcher has 13 at most when everything happens at once. Answers that it hasn't read yet count too, and connections until it says that it has them. The manager refuses requests 65 to 128, and request 129 closes the link | An error that says to wait, or to quit the app and open it again. After a closed link the window closes |
 | The engine takes a window's connection | 10 seconds | Manager | A stalled engine must not hold a launcher's request | "Android isn't ready. Wait a moment and try again." |
 | A launcher waits for a connection | 20 seconds | Launcher | The manager gives up 2 seconds sooner, whatever its own steps took, so that its reason arrives | "Android isn't ready. Wait a moment and try again." |
 | The engine answers a command from the manager | 10 seconds for each, from when it can begin | Manager | Each takes moments, also under load. An engine that needs longer would use up all panels | The sentence for that operation, see above. It goes away when the engine answers |
