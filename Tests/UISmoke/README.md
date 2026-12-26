@@ -62,10 +62,12 @@ On the GitHub-hosted Mac only, the driver waits for the manager, launchers
 and engine to exit. It starts a new manager with its own temporary home
 and cache, checks its lock there and confirms **Remove All Emulatte Data**.
 It checks that a new instance, a preferences file, a graphics cache and a
-marked runtime folder are gone after quitting from the report. It compares
-the runner account’s own Emulatte preferences file before and after removal,
-including its presence, size, modification time and SHA-256 checksum. It
-checks for files written back at exit and again after the update walk.
+marked runtime folder are gone after quitting from the report. It checks
+that the first manager wrote preferences in its test home. It records the
+runner’s preferences file metadata and checksum before adding a unique key
+to the runner’s Emulatte domain with `defaults`. It reads the key back after
+removal and deletes it. It also checks for files written back at exit and
+again after the update walk.
 If a file appears during cleanup, the job lists its path
 relative to the test home before retrying cleanup.
 
