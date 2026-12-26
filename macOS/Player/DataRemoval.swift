@@ -137,6 +137,8 @@ extension LibraryDelegate {
   ) async throws {
     let session = model.session
     let settings = session.settings
+    RecoveredSettings.beginRemoval(in: PlayerPaths.support)
+    defer { RecoveredSettings.endRemoval(in: PlayerPaths.support) }
     // Moving the window while the worker clears preferences must not
     // write the library frame back. A failed attempt leaves it usable.
     let autosave = window.frameAutosaveName
@@ -195,7 +197,7 @@ extension LibraryDelegate {
     remaining += plan.finishRemoval(manager: removalLock)
     if !remaining.isEmpty {
       let warning = NSAlert()
-      warning.messageText = "Some lock files remain"
+      warning.messageText = "Some Emulatte files remain"
       warning.informativeText = remaining.joined(separator: "\n\n")
       _ = await warning.beginSheetModal(for: window)
     }

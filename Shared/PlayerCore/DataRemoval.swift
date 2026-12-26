@@ -134,6 +134,8 @@ extension PlayerData {
       removeInstance: (InstanceEntry, InstanceState?, SessionLock) throws -> Void,
       trash: (URL) throws -> Void, clear: (String) throws -> Bool, finish: Bool = true
     ) throws -> [String] {
+      RecoveredSettings.beginRemoval(in: paths.support)
+      defer { RecoveredSettings.endRemoval(in: paths.support) }
       let store = InstanceStore(support: paths.support)
       try paths.checkDirectories(paths.support)
       let manager = try lock ?? SessionLock(support: paths.support)
@@ -170,9 +172,7 @@ extension PlayerData {
       }
       var left = problems
       func attempt(_ url: URL, _ work: () throws -> Void) {
-        // Reading a damaged choice during removal must not create files outside the preview.
-        do { try RecoveredSettings.$removingData.withValue(true, operation: work) }
-        catch { left.append(url.path + "\n" + error.localizedDescription) }
+        do { try work() } catch { left.append(url.path + "\n" + error.localizedDescription) }
       }
       if android {
         for entry in entries where items.contains(where: { $0.url == entry.folder }) {
@@ -231,12 +231,24 @@ extension PlayerData {
           if rmdir(url.path) != 0 && errno != ENOENT && errno != ENOTEMPTY { throw fileError() }
         }
       }
-      if finish { left += finishRemoval(manager: manager) }
+      left += finish ? finishRemoval(manager: manager) : remainingRecoveryFiles()
       return left
     }
 
+    private func remainingRecoveryFiles() -> [String] {
+      let folder = Support.recovered.inFolder(paths.support)
+      do {
+        try paths.checkDirectories(folder)
+        guard try status(folder) != nil else { return [] }
+        return try FileManager.default.contentsOfDirectory(atPath: folder.path)
+          .filter(RecoveredSettings.owns).map { folder.appending(component: $0).path }
+      } catch {
+        return [folder.path + "\n" + error.localizedDescription]
+      }
+    }
+
     package func finishRemoval(manager: SessionLock) -> [String] {
-      var left: [String] = []
+      var left = remainingRecoveryFiles()
       do {
         try paths.checkDirectories(paths.support)
         try manager.removeFile(in: paths.support)
