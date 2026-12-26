@@ -85,6 +85,29 @@ temporary folder. Successful runs require shutdown acknowledgement, engine
 exit 0 and a clean process check. An unresponsive child may need termination.
 A hard kill or power failure can prevent cleanup.
 
+### Memory results on 26 December 2026
+
+One run of [footprint.py](footprint.py) took 14 minutes 41 seconds on an
+M3 Pro with 36 GB of memory and macOS 27.0.1. Only the developer engine
+and its Android test workload were running. These are medians for the
+engine process.
+
+| Measurement | Result |
+| --- | ---: |
+| Idle physical footprint | 5,262 MiB |
+| Idle resident memory | 3,817 MiB |
+| Idle CPU use | 3.0% |
+| Idle threads | 54 |
+| Open file descriptors at idle | 48 |
+| GPU mappings at idle | 29 MiB |
+| Physical footprint with the lab app open | 5,398 MiB |
+| Idle physical footprint after a fresh boot with `--return-free-memory` | 5,201 MiB |
+
+With the flag on, the engine reported 1,884 MiB returned in total. That
+counter can count the same page more than once. The median idle footprint
+was 61 MiB lower. Both boots shared the Mac's file cache. This was one run
+on one Mac. It can't predict how much memory a second guest would need.
+
 ### Read the footprint report
 
 The only result file is `footprint.json` in the new private results folder.
