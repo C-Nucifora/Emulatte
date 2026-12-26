@@ -41,7 +41,7 @@ final class MacroRecording {
   private let input: InputView
   private let id: String
   private var indicator: NSView?
-  private var recorder = MacroRecorder()
+  private var recorder = MacroRecorder(tapThreshold: 4)
 
   init(editor: ControlsEditorModel, input: InputView, id: String) {
     self.editor = editor
@@ -64,7 +64,8 @@ final class MacroRecording {
     }
     input.onPointerUp = { [weak self] contact, time in
       guard let self else { return }
-      recorder.end(at: ControlPoint(x: contact.x, y: contact.y), time: time)
+      recorder.end(
+        at: ControlPoint(x: contact.x, y: contact.y), time: time, displaySize: input.sourceSize)
       if recorder.isFull { finish() }
     }
     display.makeKeyAndOrderFront(nil)
