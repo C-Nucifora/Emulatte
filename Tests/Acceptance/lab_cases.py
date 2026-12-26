@@ -186,6 +186,7 @@ class Cases:
                     windows = [v for k, v in since(options, before) if k == "window"]
                     self.record(event="registration", windows=windows)
                 yield watch
+        watch.wait_closed()
 
     def launch(self, kind, revealed=False, animated=False, signup=False, form=0):
         self.context = dict(fixture=kind, revealed=revealed, animated=animated, form=form)

@@ -357,6 +357,10 @@ python3 -B "$SOURCE/Tests/Acceptance/lab.py" --runtime "$RUNTIME" --adb "$SERIAL
   cases service-off --allow-accessibility
 ```
 
+Between automatic fixture watches the runner waits for Android to turn off
+the previous grant. It checks `a11y.status` every 100 ms while enabled, up
+to `--timeout` (10 seconds by default). A revocation ends the case.
+
 For both Compose variants, `revealed` disconnects with the ordinary field
 focused, opens a fresh watch, then samples before moving focus again.
 Compare the Android window numbers in the two `registration` rows. Wire

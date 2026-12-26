@@ -242,6 +242,35 @@ class CasesTest(unittest.TestCase):
             self.assertEqual([shlex.split(row) for row in plan.splitlines()
                               if row.startswith("adb ")], self.invocations)
 
+    def test_reconnect_waits_for_previous_session_to_leave(self):
+        # Model the guest seeing EOF after the client's next status request.
+        pending = []
+        active = self.sim.watchers.setdefault("a11y.connect", set())
+
+        class Closing(set):
+            def discard(self, peer):
+                if peer in self:
+                    pending.append((peer, 2))
+
+        self.sim.watchers["a11y.connect"] = Closing(active)
+        original = self.sim.operation
+
+        def operation(op, request):
+            if op == "a11y.status" and pending:
+                answer = original(op, request)
+                peer, polls = pending.pop()
+                if polls > 1:
+                    pending.append((peer, polls - 1))
+                else:
+                    set.discard(self.sim.watchers["a11y.connect"], peer)
+                return answer
+            return original(op, request)
+
+        with patch.object(self.sim, "operation", operation):
+            self.run_cases("nested")
+        self.assertFalse(self.sim.watchers["a11y.connect"])
+        self.assertEqual(self.sim.operations.count("a11y.connect"), 2)
+
     def test_fields_nested_reconnect_and_typing(self):
         for case in ("fields", "nested", "timing"):
             rows = self.run_cases(case)
