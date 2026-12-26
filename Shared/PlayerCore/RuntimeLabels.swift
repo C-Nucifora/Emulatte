@@ -6,6 +6,9 @@ package struct RuntimeLabels: Sendable {
   package init(development: Bool) { self.development = development }
 
   package static let page = "Android Runtime"
+  package static let memory = "Memory"
+  package static let memoryUnit = "MB"
+  package static let cpus = "Virtual CPUs"
   package static let local = "Local engine"
   package static let choose = "Choose…"
   package static let download = "Download Android"
@@ -27,6 +30,13 @@ package struct RuntimeLabels: Sendable {
   package static let cannotVerify = "Emulatte can’t verify Android. Reinstall Emulatte."
   static let localOnly = "Choose \(local) in \(page) to let Emulatte start Android on this Mac."
   static let needsSetup = "Open \(page) to set up Android on this Mac."
+
+  static func memoryRange(maximum: UInt64) -> String {
+    "Set \(memory) to a number between 1 and \(maximum) \(memoryUnit) on this Mac."
+  }
+
+  static let graphicsMemoryLimit =
+    "When Android uses this Mac’s graphics hardware, set \(memory) to 30,720 \(memoryUnit) or less."
 
   func restore(_ row: String) -> String {
     "Click \(Self.builtIn) beside \(row) in \(Self.page)."

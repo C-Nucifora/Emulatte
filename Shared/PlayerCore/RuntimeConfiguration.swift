@@ -175,16 +175,15 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
     }
     guard cpus > 0, cpus <= maximum else {
       throw PlayerError(
-        "Set Virtual CPUs to a number between 1 and \(maximum) on this Mac.")
+        "Set \(RuntimeLabels.cpus) to a number between 1 and \(maximum) on this Mac.")
     }
     let memory = system.physicalMemory >> 20
     guard memoryMiB > 0, memoryMiB <= memory else {
-      throw PlayerError(
-        "Choose a positive memory size within this Mac's \(memory) MiB of physical memory.")
+      throw PlayerError(RuntimeLabels.memoryRange(maximum: memory))
     }
     // The engine maps RAM at 2 GiB and the GPU's 64-bit PCI window at 32 GiB.
     if renderer != nil, memoryMiB > 30 * 1024 {
-      throw PlayerError("When Android uses this Mac’s graphics hardware, set Memory to 30,720 MiB or less.")
+      throw PlayerError(RuntimeLabels.graphicsMemoryLimit)
     }
     guard (64...8192).contains(displayWidth), (64...8192).contains(displayHeight),
       (24...240).contains(refreshRate)

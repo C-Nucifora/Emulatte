@@ -284,7 +284,7 @@ struct RuntimeView: View {
       if session.settings.mode == .managed {
         Section {
           numeric(.cpus, value: $session.settings.cpus, unit: "CPUs")
-          numeric(.memory, value: $session.settings.memoryMiB, unit: "MB")
+          numeric(.memory, value: $session.settings.memoryMiB, unit: RuntimeLabels.memoryUnit)
           systemDisplaySize
           numeric(.refreshRate, value: $session.settings.refreshRate, unit: "Hz")
         } header: {
