@@ -18,6 +18,8 @@ final class Displays implements DisplayManager.DisplayListener, AutoCloseable {
     private final GuestAccess mAccess;
     private final int mId;
     private volatile boolean mEnded;
+    // Closing a socket leaves queued edits and composition cleanup for the IME.
+    private boolean mClosed;
     private Runnable mDisconnect;
 
     Displays(Context context) {
@@ -68,7 +70,7 @@ final class Displays implements DisplayManager.DisplayListener, AutoCloseable {
     }
 
     @Override public synchronized void onDisplayRemoved(int id) {
-        if (id == mId && !mEnded) {
+        if (id == mId && !mEnded && !mClosed) {
             mEnded = true;
             mDisconnect.run();
         }
@@ -77,7 +79,7 @@ final class Displays implements DisplayManager.DisplayListener, AutoCloseable {
     @Override public void close() {
         if (mDisconnect != null) {
             synchronized (this) {
-                mEnded = true;
+                mClosed = true;
             }
             try {
                 mDisplayManager.unregisterDisplayListener(this);
