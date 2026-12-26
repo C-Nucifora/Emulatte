@@ -5,6 +5,8 @@ import SwiftUI
 struct ControlsEditorView: View {
   let model: ControlsEditorModel
   @State private var choosingLayout = false
+  @FocusState private var layoutFocused: Bool
+  @AccessibilityFocusState private var layoutAccessibilityFocused: Bool
 
   var body: some View {
     VStack(spacing: 0) {
@@ -30,7 +32,7 @@ struct ControlsEditorView: View {
     }
     .frame(minWidth: 760, minHeight: 480)
     .disabled(model.document.pending != nil || model.recording != nil)
-    .sheet(isPresented: $choosingLayout) {
+    .sheet(isPresented: $choosingLayout, onDismiss: restoreLayoutFocus) {
       StartingLayoutSheet(model: model)
     }
     .onChange(of: model.document.hasUnsavedChanges, initial: true) {
@@ -60,11 +62,13 @@ struct ControlsEditorView: View {
       Spacer()
       Button("Starting Layout…", action: chooseLayout)
         .focusable(true, interactions: .edit)
+        .focused($layoutFocused)
         .onKeyPress(.space) {
           chooseLayout()
           return .handled
         }
         .accessibilityLabel("Starting Layout…")
+        .accessibilityFocused($layoutAccessibilityFocused)
       Button("Import…", action: model.importFile)
       Button("Export…", action: model.exportFile)
       Button("Revert", action: model.revert)
@@ -80,7 +84,15 @@ struct ControlsEditorView: View {
   private func chooseLayout() {
     model.stopCapture()
     model.window?.makeFirstResponder(nil)
+    layoutFocused = false
+    layoutAccessibilityFocused = false
     choosingLayout = true
+  }
+
+  private func restoreLayoutFocus() {
+    guard model.window?.isVisible == true else { return }
+    layoutFocused = true
+    layoutAccessibilityFocused = true
   }
 
   @ViewBuilder
