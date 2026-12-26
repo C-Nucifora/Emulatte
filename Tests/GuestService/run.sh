@@ -18,7 +18,7 @@ javac --release 17 -encoding UTF-8 -Xlint:all -cp "$work" -d "$work" \
     "$guest/LogReader/src/org/local/emulatte/logreader/LogSlice.java" "$tests/LogSliceTest.java" \
     "$source/LogRequests.java" "$tests/LogRequestsTest.java" \
     "$source/Wire.java" "$source/Arguments.java" "$source/RequestException.java" \
-    "$source/GuestAccess.java" "$tests/GuestAccessTest.java" \
+    "$source/WindowRequest.java" "$source/GuestAccess.java" "$tests/GuestAccessTest.java" \
     "$source/NotificationMirror.java" "$source/GuestLimits.java" "$source/MacFolderUsage.java" \
     "$source/ExportStream.java" "$source/HostStateRules.java" "$source/ManageRules.java" \
     "$source/SharingState.java" "$source/WifiRetry.java" "$tests/WifiRetryTest.java" \
