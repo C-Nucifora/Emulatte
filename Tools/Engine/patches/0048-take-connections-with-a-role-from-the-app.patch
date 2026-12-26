@@ -8,11 +8,11 @@ Subject: [PATCH] take connections with a role from the app
  engine/hvf/vmm/src/cuttlefish.rs              |  39 +-
  engine/hvf/vmm/src/features.rs                |   4 +-
  engine/hvf/vmm/src/main.rs                    |  17 +-
- engine/hvf/vmm/src/passed.rs                  | 436 ++++++++++++++
- engine/hvf/vmm/src/passed/tests.rs            | 562 ++++++++++++++++++
+ engine/hvf/vmm/src/passed.rs                  | 456 ++++++++++++++
+ engine/hvf/vmm/src/passed/tests.rs            | 563 ++++++++++++++++++
  .../hvf/vmm/src/virtio/gpu/surfaces/real.rs   |   3 +-
  engine/hvf/vmm/src/virtio/vsock.rs            | 262 ++++++--
- 8 files changed, 1505 insertions(+), 119 deletions(-)
+ 8 files changed, 1526 insertions(+), 119 deletions(-)
  create mode 100644 engine/hvf/vmm/src/passed.rs
  create mode 100644 engine/hvf/vmm/src/passed/tests.rs
 
@@ -653,10 +653,10 @@ index 57b25901315443eab6b3a97bbe898005305201ad..31e5db86d7a05854f367787cf2a67a47
          assert_eq!(parse(&args(&["--refresh-rate", "120"])).unwrap().refresh_rate, 120);
 diff --git a/engine/hvf/vmm/src/passed.rs b/engine/hvf/vmm/src/passed.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..83270367b4b51e7e8238e0750827a49beccb6ea7
+index 0000000000000000000000000000000000000000..a99141dbed1617a35c6999765b297a2375dca5cf
 --- /dev/null
 +++ b/engine/hvf/vmm/src/passed.rs
-@@ -0,0 +1,436 @@
+@@ -0,0 +1,456 @@
 +//! Connections that the app hands the engine (`--connections-stdin`). A named
 +//! socket serves any program of the same user, and the kernel cannot say for
 +//! sure who connected to one. So the app makes a socket pair for each
@@ -783,6 +783,8 @@ index 0000000000000000000000000000000000000000..83270367b4b51e7e8238e0750827a49b
 +    /// The display, for a window's.
 +    window: Option<u8>,
 +    control: bool,
++    /// Whoever serves it has not let go of it yet.
++    ended: bool,
 +}
 +
 +/// Lets a window's commands through until its connection is ended. A command
@@ -823,7 +825,7 @@ index 0000000000000000000000000000000000000000..83270367b4b51e7e8238e0750827a49b
 +            Purpose::Guest(_) => (None, false),
 +        };
 +        let gate = Arc::new(Gate::default());
-+        let passed = Passed { stream: Arc::new(stream.try_clone()?), gate: gate.clone(), window, control };
++        let passed = Passed { stream: Arc::new(stream.try_clone()?), gate: gate.clone(), window, control, ended: false };
 +        self.0.lock().unwrap().insert(number, passed);
 +        Ok(Ticket { open: self.clone(), number, gate })
 +    }
@@ -836,18 +838,33 @@ index 0000000000000000000000000000000000000000..83270367b4b51e7e8238e0750827a49b
 +    /// window sent on them runs any more, and nothing of any is on its way to
 +    /// the guest. A command of the manager's that already runs goes on.
 +    fn end(&self, which: impl Fn(&Passed) -> bool) {
-+        // Not with the lock held: a command may be dropping a ticket.
-+        let picked: Vec<_> = {
-+            let open = self.0.lock().unwrap();
-+            open.values().filter(|passed| which(passed)).map(|passed| (passed.stream.clone(), passed.gate.clone())).collect()
-+        };
-+        for (stream, gate) in &picked {
-+            gate.shut();
-+            let _ = stream.shutdown(std::net::Shutdown::Both);
-+        }
-+        if !picked.is_empty() {
-+            vsock::cut();
-+        }
++        let picked = pick(&mut self.0.lock().unwrap(), which);
++        // Without the lock: a command may be dropping a ticket.
++        finish(picked);
++    }
++}
++
++type Picked = Vec<(Arc<UnixStream>, Arc<Gate>)>;
++
++/// Those of `open` that end now, also if another thread has begun with them:
++/// whoever asked may rely on it once `finish` returns.
++fn pick(open: &mut HashMap<u64, Passed>, which: impl Fn(&Passed) -> bool) -> Picked {
++    open.values_mut()
++        .filter(|passed| which(passed))
++        .map(|passed| {
++            passed.ended = true;
++            (passed.stream.clone(), passed.gate.clone())
++        })
++        .collect()
++}
++
++fn finish(picked: Picked) {
++    for (stream, gate) in &picked {
++        gate.shut();
++        let _ = stream.shutdown(std::net::Shutdown::Both);
++    }
++    if !picked.is_empty() {
++        vsock::cut();
 +    }
 +}
 +
@@ -880,16 +897,19 @@ index 0000000000000000000000000000000000000000..83270367b4b51e7e8238e0750827a49b
 +impl Drop for Ticket {
 +    fn drop(&mut self) {
 +        let mut open = self.open.0.lock().unwrap();
-+        let Some(Passed { window, control: true, .. }) = open.remove(&self.number) else { return };
++        // One that was ended says nothing about the window there now.
++        let Some(Passed { window: Some(window), control: true, ended: false, .. }) = open.remove(&self.number) else { return };
++        let of_window = |passed: &Passed| passed.window == Some(window) && !passed.ended;
 +        // In case the app does not say that a lease ended: a window without a
 +        // control connection has no guest connections either. Its event stream
 +        // may come and go meanwhile, so one that is left keeps them.
-+        let left = open.values().any(|passed| passed.control && passed.window == window && !crate::control::hung_up(&passed.stream));
-+        drop(open);
-+        if window.is_some() && !left {
-+            // Never a control connection: this thread may be in its gate.
-+            self.open.end(|passed| !passed.control && passed.window == window);
++        if open.values().any(|passed| passed.control && of_window(passed) && !crate::control::hung_up(&passed.stream)) {
++            return;
 +        }
++        // Never a control connection: this thread may be in its gate.
++        let picked = pick(&mut open, |passed| !passed.control && of_window(passed));
++        drop(open);
++        finish(picked);
 +    }
 +}
 +
@@ -1095,10 +1115,10 @@ index 0000000000000000000000000000000000000000..83270367b4b51e7e8238e0750827a49b
 +mod tests;
 diff --git a/engine/hvf/vmm/src/passed/tests.rs b/engine/hvf/vmm/src/passed/tests.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..0d3e450a7b6083880e4cae25602a4346c16652d6
+index 0000000000000000000000000000000000000000..3713334e918604e5031b24e9bc3215c9293fdb03
 --- /dev/null
 +++ b/engine/hvf/vmm/src/passed/tests.rs
-@@ -0,0 +1,562 @@
+@@ -0,0 +1,563 @@
 +use super::*;
 +use std::io::{Read, Write};
 +use std::os::unix::net::UnixDatagram;
@@ -1431,8 +1451,9 @@ index 0000000000000000000000000000000000000000..0d3e450a7b6083880e4cae25602a4346
 +        assert!(ended(ours) && ended(stream));
 +        assert!(ticket.is_ended() && ticket.gate().run(|| ()).is_none(), "nor any that was already sent");
 +    }
-+    // The engine still has the old ones' descriptors. The next window works.
-+    let next = [pass(1, 2, 3), pass(2, 2, 3)];
++    // The next window has no control connection yet when the engine lets go of
++    // the old one's.
++    let next = [pass(2, 2, 3)];
 +    drop(old);
 +    for (ours, (_, _, ticket)) in others.iter().chain(&next) {
 +        assert!(is_open(ours) && !ticket.is_ended());

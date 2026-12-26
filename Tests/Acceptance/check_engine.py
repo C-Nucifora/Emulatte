@@ -315,7 +315,8 @@ class EngineTests(unittest.TestCase):
                 end = passed["leaseEnd"]
                 self.assertIn(f'({end["kind"]}, {roles[end["role"]]}, 0..DISPLAYS) => return Some(Request::End(display))', purpose)
                 self.assertIn("Request::End(_) if !parcel.descriptors.is_empty() => return Err(BAD_DESCRIPTOR)", source)
-                self.assertRegex(source.split("fn end(")[1].split("\n    }")[0], r"(?s)gate\.shut\(\);.*shutdown\(.*vsock::cut\(\);")
+                self.assertRegex(source.split("fn finish(")[1].split("\n}")[0], r"(?s)gate\.shut\(\);.*shutdown\(.*vsock::cut\(\);")
+                self.assertIn("finish(picked)", source.split("fn end(")[1].split("\n    }")[0])
                 may = source.split("pub fn may(")[1].split("\n    }")[0]
                 self.assertIn("_ => false", may)
                 reach = {}
