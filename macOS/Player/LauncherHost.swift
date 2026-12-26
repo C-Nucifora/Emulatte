@@ -12,60 +12,52 @@ import Synchronization
 /// `Docs/Design/Admission.md` has the reasons.
 final class LauncherHost: Sendable {
   private final class Launcher: Sendable {
-    struct Drop {
-      /// Changes when a drop ends, so that a late import isn't added to the next.
-      var number = 0
-      var names: [String] = []
-      var importing: [Task<Void, Never>] = []
+    private struct Work {
+      var isOver = false
+      var last = 0
+      var running: [Int: Task<Void, Never>] = [:]
     }
     let id = UUID()
     let process: pid_t
     let app: LauncherApp
+    let drop = DropFiles()
     private let connection = Mutex<LauncherConnection?>(nil)
-    private let drop = Mutex(Drop())
+    private let work = Mutex(Work())
 
     init(process: pid_t, app: LauncherApp) {
       self.process = process
       self.app = app
     }
 
+    var isOver: Bool { work.withLock { $0.isOver } }
+
     func opened(_ connection: LauncherConnection) { self.connection.withLock { $0 = connection } }
 
+    /// Everything that a launcher asks for runs here, so that nothing outlives it.
+    @discardableResult
+    func start(_ operation: @escaping @Sendable () async -> Void) -> Task<Void, Never>? {
+      work.withLock { work in
+        guard !work.isOver else { return nil }
+        work.last += 1
+        let number = work.last
+        let task = Task {
+          await operation()
+          self.work.withLock { $0.running[number] = nil }
+        }
+        work.running[number] = task
+        return task
+      }
+    }
+
     func close() {
-      endDrop()
+      let running = work.withLock { work in
+        work.isOver = true
+        defer { work.running = [:] }
+        return Array(work.running.values)
+      }
+      for task in running { task.cancel() }
+      drop.end()
       connection.withLock { $0 }?.close()
-    }
-
-    /// Imports a file for the drop that is under way.
-    func add(
-      _ file: OwnedDescriptor, to guest: GuestClient, reply: LauncherConnection.Reply
-    ) {
-      drop.withLock { drop in
-        let number = drop.number
-        drop.importing.append(
-          Task {
-            do {
-              let name = try await GuestFiles(route: guest.route).send(file)
-              let isCurrent = self.drop.withLock { drop in
-                guard drop.number == number else { return false }
-                drop.names.append(name)
-                return true
-              }
-              reply(isCurrent ? .done : .refused(.failed))
-            } catch {
-              reply(.refused(LauncherHost.refusal(for: error)))
-            }
-          })
-      }
-    }
-
-    /// Stops what still copies and returns the files that arrived.
-    @discardableResult func endDrop() -> [String] {
-      drop.withLock { drop in
-        for task in drop.importing { task.cancel() }
-        defer { drop = Drop(number: drop.number + 1) }
-        return drop.names
-      }
     }
   }
 
@@ -100,12 +92,16 @@ final class LauncherHost: Sendable {
     self.channel = channel
     guest = GuestClient(route: .passed(channel))
     panels = WindowPanels { [processes] lease in
-      // Fails only if the engine is gone, and its connections with it.
+      // Every step has a limit. A stalled engine must not keep the panel, and it
+      // can't take the next window's connections before it has ended these.
       try? await channel.end(lease)
       guard let process = processes[lease.display] else { return }
       for lock in await DisplayLease.abandoned(session: session, pid: process) {
-        try? await control.perform(.touch(display: lock.index, contacts: []))
-        if (try? await control.perform(.displayOff(lock.index))) != nil { lock.markDisconnected() }
+        let limit = LinkLimits.panelCommand
+        try? await control.perform(.touch(display: lock.index, contacts: []), timeout: limit)
+        if (try? await control.perform(.displayOff(lock.index), timeout: limit)) != nil {
+          lock.markDisconnected()
+        }
       }
     }
     let service = try ConnectionService { [weak self] request in
@@ -153,10 +149,10 @@ final class LauncherHost: Sendable {
       guard let data = try? JSONEncoder().encode(await bundle.engineReport()),
         let (own, other) = try? OwnedDescriptor.socketPair(), request.accept(other)
       else { return }
-      // The reader may be slow, so not on Swift's own threads.
+      // The reader may be slow or stuck, so not on Swift's own threads.
       DispatchQueue.global(qos: .utility).async {
-        try? FileHandle(fileDescriptor: own.descriptor, closeOnDealloc: false).write(contentsOf: data)
-        withExtendedLifetime(own) {}
+        try? own.write(Array(data), within: LinkLimits.reportTransfer)
+        own.close()
       }
     }
   }
@@ -176,44 +172,54 @@ final class LauncherHost: Sendable {
       LauncherConnection(
         own, onRequest: { [weak self] in self?.receive($0, from: launcher, reply: $1) },
         onEnd: { [weak self] in self?.ended(launcher) }))
-    // The host may have stopped meanwhile, and then nobody else would close this.
-    let isOpen = service.withLock { $0 != nil }
-    if !isOpen || !request.accept(other) { launcher.close() }
+    Task {
+      await panels.add(id)
+      // The host may have stopped meanwhile, and then nobody else would close this.
+      let isOpen = service.withLock { $0 != nil }
+      if !isOpen || launcher.isOver || !request.accept(other) {
+        launcher.close()
+        await panels.close(id)
+      }
+    }
   }
 
   private func ended(_ launcher: Launcher) {
-    launcher.endDrop()
+    launcher.close()
     launchers.withLock { $0[launcher.id] = nil }
     Task { await panels.close(launcher.id) }
   }
 
   // MARK: Requests
 
-  /// Called in the order of the requests, so a drop is handled here and not in a task.
+  /// Called in the order of the requests, so what belongs to a drop is settled
+  /// here and not in a task.
   private func receive(
     _ request: LinkRequest, from launcher: Launcher, reply: LauncherConnection.Reply
   ) {
+    let drop = launcher.drop.current
+    var names: [String] = []
     switch request {
-    case .importFile(let file): return launcher.add(file, to: guest, reply: reply)
-    case .cancelDrop:
-      launcher.endDrop()
-      return reply(.done)
+    case .cancelDrop, .deliver(text: nil): names = launcher.drop.end()
     default: break
     }
-    let names: [String] = if case .deliver(text: nil) = request { launcher.endDrop() } else { [] }
-    Task {
+    let task = launcher.start { [self, names] in
       do {
-        try await answer(request, from: launcher, names: names, reply: reply)
+        try await answer(request, from: launcher, drop: drop, names: names, reply: reply)
       } catch let refusal as LinkRefusal {
         reply(.refused(refusal))
+      } catch EngineError.connectionRefused(let code) {
+        reply(.refused(code))
       } catch {
         reply(.refused(Self.refusal(for: error)))
       }
     }
+    if case .importFile = request, let task {
+      launcher.drop.onEnd(of: drop) { task.cancel() }
+    }
   }
 
   private func answer(
-    _ request: LinkRequest, from launcher: Launcher, names: [String],
+    _ request: LinkRequest, from launcher: Launcher, drop: Int, names: [String],
     reply: LauncherConnection.Reply
   ) async throws {
     let app = launcher.app
@@ -232,54 +238,70 @@ final class LauncherHost: Sendable {
       processes[lease.display] = launcher.process
       reply(.done)
     case .control:
-      try open(.control, as: .window(try await lease(of: launcher)), reply: reply)
+      reply(
+        .connection(
+          try await panels.run(for: launcher.id) { [self] lease in
+            try checkLock(of: lease, launcher)
+            return try await channel.accepted(.control, as: .window(lease)).value()
+          }))
     case .guest:
-      let lease = try await lease(of: launcher)
-      try open(.guest, as: try await keepsWindowsApart() ? .window(lease) : .manager, reply: reply)
+      reply(
+        .connection(
+          try await panels.run(for: launcher.id) { [self] lease in
+            try checkLock(of: lease, launcher)
+            let known = try await keepsWindowsApart()
+            guard let role = ConnectionRole.guest(of: lease, hasWindowPort: known) else {
+              throw LinkRefusal.notReady
+            }
+            return try await channel.accepted(.guest, as: role).value()
+          }))
     case .launch:
-      let display = try await display(of: launcher)
-      try await guest.launch(
-        GuestApp(package: app.package, activity: app.activity, label: app.label), display: display)
+      try await act(for: launcher) { [guest] display in
+        try await guest.launch(
+          GuestApp(package: app.package, activity: app.activity, label: app.label), display: display)
+      }
       reply(.done)
     case .deliver(let text):
       guard text != nil || !names.isEmpty else { throw LinkRefusal.failed }
-      let display = try await display(of: launcher)
-      try await guest.offer(
-        files: text == nil ? names : nil, text: text, package: app.package, display: display)
+      try await act(for: launcher) { [guest] display in
+        try await guest.offer(
+          files: text == nil ? names : nil, text: text, package: app.package, display: display)
+      }
       reply(.done)
-    case .importFile, .cancelDrop: break
+    case .importFile(let file):
+      let name = try await panels.run(for: launcher.id) { [self] lease in
+        try checkLock(of: lease, launcher)
+        return try await GuestFiles(route: guest.route).send(file)
+      }
+      reply(launcher.drop.arrived(name, for: drop) ? .done : .refused(.failed))
+    case .cancelDrop:
+      guard await panels.lease(of: launcher.id) != nil else { throw LinkRefusal.noPanel }
+      reply(.done)
     }
   }
 
-  /// Checked again for every request, because the kernel frees the lock first.
-  private func lease(of launcher: Launcher) async throws -> WindowLease {
-    guard let lease = await panels.lease(of: launcher.id),
-      DisplayLease.owns(port: lease.display, session: session, pid: launcher.process)
+  /// Checked again for every request, because the kernel frees the lock before
+  /// the manager hears that a launcher has gone.
+  private func checkLock(of lease: WindowLease, _ launcher: Launcher) throws {
+    guard DisplayLease.owns(port: lease.display, session: session, pid: launcher.process)
     else { throw LinkRefusal.noPanel }
-    return lease
   }
 
-  /// Android's own number for the panel, which can change at any time.
-  private func display(of launcher: Launcher) async throws -> Int {
-    let lease = try await lease(of: launcher)
-    guard let display = GuestDisplayState.confirmed(
-      on: lease.display, in: try await guest.displayStates())
-    else { throw LinkRefusal.notReady }
-    return display.id
-  }
-
-  private func open(
-    _ kind: ConnectionKind, as role: ConnectionRole, reply: LauncherConnection.Reply
-  ) throws {
-    let waiting = PendingConnection(reply)
-    waiting.set(
-      try channel.open(kind, as: role) { result in
-        switch result {
-        case .success: waiting.accepted()
-        case .failure(.connectionRefused(let code)): reply(.refused(code))
-        case .failure: reply(.refused(.failed))
-        }
-      })
+  /// Acts on Android's own number for the panel, which can change at any time.
+  /// `WindowPanels` makes sure that it is still this window's.
+  private func act(
+    for launcher: Launcher, _ action: @escaping @Sendable (Int) async throws -> Void
+  ) async throws {
+    try await panels.run(
+      for: launcher.id,
+      looking: { [self] lease -> Int in
+        try checkLock(of: lease, launcher)
+        let displays = try await guest.displayStates()
+        guard let display = GuestDisplayState.confirmed(on: lease.display, in: displays)
+        else { throw LinkRefusal.notReady }
+        try checkLock(of: lease, launcher)
+        return display.id
+      }, then: action)
   }
 
   /// An older image has one port for everybody. That is no reason to refuse its
@@ -296,32 +318,9 @@ final class LauncherHost: Sendable {
   fileprivate static func refusal(for error: any Error) -> LinkRefusal {
     switch error {
     case GuestError.locked: .locked
-    case GuestError.unavailable, GuestError.transport: .notReady
+    case GuestError.unavailable, GuestError.transport, EngineError.noReply: .notReady
     case GuestOfferError.unsupported: .cannotOpen
     default: .failed
     }
-  }
-}
-
-/// The engine can accept a connection before `open` has returned it.
-private final class PendingConnection: Sendable {
-  private struct State {
-    var descriptor: OwnedDescriptor?
-    var isAccepted = false
-  }
-  private let state = Mutex(State())
-  private let reply: LauncherConnection.Reply
-
-  init(_ reply: LauncherConnection.Reply) { self.reply = reply }
-
-  func set(_ descriptor: OwnedDescriptor) { update { $0.descriptor = descriptor } }
-  func accepted() { update { $0.isAccepted = true } }
-
-  private func update(_ change: (inout State) -> Void) {
-    let ready = state.withLock { state -> OwnedDescriptor? in
-      change(&state)
-      return state.isAccepted ? state.descriptor : nil
-    }
-    if let ready { reply(.connection(ready)) }
   }
 }
