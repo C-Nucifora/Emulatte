@@ -1,0 +1,15 @@
+# The engine's instance.rs, built off the Mac. setup.sh copies the patched
+# source beside these files in a work folder outside the repository.
+[package]
+name = "instance-port"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+libc = "0.2"
+
+[lib]
+path = "src/lib.rs"
+
+[workspace]
