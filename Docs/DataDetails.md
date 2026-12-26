@@ -24,7 +24,7 @@ You can't turn off input to Android. It receives what you type, click, scroll, t
 
 For typing, the Mac receives the focused field's app package, input type, password status, available actions and cursor position. While Android is locked, it still tells the Mac when the lock screen wants a password. It sends no other typing details then.
 
-The Mac keeps recent ordinary typing in memory until a click, a change of field or a similar reset. It trims older typing past 4,096 UTF-16 units, although one long insertion can stay whole.
+The Mac keeps recent ordinary typing in memory until a click, a change of field or a similar reset. It remembers at most 4,096 UTF-16 units of finished typing and drops the oldest characters first. Android still receives everything you type. Text you are still composing does not count towards that limit.
 
 ## Game controls
 

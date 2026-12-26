@@ -438,6 +438,46 @@
       #expect(composer.selectedRange == range(4_000, 0))
       #expect(TextComposer.limit == 4_096)
     }
+
+    @Test func oneLongInsertionIsSentWholeAndRememberedUpToTheLimit() {
+      let composer = Document()
+      let text = "ab" + String(repeating: "x", count: 4_095)
+      // Android gets all of it. Only what the Mac remembers is cut, from the front.
+      #expect(composer.insert(text, replacing: noRange) == [.commit(text, replacing: 0)])
+      #expect(composer.selectedRange == range(4_096, 0))
+      #expect(composer.substring(in: range(0, 2))?.text == "bx")
+    }
+
+    @Test(arguments: ["\u{1F600}", "e\u{301}", "\u{1F1E6}\u{1F1FA}"])
+    func theCutNeverSplitsACharacter(character: String) {
+      let composer = Document()
+      // The limit falls inside the first character, so all of it goes.
+      let rest = String(repeating: "x", count: TextComposer.limit - 1)
+      _ = composer.insert(character + rest, replacing: noRange)
+      #expect(composer.selectedRange == range(TextComposer.limit - 1, 0))
+      #expect(composer.substring(in: range(0, .max))?.text == rest)
+    }
+
+    @Test func aTrimmedInsertionIsStillForgottenWhenTheCaretMoves() {
+      let composer = Document()
+      _ = composer.insert("old", replacing: noRange)
+      composer.sent(through: 1)
+      _ = composer.insert(String(repeating: "x", count: 5_000), replacing: noRange)
+      composer.sent(through: 2)
+      _ = composer.insert("new", replacing: noRange)
+      composer.sent(through: 3)
+      #expect(composer.selectedRange.location <= TextComposer.limit)
+      composer.displaced(through: 2)
+      #expect(composer.substring(in: range(0, .max))?.text == "new")
+    }
+
+    @Test func aCharacterLongerThanTheLimitLeavesNothingBehind() {
+      let composer = Document()
+      _ = composer.insert("e" + String(repeating: "\u{301}", count: 5_000), replacing: noRange)
+      #expect(composer.selectedRange == range(0, 0))
+      _ = composer.insert("a", replacing: noRange)
+      #expect(composer.substring(in: range(0, .max))?.text == "a")
+    }
   }
 
 #if canImport(AppKit)
