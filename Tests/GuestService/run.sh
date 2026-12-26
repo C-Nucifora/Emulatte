@@ -44,10 +44,12 @@ javac --release 17 -encoding UTF-8 -Xlint:all -cp "$work" -d "$work" \
     "$source/GuestLink.java" "$tests/GuestLinkTest.java" \
     "$source/LinkWire.java" "$tests/LinkWireTest.java" \
     "$source/Displays.java" "$source/A11yBridge.java" "$source/A11yReader.java" \
-    "$source/A11yWatch.java" "$source/A11yActor.java" "$tests/A11yPlatformTest.java"
+    "$source/A11yWatch.java" "$source/A11yActor.java" "$tests/A11yPlatformTest.java" \
+    "$source/MacFolderLoops.java" "$source/MacFolderProvider.java" "$tests/MacFolderProviderTest.java"
 java -cp "$work" org.local.emulatte.guest.LinkWireTest
 java -cp "$work" org.local.emulatte.guest.VsockServerTest "$work"
 java -cp "$work" org.local.emulatte.guest.A11yPlatformTest
+java -Xmx192m -cp "$work" org.local.emulatte.guest.MacFolderProviderTest
 # Replace the watch tests' session double with the real session for the status test.
 javac --release 17 -encoding UTF-8 -Xlint:all -cp "$work" -d "$work" \
     -sourcepath "$tests/platform" "$source/A11ySession.java" "$tests/A11yStatusTest.java"

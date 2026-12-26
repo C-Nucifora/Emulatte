@@ -5,5 +5,5 @@ public class OsConstants {
             VMADDR_CID_ANY = -1, VMADDR_CID_HOST = 2, SOL_SOCKET = 1, SO_RCVTIMEO = 20,
             SHUT_RDWR = 2;
     public static final int POLLIN = 1;
-    public static final int EINTR = 4;
+    public static final int EINTR = 4, EIO = 5, EBADF = 9, EACCES = 13, ECANCELED = 125;
 }

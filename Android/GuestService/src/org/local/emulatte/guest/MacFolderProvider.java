@@ -46,6 +46,7 @@ public final class MacFolderProvider extends DocumentsProvider {
         Document.COLUMN_FLAGS, Document.COLUMN_SIZE, Document.COLUMN_LAST_MODIFIED
     };
 
+    private final MacFolderLoops mLoops = new MacFolderLoops();
     private Handler mHandler;
 
     @Override
@@ -261,7 +262,8 @@ public final class MacFolderProvider extends DocumentsProvider {
         }
     }
 
-    private final class MacFile extends ProxyFileDescriptorCallback {
+    private final class MacFile extends ProxyFileDescriptorCallback
+            implements MacFolderLoops.OpenFile {
         private final MacFolderSession mSession;
         private final String mHandle;
         private final int mAccess;
@@ -284,7 +286,8 @@ public final class MacFolderProvider extends DocumentsProvider {
             try {
                 checkAccess("open");
                 // Proxy setup can call onGetSize, which needs the session monitor.
-                descriptor = storage.openProxyFileDescriptor(mAccess, this, fileHandler());
+                descriptor = mLoops.open(this, loops -> storage.openProxyFileDescriptor(
+                        mAccess, this, fileHandler(), loops));
                 if (descriptor == null) {
                     throw new IOException(UNAVAILABLE);
                 }
@@ -303,7 +306,7 @@ public final class MacFolderProvider extends DocumentsProvider {
                         descriptor.close();
                     }
                 } finally {
-                    onRelease();
+                    release();
                 }
                 throw e;
             }
@@ -380,9 +383,15 @@ public final class MacFolderProvider extends DocumentsProvider {
 
         @Override
         public void onRelease() {
+            release();
+        }
+
+        @Override
+        public void release() {
             if (!mReleased.compareAndSet(false, true)) {
                 return;
             }
+            mLoops.closed(this);
             try {
                 mSession.close(mHandle);
             } catch (IOException ignored) {
