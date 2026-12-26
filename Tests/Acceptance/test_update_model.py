@@ -175,6 +175,23 @@ class SearchTests(unittest.TestCase):
                          [("P1", False, lost, steps)])
         self.assertEqual(update_search.run(steps, self.simulator), [], "without the fault nothing breaks")
 
+    def test_a_saved_manifest_belongs_to_the_folders_that_it_names(self):
+        """The long search called these two broken. In both, somebody saves the manifest of an
+        instance whose folders are not that manifest's own, during an `adopt` and before it is
+        through. The copy is still the old manifest. Later it is with its own folders again,
+        and `confirmed` is then the right answer."""
+        copied = [("start", "b"), ("copy", "b", "a"), ("adopt", "a", "save", 1), ("put", "a"), ("manifest", "a", "b")]
+        moved = [("start", "b"), ("start", "a"), ("swap", 1), ("adopt", "a", "save", 1), ("exchange",), ("put", "b"), ("swap", 1)]
+        for steps in (copied, moved):
+            self.assertEqual(update_search.run(steps, self.simulator), [], steps)
+        # The manifest of the copy is the original's, so it is right for the original.
+        here = self.steps(*copied)
+        self.assertTrue(here.state("b").startswith("state=confirmed current=1 "), here.state("b"))
+        self.assertIsNone(here.mismatch("b"))
+        # And wrong for the copy, which says so.
+        self.assertIsNotNone(here.mismatch("a"))
+        self.assertTrue(here.state("a").startswith("state=damaged reason=replaced-disks"), here.state("a"))
+
     def test_steps_are_shortened_to_what_matters(self):
         real, update_search.REAL = update_search.REAL, self.simulator
         run, update_search.run = update_search.run, lambda steps, here: (

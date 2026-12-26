@@ -435,14 +435,27 @@ class World:
 
     def saving(self, kind, x, at):
         """An operation of which somebody saves the manifest on the way. That changes nothing in
-        the instance, so the operation is as good as without."""
+        the instance, so the operation is as good as without.
+
+        The copy is of the manifest as it is at that moment. A manifest belongs to the folders
+        that it names, and those need not be the ones in the instance it is saved from: a copy
+        of an instance has the manifest of the original until `adopt`, and so has an instance
+        whose folders were moved. If the manifest is still the one from before the operation,
+        and the folders were not its own then, the copy keeps the record that the manifest had."""
+        before = self.place.get(x)
+        was = before.manifest if before else None
+        own = self.book.record.get(before.who) if before else None
+        apart = self.mismatch(x)
         self.during = kind, at, [f"save {x}", f"state {x}"], True
         answer = self.engine(kind, x)
         if len(self.heard) == 2 and self.heard[0][0] == "ok" and x in self.place:
             state, here = self.heard[1][0], self.place[x]
             live = frozenset(int(said(state, name)) for name in ("current", "previous") if said(state, name))
-            self.book.saved[x] = Record(here.who, {number: disks.who for number, disks in here.disks.items()}, live,
-                                        self.machine.layout(self.saved[x]) == 1)
+            if apart and own is not None and self.saved[x] == was:
+                self.book.saved[x] = own
+            else:
+                self.book.saved[x] = Record(here.who, {number: disks.who for number, disks in here.disks.items()}, live,
+                                            self.machine.layout(self.saved[x]) == 1)
         self.during, self.heard = None, []
         return answer
 
