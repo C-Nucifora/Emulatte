@@ -41,7 +41,12 @@ public final class EngineChannel: Sendable {
   public static let outstandingLimit = 128
   public static let outstandingWindowLimit = 96
 
+  /// Who a connection is for, whatever the engine lets it do. An older image gives
+  /// a window the manager's role, and the manager looks things up for launchers.
+  public enum Requester: Sendable { case manager, window }
+
   private struct Request {
+    let requester: Requester
     /// Our copy of the engine's end. Something must own it while it is in flight.
     let passed: OwnedDescriptor?
     let completion: Completion
@@ -104,10 +109,11 @@ public final class EngineChannel: Sendable {
   /// an arbitrary thread. The first answer comes only after the engine has set up
   /// Android's devices, so there is no time limit.
   public func open(
-    _ kind: ConnectionKind, as role: ConnectionRole, completion: @escaping Completion = { _ in }
+    _ kind: ConnectionKind, as role: ConnectionRole, for requester: Requester = .manager,
+    completion: @escaping Completion = { _ in }
   ) throws(EngineError) -> OwnedDescriptor {
     let (own, passed) = try OwnedDescriptor.socketPair()
-    try send(kind: kind.rawValue, role: role, passing: passed, completion)
+    try send(kind: kind.rawValue, role: role, for: requester, passing: passed, completion)
     return own
   }
 
@@ -124,7 +130,7 @@ public final class EngineChannel: Sendable {
       let (own, passed) = try OwnedDescriptor.socketPair()
       holder.keep(own)
       pending.whenFinished { _ in holder.drop() }
-      try send(kind: kind.rawValue, role: role, passing: passed) { result in
+      try send(kind: kind.rawValue, role: role, for: .window, passing: passed) { result in
         guard let own = holder.take() else { return }
         pending.finish(result.map { own })
       }
@@ -140,7 +146,7 @@ public final class EngineChannel: Sendable {
   public func end(_ lease: WindowLease) async throws {
     let pending = Pending<Void>()
     do throws(EngineError) {
-      try send(kind: Self.endKind, role: .window(lease), passing: nil) { pending.finish($0) }
+      try send(kind: Self.endKind, role: .window(lease), for: .manager, passing: nil) { pending.finish($0) }
     } catch {
       pending.finish(.failure(error))
     }
@@ -164,20 +170,23 @@ public final class EngineChannel: Sendable {
   }
 
   private func send(
-    kind: UInt8, role: ConnectionRole, passing passed: OwnedDescriptor?,
+    kind: UInt8, role: ConnectionRole, for requester: Requester, passing passed: OwnedDescriptor?,
     _ completion: @escaping Completion
   ) throws(EngineError) {
     // Sent under the lock, so the records go out in the order of their numbers.
     try requests.state.withLock { state throws(EngineError) in
       if passed != nil {
-        let connections = state.waiting.values.count { $0.passed != nil }
-        let limit = role == .manager ? Self.outstandingLimit : Self.outstandingWindowLimit
+        let connections = state.waiting.values.filter { $0.passed != nil }
+        let hasRoom =
+          connections.count < Self.outstandingLimit
+          && (requester == .manager
+            || connections.count { $0.requester == .window } < Self.outstandingWindowLimit)
         // The engine's own word for no room, with the same advice.
-        guard connections < limit else { throw .connectionRefused(result: 4) }
+        guard hasRoom else { throw .connectionRefused(result: 4) }
       }
       state.lastID += 1
       let id = state.lastID
-      state.waiting[id] = Request(passed: passed, completion: completion)
+      state.waiting[id] = Request(requester: requester, passed: passed, completion: completion)
       do throws(EngineError) {
         try socket.send(Self.record(kind: kind, role: role, id: id), passing: passed)
       } catch {
@@ -185,6 +194,24 @@ public final class EngineChannel: Sendable {
         throw error
       }
     }
+  }
+}
+
+/// The manager's own access to Android, for what it does on behalf of launchers.
+/// It counts towards their share.
+public final class LauncherErrands: ConnectionSource {
+  private let channel: EngineChannel
+
+  public init(_ channel: EngineChannel) { self.channel = channel }
+
+  public func begin(_ kind: ConnectionKind) -> Pending<OwnedDescriptor> {
+    let pending = Pending<OwnedDescriptor>()
+    do throws(EngineError) {
+      pending.finish(.success(try channel.open(kind, as: .manager, for: .window)))
+    } catch {
+      pending.finish(.failure(error))
+    }
+    return pending
   }
 }
 
