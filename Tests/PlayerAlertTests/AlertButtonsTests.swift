@@ -51,6 +51,17 @@ struct AlertButtonsTests {
           primary: "Show in Finder", destructive: "Move to Trash")
   }
 
+  @Test func editorKeepsDiscardAfterSaveAndCancel() {
+    _ = NSApplication.shared
+    let alert = ControlsEditorWindow.saveChangesAlert()
+    alert.layout()
+    #expect(alert.buttons.map { $0.title } == ["Save", "Cancel", "Discard"])
+    #expect(alert.buttons.map { $0.hasDestructiveAction } == [false, false, true])
+    #expect(alert.window.defaultButtonCell?.title == "Save")
+    #expect(alert.window.initialFirstResponder === alert.buttons.first)
+    #expect(alert.buttons.map { $0.keyEquivalent } == ["\r", "\u{1b}", ""])
+  }
+
   @Test func returnCannotDiscardChanges() {
     _ = NSApplication.shared
     for (action, cancel) in [
