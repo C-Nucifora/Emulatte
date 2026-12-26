@@ -14,6 +14,7 @@ import android.view.Display;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowManager;
+import android.widget.FrameLayout;
 import android.widget.PopupWindow;
 
 /** Exercise Android's global sensitive-window block on a private display with no app pixels. */
@@ -21,11 +22,14 @@ final class CaptureProbe {
     private static final int SIZE = 128;
     private final CaptureSession mSession;
     private final Wire.AccessCheck mCheck;
+    private final Wire.AccessCheck mCreateMirror;
     private RequestException mFailure;
+    private CaptureSession.Probe mStage = CaptureSession.Probe.INITIAL;
 
-    CaptureProbe(CaptureSession session, Wire.AccessCheck check) {
+    CaptureProbe(CaptureSession session, Wire.AccessCheck check, Wire.AccessCheck createMirror) {
         mSession = session;
         mCheck = check;
+        mCreateMirror = createMirror;
     }
 
     void verify(Context context, DisplayManager manager) throws RequestException {
@@ -51,7 +55,7 @@ final class CaptureProbe {
             handler.getLooper().quit();
         }
         if (mFailure != null) throw mFailure;
-        if (!mSession.protectedContent()) throw CaptureSession.unavailable();
+        if (mStage != CaptureSession.Probe.VERIFIED) throw CaptureSession.unavailable();
     }
 
     private void show(Context context, Display display, ImageReader reader, Handler handler) {
@@ -62,8 +66,11 @@ final class CaptureProbe {
         View green = new View(background.getContext());
         green.setBackgroundColor(Color.GREEN);
         background.setContentView(green);
-        View yellow = new View(background.getContext());
+        FrameLayout yellow = new FrameLayout(background.getContext());
         yellow.setBackgroundColor(Color.YELLOW);
+        View marker = new View(yellow.getContext());
+        marker.setBackgroundColor(Color.BLUE);
+        yellow.addView(marker, new FrameLayout.LayoutParams(SIZE / 16, SIZE / 2, Gravity.LEFT));
         // A separate window token lets Android hide the panel and leave both strips visible.
         PopupWindow panel = new PopupWindow(yellow, SIZE / 2, SIZE / 2);
         panel.setAnimationStyle(0);
@@ -71,7 +78,7 @@ final class CaptureProbe {
         try {
             background.show();
             green.post(() -> panel.showAtLocation(green, Gravity.CENTER, 0, 0));
-            reader.setOnImageAvailableListener(r -> observe(r, yellow), handler);
+            reader.setOnImageAvailableListener(r -> observe(r, yellow, marker), handler);
             handler.post(new Runnable() {
                 @Override
                 public void run() {
@@ -94,14 +101,22 @@ final class CaptureProbe {
         }
     }
 
-    private void observe(ImageReader reader, View panel) {
+    private void observe(ImageReader reader, View panel, View marker) {
         try (Image image = reader.acquireLatestImage()) {
             if (image == null) return;
-            if (mSession.observe(CaptureMirror.pixels(mSession, image, SIZE, SIZE), SIZE)) {
-                panel.setContentSensitivity(View.CONTENT_SENSITIVITY_SENSITIVE);
-                panel.invalidate();
+            CaptureSession.Probe stage = mSession.observe(
+                    CaptureMirror.pixels(mSession, image, SIZE, SIZE), SIZE);
+            if (stage == mStage) return;
+            mStage = stage;
+            switch (stage) {
+                case SENSITIVE -> {
+                    panel.setContentSensitivity(View.CONTENT_SENSITIVITY_SENSITIVE);
+                    marker.setVisibility(View.INVISIBLE);
+                }
+                case MIRROR -> mCreateMirror.check();
+                case VERIFIED -> Looper.myLooper().quit();
+                default -> throw CaptureSession.unavailable();
             }
-            if (mSession.protectedContent()) Looper.myLooper().quit();
         } catch (RequestException e) {
             mFailure = e;
             Looper.myLooper().quit();

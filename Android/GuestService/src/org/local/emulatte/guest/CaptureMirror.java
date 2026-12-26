@@ -10,6 +10,7 @@ import android.hardware.display.VirtualDisplay;
 import android.hardware.display.VirtualDisplayConfig;
 import android.media.Image;
 import android.media.ImageReader;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -33,6 +34,8 @@ import java.util.concurrent.TimeUnit;
 
 /** A protected mirror has no output surface until Android has blacked out a sensitive window. */
 final class CaptureMirror {
+    private VirtualDisplay mMirror;
+    private long mNextLockCheck;
     private final Context mContext;
     private final DisplayManager mManager;
     private final CaptureSession mSession;
@@ -66,11 +69,15 @@ final class CaptureMirror {
         check();
         checkPolicy();
         DisplayInfo source = source(uniqueID);
-        VirtualDisplay mirror = mManager.createVirtualDisplay(config(source));
-        if (mirror == null) throw CaptureSession.unavailable();
+        VirtualDisplayConfig config = config(source);
         try {
-            checkMirror(mirror, source);
-            new CaptureProbe(mSession, this::check).verify(mContext, mManager);
+            new CaptureProbe(mSession, this::check, () -> {
+                check();
+                mMirror = mManager.createVirtualDisplay(config);
+                if (mMirror == null) throw CaptureSession.unavailable();
+                checkMirror(mMirror, source);
+            }).verify(mContext, mManager);
+            VirtualDisplay mirror = mMirror;
             checkMirror(mirror, source);
             int flags = Os.fcntlInt(mSocket.fd, OsConstants.F_GETFL, 0);
             Os.fcntlInt(mSocket.fd, OsConstants.F_SETFL, flags | OsConstants.O_NONBLOCK);
@@ -83,7 +90,7 @@ final class CaptureMirror {
                 frames(mirror, source, reader, ready);
             }
         } finally {
-            mirror.release();
+            if (mMirror != null) mMirror.release();
         }
     }
 
@@ -93,7 +100,9 @@ final class CaptureMirror {
     }
 
     private void checkPolicy() throws RequestException {
-        if (!granted("CAPTURE_VIDEO_OUTPUT") || granted("CAPTURE_SECURE_VIDEO_OUTPUT")
+        if (!Build.IS_DEBUGGABLE || Settings.Global.getInt(mContext.getContentResolver(),
+                "emulatte_lab_capture", 0) != 1
+                || !granted("CAPTURE_VIDEO_OUTPUT") || granted("CAPTURE_SECURE_VIDEO_OUTPUT")
                 || granted("RECORD_SENSITIVE_CONTENT")
                 || mContext.getSystemService(RoleManager.class)
                         .isRoleHeld("android.app.role.COMPANION_DEVICE_APP_STREAMING")
@@ -170,7 +179,7 @@ final class CaptureMirror {
         int width = reader.getWidth();
         int height = reader.getHeight();
         while (true) {
-            if (!ready.tryAcquire(check(), TimeUnit.MILLISECONDS)) {
+            if (!ready.tryAcquire(remaining(), TimeUnit.MILLISECONDS)) {
                 checkMirror(mirror, source);
                 continue;
             }
@@ -182,7 +191,6 @@ final class CaptureMirror {
                 if (!mSession.started()) {
                     byte[] header = Wire.frame(event("ready").put("display", mSession.display)
                             .put("session", mSession.token).toString());
-                    check();
                     mSession.start();
                     write(ByteBuffer.wrap(header));
                 }
@@ -212,35 +220,51 @@ final class CaptureMirror {
         return session.pixels(planes[0].getBuffer(), width, height, planes[0].getRowStride());
     }
 
+    private int remaining() throws RequestException {
+        return mSession.remaining(SystemClock.elapsedRealtime(), SharingState.ALLOWED);
+    }
+
     private int check() throws RequestException {
         mSocket.events = (short) OsConstants.POLLIN;
-        try {
-            if (Os.poll(mPending, 0) != 0) throw CaptureSession.unavailable();
-        } catch (ErrnoException e) {
-            throw CaptureSession.unavailable();
+        while (true) {
+            try {
+                if (Os.poll(mPending, 0) != 0) throw CaptureSession.unavailable();
+                break;
+            } catch (ErrnoException e) {
+                if (e.errno != OsConstants.EINTR) throw CaptureSession.unavailable();
+                remaining();
+            }
         }
         SharingState state = GuestApplication.sharingState(mContext);
-        return mSession.remaining(SystemClock.elapsedRealtime(), state);
+        long now = SystemClock.elapsedRealtime();
+        mNextLockCheck = now + CaptureSession.CHECK_MS;
+        return mSession.remaining(now, state);
     }
 
     private void write(ByteBuffer bytes) throws IOException, ErrnoException, RequestException {
         long progress = SystemClock.elapsedRealtime();
         while (bytes.hasRemaining()) {
-            int wait = check();
-            if (SystemClock.elapsedRealtime() - progress >= CaptureSession.TIMEOUT_MS) {
-                throw CaptureSession.unavailable();
-            }
+            long now = SystemClock.elapsedRealtime();
+            if (now - progress >= CaptureSession.TIMEOUT_MS) throw CaptureSession.unavailable();
+            if (now >= mNextLockCheck) check();
+            int wait = (int) Math.min(remaining(), mNextLockCheck - SystemClock.elapsedRealtime());
+            if (wait <= 0) continue;
             try {
                 if (Os.write(mSocket.fd, bytes) > 0) {
                     progress = SystemClock.elapsedRealtime();
                     continue;
                 }
             } catch (ErrnoException e) {
+                if (e.errno == OsConstants.EINTR) continue;
                 if (e.errno != OsConstants.EAGAIN) throw e;
             }
             mSocket.events = (short) (OsConstants.POLLIN | OsConstants.POLLOUT);
-            if (Os.poll(mPending, wait) != 0 && mSocket.revents != OsConstants.POLLOUT) {
-                throw CaptureSession.unavailable();
+            try {
+                if (Os.poll(mPending, wait) != 0 && mSocket.revents != OsConstants.POLLOUT) {
+                    throw CaptureSession.unavailable();
+                }
+            } catch (ErrnoException e) {
+                if (e.errno != OsConstants.EINTR) throw e;
             }
         }
     }

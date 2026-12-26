@@ -1,23 +1,23 @@
 package org.local.emulatte.guest;
 
 import java.nio.ByteBuffer;
-import java.util.HashMap;
-import java.util.Map;
 import java.util.UUID;
 
-/** One lease per physical display. Late stop requests cannot stop its next owner. */
+/** One lease across all displays. Late stop requests cannot stop its next owner. */
 final class CaptureSession implements AutoCloseable {
     static final int CHECK_MS = 100;
     static final int TIMEOUT_MS = 5_000;
-    private static final Map<Long, CaptureSession> ACTIVE = new HashMap<>();
+    static final int MAX_DURATION_MS = 3_600_000;
+    private static CaptureSession sActive;
+
+    enum Probe { INITIAL, SENSITIVE, MIRROR, VERIFIED }
 
     final int display;
     final String token = UUID.randomUUID().toString();
     private final long mStart;
     private final long mDuration;
     private volatile boolean mStopped;
-    private boolean mControl;
-    private boolean mProtected;
+    private Probe mProbe = Probe.INITIAL;
     private boolean mStarted;
     private ByteBuffer mPacked;
 
@@ -29,20 +29,20 @@ final class CaptureSession implements AutoCloseable {
 
     static synchronized CaptureSession open(long display, long start, long duration)
             throws RequestException {
-        if (display <= 0 || display > Integer.MAX_VALUE || duration <= 0) {
-            throw new RequestException("Expected a secondary display and positive duration.", "refused");
+        if (display <= 0 || display > Integer.MAX_VALUE || duration <= 0 || duration > MAX_DURATION_MS) {
+            throw new RequestException("Expected a secondary display and 1 to 3600000 ms.", "refused");
         }
-        if (ACTIVE.containsKey(display)) {
-            throw new RequestException("Already capturing that display.", "busy");
+        if (sActive != null) {
+            throw new RequestException("Another capture is active.", "busy");
         }
         CaptureSession session = new CaptureSession((int) display, start, duration);
-        ACTIVE.put(display, session);
+        sActive = session;
         return session;
     }
 
     static synchronized void stop(long display, String token) {
-        CaptureSession session = ACTIVE.get(display);
-        if (session != null && session.token.equals(token)) {
+        CaptureSession session = sActive;
+        if (session != null && session.display == display && session.token.equals(token)) {
             session.mStopped = true;
         }
     }
@@ -50,7 +50,7 @@ final class CaptureSession implements AutoCloseable {
     @Override
     public void close() {
         synchronized (CaptureSession.class) {
-            ACTIVE.remove((long) display, this);
+            if (sActive == this) sActive = null;
             mStopped = true;
         }
     }
@@ -71,19 +71,22 @@ final class CaptureSession implements AutoCloseable {
         return (int) Math.min(left, CHECK_MS);
     }
 
-    // Require a visible panel before making it sensitive. A blank display cannot pass.
-    boolean observe(ByteBuffer pixels, int size) {
-        if (!solid(pixels, size, 2, 3, 0x00ff00) || !solid(pixels, size, 13, 14, 0x00ff00)) {
-            return false;
+    // The blue edge vanishes in the same draw that marks the yellow panel sensitive.
+    // A queued image from before that draw cannot trigger mirror creation.
+    Probe observe(ByteBuffer pixels, int size) throws RequestException {
+        if (solid(pixels, size, 2, 3, 0x00ff00) && solid(pixels, size, 13, 14, 0x00ff00)) {
+            if (solid(pixels, size, 5, 11, 0)) {
+                if (mProbe != Probe.MIRROR) throw unavailable();
+                mProbe = Probe.VERIFIED;
+            } else if (solid(pixels, size, 5, 11, 0xffff00)) {
+                if (mProbe == Probe.INITIAL && solid(pixels, size, 4, 5, 0x0000ff)) {
+                    mProbe = Probe.SENSITIVE;
+                } else if (mProbe == Probe.SENSITIVE && solid(pixels, size, 4, 5, 0xffff00)) {
+                    mProbe = Probe.MIRROR;
+                }
+            }
         }
-        if (!mControl && solid(pixels, size, 5, 11, 0xffff00)) {
-            mControl = true;
-            return true;
-        }
-        if (mControl && solid(pixels, size, 5, 11, 0)) {
-            mProtected = true;
-        }
-        return false;
+        return mProbe;
     }
 
     private static boolean solid(ByteBuffer pixels, int size, int left, int right, int rgb) {
@@ -98,12 +101,8 @@ final class CaptureSession implements AutoCloseable {
         return true;
     }
 
-    boolean protectedContent() {
-        return mProtected;
-    }
-
     void start() throws RequestException {
-        if (mStopped || !mProtected || mStarted) throw unavailable();
+        if (mStopped || mProbe != Probe.VERIFIED || mStarted) throw unavailable();
         mStarted = true;
     }
 

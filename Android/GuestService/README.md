@@ -250,14 +250,26 @@ The [ranchu composer](https://android.googlesource.com/device/generic/goldfish/+
 
 ### Protected display capture
 
-**Guest draft.** The Mac has no sender. Leave capture off pending permission approval and device tests.
-Any client with access to the host socket can request the contents of a whole app display,
-including other windows that open there. Android shows no recording consent prompt for this grant.
+**Guest draft. Keep capture off in every build.** Before enabling it, the Mac app must
+hand out connections itself and prompt the person for permission to capture the chosen display.
+Neither exists here. Today any program running as the same Mac user can reach the socket.
+This permission gives no Android recording prompt. It covers the whole display, including
+other windows that open there. Permission approval and device tests are still outstanding.
+
+Only on an isolated, disposable userdebug guest, use
+`adb shell settings put global emulatte_lab_capture 1` to exercise this draft.
+Run `adb shell settings delete global emulatte_lab_capture` immediately afterwards.
+This persistent lab switch defaults off and has no effect on a non-debuggable image.
+
+Display 0 is refused. SystemUI [updates the shade asynchronously](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/packages/SystemUI/src/com/android/systemui/statusbar/policy/SensitiveNotificationProtectionControllerImpl.java#414).
+The first frames could show private notifications. Even when capturing an app display,
+SystemUI replaces private notifications in the live shade during capture. Android may
+show a sensitive content toast at each start.
 
 Send `capture.frames` on a dedicated [host connection](vdm/Host.md#transport-and-identity).
 Take `display` and `uniqueID` from the same
 `displays` entry. The source must be an awake, secure physical display with positive ID and port.
-The positive integer `durationMs` counts from acceptance, including startup, on Android's elapsed clock.
+The integer `durationMs` from 1 to 3,600,000 counts from acceptance, including startup, on Android's elapsed clock.
 
 ```json
 {"v":1,"op":"capture.frames","display":3,"uniqueID":"local:123","durationMs":60000}
@@ -282,7 +294,7 @@ Before the first event, `capture.frames` can return these errors.
 | `code` | Meaning |
 | --- | --- |
 | `locked` | Android requires an unlock. |
-| `busy` | Another session owns that display. |
+| `busy` | A capture already owns the global session. |
 | `refused` | Invalid duration, wrong or unavailable display, disallowed grants, role or settings. |
 | `unavailable` | A lock query failed, the protected mirror or its check failed, or no usable image arrived in time. |
 
@@ -302,12 +314,19 @@ seconds relative to a Mac `CACurrentMediaTime()` sample at the first frame. Do t
 
 | Setting | Value | Reason | What a person would notice |
 | --- | --- | --- | --- |
-| Captures | One per app display | Prevent competing owners | A second request gets `busy`. |
-| Lifetime | Caller's `durationMs` | Bound the session even on a static screen | Recording ends at the requested time. |
+| Captures | One across all displays | Another mirror can activate the global block | A second request gets `busy`. |
+| Lifetime | Up to 3,600,000 ms including startup | Bound unattended use even if the client stays connected | Requests over an hour get `refused`. |
 | Startup | 5 seconds | Bound the wait for proof and the first frame | Failure leaves capture off. |
 | Socket stall | 5 seconds without write progress | Release a mirror if the Mac stops reading | A stuck recording ends. |
-| Idle and blocked checks | Every 100 ms, also before writes | Detect lock or cancellation without new frames | The stream closes even on a still screen. |
+| Idle and blocked checks | Once per frame and every 100 ms while idle or writing | Avoid repeated Binder calls on partial writes | Lock detection during a write can lag by 100 ms plus scheduling time. |
 | Reader | Two acquired images per reader | Let Android discard stale images | Slow readers skip frames. No fixed frame-rate cap. |
+
+One session holds at most one packed scratch frame, `4 × width × height` bytes
+(3,686,400 bytes at 720 × 1280, 256 MiB at the engine's 8192 × 8192 maximum
+at native scale). A padded probe can also allocate 65,536 bytes before streaming.
+There is no queue of packed frames. Two acquired images plus one copy represent
+11,059,200 pixel bytes at 720 × 1280. Row padding, gralloc queues, socket buffers
+and runtime overhead are additional. This is not a process memory ceiling.
 
 During startup the guest needs two virtual displays, then one while streaming. Android
 [checks the owner UID and system total](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/display/VirtualDisplayAdapter.java#178).
@@ -331,15 +350,18 @@ are 50 per UID and 100 total. Other virtual windows count too. Exhaustion return
 3. Android [applies blocks asynchronously](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/SensitiveContentProtectionManagerService.java#244).
    The [WindowManager query](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/wm/WindowManagerService.java#4935)
    reports configuration and requires `STATUS_BAR_SERVICE`. There is no first-frame acknowledgement.
-   On a private 128 × 128 non-secure display, first observe a yellow panel over green.
-   Mark only the panel [sensitive](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/view/View.java#10924).
-   Require every sampled centre pixel to turn black while both side strips stay green. The probe
+   Before creating the mirror in step 2, show a yellow panel with a blue edge over green
+   on a private 128 × 128 non-secure display. Mark only the panel [sensitive](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/view/View.java#10924).
+   Remove the blue edge and require a new, still yellow draw. Refuse an already black panel.
+   Only now create the mirror. Require every sampled centre pixel to turn black while both
+   side strips stay green. The probe
    never sets a secure window flag. Destroy that display, then attach a fresh reader to the mirror.
    The probe and stream never share a buffer. The guest has no fallback capture path.
 
 The probe demonstrates Android's [global sensitive-window block](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/SensitiveContentProtectionManagerService.java#637)
-at that instant. Another protected mirror or projection can also activate it. It cannot certify
-per-display registration, every future composition or whether Android [classified a code notification](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/SensitiveContentProtectionManagerService.java#531).
+at that instant. Another projection starting between observations can still race this test.
+Android queues window changes asynchronously. A newly sensitive window might be visible
+for one or more frames. The probe cannot certify per-display registration, every future composition or whether Android [classified a code notification](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/SensitiveContentProtectionManagerService.java#531).
 
 **One-time codes can remain visible.** Android blacks out secure windows, protected video buffers
 and windows with recognised password fields. A code in an ordinary app or notification gets no
