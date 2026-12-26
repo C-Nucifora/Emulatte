@@ -164,6 +164,33 @@
         }
       }
 
+      /// Remove All Data stops the work after the launcher at hand.
+      @Test func aStoppedSweepOrRepairLeavesTheRest() throws {
+        try withFolder { root in
+          let key = try oldKey()
+          let old = root.appending(path: "\(key)/Old.app")
+          try plant(old, key: key)
+          var wanted = true
+          let forget: (String, String) throws -> Void = { _, _ in wanted = false }
+          let sweep = AppLauncher.trashUnbound(in: root, isWanted: { wanted }, forget: forget)
+          #expect(sweep.removed.isEmpty && FileManager.default.fileExists(atPath: old.path))
+          _ = AppLauncher.trashUnbound(in: root, isWanted: { false }) { _, _ in
+            Issue.record("Forgot a launcher after the stop")
+          }
+        }
+        try withFolder { root in
+          _ = try make(in: root)
+          var asked = 0
+          let changed = try AppLauncher.repairAll(
+            in: root, executable: TestProgram.impostor.get(),
+            isWanted: {
+              asked += 1
+              return false
+            })
+          #expect(changed.isEmpty && asked == 1)
+        }
+      }
+
       enum Impostor: CaseIterable { case link, otherFolder, damaged, folderAsProgram, linkedRoot }
 
       @Test(arguments: Impostor.allCases)

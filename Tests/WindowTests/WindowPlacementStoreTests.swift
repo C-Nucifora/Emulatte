@@ -105,6 +105,31 @@ struct WindowPlacementStoreTests {
     #expect(defaults.bool(forKey: WindowStateKeys.usesGameControls))
   }
 
+  /// The clean-up can be stopped during a look at the disk or during the move.
+  @Test(arguments: [0, 1])
+  func aStoppedRemovalChangesNothingMore(_ allowed: Int) throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    try Data("mine".utf8).write(to: WindowStateKeys.placementFile(for: suite, in: folder))
+    let key = WindowStateKeys.placement(for: app)
+    defaults.set("frame", forKey: key)
+    var asked = 0
+    var moved = 0
+    #expect(throws: CancellationError.self) {
+      try WindowPlacementStore.forget(
+        appID: app, bundleID: suite, support: folder, defaults: defaults,
+        isCurrent: {
+          asked += 1
+          return asked <= allowed
+        }, trash: { _ in moved += 1 })
+    }
+    #expect(moved == allowed && defaults.object(forKey: key) != nil)
+  }
+
   @Test func nextLauncherSeesFinalFrameEvenWithStaleOrMissingDefaults() async throws {
     let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
