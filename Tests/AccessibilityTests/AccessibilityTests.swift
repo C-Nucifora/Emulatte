@@ -61,7 +61,7 @@ struct AccessibilityTests {
     #expect(actions == [.named("setSelection"), .named("setText")])
   }
 
-  @Test func speaksAnErrorOnceAndKeepsTheUnderlyingControl() throws {
+  @Test func speaksAnErrorAndKeepsTheUnderlyingControl() throws {
     let tree = makeTree()
     tree.apply(try snapshot("""
       {"id":1,"role":"textField","bounds":[0,0,80,20],"children":[],
@@ -72,7 +72,7 @@ struct AccessibilityTests {
     let field = try #require(tree.element(id: 1))
     let role = try #require(NSAccessibility.Role.textField.description(with: nil))
     #expect(field.accessibilityRoleDescription() == "invalid " + role + ", Too short")
-    #expect(field.accessibilityHelp() == "Enter four digits")
+    #expect(field.accessibilityHelp() == "Too short. Enter four digits")
     #expect(field.accessibilityValue() as? String == "123")
     #expect(field.accessibilityLabel() == "Postal code")
     let toggle = try #require(tree.element(id: 2))
@@ -86,6 +86,18 @@ struct AccessibilityTests {
       """, seq: 2))
     #expect(changed && field.accessibilityHelp() == nil)
     #expect(field.accessibilityRoleDescription()?.contains("Too short") != true)
+  }
+
+  @Test func keepsLongErrorsInHelpAndShortensOnlyTheRole() throws {
+    let tree = makeTree()
+    let prefix = String(repeating: "👋🏽", count: 199)
+    tree.apply(try snapshot("""
+      {"id":1,"role":"textField","bounds":[0,0,80,20],"children":[],
+       "roleDescription":"Code","error":"\(prefix)xy","help":"\(prefix)xy. More"}
+      """))
+    let field = try #require(tree.element(id: 1))
+    #expect(field.accessibilityRoleDescription() == "invalid Code, " + prefix + "…")
+    #expect(field.accessibilityHelp() == prefix + "xy. More")
   }
 
   @Test func resolvesOnlyTheDirectLabelInTheCurrentTree() throws {

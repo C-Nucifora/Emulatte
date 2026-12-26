@@ -41,18 +41,27 @@ struct GuestAccessibilityNodeTests {
     #expect(text.links == [.init(start: 3, end: 7, action: 2)])
   }
 
-  @Test func separatesTheErrorFromTheTooltipAndKeepsTheRealRole() throws {
+  @Test func keepsTheFullErrorAndTooltipInHelp() throws {
     let field = try node(
       #""role":"textField","roleDescription":"Code","error":"Too short","help":"Too short. Enter four digits""#)
     #expect(field.spokenRole == "Code" && field.role == .textField)
-    #expect(field.fieldError == "Too short" && field.accessibilityHelp == "Enter four digits")
+    #expect(field.spokenError == "Too short" && field.accessibilityHelp == "Too short. Enter four digits")
     let repeated = try node(#""role":"textArea","error":"Required","help":"Required""#)
-    #expect(repeated.accessibilityHelp == nil)
+    #expect(repeated.accessibilityHelp == "Required")
     let other = try node(#""role":"textField","error":"Bad","help":"Badger","roleDescription":" ""#)
-    #expect(other.spokenRole == nil && other.accessibilityHelp == "Badger")
+    #expect(other.spokenRole == nil && other.accessibilityHelp == "Bad. Badger")
     let secret = try node(
-      #""role":"textField","password":true,"error":"secret","roleDescription":"private""#)
-    #expect(secret.fieldError == nil && secret.spokenRole == nil)
+      #""role":"textField","password":true,"error":"secret","help":"secret","roleDescription":"private""#)
+    #expect(secret.fieldError == nil && secret.spokenRole == nil && secret.accessibilityHelp == nil)
+  }
+
+  @Test func shortensSpokenErrorsAtCharacterBoundaries() throws {
+    let prefix = String(repeating: "👋🏽", count: 199)
+    let exact = try node(#""role":"textArea","error":"\#(prefix)x""#)
+    #expect(exact.spokenError == prefix + "x")
+    let long = try node(#""role":"textArea","error":"\#(prefix)xy","truncated":true"#)
+    #expect(long.spokenError == prefix + "…")
+    #expect(long.accessibilityHelp == "Some content was omitted. " + prefix + "xy")
   }
 
   @Test func validatesInlineLinksInUTF16WithoutSplittingCharacters() throws {

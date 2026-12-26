@@ -200,7 +200,7 @@ final class AndroidElement: NSAccessibilityElement, NSAccessibilityElementProtoc
 
   override func accessibilityRoleDescription() -> String? {
     guard let node = cached else { return nil }
-    let error = node.fieldError
+    let error = node.spokenError
     let incomplete = node.truncated == true || onMain(false) { $0.presentation.incomplete }
     guard incomplete || error != nil || node.spokenRole != nil else {
       return super.accessibilityRoleDescription()

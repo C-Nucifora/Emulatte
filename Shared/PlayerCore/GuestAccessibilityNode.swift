@@ -106,18 +106,26 @@ public struct GuestAccessibilityNode: Decodable, Sendable {
     return roleDescription
   }
 
+  package var spokenError: String? {
+    guard let fieldError else { return nil }
+    // VoiceOver can repeat the role on every visit. Keep the full error in Help.
+    let prefix = fieldError.prefix(200)
+    return prefix.endIndex == fieldError.endIndex ? fieldError : String(prefix.dropLast()) + "…"
+  }
+
   package var accessibilityHelp: String? {
+    guard password != true else { return truncationNotice }
     var detail = help ?? (role.isField ? nil : hint)
-    // Android puts the error first, optionally followed by ". " and a tooltip.
-    if let error = fieldError, let help {
-      if help == error {
-        detail = nil
-      } else if help.hasPrefix(error + ". ") {
-        detail = String(help.dropFirst(error.count + 2))
+    if let error = fieldError {
+      // Android normally includes the error at the start of Help.
+      if let tooltip = detail, !tooltip.isEmpty, tooltip != error, !tooltip.hasPrefix(error + ". ") {
+        detail = error + ". " + tooltip
+      } else if detail?.isEmpty != false {
+        detail = error
       }
     }
     guard let notice = truncationNotice else { return detail }
-    guard let detail, !detail.isEmpty, password != true else { return notice }
+    guard let detail, !detail.isEmpty else { return notice }
     return notice + " " + detail
   }
 
