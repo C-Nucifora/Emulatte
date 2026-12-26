@@ -73,9 +73,14 @@ public struct InstanceTools: Sendable {
   }
 
   public func remove(_ entry: InstanceEntry, confirmed: InstanceState? = nil) throws {
+    try remove(entry, confirmed: confirmed, holding: nil)
+  }
+
+  func remove(_ entry: InstanceEntry, confirmed: InstanceState?, holding lock: SessionLock?) throws {
     guard features.contains(EngineWord.instanceState) else { throw PlayerError(InstanceText.cannotCheckRemoval) }
     try store.remove(
-      entry, state: { try engine.removalState(of: entry.folder, features: features) }, confirmed: confirmed)
+      entry, state: { try engine.removalState(of: entry.folder, features: features) },
+      confirmed: confirmed, holding: lock)
   }
 
   /// Asks the engine and brings the app's record in line with its answer.
