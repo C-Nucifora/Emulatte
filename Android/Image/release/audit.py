@@ -200,6 +200,18 @@ def check_lab_features(fs, apex, *, lab_log_stream=False):
     elif marked:
         raise ValueError("ro.emulatte.features marks this image as lab-log-stream")
 
+    # Check installed package names, including APKs extracted from APEX payloads.
+    # A renamed helper can otherwise pass the signer check after release signing.
+    for tree in (fs, apex):
+        for apk in tree.rglob("*.apk"):
+            if apk.is_symlink() or not apk.is_file():
+                continue
+            package = check_output(["aapt2", "dump", "packagename", apk], text=True).strip()
+            if not package:
+                raise ValueError(f"missing package name in {apk}")
+            if package == "org.local.emulatte.mirror":
+                raise ValueError(f"lab mirror helper in release image: {apk}")
+
     check_vdm_permissions(fs)
 
 

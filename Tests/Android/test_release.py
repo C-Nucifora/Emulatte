@@ -415,6 +415,8 @@ class LabFeatures(Scratch):
         self.badging = "uses-permission: name='android.permission.REBOOT'\n"
 
         def dump(command, text):
+            if command[:3] == ["aapt2", "dump", "packagename"]:
+                return "org.local.emulatte.guest\n" if command[3] == apk else command[3].read_text()
             self.assertEqual(command, ["aapt2", "dump", "badging", apk])
             return self.badging
 
@@ -431,6 +433,14 @@ class LabFeatures(Scratch):
                 <permission name="android.permission.CREATE_VIRTUAL_DEVICE"/>
             </privapp-permissions></permissions>""")
         self.check()
+
+    def test_refuse_renamed_lab_mirror_in_apps_and_apexes(self):
+        for name in ("fs/product/app/Other.apk", "apex/service.apex!/app/Other.apk"):
+            with self.subTest(name=name):
+                apk = self.write(name, "org.local.emulatte.mirror\n")
+                with self.assertRaisesRegex(ValueError, "lab mirror helper"):
+                    self.check()
+                apk.unlink()
 
     def test_seriallogging_in_any_init_script(self):
         for name in ("fs/vendor/etc/init/renamed.rc", "apex/service.apex!/etc/init.rc"):
