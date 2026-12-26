@@ -13,9 +13,15 @@ extension NSAlert {
     danger?.keyEquivalent = ""
     action?.keyEquivalent = "\r"
     action?.keyEquivalentModifierMask = []
-    window.defaultButtonCell = action?.cell as? NSButtonCell
+    setDefaultAndFocus(primary: action, dismiss: dismiss)
     dismiss.keyEquivalent = "\u{1b}"
     dismiss.keyEquivalentModifierMask = []
+  }
+
+  private func setDefaultAndFocus(primary: NSButton?, dismiss: NSButton) {
+    window.defaultButtonCell = primary?.cell as? NSButtonCell
+    // Space presses the focused button even when Return has no default.
+    window.initialFirstResponder = primary ?? dismiss
   }
 
   /// A button can have only one key equivalent. Leave Return on OK and
@@ -46,7 +52,7 @@ extension NSAlert {
       ok.keyEquivalent = "\r"
       ok.keyEquivalentModifierMask = []
       layout()
-      window.defaultButtonCell = ok.cell as? NSButtonCell
+      setDefaultAndFocus(primary: ok, dismiss: ok)
       return [.later]
     }
     addActions(

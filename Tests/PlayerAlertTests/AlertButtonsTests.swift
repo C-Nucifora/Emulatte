@@ -13,6 +13,16 @@ struct AlertButtonsTests {
     #expect(alert.buttons.map { $0.title } == titles)
     let preferred = alert.window.defaultButtonCell?.title
     #expect(preferred == primary)
+    // The builders have laid out the alert. Check the designated key view
+    // even on a test Mac where Keyboard navigation is off.
+    let focus = alert.window.initialFirstResponder as? NSButton
+    #expect(focus?.title == (primary ?? titles.last))
+    #expect(focus?.hasDestructiveAction == false)
+    if NSApp.isFullKeyboardAccessEnabled {
+      alert.window.makeKeyAndOrderFront(nil)
+      defer { alert.window.orderOut(nil) }
+      #expect(alert.window.firstResponder === focus)
+    }
     for button in alert.buttons {
       #expect(button.hasDestructiveAction == (button.title == destructive))
       let key = button.title == primary ? "\r" : button.title == titles.last ? "\u{1b}" : ""
