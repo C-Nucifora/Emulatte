@@ -20,7 +20,7 @@ from transition_report import COLOURS, FIELDS, GREEN, MARGIN_NS, analyse, covera
 
 APP = "org.local.emulatte.transitions"
 SWITCH = "emulatte_lab_capture"
-CASES = ["stream", *FIELDS, "startup", "overlap", "projection", "source", "unplug", "disable",
+CASES = ["stream", *FIELDS, "web-client", "startup", "overlap", "projection", "source", "unplug", "disable",
          "stale", "stall", "lock", "shade", "toast", "video"]
 
 
@@ -45,6 +45,8 @@ def source_state(dump, display, unique_id):
 def verdict(name, result):
     if result["exposed_frames"]:
         return "FAIL"
+    if name == "web-client":
+        return "INCONCLUSIVE" if result["client"] == "unknown" else "OBSERVATION"
     if (result.get("timing_coverage") == "inadequate" or result.get("live_reference") == "incomplete"
             or result.get("missing_pixels", 0)):
         return "INCONCLUSIVE"
@@ -623,6 +625,21 @@ class Lab(mirror.Lab):
     def measure(self, name, engine, folder):
         if name == "control":
             return self.control(folder)
+        if name == "web-client":
+            self.begin(name)
+
+            def read():
+                result = json.loads(self.file("web-client.json"))
+                save(folder / "web-client.json", result)
+                return result if result["stage"] == "done" else None
+
+            try:
+                result = wait_for(read, self.timeout + self.args.hold / 1000, "No fullscreen round trip")
+            except TimeoutError:
+                result = json.loads((folder / "web-client.json").read_text())
+                result["client"] = "unknown"
+            require(result["client"] in ("present", "absent", "unknown"), "Unexpected WebView diagnostic")
+            return dict(result, frames=0, exposed_frames=0)
         # A missing source cannot host the performance sampler's text connection.
         if name in ("unplug", "disable"):
             return self.fallback(engine, name, folder)

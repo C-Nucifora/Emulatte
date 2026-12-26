@@ -206,6 +206,25 @@ class SourceLoss(unittest.TestCase):
 
 
 class Transitions(unittest.TestCase):
+    def test_web_client_observation_is_independent_of_capture_and_missing_callbacks(self):
+        lab = transitions.Lab(SimpleNamespace(runtime=Path("/missing"), adb="lab", timeout=1, hold=400))
+        lab.begin = Mock()
+        lab.capture = Mock()
+        for client in ("present", "absent", "unknown"):
+            with self.subTest(client=client), tempfile.TemporaryDirectory() as tmp:
+                data = dict(version="149.0.7827.5", stage="done", client=client)
+                lab.file = Mock(return_value=json.dumps(data))
+                result = lab.measure("web-client", None, Path(tmp))
+                self.assertEqual(json.loads((Path(tmp) / "web-client.json").read_text()), data)
+                self.assertEqual(transitions.verdict("web-client", result),
+                                 "INCONCLUSIVE" if client == "unknown" else "OBSERVATION")
+        with tempfile.TemporaryDirectory() as tmp, patch.object(transitions.time, "monotonic",
+                                                              side_effect=[0, 0, 2]):
+            lab.file = Mock(return_value='{"stage":"requesting","client":"unknown"}')
+            result = lab.measure("web-client", None, Path(tmp))
+            self.assertEqual(transitions.verdict("web-client", result), "INCONCLUSIVE")
+        lab.capture.assert_not_called()
+
     def test_unprotected_surface_needs_pink_and_does_not_excuse_other_hits(self):
         pixels = picture()
         for y in range(8, 24):

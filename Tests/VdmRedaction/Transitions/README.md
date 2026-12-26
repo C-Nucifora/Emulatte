@@ -42,9 +42,9 @@ cp "$fixture/build/outputs/apk/debug/Transitions-debug.apk" "$out/"
 Copy the four top-level APKs and SHA256SUMS privately to the Mac. The guest and
 Mirror use the public development platform signer. Sensitive has a disposable
 test key and Transitions uses a debug key. Never include any of these in a release.
-For a repeat run with the B8 fixtures already installed, update just the
-development guest and reboot. The separate accessibility timing guest lacks
-the capture grant.
+For a repeat run with the B8 fixtures already installed, keep Mirror and
+Sensitive. Replace Transitions for the new cases. The separate accessibility
+timing guest lacks the capture grant.
 
 ## Prepare the Mac and guest
 
@@ -211,9 +211,10 @@ Use the function defined above. Run the commands separately.
 
 ```sh
 run_redaction_lab --output "$results/stream" --cases stream stale stall --seconds 15 --stall-seconds 6
-run_redaction_lab --output "$results/fields"
-run_redaction_lab --output "$results/overlap" --cases overlap projection
-run_redaction_lab --output "$results/source" --cases source
+run_redaction_lab --output "$results/web-client" --cases web-client --hold 400
+run_redaction_lab --output "$results/fields" --cases password inline window surface-control surface web web-marked compose compose-marked startup --cycles 200 --hold 400
+run_redaction_lab --output "$results/overlap" --cases overlap projection --repeats 20 --hold 400
+run_redaction_lab --output "$results/source" --cases source --losses 50
 run_redaction_lab --output "$results/fallback" --cases unplug disable --losses 50
 run_redaction_lab --output "$results/short" --cases shade toast
 run_redaction_lab --output "$results/video" --cases video
@@ -256,6 +257,39 @@ change in cadence or counts. Each guest stream expires after one hour.
 | toast | Watch both displays as capture starts. Enter yes or no. This records the observation without assuming Android must show a toast. |
 | video | Use an approved test player and a known protected clip. Start playback on the printed display ID, for example with `adb shell am start --display ID -n PACKAGE/ACTIVITY` in a second terminal. Require independently confirmed secure decode and protected output. Use moving colour bars across the middle half, with bright controls at both sides. Confirm only after playback settles. The runner compares three seconds of changing live samples with black mirror centres and visible sides. Enter skip if protected playback is unavailable. A secure SurfaceView alone cannot establish protected buffer handling. |
 | lock | First configure a disposable PIN with immediate lock on sleep. The test sends KEYCODE_SLEEP partway through frame four, expects a locked denial and requires a partial frame at EOF. Run last and wake and unlock manually. |
+
+### Check the WebView client
+
+`web-client` runs separately from the timed fields, after the usual colour
+control. The fixture loads a local password input, waits for visual readiness
+and the hold interval, then taps its own WebView to enter fullscreen and return.
+Only this diagnostic enables JavaScript. Network loads are blocked. It opens
+no capture stream of its own. Keep `web-client.json`, including the package,
+version and sensitivity modes before, during and after fullscreen.
+
+On com.android.webview 149.0.7827.5 the [feature check][web-feature] controls
+creation of the client. [Entering and exiting fullscreen][web-swap] changes
+the container. The [view delegate][web-notify] notifies observers synchronously.
+The [sensitive-content client][web-observe] writes an [explicit mode][web-mode]
+even for a non-sensitive page. The fixture reads the [fullscreen child inside
+the wrapper][web-wrapper] and the original WebView after restoration.
+
+| Result | Interpretation on this provider |
+| --- | --- |
+| `OBSERVATION` with `client=absent` | All three modes stayed automatic. No active client was observed. The [feature defaults off][web-default]. Other causes such as disabled autofill can also prevent initialization. |
+| `OBSERVATION` with `client=present` | Both swapped containers received explicit modes. `not_sensitive` means the client did not classify this diagnostic page as sensitive at that sample. `sensitive` means it did. Compare with the timed web and web-marked results. |
+| `INCONCLUSIVE` with `client=unknown` | Another provider or version, unexpected view structure, inconsistent modes or an incomplete round trip. Check `stage`. An automatic mode before the swap alone says nothing about client presence. |
+
+This infers client activity through public View APIs. It cannot read the
+provider's feature flag directly or establish when another page was classified.
+
+[web-feature]: https://chromium.googlesource.com/chromium/src/+/refs/tags/149.0.7827.5/android_webview/java/src/org/chromium/android_webview/AwContents.java#1638
+[web-default]: https://chromium.googlesource.com/chromium/src/+/refs/tags/149.0.7827.5/components/sensitive_content/features.cc#13
+[web-swap]: https://chromium.googlesource.com/chromium/src/+/refs/tags/149.0.7827.5/android_webview/java/src/org/chromium/android_webview/AwContents.java#1301
+[web-notify]: https://chromium.googlesource.com/chromium/src/+/refs/tags/149.0.7827.5/ui/android/java/src/org/chromium/ui/base/ViewAndroidDelegate.java#165
+[web-observe]: https://chromium.googlesource.com/chromium/src/+/refs/tags/149.0.7827.5/components/sensitive_content/android/java/src/org/chromium/components/sensitive_content/SensitiveContentClient.java#170
+[web-mode]: https://chromium.googlesource.com/chromium/src/+/refs/tags/149.0.7827.5/components/sensitive_content/android/java/src/org/chromium/components/sensitive_content/SensitiveContentClient.java#114
+[web-wrapper]: https://chromium.googlesource.com/chromium/src/+/refs/tags/149.0.7827.5/android_webview/java/src/org/chromium/android_webview/AwWebContentsDelegateAdapter.java#346
 
 ### Check for display 0 after source loss
 

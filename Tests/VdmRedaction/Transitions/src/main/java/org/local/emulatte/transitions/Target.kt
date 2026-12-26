@@ -80,7 +80,7 @@ class Target : ComponentActivity() {
             val hold = intent.getIntExtra("hold", 400).toLong()
             if (active || count <= 0 || hold <= 0 ||
                 (scene !in colours && scene !in listOf("surface-control", "web-marked",
-                    "compose-marked", "control", "startup"))) return
+                    "compose-marked", "web-client", "control", "startup"))) return
             active = true
             journal.writeText("")
             cycle = 0
@@ -110,6 +110,7 @@ class Target : ComponentActivity() {
                         timer.postDelayed({ inlineField(panel, count, hold) }, hold)
                     }
                 }
+                "web-client" -> browser = webClientProbe(backdrop, hold)
                 "startup" -> show("password", count, null)
                 else -> show(scene, count, hold)
             }
