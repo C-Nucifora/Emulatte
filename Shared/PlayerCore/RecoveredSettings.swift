@@ -467,6 +467,10 @@ package enum RecoveredSettings {
     for copy in previous { counts[copy.record, default: 0] += 1 }
     var count = previous.count + 1
     var total = previous.reduce(bytes) { $0 + $1.bytes }
+    // Locked files can keep the folder too big whatever else goes. Then
+    // leave the rest alone unless there are too many files.
+    let removable = previous.reduce(0) { failed.contains($1.url) ? $0 : $0 + $1.bytes }
+    let canFit = total - removable <= folderBytes
     var attempted = failed
     var planned: [Copy] = []
     func remove(_ copy: Copy) {
@@ -483,7 +487,7 @@ package enum RecoveredSettings {
 
     // When both limits are exceeded, bytes decide first. Each removal also
     // lowers the count. Stable sorting keeps the oldest first for equal sizes.
-    let largestFirst = total > folderBytes
+    let largestFirst = canFit && total > folderBytes
       ? previous.filter { $0.bytes > 0 }.sorted { $0.bytes > $1.bytes } : []
     // Try to keep two copies per setting. Give up singletons last.
     for floor in [2, 1, 0] {
