@@ -27,23 +27,30 @@ struct SetAsideFolderTests {
   @Test func recogniseOnlyCompleteNamesAndKeepFinderCopiesReadOnly() throws {
     try withStore { store, record in
       let valid = try copy(record, in: store, stamp: stamp)
-      for suffix in [" 2", " copy", " copy 3"] {
+      let copies = [" 2", " copy", " copy 3", " (2)", " Kopie", " copie", " notes", " set aside again", "\u{301}"]
+      for suffix in copies {
         _ = try copy(record, in: store, stamp: stamp + suffix)
       }
-      for name in ["\(record.id) set aside 2026-02-29 12.34.56", "\(record.id) set aside 2026-01-01 25.00.00",
-                   "\(record.id) set aside 2026-2-01 12.34.56", "\(record.id) set aside \(stamp) notes",
-                   "\(record.id) set Aside \(stamp)", "ABC set aside \(stamp)", "\(record.id) set aside "] {
+      let other = ["2026-02-29 12.34.56", "2026-01-01 25.00.00", "2026-2-01 12.34.56", "", "Kopie"]
+      for name in other {
+        _ = try copy(record, in: store, stamp: name)
+      }
+      for name in ["\(record.id) set Aside another", "ABC set aside \(stamp)"] {
         try PlayerPaths.privateDirectory(store.root.appending(path: name))
       }
       let entries = store.entries()
-      #expect(entries.count == 5)
+      #expect(entries.count == copies.count + other.count + 2)
       #expect(entries.compactMap(\.instance) == [record.id])
       let folders = entries.filter { $0.setAside != nil }
       #expect(folders.filter(\.canRemove).map(\.folder) == [valid])
-      #expect(Set(folders.map { $0.managementName(in: entries) }).count == 4)
+      #expect(Set(folders.map { $0.managementName(in: entries) }).count == folders.count)
       for entry in folders {
         #expect(entry.record == record)
-        #expect(entry.managementName(in: entries).contains("Set aside 2026-12-24 12:34:56"))
+        if entry.canRemove {
+          #expect(entry.managementName(in: entries).contains("Set aside 2026-12-24 12:34:56"))
+        } else {
+          #expect(entry.managementName(in: entries).contains(entry.folder.lastPathComponent.trimmingCharacters(in: .whitespaces)))
+        }
         #expect(throws: PlayerError.self) { try InstanceRecord.read(in: entry.folder) }
         #expect(throws: PlayerError.self) { try store.rename(entry, to: "New name") }
         #if os(macOS)
