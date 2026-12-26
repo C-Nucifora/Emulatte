@@ -103,7 +103,10 @@ It runs as its own instrumentation. It has no exported activity or service. The 
 Unlock user 0 on display 0, disable automatic pause and close app windows. Stop other display
 clients and screen sharing. Use the running engine's private socket directory and the adb serial
 of **the same guest**. Run from this checkout with Python 3.10 or later. Use fresh data if an
-older fixture has a different signer.
+older fixture has a different signer. Put `adb` on the shell's `PATH`. Keep `Tests/Acceptance`
+beside `Tests/VdmRedaction`. The runner adds it to Python's import path for `protocol` and `frames`.
+The example includes `--shade`, which opens and captures **display 0**. Omit it if the guest
+contains anything private. Clear unrelated notifications first and leave the shade collapsed.
 
 ```sh
 adb devices
@@ -113,23 +116,35 @@ APKS='/path/to/copied/apks'
 results=$(mktemp -d)
 adb shell getprop ro.emulatte.stock_build
 adb shell getprop ro.emulatte.revision
+adb shell pm has-feature android.hardware.telephony.messaging
+adb shell cmd overlay lookup --user 0 android android:string/config_defaultAssistantAccessComponent
+adb shell cmd notification get_approved_assistant 0
+adb shell dumpsys notification | grep -A4 'Live notification assistants'
 adb shell settings get global disable_screen_share_protections_for_apps_and_notifications
 adb install --user 0 "$APKS/VdmRedaction.apk"
 adb install -t --user 0 "$APKS/Sensitive.apk"
 adb shell pm grant --user 0 org.local.emulatte.sensitive android.permission.POST_NOTIFICATIONS
 adb install -t --user 0 "$APKS/Mirror.apk"
-python3 -B Tests/VdmRedaction/mirror.py "$RUNTIME" --adb "$ANDROID_SERIAL" --output "$results/run"
+python3 -B Tests/VdmRedaction/mirror.py "$RUNTIME" --adb "$ANDROID_SERIAL" --output "$results/run" --shade
 ```
 
-The global setting should be `null` or `0`. Record the build, revision, renderer and console output.
+The screen-share protection setting should be `null` or `0`. Record the build, revision,
+renderer and console output. The three assistant checks should show
+`android.ext.services/android.ext.services.notification.Assistant` as the effective default,
+approved service and live binding for user 0. All three matched on stock build 17174557.
+A null `notification_assistant` setting tells us nothing about the binding.
+Record the messaging feature result separately from the role and Telephony observations.
+
 The runner plugs in unused engine port 1 at 720 × 1280 and 60 Hz. Use `--port N` for another
 free port from 1 to 15. The guest's `displays` reply supplies the Android ID. The runner starts
 activities with adb and samples the engine's shared memory ring before and during instrumentation.
-It saves no live frames. A blinking square outside the probes keeps the display drawing.
+It saves only mirror frames. A blinking square outside the probes keeps the display drawing.
 The green background belongs to another package so it should survive even a package-wide block.
 
-The runner prints the previous SMS holder, assigns the role to the fixture, checks it and restores
-it on exit from the OTP scene. The fixture also checks Android's default SMS package before posting.
+The runner first checks whether user 0 has an SMS role. If available, it prints the previous holder,
+assigns the role to the fixture, checks it and restores it on exit from the OTP scene. Before
+launching the code panel it checks `Telephony.Sms.getDefaultSmsPackage()` from the separate
+mirror helper, which can query the fixture package. The helper makes no mirror for this lookup.
 The runner stops the lab packages after each scene and removes its display. After a disconnect,
 check the role. Restore the printed package with `adb shell cmd role add-role-holder --user 0 android.app.role.SMS PACKAGE`
 if needed. If it was empty, remove the lab holder with
@@ -158,7 +173,16 @@ runner looks for yellow above and below dark dots. Alpha is ignored.
 | password | Yellow ffff00+field | Black 000000 | Green 00ff00 |
 | otp | Yellow ffff00 | Black 000000 if tagged | Green 00ff00 |
 
-Example of a delay, using sample data. A passing run prints five PASS lines and exits 0.
+A complete run exits 0 with five passes, or six with `--shade`. Exit 1 means at least one
+failure. Exit 2 with a `SKIP otp` line means only the OTP case was untestable. No code was
+posted and the other scenes still ran. For example, if the role is granted but the external
+Telephony lookup returns null, expect the following.
+
+```text
+SKIP otp not testable on this image: role holder is the fixture but Telephony returned none to a separate UID, so no code was posted
+```
+
+Example of a delay, using sample data.
 
 ```text
 otp mSensitiveContent before=true
@@ -197,6 +221,59 @@ raw `image_ns` is separate. The trace covers delivered frames for `--duration` m
 creation (default 2000). It cannot count losses upstream, certify pixels outside the probes or
 test protected decoder buffers. A secure SurfaceView exercises the secure layer flag.
 
+### Private notification on display 0
+
+With `--shade`, the fixture posts notification 38 with `VISIBILITY_PRIVATE` and an explicit
+public version. It needs no SMS role. The runner expands the shade on the unlocked system
+display and collapses it on exit. The helper checks visible SystemUI text through UI automation
+before creation, while the protected mirror still exists and after release. It waits up to
+`--timeout` for each observation. Expect `Lab private`, `Lab public`, then `Lab private`.
+Only those labels are reported. The mirror images can contain the **entire shade**.
+
+The two versions draw black text on magenta and cyan respectively. For each delivered image
+the helper looks for a dark glyph between runs of at least 16 matching pixels on one row.
+This identifies the rendering without OCR. Check `shade/first.png` and `shade/last.png` against
+the text as well. A passing example using sample data follows.
+
+```text
+shade live=private/public/private mirror=public frames=3 private_frames=0 before_public=0 acquired_ms=56.000 later_bad=0
+PASS shade
+```
+
+`shade/frames.csv` records the native display size, acquisition times and each label.
+`before_public` counts frames before the first public version. Any delay, later mismatch or
+failed live transition fails the case. `private_frames` includes frames showing both versions.
+Inspect those for exposed text. `unknown` means neither marker was recognised. Check the
+shade position, notification permission, clipping, styling and transitions. A missing or
+blank row cannot establish replacement. If interrupted, run `adb shell cmd statusbar collapse`.
+
+### What the SMS lookup means on Android 17
+
+A phone without cellular service can still have a default SMS app. The [Cuttlefish phone][phone]
+[includes telephony][vendor] unless [disabled in the build][telephony-build]. Its [radio APEX][radio]
+ships a [GSM declaration with the messaging feature][gsm]. [TelephonyManager][capability]
+[checks that feature][feature] on current vendor images. The [role controller][available] also
+allows a configured default on a device without SMS capability. If **both** capability and
+role availability are absent, [SmsApplication returns null][gate]. No posting package can
+then match the stock assistant's OTP check.
+
+[Telephony.Sms][api] resolves the [role holder][holder] among [complete SMS handlers][complete],
+subject to [caller visibility][visibility]. `sms_default_application` is not consulted.
+A [self-query][self] also checks [six exclusive SMS app-ops][ops] and [returns no app if one
+is missing][check-ops]. The old panel's null result could therefore differ from what ExtServices
+saw. It threw before posting. The new helper uses a different UID, like [ExtServices][ext-manifest].
+It checks the current lookup. The assistant [caches its own result][sms] until the change broadcast.
+Only an active notification record tells us whether the assistant actually tagged this post.
+
+Neither stock [classification path][check] [accepts arbitrary senders][legacy]. A code from
+another app does not trigger package-wide blocking. Android can still hide a private notification
+independently. There is no ExtServices setting to extend OTP matching to other packages.
+An image could supply a different [system notification assistant][nas] that submits the
+[allowed sensitive-content adjustment][allowed] for other apps. This would [replace the active
+assistant][one], expose notifications to that service and require maintaining classification,
+ranking and reply behaviour, including false positives and missed codes. This lab changes none
+of those services.
+
 ### Source checks at android-17.0.0_r2
 
 - [DisplayManagerService][permissions] checks the mirror and secure flags separately and
@@ -219,7 +296,12 @@ test protected decoder buffers. A secure SurfaceView exercises the secure layer 
   [Assistant][check] checks that package and [message category][category] before [classification][classifier].
   It can skip work under load. The [legacy path][legacy] also requires the default app.
   The assistant [sends the adjustment][adjust] that [NotificationRecord applies][apply] and
-  [prints][dump]. These sources do not establish that the running image has an active classifier.
+  [prints][dump].
+- SystemUI [tracks protected displays][tracker] and [updates state asynchronously][state].
+  [Private rows][private] become [sensitive][coordinator] while that state is active.
+  The [shade switches layouts][layout] and [inflates the public version][inflate] using
+  [the supplied replacement][public]. This can change the live shade on display 0 even when
+  the mirror targets another display. There is no guarantee about the first frame.
 
 Run the offline checks from the repository root.
 
@@ -261,3 +343,30 @@ python3 -B -m unittest discover -s Tests/Android -p test_release.py
 [adjust]: https://android.googlesource.com/platform/packages/modules/ExtServices/+/refs/tags/android-17.0.0_r2/java/src/android/ext/services/notification/Assistant.java#340
 [apply]: https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/notification/NotificationRecord.java#1125
 [dump]: https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/notification/NotificationRecord.java#721
+[phone]: https://android.googlesource.com/device/google/cuttlefish/+/refs/tags/android-17.0.0_r2/vsoc_arm64_only/phone/aosp_cf.mk#39
+[vendor]: https://android.googlesource.com/device/google/cuttlefish/+/refs/tags/android-17.0.0_r2/shared/phone/device_vendor.mk#38
+[telephony-build]: https://android.googlesource.com/device/google/cuttlefish/+/refs/tags/android-17.0.0_r2/shared/telephony/device_vendor.mk#19
+[radio]: https://android.googlesource.com/device/google/cuttlefish/+/refs/tags/android-17.0.0_r2/apex/com.google.cf.rild/Android.bp#65
+[gsm]: https://android.googlesource.com/platform/frameworks/native/+/refs/tags/android-17.0.0_r2/data/etc/android.hardware.telephony.gsm.xml#26
+[capability]: https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/telephony/java/android/telephony/TelephonyManager.java#6850
+[feature]: https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/telephony/java/android/telephony/TelephonyManager.java#6770
+[available]: https://android.googlesource.com/platform/packages/modules/Permission/+/refs/tags/android-17.0.0_r2/PermissionController/role-controller/java/com/android/role/controller/behavior/SmsRoleBehavior.java#91
+[api]: https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/provider/Telephony.java#819
+[visibility]: https://android.googlesource.com/platform/packages/modules/Permission/+/refs/tags/android-17.0.0_r2/service/java/com/android/role/RoleService.java#1211
+[ext-manifest]: https://android.googlesource.com/platform/packages/modules/ExtServices/+/refs/tags/android-17.0.0_r2/AndroidManifest.xml#28
+[nas]: https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/service/notification/NotificationAssistantService.java#75
+[allowed]: https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/notification/NotificationManagerService.java#545
+[one]: https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/notification/NotificationManagerService.java#6115
+[public]: https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/app/Notification.java#8089
+[gate]: https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/telephony/common/com/android/internal/telephony/SmsApplication.java#487
+[holder]: https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/telephony/common/com/android/internal/telephony/SmsApplication.java#543
+[complete]: https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/telephony/common/com/android/internal/telephony/SmsApplication.java#153
+[self]: https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/telephony/common/com/android/internal/telephony/SmsApplication.java#512
+[ops]: https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/telephony/common/com/android/internal/telephony/SmsApplication.java#82
+[check-ops]: https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/telephony/common/com/android/internal/telephony/SmsApplication.java#585
+[tracker]: https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/packages/SystemUI/src/com/android/systemui/statusbar/policy/SensitiveNotificationProtectionControllerImpl.java#234
+[state]: https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/packages/SystemUI/src/com/android/systemui/statusbar/policy/SensitiveNotificationProtectionControllerImpl.java#414
+[private]: https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/packages/SystemUI/src/com/android/systemui/statusbar/policy/SensitiveNotificationProtectionControllerImpl.java#490
+[coordinator]: https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/packages/SystemUI/src/com/android/systemui/statusbar/notification/collection/coordinator/SensitiveContentCoordinator.kt#204
+[layout]: https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/packages/SystemUI/src/com/android/systemui/statusbar/notification/row/ExpandableNotificationRow.java#3803
+[inflate]: https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/packages/SystemUI/src/com/android/systemui/statusbar/notification/row/NotificationRowContentBinderImpl.kt#904
