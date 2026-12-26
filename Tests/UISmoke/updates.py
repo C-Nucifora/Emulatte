@@ -17,6 +17,7 @@ import time
 from uuid import UUID, uuid4
 
 import instances
+import observations
 
 HERE = Path(__file__).resolve().parent
 PACKER = HERE.parents[1] / "Tools/Release/image-package.py"
@@ -135,8 +136,7 @@ def walk(driver, program, output, home, stack):
     log = stack.enter_context((output / "updates-player.log").open("w"))
 
     def tool(*args):
-        return subprocess.check_output([driver, *map(str, args)], env=env, text=True,
-                                       timeout=30).strip()
+        return observations.invoke(driver, env, *args)
 
     # A test image source keeps settings of its own. These name the engine and the key.
     settings = dict(mode="managed", executable=ENGINE.as_uri(), avbKey=releases.android.as_uri(),
@@ -182,7 +182,11 @@ def walk(driver, program, output, home, stack):
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
             check(process.poll() is None, f"The manager exited early with {process.returncode}")
-            if result := test():
+            try:
+                result = test()
+            except observations.Unavailable:
+                result = None
+            if result:
                 print(description, result if isinstance(result, (str, int, bool)) else "")
                 return result
             time.sleep(0.2)
