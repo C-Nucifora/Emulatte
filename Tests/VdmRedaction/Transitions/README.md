@@ -332,7 +332,7 @@ A shortened example of the expected fields follows. These numbers are illustrati
 PASS control {"detected": ["compose", "inline", "other", "password", "primary", "surface", "web", "window"]}
 PASS password {"untested": 2, "frames": 9400, "fps": 58.4, "exposed_frames": 0, "cycles": 200, "live_shows": 200, "incomplete": 0, "first_black_ms_max": 41.2, "pss_kib_max": 53200, "commit_ms_max": 8.6}
 FAIL web {"exposed_frames": 5, "colours": {"web": 5}}
-FAIL inline {"untested": 200, "exposed_frames": 0, "valid": false}
+INCONCLUSIVE inline {"tested": 0, "untested": 200, "exposed_frames": 0, "exposure": "none_observed", "live_reference": "valid", "timing_coverage": "inadequate"}
 PASS startup {"starts": 200, "first_nonblack": 0, "exposed_frames": 0, "untested": 0}
 OBSERVATION toast {"toast": "yes"}
 ```
@@ -343,10 +343,17 @@ OBSERVATION toast {"toast": "yes"}
   draw or a gap over 20 ms marks the cycle untested. See `tested`, `show_gap_ms`
   and `hide_gap_ms` in `cycles.json`. Startup checks the first 100 ms from the
   first delivered image. See `starts.json` and the individual frame traces.
-- `MAX_UNTESTED_PERCENT` is 5 per case. The 11th untested cycle in 200 or the second in 20 fails the case.
+- Read `exposure`, `live_reference` and `timing_coverage` separately in `summary.json`.
+  Any exposure fails even when the live reference or timing is incomplete.
+  `none_observed` covers only delivered frames. `no_frames` means there was nothing
+  to assess. Untimed cases report `not_applicable`. An interrupted run counts
+  hits from completed frame records, including earlier trials.
+- `MAX_UNTESTED_PERCENT` is 5 per case. The 11th untested cycle in 200 or the second in 20 makes timing inadequate.
   Sharing cases combine the guest-first cycles in `trials.json`. A 30 fps stream
   cannot establish a one-frame result. Even a 20 ms gap can hide a 16 ms event.
-  Missing live, black or clear evidence still fails independently.
+  With no exposure, inadequate coverage, incomplete live appearances or missing
+  expected mirror pixels (`missing_pixels` counts affected cycles) give `INCONCLUSIVE`.
+  A runner or protocol error still fails.
 - Every complete RGBX frame is scanned for all eight exact RGB values, even during
   hide, startup and shutdown. Outside the palette and the expected pink in
   surface-control, one matching pixel fails even in an untested cycle. X is ignored.
@@ -374,8 +381,8 @@ OBSERVATION toast {"toast": "yes"}
   `applied` round-trip milliseconds during the case. A focused fixture editor gets
   a test character. An idle port gets an empty commit, marked `editor=false`.
   Report editor and idle samples separately. The latter only measure the link.
-- Exit 0 means all selected checks passed. Exit 1 means failure. Exit 2 means a
-  skip or an observation with no failure. Toast and video depend on the operator.
+- Exit 0 means all selected checks passed. Exit 1 means failure. Exit 2 means an
+  inconclusive result, skip or observation with no failure. Toast and video depend on the operator.
   They can produce `OBSERVATION`, `SKIP` or `FAIL`, never `PASS`. A clean run covers
   delivered frames only. Android can drop images before the guest acquires them. A leak or missing evidence keeps
   capture off. Never substitute live pixels.

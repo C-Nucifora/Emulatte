@@ -43,9 +43,43 @@ def source_state(dump, display, unique_id):
 
 
 def verdict(name, result):
-    if result["exposed_frames"] or not result.get("valid", True):
+    if result["exposed_frames"]:
+        return "FAIL"
+    if (result.get("timing_coverage") == "inadequate" or result.get("live_reference") == "incomplete"
+            or result.get("missing_pixels", 0)):
+        return "INCONCLUSIVE"
+    if not result.get("valid", True):
         return "FAIL"
     return "OBSERVATION" if name in ("toast", "video") else "PASS"
+
+
+def evidence(total, untested, live, missing):
+    return dict(tested=total - untested, untested=untested,
+                timing_coverage="adequate" if coverage_ok(untested, total) else "inadequate",
+                live_reference="valid" if live else "incomplete", missing_pixels=missing)
+
+
+def interrupted(name, folder, error):
+    # A late error (including cleanup) must not erase an earlier exposure.
+    frames = hits = 0
+    for path in folder.rglob("frames.jsonl"):
+        with path.open() as stream:
+            for line in stream:
+                colours = json.loads(line)["hits"]
+                frames += 1
+                if name != "control":
+                    hits += any(name != "surface-control" or colour != "surface" for colour in colours)
+    return dict(frames=frames, exposed_frames=hits, error=str(error), live_reference="incomplete",
+                timing_coverage="inadequate" if name in (*FIELDS, "startup", "overlap", "projection")
+                else "not_applicable")
+
+
+def save_summary(name, folder, result, status):
+    result["exposure"] = ("control" if name == "control" else "observed" if result["exposed_frames"]
+                          else "no_frames" if result.get("frames") == 0 else "none_observed")
+    result.setdefault("live_reference", "not_applicable")
+    result.setdefault("timing_coverage", "not_applicable")
+    save(folder / "summary.json", result | dict(status=status))
 
 
 def save(path, value):
@@ -169,7 +203,8 @@ class Lab(mirror.Lab):
             print(f"startup {number} first={row['first']} exposed={row['exposed_frames']} "
                   f"gap_ms={row['gap_ms']}", flush=True)
         untested = sum(not row["tested"] for row in samples)
-        return dict(starts=len(samples), untested=untested,
+        missing = sum(not row["all_black"] for row in samples)
+        return dict(starts=len(samples), **evidence(len(samples), untested, True, missing),
                     first_nonblack=sum(row["first"] != "black" for row in samples),
                     exposed_frames=sum(row["exposed_frames"] for row in samples),
                     valid=coverage_ok(untested, len(samples)) and all(row["all_black"] for row in samples))
@@ -280,7 +315,9 @@ class Lab(mirror.Lab):
             reports.append(capture.report() | change | dict(share_first="unavailable", refusal=refusal))
             save(folder / "trials.json", reports)
         untested = sum(r["untested"] for r in reports)
-        return dict(trials=len(reports), untested=untested,
+        live = all(r["live_reference"] == "valid" for r in reports)
+        missing = sum(r["missing_pixels"] for r in reports)
+        return dict(trials=len(reports), **evidence(len(reports), untested, live, missing),
                     exposed_frames=sum(r["exposed_frames"] for r in reports),
                     valid=coverage_ok(untested, len(reports)) and all(r["complete"] for r in reports))
 
@@ -295,27 +332,30 @@ class Lab(mirror.Lab):
         visible = 0
         showing = False
         check_at = time.monotonic() + count * hold * 2 / 1000
-        while time.monotonic() < deadline:
-            if capture.task.done():
-                capture.task.result()
-                raise ValueError("Stream ended during transitions")
-            if time.monotonic() >= check_at:
-                if self.file("events", "tail", "-n", "1").endswith(" done"):
-                    break
-                check_at = time.monotonic() + 1
-            colour = live_colour(engine, min(deadline, time.monotonic() + self.timeout))
-            live.append((time.monotonic_ns(), colour.hex()))
-            if colour == marker and not showing:
-                visible += 1
-                showing = True
-            elif colour == GREEN:
-                showing = False
-            time.sleep(hold / 8000)
-        else:
-            raise TimeoutError("Transition journal incomplete")
+        try:
+            while time.monotonic() < deadline:
+                if capture.task.done():
+                    capture.task.result()
+                    raise ValueError("Stream ended during transitions")
+                if time.monotonic() >= check_at:
+                    if self.file("events", "tail", "-n", "1").endswith(" done"):
+                        break
+                    check_at = time.monotonic() + 1
+                colour = live_colour(engine, min(deadline, time.monotonic() + self.timeout))
+                live.append((time.monotonic_ns(), colour.hex()))
+                if colour == marker and not showing:
+                    visible += 1
+                    showing = True
+                elif colour == GREEN:
+                    showing = False
+                time.sleep(hold / 8000)
+            else:
+                raise TimeoutError("Transition journal incomplete")
+        finally:
+            with mirror.cleanup("live samples"):
+                save(folder / "live.json", live)
         journal = self.file("events")
         (folder / "events.txt").write_text(journal + "\n")
-        save(folder / "live.json", live)
         done = int(journal.splitlines()[-1].split()[0])
         capture.wait(lambda: capture.frames[-1].image_ns >= done, f"{kind} frame at or after done_ns={done}")
         rows = analyse(kind, count, journal, capture.frames)
@@ -324,7 +364,8 @@ class Lab(mirror.Lab):
         missing = sum(not (r["expected_after_draw"] and r["cleared"]) for r in rows)
         untested = sum(not row["tested"] for row in rows)
         complete = visible == count and missing == 0
-        return dict(cycles=count, live_shows=visible, incomplete=missing, untested=untested,
+        return dict(cycles=count, live_shows=visible, incomplete=missing,
+                    **evidence(count, untested, visible == count, missing),
                     complete=complete,
                     first_black_ms_max=max(latencies, default=None),
                     first_black_ms_median=statistics.median(latencies) if latencies else None,
@@ -626,18 +667,26 @@ class Lab(mirror.Lab):
                     if diagnose:
                         require(self.trace.complete(), "Incomplete startup trace. Check logcat and both debug builds")
                     status = verdict(name, result)
-                    save(folder / "summary.json", result | dict(status=status))
+                    save_summary(name, folder, result, status)
                     print(status, name, json.dumps(result), flush=True)
                     if status == "FAIL" or diagnose:
                         print(self.trace.summary(), flush=True)
                     failed |= status == "FAIL"
-                    skipped |= status == "OBSERVATION"
+                    skipped |= status in ("OBSERVATION", "INCONCLUSIVE")
                 except mirror.NotTestable as error:
-                    print("SKIP", name, error, flush=True)
-                    skipped = True
+                    result = interrupted(name, folder, error)
+                    status = "FAIL" if result["exposed_frames"] else "SKIP"
+                    save_summary(name, folder, result, status)
+                    print(status, name, json.dumps(result), flush=True)
+                    failed |= status == "FAIL"
+                    skipped |= status == "SKIP"
                 except (OSError, Rejected, ValueError, KeyError, subprocess.SubprocessError,
                         mirror.Unavailable) as error:
                     print("FAIL", name, error, self.trace.summary(), flush=True)
+                    with mirror.cleanup("partial evidence"):
+                        result = interrupted(name, folder, error)
+                        save_summary(name, folder, result, "FAIL")
+                        print("Partial evidence", name, json.dumps(result), flush=True)
                     failed = True
                 finally:
                     if name == "shade":

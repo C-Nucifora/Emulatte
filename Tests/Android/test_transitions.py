@@ -405,6 +405,27 @@ class Transitions(unittest.TestCase):
             self.assertEqual(transitions.verdict(scene, dict(exposed_frames=1)), "FAIL")
         self.assertEqual(transitions.verdict("inline", dict(valid=False, exposed_frames=0)), "FAIL")
 
+    def test_timing_and_live_coverage_never_excuse_an_exposure(self):
+        for untested, live, missing, status in ((10, True, 0, "PASS"), (11, True, 0, "INCONCLUSIVE"),
+                                                (0, False, 0, "INCONCLUSIVE"), (0, True, 1, "INCONCLUSIVE")):
+            result = transitions.evidence(200, untested, live, missing)
+            self.assertEqual(result["tested"], 200 - untested)
+            self.assertEqual(result["live_reference"] == "valid", live)
+            self.assertEqual(result["timing_coverage"] == "adequate", untested <= 10)
+            self.assertEqual(transitions.verdict("inline", dict(result, exposed_frames=0)), status)
+            self.assertEqual(transitions.verdict("inline", dict(result, exposed_frames=1)), "FAIL")
+
+    def test_failed_trial_reports_earlier_delivered_exposures(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "trial-1").mkdir()
+            (folder / "trial-1/frames.jsonl").write_text('{"hits":[]}\n{"hits":["password","other"]}\n')
+            result = transitions.interrupted("projection", folder, TimeoutError("no display"))
+            transitions.save_summary("projection", folder, result, "FAIL")
+            summary = json.loads((folder / "summary.json").read_text())
+            self.assertEqual((summary["exposure"], summary["exposed_frames"]), ("observed", 1))
+            self.assertEqual(summary["frames"], 2)
+
     def test_control_must_detect_all_colours_in_one_frame(self):
         lab = transitions.Lab(SimpleNamespace(runtime=Path("/missing"), adb="lab", timeout=1))
         lab.sampling = Mock()
@@ -438,7 +459,8 @@ class Transitions(unittest.TestCase):
             capture.report.return_value = dict(exposed_frames=0)
             with tempfile.TemporaryDirectory() as directory, patch.object(lab, name) as share, \
                     patch.object(lab, "capture", return_value=capture), \
-                    patch.object(lab, "transitions", return_value=dict(untested=0, complete=True)):
+                    patch.object(lab, "transitions", return_value=dict(complete=True,
+                                 **transitions.evidence(1, 0, True, 0))):
                 report = lab.sharing(None, name, Path(directory), share)
                 self.assertEqual([c.args[0] for c in share.call_args_list], [capture, None] * 20)
                 self.assertTrue(report["valid"])
