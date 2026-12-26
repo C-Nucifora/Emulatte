@@ -6,11 +6,13 @@ from pathlib import Path
 import struct
 import sys
 import tempfile
+import threading
 import unittest
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Lab"))
 from audio_metrics import Capture, DATA, RATE, SECOND, analyse, continuous, opening
-from audio import media_volume, STEPS
+from audio import AudioLab, check_mute, guarded_tone, media_volume, STEPS, STOP
 
 
 def tone(hz, peak=4096):
@@ -47,6 +49,100 @@ def recording(path):
         dest.write(header)
         pcm.tofile(dest)
     return {"request": SECOND, **{key: (at + 1) * SECOND for at, key, _ in STEPS}}
+
+
+class OutputMuteTests(unittest.TestCase):
+    def setUp(self):
+        library = patch("ctypes.CDLL")
+        self.addCleanup(library.stop)
+        self.get = library.start().return_value.AudioObjectGetPropertyData
+        self.get.side_effect = self.read
+        self.outputs = iter([17])
+        self.mutes = {17: 1, 23: 0}
+        self.reads = []
+
+    def read(self, obj, address, qualifier_size, qualifier, size, result):
+        prop = address._obj
+        selector = prop.selector.to_bytes(4, "big")
+        self.assertEqual((prop.element, qualifier_size, qualifier, size._obj.value), (0, 0, None, 4))
+        self.reads.append((obj, selector))
+        if selector == b"dOut":
+            self.assertEqual((obj, prop.scope.to_bytes(4, "big")), (1, b"glob"))
+            result._obj.value = next(self.outputs)
+        else:
+            self.assertEqual((selector, prop.scope.to_bytes(4, "big")), (b"mute", b"outp"))
+            if obj not in self.mutes:
+                return int.from_bytes(b"who?", "big")  # kAudioHardwareUnknownPropertyError
+            result._obj.value = self.mutes[obj]
+        return 0
+
+    def test_muted_output_allows_playback_and_stops_the_fixture(self):
+        device, child = Mock(), Mock()
+        with guarded_tone(device, child):
+            pass
+        device.assert_called_once_with(*STOP)
+        child.terminate.assert_not_called()
+        self.assertEqual(self.reads, [(1, b"dOut"), (17, b"mute")])
+
+    def test_unmuted_before_boot_never_starts_the_guest(self):
+        self.mutes[17] = 0
+        lab = AudioLab(Mock(output=Path.cwd()))
+        lab.report["features"] = ["output-gain"]
+        lab.engine = Mock()
+        with self.assertRaisesRegex(ValueError, "Before guest boot.*unmuted"):
+            lab.measure_all()
+        lab.engine.assert_not_called()
+
+    def test_missing_mute_property_refuses_tone(self):
+        self.mutes.clear()
+        with self.assertRaisesRegex(RuntimeError, "Before tone.*cannot read.*mute.*status"):
+            with guarded_tone(Mock(), Mock()):
+                self.fail("Started playback without a mute control")
+
+    def test_default_device_call_fails(self):
+        self.get.side_effect = None
+        self.get.return_value = -1
+        with self.assertRaisesRegex(RuntimeError, "Before guest boot.*dOut.*status -1"):
+            check_mute("Before guest boot")
+
+    def test_unexpected_values_are_not_muted(self):
+        self.mutes[17] = 2
+        with self.assertRaisesRegex(RuntimeError, "Unexpected Mac mute value"):
+            check_mute("Before tone")
+
+    def test_default_device_change_stops_playback(self):
+        self.outputs = iter([17, 23])
+        device, child = Mock(), Mock()
+        with self.assertRaisesRegex(ValueError, "During playback.*unmuted"):
+            with guarded_tone(device, child) as failed:
+                self.assertTrue(failed.wait(5))
+        self.assertEqual(self.reads, [(1, b"dOut"), (17, b"mute"), (1, b"dOut"), (23, b"mute")])
+        device.assert_called_once_with(*STOP)
+
+    def test_failed_stop_on_unmute_terminates_the_engine(self):
+        self.outputs = iter([17, 17])
+        child = Mock()
+        child.poll.return_value = None
+        device = Mock(side_effect=OSError("adb disconnected"))
+        with patch("audio.sys.stderr"), self.assertRaisesRegex(ValueError, "During playback.*unmuted"):
+            with guarded_tone(device, child) as failed:
+                self.mutes[17] = 0
+                self.assertTrue(failed.wait(5))
+        device.assert_called_once_with(*STOP)
+        child.terminate.assert_called_once_with()
+
+    def test_lost_mute_control_terminates_a_blocked_guest(self):
+        self.outputs = iter([17, 24])
+        child = Mock()
+        child.poll.return_value = None
+        terminated = threading.Event()
+        child.terminate.side_effect = terminated.set
+        with patch("audio.sys.stderr") as log:
+            with self.assertRaisesRegex(RuntimeError, "During playback.*cannot read.*object 24"):
+                with guarded_tone(Mock(), child):
+                    self.assertTrue(terminated.wait(5))
+            self.assertIn("During playback", log.write.call_args_list[0].args[0])
+        child.terminate.assert_called_once_with()
 
 
 class SpeakerTests(unittest.TestCase):

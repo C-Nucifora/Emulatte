@@ -189,14 +189,27 @@ the same revision. It contains the test-only EmulatteLab.apk with AudioActivity.
 Build the developer engine locally on an Apple silicon Mac with the command
 below. The Android artifact supplies only the APK. The release engine has no tap.
 
-From the repository root, set `IMAGES`, `BUNDLE` and `RESULTS` as above. Leave
-the Mac's output device connected. The runner uses the existing
-`AVO_VMM_MUTE=1` test switch to silence the Mac queue downstream of the tap.
-Before launching, mute the selected Mac output and check its mute indicator.
-The runner refuses to start the tone unless the engine logs that it received
-`AVO_VMM_MUTE=1`. This confirms the switch only. A device can ignore queue volume.
+Before the first run, mute the default Mac output. From the repository root,
+check that this read-only command prints `True`. It starts no guest.
+
+```sh
+PYTHONPATH=Tests/Lab python3 -B -c 'from audio import mac_output_muted; print(mac_output_muted())'
+```
+
+Keep the Mac muted throughout the run. The runner reads the default output
+and its main mute control before boot, before starting the tone and every
+half second during playback. It refuses an unmuted or unreadable device,
+including a device without a mute control. If a check fails during playback,
+it stops the fixture and shuts down the guest. If the stop fails or blocks
+for half a second, it terminates the disposable engine. A device change or unmute can
+still let sound through between checks.
+
+The runner also requires the engine to confirm `AVO_VMM_MUTE=1`. This silences
+the Mac queue downstream of the tap. A device can ignore queue volume.
 The later `output-mute off` command affects the samples going into the tap
 and leaves the Mac queue mute in place.
+
+Set `IMAGES`, `BUNDLE` and `RESULTS` as above.
 The script sets the disposable guest's media stream to its maximum to make
 the expected sample level reproducible. It never changes Mac volume.
 
