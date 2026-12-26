@@ -32,7 +32,10 @@ struct Playback: Sendable {
   var steps: [MacroStep]
   var index = 0
   var started: Double
-  /// A press during a run starts one more.
+  let speed: MacroSpeed
+  let runCount: Int
+  var repeatsLeft: Int
+  /// One more press can queue one whole batch.
   var runsAgain = false
 }
 
@@ -369,13 +372,16 @@ extension ControlEngine {
     return [.swipe(from: body.from, to: end, duration: body.duration)]
   }
 
-  mutating func play(_ steps: [MacroStep], on index: Int) {
+  mutating func play(
+    _ steps: [MacroStep], on index: Int, count: Int = 1, speed: MacroSpeed = .normal
+  ) {
     guard width > 0, !steps.isEmpty else { return }
     if states[index].playback != nil {
       states[index].playback?.runsAgain = true
       return
     }
-    states[index].playback = Playback(steps: steps, started: now)
+    states[index].playback = Playback(
+      steps: steps, started: now, speed: speed, runCount: count, repeatsLeft: count - 1)
     beginStep(index)
   }
 
@@ -395,7 +401,10 @@ extension ControlEngine {
     let step = playback.steps[playback.index]
     let duration: Double =
       switch step {
-      case .tap(_, let duration), .swipe(_, _, let duration), .wait(let duration): duration
+      case .tap(_, let duration), .swipe(_, _, let duration):
+        max(ControlLimits.stepDuration.lowerBound, duration / playback.speed.rawValue)
+      case .wait(let duration):
+        duration / playback.speed.rawValue
       }
     let elapsed = now - playback.started
     let isDone = elapsed >= duration - Self.tolerance
@@ -410,12 +419,16 @@ extension ControlEngine {
 
     playback.index += 1
     if playback.index == playback.steps.count {
-      guard playback.runsAgain else {
+      if playback.repeatsLeft > 0 {
+        playback.repeatsLeft -= 1
+      } else if playback.runsAgain {
+        playback.runsAgain = false
+        playback.repeatsLeft = playback.runCount - 1
+      } else {
         states[index].playback = nil
         return
       }
       playback.index = 0
-      playback.runsAgain = false
     }
     playback.started = now
     states[index].playback = playback
