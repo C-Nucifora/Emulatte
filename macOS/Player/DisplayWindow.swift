@@ -193,6 +193,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     guard !closing else { return }
     if !paused { control.wakeDisplay() }
     if !window.finishRestoration() {
+      if window.isMiniaturized { window.deminiaturize(nil) }
       window.makeKeyAndOrderFront(nil)
       focusContent()
     }
@@ -537,11 +538,11 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
         "The engine keeps closing this window's connection, so the picture has stopped.\nEmulatte is trying again."
     } else if !launched && waitingForPort {
       message.stringValue =
-        "Waiting for Android display \(index)…\nCheck Android System for prompts."
+        "Opening \(window.title)…\nCheck Android System for prompts."
     } else if index != 0 && !launched {
       message.stringValue = "Opening \(window.title)…"
     } else if !hasFrame {
-      message.stringValue = "Waiting for Android display \(index)…"
+      message.stringValue = index == 0 ? "Waiting for Android System…" : "Waiting for \(window.title)…"
     } else if needsKeyboardFocus {
       message.stringValue = "Click inside this window to type"
     }
