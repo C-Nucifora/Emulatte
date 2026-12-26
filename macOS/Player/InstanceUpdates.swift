@@ -9,7 +9,9 @@ import PlayerCore
 @MainActor
 final class InstanceUpdates: ObservableObject {
   /// The instance as the engine last described it. Nil if the settings name none.
-  @Published private(set) var snapshot: InstanceSnapshot?
+  @Published private(set) var snapshot: InstanceSnapshot? {
+    didSet { recheckIfHeld() }
+  }
   @Published private(set) var flow = UpdateFlow()
   /// The last thing the app did about an update.
   @Published private var lastNotice: UpdateFlow.Notice?
@@ -93,6 +95,17 @@ final class InstanceUpdates: ObservableObject {
     }
   }
 
+  // Reuse the read task so a manual refresh, selection or start cancels
+  // the delay. Schedule the next check only after this read finishes.
+  private func recheckIfHeld() {
+    guard inUse else { return }
+    reading = Task { [weak self] in
+      try? await Task.sleep(for: .seconds(5))
+      guard !Task.isCancelled, let self, self.inUse else { return }
+      self.refresh()
+    }
+  }
+
   private func take(_ result: Result<InstanceSnapshot?, any Error>) {
     switch result {
     case .success(let found):
@@ -101,6 +114,7 @@ final class InstanceUpdates: ObservableObject {
     case .failure(let error):
       // The start itself reports this with more to offer. Keep the last answer.
       problem = error.localizedDescription
+      recheckIfHeld()
     }
   }
 

@@ -406,8 +406,7 @@ def walk(driver, program, output, home, stack):
     check(GO_BACK not in buttons() and GO_BACK not in json.loads(tool("items", manager)),
           "Go Back was offered for an instance in use")
     fixture.write_text("replace-on-confirm")
-    click("Check Again")
-    wait("The waiting update is available again", lambda: GO_BACK in buttons())
+    wait("Go Back returns automatically when the engine lets go", lambda: GO_BACK in buttons())
     tool("menu", manager, "Start Android")
     wait("Changing a disk folder stops Android",
          lambda: not session.exists() and any("disk folders changed" in text for text in texts()))
@@ -549,7 +548,9 @@ def walk(driver, program, output, home, stack):
     folder = sharing_session.parent / "Instances" / first
     before = record(folder)
     fixture.write_text("leftover")
-    click("Check Again")
+    wait("Instance actions return automatically when the engine lets go",
+         lambda: all(tool("enabled-button", manager, action)
+                     for action in ("Rename Instance…", "Remove Instance…")))
     wait("An interrupted update offers the Finder",
          lambda: "Show in Finder" in buttons()
          and any("move the leftover folder" in text for text in texts()))
