@@ -7,11 +7,11 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import queue
 import signal
 import socket
 import socketserver
 import sys
-import threading
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import instances
@@ -61,9 +61,13 @@ class WindowService(sim.Service):
                 if len(data) != part["size"]:
                     raise ConnectionError("Short install")
                 parts.append((part["name"], hashlib.sha256(data).hexdigest()))
-            engine.install_confirmed.clear()
+            if engine.install_locked:
+                self.reply(dict(ok=False, code="locked"))
+                raise Watching
             self.reply(dict(event="installPrompt"))
-            engine.install_confirmed.wait()
+            if not engine.install_answers.get():
+                self.reply(dict(ok=False, code="aborted"))
+                raise Watching
             # The fixture has no launcher in the grid. The manager checks app.info.
             with engine.lock:
                 engine.installed[request["package"]] = parts
@@ -103,7 +107,8 @@ class WindowSimulator(Simulator):
         self.obb[self.app["package"]] = {"main.obb": b"game data"}
         # The simulator keeps its own guest watchers by operation. These are this engine's.
         self.window_watchers = set()
-        self.install_confirmed = threading.Event()
+        self.install_locked = False
+        self.install_answers = queue.SimpleQueue()
         self.densities = {}
         self.portrait_port = None
         self.hold_subscription = None
@@ -286,8 +291,11 @@ class WindowSimulator(Simulator):
 
     def request(self, op, req):
         self.log(request=op)
+        if op == "test.installLock":
+            self.install_locked = req["locked"]
+            return {}
         if op == "test.confirmInstall":
-            self.install_confirmed.set()
+            self.install_answers.put(req["confirm"])
             return {}
         if op == "test.portrait":
             self.portrait_port = req.get("port")
