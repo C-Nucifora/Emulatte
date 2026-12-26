@@ -104,6 +104,12 @@ An image set says in `init_boot.img` how it behaves, such as `behaviour=refuse`.
   launching a new process. The command is disabled in full screen. On return
   to the desktop Plum floats until the test switches the command off.
   Android System has no such command.
+* **Window > Rotate** swaps Plum's content dimensions. The hosted driver
+  checks the engine command, the window frame and the saved placement.
+  Rotate is disabled while the simulator holds the old picture and in full
+  screen. The driver locks the aspect ratio, turns back and checks the
+  saved lock. When the simulator reports a quarter turn for a portrait-only
+  app, the launcher sends exactly one corrective resize.
 * The simulator's `features` answer has no `surfaces` word for the first two
   windows, and neither sends a `surface-` command. Before Lime reopens, the
   driver makes the simulator list `surfaces` and `surface-subscriptions`, which
