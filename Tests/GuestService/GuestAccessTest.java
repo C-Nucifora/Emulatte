@@ -16,7 +16,7 @@ final class GuestAccessTest {
             "clipboard.watch", "clock.set", "host.state", "diagnostics.log", "file.export",
             "folder.attach", "notifications.status", "notifications.request", "notifications.watch",
             "notifications.open", "notifications.dismiss", "a11y.status", "a11y.connect",
-            "shutdown", "vdm.session", "vdm.frames");
+            "links.watch", "links.resolve", "links.open", "shutdown", "vdm.session", "vdm.frames");
 
     private static void check(boolean passes) {
         if (!passes) throw new AssertionError();
