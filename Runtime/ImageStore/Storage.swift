@@ -2,6 +2,7 @@ import CryptoKit
 import Darwin
 import FileLocks
 import Foundation
+import RecordIO
 
 func openPartial(_ url: URL) throws -> FileHandle {
   let fd = open(url.path, O_RDWR | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0o600)
@@ -117,8 +118,8 @@ struct Storage {
     guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
       info.st_size <= Self.maxRecord
     else { throw ImageStoreError.untrustedRecord }
-    let bytes = try Data(contentsOf: url)
-    guard let record = try? JSONDecoder().decode(InstalledRecord.self, from: bytes)
+    guard let bytes = try? RecordFile.read(url, limit: Self.maxRecord),
+      let record = try? CheckedJSON(bytes, bytes: Self.maxRecord).decode(InstalledRecord.self)
     else { throw ImageStoreError.untrustedRecord }
     let manifest: Manifest
     do {

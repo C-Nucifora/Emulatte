@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import RecordIO
 
 /// The signed bytes themselves, so a later run can check them against the pinned keys.
 struct InstalledRecord: Codable, Sendable {
@@ -99,8 +100,8 @@ struct Manifest: Sendable {
       return hex
     }
 
-    guard Self.isStrictJSON(bytes),
-      let json = try? JSONSerialization.jsonObject(with: bytes) as? Object,
+    guard let document = try? CheckedJSON(bytes, bytes: Self.maxBytes),
+      Self.isStrictJSON(bytes), let json = try? document.object(),
       json["kind"] as? String == "emulatte-android-image",
       try integer(json["format"], upTo: 1) == 1,
       json["architecture"] as? String == "arm64", json["compression"] as? String == "xz",
@@ -191,7 +192,6 @@ struct Manifest: Sendable {
     var comma = false
     var text = bytes.startIndex..<bytes.startIndex
     var names = [Set<String>]()
-    let decoder = JSONDecoder()
     for index in bytes.indices {
       let byte = bytes[index]
       if byte == 0 { return false }
@@ -209,7 +209,8 @@ struct Manifest: Sendable {
           quoted = true
           text = index..<index
         case 58:
-          guard !names.isEmpty, let name = try? decoder.decode(String.self, from: bytes[text]),
+          guard !names.isEmpty,
+            let name = try? CheckedJSON(bytes[text], bytes: maxBytes).decode(String.self),
             names[names.count - 1].insert(name).inserted
           else { return false }
         case 123: names.append([])

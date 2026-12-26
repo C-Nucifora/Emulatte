@@ -57,6 +57,16 @@ struct ManifestConformanceTests {
     }
   }
 
+  @Test(arguments: ["[", #"{"a":"#])
+  func deepJSON(_ opening: String) throws {
+    let data = Data(String(repeating: opening, count: 513).utf8)
+    let package = try Package()
+    #expect(throws: ImageStoreError.badManifest) { try package.read(data) }
+    #expect(throws: ImageStoreError.badSignature) {
+      try Manifest(bytes: data, signature: Data(), keys: [], appVersion: nil)
+    }
+  }
+
   @Test func requiredMembers() throws {
     let package = try Package()
     let release = try package.read(package.header)
