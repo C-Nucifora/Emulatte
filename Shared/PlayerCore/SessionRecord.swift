@@ -41,7 +41,7 @@ public struct SessionRecord: Codable, Sendable {
     let data = try JSONEncoder().encode(self)
     let folder = url.deletingLastPathComponent()
     try PlayerPaths.privateDirectory(folder)
-    let partial = folder.appending(path: ".\(url.lastPathComponent).\(UUID().uuidString)").path
+    let partial = PlayerData.sessionPartial(url).path
     let fd = open(partial, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
     guard fd >= 0 else { throw PlayerError("Could not save the Android session.") }
     let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)

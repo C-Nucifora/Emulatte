@@ -279,13 +279,6 @@ struct LauncherNotice {
 
 /// The folder of one identity, held exclusively until `unlock()`.
 private struct LockedFolder {
-  private static let stagingPrefix = ".staging-"
-
-  private static func isStaging(_ name: String) -> Bool {
-    name.hasPrefix(stagingPrefix)
-      && UUID(uuidString: String(name.dropFirst(stagingPrefix.count))) != nil
-  }
-
   private let url: URL
   private let descriptor: Int32
 
@@ -338,7 +331,7 @@ private struct LockedFolder {
     let files = FileManager.default
     let names = try files.contentsOfDirectory(atPath: url.path).sorted()
     // A killed process may have left its work here.
-    for name in names where Self.isStaging(name) {
+    for name in names where LauncherApp.isStaging(name) {
       try files.removeItem(at: url.appending(path: name))
     }
     let owned = try names.filter { name in
@@ -360,7 +353,7 @@ private struct LockedFolder {
     }
 
     let staging = url.appending(
-      path: Self.stagingPrefix + UUID().uuidString, directoryHint: .isDirectory)
+      path: LauncherApp.stagingPrefix + UUID().uuidString, directoryHint: .isDirectory)
     try files.createDirectory(at: staging, withIntermediateDirectories: false)
     defer { try? files.removeItem(at: staging) }
     let built = staging.appending(path: name, directoryHint: .isDirectory)
@@ -392,7 +385,7 @@ private struct LockedFolder {
     let names = try files.contentsOfDirectory(atPath: url.path)
     let owned = try names.filter { name in
       let item = url.appending(path: name)
-      return try Self.isStaging(name) || name == ".DS_Store"
+      return try LauncherApp.isStaging(name) || name == ".DS_Store"
         || (name.hasSuffix(".app") && LauncherBundle.owns(item, identity: identity))
     }
     if trash {
