@@ -28,7 +28,7 @@ The guest is 64-bit only, so apps that ship only 32-bit native code do not run.
 
 The release engine also booted two Android 17 images signed with test keys. On the same M3 Pro, five starts with software rendering covered an [update, a manual rollback, confirmation and a restart](Tools/Engine/README.md#test-status). An ad hoc Mac bundle supplied the engine and GPU renderer for two more starts. Android Settings drew on its own display, resized and reopened on a new display. All seven starts reported verified boot. These checks ran from the command line. Starting Android from the packaged app's windows still needs testing.
 
-On 26 December 2026 we ran a development image headless from the command line with `avo-vmm-dev` on the same M3 Pro. An Android app could reach the Mac's LAN address over TCP only with `--allow-local-network`. The Mac's `127.0.0.1` stayed closed and public internet addresses answered either way. Without `--return-free-space`, Android reported about 11 MiB of free blocks and about 0.5 GiB after `sm fstrim`. The Mac got none back. In one run with the flag, the data disk's allocation on the Mac fell from about 700 MiB to 184 MiB. The data we kept was intact. The Mac app doesn't pass this flag. A PIN lock blocked clipboard reads and log collection until unlock. Status queries still worked. The guest refused a second log request during the cooldown. We didn't test the full one-minute and six-minute waits.
+On 26 December 2026 we ran a development image headless from the command line with `avo-vmm-dev` on the same M3 Pro. An Android app could reach the Mac's LAN address over TCP only with `--allow-local-network`. The Mac's `127.0.0.1` stayed closed and public internet addresses answered either way. Without `--return-free-space`, Android reported about 11 MiB of free blocks and about 0.5 GiB after `sm fstrim`. The Mac got none back. In one run with the flag, the data disk's allocation on the Mac fell from about 700 MiB to 184 MiB. The data we kept was intact. The Mac app passes `--return-free-space` only when the engine lists `return-free-space` and the instance has `returnFreeSpace` turned on. The setting is off by default. The app has no switch for it. A PIN lock blocked clipboard reads and log collection until unlock. Status queries still worked. The guest refused a second log request during the cooldown. We didn't test the full one-minute and six-minute waits.
 
 These checks still need a Mac running a real Android guest.
 
@@ -56,6 +56,8 @@ The Mac app starts the engine. The first time, the engine copies eight system im
 A compatible signed download can update Android in place. You can go back until the app confirms the update. Going back discards any changes you made in Android since the update.
 
 A guest service inside Android answers the app over virtio-vsock. Each Android app you open goes to its own virtual display, which the Mac shows as a window. Android's own screen uses one more display. Up to 15 apps can have a window at once.
+
+In an app window, choose **Window > Always on Top** to keep it above ordinary windows. Choose **Window > Rotate** to switch between portrait and landscape. Android can turn the window back if the app requires one orientation.
 
 | Piece | Source | What it does |
 | --- | --- | --- |
