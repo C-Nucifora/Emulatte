@@ -124,17 +124,44 @@ package struct DisplayRotation {
   }
 }
 
-package enum InterfaceSize: String, Codable, CaseIterable, Sendable {
-  case smaller = "Smaller"
-  case standard = "Default"
-  case larger = "Larger"
+package struct InterfaceSize: RawRepresentable, Codable, Equatable, Sendable {
+  // Match the guest's Arguments.density bounds. The Mac adds no further limit.
+  package static let dpiRange = 72...640
+  package static let smaller = InterfaceSize("Smaller", dpi: 140)
+  package static let standard = InterfaceSize("Default", dpi: 160)
+  package static let larger = InterfaceSize("Larger", dpi: 180)
+  package static let presets = [smaller, standard, larger]
+
+  private let preset: String?
+  private let dpi: Int
+
+  private init(_ preset: String, dpi: Int) {
+    self.preset = preset
+    self.dpi = dpi
+  }
+
+  package init?(dpi text: String) {
+    guard let value = Int(text.trimmingCharacters(in: .whitespacesAndNewlines)),
+      Self.dpiRange.contains(value) else { return nil }
+    preset = nil
+    dpi = value
+  }
+
+  // Keep the original preset strings in saved placements.
+  package var rawValue: String { preset ?? String(dpi) }
+
+  package init?(rawValue: String) {
+    if let size = Self.presets.first(where: { $0.rawValue == rawValue }) {
+      self = size
+    } else {
+      self.init(dpi: rawValue)
+    }
+  }
+
+  package var isCustom: Bool { preset == nil }
+  package var customTitle: String { isCustom ? "Custom… (\(dpi) dpi)" : "Custom…" }
 
   package func density(scale: CGFloat) -> Int {
-    let factor: CGFloat = switch self {
-    case .smaller: 0.875
-    case .standard: 1
-    case .larger: 1.125
-    }
-    return Int((160 * scale * factor).rounded())
+    isCustom ? dpi : Int((CGFloat(dpi) * scale).rounded())
   }
 }

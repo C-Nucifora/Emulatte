@@ -255,6 +255,31 @@ struct InterfaceSizeTests {
     #expect(InterfaceSize.standard.density(scale: 1.5) == 240)
   }
 
+  @Test(arguments: ["71", "641", "-100", "", "320.5", "320 dpi", "999999999999999999999"])
+  func rejectsInvalidDensity(_ text: String) {
+    #expect(InterfaceSize(dpi: text) == nil)
+  }
+
+  @Test(arguments: [72, 320, 640])
+  func customDensityStaysFixedAndHasItsOwnMenuChoice(_ dpi: Int) throws {
+    let size = try #require(InterfaceSize(dpi: " \(dpi) "))
+    #expect(size.density(scale: 1) == dpi)
+    #expect(size.density(scale: 2) == dpi)
+    #expect(size.isCustom)
+    #expect(size.customTitle == "Custom… (\(dpi) dpi)")
+    #expect(!InterfaceSize.presets.contains(size))
+  }
+
+  @Test func savedPresetsKeepTheirNamesAndClearTheCustomCheckmark() throws {
+    for (name, size) in zip(["Smaller", "Default", "Larger"], InterfaceSize.presets) {
+      let saved = try JSONEncoder().encode(name)
+      #expect(try JSONDecoder().decode(InterfaceSize.self, from: saved) == size)
+      #expect(try JSONEncoder().encode(size) == saved)
+      #expect(!size.isCustom)
+      #expect(size.customTitle == "Custom…")
+    }
+  }
+
   @Test func placementAcceptsOldPreferencesAndSavesSizeWithFrame() throws {
     let frame = CGRect(x: 10, y: 30, width: 420, height: 780)
     let screen = WindowScreen(id: "main", visible: frame)
@@ -311,7 +336,7 @@ struct InterfaceSizeTests {
         let y = (view.maxY - point.y) / view.height
         #expect(x * pixels.width == view.width * scale / 4)
         #expect(y * pixels.height == view.height * scale * 3 / 4)
-        for size in InterfaceSize.allCases {
+        for size in InterfaceSize.presets {
           let dpi = CGFloat(size.density(scale: scale))
           let widthDp = pixels.width * 160 / dpi
           #expect(abs(x * widthDp - view.width / 4 * 160 / CGFloat(size.density(scale: 1))) < 0.001)
