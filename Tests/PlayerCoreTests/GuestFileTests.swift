@@ -1,4 +1,5 @@
 #if os(macOS)
+  import EngineClient
   import Foundation
   import Synchronization
   import Testing
@@ -34,9 +35,34 @@
       }
     }
 
+    /// The library sends a file by its path. A drop onto an app's window goes to the
+    /// manager as an open file.
+    enum Way: CaseIterable { case library, window }
+
+    private func drop(_ source: URL, for client: GuestClient) async throws {
+      let (one, other) = try OwnedDescriptor.socketPair()
+      let manager = LauncherConnection(
+        one,
+        onRequest: { request, reply in
+          guard case .importFile(let file) = request else { return reply(.refused(.failed)) }
+          Task {
+            do {
+              _ = try await GuestFiles(route: client.route).send(file)
+              reply(.done)
+            } catch { reply(.refused(.failed)) }
+          }
+        }, onEnd: {})
+      defer { manager.close() }
+      let window = ManagerLink(other) { _ in }
+      defer { window.close() }
+      guard case .done = try await window.ask(.importFile(try GuestFiles.open(source))) else {
+        throw GuestPeerError("The manager refused the file.")
+      }
+    }
+
     /// Sends an empty file and returns the time that the guest got with it.
     private func sentTime(
-      _ name: String, _ attributes: [FileAttributeKey: Any]
+      _ name: String, _ attributes: [FileAttributeKey: Any], _ way: Way
     ) async throws -> Int64? {
       let time = Mutex<Int64?>(nil)
       try await withTemporaryFolder { folder in
@@ -57,7 +83,12 @@
             }
             try guest.reply(#"{"v":1,"ok":true,"name":"file"}"#)
           },
-          test: { client in _ = try await GuestFiles(route: client.route).send(source) })
+          test: { client in
+            switch way {
+            case .library: _ = try await GuestFiles(route: client.route).send(source)
+            case .window: try await drop(source, for: client)
+            }
+          })
       }
       return time.withLock { $0 }
     }
@@ -66,29 +97,30 @@
 
     @Test(arguments: [
       "photo.jpg", "PHOTO.JPG", "photo.heic", "screen.png", "clip.mov", "clip.mp4",
-    ])
-    func photosAndVideosKeepTheirTime(_ name: String) async throws {
-      #expect(try await sentTime(name, [.modificationDate: Self.old]) == 1_609_556_645_000)
+    ], Way.allCases)
+    func photosAndVideosKeepTheirTime(_ name: String, _ way: Way) async throws {
+      #expect(try await sentTime(name, [.modificationDate: Self.old], way) == 1_609_556_645_000)
     }
 
     /// Or Android would hide an old one from Recents right after it arrived.
-    @Test(arguments: ["paper.pdf", "notes.txt", "song.mp3", "backup.zip", "unknown", "photo.jpg.txt"])
-    func otherFilesArriveWithoutATime(_ name: String) async throws {
-      #expect(try await sentTime(name, [.modificationDate: Self.old]) == nil)
+    @Test(arguments: ["paper.pdf", "notes.txt", "song.mp3", "backup.zip", "unknown", "photo.jpg.txt"], Way.allCases)
+    func otherFilesArriveWithoutATime(_ name: String, _ way: Way) async throws {
+      #expect(try await sentTime(name, [.modificationDate: Self.old], way) == nil)
     }
 
     /// macOS also knows types that are not in the name.
-    @Test func theTypeIsNotOnlyTheExtension() async throws {
+    @Test(arguments: Way.allCases)
+    func theTypeIsNotOnlyTheExtension(_ way: Way) async throws {
       let jpeg = NSNumber(value: UInt32(0x4A50_4547))  // "JPEG"
-      let time = try await sentTime("photo", [.modificationDate: Self.old, .hfsTypeCode: jpeg])
+      let time = try await sentTime("photo", [.modificationDate: Self.old, .hfsTypeCode: jpeg], way)
       #expect(time == 1_609_556_645_000)
     }
 
     @Test(arguments: [
       Date.now + 86_400, Date(timeIntervalSince1970: -86_400), Date(timeIntervalSince1970: 0),
-    ])
-    func aPhotoWithoutAUsableTimeArrivesWithoutOne(_ date: Date) async throws {
-      #expect(try await sentTime("photo.jpg", [.modificationDate: date]) == nil)
+    ], Way.allCases)
+    func aPhotoWithoutAUsableTimeArrivesWithoutOne(_ date: Date, _ way: Way) async throws {
+      #expect(try await sentTime("photo.jpg", [.modificationDate: date], way) == nil)
     }
 
     @Test func rejectionInterruptsABlockedUpload() async throws {
