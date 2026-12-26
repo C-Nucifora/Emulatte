@@ -589,11 +589,20 @@ struct SurfaceViewTests {
       view.signalNewFrame(frame)
       try await eventually { drawing.withLock { $0 } }
       view.onFrame = nil
+      // Code that waited here for the draw would hold the main thread, and the
+      // defer above could never run. A thread of its own lets the draw go.
+      let returned = DispatchSemaphore(value: 0)
+      Thread.detachNewThread {
+        if returned.wait(timeout: .now() + 45) == .timedOut { gate.signal() }
+      }
+      let start = ContinuousClock.now
       view.blank()
       // Give a detach posted straight to the main queue a chance to run.
       await withCheckedContinuation { continuation in
         DispatchQueue.main.async { continuation.resume() }
       }
+      returned.signal()
+      #expect(start.duration(to: .now) < .seconds(45), "Blanking waited for the draw.")
       #expect(old.isHidden && old.superlayer === view.layer)
       #expect(log.commands.isEmpty)
     }
