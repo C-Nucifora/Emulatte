@@ -100,7 +100,10 @@
     @Test func aLostAnswerSaysNothingAboutTheImage() async throws {
       try await withGuest(
         script: { guest in try guest.expectRequest(["v": 1, "op": "image.info"]) },
-        test: { client in #expect(try await client.imageFeatures() == nil) })
+        test: { client in
+          let features = try await client.imageFeatures()
+          #expect(features == nil)
+        })
     }
 
     @Test func aRejectedDisplaySnapshotDoesNotReplaceThePreviousOne() async throws {
