@@ -84,6 +84,31 @@
       }
     }
 
+    /// The manager has just taken the last lock to switch that display off.
+    @Test func theManagersHoldDoesNotLookLikeAWindow() async throws {
+      try await withTemporaryFolder { support in
+        let locks = DisplayLocks(support: support)
+        let others = try (1...14).map { _ in try locks.lease() }
+        // A window had it before, and took its name off.
+        try locks.lease().markDisconnected()
+        var hold = DisplayLease.claim(15, session: locks.session, support: support)
+        try #require(hold != nil)
+        #expect(DisplayLease.hasWindow(14, session: locks.session, support: support))
+        #expect(!DisplayLease.hasWindow(15, session: locks.session, support: support))
+        var asked = 0
+        let lease = try await DisplayLease.take(
+          session: locks.session, support: support, patience: .seconds(30)
+        ) {
+          asked += 1
+          if asked == 2 { hold = nil }
+          return asked == 1 ? Set(1...15) : Set(1...14)
+        }
+        #expect(lease.index == 15)
+        #expect(hold == nil)
+        withExtendedLifetime((others, lease)) {}
+      }
+    }
+
     /// Its launcher closed the connection because the engine was slow, and still runs.
     @Test func aDisplayIsNotClaimedWhileItsLauncherRuns() throws {
       try withDisplayLocks { locks in
