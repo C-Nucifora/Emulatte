@@ -1,4 +1,4 @@
-import AppLaunchers
+@testable import AppLaunchers
 import Foundation
 import Testing
 
@@ -15,6 +15,25 @@ struct InstalledLaunchersTests {
     _ owner: LauncherOwner, _ activity: String = "notes.Main", isNamed: Bool = false
   ) -> InstalledLaunchers.Item {
     .init(owner: owner, package: "notes", activity: activity, isNamed: isNamed)
+  }
+
+  @Test func onlyACompleteScanCanRuleOutAnOwnersLaunchers() throws {
+    let files = FileManager.default
+    let root = files.temporaryDirectory.appending(component: UUID().uuidString)
+    defer { try? files.removeItem(at: root) }
+    func absent(_ read: (URL) throws -> InstalledLaunchers.Item?) -> Bool {
+      InstalledLaunchers.confirmsAbsence(of: home, in: root, read: read)
+    }
+    #expect(absent { _ in nil })
+    let folder = root.appending(component: String(repeating: "a", count: 32))
+    let app = folder.appending(component: "Notes.app")
+    try files.createDirectory(at: app, withIntermediateDirectories: true)
+    #expect(absent { _ in item(work) })
+    #expect(!absent { _ in item(home) })
+    #expect(!absent { _ in nil })
+    #expect(!absent { _ in throw CocoaError(.fileReadNoPermission) })
+    try files.createSymbolicLink(at: root.appending(component: "link"), withDestinationURL: folder)
+    #expect(!absent { _ in item(work) })
   }
 
   @Test func oneInstanceNeverShowsItsName() {

@@ -1,3 +1,5 @@
+import Foundation
+
 /// The launchers on disk, for deciding names and counting them.
 public struct InstalledLaunchers: Sendable {
   public struct Item: Equatable, Sendable {
@@ -22,6 +24,33 @@ public struct InstalledLaunchers: Sendable {
   public init(_ items: [Item] = [], total: Int? = nil) {
     self.items = items
     self.total = max(total ?? 0, items.count)
+  }
+
+  /// Only for deciding whether to warn after a damaged ledger. A partial
+  /// inventory cannot establish absence and never authorizes a removal.
+  static func confirmsAbsence(
+    of owner: LauncherOwner, in root: URL, read: (URL) throws -> Item?
+  ) -> Bool {
+    var info = stat()
+    guard lstat(root.path, &info) == 0 else { return errno == ENOENT }
+    guard info.st_mode & S_IFMT == S_IFDIR else { return false }
+    let files = FileManager.default
+    do {
+      for name in try files.contentsOfDirectory(atPath: root.path) {
+        let folder = root.appending(component: name)
+        guard lstat(folder.path, &info) == 0 else { return false }
+        if info.st_mode & S_IFMT == S_IFREG { continue }
+        guard info.st_mode & S_IFMT == S_IFDIR else { return false }
+        for app in try files.contentsOfDirectory(atPath: folder.path) where app.hasSuffix(".app") {
+          guard let item = try read(folder.appending(component: app)), item.owner != owner else {
+            return false
+          }
+        }
+      }
+      return true
+    } catch {
+      return false
+    }
   }
 
   /// All of this Android's launchers for each package, also for apps that it

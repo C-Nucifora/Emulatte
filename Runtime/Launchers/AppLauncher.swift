@@ -245,6 +245,10 @@ public enum AppLauncher {
       bundles.compactMap { try? LauncherBundle.item(at: $0) }, total: bundles.count)
   }
 
+  public static func confirmsAbsence(of owner: LauncherOwner, in directory: URL) -> Bool {
+    InstalledLaunchers.confirmsAbsence(of: owner, in: directory, read: LauncherBundle.item(at:))
+  }
+
   public struct Sweep: Sendable {
     public let removed: [URL]
     /// Everything else that is no launcher of an instance. Emulatte can't tell

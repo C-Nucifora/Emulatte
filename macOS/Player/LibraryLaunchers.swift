@@ -308,6 +308,9 @@ extension LibraryModel {
     let saved = Self.launcherLedger
     if case .missing = saved { return }
     guard let ledger = saved.value, ledger.canCleanUp(folder.path) else {
+      if let owner = Self.owner(of: folder.path),
+        try await Self.offPool({ AppLauncher.confirmsAbsence(of: owner, in: PlayerPaths.launchers) })
+      { return }
       throw PlayerError(
         "The Android instance is in the Trash. Emulatte couldn’t tell which launchers to remove. Review them in ~/Applications/Emulatte.")
     }
