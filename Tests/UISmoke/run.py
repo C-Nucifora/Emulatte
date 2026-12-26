@@ -388,11 +388,12 @@ def exercise(driver, output, home, stack, send_input):
     manager = start("manager", PROGRAM, "--wake", "-runtimeConfiguration", configuration(home),
                     "-pauseAfterLastApp", "YES")
     wait("Manager status item", lambda: inspect("manager") and tool("status", manager))
-    # Fill the first row even at the wider size. All eight apps are in Other.
-    extra = dict.fromkeys(("Apple", "Berry", "Date", "Kiwi", "Lemon", "Peach"), -1)
+    # A fresh Android has only system apps, so the guide stays above the grid.
+    extra = dict.fromkeys(("Apple", "Berry", "Date", "Kiwi", "Lemon", "Peach",
+                           "Pear", "Quince", "Starfruit"), -1)
     grid = Path(str(trace) + ".grid")
     if send_input:
-        grid.write_text(json.dumps(extra))
+        grid.write_text(json.dumps(dict(extra, system=True)))
     tool("menu", manager, "Start Android")
     wait("Session published", session.exists)
     if send_input:
@@ -412,7 +413,17 @@ def exercise(driver, output, home, stack, send_input):
     hosted = (os.environ.get("GITHUB_ACTIONS") == "true"
               and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted")
     if send_input:
-        check_grid(manager, ["Lime", "Plum", *extra], tool, wait)
+        labels = ["Lime", "Plum", *extra]
+
+        def first_library():
+            window, = observations.windows(tool, manager)
+            if window["count"] != 1:
+                return None
+            return tool("library-visible", manager, *labels)
+
+        observations.observe(wait, "Get apps guide, sidebar and all tiles inside the library",
+                             first_library, bool)
+        check_grid(manager, labels, tool, wait)
         if hosted:
             app_info(driver, manager, tool, wait, texts, events, state)
         refuse_list = Path(str(trace) + ".refuse-list")

@@ -22,6 +22,7 @@ func isObservation() -> Bool {
   switch args[1] {
   case "state", "inspect", "app-grid", "buttons", "texts", "enabled-button", "bar", "status",
     "instance-state", "toggle-state", "sheets", "row-state": return true
+  case "library-visible": return true
   case "instance": return args.count == 3
   case "hid":
     return ["focused", "focus-info", "button-point", "text-point", "selected-app",
@@ -534,6 +535,43 @@ case "hid":
   }
 case "image-key":
   print(P256.Signing.PrivateKey().publicKey.pemRepresentation)
+case "library-visible":
+  let apps = Set(args.dropFirst(3))
+  func frame(_ element: AXUIElement) -> CGRect? {
+    var point = CGPoint.zero
+    var size = CGSize.zero
+    guard let origin = attribute(element, kAXPositionAttribute),
+      let bounds = attribute(element, kAXSizeAttribute),
+      AXValueGetValue(origin as! AXValue, .cgPoint, &point),
+      AXValueGetValue(bounds as! AXValue, .cgSize, &size),
+      size.width > 0, size.height > 0
+    else { return nil }
+    return CGRect(origin: point, size: size)
+  }
+  for window in appWindows(pid_t(args[2])!) {
+    guard let bounds = frame(window) else { continue }
+    var rows = 0
+    var tiles = 0
+    var guide = false
+    func visit(_ element: AXUIElement) {
+      let id = attribute(element, kAXIdentifierAttribute) as? String
+      let row = attribute(element, kAXRoleAttribute) as? String == kAXRowRole
+      let tile = id == "app" || id == "selected-app"
+        || buttonLabels(element)?.contains(where: apps.contains) == true
+      if row || tile || buttonLabels(element)?.contains("Get F-Droid") == true {
+        guard let rect = frame(element), bounds.contains(rect) else { return }
+        if row { rows += 1 }
+        else if tile { tiles += 1 }
+        else { guide = true }
+        return
+      }
+      children(element).forEach(visit)
+    }
+    visit(window)
+    if guide && rows == 4 && tiles == apps.count {
+      print("Visible sidebar and \(tiles) system apps")
+    }
+  }
 case "app-grid":
   // Read one layout through Accessibility. Measuring a window needs no HID focus.
   let apps = Set(args.dropFirst(3))
