@@ -76,6 +76,7 @@ final class LauncherHost: Sendable {
   private let guest: GuestClient
   /// For the manager itself. What `guest` asks counts towards the launchers.
   private let own: GuestClient
+  private let watch: AnswerWatch
   private let panels: WindowPanels<UUID>
   private let processes = Processes()
   private let launchers = Mutex<[UUID: Launcher]>([:])
@@ -88,8 +89,8 @@ final class LauncherHost: Sendable {
   /// Where launchers ask.
   var name: String? { service.withLock { $0?.name } }
 
-  /// `onStall` hears, on any thread, when the engine stops answering what frees a
-  /// panel and when it answers again.
+  /// `onStall` hears, on any thread, when the engine stops answering the manager
+  /// and when it answers again.
   init(
     session: UUID, owner: LauncherOwner, channel: EngineChannel, control: EngineControl,
     onStall: @escaping @Sendable (Bool) -> Void
@@ -99,7 +100,11 @@ final class LauncherHost: Sendable {
     self.channel = channel
     guest = GuestClient(route: .passed(LauncherErrands(channel)))
     own = GuestClient(route: .passed(channel))
-    panels = WindowPanels(onStall: onStall) { [processes] lease in
+    let watch = AnswerWatch(onChange: onStall)
+    self.watch = watch
+    channel.report(to: watch)
+    control.report(to: watch)
+    panels = WindowPanels(isStalled: { watch.isStalled }) { [processes] lease in
       // No step has a limit. A command that was sent can still reach the engine
       // after we stop waiting, and would then hit the next window. Each ends when
       // the engine answers or goes.
@@ -232,7 +237,7 @@ final class LauncherHost: Sendable {
     let app = launcher.app
     switch request {
     case .freePanels:
-      if await panels.isStalled { throw LinkRefusal.engineStalled }
+      if watch.isStalled { throw LinkRefusal.engineStalled }
       let apps = try await guest.list().apps
       guard apps.contains(where: { $0.package == app.package && $0.activity == app.activity })
       else { throw LinkRefusal.notInstalled }
