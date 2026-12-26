@@ -175,7 +175,7 @@ With one instance, launchers have the app's plain name. If another instance alre
 
 ### Clean-up
 
-When Android next lists its apps, Emulatte tries to move the launchers of instances that are gone to the Trash. That includes duplicates in the same folders. Right before each move it checks again that the instance is still gone. If a launcher can't be moved, it tries again with a later list. An instance folder that can't be read is not gone.
+When Android next lists its apps, Emulatte tries to move the launchers of instances that are gone to the Trash. That includes duplicates in the same folders. Right before each move it checks again that the instance is still gone. If a launcher can't be moved, it tries again with a later list, when you open Emulatte and when you quit it. Android doesn't have to run for that. Quitting waits up to 5 seconds for it. An instance folder that can't be read is not gone.
 
 When the app opens, it also moves launchers from versions before launchers belonged to an instance. It only takes a bundle whose own package and activity give the name of the folder it is in, directly in `~/Applications/Emulatte` and not through a link. It leaves everything else there alone and names it in the system log, under the subsystem `org.local.emulatte` and the category `launchers`. If it can't clear the saved window position, it keeps the launcher and tries again the next time.
 

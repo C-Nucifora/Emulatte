@@ -62,6 +62,9 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
   var removingData = false
   var removalLock: SessionLock?
   private static let systemQuitLimit = Duration.seconds(60)
+  /// Leftover launchers take moments to move. A disk that hangs must not keep the app open.
+  private static let cleanupLimit = Duration.seconds(5)
+  private var cleanedLaunchers = false
   private var status: MenuBar?
   private var muteWatch: AnyCancellable?
 
@@ -252,18 +255,30 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
         recovery: .page(.runtime))
       showLibrary()
     }
-    session.onTermination = { allowed in
+    session.onTermination = { [self] allowed in
       deadline.cancel()
-      sender.reply(toApplicationShouldTerminate: allowed)
+      replyToSystem(allowed, sender)
     }
     // A stop that is already under way only needs time.
     if session.phase != .stopping { Task { session.stopToQuit() } }
     return .terminateLater
   }
 
+  private func replyToSystem(_ allowed: Bool, _ sender: NSApplication) {
+    guard allowed, model.hasLauncherCleanup else {
+      return sender.reply(toApplicationShouldTerminate: allowed)
+    }
+    Task {
+      await model.retryLauncherCleanup(within: Self.cleanupLimit)
+      sender.reply(toApplicationShouldTerminate: true)
+    }
+  }
+
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
     let session = model.session
     if session.removingAllData { return .terminateCancel }
+    // The person has already confirmed this quit.
+    if cleanedLaunchers, session.phase == .stopped, !session.removingInstance { return .terminateNow }
     let download = GetApps.shared.downloadID
     // Read the event before the alert, which handles events of its own.
     let isSystemQuit = isSystemQuit
@@ -279,7 +294,21 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
     }
     if session.phase == .stopped {
       session.dropSwitch()
-      return .terminateNow
+      guard model.hasLauncherCleanup else { return .terminateNow }
+      if isSystemQuit {
+        replyToSystem(true, sender)
+        return .terminateLater
+      }
+      // Quit again afterwards. This can be running inside a task, and waiting in
+      // here would then hold up the main queue that the clean-up needs.
+      Task {
+        await model.retryLauncherCleanup(within: Self.cleanupLimit)
+        cleanedLaunchers = true
+        sender.terminate(nil)
+        // Only reached if something called the quit off.
+        cleanedLaunchers = false
+      }
+      return .terminateCancel
     }
     if isSystemQuit {
       confirmedDownload = nil

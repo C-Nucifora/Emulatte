@@ -89,6 +89,30 @@ public struct LauncherLedger: Codable, Equatable, Sendable {
     apps.keys.filter { $0 != Self.attached && isDeleted($0) }.sorted()
   }
 
+  /// Tries every leftover launcher once more, without a list from Android. Returns
+  /// the instances it worked on. What fails keeps its claim for the next time.
+  public mutating func retryCleanup(
+    where isDeleted: (String) -> Bool, removeLauncher: (_ instance: String, _ id: String) throws -> Void
+  ) -> [String] {
+    let left = deleted(where: isDeleted)
+    for instance in left {
+      _ = forget(instance: instance) { id in
+        // Restoring the instance ends this, also halfway through its launchers.
+        guard isDeleted(instance) else { throw CancellationError() }
+        try removeLauncher(instance, id)
+      }
+    }
+    return left
+  }
+
+  /// Takes the results of `retryCleanup` from a copy. An instance that is back can
+  /// have listed its apps since, and then this one knows better.
+  public mutating func adopt(
+    _ instances: [String], from other: LauncherLedger, where isDeleted: (String) -> Bool
+  ) {
+    for instance in instances where isDeleted(instance) { adopt(instance, from: other) }
+  }
+
   /// Takes one instance's claims from a copy that removed launchers meanwhile.
   public mutating func adopt(_ instance: String, from other: LauncherLedger) {
     apps[instance] = other.apps[instance]
