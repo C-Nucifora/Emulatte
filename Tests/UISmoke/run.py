@@ -17,6 +17,7 @@ import time
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import installer
+import observations
 import updates
 
 PROGRAM = HERE.parents[1] / "build/Emulatte.app/Contents/MacOS/Emulatte"
@@ -173,8 +174,7 @@ def exercise(driver, output, home, stack, send_input):
     log = stack.enter_context((output / "player.log").open("w"))
 
     def tool(*args):
-        return subprocess.check_output([driver, *map(str, args)], env=env, text=True,
-                                       timeout=30).strip()
+        return observations.invoke(driver, env, *args)
 
     if send_input:
         print("Core Graphics allows posting. Initial pointer", tool("hid", "pointer"))
@@ -228,7 +228,11 @@ def exercise(driver, output, home, stack, send_input):
         while time.monotonic() < deadline:
             for name, process in running.items():
                 check(process.poll() is None, f"{name} exited early with {process.returncode}")
-            if result := test():
+            try:
+                result = test()
+            except observations.Unavailable:
+                result = None
+            if result:
                 print(description, result)
                 return result
             time.sleep(0.1)

@@ -16,14 +16,43 @@ func press(_ element: AXUIElement) -> AXError {
   return result
 }
 
+// Only a read can return EX_TEMPFAIL. Never replay an action on an AX error.
+func isObservation() -> Bool {
+  let args = CommandLine.arguments
+  switch args[1] {
+  case "state", "inspect", "app-grid", "buttons", "texts", "enabled-button", "bar", "status",
+    "instance-state", "toggle-state": return true
+  case "instance": return args.count == 3
+  case "hid":
+    return ["focused", "focus-info", "button-point", "text-point", "selected-app", "label-text"]
+      .contains(args[2])
+  default: return false
+  }
+}
+
+func unavailable() -> Never { exit(75) }
+
 func attribute(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
   var result: CFTypeRef?
-  AXUIElementCopyAttributeValue(element, key as CFString, &result)
+  let status = AXUIElementCopyAttributeValue(element, key as CFString, &result)
+  if isObservation() {
+    switch status {
+    case .success: break
+    case .attributeUnsupported, .noValue:
+      // Optional labels and the children of leaves can be absent.
+      if key == kAXRoleAttribute || key == kAXWindowsAttribute { unavailable() }
+    default: unavailable()
+    }
+  }
   return result
 }
 
 func appWindows(_ pid: pid_t) -> [AXUIElement] {
-  attribute(AXUIElementCreateApplication(pid), kAXWindowsAttribute) as? [AXUIElement] ?? []
+  if let windows = attribute(AXUIElementCreateApplication(pid), kAXWindowsAttribute) as? [AXUIElement] {
+    return windows
+  }
+  if isObservation() { unavailable() }
+  return []
 }
 
 func title(_ window: AXUIElement) -> String {
@@ -32,7 +61,10 @@ func title(_ window: AXUIElement) -> String {
 
 func appWindow(_ pid: pid_t, title wanted: String? = nil) -> AXUIElement {
   let windows = appWindows(pid).filter { wanted == nil || title($0) == wanted }
-  guard windows.count == 1 else { fail("Expected one accessible window for \(pid)") }
+  guard windows.count == 1 else {
+    if isObservation() { unavailable() }
+    fail("Expected one accessible window for \(pid)")
+  }
   return windows[0]
 }
 
@@ -229,6 +261,51 @@ func requireHostedRunner() {
   else { fail("This smoke test requires a GitHub-hosted runner") }
 }
 
+// Only acknowledge this driver's tagged key pair on the intended process's
+// event stream. Posting to the HID tap alone says nothing about its destination.
+final class Delivery {
+  let tag = Int64.random(in: 1...Int64.max)
+  var down = false
+  var up = false
+}
+
+func deliver(_ code: CGKeyCode, flags: CGEventFlags, to pid: pid_t, source: CGEventSource) {
+  let delivery = Delivery()
+  let mask = (CGEventMask(1) << CGEventType.keyDown.rawValue)
+    | (CGEventMask(1) << CGEventType.keyUp.rawValue)
+  guard let tap = CGEvent.tapCreateForPid(
+    pid: pid, place: .tailAppendEventTap, options: .listenOnly, eventsOfInterest: mask,
+    callback: { _, type, event, context in
+      let receipt = Unmanaged<Delivery>.fromOpaque(context!).takeUnretainedValue()
+      if event.getIntegerValueField(.eventSourceUserData) == receipt.tag {
+        if type == .keyDown { receipt.down = true }
+        if type == .keyUp && receipt.down { receipt.up = true }
+      }
+      return Unmanaged.passUnretained(event)
+    }, userInfo: Unmanaged.passUnretained(delivery).toOpaque())
+  else { fail("Cannot observe key delivery to \(pid)") }
+  let listener = CFMachPortCreateRunLoopSource(nil, tap, 0)!
+  CFRunLoopAddSource(CFRunLoopGetCurrent(), listener, .defaultMode)
+  defer {
+    CFRunLoopRemoveSource(CFRunLoopGetCurrent(), listener, .defaultMode)
+    CFMachPortInvalidate(tap)
+  }
+  CGEvent.tapEnable(tap: tap, enable: true)
+  for down in [true, false] {
+    guard let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down)
+    else { fail("Cannot create key event") }
+    event.flags = flags
+    event.setIntegerValueField(.eventSourceUserData, value: delivery.tag)
+    event.post(tap: .cghidEventTap)
+  }
+  let deadline = Date(timeIntervalSinceNow: 30)
+  while !delivery.up {
+    let remaining = deadline.timeIntervalSinceNow
+    guard remaining > 0 else { fail("Key \(code) did not reach \(pid)") }
+    CFRunLoopRunInMode(.defaultMode, remaining, true)
+  }
+}
+
 let args = CommandLine.arguments
 switch args[1] {
 case "hid":
@@ -300,8 +377,12 @@ case "hid":
       == .success else { fail("Cannot bring the launcher forward") }
   case "focused":
     let pid = pid_t(args[3])!
-    if NSRunningApplication(processIdentifier: pid)?.isActive == true,
-      attribute(appWindow(pid), kAXMainAttribute) as? Bool == true
+    let app = AXUIElementCreateApplication(pid)
+    guard NSRunningApplication(processIdentifier: pid)?.isActive == true,
+      let focused = attribute(app, kAXFocusedWindowAttribute) else { exit(0) }
+    let window = appWindow(pid)
+    if CFEqual(focused, window), attribute(window, kAXMainAttribute) as? Bool == true,
+      attribute(window, kAXMinimizedAttribute) as? Bool == false
     { print("yes") }
   case "input-state":
     print("Focus at timeout", NSWorkspace.shared.frontmostApplication?.localizedName ?? "none")
@@ -323,6 +404,15 @@ case "hid":
     while let line = readLine() {
       let fields = line.split(separator: " ")
       guard let action = fields.first else { fail("Empty HID action") }
+      if action == "tap" {
+        guard fields.count >= 3, let pid = pid_t(fields[1]), let code = CGKeyCode(fields[2])
+        else { fail("Invalid tap") }
+        var flags: CGEventFlags = shift ? .maskShift : []
+        if fields.contains("command") { flags.insert(.maskCommand) }
+        deliver(code, flags: flags, to: pid, source: source)
+        FileHandle.standardOutput.write(Data((line + "\n").utf8))
+        continue
+      }
       if action != "press" && action != "release" {
         guard fields.count == 3, let x = Int(fields[1]), let y = Int(fields[2])
         else { fail("Invalid pointer action") }
@@ -400,9 +490,9 @@ case "enabled-button":
     appWindows(pid_t(args[2])!),
     matching: {
       buttonLabels($0)?.contains(args[3]) == true
-    }), attribute(button, kAXEnabledAttribute) as? Bool == true
-  {
-    print("enabled")
+    }) {
+    guard let enabled = attribute(button, kAXEnabledAttribute) as? Bool else { unavailable() }
+    if enabled { print("enabled") }
   }
 case "select-row":
   let windows = appWindows(pid_t(args[2])!)
@@ -416,6 +506,13 @@ case "select-row":
     let result = AXUIElementSetAttributeValue(row, kAXSelectedAttribute as CFString, kCFBooleanTrue)
     guard result == .success else { fail("Selecting \(args[3]) failed with \(result.rawValue)") }
     print("selected")
+  }
+case "toggle-state":
+  if let control = find(appWindows(pid_t(args[2])!), matching: {
+    attribute($0, kAXIdentifierAttribute) as? String == args[3]
+  }) {
+    guard let value = attribute(control, kAXValueAttribute) as? Int else { unavailable() }
+    print(value)
   }
 case "toggle":
   let windows = appWindows(pid_t(args[2])!)
@@ -435,13 +532,14 @@ case "make":
   print(launcher.url.path)
 case "inspect":
   let pids = args.dropFirst(2).compactMap { pid_t($0) }
-  let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
-                                        kCGNullWindowID) as? [[String: Any]] ?? []
+  guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                                               kCGNullWindowID) as? [[String: Any]]
+  else { unavailable() }
   let screen = NSScreen.main!
   var result: [[String: Any]] = []
   for pid in pids {
     guard let app = NSRunningApplication(processIdentifier: pid), app.isFinishedLaunching,
-      let bundle = app.bundleIdentifier else { continue }
+      let bundle = app.bundleIdentifier else { unavailable() }
     let windows = info.filter { window in
       guard window["kCGWindowOwnerPID"] as? pid_t == pid,
         let layer = window["kCGWindowLayer"] as? Int
@@ -452,11 +550,14 @@ case "inspect":
     row["copies"] =
       NSRunningApplication.runningApplications(withBundleIdentifier: bundle)
       .filter { !$0.isTerminated }.count
-    if let window = windows.first, let bounds = window["kCGWindowBounds"] as? [String: CGFloat] {
-      let frame = NSRect(x: 0, y: 0, width: bounds["Width"]!, height: bounds["Height"]!)
+    if let window = windows.first {
+      guard let bounds = window["kCGWindowBounds"] as? [String: CGFloat],
+        let width = bounds["Width"], let height = bounds["Height"],
+        let x = bounds["X"], let y = bounds["Y"] else { unavailable() }
+      let frame = NSRect(x: 0, y: 0, width: width, height: height)
       row["window"] = window["kCGWindowNumber"]
       row["floating"] = window["kCGWindowLayer"] as? Int == NSWindow.Level.floating.rawValue
-      row["corner"] = [bounds["X"]!, bounds["Y"]!].map(Int.init)
+      row["corner"] = [x, y].map(Int.init)
       if let title = window["kCGWindowName"] as? String, !title.isEmpty {
         row["title"] = title
       } else {
@@ -509,10 +610,11 @@ case "full-screen":
   guard result == .success else { fail("Changing full screen failed with \(result.rawValue)") }
 case "state":
   let pid = pid_t(args[2])!
+  guard let application = NSRunningApplication(processIdentifier: pid) else { unavailable() }
   let state: [String: Any] = [
     "titles": appWindows(pid).map(title),
     // A regular app has a Dock icon and a menu bar. An accessory has neither.
-    "regular": NSRunningApplication(processIdentifier: pid)?.activationPolicy == .regular,
+    "regular": application.activationPolicy == .regular,
   ]
   print(String(decoding: try JSONSerialization.data(withJSONObject: state), as: UTF8.self))
 case "close":
@@ -640,7 +742,7 @@ case "instance-name":
   guard AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, args[3] as CFString) == .success,
     attribute(field, kAXValueAttribute) as? String == args[3]
   else { fail("Could not change the Android instance name") }
-case "instance":
+case "instance", "instance-state":
   let pid = pid_t(args[2])!
   func picker(_ element: AXUIElement, named: Bool = false) -> AXUIElement? {
     let role = attribute(element, kAXRoleAttribute) as? String
@@ -654,10 +756,20 @@ case "instance":
     return nil
   }
   guard let control = appWindows(pid).compactMap({ picker($0) }).first else {
+    if args[1] == "instance-state" { unavailable() }
     if args.count == 3 { print("missing"); exit(0) }
     fail("No Android instance picker")
   }
-  let enabled = attribute(control, kAXEnabledAttribute) as? Bool != false
+  guard let enabled = attribute(control, kAXEnabledAttribute) as? Bool else {
+    if args.count == 3 { unavailable() }
+    fail("Cannot read Android instance picker")
+  }
+  if args[1] == "instance-state" {
+    guard let value = attribute(control, kAXValueAttribute) as? String else { unavailable() }
+    let state: [String: Any] = ["enabled": enabled, "value": value]
+    print(String(decoding: try JSONSerialization.data(withJSONObject: state), as: UTF8.self))
+    exit(0)
+  }
   if args.count == 3 {
     print(enabled ? "enabled" : "disabled")
     exit(0)
