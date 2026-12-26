@@ -1,0 +1,215 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Sat, 26 Dec 2026 08:43:52 +0000
+Subject: [PATCH] test stale permissions and refused commands
+
+---
+ engine/hvf/vmm/src/instance/tests/updates.rs  |   1 +
+ .../vmm/src/instance/tests/updates/stale.rs   | 186 ++++++++++++++++++
+ 2 files changed, 187 insertions(+)
+ create mode 100644 engine/hvf/vmm/src/instance/tests/updates/stale.rs
+
+diff --git a/engine/hvf/vmm/src/instance/tests/updates.rs b/engine/hvf/vmm/src/instance/tests/updates.rs
+index bb973ace03e3978154cd017989f47cb578b21429..51be42461a0ce67ea6f748752e25e0fa1e11a7a8 100644
+--- a/engine/hvf/vmm/src/instance/tests/updates.rs
++++ b/engine/hvf/vmm/src/instance/tests/updates.rs
+@@ -3,6 +3,7 @@
+ use super::*;
+ 
+ mod between;
++mod stale;
+ mod replacements;
+ 
+ /// A place whose images say what they are: `index` in vbmeta's header, and
+diff --git a/engine/hvf/vmm/src/instance/tests/updates/stale.rs b/engine/hvf/vmm/src/instance/tests/updates/stale.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..fb2524a3b8e76c7c36219c799e20080df29b36d1
+--- /dev/null
++++ b/engine/hvf/vmm/src/instance/tests/updates/stale.rs
+@@ -0,0 +1,186 @@
++//! Permission to remove a folder that has gone stale, and commands that are
++//! refused. The fourth review's findings.
++
++use super::*;
++
++fn request(place: &Place) -> Request<'_> {
++    Request { boot: green(), check: &check, ..place.request() }
++}
++
++/// A restored instance beside `place`: its manifest as `text`, a copy of one
++/// release, and the folder `moved` itself, which Android then writes to there.
++fn used_elsewhere(place: &Place, text: &str, moved: u32) -> PathBuf {
++    let restored = place.root.join("restored");
++    private(&restored);
++    fs::write(restored.join(MANIFEST), text).unwrap();
++    let copied = 3 - moved;
++    private(&folder(&restored, copied));
++    for entry in fs::read_dir(folder(&place.instance, copied)).unwrap() {
++        let entry = entry.unwrap();
++        fs::copy(entry.path(), folder(&restored, copied).join(entry.file_name())).unwrap();
++    }
++    fs::rename(folder(&place.instance, moved), folder(&restored, moved)).unwrap();
++    adopt(&restored, &green(), &check).unwrap();
++    fs::write(folder(&restored, moved).join("userdata.img"), format!("{:4096}", "written elsewhere")).unwrap();
++    fs::rename(folder(&restored, moved), folder(&place.instance, moved)).unwrap();
++    restored
++}
++
++fn kept(place: &Place, number: u32) -> String {
++    fs::read_to_string(folder(&place.instance, number).join("userdata.img")).map(|data| data.trim_end().to_string()).unwrap_or_default()
++}
++
++// Finding 1
++#[test]
++fn a_revert_that_was_cut_off_does_not_remove_what_was_written_since() {
++    let place = Place::installed("stale-revert");
++    place.update_to(&SECOND).unwrap();
++    let waiting = place.manifest();
++    // Cut off right after the manifest gave the new disks up.
++    assert!(crash(4, || place.revert_unused(2)).is_none());
++    assert!(place.manifest().contains("dropping 2"));
++    used_elsewhere(&place, &waiting, 2);
++    let _ = prepare(&request(&place));
++    let _ = place.update_to(&SECOND);
++    assert_eq!(kept(&place, 2), "written elsewhere");
++}
++
++// Finding 1
++#[test]
++fn a_confirm_that_was_cut_off_does_not_remove_what_was_written_since() {
++    let place = Place::installed("stale-confirm");
++    place.update_to(&SECOND).unwrap();
++    let waiting = place.manifest();
++    let engine = place.begin();
++    assert!(crash(4, || engine.confirm(2, true)).is_none());
++    drop(engine);
++    assert!(place.manifest().contains("dropping 1"));
++    used_elsewhere(&place, &waiting, 1);
++    let _ = prepare(&request(&place));
++    let _ = place.update_to(&SECOND);
++    assert_eq!(kept(&place, 1), "written elsewhere");
++}
++
++// Finding 3
++#[test]
++fn a_first_installation_that_was_cut_off_is_not_cleared_in_another_folder() {
++    let place = Place::new("stale-first");
++    place.release(&FIRST);
++    assert!(crash(12, || prepare(&request(&place)).map(drop)).is_none());
++    let unfinished = contents(&folder(&place.instance, 1));
++    assert!(place.manifest().contains("making 1") && !unfinished.is_empty());
++    // Somebody moves what is there into a folder of another instance.
++    let other = Place { instance: place.root.join("other"), images: place.images.clone(), root: place.root.join("nothing") };
++    private(&other.instance);
++    fs::write(other.instance.join(MANIFEST), place.manifest()).unwrap();
++    fs::rename(folder(&place.instance, 1), folder(&other.instance, 1)).unwrap();
++    let said = other.state();
++    let started = prepare(&request(&other)).is_ok();
++    assert_eq!(
++        (said.starts_with("state=none"), started, folder(&other.instance, 1).is_dir() && contents(&folder(&other.instance, 1)) == unfinished, folder(&other.instance, 2).exists()),
++        (false, false, true, false),
++        "said none, started, the unfinished folder intact, a new one made: {said}"
++    );
++}
++
++/// What a refused command may not change: every name, with what it holds.
++fn refused_and_unchanged(name: &str, place: &Place, refused: &dyn Fn() -> bool) {
++    let before = (place.root.join("instance").exists(), if place.instance.exists() { place.everything() } else { BTreeMap::new() });
++    assert!(refused(), "{name}: not refused");
++    let after = (place.root.join("instance").exists(), if place.instance.exists() { place.everything() } else { BTreeMap::new() });
++    assert!(before == after, "{name}: a refusal changed the instance");
++}
++
++// Findings 4 and 5
++#[test]
++fn a_command_that_is_refused_changes_nothing() {
++    let old = |text: &str| {
++        let lines: Vec<&str> = text.lines().filter(|line| !["folder ", "inode ", "end "].iter().any(|start| line.starts_with(start))).collect();
++        with_sum(&(lines.join("\n") + "\n").replace("emulatte-instance 2", "emulatte-instance 1"))
++    };
++    let other_key = Boot::Green("b".repeat(64));
++    // Signed, and no lower in its index: only what it says of itself is older.
++    let older = Release { index: SECOND.index, facts: FIRST.facts };
++    for layout in [2, 1] {
++        // One release, the newer one, so that the first is an older update.
++        let place = Place::new("refused");
++        place.release(&SECOND);
++        drop(place.run("written by 2"));
++        if layout == 1 {
++            let text = place.manifest();
++            place.set_manifest(old(&text));
++        }
++        for without_lock_file in [false, true] {
++            if without_lock_file {
++                fs::remove_file(place.instance.join("vm.lock")).unwrap();
++            }
++            let why = |what: &str| format!("layout {layout}, {what}{}", if without_lock_file { ", no lock file" } else { "" });
++            refused_and_unchanged(&why("an older update"), &place, &|| word(place.update_to(&older)) == "older");
++            FREE.set(Some(0));
++            refused_and_unchanged(&why("no space"), &place, &|| word(place.update_to(&SECOND)) == "no-space");
++            FREE.set(None);
++            refused_and_unchanged(&why("nothing to go back from"), &place, &|| word(place.revert()) == "not-pending");
++            refused_and_unchanged(&why("nothing unused to go back from"), &place, &|| place.revert_unused(2).is_err());
++            let images = place.release(&SECOND);
++            refused_and_unchanged(&why("an update with another key"), &place, &|| {
++                matches!(update(&Update { instance: &place.instance, images, label: "second", boot: other_key.clone(), check: &check }), Err(Problem::BootState(_)))
++            });
++            refused_and_unchanged(&why("a start with another key"), &place, &|| {
++                matches!(prepare(&Request { boot: other_key.clone(), check: &check, ..place.request() }), Err(Problem::BootState(_)))
++            });
++            refused_and_unchanged(&why("an adoption with another key"), &place, &|| matches!(adopt(&place.instance, &other_key, &check), Err(Problem::BootState(_))));
++            refused_and_unchanged(&why("an update that is not signed for this instance"), &place, &|| {
++                let refuses: Check = &|_, _| Err(Problem::NotVerified("vbmeta".into(), "signature", "not ours".into()));
++                word(update(&Update { instance: &place.instance, images, label: "second", boot: green(), check: refuses })) == "signature"
++            });
++        }
++    }
++    // With an update that waits, and while somebody holds the instance.
++    let place = Place::installed("refused-waiting");
++    place.update_to(&SECOND).unwrap();
++    refused_and_unchanged("another update", &place, &|| word(place.update_to(&SECOND)) == "pending");
++    drop(place.run("written by 2"));
++    refused_and_unchanged("used disks", &place, &|| word(place.revert_unused(2)) == "not-unused");
++    refused_and_unchanged("another number", &place, &|| word(place.revert_unused(1)) == "not-unused");
++    let engine = place.hold();
++    refused_and_unchanged("a start of a held instance", &place, &|| word(prepare(&request(&place)).map(drop)) == "busy");
++    refused_and_unchanged("an update of a held instance", &place, &|| word(place.update_to(&SECOND)) == "busy");
++    refused_and_unchanged("a going back of a held instance", &place, &|| word(place.revert()) == "busy");
++    refused_and_unchanged("an adoption of a held instance", &place, &|| word(adopt(&place.instance, &green(), &check)) == "busy");
++    drop(engine);
++    // Where there is no instance, a refused start leaves none.
++    let place = Place::new("refused-first");
++    place.release(&FIRST);
++    refused_and_unchanged("a first start with images that are not ours", &place, &|| {
++        let refuses: Check = &|_, _| Err(Problem::NotVerified("vbmeta".into(), "signature", "not ours".into()));
++        word(prepare(&Request { boot: green(), check: refuses, ..place.request() }).map(drop)) == "signature"
++    });
++    refused_and_unchanged("an adoption of nothing", &place, &|| word(adopt(&place.instance, &green(), &check)) == "none");
++}
++
++// Finding 5
++#[test]
++fn an_adoption_during_a_first_installation_is_busy() {
++    let place = Place::new("adopt-first");
++    place.release(&FIRST);
++    assert!(crash(12, || prepare(&request(&place)).map(drop)).is_none());
++    // The installation goes on: its engine holds the instance.
++    let installing = lock(&opened(&place.instance)).ok().unwrap();
++    assert_eq!(word(adopt(&place.instance, &green(), &check)), "busy");
++    drop(installing);
++}
++
++// Finding 6
++#[test]
++fn a_folder_that_moves_while_it_is_emptied_keeps_what_is_left() {
++    let place = Place::installed("moved-while-emptied");
++    place.update_to(&SECOND).unwrap();
++    let engine = place.run("written by 2");
++    let (old, away) = (folder(&place.instance, 1), place.root.join("away"));
++    let all = contents(&old);
++    let moved = away.clone();
++    // Right before the first file goes.
++    let (_, reached) = meanwhile(4, move || fs::rename(old, moved).unwrap(), || engine.confirm(2, true).is_ok());
++    assert!(reached);
++    assert_eq!(contents(&away), all, "what was in the folder when it moved");
++}

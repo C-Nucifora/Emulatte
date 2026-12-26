@@ -1282,6 +1282,26 @@ class InstanceLayoutTests(InstanceChanges, unittest.TestCase):
         self.assertEqual(code, 80)
         self.assertTrue(error.startswith("error: update: pending"), error)
 
+    # The fourth review, finding 2
+    def test_disks_that_android_used_stay_when_an_older_manifest_calls_them_unfinished(self):
+        self.start(self.images(1001))
+        self.assertEqual(self.update(self.images(1002))[0], 0)
+        _, waiting, _ = instances.read(self.instance)
+        self.start(self.images(1002), "second")
+        new = instances.disks(self.instance, 2)
+        used = self.files(new)
+        # The manifest from the middle of that update comes back: to it, disks-2 is a
+        # folder that is being made, and the engine may remove those.
+        unfinished = dict(waiting, current=1, previous=None, making=2,
+                          labels={"1": waiting["labels"]["1"]}, vbmeta={"1": waiting["vbmeta"]["1"]})
+        instances.save(self.instance, unfinished)
+        self.assertEqual(self.state(), dict(state="damaged", reason="unknown-disks"))
+        for arguments in (("cuttlefish", self.images(1001), "--instance", self.instance, "--runtime", self.root / "run",
+                           "--avb-key", self.key),
+                          ("update", self.images(1003), "--instance", self.instance, "--avb-key", self.key)):
+            self.assertEqual(self.engine(*arguments)[0], 81)
+        self.assertEqual(self.files(new), used)
+
     def test_states_that_never_start(self):
         (self.instance / "disks.manifest").write_text("old")
         self.assertEqual(self.state(), dict(state="old-layout"))
