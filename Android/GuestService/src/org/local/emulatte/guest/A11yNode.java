@@ -52,6 +52,7 @@ final class A11yNode {
     boolean editable;
     boolean multiLine;
     boolean password;
+    boolean editorMasked;
     boolean showingHint;
     boolean link;
     boolean heading;
@@ -132,6 +133,10 @@ final class A11yNode {
      * counts too. The values are those of {@code android.text.InputType}.
      */
     boolean isSecret() {
+        return editorMasked || hasPasswordSignal();
+    }
+
+    boolean hasPasswordSignal() {
         return password || switch (inputType & 0xfff) {
             case 0x81, 0x91, 0xe1, 0x12 -> true; // Text, visible, web and number passwords.
             default -> false;

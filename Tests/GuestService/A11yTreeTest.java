@@ -333,6 +333,131 @@ final class A11yTreeTest {
                 check(body.contains("\"password\":true"));
             }
         });
+        test("keyboard: only an agreeing settled read remembers a field", () -> {
+            for (int type : new int[] {0x81, 0x800e1, 0x12, 0x80091}) {
+                A11yIds ids = new A11yIds();
+                A11ySchedule schedule = new A11ySchedule(0);
+                A11yEditor.start(7, type);
+                for (int now : new int[] {0, 500}) {
+                    A11ySchedule.Work work = schedule.take(now);
+                    equal(now == 0 ? A11ySchedule.Work.READ : A11ySchedule.Work.REREAD, work);
+                    A11yRead read = new A11yRead(7);
+                    A11yNode web = text(1, "page");
+                    web.className = "android.webkit.WebView";
+                    web.focused = true;
+                    A11yNode field = text(2, "hunt");
+                    field.focused = field.editable = true;
+                    field.webRole = "textField";
+                    field.error = field.description = "hunt";
+                    field.children.add(text(3, "hunt"));
+                    web.children.add(field);
+                    A11yNode front = window(web, text(4, "Continue"));
+                    front.focused = true;
+                    A11yNode back = new A11yNode(new A11yNode.Key(2, A11yNode.WINDOW), null);
+                    A11yNode other = new A11yNode(new A11yNode.Key(2, 2), null);
+                    other.focused = other.editable = true;
+                    other.text = "notes";
+                    back.children.add(other);
+                    A11yEditor.start(7, type); // A same-state restart while reading.
+                    String body = A11yJson.body(read.build(List.of(front, back), ids, false));
+                    check(!body.contains("hunt") && body.contains(BULLETS));
+                    check(body.contains("notes") && body.contains("Continue") && !web.isSecret());
+                    check(read.accept(schedule, work, ids, now));
+                    equal(now != 0, ids.isSecret(view(2)));
+                }
+                A11yEditor.current().finish();
+            }
+        });
+        test("keyboard: changes during reading or encoding discard the match", () -> {
+            A11yIds ids = new A11yIds();
+            A11ySchedule schedule = new A11ySchedule(0);
+            A11yNode field = text(1, "email");
+            field.focused = field.editable = true;
+            A11yNode root = window(field);
+            root.focused = true;
+            A11yEditor old = A11yEditor.start(7, 0xe1);
+            A11yRead read = new A11yRead(7);
+            A11yRead other = new A11yRead(8);
+            A11yEditor.start(7, 1);
+            check(!old.finish() && other.current());
+            check(read.build(List.of(root), ids, false) == null && !field.isSecret());
+            check(!read.accept(schedule, A11ySchedule.Work.READ, ids, 0));
+            A11yEditor.start(7, 0x81);
+            read = new A11yRead(7);
+            check(read.build(List.of(root), ids, false) != null);
+            check(read.accept(schedule, schedule.take(0), ids, 0));
+            read = new A11yRead(7);
+            A11ySchedule.Work work = schedule.take(500);
+            check(read.build(List.of(root), ids, false) != null);
+            A11yEditor.start(8, 0x81);
+            check(!read.accept(schedule, work, ids, 500));
+            check(!ids.isSecret(view(1)));
+            A11yEditor.current().finish();
+        });
+        test("keyboard: uncertain fields are masked once and controls stay readable", () -> {
+            for (String focus : List.of("page", "button", "both", "no window", "unknown display")) {
+                A11yIds ids = new A11yIds();
+                A11ySchedule schedule = new A11ySchedule(0);
+                A11yEditor.start(focus.equals("unknown display") ? -1 : 7, 0xe1);
+                for (int now : new int[] {0, 500}) {
+                    A11yNode a = text(1, "secret");
+                    A11yNode b = text(2, "secret");
+                    a.editable = b.editable = true;
+                    a.focused = !focus.equals("page") && !focus.equals("button");
+                    b.focused = focus.equals("both");
+                    A11yNode button = text(3, "Sign in");
+                    button.className = "android.widget.Button";
+                    button.focused = focus.equals("button");
+                    A11yNode page = text(4, "page");
+                    page.className = "android.webkit.WebView";
+                    page.focused = focus.equals("page");
+                    page.children.addAll(List.of(a, b, button));
+                    A11yNode root = window(page);
+                    root.focused = !focus.equals("no window");
+                    A11yRead read = new A11yRead(7);
+                    String body = A11yJson.body(read.build(List.of(root), ids, false));
+                    check(!body.contains("secret") && body.contains("Sign in") && body.contains("page"));
+                    check(read.accept(schedule, schedule.take(now), ids, now));
+                    for (int id = 1; id <= 4; id++) {
+                        check(!ids.isSecret(view(id)));
+                    }
+                }
+                A11yEditor.current().finish();
+            }
+        });
+        test("keyboard: focus moving before a reread starts a new wait", () -> {
+            A11yIds ids = new A11yIds();
+            A11ySchedule schedule = new A11ySchedule(0);
+            A11yEditor.start(7, 0x81);
+            for (int now : new int[] {0, 500, 1000}) {
+                A11yNode field = text(now == 0 ? 1 : 2, "secret");
+                field.editable = field.focused = true;
+                A11yNode root = window(field);
+                root.focused = true;
+                A11yRead read = new A11yRead(7);
+                A11ySchedule.Work work = schedule.take(now);
+                read.build(List.of(root), ids, false);
+                if (now == 1000) {
+                    schedule.changed(now); // An event during the settled read.
+                }
+                check(read.accept(schedule, work, ids, now));
+                check(!ids.isSecret(view(1)) && !ids.isSecret(view(2)));
+            }
+            A11yEditor.current().finish();
+        });
+        test("keyboard: visible password requires a focused web input", () -> {
+            A11yEditor.start(1, 0x80091);
+            A11yNode nativeField = text(1, "search");
+            nativeField.focused = nativeField.editable = true;
+            A11yNode web = text(2, "other");
+            web.editable = true;
+            web.webRole = "textField";
+            A11yNode root = window(nativeField, web);
+            root.focused = true;
+            new A11yRead(1).build(List.of(root), new A11yIds(), false);
+            check(!nativeField.isSecret() && !web.isSecret());
+            A11yEditor.current().finish();
+        });
         test("password: a revealed password in a plain role is hidden too", () -> {
             A11yNode button = view(1);
             button.className = "android.widget.Button";

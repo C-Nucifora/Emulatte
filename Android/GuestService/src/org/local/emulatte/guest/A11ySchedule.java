@@ -20,6 +20,31 @@ final class A11ySchedule {
     private long mDue;
     private long mSettled = NEVER;
     private long mEarliest;
+    private A11yNode.Key mCandidate;
+    private A11yEditor.State mState;
+
+    synchronized void editorChanged(long now) {
+        mCandidate = null;
+        changed(now);
+    }
+
+    synchronized void forgetEditor() {
+        mCandidate = null;
+    }
+
+    synchronized void confirm(A11yNode.Key key, A11yEditor.State state, Work work,
+            A11yIds ids, long now) {
+        if (key == null) {
+            mCandidate = null;
+        } else if (!key.equals(mCandidate) || state != mState) {
+            mCandidate = key;
+            mState = state;
+            mSettled = now + SETTLE_MS;
+        } else if (work == Work.REREAD && mSettled == NEVER) {
+            // No intervening event while the uncached read was in progress.
+            ids.markSecret(key);
+        }
+    }
 
     A11ySchedule(long now) {
         mDue = now;

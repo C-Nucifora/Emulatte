@@ -27,7 +27,7 @@ javac --release 17 -encoding UTF-8 -Xlint:all -cp "$work" -d "$work" \
     "$source/A11yConsent.java" "$source/A11yActions.java" "$source/A11yAnnouncements.java" "$source/A11yIds.java" \
     "$source/A11yJson.java" "$source/A11yNode.java" "$source/A11yOrder.java" \
     "$source/A11yRole.java" "$source/A11ySchedule.java" "$source/A11yServiceList.java" \
-    "$source/A11yTree.java" "$tests/A11yTreeTest.java" "$tests/A11yStreamTest.java" \
+    "$source/A11yTree.java" "$source/A11yEditor.java" "$source/A11yRead.java" "$tests/A11yTreeTest.java" "$tests/A11yStreamTest.java" \
     "$source/StorageWait.java" \
     "$tests/WireTest.java" "$tests/ArgumentsTest.java" "$tests/NotificationMirrorTest.java" \
     "$tests/MacFolderUsageTest.java" "$tests/ExportStreamTest.java" \
