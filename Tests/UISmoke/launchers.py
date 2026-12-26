@@ -50,6 +50,7 @@ def walk(driver, program, output, home, stack):
                PYTHONDONTWRITEBYTECODE="1", SMOKE_EXPECT_KEY=str(releases.android))
     log = stack.enter_context((output / "launchers-player.log").open("w"))
     running = {}
+    published = set()
 
     def tool(*args):
         return obs.invoke(driver, env, *args)
@@ -115,9 +116,16 @@ def walk(driver, program, output, home, stack):
     def active():
         """The instance in the session record, or an empty name while nothing runs."""
         try:
-            return json.loads(session.read_text())["instance"]
+            return record()["instance"]
         except FileNotFoundError:
             return ""
+
+    def record():
+        """The published session. It names a service only for passed connections."""
+        found = json.loads(session.read_text())
+        check("service" not in found, f"The session has a service: {found}")
+        published.add(found["id"])
+        return found
 
     def bundle(instance, app=PLUM):
         return next((folder / key(instance, *app)).glob("*.app"), None)
@@ -138,8 +146,8 @@ def walk(driver, program, output, home, stack):
 
     def boot():
         """Which start of which instance runs. Every start has a session of its own."""
-        record = json.loads(session.read_text())
-        return record["instance"], record["id"]
+        found = record()
+        return found["instance"], found["id"]
 
     def ended(name, *, killed=False):
         status = observe(f"{name} quit", lambda: running[name].poll(), lambda code: code is not None)
@@ -244,11 +252,21 @@ def walk(driver, program, output, home, stack):
     observe("The other instance keeps its launchers", lambda: launchers(first),
             lambda found: {"Lime", "Plum"} <= found.keys())
     observe("Nothing else started", starts, lambda names: names == [first, second, first])
-    # This engine and image know nothing of passed connections or window ports.
-    kinds = {event["named"] for event in events() if "named" in event}
-    check(kinds == {"control", "guest"}, f"Connections by name: {kinds}")
-    passed = [event for event in events() if "passed" in event]
-    check(not passed, f"The app passed connections: {passed}")
+    # This engine and image know nothing of passed connections or window ports, like
+    # the ones in use today. Everything has to go by name, in each start.
+    #
+    # Not covered: the camera, diagnostics, and an attempt that fails and is then
+    # followed by a connection by name. Those need the real app with a real engine.
+    boots = []
+    for event in events():
+        if "pid" in event:
+            boots.append(set())
+        elif "named" in event:
+            boots[-1].add(event["named"])
+        check("passed" not in event, f"The app passed a connection: {event}")
+    check(len(boots) == 3 and all(kinds == {"control", "guest"} for kinds in boots),
+          f"Connections by name in each start: {boots}")
+    check(len(published) >= len(boots), f"Not every session was seen: {published}")
     # Nothing here starts Android again, so only the app itself can clean up.
     observe("A launcher of the removed instance is left", lambda: launchers(second),
             lambda found: "Lime (Android 2)" == found.get("Lime", {}).get("CFBundleName"))
