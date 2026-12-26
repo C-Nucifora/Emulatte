@@ -49,7 +49,7 @@ public struct InstanceTools: Sendable {
       throw changed
     }
     if state.kind == .oldLayout {
-      throw PlayerError(InstanceText.oldFolder)
+      throw PlayerError(InstanceText.oldFolder, offersRemoval: true)
     }
     if let message = InstanceText.cannotStart(state.kind) { throw PlayerError(message) }
     if state.kind == .none {

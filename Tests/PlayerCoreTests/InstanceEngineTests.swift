@@ -389,7 +389,10 @@ struct InstanceEngineTests {
       }
       #expect(try check(entry).kind == .confirmed)
       #expect(throws: PlayerError.self) { try check(entry, boot: .orange) }
-      #expect(throws: PlayerError.self) { try check(entry, boot: .green(key: "another")) }
+      let wrongKey = try #require(#expect(throws: PlayerError.self) { try check(entry, boot: .green(key: "another")) })
+      let advice = InstanceText.selectionFailure(wrongKey, usage: nil)
+      #expect(advice.contains("original key") && advice.contains("Show in Finder"))
+      #expect(!advice.contains("Trash"))
       let busy = try InstanceLock(folder: entry.folder)
       #expect(throws: PlayerError.self) { try check(entry) }
       busy.unlock()
@@ -438,6 +441,7 @@ struct InstanceEngineTests {
       try Data("preserved".utf8).write(to: disk)
       let oldLayout = #expect(throws: PlayerError.self) { try check(old, next) }
       #expect(oldLayout?.message.contains("older layout") == true)
+      #expect(oldLayout?.offersRemoval == true)
       #expect(try String(contentsOf: disk, encoding: .utf8) == "preserved")
       #expect(try InstanceRecord.read(in: legacy) == nil)
     }

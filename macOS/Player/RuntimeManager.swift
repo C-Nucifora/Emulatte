@@ -468,7 +468,7 @@ final class RuntimeManager: NSObject, ObservableObject {
         let usage = await InstanceStorageReader.usageForRemoval(entry, state: nil)
         selectingInstance = false
         guard settings == requested else { return }
-        error = InstanceText.selectionFailure(failure.localizedDescription, usage: usage)
+        error = InstanceText.selectionFailure(failure, usage: usage)
       case .success(let chosen):
         selectingInstance = false
         guard canChangeInstance, settings == requested else { return }
