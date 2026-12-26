@@ -293,16 +293,113 @@ struct ProfileStoreTests {
   }
 }
 
-@Suite("Presets")
+@Suite("Starting layouts")
 struct PresetTests {
-  @Test(arguments: ControlPresets.all.map(\.id))
-  func presetIsValid(id: String) throws {
+  @Test(arguments: [9.0 / 21, 1, 32.0 / 9], ControlPresets.all.map(\.id))
+  func fitsPictureAndRoundTrips(aspect: Double, id: String) throws {
     let preset = try #require(ControlPresets.all.first { $0.id == id })
-    let data = try preset.profile.fileData()
-    #expect(try ControlProfile.load(from: data) == preset.profile)
-    #expect(!preset.profile.controls.isEmpty)
-    #expect(preset.title == preset.profile.name)
-    #expect(preset.profile.warnings(toggleKey: 50).isEmpty)
+    let profile = preset.profile(aspect: aspect)
+    #expect(try ControlProfile.load(from: profile.fileData()) == profile)
+    #expect(!profile.controls.isEmpty)
+    #expect(preset.title == profile.name)
+    #expect(profile.warnings(toggleKey: ControlsSession.defaultToggleKey).isEmpty)
+    for control in profile.controls {
+      for (_, point) in control.handles(aspect: aspect) {
+        #expect((0...1).contains(point.x))
+        #expect((0...1).contains(point.y))
+      }
+      switch control.kind {
+      case .joystick(let stick):
+        let dx = stick.radius / aspect
+        #expect(stick.center.x >= dx && stick.center.x + dx <= 1)
+        #expect(stick.center.y >= stick.radius && stick.center.y + stick.radius <= 1)
+        #expect(stick.radius == 0.12 * min(aspect, 1))
+      case .mouseLook(let look):
+        #expect(look.region.x >= 0 && look.region.x + look.region.width <= 1)
+        #expect(look.region.y >= 0 && look.region.y + look.region.height <= 1)
+      case .swipe(let swipe):
+        #expect(swipe.distance == 0.2 * min(aspect, 1))
+      default: break
+      }
+    }
+  }
+
+  @Test(arguments: [9.0 / 21, 1, 32.0 / 9])
+  func padSpacingUsesTheShortSide(aspect: Double) throws {
+    let pad = ControlPresets.directionPad.profile(aspect: aspect)
+    func position(_ id: String) throws -> ControlPoint {
+      let button = try #require(pad.controls.first { $0.id == id })
+      return try #require(button.handles(aspect: aspect).first?.1)
+    }
+    let up = try position("up")
+    let down = try position("down")
+    let left = try position("left")
+    let right = try position("right")
+    let span = 0.24 * min(aspect, 1)
+    #expect(up.x == down.x && left.y == right.y)
+    #expect(abs((right.x - left.x) * aspect - span) < 1e-10)
+    #expect(abs(down.y - up.y - span) < 1e-10)
+    #expect(right.x < 0.5 && up.y > 0.5)
+    let first = try position("button-1")
+    let second = try position("button-2")
+    #expect(first.x > 0.5 && second.x > first.x && second.y < first.y)
+  }
+
+  @Test func motionSupportDeterminesWhetherSteeringIsOffered() {
+    let basic = ControlPresets.available(hasMotion: false)
+    #expect(
+      basic.map(\.id) == [
+        "movement-look", "direction-pad", "movement-skills", "two-buttons", "arrow-swipes",
+      ])
+    #expect(
+      ControlPresets.available(hasMotion: true).map(\.id) == basic.map(\.id) + ["tilt-steering"])
+  }
+
+  @Test func shortcutDescriptionsUseTheBoundLetterKeys() {
+    for layout in ControlPresets.all {
+      var letters: [UInt16] = []
+      let summary = layout.summary { code in
+        letters.append(code)
+        return "key-\(code)"
+      }
+      let bindings = layout.profile.controls.flatMap(\.allBindings)
+      let expected = bindings.compactMap { binding -> UInt16? in
+        guard case .key(let code) = binding, code < 48 else { return nil }
+        return code
+      }
+      #expect(letters.sorted() == expected.sorted())
+      #expect(!summary.isEmpty)
+      for code in letters { #expect(summary.contains("key-\(code)")) }
+    }
+  }
+
+  @Test func narrowPicturesRespectTheProfileMinimum() throws {
+    let profile = ControlPresets.movementAndLook.profile(aspect: 0.025)
+    let move = try #require(profile.controls.first)
+    guard case .joystick(let stick) = move.kind else {
+      Issue.record("Expected a joystick")
+      return
+    }
+    #expect(stick.radius == ControlLimits.joystickRadius.lowerBound)
+    #expect(stick.center.x >= stick.radius / 0.025)
+    #expect(stick.center.y + stick.radius <= 1)
+    for layout in ControlPresets.all { try layout.profile(aspect: 64.0 / 8192).validate() }
+  }
+
+  @Test func padAndSkillsAllowMovementWhilePressingButtons() throws {
+    var pad = try Rig(ControlPresets.directionPad.profile(aspect: 2).controls)
+    #expect(pad.send(.keyDown(126)).events == [.down(110, 315)])
+    #expect(pad.send(.keyDown(124)).events == [.down(170, 375)])
+    #expect(pad.send(.keyDown(6)).events == [.down(850, 415)])
+    #expect(pad.send(.keyDown(7)).events == [.down(935, 360)])
+    #expect(pad.fingers.count == 4)
+
+    var skills = try Rig(ControlPresets.movementAndSkills.profile(aspect: 2).controls)
+    #expect(skills.send(.keyDown(13)).events == [.down(110, 375)])
+    #expect(skills.send(.keyDown(38)).events == [.down(790, 410)])
+    #expect(skills.send(.keyDown(40)).events == [.down(865, 375)])
+    #expect(skills.send(.keyDown(37)).events == [.down(940, 410)])
+    #expect(skills.fingers.count == 4)
   }
 
   @Test func shipsNothingForParticularPackages() {
