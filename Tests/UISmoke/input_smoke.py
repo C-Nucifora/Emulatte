@@ -252,3 +252,32 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     expect_settled("Activating click ended", [], [contact(center), lift], [settle(10)])
     tap(1)
     expect("Only S reached the editor", commit(11, "s"))
+
+    # Removing the one saved control leaves no inspector field to take Undo.
+    # Exercise AppKit's real target lookup, then leave the saved profile intact.
+    pid = running["Plum"].pid
+    tool("command", pid, "Game", "Edit Game Controls…")
+
+    def buttons():
+        return json.loads(tool("buttons", pid))
+
+    wait("Editor shows the saved control", lambda: "Tap" in buttons())
+    tool("click", pid, "Tap")
+    tool("click", pid, "Delete")
+    wait("Deleted the control", lambda: "Tap" not in buttons() and "Save" in buttons())
+    tool("command", pid, "Edit", "Undo")
+    wait("Edit > Undo restored the control", lambda: "Tap" in buttons())
+    tool("command", pid, "Edit", "Redo")
+    wait("Edit > Redo removed the control", lambda: "Tap" not in buttons())
+    tap(6, "command")
+    wait("Command-Z restored the control", lambda: "Tap" in buttons())
+    post("press", 56)
+    try:
+        tap(6, "command")
+    finally:
+        post("release", 56)
+    wait("Shift-Command-Z removed the control", lambda: "Tap" not in buttons())
+    tap(6, "command")
+    wait("Restored the saved profile", lambda: "Tap" in buttons())
+    tap(13, "command")  # Command-W closes just the editor.
+    wait("Closed the editor", lambda: json.loads(tool("state", pid))["titles"] == ["Plum"])
