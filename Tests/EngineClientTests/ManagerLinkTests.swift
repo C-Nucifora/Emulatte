@@ -319,6 +319,24 @@ struct ManagerLinkTests {
     #expect(LinkRecord.budget(for: file, LinkRecord.bytes(of: file, id: 1)) == nil)
   }
 
+  /// The deadline has 16 bits and comes round every 655.36 seconds. It is read
+  /// correctly if it is less than half of that away. So no request may have a limit of
+  /// 327 seconds or more, or the manager would refuse it at once.
+  @Test func noLimitIsTooLongForTheDeadline() {
+    let farthest = Duration.seconds(327)
+    let requests: [LinkRequest] = [
+      .freePanels, .panel, .control, .guest, .launch, .deliver(text: nil), .cancelDrop,
+    ]
+    for request in requests { #expect((request.limit ?? .zero) < farthest) }
+    func left(_ limit: Duration) -> Duration {
+      LinkRecord.timeLeft(
+        LinkRecord.bytes(of: .launch, id: 1, deadline: .now + limit)) ?? .zero
+    }
+    #expect(left(farthest) > .zero)
+    // Half a round further it looks like the past.
+    #expect(left(.seconds(500)) == .zero)
+  }
+
   /// The reviewer's case: the time runs out before the work says how to stop it.
   @Test func aLateRegistrationStillStopsTheWork() async throws {
     let (one, other) = try OwnedDescriptor.socketPair()
