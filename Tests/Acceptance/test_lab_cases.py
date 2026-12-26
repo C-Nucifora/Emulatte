@@ -35,6 +35,8 @@ class CasesTest(unittest.TestCase):
         self.start = 1
         self.original = self.sim.operation
         self.status = "ready"
+        self.restart_masked = False
+        self.background_killed = False
         self.picker = False
         self.swipe = False
         self.swipe_disabled = True
@@ -72,6 +74,15 @@ class CasesTest(unittest.TestCase):
             add("button", "lab.bin" if self.picker else "Worker", actions=["click"])
         elif self.kind in ("blank", "large"):
             add("text", "Lab ready")
+        elif self.kind == "restart":
+            if self.status == "ready":
+                add("textField", "", password=True)
+                add("button", "Sign in", actions=["click"])
+            elif self.status == "covered":
+                add("button", "Reopen", actions=["click"])
+            else:
+                add("text", "" if self.restart_masked else "Send", password=self.restart_masked)
+                add("text", "Restored")
         elif self.kind == "tree":
             add("heading", "", value="Address", heading=True, paneTitle="Checkout",
                 containerTitle="Contact details")
@@ -119,6 +130,11 @@ class CasesTest(unittest.TestCase):
             return self.original(op, request)
         if request["display"] == 0:
             self.status = "open"
+        elif self.kind == "restart":
+            if self.status == "ready":
+                self.status = "covered"
+            elif self.background_killed:
+                self.status = "restored"
         elif self.kind == "tree":
             if request["node"] == 6 and request["action"] == {"id": 1}:
                 self.status = "Opened terms"
@@ -157,6 +173,12 @@ class CasesTest(unittest.TestCase):
                 self.swipe = True
                 self.sim.locked = not self.swipe_disabled
             return "swipe" if self.swipe else "hidden"
+        if parts == ("am", "kill", "--user", "0", lab_cases.PACKAGE):
+            self.assertEqual(self.status, "covered")
+            self.background_killed = True
+            return ""
+        if parts == ("pidof", lab_cases.PACKAGE, "||", "true"):
+            return "" if self.background_killed else "123"
         if parts[:2] == ("am", "get-current-user"):
             return "0"
         if parts[:3] == ("cmd", "overlay", "lookup"):
@@ -290,6 +312,8 @@ class CasesTest(unittest.TestCase):
         self.assertEqual(observed, [(kind, animated) for kind in ("native", "compose", "web")
                                     for animated in (False, True)])
         self.assertEqual([r["fixture"] for r in rows if r.get("event") == "unavailable"], ["browser"])
+        self.assertTrue(self.background_killed)
+        self.assertEqual([r["masked"] for r in rows if r.get("event") == "process-restart"], [[]])
 
         reconnect = [r for r in rows if r.get("event") == "reconnect"]
         self.assertEqual([r["animated"] for r in reconnect], [False, True])
@@ -305,6 +329,11 @@ class CasesTest(unittest.TestCase):
                        and r["animated"] == animated]
             self.assertEqual(len(windows), 2)
             self.assertNotEqual(*windows)
+
+    def test_restarted_process_must_not_inherit_a_password_label(self):
+        self.restart_masked = True
+        with self.assertRaisesRegex(ValueError, "Reopened task"):
+            self.run_cases("revealed")
 
     def test_samples_identify_ambiguous_masking_and_time_since_first_snapshot(self):
         rows = self.run_cases("nested")

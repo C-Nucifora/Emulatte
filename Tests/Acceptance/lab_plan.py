@@ -130,6 +130,12 @@ def preview(args):
                 for kind in ("native", "compose", "web"):
                     for animated in (False, True):
                         inspect(kind, True, animated)
+                shell("am", "force-stop", PACKAGE)
+                launch("restart")
+                print("# Click Sign in, wait for Reopen, then stop only the background fixture.")
+                shell("am", "kill", "--user", "0", PACKAGE)
+                shell("pidof", PACKAGE, "||", "true")
+                print("# Reopen on the same watch. Check the new process and the Send label.")
             print("# Serve the packaged HTML on loopback. Skip absent or unready browsers.")
             adb("reverse", "tcp:0", "tcp:<host-port>")
             shell("cmd", "package", "query-activities", "--brief", "--components",
