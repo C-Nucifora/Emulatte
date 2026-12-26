@@ -88,6 +88,30 @@ struct InstanceStoreTests {
     }
   }
 
+  @Test func writingSystemsAndEmojiSurviveRenameAndReload() throws {
+    try withStore { store in
+      _ = try store.create(release: nil)
+      let england = "\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}"
+      let examples = [
+        "👨‍👩‍👧", "🏳️‍🌈", england, "می\u{200C}خواهم", "ශ්\u{200D}රී",
+        "العربية", "עברית", "हिन्दी", "ภาษาไทย", "📚", "Cafe\u{301}",
+      ]
+      for name in examples {
+        let entry = try #require(store.entries().first)
+        try store.rename(entry, to: name)
+        let saved = try #require(store.entries().first)
+        let record = try #require(saved.record)
+        #expect(record.name.unicodeScalars.elementsEqual(name.unicodeScalars))
+        #expect(saved.name.unicodeScalars.elementsEqual(name.unicodeScalars))
+        #expect(saved.editableName.unicodeScalars.elementsEqual(name.unicodeScalars))
+      }
+      let entry = try #require(store.entries().first)
+      for invisible in ["\u{200C}", "\u{200D}", "\u{E0020}\u{E007F}", " \u{200C}\u{E0067}\u{200D} "] {
+        #expect(throws: PlayerError.self) { try store.rename(entry, to: invisible) }
+      }
+    }
+  }
+
   @Test func theNameLimitCountsCharactersAndLabelsLeaveRoomForTheID() throws {
     try withStore { store in
       let record = try store.create(release: nil)

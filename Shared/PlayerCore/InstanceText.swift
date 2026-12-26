@@ -18,6 +18,11 @@ public enum InstanceText {
         continue
       }
       switch scalar.properties.generalCategory {
+      // Joiners are part of ordinary spelling and emoji. Subdivision flags
+      // use tags to name the region after the flag character.
+      case .format where scalar == "\u{200C}" || scalar == "\u{200D}"
+        || (0xE0020...0xE007F).contains(scalar.value):
+        scalars.append(scalar)
       case .control, .format: continue
       default: scalars.append(scalar)
       }
@@ -25,7 +30,7 @@ public enum InstanceText {
     // Combining marks and invisible selectors alone are not a name.
     guard scalars.contains(where: { scalar in
       switch scalar.properties.generalCategory {
-      case .spaceSeparator, .nonspacingMark, .spacingMark, .enclosingMark, .unassigned: return false
+      case .format, .spaceSeparator, .nonspacingMark, .spacingMark, .enclosingMark, .unassigned: return false
       default: return !scalar.properties.isDefaultIgnorableCodePoint
       }
     }) else { return "" }
