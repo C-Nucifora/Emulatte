@@ -53,7 +53,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
     note("Android · \(state.phase.label)")
     levelWatch = nil
     if let output = session.output {
-      let mute = add(output.selected.muted ? "Unmute Android" : "Mute Android",
+      let mute = add(output.acknowledged.muted ? "Unmute Android" : "Mute Android",
                      #selector(toggleMute), target: self)
       let slider = NSSlider(value: output.selected.gain, minValue: 0, maxValue: 1,
                             target: self, action: #selector(volume(_:)))
@@ -66,9 +66,9 @@ final class MenuBar: NSObject, NSMenuDelegate {
       item.view = row
       menu.addItem(item)
       levelWatch = session.$output.sink { [weak slider, weak mute] output in
-        guard let level = output?.selected else { return }
-        mute?.title = level.muted ? "Unmute Android" : "Mute Android"
-        slider?.doubleValue = level.gain
+        guard let output else { return }
+        mute?.title = output.acknowledged.muted ? "Unmute Android" : "Mute Android"
+        slider?.doubleValue = output.selected.gain
       }
       menu.addItem(.separator())
     }
@@ -144,7 +144,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
   }
 
   @objc private func toggleMute() {
-    if let output = session.output { session.changeOutput(.mute(!output.selected.muted)) }
+    if let output = session.output { session.changeOutput(.mute(!output.acknowledged.muted)) }
   }
 
   @objc private func volume(_ sender: NSSlider) {
