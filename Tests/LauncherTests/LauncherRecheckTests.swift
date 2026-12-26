@@ -72,6 +72,23 @@ struct LauncherRecheckTests {
     #expect(timer?.isCancelled == true)
   }
 
+  @Test(arguments: [false, true])
+  func aCancelledTimerCanBeStartedAgain(sleepThrows: Bool) async {
+    let check = LauncherRecheck(session: id, missing: ["notes"])
+    var requests = 0
+    let first = check.resume(
+      runningSession: { id },
+      sleep: { _ in if sleepThrows { try Task.checkCancellation() } },
+      confirm: { _ in requests += 1 })
+    first?.cancel()
+    await first?.value
+    #expect(requests == 0)
+    let retry = check.resume(
+      runningSession: { id }, sleep: { _ in }, confirm: { _ in requests += 1 })
+    await retry?.value
+    #expect(requests == 1)
+  }
+
   @Test func repeatedPausesPreserveTheRemainingDelay() async {
     let check = LauncherRecheck(session: id, missing: ["notes"])
     var requests = 0

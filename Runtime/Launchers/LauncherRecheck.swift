@@ -7,7 +7,7 @@ public final class LauncherRecheck {
   private let session: UUID
   private let missing: Set<String>
   private var remaining: Duration = .seconds(15)
-  private var timer: (deadline: ContinuousClock.Instant, task: Task<Void, Never>)?
+  private var timer: (id: UUID, deadline: ContinuousClock.Instant, task: Task<Void, Never>)?
   public private(set) var confirming = false
 
   public init(session: UUID, missing: Set<String>) {
@@ -39,16 +39,20 @@ public final class LauncherRecheck {
   ) -> Task<Void, Never>? {
     guard timer == nil, !confirming, runningSession() == session else { return nil }
     let deadline = now + remaining
+    let id = UUID()
     let task = Task { [weak self] in
+      defer {
+        // A pause and resume may have already installed another timer.
+        if self?.timer?.id == id { self?.timer = nil }
+      }
       do { try await sleep(deadline) } catch { return }
       guard !Task.isCancelled, let self else { return }
-      timer = nil
       remaining = .zero
       guard runningSession() == session else { return }
       confirming = true
       confirm(missing)
     }
-    timer = (deadline, task)
+    timer = (id, deadline, task)
     return task
   }
 }
