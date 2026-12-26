@@ -556,9 +556,36 @@ final class A11yTreeTest {
                     schedule.changed(now); // An event during the settled read.
                 }
                 check(read.accept(schedule, work, ids, now));
-                check(!ids.isSecret(view(1)) && !ids.isSecret(view(2)));
+                check(!ids.isSecret(view(1)));
+                equal(now == 1000, ids.isSecret(view(2)));
             }
             A11yEditor.current().finish();
+        });
+        test("keyboard: animation cannot postpone an agreeing read", () -> {
+            A11yIds ids = new A11yIds();
+            A11ySchedule schedule = new A11ySchedule(0);
+            A11yEditor.start(7, 0x81);
+            for (int now = 0; now <= 30_000; now += 100) {
+                if (now % 300 == 0) {
+                    schedule.changed(now);
+                }
+                A11ySchedule.Work work = schedule.take(now);
+                if (work == A11ySchedule.Work.NONE) {
+                    continue;
+                }
+                A11yNode field = text(1, "private");
+                field.editable = field.focused = true;
+                A11yNode root = window(field);
+                root.focused = true;
+                A11yRead read = new A11yRead(7);
+                read.build(List.of(root), ids, false);
+                check(read.accept(schedule, work, ids, now));
+                equal(now >= 500, ids.isSecret(view(1)));
+                schedule.finished(now);
+            }
+            A11yEditor.current().finish();
+            check(!A11yJson.body(A11yTree.build(
+                    List.of(window(text(1, "private"))), ids, false)).contains("private"));
         });
         test("keyboard: visible password requires a focused web input", () -> {
             A11yEditor.start(1, 0x80091);

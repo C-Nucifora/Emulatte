@@ -20,28 +20,31 @@ final class A11ySchedule {
     private long mDue;
     private long mSettled = NEVER;
     private long mEarliest;
+    private long mConfirm = NEVER;
     private A11yNode.Key mCandidate;
     private A11yEditor.State mState;
 
     synchronized void editorChanged(long now) {
-        mCandidate = null;
+        forgetEditor();
         changed(now);
     }
 
     synchronized void forgetEditor() {
         mCandidate = null;
+        mConfirm = NEVER;
     }
 
     synchronized boolean confirm(A11yNode.Key key, A11yEditor.State state, Work work,
             A11yIds ids, long now) {
         if (key == null) {
-            mCandidate = null;
+            forgetEditor();
         } else if (!key.equals(mCandidate) || state != mState) {
             mCandidate = key;
             mState = state;
-            mSettled = now + SETTLE_MS;
-        } else if (work == Work.REREAD && mSettled == NEVER) {
-            // No intervening event while the uncached read was in progress.
+            // Animation events can postpone the geometry reread forever.
+            mConfirm = now + SETTLE_MS;
+        } else if (work == Work.REREAD && now >= mConfirm) {
+            mConfirm = NEVER;
             // Overflow changes the masking of fields we already encoded. Read them again.
             return !ids.markSecret(key);
         }
@@ -79,7 +82,7 @@ final class A11ySchedule {
             mSettled = NEVER;
             return Work.REREAD;
         }
-        return Work.READ;
+        return now >= mConfirm ? Work.REREAD : Work.READ;
     }
 
     synchronized void finished(long now) {
@@ -105,6 +108,6 @@ final class A11ySchedule {
 
     /** When the next work is due. Never sooner than the interval allows. */
     synchronized long next() {
-        return Math.max(mEarliest, Math.min(mDue, mSettled));
+        return Math.max(mEarliest, Math.min(mDue, Math.min(mSettled, mConfirm)));
     }
 }
