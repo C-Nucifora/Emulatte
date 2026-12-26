@@ -1356,6 +1356,11 @@ def smoke_home():
             except OSError as error:
                 remaining = sorted(str(p.relative_to(home)) for p in home.rglob("*"))
                 print("Late writes during smoke cleanup", remaining)
+                # Name whoever is still running, so the log shows the writer.
+                listing = subprocess.run(["ps", "-axo", "pid,etime,command"], capture_output=True, text=True)
+                print("Processes still running", [
+                    line.strip()[:240] for line in listing.stdout.splitlines()
+                    if str(home) in line or "Emulatte.app" in line or "avo-vmm" in line])
                 if error.errno != errno.ENOTEMPTY or time.monotonic() >= deadline:
                     raise RuntimeError(f"Smoke cleanup left {remaining}") from error
                 if (home / "removal").exists():
@@ -1365,34 +1370,9 @@ def smoke_home():
         check(not failures, "\n".join(failures))
 
 
-@contextmanager
-def smoke_home():
-    directory = tempfile.TemporaryDirectory(prefix="ui-smoke-")
-    home = Path(directory.name).resolve()
-    try:
-        yield home
-    finally:
-        # The process stacks have waited for the managers and launchers.
-        # Something can still write between the last read and rmdir.
-        deadline = time.monotonic() + 5
-        while True:
-            try:
-                directory.cleanup()
-                break
-            except OSError as error:
-                remaining = sorted(str(p.relative_to(home)) for p in home.rglob("*"))
-                print("Late writes during smoke cleanup", remaining)
-                # Name whoever is still running, so the log shows the writer.
-                listing = subprocess.run(["ps", "-axo", "pid,etime,command"], capture_output=True, text=True)
-                print("Processes still running", [
-                    line.strip()[:240] for line in listing.stdout.splitlines()
-                    if str(home) in line or "Emulatte.app" in line or "avo-vmm" in line])
-                if error.errno != errno.ENOTEMPTY or time.monotonic() >= deadline:
-                    raise RuntimeError(f"Smoke cleanup left {remaining}") from error
-                time.sleep(0.2)
-
-
 def main():
+    names = re.findall(r"^(?:async )?def (\w+)\(", Path(__file__).read_text(), re.MULTILINE)
+    check(len(names) == len(set(names)), "Duplicate top-level function in run.py")
     if sys.argv[3:] not in ([], ["--input"]):
         raise SystemExit("Usage: run.py DRIVER OUTPUT [--input]")
     check_environment()
