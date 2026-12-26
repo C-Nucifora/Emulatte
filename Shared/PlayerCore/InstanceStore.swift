@@ -591,7 +591,10 @@ extension InstanceStore {
   /// Keeps a setting in the instance's record, so it moves and goes with the
   /// instance. An instance without a record has nowhere to keep one.
   public func save<Value: Codable>(_ value: Value, as key: String, of instance: UUID) throws {
-    guard try InstanceRecord.update(in: directory(instance), { try $0.set(value, for: key) }) != nil else {
+    try Self.checkFolder(directory(instance))
+    guard try InstanceRecord.update(in: directory(instance), recoveringIn: support, {
+      try $0.set(value, for: key)
+    }) != nil else {
       throw PlayerError("Emulatte couldn’t find this Android’s settings file, Instance.json. Check the instance folder and try again.")
     }
   }

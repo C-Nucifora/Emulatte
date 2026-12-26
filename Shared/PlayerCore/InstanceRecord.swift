@@ -349,8 +349,23 @@ extension InstanceRecord {
   public static func update(in folder: URL, _ change: (inout InstanceRecord) throws -> Void) throws
     -> InstanceRecord?
   {
+    try update(in: folder, recoveringIn: nil, change)
+  }
+
+  static func update(
+    in folder: URL, recoveringIn support: URL?, _ change: (inout InstanceRecord) throws -> Void
+  ) throws -> InstanceRecord? {
     lock.lock()
     defer { lock.unlock() }
+    if let support, let id = UUID(uuidString: folder.lastPathComponent),
+      try RecoveredSettings.moveLargeFile(
+        folder.appending(path: fileName), record: "Instance." + id.uuidString, support: support)
+    {
+      var fresh = InstanceRecord(id: id, name: "Android")
+      try change(&fresh)
+      try fresh.write(in: folder)
+      return fresh
+    }
     guard var record = try read(in: folder) else { return nil }
     let before = record
     try change(&record)
