@@ -60,6 +60,12 @@ package struct DisplayResize {
 
   package var canSaveFrame: Bool { phase == .windowed && !live }
 
+  /// The window can settle before the new panel's first frame is on screen.
+  package func canRotate(_ mode: DisplayMode, drawn: CGSize) -> Bool {
+    canSaveFrame && !settling && last == mode && mode.width != mode.height
+      && drawn == CGSize(width: mode.width, height: mode.height)
+  }
+
   package mutating func request(_ mode: DisplayMode) -> DisplayMode? {
     guard !live, !settling, phase == .windowed || phase == .fullScreen, last != mode
     else { return nil }
