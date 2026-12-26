@@ -142,6 +142,10 @@ def signers(fs, keys):
             plan[path.name] = (None, key)
             members += [(f"{rel}!{p.relative_to(out)}", p) for p in sorted(out.rglob("*.apk"))]
         for label, file in members:
+            if file.suffix == ".apk":
+                package = check_output(["aapt2", "dump", "packagename", file], text=True).strip()
+                if package == "org.local.emulatte.lab":
+                    raise ValueError(f"{label} contains the standalone lab fixture")
             signer = packages.certificate(file)
             if signer not in ours:
                 raise ValueError(f"{label} is signed by {signer}, which is not ours")
