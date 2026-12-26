@@ -454,7 +454,7 @@ case "hid":
         FileHandle.standardOutput.write(Data((line + "\n").utf8))
         continue
       }
-      if action != "press" && action != "release" {
+      if action != "press" && action != "release" && action != "release-ack" {
         guard fields.count == 3, let x = Int(fields[1]), let y = Int(fields[2])
         else { fail("Invalid pointer action") }
         let point = CGPoint(x: x, y: y)
@@ -494,6 +494,9 @@ case "hid":
         event.keyboardSetUnicodeString(stringLength: 1, unicodeString: &unit)
       }
       event.post(tap: .cghidEventTap)
+      if action == "release-ack" {
+        FileHandle.standardOutput.write(Data((line + "\n").utf8))
+      }
     }
   default:
     fail("Unknown HID action")
