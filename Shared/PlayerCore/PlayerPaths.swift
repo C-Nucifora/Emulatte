@@ -18,7 +18,7 @@ public enum PlayerPaths {
     guard lstat(directory.path, &status) == 0, status.st_mode & S_IFMT == S_IFDIR,
       status.st_uid == getuid(), status.st_mode & 0o077 == 0
     else {
-      throw PlayerError("Use a private folder owned by this Mac account. Check \(directory.path).")
+      throw PlayerError("Use a private folder owned by this Mac account. Check \(directory.path) in Finder.")
     }
   }
 }

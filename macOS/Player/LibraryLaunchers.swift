@@ -317,7 +317,7 @@ extension LibraryModel {
         if absent || session.onTermination != nil || session.quitPending { return }
       }
       throw PlayerError(
-        "The Android instance is in the Trash. Emulatte couldn’t tell which launchers to remove. Review them in ~/Applications/Emulatte.")
+        "The Android instance is in the Trash. Emulatte couldn’t tell which launchers to remove. Review them in this folder.\n\n~/Applications/Emulatte")
     }
     let (updated, complete, isGone) = try await Self.offPool {
       var updated = ledger

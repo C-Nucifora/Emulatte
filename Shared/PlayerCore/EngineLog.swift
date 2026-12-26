@@ -34,7 +34,7 @@ public final class EngineLog: @unchecked Sendable {  // Every property is immuta
     moved: @escaping @Sendable () -> Void = {}
   ) throws {
     let url = folder.appending(path: Self.name)
-    let failure = PlayerError("Could not open \(Self.name). Check \(folder.path).")
+    let failure = PlayerError("Could not open \(Self.name). Check \(folder.path) in Finder.")
     // O_APPEND keeps the engine writing at the new end after a rotation.
     let descriptor = open(url.path, O_RDWR | O_APPEND | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
     guard descriptor >= 0 else { throw failure }

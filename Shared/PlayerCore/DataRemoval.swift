@@ -348,7 +348,7 @@ extension PlayerData {
       try checkDirectories(parent)
     }
     if let info = try status(url), info.st_mode & S_IFMT != S_IFDIR {
-      throw PlayerError("Check the folder at \(url.path). Emulatte skips symbolic links.")
+      throw PlayerError("Check this folder. Emulatte skips symbolic links.\n\n\(url.path)")
     }
   }
 
