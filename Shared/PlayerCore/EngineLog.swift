@@ -1,4 +1,5 @@
 import Darwin
+import EngineClient
 import Foundation
 
 /// The engine's standard error and output, in engine.log in the instance folder.
@@ -68,6 +69,50 @@ public final class EngineLog: @unchecked Sendable {  // Every property is immuta
       throw PlayerError("Emulatte couldn’t open \(Self.name) to record Android’s startup. Quit Emulatte and try again.")
     }
     return FileHandle(fileDescriptor: copy, closeOnDealloc: true)
+  }
+
+  /// The engine writes to the same append-only descriptor. Keep each entry
+  /// in a single write and leave "error:" to the engine's refusal parser.
+  private func record(_ detail: String) {
+    let bytes = Array("\n[Emulatte] \(detail)\n".utf8)
+    _ = bytes.withUnsafeBytes { write(descriptor, $0.baseAddress, $0.count) }
+  }
+
+  /// Commands, paths and replies can hold private text. Record the category
+  /// and system error number without copying any of that text.
+  package func recordConnectionFailure(_ error: any Error) {
+    if let failure = error as? EngineError {
+      switch failure {
+      case .invalidCommand: record("Invalid command")
+      case .socketPathTooLong: record("Socket path too long")
+      case .cannotConnect(_, let code): record("Connection failed (errno \(code))")
+      case .untrustedPeer: record("Untrusted peer")
+      case .rejected(let command, _):
+        switch command {
+        case "pause", "resume", "features": record("Request rejected (\(command))")
+        default: record("Request rejected")
+        }
+      case .protocolViolation: record("Unexpected protocol line")
+      case .disconnected: record("Peer disconnected")
+      case .transport(let code): record("Transport failure (errno \(code))")
+      case .noReply: record("Reply timed out")
+      case .closed: record("Connection closed")
+      }
+    } else if let failure = error as? GuestError {
+      switch failure {
+      case .invalidReply: record("Invalid guest reply")
+      case .transport(let code): record("Guest transport failure (errno \(code))")
+      default: break
+      }
+    }
+  }
+
+  package func recordUpdateMismatch() {
+    record("Guest fingerprint differs from the pending update")
+  }
+
+  func recordExit(_ status: Int32) {
+    record(status == 70 ? "Exit status 70 (virtual CPU failure)" : "Exit status \(status)")
   }
 
   /// The engine's last "error:" line since this run started.
@@ -182,6 +227,7 @@ extension RuntimePlan {
   /// Save before teardown, including when Android immediately starts another engine.
   public func recordEngineExit(status: Int32, lastError: String?) {
     guard let instance else { return }
+    log?.recordExit(status)
     DiagnosticsBundle.EngineExit(status: status, lastError: lastError, instance: instance)
       .save(in: instance)
   }

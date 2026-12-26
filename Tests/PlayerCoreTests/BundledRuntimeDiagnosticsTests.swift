@@ -1,4 +1,5 @@
 #if os(macOS)
+  import EngineClient
   import Foundation
   import Testing
 
@@ -6,6 +7,55 @@
 
   @Suite("Bundled runtime diagnostics")
   struct BundledRuntimeDiagnosticsTests {
+    @Test func setupFailuresAreInTheReportEvenBeforeAnInstanceExists() async throws {
+      try await withFolder { root in
+        SetupDiagnostics.record(.oversizedReply(version: false, limit: 65536))
+        var bundle = DiagnosticsBundle(settings: RuntimeConfiguration())
+        bundle.support = root
+        bundle.reports = root
+        let output = root.appending(path: "output")
+        try await bundle.collect(in: output)
+        let report = try text(output.appending(path: "engine.json"))
+        #expect(report.contains("--features reply exceeded 65536 bytes"))
+      }
+    }
+
+    @Test func connectionAndExitDetailsSurviveCollectionWithoutPrivateText() async throws {
+      try await withFolder { root in
+        var settings = RuntimeConfiguration()
+        let id = UUID()
+        settings.selection = InstanceSelection(id: id)
+        let instance = InstanceStore(support: root).directory(id)
+        try FileManager.default.createDirectory(at: instance, withIntermediateDirectories: true)
+        let log = try EngineLog(folder: instance)
+        let details = "private text"
+        log.recordConnectionFailure(EngineError.invalidCommand(details))
+        log.recordConnectionFailure(EngineError.rejected(command: details, reason: details))
+        log.recordConnectionFailure(EngineError.rejected(command: "resume", reason: details))
+        log.recordConnectionFailure(EngineError.protocolViolation(line: details))
+        log.recordConnectionFailure(EngineError.transport(code: 32))
+        log.recordUpdateMismatch()
+        log.recordExit(70)
+        log.recordExit(97)
+        #expect(log.lastError == nil)
+        var bundle = DiagnosticsBundle(settings: settings)
+        bundle.support = root
+        bundle.reports = root
+        let output = root.appending(path: "output")
+        try await bundle.collect(in: output)
+        for folder in [instance, output] {
+          let saved = try text(folder.appending(path: EngineLog.name))
+          #expect(!saved.contains(details))
+          for cause in [
+            "Invalid command", "Request rejected (resume)", "Unexpected protocol line", "errno 32",
+            "Guest fingerprint differs", "Exit status 70 (virtual CPU failure)", "Exit status 97",
+          ] {
+            #expect(saved.contains(cause))
+          }
+        }
+      }
+    }
+
     @Test func readsTheBuiltInEngineNoticeFromResources() async throws {
       try await withFolder { root in
         let app = root.appending(path: "Emulatte.app", directoryHint: .isDirectory)

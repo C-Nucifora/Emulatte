@@ -63,7 +63,9 @@ enum EngineBinary {
           guard received > 0 else { break }
           count += received
           guard count <= answerBytes else {
-            throw PlayerError("Emulatte received more than 64 KiB while checking Android support. \(RuntimeLabels.report)")
+            SetupDiagnostics.record(.oversizedReply(version: argument == "--version", limit: answerBytes))
+            throw PlayerError(
+              "Emulatte received a reply it couldn’t use while checking Android support. \(RuntimeLabels.report)")
           }
         }
         if finished { break }

@@ -50,6 +50,7 @@ public struct DiagnosticsBundle: Sendable {
   public var apps: [GuestApp]?
   public var runtime: URL?
   private let settings: RuntimeConfiguration
+  private let setup = SetupDiagnostics.snapshot
   var support = PlayerPaths.support
   var bundled = BundledRuntime.current
   var wait: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
@@ -506,6 +507,7 @@ extension DiagnosticsBundle {
   }
 
   private struct Engine: Encodable {
+    let setup: SetupDiagnostics
     var currentError: String?
     var lastExit: EngineExit?
     var variant: String?
@@ -514,7 +516,7 @@ extension DiagnosticsBundle {
   }
 
   private func engineInfo() -> Engine {
-    var engine = Engine()
+    var engine = Engine(setup: setup)
     guard settings.mode == .managed else { return engine }
     if let instance {
       if let data = Self.read(instance.appending(path: EngineExit.file))?.data,

@@ -37,6 +37,7 @@ public final class SessionLock: Sendable {
       let fd = open(path, O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0o600)
     #endif
     guard fd >= 0 else {
+      SetupDiagnostics.record(.sessionLock(errno))
       throw PlayerError("Emulatte couldn’t check whether another copy is running. Quit Emulatte and try again. \(RuntimeLabels.report)")
     }
     guard flock(fd, (shared ? LOCK_SH : LOCK_EX) | LOCK_NB) == 0 else {
