@@ -277,8 +277,8 @@ def exercise(driver, output, home, stack, send_input):
     first_boot = events()[0]
     check(not first_boot["allowLocalNetwork"], "Unexpected --allow-local-network on first start")
     tool("menu", manager, "Open Library")
-    edit = {"Undo", "Redo", "Find…", "Cut", "Copy", "Paste", "Select All"}
-    wait("Library Edit menu", lambda: edit <= set(json.loads(tool("bar", manager, "Edit"))))
+    edit = {"Undo", "Redo", "Cut", "Copy", "Paste", "Select All"}
+    wait("Library Edit menu", lambda: edit | {"Find…"} <= set(json.loads(tool("bar", manager, "Edit"))))
     app_commands = {"Open", "Get Info", "Show in Android Settings", "Force Stop…", "Uninstall…"}
     wait("Library app commands", lambda: app_commands <= set(json.loads(tool("bar", manager, "File"))))
     android = {"Back", "Start Android", "Stop Android", "Pause Android", "Android Settings",
@@ -371,6 +371,7 @@ def exercise(driver, output, home, stack, send_input):
             return set(json.loads(tool("bar", running[label].pid, name)))
 
         wait(f"{label} Edit menu", lambda: edit | {"Delete"} <= menu_titles("Edit"))
+        check("Find…" not in menu_titles("Edit"), "Find belongs to the library")
         wait(f"{label} application menu",
              lambda: {"Settings…", "Services"} <= menu_titles("application"))
         wait(f"{label} Android menu", lambda: "Back" in menu_titles("Android"))

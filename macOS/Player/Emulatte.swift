@@ -338,15 +338,11 @@ func installMenus(name: String, library: LibraryDelegate? = nil) {
     edit.addItem(
       withTitle: "Delete", action: #selector(ControlsEditorWindow.delete(_:)), keyEquivalent: "\u{8}")
   }
-  edit.addItem(.separator())
   if let library {
+    edit.addItem(.separator())
     edit.addItem(
       withTitle: "Find…", action: #selector(LibraryDelegate.findApps), keyEquivalent: "f"
     ).target = library
-  } else {
-    edit.addItem(
-      withTitle: "Find…", action: #selector(NSTextView.performFindPanelAction(_:)), keyEquivalent: "f"
-    ).tag = NSTextFinder.Action.showFindInterface.rawValue
   }
   edit.addItem(.separator())
   edit.addItem(
