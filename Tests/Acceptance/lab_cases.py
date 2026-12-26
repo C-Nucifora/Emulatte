@@ -259,6 +259,33 @@ class Cases:
             password, ordinary = self.form(watch)
             watch.sample("hidden-again", password, ordinary)
 
+    def restart(self):
+        # Start both processes with a fresh view counter. Keep a single accessibility grant.
+        adb(self.args, "shell", "am", "force-stop", PACKAGE)
+        self.launch("restart")
+        with self.live() as watch:
+            watch.wait_for(lambda: named(watch.nodes, "Sign in")
+                           and any(n.get("password") for n in watch.nodes.values()),
+                           "synthetic sign-in password")
+            watch.command(dict(node=named(watch.nodes, "Sign in"), action="click"))
+            watch.wait_for(lambda: named(watch.nodes, "Reopen"), "cover in another process")
+            # am kill affects background processes only. The old activity may still be stopping.
+            deadline = time.monotonic() + self.args.timeout
+            while True:
+                adb(self.args, "shell", "am", "kill", "--user", "0", PACKAGE)
+                if not adb(self.args, "shell", "pidof", PACKAGE, "||", "true"):
+                    break
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("Waiting for sign-in process to stop, last still running")
+                time.sleep(0.1)
+            watch.command(dict(node=named(watch.nodes, "Reopen"), action="click"))
+            watch.wait_for(lambda: named(watch.nodes, "Restored"), "new process in the same task")
+            with watch.changed:
+                masked = [n["id"] for n in watch.nodes.values() if n.get("password")]
+                readable = bool(named(watch.nodes, "Send"))
+                self.record(event="process-restart", masked=masked, readable=readable)
+                require(not masked and readable, "Reopened task lost an ordinary label")
+
     def timing(self):
         self.launch("native")
         with self.live() as watch:
@@ -311,6 +338,7 @@ class Cases:
             for kind in ("native", "compose", "web"):
                 for animated in (False, True):
                     self.inspect(kind, True, animated)
+            self.restart()
             self.run("browser")
         elif selected == "browser":
             with browser_page(self.args) as self.browser:

@@ -1,8 +1,11 @@
 package org.local.emulatte.lab
 
+import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.os.Process
 import android.util.Log
 import android.text.InputType
 import android.text.method.PasswordTransformationMethod
@@ -41,6 +44,7 @@ class LabActivity : ComponentActivity() {
         }
         val mode = intent.getStringExtra("case") ?: "native"
         when (mode) {
+            "restart" -> restartForm(state)
             "compose" -> {
                 trace("compose")
                 setContent { ComposeForm(revealed, animated, signup, form, ::trace) }
@@ -72,6 +76,39 @@ class LabActivity : ComponentActivity() {
             })
             "blank" -> setContentView(TextView(this).apply { text = "Lab ready" })
             else -> setContentView(nativeForm(this))
+        }
+    }
+
+    // Keep the task and view creation order, but replace the password with a plain label.
+    private fun restartForm(state: Bundle?) {
+        val restored = state != null && state.getInt("task") == taskId &&
+            state.getInt("pid") != Process.myPid()
+        setContentView(column(this).apply {
+            if (restored) {
+                addView(TextView(context).apply { text = "Send" })
+                addView(TextView(context).apply { text = "Restored" })
+            } else {
+                addView(EditText(context).apply {
+                    inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                    setText(SECRET)
+                    isFocusable = false
+                })
+                addView(Button(context).apply {
+                    text = "Sign in"
+                    isAllCaps = false
+                    setOnClickListener {
+                        startActivity(Intent(this@LabActivity, CoverActivity::class.java))
+                    }
+                })
+            }
+        })
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        if (intent.getStringExtra("case") == "restart") {
+            outState.putInt("task", taskId)
+            outState.putInt("pid", Process.myPid())
         }
     }
 
@@ -148,5 +185,17 @@ class LabActivity : ComponentActivity() {
         hosts.clear()
         children.asReversed().forEach { it.release() }
         super.onDestroy()
+    }
+}
+
+/** Remain visible in another process while Android kills the stopped sign-in activity. */
+class CoverActivity : Activity() {
+    override fun onCreate(state: Bundle?) {
+        super.onCreate(state)
+        setContentView(Button(this).apply {
+            text = "Reopen"
+            isAllCaps = false
+            setOnClickListener { finish() }
+        })
     }
 }
