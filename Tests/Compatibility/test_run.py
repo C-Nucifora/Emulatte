@@ -497,6 +497,25 @@ class RunnerTests(unittest.TestCase):
         self.assertIsNone(row["png"])
         self.assertFalse((self.output / "frames").exists())
 
+    def test_unplug_after_layout_replacement_keeps_the_disconnect_error(self):
+        self.need_ring()
+        self.add("lost")
+
+        def replace_then_unplug(layout, rgb):
+            if not has_content(layout, rgb):
+                return False
+            with self.sim.lock:
+                self.sim.command("display 1 80 96 60")
+                self.sim.command("display 1 off")
+            return True
+
+        with patch("launch.has_content", replace_then_unplug):
+            row = self.invoke("--all")["lost"]
+        self.assertEqual(row["outcome"], "observation_failed")
+        self.assertIn("frames-off", row["errors"][0])
+        self.assertIsNone(row["frames"])
+        self.assertIsNone(row["frame_draw_ms"])
+
     def test_adb_foreground_exit_logs_and_removal(self):
         self.need_ring()
         self.add("live")

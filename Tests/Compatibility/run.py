@@ -142,8 +142,9 @@ def resolve(guest, port, attached):
 
 
 def observe(engine, start, before, row):
-    return observe_frames(engine, start, before, row, OBSERVE, size=row.get("size"),
-                          final_window=FINAL_WINDOW)
+    layout, _ = observe_frames(engine, start, before, row, OBSERVE, size=row.get("size"),
+                               final_window=FINAL_WINDOW)
+    return layout is not None
 
 
 def crash_lines(args, since, package):
@@ -254,7 +255,7 @@ def run_app(args, guest, port, app):
 
         stage = "observation"
         # Android does not guarantee redaction on these displays. Keep only measurements.
-        observe(engine, start, before, row)
+        saw_frame = observe(engine, start, before, row)
         log.finish(package, row)
         if log.error:
             row["errors"].append("Displayed: " + log.error)
@@ -264,8 +265,7 @@ def run_app(args, guest, port, app):
             if state is not None:
                 row["permission_prompt"] = state == "permission_prompt"
                 row["foreground"] = state != "other"
-        if row["frames"] is not None:
-            # A frames-off event clears the layout but leaves the last frame classification.
+        if saw_frame:
             require(engine.layout is not None, f"Engine reported frames-off for port {port}")
         row["outcome"] = ("permission_prompt" if row["permission_prompt"]
                           else "not_foreground" if row["foreground"] is False

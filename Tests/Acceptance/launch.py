@@ -121,10 +121,11 @@ def observe(engine, start, before, row, seconds, *, size=None, final_window=None
     """Time the start of sustained content, even if the engine deduplicates frames.
 
     A final window requests a full compatibility sample. Other callers can
-    return once content persists. Keep the raw RGB change separate.
+    return once content persists. Return the last readable layout even if
+    its replacement has no readable pixels yet.
     """
     end = start + seconds
-    last = layout = visible = None
+    last = last_readable_layout = visible = None
     changing = False
     missed = False
     row.update(first_rgb_change_ms=None, first_change_ms=None, frame_draw_ms=None, frames=None)
@@ -150,7 +151,7 @@ def observe(engine, start, before, row, seconds, *, size=None, final_window=None
             # layout is gone, so its pixels cannot complete a visibility interval.
             visible = None
             if event[0] == "frames":
-                last = layout = None
+                last = None
                 changing = False
             continue
         if event[0] != "frame" or not engine.ring:
@@ -171,11 +172,11 @@ def observe(engine, start, before, row, seconds, *, size=None, final_window=None
         if (final_window is not None and when >= end - final_window
                 and last is not None and rgb != last):
             changing = True
-        last, layout = rgb, current
+        last, last_readable_layout = rgb, current
         solid = rgb.count(rgb[:3]) == len(rgb) // 3
         if row["first_rgb_change_ms"] is None and (rgb != before if before is not None else not solid):
             row["first_rgb_change_ms"] = round((when - start) * 1000, 3)
-        if solid or rgb == before or not has_content(layout, rgb):
+        if solid or rgb == before or not has_content(current, rgb):
             visible = None
         elif visible is None:
             visible = when
@@ -184,7 +185,7 @@ def observe(engine, start, before, row, seconds, *, size=None, final_window=None
             row["frames"] = "blank" if solid else "transition"
         else:
             row["frames"] = "changing" if changing else "stable"
-    return layout, last
+    return last_readable_layout, last
 
 
 def app_picture(engine, start, before, size, package, log):
