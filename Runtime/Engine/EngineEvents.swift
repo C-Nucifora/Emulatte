@@ -31,12 +31,18 @@ public final class EngineEvents: AsyncSequence, Sendable {
     try self.init(route: .socket(socketPath), frames: frames)
   }
 
-  public init(route: EngineRoute, frames: FrameSubscription = .all) throws(EngineError) {
+  public convenience init(
+    route: EngineRoute, frames: FrameSubscription = .all
+  ) throws(EngineError) {
+    try self.init(try route.open(.control), frames: frames)
+  }
+
+  public init(_ connection: EngineConnection, frames: FrameSubscription = .all) throws(EngineError) {
     let command = try frames.encoded()
     let mailbox = EventMailbox(command: command)
     self.mailbox = mailbox
     socket = LineSocket(
-      connection: try route.open(.control),
+      connection: connection,
       onLine: { line throws(EngineError) in try mailbox.receive(line) },
       onEnd: { mailbox.end($0) })
     socket.send(command)

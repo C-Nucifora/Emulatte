@@ -22,6 +22,8 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
   private let frames: FrameDisplayView
   let control: EngineControl
   let route: EngineRoute
+  /// In a launcher whose manager starts the app and hands over drops.
+  private let link: ManagerLink?
   private let index: Int
   private let runtime: URL
   private let managed: Bool
@@ -94,16 +96,17 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
 
   /// A nil lease shows the existing primary display. Never unplug or resize it.
   init(
-    runtime: URL, managed: Bool, title: String, lease: DisplayLease? = nil, refreshRate: Int? = nil
-  ) throws {
+    runtime: URL, route: EngineRoute, control: EngineControl, managed: Bool, title: String,
+    lease: DisplayLease? = nil, refreshRate: Int? = nil, link: ManagerLink? = nil
+  ) {
     self.managed = managed
     self.runtime = runtime
     self.refreshRate = refreshRate
     self.lease = lease
     index = lease?.index ?? 0
-    let route = EngineRoute.runtime(runtime.path)
-    control = try EngineControl(route: route)
+    self.control = control
     self.route = route
+    self.link = link
     let available = NSScreen.main?.visibleFrame.size ?? NSSize(width: 960, height: 800)
     let height = min(760, available.height * 0.8)
     let box = NSRect(x: 0, y: 0, width: (height * 9 / 16).rounded(), height: height.rounded())
@@ -371,7 +374,11 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
               guard self?.paused == false else { continue }
             }
             do {
-              try await guest.launch(app, display: display.id)
+              if let link = self?.link {
+                try await link.request(.launch)
+              } else {
+                try await guest.launch(app, display: display.id)
+              }
             } catch GuestError.locked {
               try Task.checkCancellation()
               if self?.waitingForUnlock == false {
@@ -394,7 +401,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
             } else if self?.displayTask == nil {
               self?.watchAccessibility(guest, display: display.id)
             }
-            self?.drops.attach(guest: guest, package: app.package, display: display.id) {
+            self?.drops.attach(guest: guest, link: self?.link, package: app.package, display: display.id) {
               [weak self] in self?.canReopen == true
             }
             self?.updateMessage()
