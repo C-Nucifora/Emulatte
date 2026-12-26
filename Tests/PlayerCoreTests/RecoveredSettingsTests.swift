@@ -391,7 +391,8 @@ extension RecoveredSettingsTests {
     #expect(try files.contentsOfDirectory(atPath: folder.path).count == 256)
   }
 
-  @Test func aNewlyMovedRecordSurvivesTheNextRotation() throws {
+  @Test(arguments: [true, false])
+  func aNewlyMovedRecordSurvivesTheNextRotation(metadataFailure: Bool) throws {
     let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
     let files = FileManager.default
     defer { try? files.removeItem(at: root) }
@@ -409,8 +410,15 @@ extension RecoveredSettingsTests {
     let handle = try FileHandle(forWritingTo: source)
     try handle.truncate(atOffset: UInt64(RecoveredSettings.valueBytes + 1))
     try handle.close()
-    try files.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1)], ofItemAtPath: source.path)
-    #expect(try RecoveredSettings.moveLargeFile(source, record: key, support: root))
+    try files.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1), .posixPermissions: 0o600],
+                            ofItemAtPath: source.path)
+    if metadataFailure {
+      let moved = try RecoveredSettings.moveLargeFile(
+        source, record: key, support: root, updateAttributes: { _ in throw POSIXError(.EPERM) })
+      #expect(moved)
+    } else {
+      #expect(try RecoveredSettings.moveLargeFile(source, record: key, support: root))
+    }
     _ = try save(5)
     let folder = RecoveredSettings.folder(in: root)
     let copies = try files.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.fileSizeKey])
