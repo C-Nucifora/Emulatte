@@ -2,6 +2,8 @@
 
 Emulatte runs Android 17 in a virtual machine on Apple silicon Macs. Each Android app opens in its own Mac window with its own Dock icon. The guest is the ARM64 Cuttlefish phone from the Android Open Source Project (AOSP), without Google apps or services. You install apps from APK files. Google Play is not available.
 
+[User guide](Docs/Guide/README.md) · Set up Android, install apps and use them on your Mac.
+
 ## State of the project
 
 Emulatte is experimental and has had no release. There is nothing to download, no signing identity and no update feed. You build every part from source.
