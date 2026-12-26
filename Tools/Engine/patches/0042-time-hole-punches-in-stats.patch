@@ -1,0 +1,78 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Sat, 26 Dec 2026 05:32:20 +0000
+Subject: [PATCH] time hole punches in stats
+
+---
+ engine/hvf/vmm/src/stats.rs        | 11 ++++++++++-
+ engine/hvf/vmm/src/virtio/block.rs |  7 ++++++-
+ 2 files changed, 16 insertions(+), 2 deletions(-)
+
+diff --git a/engine/hvf/vmm/src/stats.rs b/engine/hvf/vmm/src/stats.rs
+index 326733fe9605031d64c4477a7ca3d7df632f5d6f..3251b8eb97716943b1d60d2c10c4649844bd0665 100644
+--- a/engine/hvf/vmm/src/stats.rs
++++ b/engine/hvf/vmm/src/stats.rs
+@@ -34,6 +34,8 @@
+ //! disk.punched_bytes    bytes in successful hole punches, including shared blocks
+ //! disk.punch_errors     failed hole punches
+ //! disk.punch_unsupported 1 once the volume said that it cannot punch holes
++//! disk.punch_us         microseconds all requests spent punching
++//! disk.punch_max_us     the longest of them
+ //! net.tcp, net.udp      flows open now
+ //! net.udp_unsent        datagrams of the guest that the Mac did not take
+ //! memory.reports        times the guest named memory it has free, with
+@@ -120,6 +122,8 @@ pub struct Stats {
+     pub punched_bytes: AtomicU64,
+     pub punch_errors: AtomicU64,
+     pub punch_unsupported: AtomicU64,
++    pub punch_us: AtomicU64,
++    pub punch_max_us: AtomicU64,
+     pub tcp_flows: AtomicU64,
+     pub udp_flows: AtomicU64,
+     pub udp_unsent: AtomicU64,
+@@ -150,6 +154,8 @@ impl Stats {
+             punched_bytes: ZERO,
+             punch_errors: ZERO,
+             punch_unsupported: ZERO,
++            punch_us: ZERO,
++            punch_max_us: ZERO,
+             tcp_flows: ZERO,
+             udp_flows: ZERO,
+             udp_unsent: ZERO,
+@@ -217,6 +223,8 @@ impl Stats {
+             ("disk.punched_bytes", &self.punched_bytes),
+             ("disk.punch_errors", &self.punch_errors),
+             ("disk.punch_unsupported", &self.punch_unsupported),
++            ("disk.punch_us", &self.punch_us),
++            ("disk.punch_max_us", &self.punch_max_us),
+             ("net.tcp", &self.tcp_flows),
+             ("net.udp", &self.udp_flows),
+             ("net.udp_unsent", &self.udp_unsent),
+@@ -255,7 +263,8 @@ mod tests {
+              display3.surfaces=0 display3.held=0 \
+              disk.flushes=0 disk.flush_us=250 disk.syncs=0 \
+              disk.discards=0 disk.discard_bytes=0 disk.discard_rejected=0 disk.discard_errors=0 \
+-             disk.punched_bytes=0 disk.punch_errors=0 disk.punch_unsupported=0 net.tcp=0 net.udp=1 net.udp_unsent=0 \
++             disk.punched_bytes=0 disk.punch_errors=0 disk.punch_unsupported=0 disk.punch_us=0 disk.punch_max_us=0 \
++             net.tcp=0 net.udp=1 net.udp_unsent=0 \
+              memory.reports=0 memory.returned_mib=6"
+         );
+     }
+diff --git a/engine/hvf/vmm/src/virtio/block.rs b/engine/hvf/vmm/src/virtio/block.rs
+index 420c4a508a80dd9178f6fedd92e753154e9f10dc..69d56630e4540b8a36e46d0b2e46ee8930498b12 100644
+--- a/engine/hvf/vmm/src/virtio/block.rs
++++ b/engine/hvf/vmm/src/virtio/block.rs
+@@ -493,7 +493,12 @@ impl Shared {
+         if let Some(punch) = self.punch.filter(|_| !self.cannot_punch.load(Ordering::Relaxed)) {
+             // Stay on the queue under the same lock as writes and flushes.
+             // Never hold a discard for retry, even on ENOSPC.
+-            if let Err(discard::Failed { offset, length, error }) = request.apply(punch) {
++            let started = Instant::now();
++            let result = request.apply(punch);
++            let took = started.elapsed().as_micros() as u64;
++            STATS.punch_us.fetch_add(took, Ordering::Relaxed);
++            STATS.punch_max_us.fetch_max(took, Ordering::Relaxed);
++            if let Err(discard::Failed { offset, length, error }) = result {
+                 // A discard is a hint. The guest loses nothing if the space stays.
+                 if discard::unsupported(&error) {
+                     self.cannot_punch.store(true, Ordering::Relaxed);

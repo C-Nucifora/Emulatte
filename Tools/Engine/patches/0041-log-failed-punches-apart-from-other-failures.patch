@@ -1,0 +1,128 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Sat, 26 Dec 2026 05:32:20 +0000
+Subject: [PATCH] log failed punches apart from other failures
+
+---
+ engine/hvf/vmm/src/disk/discard.rs | 15 +++++++++-----
+ engine/hvf/vmm/src/virtio/block.rs | 32 +++++++++++++++++++-----------
+ 2 files changed, 30 insertions(+), 17 deletions(-)
+
+diff --git a/engine/hvf/vmm/src/disk/discard.rs b/engine/hvf/vmm/src/disk/discard.rs
+index 18444ea970a79df1b09fc13bf08be701d8e9a566..89fd0444db392e4066fc328b64ed26d18966df3f 100644
+--- a/engine/hvf/vmm/src/disk/discard.rs
++++ b/engine/hvf/vmm/src/disk/discard.rs
+@@ -67,6 +67,13 @@ pub fn unsupported(error: &io::Error) -> bool {
+ 
+ pub type Punch = fn(&File, i64, i64) -> io::Result<()>;
+ 
++/// A punch that failed: where in userdata.img, and why.
++pub struct Failed {
++    pub offset: u64,
++    pub length: u64,
++    pub error: io::Error,
++}
++
+ impl Request<'_> {
+     pub fn valid(&self) -> bool {
+         self.rejected == 0 && self.bytes <= u64::from(MAX_SECTORS) * SECTOR
+@@ -74,10 +81,8 @@ impl Request<'_> {
+ 
+     /// Only whole filesystem blocks inside a single validated range.
+     /// The file offset and end fit off_t because both are within the file.
+-    pub fn apply(self, punch: Punch) -> io::Result<()> {
+-        if !self.valid() {
+-            return Err(io::Error::other("invalid userdata discard"));
+-        }
++    pub fn apply(self, punch: Punch) -> Result<(), Failed> {
++        assert!(self.valid(), "checked before anything is punched");
+         let block = u64::from(self.userdata.discard_block);
+         for range in self.ranges {
+             let start = range.start.next_multiple_of(block);
+@@ -88,7 +93,7 @@ impl Request<'_> {
+             let result = punch(&self.userdata.file, start as i64, (end - start) as i64);
+             // Even a failed call may have changed the file.
+             self.userdata.unsynced.store(true, Ordering::Release);
+-            result?;
++            result.map_err(|error| Failed { offset: start, length: end - start, error })?;
+             STATS.punched_bytes.fetch_add(end - start, Ordering::Relaxed);
+         }
+         Ok(())
+diff --git a/engine/hvf/vmm/src/virtio/block.rs b/engine/hvf/vmm/src/virtio/block.rs
+index 9eaced4573f80be688dd3dca2f812ac055d8287c..420c4a508a80dd9178f6fedd92e753154e9f10dc 100644
+--- a/engine/hvf/vmm/src/virtio/block.rs
++++ b/engine/hvf/vmm/src/virtio/block.rs
+@@ -71,6 +71,8 @@ struct Shared {
+     /// Hears true when requests start waiting for room, false once none waits.
+     full: Option<Box<dyn Fn(bool) + Send + Sync>>,
+     failures: Mutex<Failures>,
++    /// Apart from the others, so that neither kind hides the other in the log.
++    punch_failures: Mutex<Failures>,
+     /// The pause gate a checkpoint waits at (the process's; a test's own).
+     gate: &'static Gate,
+ }
+@@ -96,6 +98,19 @@ struct Failures {
+     since: u64,
+ }
+ 
++impl Failures {
++    fn log(&mut self, what: &str, offset: u64, error: &io::Error) {
++        if self.logged.is_some_and(|at| at.elapsed() < Duration::from_secs(60)) {
++            self.since += 1;
++            return;
++        }
++        let more = std::mem::take(&mut self.since);
++        self.logged = Some(Instant::now());
++        let between = if more > 0 { format!(" ({more} more since the last one logged)") } else { String::new() };
++        eprintln!("[vmm] disk: {what} at {offset} failed: {error}{between}");
++    }
++}
++
+ /// What became of a request.
+ enum Outcome {
+     /// Handed back: the bytes the device wrote into it, the status byte too.
+@@ -112,7 +127,7 @@ fn no_room(error: &io::Error) -> bool {
+ impl Block {
+     pub fn new(disk: Box<dyn Disk>, id: &str) -> Block {
+         Block { shared: Arc::new(Shared { disk, punch: None, cannot_punch: AtomicBool::new(false), id: id.to_string(), state: Mutex::default(), wake: Condvar::new(), full: None,
+-                                          failures: Mutex::default(), gate: &crate::pause::GATE }) }
++                                          failures: Mutex::default(), punch_failures: Mutex::default(), gate: &crate::pause::GATE }) }
+     }
+ 
+     /// Without this the device measures discards but leaves the disk alone.
+@@ -158,15 +173,7 @@ impl Shared {
+     /// An I/O error the guest gets: the first is logged, then at most one a
+     /// minute, with how many came between (a failing drive fails them all).
+     fn failed(&self, what: &str, offset: u64, error: &io::Error) {
+-        let mut failures = self.failures.lock().unwrap();
+-        if failures.logged.is_some_and(|at| at.elapsed() < Duration::from_secs(60)) {
+-            failures.since += 1;
+-            return;
+-        }
+-        let more = std::mem::take(&mut failures.since);
+-        failures.logged = Some(Instant::now());
+-        let between = if more > 0 { format!(" ({more} more since the last one logged)") } else { String::new() };
+-        eprintln!("[vmm] disk: {what} at {offset} failed: {error}{between}");
++        self.failures.lock().unwrap().log(what, offset, error);
+     }
+ 
+     /// The driver's new requests, each in turn; once one waits for room,
+@@ -486,7 +493,7 @@ impl Shared {
+         if let Some(punch) = self.punch.filter(|_| !self.cannot_punch.load(Ordering::Relaxed)) {
+             // Stay on the queue under the same lock as writes and flushes.
+             // Never hold a discard for retry, even on ENOSPC.
+-            if let Err(error) = request.apply(punch) {
++            if let Err(discard::Failed { offset, length, error }) = request.apply(punch) {
+                 // A discard is a hint. The guest loses nothing if the space stays.
+                 if discard::unsupported(&error) {
+                     self.cannot_punch.store(true, Ordering::Relaxed);
+@@ -495,7 +502,8 @@ impl Shared {
+                     return S_OK;
+                 }
+                 stats::count(&STATS.punch_errors);
+-                self.failed("discarding userdata", 0, &error);
++                let what = format!("giving back {length} bytes of userdata.img");
++                self.punch_failures.lock().unwrap().log(&what, offset, &error);
+                 return S_IOERR;
+             }
+         }
