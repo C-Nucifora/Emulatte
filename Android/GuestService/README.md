@@ -150,7 +150,7 @@ Do not half-close a connection during an operation. The guest treats it as a dis
 | `display.density` | `display`, `port`, `density` | none |
 | `launch` | `package`, `activity`, `display` | none |
 | `icon` | `package`, optional `size` | `png`, a square PNG in Base64, and `adaptive` |
-| `install` | `package`, `parts` as `{name, size}`, optional `installPrompt`, then raw bytes | optional prompt event before the final reply |
+| `install` | `package`, `parts` as `{name, size}`, optional `installPrompt`, then raw bytes | optional event stream before the final reply |
 | `uninstall` | `package` | none |
 | `app.info` | `package` | see [App details](#app-details) |
 | `app.stop` | `package` | none |
@@ -282,7 +282,11 @@ The other fields are strings, including `sdk`. A missing property gives an empty
 
 The guest uses a full-install session with the expected package name and requires user action. On Android 17, committing the session can first ask the user to allow this source, for this session only. Installation still needs confirmation. The guest opens each prompt Android sends on display 0, in a new task, so a cancelled session's prompt is not reused. The final reply comes after installation finishes. There is no decision deadline.
 
-When `list` advertises `installPrompt: true`, the Mac can include `installPrompt: true` in the install request. After opening the first prompt the guest then sends `{"v":1,"ok":true,"event":"installPrompt"}` before the final reply. This event does not confirm installation.
+When `list` advertises `installPrompt: true`, the Mac can include `installPrompt: true` in the install request. The `install` request then gets one event after the guest opens the first prompt. Only the final reply confirms installation.
+
+| `event` | Other fields |
+| --- | --- |
+| `installPrompt` | none |
 
 The guest checks for a lock before starting, before commit, before opening each prompt and while waiting. A lock ends the attempt with code `locked`. Android reports a cancelled installation with code `aborted`.
 
@@ -1027,6 +1031,7 @@ The reply does not wait for provider updates. When a provider [observes the chan
 | `log_cooldown` | Wait one minute after a completed Android log request or six minutes after an interrupted one. |
 | `not_installed` | The package is not installed, or Android hides it from the service. It mainly hides apps without a launcher activity that the service did not install. |
 | `refused` | The guest or Android refused the operation. |
+| `aborted` | Android cancelled the installation. |
 | `cancelled` | The user cancelled the uninstall in Android. |
 | `busy` | Another `clipboard.watch` or accessibility session is already open. |
 | `unsupported` | No activity in the app accepts the offered content. |
