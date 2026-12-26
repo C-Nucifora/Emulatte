@@ -4,7 +4,7 @@ Date: Sat, 26 Dec 2026 10:32:27 +0000
 Subject: [PATCH] take connections with a role from the app
 
 ---
- engine/hvf/vmm/src/control.rs                 | 303 +++++++--
+ engine/hvf/vmm/src/control.rs                 | 305 +++++++--
  engine/hvf/vmm/src/cuttlefish.rs              |  39 +-
  engine/hvf/vmm/src/features.rs                |   4 +-
  engine/hvf/vmm/src/main.rs                    |  17 +-
@@ -12,12 +12,12 @@ Subject: [PATCH] take connections with a role from the app
  engine/hvf/vmm/src/passed/tests.rs            | 591 ++++++++++++++++++
  .../hvf/vmm/src/virtio/gpu/surfaces/real.rs   |   3 +-
  engine/hvf/vmm/src/virtio/vsock.rs            | 261 ++++++--
- 8 files changed, 1561 insertions(+), 120 deletions(-)
+ 8 files changed, 1563 insertions(+), 120 deletions(-)
  create mode 100644 engine/hvf/vmm/src/passed.rs
  create mode 100644 engine/hvf/vmm/src/passed/tests.rs
 
 diff --git a/engine/hvf/vmm/src/control.rs b/engine/hvf/vmm/src/control.rs
-index 6a32b87a30d84da2d73a2e926713a45fde3a661d..660a8676913ae674d0f3e7842fddf7ed2d4636a1 100644
+index 6a32b87a30d84da2d73a2e926713a45fde3a661d..e42da142782cbe96d1f2afedf6c9bdd4cc210351 100644
 --- a/engine/hvf/vmm/src/control.rs
 +++ b/engine/hvf/vmm/src/control.rs
 @@ -75,6 +75,10 @@
@@ -316,7 +316,7 @@ index 6a32b87a30d84da2d73a2e926713a45fde3a661d..660a8676913ae674d0f3e7842fddf7ed
          let deadline = std::time::Instant::now() + Duration::from_secs(5);
          while gone.strong_count() > 0 && std::time::Instant::now() < deadline {
              std::thread::sleep(Duration::from_millis(10));
-@@ -1099,6 +1147,129 @@ mod tests {
+@@ -1099,6 +1147,131 @@ mod tests {
          let _ = std::fs::remove_file(&path);
      }
  
@@ -378,6 +378,8 @@ index 6a32b87a30d84da2d73a2e926713a45fde3a661d..660a8676913ae674d0f3e7842fddf7ed
 +        let (mut events, mut quiet) = passed(Role::Window(2));
 +        quiet.write_all(b"subscribe none\n").unwrap();
 +        assert_eq!(line(&mut events), "ok");
++        // The answer goes out before the stream is registered.
++        wait_until(|| controls.subscribers.lock().unwrap().iter().any(|s| s.displays == 0));
 +        controls.displays.flush_solid(1, [5; 4]);
 +        controls.displays.flush_solid(2, [5; 4]);
 +        controls.frames.emit("paused".into());
@@ -446,7 +448,7 @@ index 6a32b87a30d84da2d73a2e926713a45fde3a661d..660a8676913ae674d0f3e7842fddf7ed
      #[test]
      fn whoever_set_an_input_last_lets_go_of_it_by_leaving() {
          let (controls, dir) = machine_with("held", Arc::default());
-@@ -1171,7 +1342,7 @@ mod tests {
+@@ -1171,7 +1344,7 @@ mod tests {
      fn subscription(controls: &Controls, displays: u32) -> BufReader<UnixStream> {
          let (ours, theirs) = UnixStream::pair().unwrap();
          theirs.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
@@ -455,7 +457,7 @@ index 6a32b87a30d84da2d73a2e926713a45fde3a661d..660a8676913ae674d0f3e7842fddf7ed
          BufReader::new(theirs)
      }
  
-@@ -1284,7 +1455,7 @@ mod tests {
+@@ -1284,7 +1457,7 @@ mod tests {
          let (controls, dir) = machine_with("draws", Arc::default());
          let (ours, theirs) = UnixStream::pair().unwrap();
          theirs.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
