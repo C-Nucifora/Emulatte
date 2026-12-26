@@ -344,6 +344,7 @@ class StateChecks:
             "app.clear.request": dict(package=package, display=display),
             "settings.open": dict(page="wifi", display=display),
             "content.offer": dict(package=package, display=display, text="test"),
+            "install": dict(package=test, parts=[dict(name="base.apk", size=1)]),
             "app.stop": dict(package=test), "uninstall": dict(package=test),
             "clipboard.set": dict(text="locked"), "clipboard.get": {},
             "file.import": dict(name=self.token, size=0), "file.export": {}, "diagnostics.log": {},
@@ -355,7 +356,7 @@ class StateChecks:
             denied[op] = dict(id=str(uuid.uuid4()), **self.notification_args(op))
 
         def block(op, args):
-            if op in ("app.stop", "uninstall"):
+            if op in ("install", "app.stop", "uninstall"):
                 need(test, "needs a fresh test install")
             if op != "launch":
                 need(confirmed, "lock not confirmed by launch")
@@ -363,7 +364,7 @@ class StateChecks:
 
         confirmed = False
         for op, args in denied.items():
-            result = self.check("locked." + op, HUMAN if op in ("app.stop", "uninstall") else group,
+            result = self.check("locked." + op, HUMAN if op in ("install", "app.stop", "uninstall") else group,
                                 "locked", block, op, args)
             if op == "launch":
                 confirmed = bool(result)
@@ -397,11 +398,3 @@ class StateChecks:
             self.check("locked." + op, group, "available without personal events", available, fn)
 
         self.accessibility(group, locked=True, confirmed=confirmed)
-        self.check("locked.install", HUMAN, "install started behind keyguard", available,
-                   self.locked_install)
-
-    def locked_install(self):
-        package = need(self.test_package, "no fixture install")
-        print(f"Unlock Android and confirm the test update of {package}.", flush=True)
-        self.guest.install(package, self.args.apk)
-        return package
