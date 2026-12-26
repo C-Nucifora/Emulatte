@@ -2,6 +2,9 @@
 
 [UI smoke](../../.github/workflows/ui-smoke.yml) runs on GitHub's hosted
 `xcode-27` image for pushes to `main` and `work/**`, and for pull requests.
+The [path filters](../../.github/workflows/ui-smoke.yml) cover the Mac app,
+runtime, shared code, package manifest, build script, workflow and related tests.
+A work branch push can skip the Mac job if the branch has no relevant changes.
 Use a disposable runner with a logged-in desktop. The test opens real windows
 and uses the session's Launch Services and distributed notifications.
 
@@ -110,6 +113,8 @@ An image set says in `init_boot.img` how it behaves, such as `behaviour=refuse`.
   alone or after the library has closed. With both closed it is not.
 * A second window opens about 28 points down and to the right of the first. After
   both have moved and closed, each opens again where it was.
+  Each launcher saves its position in a file as well as in preferences.
+  Reopening it straight away should restore the last position.
 * A window fully covered by Android System stops its frame stream and keeps its
   picture and its text. Uncovered, it subscribes again.
 * While the simulator takes frame streams and drops them, both windows say so.
@@ -220,6 +225,10 @@ what another input method saw.
 
 Check the **Exercise app windows** step for `UI smoke passed`. A failed step
 fails the workflow.
+
+The separate [Swift alert tests](../PlayerAlertTests/AlertButtonsTests.swift)
+check Return, Escape and initial focus for setup, removal, shutdown and rollback.
+Return never chooses the destructive button.
 
 The update walk keeps its own files in the artifact: `updates.jsonl`,
 `updates-player.log`, `updates-engine.log` and `updates-instance.log`, which is

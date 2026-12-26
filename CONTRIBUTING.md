@@ -26,10 +26,10 @@ The workflows in [.github/workflows](.github/workflows) are the gate. Run the on
 | Workflow | Runs when |
 | --- | --- |
 | [CI](.github/workflows/ci.yml) | Always |
-| [Engine](.github/workflows/engine.yml) | `Tools/Engine` apart from the renderer files, or `ThirdParty`, changes |
-| [Renderer](.github/workflows/renderer.yml) | The renderer pins, scripts or patches change |
+| [Engine](.github/workflows/engine.yml) | Changes to `Tools/Engine` outside the renderer files, or to `ThirdParty` outside `ThirdParty/ANGLE` |
+| [Renderer](.github/workflows/renderer.yml) | Changes to the renderer pins, scripts, gfxstream or MoltenVK patches, `ThirdParty/ANGLE` or `Tests/Renderer` |
 | [Android guest](.github/workflows/guest.yml) | `Android/GuestService`, `Android/Image`, `Tests/Android`, `Tests/GuestService`, `Tests/Acceptance/sim` or `Tests/Probe` changes |
-| [UI smoke](.github/workflows/ui-smoke.yml) | The Mac app, `Package.swift`, the build script or the acceptance and smoke tests change |
+| [UI smoke](.github/workflows/ui-smoke.yml) | The Mac app, `Package.swift`, the build script or the acceptance, UI smoke, virtual window or surface probe tests change |
 
 Each workflow above also runs when its own file changes. A new push to a work branch cancels older runs of the same workflow on that branch. Each push to `main` keeps its own runs.
 
@@ -87,21 +87,22 @@ python3 -B -m unittest discover -s Tests/Docs -v
 
 ### Guest service Java tests
 
-CI runs this once with JDK 17 and once with JDK 21.
+CI runs the first command with JDK 17 and JDK 21. The Android guest workflow also runs the second command with JDK 21 and Clang.
 
 ```sh
 sh Tests/GuestService/run.sh
+CXX=clang++ sh Tests/GuestService/run-vdm.sh
 ```
 
 ### Guest service build, on x86-64 Linux
 
-This builds the unsigned guest APK and the signed [probe app](Tests/Probe/README.md) with the repacker's pinned tools, which it downloads. Keep the work directory outside the repository.
+This builds both guest variants, the signed virtual window test APK and the signed [probe app](Tests/Probe/README.md) with the repacker's pinned tools, which it downloads. Keep the work directory outside the repository.
 
 ```sh
-python3 -B -m unittest -v Tests.Android.test_guest_contract Tests.Android.test_remix_parity
+python3 -B -m unittest -v Tests.Android.test_guest_contract Tests.Android.test_remix_parity Tests.Android.test_vdm_payload
 guest=$(mktemp -d)
 python3 -B -m unittest discover -s Tests/Probe -v
-python3 -B Android/Image/remix/check_guest.py "$guest" --probe
+python3 -B Android/Image/remix/check_guest.py "$guest" --probe --vdm
 ```
 
 ### Linux guest program
@@ -136,6 +137,7 @@ cp -R Tools/Engine/patches "$work/original"
 Tools/Engine/engine-source.sh checkout "$work/engine" "$work/avo.tar.gz"
 Tools/Engine/engine-source.sh export "$work/engine"
 diff -ru "$work/original" Tools/Engine/patches
+python3 -B Tests/Acceptance/check_engine.py "$work/engine"
 Tools/Engine/build-avo-vmm.sh "$work/avo.tar.gz"
 Tools/Engine/build-avo-vmm.sh --dev "$work/avo.tar.gz"
 ```
@@ -179,6 +181,9 @@ Tools/build-macos.sh
 out=$(mktemp -d)
 swiftc -target arm64-apple-macos15.0 -D DEBUG -D SWIFT_PACKAGE \
   "$PWD"/Runtime/{FileLocks,Launchers}/*.swift Tests/UISmoke/main.swift -o "$out/windows"
+bin=$(swift build --configuration release --scratch-path "${SWIFT_BUILD_PATH:-$PWD/.build}" --show-bin-path)
+python3 -Bu Tests/UISmoke/virtual_windows.py "$out/windows" "$bin/VirtualWindowProbe"
+"$bin/SurfaceProbe" window-check
 python3 -Bu Tests/UISmoke/run.py "$out/windows" "$out/ui-smoke" --input
 ```
 
