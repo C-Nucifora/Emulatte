@@ -41,6 +41,22 @@
       }
     }
 
+    @Test func nightModeAndDensityAreSeparateFromOtherResourceQualifiers() throws {
+      var config = [UInt8](repeating: 0, count: 52)
+      config[0] = UInt8(config.count)
+      config[14] = 160
+      config[29] = 0x20
+      let night = try ResourceConfig(bytes: config, at: 0)
+      #expect(night.night && night.density == 160 && !night.hasOtherQualifiers)
+
+      // Check a high byte, the UI mode type and the last single-byte qualifier.
+      for offset in [21, 29, 49] {
+        var qualified = config
+        qualified[offset] |= 1
+        #expect(try ResourceConfig(bytes: qualified, at: 0).hasOtherQualifiers)
+      }
+    }
+
     @Test func bundleUsesItsSplitsAndTheirTranslations() throws {
       let base = try makeAPK(
         children: [Node("application", [("label", .reference(labelID))])],
