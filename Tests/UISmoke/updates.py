@@ -5,6 +5,7 @@ development build accepts in place of a server. The simulated engine keeps the
 instance as the real one does. See README.md for what a pass means.
 """
 
+from contextlib import contextmanager
 import fcntl
 import json
 import os
@@ -544,6 +545,7 @@ def walk(driver, program, output, home, stack, *, hosted=False):
     peer.runtime.mkdir(mode=0o700)
     stack.enter_context(peer)
 
+    @contextmanager
     def connect_peer():
         nonlocal manager, process
         process = launch(executable, dict(settings, mode="attach", activeRuntime=peer.runtime.as_uri()))
@@ -551,11 +553,14 @@ def walk(driver, program, output, home, stack, *, hosted=False):
         wait("Status item", lambda: tool("status", manager))
         open_runtime()
         wait("Offline choices survived restart", lambda: decisions(attached_revision))
-        return click("Connect")
+        wait("Button Connect", lambda: enabled("Connect"))
+        # Ignore any status requests during startup or while opening Settings.
+        with peer.lock:
+            cursor = len(peer.operations)
+        with observations.pressed(tool, "click", manager, "Connect"):
+            yield cursor
 
-    with peer.lock:
-        connect = len(peer.operations)
-    with connect_peer():
+    with connect_peer() as connect:
         observations.observe(
             wait, "Settings explains the unavailable check", lambda: texts(presence=True),
             lambda shown: ("Android couldn’t confirm sharing permission. Emulatte keeps trying. "
@@ -572,7 +577,6 @@ def walk(driver, program, output, home, stack, *, hosted=False):
     # Even a matching revision cannot override Android's revocation.
     with peer.lock:
         peer.faults.add("revoked")
-        reconnect = len(peer.operations)
     withdrawn = ("Sharing was turned off in Android, so turn on VoiceOver or Switch Control "
                  "and allow sharing here to resume.")
     sharing_buttons = {STOP_SHARING, "Share Android Text and Controls…", "Withdraw Saved Permission",
@@ -585,7 +589,7 @@ def walk(driver, program, output, home, stack, *, hosted=False):
               "The manager published a grant for a revoked guest")
         return "a11y.status" in peer.operations[reconnect:] and decisions("revoked")
 
-    with connect_peer():
+    with connect_peer() as reconnect:
         observations.observe(
             wait, "Android Runtime recognised Android's revocation", lambda: (texts(), buttons()),
             lambda view: withdrawn in view[0] and "Disconnect" in view[1]
@@ -620,10 +624,16 @@ def walk(driver, program, output, home, stack, *, hosted=False):
     def still_selected():
         return selected(first) and selection(saved()) == {"id": first}
 
+    def show_instances(*commands):
+        wait("Folder commands hidden before Manage Instances",
+             lambda: "Manage Instances" in (names := buttons()) and set(commands).isdisjoint(names)
+             and enabled("Manage Instances"))
+        return observations.pressed(tool, "click", manager, "Manage Instances")
+
     name = f"\u2068Android\u2069 · {legacy.name[:8]}"
     reveal = f"Show {name} in Finder"
     remove = f"Move {name} to Trash…"
-    with click("Manage Instances"):
+    with show_instances(reveal, remove):
         observations.observe(wait, "Both commands belong to the older folder", lambda: buttons(presence=True),
                              lambda labels: {reveal, remove} <= set(labels))
     # AX can press Manage Instances while Finder is still in front. Bring
@@ -730,7 +740,7 @@ def walk(driver, program, output, home, stack, *, hosted=False):
     wait("Removed only the first instance and selected the other",
          lambda: not folder.exists() and sibling.exists() and (choices := saved()).get(permission) == "denied"
          and choices.get(revoked) == "revoked" and manageable(last))
-    with click("Manage Instances"):
+    with show_instances(move_sibling):
         wait("Last dated copy is available", lambda: enabled(move_sibling))
     question = f"Move {sibling_name} to the Trash?"
     with dialog(move_sibling, question):

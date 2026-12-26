@@ -67,7 +67,10 @@ def invoke(driver, env, *args, reads=None, presence=False):
 
 @contextmanager
 def pressed(tool, command, pid, title, *args):
-    """Dispatch once. The body must verify a transition specific to this press."""
+    """Always use with. Entering the context dispatches the press once.
+
+    The body must verify a transition specific to this press.
+    """
     uncertain = None
     try:
         tool(command, pid, title, *args)

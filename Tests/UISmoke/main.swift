@@ -210,7 +210,8 @@ func pressButton(_ command: String, pid: pid_t, title: String, message: String?)
   switch result {
   case .success: return
   case .cannotComplete, .attributeUnsupported:
-    // Only a caller that observes the effect can accept this result.
+    // AppKit can report cannotComplete (-25204) or attributeUnsupported
+    // (-25205) after acting. Only these replies allow confirmation by effect.
     print(detail)
     exit(2)
   default: exit(1)
