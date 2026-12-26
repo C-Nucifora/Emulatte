@@ -364,8 +364,9 @@ def exercise(driver, output, home, stack, send_input):
             except (subprocess.SubprocessError, observations.Unavailable) as error:
                 print("Library unavailable at timeout", error)
         try:
-            if send_input and "Plum" in running:
+            if send_input:
                 print(tool("hid", "input-state"))
+            if send_input and "Plum" in running:
                 print("Plum at timeout", texts("Plum"))
                 sample("Plum", running["Plum"].pid)
             if "manager" in running:
@@ -1199,6 +1200,10 @@ def exercise(driver, output, home, stack, send_input):
         wait("Removal manager started in its own home",
              lambda: (support / "Launchers.lock").is_file() and tool("status", manager))
         tool("menu", manager, "Open Library")
+        # Open Library switches the new manager from accessory to regular.
+        # Give that process the keyboard after its window is on screen.
+        wait("Removal library opened", lambda: state()[1] and inspect("manager")[0]["count"] == 1)
+        tool("hid", "focus", manager)
         wait("Removal library has focus", lambda: tool("hid", "focused", manager) == "yes")
         tool("command", manager, "Emulatte", "Remove All Emulatte Data…")
         wait("Ready to remove test data", lambda: "Remove Emulatte data?" in texts("manager"))
