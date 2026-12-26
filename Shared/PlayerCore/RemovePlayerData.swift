@@ -3,23 +3,22 @@
 
   extension PlayerData.Removal {
     package func remove(
-      android: Bool, settings: RuntimeConfiguration
+      android: Bool, settings: RuntimeConfiguration, confirmed: [URL: InstanceState]
     ) throws -> (remaining: [String], lock: SessionLock) {
       let lock = try confirm { try paths.removalPreview() }
       defer { withExtendedLifetime(lock) {} }
       var tools: InstanceTools?
-      let remaining = try remove(android: android, checkInstance: { entry in
+      let remaining = try remove(android: android, holding: lock, confirmed: confirmed, checkInstance: { entry in
         if tools == nil {
           var local = settings
           local.mode = .managed
-          local.selection = InstanceSelection(id: entry.originalID)
-          tools = try local.instanceTools()
+          tools = try local.removalTools()
         }
         guard let tools else { throw PlayerError("The engine is not configured.") }
-        _ = try tools.checkRemoval(entry)
-      }, removeInstance: { entry in
+        return try tools.checkRemoval(entry)
+      }, removeInstance: { entry, state, manager in
         guard let tools else { throw PlayerError("The engine is not configured.") }
-        try tools.remove(entry)
+        try tools.remove(entry, confirmed: state, holding: manager)
       }, trash: { url in
         try FileManager.default.trashItem(at: url, resultingItemURL: nil)
       }, clear: { id in

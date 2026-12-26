@@ -69,8 +69,9 @@ struct DataRemovalTests {
       let defaults = try #require(UserDefaults(suiteName: suite))
       defer { defaults.removePersistentDomain(forName: suite) }
       var cleared = Set<String>()
-      let left = try plan.remove(android: true) { entry in
-        try store.remove(entry, state: { InstanceState(kind: .none) }, defaults: defaults) {
+      let left = try plan.remove(android: true) { entry, confirmed, manager in
+        try store.remove(entry, state: { InstanceState(kind: .none) }, confirmed: confirmed,
+          holding: manager, defaults: defaults) {
           try move($0)
           return nil
         }
@@ -107,7 +108,7 @@ struct DataRemovalTests {
       try identify(#require(PlayerData.launcherID(key)))
       let plan = try paths.preview()
       try identify("org.example.other")
-      let left = try plan.remove(android: true, removeInstance: { _ in },
+      let left = try plan.remove(android: true, removeInstance: { _, _, _ in },
         trash: { _ in Issue.record("Moved a different app") }, clear: { _ in })
       #expect(left.contains { $0.contains(app.path) })
       for url in personal { #expect(files.fileExists(atPath: url.path)) }
@@ -122,7 +123,7 @@ struct DataRemovalTests {
       let photo = paths.cache.appending(path: "Saved/screenshot.png")
       for url in [export, working, photo] { try write(url) }
       let plan = try paths.preview { $0.path == export.path || $0.path == paths.cache.path }
-      let left = try plan.remove(android: true, removeInstance: { _ in }, trash: {
+      let left = try plan.remove(android: true, removeInstance: { _, _, _ in }, trash: {
         try files.moveItem(at: $0, to: paths.library.appending(component: "Trash"))
       }, clear: { _ in })
       #expect(left.count == 2)
@@ -138,7 +139,7 @@ struct DataRemovalTests {
       let image = PlayerData.Support.images.inFolder(paths.support).appending(path: "Images/installed.json")
       try write(image)
       try write(paths.placement(PlayerPaths.identifier))
-      let left = try paths.preview().remove(android: false, removeInstance: { _ in Issue.record("removed") },
+      let left = try paths.preview().remove(android: false, removeInstance: { _, _, _ in Issue.record("removed") },
         trash: { _ in Issue.record("trashed") }, clear: { _ in })
       #expect(left.isEmpty)
       #expect(store.entries().first?.record == record)
@@ -174,7 +175,7 @@ struct DataRemovalTests {
       try #require(ready.fileHandleForReading.readData(ofLength: 1) == Data("1".utf8))
       for android in [true, false] {
         #expect(throws: PlayerError.self) {
-          try plan.remove(android: android, removeInstance: { _ in Issue.record("removed") },
+          try plan.remove(android: android, removeInstance: { _, _, _ in Issue.record("removed") },
             trash: { _ in Issue.record("trashed") }, clear: { _ in Issue.record("cleared") })
         }
       }
@@ -192,7 +193,7 @@ struct DataRemovalTests {
       let outside = paths.library.appending(component: "Shared")
       try files.moveItem(at: paths.controls, to: outside)
       try files.createSymbolicLink(at: paths.controls, withDestinationURL: outside)
-      let left = try plan.remove(android: true, removeInstance: { _ in throw PlayerError("busy") },
+      let left = try plan.remove(android: true, removeInstance: { _, _, _ in throw PlayerError("busy") },
         trash: { _ in }, clear: { _ in })
       #expect(left.contains { $0.contains(store.directory(record.id).path) })
       #expect(left.contains { $0.contains(file.path) })
@@ -232,7 +233,7 @@ struct DataRemovalTests {
         let plan = try paths.preview {
           $0.path == paths.cache.path && defaults.bool(forKey: "containsSaved.cache")
         }
-        _ = try plan.remove(android: false, removeInstance: { _ in }, trash: { _ in }) { _ in
+        _ = try plan.remove(android: false, removeInstance: { _, _, _ in }, trash: { _ in }) { _ in
           try plan.clearPreferences(suite, defaults: defaults, main: suite)
         }
         #expect(try Data(contentsOf: photo) == Data("keep".utf8))
@@ -253,8 +254,10 @@ struct DataRemovalTests {
       do {
         _ = try plan.remove(android: true, checkInstance: { entry in
           checked.append(entry.folder)
-          try store.checkRemoval(entry, state: InstanceState(kind: checked.count == 2 ? .pending : .none))
-        }, removeInstance: { _ in Issue.record("Moved an instance") },
+          let state = InstanceState(kind: checked.count == 2 ? .pending : .none)
+          try store.checkRemoval(entry, state: state)
+          return state
+        }, removeInstance: { _, _, _ in Issue.record("Moved an instance") },
           trash: { _ in Issue.record("Moved a layout") }, clear: { _ in Issue.record("Cleared settings") })
         Issue.record("Did not offer to keep instances")
       } catch PlayerData.Removal.Review.keepInstances(let reason) {
@@ -273,13 +276,17 @@ struct DataRemovalTests {
       let plan = try paths.preview()
       let entry = try #require(plan.entries.first)
       #expect(plan.bytes(.android) == InstanceStorage.measure(entry, state: nil)?.total.allocated)
-      let left = try plan.remove(android: true, checkInstance: {
-        try store.checkRemoval($0, state: InstanceState(kind: .none))
-      }, removeInstance: { _ in Issue.record("Expected a dated folder") }, trash: { url in
-        #expect(url == folder)
-        #expect(store.entries().first?.record?.settings.isEmpty == true)
-        throw PlayerError("Trash unavailable")
-      }, clear: { _ in })
+      let suite = UUID().uuidString
+      let defaults = try #require(UserDefaults(suiteName: suite))
+      defer { defaults.removePersistentDomain(forName: suite) }
+      let left = try plan.remove(android: true, removeInstance: { entry, confirmed, manager in
+        try store.remove(entry, state: { InstanceState(kind: .none) }, confirmed: confirmed,
+          holding: manager, defaults: defaults) { url in
+          #expect(url == folder)
+          #expect(store.entries().first?.record?.settings.isEmpty == true)
+          throw PlayerError("Trash unavailable")
+        }
+      }, trash: { _ in Issue.record("Bypassed instance removal") }, clear: { _ in })
       #expect(left.contains { $0.contains("Trash unavailable") })
       #expect(store.entries().first?.record?.setting("localNetwork", as: Bool.self) == true)
     }
@@ -288,8 +295,12 @@ struct DataRemovalTests {
   @Test func reportKeepsTheLockAndCannotUnlinkAnotherHoldersFile() throws {
     try home { paths, _, _ in
       let plan = try paths.preview()
-      let held = try plan.confirm { try paths.preview() }
-      #expect(throws: PlayerError.self) { try SessionLock(support: paths.support) }
+      do {
+        let exclusive = try plan.confirm { try paths.preview() }
+        defer { withExtendedLifetime(exclusive) {} }
+        #expect(throws: PlayerError.self) { try SessionLock(support: paths.support, shared: true) }
+      }
+      let held = try SessionLock(support: paths.support, shared: true)
       let second = try SessionLock(support: paths.support, shared: true)
       withExtendedLifetime(second) {
         #expect(!plan.finishRemoval(manager: held).isEmpty)
@@ -305,11 +316,50 @@ struct DataRemovalTests {
         try write(paths.instances.appending(component: name).appending(component: "photo.png"))
       }
       let plan = try paths.preview()
-      #expect(plan.entries.count == 2 && plan.items.isEmpty)
-      _ = try plan.remove(android: false, removeInstance: { _ in }, trash: { _ in }, clear: { _ in })
-      for entry in plan.entries {
-        #expect(try files.contentsOfDirectory(atPath: entry.folder.path) == ["photo.png"])
+      #expect(plan.problems.count == 2 && plan.items.isEmpty)
+      let left = try plan.remove(android: true, removeInstance: { _, _, _ in Issue.record("Moved copy") },
+        trash: { _ in }, clear: { _ in })
+      #expect(left.count == 2)
+      for name in try files.contentsOfDirectory(atPath: paths.instances.path) {
+        let folder = paths.instances.appending(component: name)
+        #expect(try files.contentsOfDirectory(atPath: folder.path) == ["photo.png"])
       }
+    }
+  }
+
+  @Test func datedUpdatesNeedConsentForTheExactState() throws {
+    try home { paths, store, trash in
+      let record = try store.create(release: nil)
+      let folder = try #require(try store.setAside(store.directory(record.id)))
+      let plan = try paths.preview()
+      let pending = try InstanceState(line: InstanceStateTests.pending(attempts: 0))
+      let changed = try InstanceState(line: InstanceStateTests.pending(attempts: 1))
+      let suite = UUID().uuidString
+      let defaults = try #require(UserDefaults(suiteName: suite))
+      defer { defaults.removePersistentDomain(forName: suite) }
+      func remove(_ confirmed: [URL: InstanceState]) throws -> [String] {
+        try plan.remove(android: true, confirmed: confirmed, checkInstance: { entry in
+          try store.checkRemoval(entry, state: pending)
+          return pending
+        }, removeInstance: { entry, state, manager in
+          try store.remove(entry, state: { pending }, confirmed: state, holding: manager,
+            defaults: defaults) { url in
+            try files.moveItem(at: url, to: trash)
+            return trash
+          }
+        }, trash: { _ in Issue.record("Bypassed instance removal") }, clear: { _ in })
+      }
+      for consent in [[:], [folder: changed]] {
+        do {
+          _ = try remove(consent)
+          Issue.record("Moved both versions without confirming the current state")
+        } catch PlayerData.Removal.Review.waitingUpdates(let updates) {
+          #expect(updates == [folder: pending])
+        }
+        #expect(files.fileExists(atPath: folder.path))
+      }
+      #expect(try remove([folder: pending]).isEmpty)
+      #expect(files.fileExists(atPath: trash.path))
     }
   }
 
