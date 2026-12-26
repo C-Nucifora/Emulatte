@@ -1,18 +1,18 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: C-Nucifora <cgnucifora@proton.me>
-Date: Sat, 26 Dec 2026 11:27:07 +0000
+Date: Sat, 26 Dec 2026 12:43:45 +0000
 Subject: [PATCH] remove release folders through one gate with tickets
 
 ---
- engine/hvf/vmm/src/instance.rs                | 1049 ++++++++++++-----
+ engine/hvf/vmm/src/instance.rs                | 1063 ++++++++++++-----
  engine/hvf/vmm/src/instance/tests.rs          |  151 ++-
- engine/hvf/vmm/src/instance/tests/updates.rs  |   67 +-
- .../vmm/src/instance/tests/updates/between.rs |    6 +-
- .../vmm/src/instance/tests/updates/stale.rs   |  226 +++-
- 5 files changed, 1104 insertions(+), 395 deletions(-)
+ engine/hvf/vmm/src/instance/tests/updates.rs  |  129 +-
+ .../vmm/src/instance/tests/updates/between.rs |   19 +-
+ .../vmm/src/instance/tests/updates/stale.rs   |  267 ++++-
+ 5 files changed, 1206 insertions(+), 423 deletions(-)
 
 diff --git a/engine/hvf/vmm/src/instance.rs b/engine/hvf/vmm/src/instance.rs
-index daf89bf45efb3390f3c867337b62c7c48bb05ba3..68a037972fba1762756e403d29909b337c2a1643 100644
+index daf89bf45efb3390f3c867337b62c7c48bb05ba3..16d064d41434300eb79690c03dbfedac8ee17bd4 100644
 --- a/engine/hvf/vmm/src/instance.rs
 +++ b/engine/hvf/vmm/src/instance.rs
 @@ -4,16 +4,30 @@
@@ -777,7 +777,9 @@ index daf89bf45efb3390f3c867337b62c7c48bb05ba3..68a037972fba1762756e403d29909b33
 +        let granted = |folder: &Folder| -> io::Result<bool> {
 +            let named = instance.found(&name)?.is_some_and(|found| folder.is(&found).unwrap_or(false));
 +            Ok(named && stays() && matches!(permit(instance, &manifest, number, &name)?, Permit::Granted(now) if now.inode()? == folder.inode()?))
-+        };
+         };
+-        if left {
+-            return Ok(true);
 +        let folder = match permit(instance, &manifest, number, &name)? {
 +            Permit::Gone => continue,
 +            Permit::Other => return Ok(Gone::Left(format!("{name} is no folder"))),
@@ -793,9 +795,7 @@ index daf89bf45efb3390f3c867337b62c7c48bb05ba3..68a037972fba1762756e403d29909b33
 +                continue;
 +            }
 +            Permit::Granted(folder) => folder,
-         };
--        if left {
--            return Ok(true);
++        };
 +        // The ticket is on the disk for good before the first file goes.
 +        folder.sync()?;
 +        eprintln!("[vmm] removing {name}");
@@ -1107,7 +1107,19 @@ index daf89bf45efb3390f3c867337b62c7c48bb05ba3..68a037972fba1762756e403d29909b33
  }
  
  /// Takes an instance as it is: puts its own folder and the folder of each
-@@ -1497,35 +1923,60 @@ pub fn adopt(instance: &Path, boot: &Boot, check: Check) -> Result<String, Probl
+@@ -1487,8 +1913,9 @@ fn open(path: &Path, boot: &Boot) -> Result<(Folder, File, Manifest, Ready), Pro
+ /// It checks first what can be checked: that the manifest is one of this
+ /// engine's layouts and fits the folders that are there, that every disk is
+ /// whole, that the boot state is the instance's, and that the images of each
+-/// release are signed and are the release that the manifest says. A folder
+-/// that the manifest had given up is on no record afterwards, and stays.
++/// release are signed and are the release that the manifest says. Then every
++/// folder that the manifest names loses its ticket. A folder that the
++/// manifest had given up is on no record afterwards, and stays.
+ pub fn adopt(instance: &Path, boot: &Boot, check: Check) -> Result<String, Problem> {
+     let none = || Problem::Refused("none", "there is no instance in this folder".into());
+     let instance = match Folder::open(instance) {
+@@ -1497,35 +1924,69 @@ pub fn adopt(instance: &Path, boot: &Boot, check: Check) -> Result<String, Probl
          Err(e) => return Err(real_folder(e).into()),
      };
      instance.check_private()?;
@@ -1151,7 +1163,10 @@ index daf89bf45efb3390f3c867337b62c7c48bb05ba3..68a037972fba1762756e403d29909b33
          }
 -        inodes.insert(found.number, folder.inode()?);
 +        folders.push((found.number, folder));
-+    }
+     }
+-    manifest = Manifest { old: false, folder: Some(instance.inode()?), inodes, ..manifest };
+-    manifest.write(&instance)?;
+-    changed(instance, lock)
 +    // Nothing refuses it any more. Each folder that goes on record is used
 +    // from here on, so a ticket that is still in it is worth nothing, before
 +    // the record says so. If this ends in between, the instance is as it
@@ -1160,10 +1175,16 @@ index daf89bf45efb3390f3c867337b62c7c48bb05ba3..68a037972fba1762756e403d29909b33
 +    for (number, folder) in &folders {
 +        spend(folder)?;
 +        inodes.insert(*number, folder.inode()?);
-     }
--    manifest = Manifest { old: false, folder: Some(instance.inode()?), inodes, ..manifest };
--    manifest.write(&instance)?;
--    changed(instance, lock)
++    }
++    // Nor does a folder keep one that the manifest had given up. It is on no
++    // record afterwards, and no manifest from anywhere lets it go.
++    for (number, _, _) in manifest.going() {
++        for name in names_of(&manifest, number) {
++            if let Ok(Some(folder)) = instance.sub(&name) {
++                spend(&folder)?;
++            }
++        }
++    }
 +    manifest = Manifest { old: false, folder: Some(instance.inode()?), inodes, tickets: BTreeMap::new(), unused: None, ..manifest };
 +    manifest.write(instance)?;
 +    Ok(tidy(instance)?)
@@ -1179,7 +1200,7 @@ index daf89bf45efb3390f3c867337b62c7c48bb05ba3..68a037972fba1762756e403d29909b33
      instance.0.unlock()?;
      Ok(told(&instance)?)
  }
-@@ -1534,44 +1985,72 @@ fn changed(instance: Folder, lock: File) -> Result<String, Problem> {
+@@ -1534,44 +1995,72 @@ fn changed(instance: Folder, lock: File) -> Result<String, Problem> {
  /// Gives the new state of the instance.
  pub fn update(update: &Update) -> Result<String, Problem> {
      let (instance, lock, manifest, ready) = open(update.instance, &update.boot)?;
@@ -1283,7 +1304,7 @@ index daf89bf45efb3390f3c867337b62c7c48bb05ba3..68a037972fba1762756e403d29909b33
  }
  
  /// Makes the release from before the update the current one again, and throws
-@@ -1585,6 +2064,17 @@ pub fn revert(instance: &Path, boot: &Boot, check: Check, if_unstarted: Option<u
+@@ -1585,6 +2074,17 @@ pub fn revert(instance: &Path, boot: &Boot, check: Check, if_unstarted: Option<u
          Problem::Io(e) if if_unstarted.is_some() => not_unused(e.to_string()),
          other => other,
      })?;
@@ -1301,7 +1322,7 @@ index daf89bf45efb3390f3c867337b62c7c48bb05ba3..68a037972fba1762756e403d29909b33
      let Some(Waiting { previous, .. }) = ready.waiting.clone() else {
          return Err(Problem::Update("not-pending", "nothing to go back from".into()));
      };
-@@ -1595,8 +2085,8 @@ pub fn revert(instance: &Path, boot: &Boot, check: Check, if_unstarted: Option<u
+@@ -1595,8 +2095,8 @@ pub fn revert(instance: &Path, boot: &Boot, check: Check, if_unstarted: Option<u
          Problem::Refused("replaced", why) if if_unstarted.is_some() => not_unused(why),
          other => other,
      };
@@ -1312,7 +1333,7 @@ index daf89bf45efb3390f3c867337b62c7c48bb05ba3..68a037972fba1762756e403d29909b33
      // The lock keeps every engine from starting them after this.
      if let Some(number) = if_unstarted {
          if ready.current.number != number {
-@@ -1610,14 +2100,11 @@ pub fn revert(instance: &Path, boot: &Boot, check: Check, if_unstarted: Option<u
+@@ -1610,14 +2110,11 @@ pub fn revert(instance: &Path, boot: &Boot, check: Check, if_unstarted: Option<u
      if found.vbmeta != previous.vbmeta {
          return Err(another_release());
      }
@@ -1331,7 +1352,7 @@ index daf89bf45efb3390f3c867337b62c7c48bb05ba3..68a037972fba1762756e403d29909b33
          return Err(not_unused("Android may have run from these disks. Ask before going back".into()));
      }
      for (number, folder) in [(ready.current.number, &now), (previous.number, &before)] {
-@@ -1625,19 +2112,21 @@ pub fn revert(instance: &Path, boot: &Boot, check: Check, if_unstarted: Option<u
+@@ -1625,19 +2122,21 @@ pub fn revert(instance: &Path, boot: &Boot, check: Check, if_unstarted: Option<u
              return Err(guarded(replaced(number)));
          }
      }
@@ -1363,7 +1384,7 @@ index daf89bf45efb3390f3c867337b62c7c48bb05ba3..68a037972fba1762756e403d29909b33
  }
  
  fn another_release() -> Problem {
-@@ -1767,8 +2256,8 @@ fn checked_as(instance: &Folder, taking: bool) -> Result<Manifest, Problem> {
+@@ -1767,8 +2266,8 @@ fn checked_as(instance: &Folder, taking: bool) -> Result<Manifest, Problem> {
          Look::Damaged("no-manifest") => refused("damaged", "instance.manifest is missing. Put it back, or restore the whole folder"),
          Look::Damaged("manifest") => refused("damaged", "instance.manifest is unreadable. Restore the whole folder"),
          Look::Damaged("disks") => refused("damaged", "a disk is missing or has another size. Restore the whole folder"),
@@ -1374,7 +1395,7 @@ index daf89bf45efb3390f3c867337b62c7c48bb05ba3..68a037972fba1762756e403d29909b33
          Look::Damaged(_) => refused("damaged", "there are disks that instance.manifest does not know. Restore the whole folder"),
      }
  }
-@@ -1787,84 +2276,30 @@ fn same_boot_state(manifest: &Manifest, is: &Boot) -> Result<(), Problem> {
+@@ -1787,84 +2286,30 @@ fn same_boot_state(manifest: &Manifest, is: &Boot) -> Result<(), Problem> {
      Err(Problem::BootState(format!("its disks were made {how}. Start it with the engine and image it was made with, or make a new instance")))
  }
  
@@ -1476,7 +1497,7 @@ index daf89bf45efb3390f3c867337b62c7c48bb05ba3..68a037972fba1762756e403d29909b33
      }
      step();
      instance.sync()?;
-@@ -1872,20 +2307,62 @@ fn clear_while(instance: &Folder, manifest: Manifest, guard: Option<&dyn Fn() ->
+@@ -1872,20 +2317,62 @@ fn clear_while(instance: &Folder, manifest: Manifest, guard: Option<&dyn Fn() ->
      Ok(left)
  }
  
@@ -1545,7 +1566,7 @@ index daf89bf45efb3390f3c867337b62c7c48bb05ba3..68a037972fba1762756e403d29909b33
      for name in IMAGES {
          eprintln!("[vmm] preparing {name}");
          copy(images, &folder, name)?;
-@@ -1920,8 +2397,14 @@ fn make(instance: &Folder, images: &Images, request: &Request, manifest: &mut Ma
+@@ -1920,8 +2407,14 @@ fn make(instance: &Folder, images: &Images, request: &Request, manifest: &mut Ma
      let found = (request.check)(&folder, &Indexes::new())?;
      let current = Release { number, label: request.label.into(), vbmeta: found.vbmeta, facts: found.facts };
      let ready = Ready { current, waiting: None, boot: request.boot.clone(), sizes, rollback: found.rollback };
@@ -1883,7 +1904,7 @@ index 3e4c1d720c55af9032801f3a9f823dc6e6f2513a..e9c64098a89af722754032f1907cce9b
          });
          let mut seen = std::collections::BTreeSet::new();
 diff --git a/engine/hvf/vmm/src/instance/tests/updates.rs b/engine/hvf/vmm/src/instance/tests/updates.rs
-index 51be42461a0ce67ea6f748752e25e0fa1e11a7a8..9ef26035099bc3769b1b9b42ee4af22395ffc635 100644
+index 51be42461a0ce67ea6f748752e25e0fa1e11a7a8..5bc6ed1c6acbebcaededc038c5991189a4419160 100644
 --- a/engine/hvf/vmm/src/instance/tests/updates.rs
 +++ b/engine/hvf/vmm/src/instance/tests/updates.rs
 @@ -53,8 +53,9 @@ impl Place {
@@ -1984,7 +2005,52 @@ index 51be42461a0ce67ea6f748752e25e0fa1e11a7a8..9ef26035099bc3769b1b9b42ee4af223
              let found = fs::symlink_metadata(&path).unwrap();
              let holds = if found.is_dir() {
                  list(root, &path, all);
-@@ -986,7 +993,7 @@ fn whatever_takes_the_folders_place_is_never_touched() {
+@@ -901,6 +908,27 @@ fn contents(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+     all
+ }
+ 
++/// The same with the ticket: every name that is there. For whatever must
++/// leave a ticket as it is, too.
++fn all_of(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
++    let mut all = contents(root);
++    if let Ok(ticket) = fs::read(root.join(TICKET)) {
++        all.insert(TICKET.into(), ticket);
++    }
++    all
++}
++
++/// A folder's ticket: none, an empty one that is spent, or its value.
++fn ticket(root: &Path) -> Option<String> {
++    fs::read_to_string(root.join(TICKET)).ok().map(|text| text.trim_end().to_string())
++}
++
++/// The ticket that the manifest names for a folder that it gives up.
++fn listed(instance: &Path, number: u32) -> Option<String> {
++    let text = fs::read_to_string(instance.join(MANIFEST)).ok()?;
++    Manifest::parse(&text).ok().flatten()?.tickets.get(&number).cloned()
++}
++
+ /// What can happen to an instance's folder while an engine or an update
+ /// works in it. Its locks allow both.
+ #[derive(Clone, Copy, Debug)]
+@@ -942,14 +970,14 @@ fn swapped<H>(name: &str, from: &dyn Fn() -> Place, hold: impl Fn(&Place) -> H,
+         let mut changes = 0;
+         loop {
+             let (place, other) = (from(), copied(&another, "swap-other"));
+-            let before = contents(&other.instance);
++            let before = all_of(&other.instance);
+             let held = hold(&place);
+             let ((), swapped) = meanwhile(changes, kind.swap(&place, &other), || work(&place, held));
+             if !swapped {
+                 break;
+             }
+             let why = format!("{name}, {kind:?}, before change {changes}");
+-            assert_eq!(contents(kind.other(&place, &other)), before, "{why}");
++            assert_eq!(all_of(kind.other(&place, &other)), before, "{why}");
+             let aside = Place { instance: place.root.join("aside"), images: place.images.clone(), root: place.root.clone() };
+             assert!(aside.state().starts_with(state), "{why}: {}", aside.state());
+             assert_eq!(aside.folders(), folders, "{why}");
+@@ -986,7 +1014,7 @@ fn whatever_takes_the_folders_place_is_never_touched() {
      let back = |place: &Place, ()| line(revert(&place.instance, &green(), &check, None), "state=confirmed current=1 ");
      swapped("go back", &running, |_| (), back, "state=confirmed current=1 ", &[1]);
      swapped("go back unasked", &waiting, |_| (), |place, ()| place.revert_unused(2).unwrap(), "state=confirmed current=1 ", &[1]);
@@ -1993,7 +2059,25 @@ index 51be42461a0ce67ea6f748752e25e0fa1e11a7a8..9ef26035099bc3769b1b9b42ee4af223
      swapped("first start", &fresh, |place| _ = place.release(&FIRST), first, "state=confirmed current=1 ", &[1]);
  }
  
-@@ -1020,7 +1027,7 @@ fn a_link_in_place_of_disks_is_never_followed() {
+@@ -995,7 +1023,7 @@ fn whatever_takes_the_folders_place_is_never_touched() {
+ fn a_swap_while_an_update_is_verified_changes_only_the_folder_it_holds() {
+     for kind in [Swap::Folder, Swap::Link] {
+         let (place, other) = (Place::installed("verify"), Place::installed("verify-other"));
+-        let before = contents(&other.instance);
++        let before = all_of(&other.instance);
+         let swap = std::cell::Cell::new(Some(kind.swap(&place, &other)));
+         let verify = |images: &Folder, stored: &Indexes| {
+             if let Some(swap) = swap.take() {
+@@ -1006,7 +1034,7 @@ fn a_swap_while_an_update_is_verified_changes_only_the_folder_it_holds() {
+         let images = place.release(&SECOND);
+         let done = update(&Update { instance: &place.instance, images, label: "second", boot: green(), check: &verify });
+         assert!(done.unwrap().starts_with("state=pending attempts=0 started=no current=2 "), "{kind:?}");
+-        assert_eq!(contents(kind.other(&place, &other)), before, "{kind:?}");
++        assert_eq!(all_of(kind.other(&place, &other)), before, "{kind:?}");
+     }
+ }
+ 
+@@ -1020,7 +1048,7 @@ fn a_link_in_place_of_disks_is_never_followed() {
      drop(base.run("written by 2"));
      // The start may meet the link too. Then it is refused, and that is that.
      let confirm: Work = |place| {
@@ -2002,16 +2086,32 @@ index 51be42461a0ce67ea6f748752e25e0fa1e11a7a8..9ef26035099bc3769b1b9b42ee4af223
          engine.begin(Indexes::new()).is_ok() && engine.confirm(2, true).is_ok()
      };
      let back: Work = |place| place.revert().is_ok();
-@@ -1048,7 +1055,7 @@ fn a_link_in_place_of_disks_is_never_followed() {
-             assert_eq!(contents(&elsewhere), theirs, "{name} {at}: what the link leads to");
+@@ -1033,7 +1061,7 @@ fn a_link_in_place_of_disks_is_never_followed() {
+             for entry in fs::read_dir(&disks).unwrap() {
+                 fs::write(elsewhere.join(entry.unwrap().file_name()), b"theirs").unwrap();
+             }
+-            let theirs = contents(&elsewhere);
++            let theirs = all_of(&elsewhere);
+             let (link, leads_to) = (disks.clone(), elsewhere.clone());
+             let other = move || {
+                 // Towards the end the engine has removed the folder itself.
+@@ -1045,12 +1073,12 @@ fn a_link_in_place_of_disks_is_never_followed() {
+                 assert!(at >= 20, "{name}: {at} changes, so the link came in the middle of the cleanup too");
+                 break;
+             }
+-            assert_eq!(contents(&elsewhere), theirs, "{name} {at}: what the link leads to");
++            assert_eq!(all_of(&elsewhere), theirs, "{name} {at}: what the link leads to");
              assert!(fs::symlink_metadata(&disks).unwrap().is_symlink(), "{name} {at}: the link stays too");
              // Nor does the next start go through it, or `state`.
 -            let _ = prepare(&Request { boot: green(), check: &check, ..place.request() });
 +            let _ = started(&Request { boot: green(), check: &check, ..place.request() });
              let _ = place.state();
-             assert_eq!(contents(&elsewhere), theirs, "{name} {at}: after another start");
+-            assert_eq!(contents(&elsewhere), theirs, "{name} {at}: after another start");
++            assert_eq!(all_of(&elsewhere), theirs, "{name} {at}: after another start");
          }
-@@ -1105,7 +1112,7 @@ fn nothing_goes_before_a_sync_has_worked() {
+     }
+ }
+@@ -1105,7 +1133,7 @@ fn nothing_goes_before_a_sync_has_worked() {
      // one needs the old disks. So they stay, for this engine and the next.
      assert_eq!((place.folders(), place.data(1)), (vec![1, 2], "written by 1".into()));
      drop(instance);
@@ -2020,7 +2120,7 @@ index 51be42461a0ce67ea6f748752e25e0fa1e11a7a8..9ef26035099bc3769b1b9b42ee4af223
      assert_eq!((place.folders(), place.data(1)), (vec![1, 2], "written by 1".into()));
      SYNC_FAILS.set(false);
      drop(place.hold());
-@@ -1146,7 +1153,7 @@ fn whatever_is_in_the_lock_files_place_the_folder_says_who_holds_it() {
+@@ -1146,7 +1174,7 @@ fn whatever_is_in_the_lock_files_place_the_folder_says_who_holds_it() {
      let lock = place.instance.join("vm.lock");
      let (instance, request) = (place.instance.clone(), move |instance: &Path, images: &Path| {
          let (instance, images) = (instance.to_path_buf(), images.to_path_buf());
@@ -2029,16 +2129,40 @@ index 51be42461a0ce67ea6f748752e25e0fa1e11a7a8..9ef26035099bc3769b1b9b42ee4af223
      });
      let says = move || promptly({
          let instance = instance.clone();
-@@ -1327,7 +1334,7 @@ fn a_confirm_gives_up_only_the_folders_it_opened() {
+@@ -1289,7 +1317,7 @@ fn others_disks(place: &Place, like: u32) -> (PathBuf, BTreeMap<PathBuf, Vec<u8>
+         fs::copy(entry.path(), theirs.join(entry.file_name())).unwrap();
+     }
+     fs::write(theirs.join("userdata.img"), format!("{:4096}", "theirs")).unwrap();
+-    let holds = contents(&theirs);
++    let holds = all_of(&theirs);
+     (theirs, holds)
+ }
+ 
+@@ -1317,19 +1345,19 @@ fn a_confirm_gives_up_only_the_folders_it_opened() {
+         let place = copied(&base, "opened-at");
+         let engine = place.run("written by 2");
+         change(&place);
+-        let before = contents(&place.root);
++        let before = all_of(&place.root);
+         let refused = engine.confirm(2, true).unwrap_err();
+         assert!(refused.starts_with("replaced: ") && refused.contains(word), "{name}: {refused}");
+         assert!(engine.is_pending(), "{name}");
+-        assert_eq!(contents(&place.root), before, "{name}: nothing is removed, renamed or written");
++        assert_eq!(all_of(&place.root), before, "{name}: nothing is removed, renamed or written");
+         // The engine still has the data that Android wrote.
+         assert_eq!(String::from_utf8(engine.disks().read("userdata.img").unwrap()).unwrap().trim_end(), "written by 2", "{name}");
          drop(engine);
          // Nor does anybody else take such an instance for a good one.
          assert_ne!(place.says("state"), "confirmed", "{name}: {}", place.state());
 -        assert!(prepare(&Request { boot: green(), check: &check, ..place.request() }).is_err(), "{name}");
 +        assert!(started(&Request { boot: green(), check: &check, ..place.request() }).is_err(), "{name}");
          assert!(place.revert().is_err() && place.revert_unused(2).is_err(), "{name}");
-         assert_eq!(contents(&place.root), before, "{name}: nor by a start or a going back");
+-        assert_eq!(contents(&place.root), before, "{name}: nor by a start or a going back");
++        assert_eq!(all_of(&place.root), before, "{name}: nor by a start or a going back");
      }
-@@ -1351,9 +1358,9 @@ fn only_the_folder_on_record_is_given_up() {
+ }
+ 
+@@ -1351,11 +1379,11 @@ fn only_the_folder_on_record_is_given_up() {
      let place = copied(&base, "record-back");
      drop(place.hold());
      let theirs = replace(&place, 2);
@@ -2048,18 +2172,34 @@ index 51be42461a0ce67ea6f748752e25e0fa1e11a7a8..9ef26035099bc3769b1b9b42ee4af223
 -    assert_eq!(word(prepare(&Request { boot: green(), check: &check, ..place.request() }).map(drop)), "replaced");
 +    assert_eq!(word(started(&Request { boot: green(), check: &check, ..place.request() }).map(drop)), "replaced");
      assert_eq!(word(place.update_to(&SECOND)), "replaced");
-     assert_eq!(contents(&folder(&place.instance, 2)), theirs);
+-    assert_eq!(contents(&folder(&place.instance, 2)), theirs);
++    assert_eq!(all_of(&folder(&place.instance, 2)), theirs);
      // In the middle of one, right before each change that it makes. What it
-@@ -1393,7 +1400,7 @@ fn only_the_folder_on_record_is_given_up() {
+     // has open is the folder that it looked at, and that is all it empties.
+     for unused in [false, true] {
+@@ -1382,7 +1410,7 @@ fn only_the_folder_on_record_is_given_up() {
+                         fs::write(theirs.join("userdata.img"), format!("{:4096}", "theirs")).unwrap();
+                         fs::write(theirs.join(STARTED), b"").unwrap();
+                         fs::rename(&theirs, folder(&instance, 2)).unwrap();
+-                        *held.borrow_mut() = Some(contents(&folder(&instance, 2)));
++                        *held.borrow_mut() = Some(all_of(&folder(&instance, 2)));
+                     }
+                 }
+             };
+@@ -1392,9 +1420,9 @@ fn only_the_folder_on_record_is_given_up() {
+                 break;
              }
              if let Some(theirs) = held.take() {
-                 assert_eq!(contents(&folder(&place.instance, 2)), theirs, "{unused} {at}: what took the folder's place");
+-                assert_eq!(contents(&folder(&place.instance, 2)), theirs, "{unused} {at}: what took the folder's place");
 -                let _ = prepare(&Request { boot: green(), check: &check, ..place.request() });
+-                assert_eq!(contents(&folder(&place.instance, 2)), theirs, "{unused} {at}: after another start");
++                assert_eq!(all_of(&folder(&place.instance, 2)), theirs, "{unused} {at}: what took the folder's place");
 +                let _ = started(&Request { boot: green(), check: &check, ..place.request() });
-                 assert_eq!(contents(&folder(&place.instance, 2)), theirs, "{unused} {at}: after another start");
++                assert_eq!(all_of(&folder(&place.instance, 2)), theirs, "{unused} {at}: after another start");
              }
          }
-@@ -1409,8 +1416,8 @@ fn only_the_folder_on_record_is_given_up() {
+     }
+@@ -1409,10 +1437,10 @@ fn only_the_folder_on_record_is_given_up() {
      let theirs = replace(&place, 1);
      // The folder stays, and nothing starts or changes until somebody has
      // looked at it.
@@ -2068,9 +2208,12 @@ index 51be42461a0ce67ea6f748752e25e0fa1e11a7a8..9ef26035099bc3769b1b9b42ee4af223
 +    assert_eq!(place.state(), "state=damaged reason=leftover-disks leftover=disks-1");
 +    assert_eq!(word(started(&Request { boot: green(), check: &check, ..place.request() }).map(drop)), "leftover");
      assert_eq!((word(place.update_to(&SECOND)), word(place.revert())), ("leftover", "leftover"));
-     assert_eq!(contents(&folder(&place.instance, 1)), theirs);
+-    assert_eq!(contents(&folder(&place.instance, 1)), theirs);
++    assert_eq!(all_of(&folder(&place.instance, 1)), theirs);
      // Somebody moves it away, and that is the end of it.
-@@ -1425,7 +1432,7 @@ fn only_the_folder_on_record_is_given_up() {
+     fs::rename(folder(&place.instance, 1), place.root.join("looked-at")).unwrap();
+     drop(place.hold());
+@@ -1425,7 +1453,7 @@ fn only_the_folder_on_record_is_given_up() {
  #[test]
  fn a_folder_that_the_engine_did_not_make_stays() {
      type Work = fn(&Place) -> bool;
@@ -2079,20 +2222,32 @@ index 51be42461a0ce67ea6f748752e25e0fa1e11a7a8..9ef26035099bc3769b1b9b42ee4af223
      let update: Work = |place| place.update_to(&SECOND).is_ok();
      let installed = Place::installed("made");
      for (name, work, number) in [("first start", first, 1), ("update", update, 2)] {
-@@ -1452,10 +1459,10 @@ fn a_folder_that_the_engine_did_not_make_stays() {
+@@ -1444,19 +1472,19 @@ fn a_folder_that_the_engine_did_not_make_stays() {
+                 move || {
+                     if fs::DirBuilder::new().mode(0o700).create(&theirs).is_ok() {
+                         fs::write(theirs.join("userdata.img"), format!("{:4096}", "theirs")).unwrap();
+-                        *held.borrow_mut() = Some(contents(&theirs));
++                        *held.borrow_mut() = Some(all_of(&theirs));
+                     }
+                 }
+             };
+             let (done, swapped) = meanwhile(at, other, || work(&place));
              let Some(theirs) = held.take() else { continue };
              assert!(swapped && !done, "{name} {at}: the name was taken, so nothing is made");
-             assert_eq!(contents(&folder(&place.instance, number)), theirs, "{name} {at}");
+-            assert_eq!(contents(&folder(&place.instance, number)), theirs, "{name} {at}");
 -            assert_eq!(place.state(), "state=damaged reason=leftover-disks", "{name} {at}");
++            assert_eq!(all_of(&folder(&place.instance, number)), theirs, "{name} {at}");
 +            assert_eq!(place.state(), format!("state=damaged reason=leftover-disks leftover=disks-{number}"), "{name} {at}");
              // The next try leaves it too, and says why it goes no further.
              assert!(!work(&place), "{name} {at}");
 -            assert_eq!(word(prepare(&Request { boot: green(), check: &check, ..place.request() }).map(drop)), "leftover", "{name} {at}");
+-            assert_eq!(contents(&folder(&place.instance, number)), theirs, "{name} {at}: after another try");
 +            assert_eq!(word(started(&Request { boot: green(), check: &check, ..place.request() }).map(drop)), "leftover", "{name} {at}");
-             assert_eq!(contents(&folder(&place.instance, number)), theirs, "{name} {at}: after another try");
++            assert_eq!(all_of(&folder(&place.instance, number)), theirs, "{name} {at}: after another try");
              // Somebody moves it out, and the instance is what it was.
              fs::rename(folder(&place.instance, number), place.root.join("looked-at")).unwrap();
-@@ -1480,8 +1487,8 @@ fn an_instance_is_taken_as_it_is_only_when_somebody_asks() {
+             assert_eq!(place.says("state"), if number == 1 { "none" } else { "confirmed" }, "{name} {at}");
+@@ -1480,8 +1508,8 @@ fn an_instance_is_taken_as_it_is_only_when_somebody_asks() {
      };
      let refused = |place: &Place| {
          let before = place.everything();
@@ -2103,18 +2258,21 @@ index 51be42461a0ce67ea6f748752e25e0fa1e11a7a8..9ef26035099bc3769b1b9b42ee4af223
          assert_eq!((word(place.update_to(&SECOND)), word(place.revert()), word(place.revert_unused(2))), ("replaced", "replaced", "not-unused"));
          assert_eq!(place.everything(), before, "nothing is removed, emptied or written");
      };
-@@ -1541,8 +1548,8 @@ fn an_instance_is_taken_as_it_is_only_when_somebody_asks() {
+@@ -1541,8 +1569,11 @@ fn an_instance_is_taken_as_it_is_only_when_somebody_asks() {
      SYNC_FAILS.set(false);
      drop(engine);
      let restored = duplicate(&place, "layout-restored");
 -    assert_eq!(restored.state(), "state=damaged reason=replaced-disks");
 -    assert_eq!(adopt(&restored.instance, &green(), &check).unwrap(), "state=damaged reason=leftover-disks");
 +    assert_eq!(restored.state(), "state=damaged reason=replaced-disks current=2");
++    assert!(listed(&restored.instance, 1).is_some() && ticket(&folder(&restored.instance, 1)) == listed(&restored.instance, 1));
 +    assert_eq!(adopt(&restored.instance, &green(), &check).unwrap(), "state=damaged reason=leftover-disks leftover=disks-1");
++    // No folder of an instance that is taken keeps a ticket, also not one that it had given up.
++    assert_eq!([1, 2].map(|number| ticket(&folder(&restored.instance, number))), [Some(String::new()), Some(String::new())]);
      assert_eq!((restored.folders(), restored.data(1)), (vec![1, 2], "written by 1".into()));
  }
  
-@@ -1556,7 +1563,7 @@ fn a_path_names_a_folder_by_its_last_name_alone() {
+@@ -1556,7 +1587,7 @@ fn a_path_names_a_folder_by_its_last_name_alone() {
      for written in ["link", "link/", "link/.", "link//", "link/./"] {
          let path = place.root.join(written);
          assert!(Folder::open(&path).is_err() && state(&path).is_err(), "{written}");
@@ -2124,19 +2282,55 @@ index 51be42461a0ce67ea6f748752e25e0fa1e11a7a8..9ef26035099bc3769b1b9b42ee4af223
      for written in ["instance", "instance/", "instance/.", "link/../instance"] {
          assert!(state(&place.root.join(written)).unwrap().starts_with("state=confirmed "), "{written}");
 diff --git a/engine/hvf/vmm/src/instance/tests/updates/between.rs b/engine/hvf/vmm/src/instance/tests/updates/between.rs
-index d3e8e5b45ec2a081d4b659d1df673301b1a55a3a..17370fe713bfd523c9864006a8b299a44dd64008 100644
+index d3e8e5b45ec2a081d4b659d1df673301b1a55a3a..d572b5f26ddfa713ed5094acd902e15858d6dd24 100644
 --- a/engine/hvf/vmm/src/instance/tests/updates/between.rs
 +++ b/engine/hvf/vmm/src/instance/tests/updates/between.rs
-@@ -31,7 +31,7 @@ fn partly_restored(name: &str, layout: u32) -> (Place, PathBuf, BTreeMap<PathBuf
+@@ -24,20 +24,20 @@ fn partly_restored(name: &str, layout: u32) -> (Place, PathBuf, BTreeMap<PathBuf
+     fs::write(restored.join(MANIFEST), manifest).unwrap();
+     fs::rename(folder(&place.instance, 2), folder(&restored, 2)).unwrap();
+     fs::rename(folder(&donor.instance, 1), folder(&restored, 1)).unwrap();
+-    let theirs = contents(&folder(&restored, 1));
++    let theirs = all_of(&folder(&restored, 1));
+     (place, restored, theirs)
+ }
+ 
  fn confirmed_as_found(name: &str, layout: u32) {
      let (place, restored, theirs) = partly_restored(name, layout);
-     let before = contents(&restored);
+-    let before = contents(&restored);
 -    let confirmed = match prepare(&Request { instance: &restored, boot: green(), check: &check, ..place.request() }) {
++    let before = all_of(&restored);
 +    let confirmed = match started(&Request { instance: &restored, boot: green(), check: &check, ..place.request() }) {
          Ok(engine) => engine.begin(check(engine.disks(), &Indexes::new()).unwrap().rollback).is_ok() && engine.confirm(2, true).is_ok(),
          Err(_) => false,
      };
-@@ -130,12 +130,12 @@ fn a_folder_on_nobodys_record_goes_only_while_it_is_empty() {
+     let gone_back = revert(&restored, &green(), &check, None).is_ok();
+     assert_eq!(
+-        (confirmed, gone_back, contents(&folder(&restored, 1)) == theirs, contents(&restored) == before),
++        (confirmed, gone_back, all_of(&folder(&restored, 1)) == theirs, all_of(&restored) == before),
+         (false, false, true, true),
+         "confirmed, gone back, the donor's copy intact, nothing changed"
+     );
+@@ -112,14 +112,17 @@ fn nothing_goes_once_the_release_that_stays_has_moved() {
+             }
+             let engine = (name == "confirm").then(|| place.begin());
+             let (kept, other, away) = (folder(&place.instance, stays), folder(&place.instance, 3 - stays), place.root.join("away"));
+-            let (staying, going) = (contents(&kept), contents(&other));
++            // The folder that goes can get its ticket on the way, so that is looked at apart.
++            let (staying, going, was) = (all_of(&kept), contents(&other), ticket(&other));
+             let moved = away.clone();
+             let (_, reached) = meanwhile(at, move || fs::rename(kept, moved).unwrap(), || work(&place, engine));
+             assert_eq!(
+-                (reached, other.is_dir() && contents(&other) == going, away.is_dir() && contents(&away) == staying),
++                (reached, other.is_dir() && contents(&other) == going, away.is_dir() && all_of(&away) == staying),
+                 (true, true, true),
+                 "{name}, before change {at}: the other release and the one that moved"
+             );
++            let now = ticket(&other);
++            assert!(now == was || now.is_some() && now == listed(&place.instance, 3 - stays), "{name}, before change {at}: the ticket it had, or the one that the manifest names: {now:?}");
+         }
+     }
+ }
+@@ -130,12 +133,12 @@ fn a_folder_on_nobodys_record_goes_only_while_it_is_empty() {
      let place = Place::installed("unrecorded");
      // As after a start that ended between naming a folder and making it.
      let manifest = Manifest::parse(&place.manifest()).unwrap().unwrap();
@@ -2152,7 +2346,7 @@ index d3e8e5b45ec2a081d4b659d1df673301b1a55a3a..17370fe713bfd523c9864006a8b299a4
      assert_eq!(fs::read(new.join("userdata.img")).ok(), Some(b"arrived".to_vec()));
  }
 diff --git a/engine/hvf/vmm/src/instance/tests/updates/stale.rs b/engine/hvf/vmm/src/instance/tests/updates/stale.rs
-index fb2524a3b8e76c7c36219c799e20080df29b36d1..e20adf613147d9f0e300b44fc167f4c1a8bc5067 100644
+index fb2524a3b8e76c7c36219c799e20080df29b36d1..33e67d5dafdd91d456b75a8c5f37e51b211db7da 100644
 --- a/engine/hvf/vmm/src/instance/tests/updates/stale.rs
 +++ b/engine/hvf/vmm/src/instance/tests/updates/stale.rs
 @@ -8,8 +8,8 @@ fn request(place: &Place) -> Request<'_> {
@@ -2225,25 +2419,28 @@ index fb2524a3b8e76c7c36219c799e20080df29b36d1..e20adf613147d9f0e300b44fc167f4c1
      let _ = place.update_to(&SECOND);
      assert_eq!(kept(&place, 1), "written elsewhere");
  }
-@@ -66,7 +83,7 @@ fn a_confirm_that_was_cut_off_does_not_remove_what_was_written_since() {
+@@ -66,8 +83,8 @@ fn a_confirm_that_was_cut_off_does_not_remove_what_was_written_since() {
  fn a_first_installation_that_was_cut_off_is_not_cleared_in_another_folder() {
      let place = Place::new("stale-first");
      place.release(&FIRST);
 -    assert!(crash(12, || prepare(&request(&place)).map(drop)).is_none());
+-    let unfinished = contents(&folder(&place.instance, 1));
 +    assert!(crash(12, || started(&request(&place)).map(drop)).is_none());
-     let unfinished = contents(&folder(&place.instance, 1));
++    let unfinished = all_of(&folder(&place.instance, 1));
      assert!(place.manifest().contains("making 1") && !unfinished.is_empty());
      // Somebody moves what is there into a folder of another instance.
-@@ -75,7 +92,7 @@ fn a_first_installation_that_was_cut_off_is_not_cleared_in_another_folder() {
+     let other = Place { instance: place.root.join("other"), images: place.images.clone(), root: place.root.join("nothing") };
+@@ -75,19 +92,20 @@ fn a_first_installation_that_was_cut_off_is_not_cleared_in_another_folder() {
      fs::write(other.instance.join(MANIFEST), place.manifest()).unwrap();
      fs::rename(folder(&place.instance, 1), folder(&other.instance, 1)).unwrap();
      let said = other.state();
 -    let started = prepare(&request(&other)).is_ok();
 +    let started = started(&request(&other)).is_ok();
      assert_eq!(
-         (said.starts_with("state=none"), started, folder(&other.instance, 1).is_dir() && contents(&folder(&other.instance, 1)) == unfinished, folder(&other.instance, 2).exists()),
+-        (said.starts_with("state=none"), started, folder(&other.instance, 1).is_dir() && contents(&folder(&other.instance, 1)) == unfinished, folder(&other.instance, 2).exists()),
++        (said.starts_with("state=none"), started, folder(&other.instance, 1).is_dir() && all_of(&folder(&other.instance, 1)) == unfinished, folder(&other.instance, 2).exists()),
          (false, false, true, false),
-@@ -83,11 +100,12 @@ fn a_first_installation_that_was_cut_off_is_not_cleared_in_another_folder() {
+         "said none, started, the unfinished folder intact, a new one made: {said}"
      );
  }
  
@@ -2348,12 +2545,12 @@ index fb2524a3b8e76c7c36219c799e20080df29b36d1..e20adf613147d9f0e300b44fc167f4c1
 +        }
 +        fs::rename(&made, place.root.join("made")).unwrap();
 +        fs::rename(&copy, &made).unwrap();
-+        let before = contents(&made);
++        let before = all_of(&made);
 +        let state = place.state();
 +        // An empty folder is nobody's loss, and the engine may say nothing.
 +        assert_eq!(state.starts_with("state=damaged"), fs::read_dir(&made).unwrap().count() > 0, "{at}: {state}");
 +        let _ = started(&request(&place));
-+        assert!(before.is_empty() || contents(&made) == before, "{at}: a start took something out of the copy");
++        assert!(before.is_empty() || all_of(&made) == before, "{at}: a start took something out of the copy");
 +    }
  }
  
@@ -2367,7 +2564,7 @@ index fb2524a3b8e76c7c36219c799e20080df29b36d1..e20adf613147d9f0e300b44fc167f4c1
      // The installation goes on: its engine holds the instance.
      let installing = lock(&opened(&place.instance)).ok().unwrap();
      assert_eq!(word(adopt(&place.instance, &green(), &check)), "busy");
-@@ -179,8 +266,105 @@ fn a_folder_that_moves_while_it_is_emptied_keeps_what_is_left() {
+@@ -179,8 +266,142 @@ fn a_folder_that_moves_while_it_is_emptied_keeps_what_is_left() {
      let (old, away) = (folder(&place.instance, 1), place.root.join("away"));
      let all = contents(&old);
      let moved = away.clone();
@@ -2382,7 +2579,9 @@ index fb2524a3b8e76c7c36219c799e20080df29b36d1..e20adf613147d9f0e300b44fc167f4c1
 +    let (_, reached) = meanwhile(6, moves, || engine.confirm(2, true).is_ok());
      assert!(reached);
      assert_eq!(contents(&away), all, "what was in the folder when it moved");
- }
++    let given = listed(&place.instance, 1);
++    assert!(given.is_some() && ticket(&away) == given, "and the ticket that it got for going");
++}
 +
 +// A refusal changes nothing, and a ticket is a part of that.
 +#[test]
@@ -2421,7 +2620,8 @@ index fb2524a3b8e76c7c36219c799e20080df29b36d1..e20adf613147d9f0e300b44fc167f4c1
 +    let restored = restored_beside(&place, &waiting, 2);
 +    let all = contents(&folder(&restored.instance, 2));
 +    assert!(crash(1, || adopt(&restored.instance, &green(), &check)).is_none());
-+    assert_eq!(fs::read(folder(&restored.instance, 2).join(TICKET)).unwrap(), b"", "the ticket is spent");
++    // What is somebody's in the folder is compared below, and its ticket here.
++    assert_eq!([1, 2].map(|number| ticket(&folder(&restored.instance, number))), [Some(String::new()), Some(String::new())], "the tickets are spent");
 +    // Where it is: not taken yet, and it says so. Nothing has gone.
 +    assert_eq!(restored.manifest(), waiting);
 +    assert_eq!(restored.state(), "state=damaged reason=replaced-disks current=2 previous=1");
@@ -2475,3 +2675,37 @@ index fb2524a3b8e76c7c36219c799e20080df29b36d1..e20adf613147d9f0e300b44fc167f4c1
 +    assert_eq!((place.says("current"), place.folders()), ("3".into(), vec![1, 3]));
 +    assert!(place.instance.join(unnamed(2)).is_dir());
 +}
++
++// The reviewer's test of a confirm whose sync fails compares what is
++// somebody's in the folders. This one says what their tickets are at each
++// step of the same story.
++#[test]
++fn a_failed_sync_leaves_a_whole_ticket_that_nothing_spends_or_takes() {
++    let place = Place::installed("ticket-unsynced");
++    place.update_to(&SECOND).unwrap();
++    let (old, new) = (folder(&place.instance, 1), folder(&place.instance, 2));
++    // The first ran, and its ticket is empty. The second has the one it was
++    // made with, which no manifest names any more.
++    assert_eq!(ticket(&old), Some(String::new()));
++    assert!(ticket(&new).is_some_and(|value| is_ticket(&value)) && listed(&place.instance, 2).is_none());
++    let running = place.begin();
++    assert_eq!(ticket(&new), Some(String::new()), "a start makes it worth nothing");
++    SYNC_FAILS.set(true);
++    running.confirm(2, true).unwrap();
++    SYNC_FAILS.set(false);
++    drop(running);
++    let given = listed(&place.instance, 1);
++    assert!(given.as_deref().is_some_and(is_ticket) && ticket(&old) == given, "the folder that goes has the ticket that the manifest names");
++    // A restore puts another instance's disks there, which Android ran from.
++    let other = Place::installed("ticket-unsynced-other");
++    let away = place.root.join("away");
++    fs::rename(&old, &away).unwrap();
++    fs::rename(folder(&other.instance, 1), &old).unwrap();
++    assert!(prepare(&request(&place)).is_err());
++    assert_eq!((ticket(&away), ticket(&old), ticket(&new)), (given.clone(), Some(String::new()), Some(String::new())), "the refused start spent no ticket and took none");
++    // Back where it was, the folder goes, and its ticket with it.
++    fs::rename(&old, place.root.join("theirs")).unwrap();
++    fs::rename(&away, &old).unwrap();
++    drop(place.hold());
++    assert_eq!((place.folders(), ticket(&new)), (vec![2], Some(String::new())));
+ }

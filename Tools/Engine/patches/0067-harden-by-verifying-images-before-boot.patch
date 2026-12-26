@@ -2987,7 +2987,7 @@ index 8190ebe2a3fa867bd1add67761703d9d3610b7f4..99c3950f61e458298c0f9d17dbeea87c
  
  pub fn line() -> String {
 diff --git a/engine/hvf/vmm/src/instance.rs b/engine/hvf/vmm/src/instance.rs
-index 68a037972fba1762756e403d29909b337c2a1643..80bcf2ddd25ca2ce7fd1b72fa254819535790aae 100644
+index 16d064d41434300eb79690c03dbfedac8ee17bd4..db793f4e68694d00d7954150ce5ceaf07e25fd09 100644
 --- a/engine/hvf/vmm/src/instance.rs
 +++ b/engine/hvf/vmm/src/instance.rs
 @@ -1743,6 +1743,16 @@ impl Instance {
