@@ -95,6 +95,31 @@ struct RecoveryNoticeTests {
     save("runtimeConfiguration")
     #expect(notices.withLock { $0.count } == 4)
   }
+  @Test func aSuccessfulRetryReportsTheResetInTheSameAction() throws {
+    let files = FileManager.default
+    let root = files.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
+    defer { try? files.removeItem(at: root) }
+    let notices = Mutex<[String]>([])
+    RecoveredSettings.onNotice { message, file in
+      if file.pathComponents.contains(root.lastPathComponent) { notices.withLock { $0.append(message) } }
+    }
+    defer { RecoveredSettings.onNotice(nil) }
+    func save() -> URL? {
+      RecoveredSettings.preserve(Data([1]), record: "runtimeConfiguration", message: "", support: root)
+    }
+    try RecoveredSettings.withUserAction {
+      try Data().write(to: root)
+      #expect(save() == nil)
+      try files.removeItem(at: root)
+      #expect(save() != nil)
+      #expect(save() != nil)
+    }
+    let messages = notices.withLock { $0 }
+    #expect(messages.count == 2)
+    #expect(messages.first?.contains("couldn’t save a copy") == true)
+    #expect(messages.last?.contains("Your previous settings are in Recovered Settings.") == true)
+  }
+
   @Test func instanceMoveFailuresAppearOnlyInTheSaveError() throws {
     let files = FileManager.default
     let root = files.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)

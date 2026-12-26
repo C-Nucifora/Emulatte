@@ -27,7 +27,8 @@ package enum RecoveredSettings {
 
   private static let failures = Mutex<[Setting: Cause]>([:])
   private final class Action: Sendable {
-    let reported = Mutex<Set<Setting>>([])
+    enum Outcome { case failure, reset }
+    let reported = Mutex<[Setting: Outcome]>([:])
   }
   @TaskLocal private static var action: Action?
 
@@ -47,7 +48,16 @@ package enum RecoveredSettings {
   ) {
     let key = Setting(support: support.path, record: record)
     guard let handler = notify.withLock({ $0 }) else { return }
-    if let action, !action.reported.withLock({ $0.insert(key).inserted }) { return }
+    if let action {
+      let outcome: Action.Outcome = error == nil ? .reset : .failure
+      let show = action.reported.withLock { reported in
+        // A retry can succeed after a failure in the very same click.
+        if let last = reported[key], last == .reset || last == outcome { return false }
+        reported[key] = outcome
+        return true
+      }
+      guard show else { return }
+    }
     let changed = failures.withLock { previous in
       guard let error else {
         previous[key] = nil
