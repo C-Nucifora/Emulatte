@@ -253,6 +253,53 @@ Verify actions reach the inner view, only the password stays masked and
 the outer controls remain usable. IDs are local to a session. Never replay
 an ID from the previous watch.
 
+Repeat once with Emulatte as the only accessibility service and once with
+another service already enabled. If the reconnect restarts accessibility,
+Android can assign new window IDs. Record whether a previously revealed
+password becomes visible when neither the app nor the keyboard signals it.
+
+#### Case 7. PIN lock during a snapshot and a shared file write
+
+Use a PIN and grant notification access on the disposable guest. Disconnect
+any existing Mac folder and notification mirror. Use a static fixture with a
+large accessibility tree on the test panel. On Android System, use a test
+app that can post public notifications, open an existing document in `rw`
+mode and perform unbuffered reads and writes on a worker thread while locked.
+Keep its descriptor open until the check finishes. These fixture apps and the
+PIN entry are operator supplied.
+
+```sh
+lab lock "$DISPLAY_ID" --bytes 16777216 --allow-accessibility | tee "$LAB_DIR/lock.jsonl"
+```
+
+1. At the prompt, post one public notification and press Return. The lab
+   attaches a synthetic folder with a zero-filled file. The example gives it
+   a logical size of 16 MiB. It neither opens a Mac path nor saves writes.
+2. In the Android file picker, open **Mac → lab.bin**. Read from the file,
+   then start a large sequential write with multiple chunks. The lab waits
+   without a deadline for the first write header. It pauses before draining
+   the payload and the first snapshot. Check `write_bytes` and
+   `snapshot_bytes` in the `paused` row. Android can split a large write into
+   smaller requests. Each folder chunk is at most 1 MiB.
+3. Lock Android when prompted. Keep the PIN screen visible and press Return.
+   The lab confirms the lock, drains the two frames already in flight and
+   acknowledges the first write. It expects a `locked` tree event, withdrawal
+   of the test notification and `locked` refusals for a new valid folder
+   attachment and an accessibility action.
+4. Keep Android locked. Have the worker retry a read at a fresh offset and
+   another write on the same descriptor. Expect file errors. Post another
+   public test notification. Press Return after both attempts. The lab
+   checks for queued bytes and requires 250 ms of silence on each stream.
+   A new request, snapshot, announcement or notification fails the check.
+5. Unlock, post a fresh public notification and press Return. Check for
+   `resumed` with a higher sequence and close the test descriptor. The lab
+   disconnects the folder and both watches on exit.
+
+The tool records lengths and sequence numbers only. A frame can already be
+in the transport buffers before lock. This case measures what reaches a
+paused reader. Establishing whether a guest write actually blocked requires
+guest-side I/O tracing. Repeat with a larger tree if the first one was small.
+
 ### Log request and retry checks
 
 Keep both machines awake and unlocked. Start each case outside the previous

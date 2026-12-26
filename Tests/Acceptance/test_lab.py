@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 import lab
-from sim import Simulator
+from sim import Service, Simulator
 
 
 class LabTests(unittest.TestCase):
@@ -66,7 +66,8 @@ class LabTests(unittest.TestCase):
         with patch.object(self.sim, "request", side_effect=release):
             for args in (("displays",), ("create", 1, 720, 1280, 60), ("remove", 1, 8),
                          ("launch", 0, "app"), ("log",), ("watch", 0, "--allow-accessibility"),
-                         ("field", 0, "--allow-accessibility")):
+                         ("field", 0, "--allow-accessibility"),
+                         ("lock", 0, "--bytes", 4096, "--allow-accessibility")):
                 with self.subTest(args=args), self.assertRaisesRegex(ValueError, "development"):
                     self.run_lab(*args)
         self.assertEqual(set(self.sim.operations), {"image.info"})
@@ -251,3 +252,68 @@ class LabTests(unittest.TestCase):
                 rows = self.run_lab("watch", 0, "--interactive", "--allow-accessibility")
             self.assertEqual(rows[-1]["observed_ms"], 83)
             self.assertEqual(rows[-1]["fields"], [3])
+
+    def lock_cycle(self, leak=None):
+        # Drive the reverse folder RPCs over the simulator socket. Keep the handle open
+        # so the lab can distinguish a second operation from the already queued chunk.
+        original = Service.stream
+        drained = threading.Event()
+        results = []
+
+        def stream(peer, req):
+            if req["op"] != "folder.attach":
+                return original(peer, req)
+
+            def request(op, **fields):
+                peer.send(json.dumps(dict(v=1, op=op, **fields)).encode())
+
+            peer.reply({})
+            request("list", id=req["root"]["id"])
+            file = peer.read()["entry"]
+            results.append(peer.read()["done"])
+            request("open", id=file["id"], mode="rw")
+            handle = peer.read()["handle"]
+            request("read", handle=handle, offset=0, size=4)
+            results.append(peer.rfile.read(peer.read()["size"]))
+            request("write", handle=handle, offset=0, size=1 << 20)
+            peer.wfile.write(bytes(1 << 20))
+            results.append((peer.read()["size"], self.sim.locked))
+            if leak == "folder":
+                request("read", handle=handle, offset=4, size=4)
+            drained.set()
+            peer.rfile.read(1)
+
+        def step():
+            self.sim.post_notification()
+            yield
+            self.sim.locked = True
+            yield
+            self.assertTrue(drained.wait(2))
+            self.sim.post_notification()
+            if leak == "tree":
+                self.sim.emit("a11y.watch", event="announce", text="test")
+            yield
+            self.sim.locked = False
+            self.sim.post_notification()
+            yield
+
+        with patch("builtins.input", side_effect=step()), patch.object(Service, "stream", stream):
+            rows = self.run_lab("lock", 0, "--bytes", 2 << 20, "--allow-accessibility")
+        self.assertEqual(results, [True, bytes(4), (1 << 20, True)])
+        return rows
+
+    def test_lock_during_snapshot_and_folder_write(self):
+        rows = self.lock_cycle()
+        self.assertEqual([r["event"] for r in rows], ["paused", "locked", "resumed"])
+        self.assertEqual(rows[0]["write_bytes"], 1 << 20)
+        self.assertEqual(rows[1]["drained_seq"], 1)
+        self.assertEqual(rows[2]["seq"], 2)
+        self.assertNotIn("Public", str(rows))
+
+    def test_lock_rejects_announcement_while_locked(self):
+        with self.assertRaisesRegex(ValueError, "Unexpected"):
+            self.lock_cycle("tree")
+
+    def test_lock_rejects_second_folder_request_while_locked(self):
+        with self.assertRaisesRegex(ValueError, "Unexpected"):
+            self.lock_cycle("folder")

@@ -53,8 +53,16 @@ class Rejected(Exception):
 
 
 def receive(stream):
+    return receive_body(stream, reply_size(stream))
+
+
+def reply_size(stream):
     size, = struct.unpack(">I", read_exact(stream, 4))
     require(0 < size <= 16 << 20, f"Invalid reply length {size}")
+    return size
+
+
+def receive_body(stream, size):
     reply = json.loads(read_exact(stream, size).decode("utf-8"))
     require(isinstance(reply, dict) and type(reply.get("v")) is int
             and reply["v"] == 1 and type(reply.get("ok")) is bool, "Invalid v1 reply")

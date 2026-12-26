@@ -158,7 +158,15 @@ class Android:
     @locked.setter
     def locked(self, value):
         with self.lock:
+            if getattr(self, "_locked", None) == value:
+                return
             self._locked = value
+            watches = self.watchers.get("a11y.watch", set())
+            for peer in list(watches):
+                try:
+                    self.tree(peer)
+                except OSError:
+                    watches.discard(peer)
             if not value:
                 return
             # Notification IDs belong to one watch and expire on lock.
