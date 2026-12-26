@@ -6,7 +6,7 @@ These scripts turn the development build into an app the public can download. Th
 
 ## Packaging in CI
 
-[Package](../../.github/workflows/package.yml) runs on Sundays, on manual dispatch and on pushes that change `Tools/Release/**` or the workflow itself. It builds the release engine, renderer and app on Apple silicon. A throwaway Android public key and test manifest let it check the image requirements without Android images.
+[Package](../../.github/workflows/package.yml) runs on Sundays, on manual dispatch and on pushes that change `Tools/Release/**` or the workflow itself. It builds the release engine, renderer and app on Apple silicon. A throwaway Android public key and a signed test manifest let it check the image requirements without Android images.
 
 The job verifies the ad hoc app and its licences, then creates an unsigned disk image. The `emulatte-adhoc-<commit>` artifact holds the disk image and the app's dSYM for 14 days. The job uses no Developer ID certificate or notary credentials.
 
@@ -29,7 +29,7 @@ Tools/Engine/build-renderer.sh
 
 Publish the [Android image package](image-package.md) before the app that needs it.
 
-Set `VERSION` and raise `BUILD` in [version](version). For Android downloads, set `EmulatteImageManifestURL` in `macOS/Bundle/Info.plist` to the HTTPS address of `manifest.json`, without a query or fragment. Put the trusted P-256 public keys in PEM format in the `EmulatteImagePublicKeys` array. The checkout leaves both entries empty. `package.sh` does not fill them in.
+Set `VERSION` and raise `BUILD` in [version](version). Keep `manifest.json.sig` beside `manifest.json`. Pass the HTTPS address of the manifest and the trusted P-256 public PEM to `package.sh`. It verifies the signature before writing `EmulatteImageManifestURL` and `EmulatteImagePublicKeys` to the staged app. Repeat `--public-key` to trust both keys during a change. If the app already has these settings, omit both options to check them as they stand.
 
 ```sh
 . Tools/Release/version
@@ -39,7 +39,8 @@ dsymutil build/Emulatte.app/Contents/MacOS/Emulatte -o build/release/Emulatte.dS
 identity='Developer ID Application: Your Name (TEAMID)'
 avb_digest='the SHA-256 on record'
 oldest=(--min-image-sequence 12 --min-rollback-index 1796428801 --newest-release package/manifest.json)
-Tools/Release/package.sh --identity "$identity" --avb-key player.avbpubkey "${oldest[@]}"
+download=(--manifest-url https://images.example.com/manifest.json --public-key image-key.pub.pem)
+Tools/Release/package.sh --identity "$identity" --avb-key player.avbpubkey "${oldest[@]}" "${download[@]}"
 Tools/Release/notarize.sh --keychain-profile emulatte-notary build/release/Emulatte.app
 Tools/Release/verify.sh --notarized --avb-digest "$avb_digest" "${oldest[@]}" build/release/Emulatte.app
 Tools/Release/dmg.sh --identity "$identity" build/release/Emulatte.app
@@ -66,7 +67,7 @@ Once the app can check for Mac updates with Sparkle, publish the [update feed](u
 
 1. The images came from one [release.py](../../Android/Image/release/README.md) run and passed its checks and [verify-images.sh](../../Android/Image/verify-images.md).
 2. `avb_digest` is the SHA-256 in your release records. Don't copy it from the output of `package.sh`, which only repeats what it was given.
-3. No private key for the images or the image package is on the packaging Mac. Bring the `.avbpubkey` file, the newest package manifest and the package verification keys.
+3. No private key for the images or the image package is on the packaging Mac. Bring the `.avbpubkey` file, the newest package manifest, its detached signature and the package verification keys.
 4. The [image package](image-package.md) was built with the facts file from the same run, and with `--avb-key` and the same key file.
 5. `--replaces-from` names the oldest release whose users keep their data. `compare.py` passed for every release from there on.
 6. The image package is on the server before the app that names it. `image-package.py verify` passed on the published copy with `--avb-key`, `--minimum-sequence` and `--minimum-rollback-index` set to what the app carries.
@@ -112,7 +113,7 @@ A Developer ID build needs both and has no default. Without them the signed app 
 
 **Rollback index: keep it, unless an old image has become dangerous.** Use the `rollbackIndex` from the facts file of the oldest release that may still start. In the first release, that is the release itself. Raise it when a newer image fixes a hole that you must not let people go back to. Until you raise it, a program can bring that hole back by swapping in the older signed images.
 
-**Never set a number above the newest release that the app can install.** Nothing could start then, and nothing could be installed. `package.sh` and `verify.sh` take the manifest of the newest image package as `--newest-release` and refuse numbers above it. They also refuse if it is for another Android key or needs a newer app. `package.sh` demands it for a Developer ID build. It isn't the facts file, because that has no `sequence`. The scripts don't check the manifest's signature, so step 6 of the [checklist](#release-checklist) checks the published copy.
+**Never set a number above the newest release that the app can install.** Nothing could start then, and nothing could be installed. `package.sh` and `verify.sh` take the manifest of the newest image package as `--newest-release` and refuse numbers above it. They also refuse if it is for another Android key or needs a newer app. `package.sh` demands it for a Developer ID build. It isn't the facts file, because that has no `sequence`. Both scripts check the local manifest signature. Step 6 of the [checklist](#release-checklist) also verifies the chunks and images on the published copy.
 
 Never lower either number.
 
@@ -252,7 +253,7 @@ Launchers copy the app's own program, which breaks once Sparkle is linked into i
 - `verify.sh` does not check `instance-state` or `updates-in-place`. Check them yourself with `avo-vmm --features`. The app needs the first to start Android and the second to update it in place.
 - The Android public key is there, is well formed and is on the list of files that the app's signature covers. Its SHA-256 is the one in `--avb-digest`. A Developer ID build fails without that option. An ad hoc build only warns.
 - `Info.plist` has the oldest image sequence and rollback index, as whole numbers that aren't swapped, and equal to `--min-image-sequence` and `--min-rollback-index`. A Developer ID build fails without those options. An ad hoc build without the two keys only warns.
-- With `--newest-release`, the app takes the newest image package. Its sequence, rollback index, Android key and app version all fit.
+- With `--newest-release`, the app has an HTTPS manifest address and a trusted key that verifies the manifest signature. Its sequence, rollback index, Android key and app version all fit.
 - No `avo-vmm-dev` and no second engine under another name, also inside Sparkle.
 - `Info.plist` has the usage texts for the microphone, camera, location and local network.
 - Libraries and search paths stay inside the bundle or the system. Links are relative and stay inside.

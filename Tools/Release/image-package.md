@@ -10,19 +10,21 @@ chunks/<sha256 of the file>.xz
 
 ## Make and check one
 
-Python 3.9 or later does everything except the signature, which uses `openssl`. The `/usr/bin/openssl` in macOS works, and so does Homebrew's OpenSSL 4.
+Python 3.9 or later does everything except the signature, which uses `openssl`. Use OpenSSL with EC key generation and AES-256-CBC. Set `pass` to a private file containing a nonempty passphrase on its first line. Keep it apart from the key. Set `keys` to your private directory outside the checkout. Skip `keygen` if you already made the keys.
 
 ```sh
-Tools/Release/image-package.py keygen --private image-key.pem --public image-key.pub.pem
-Tools/Release/image-package.py build player-images package --key image-key.pem \
+Tools/Release/image-package.py keygen --private "$keys/image-key.pem" --public "$keys/image-key.pub.pem" --passphrase-file "$pass"
+Tools/Release/image-package.py build player-images package --key "$keys/image-key.pem" --passphrase-file "$pass" \
     --facts player-images.facts.json --avb-key player-images.avbpubkey \
     --version 2026.12.1 --sequence 1 --replaces-from 1
-Tools/Release/image-package.py verify package --public-key image-key.pub.pem --extract unpacked
+Tools/Release/image-package.py verify package --public-key "$keys/image-key.pub.pem" --avb-key player-images.avbpubkey --extract unpacked
 ```
 
 Run [the image verifier](../../Android/Image/verify-images.md) on the folder first. This tool proves who packed the files and that they arrived whole, not that they boot.
 
-Run `build` where the images were signed, not on the Mac that packages the app. Keep the private key off the web host and out of the repository. It is an ECDSA P-256 key, unrelated to the Developer ID and Sparkle keys. To encrypt it, run `openssl ec -aes256 -in image-key.pem -out encrypted.pem` and pass `--passphrase-file` when building.
+Run `build` where the images were signed, not on the Mac that packages the app. Keep the private key off the web host and out of the repository. It is an ECDSA P-256 key, unrelated to the Developer ID and Sparkle keys. With `--passphrase-file`, OpenSSL encrypts the private key before writing it. Omitting the option creates an unencrypted key.
+
+During rotation, repeat `--public-key` on `verify` and `package.sh`. Every file must contain one valid P-256 public key. One matching signature suffices. Use keys from your own records, never from the download.
 
 ## Manifest
 

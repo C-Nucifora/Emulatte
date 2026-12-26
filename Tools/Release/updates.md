@@ -49,12 +49,12 @@ Make the key once with Sparkle's `generate_keys`, which stores it in your login 
 
 ## Publish
 
-Build the app with Sparkle first. The current app cannot check a feed. Use the Android key and the `oldest` array from the [release instructions](README.md#from-a-clean-checkout-to-a-disk-image).
+Build the app with Sparkle first. The current app cannot check a feed. Use the Android key and the `oldest` and `download` arrays from the [release instructions](README.md#from-a-clean-checkout-to-a-disk-image).
 
 Collect the disk images in one folder, keeping earlier ones so Sparkle can make small delta downloads.
 
 ```sh
-Tools/Release/package.sh --identity "$identity" --avb-key player.avbpubkey "${oldest[@]}" \
+Tools/Release/package.sh --identity "$identity" --avb-key player.avbpubkey "${oldest[@]}" "${download[@]}" \
     --feed-url https://updates.example.com/appcast.xml \
     --update-public-key 'the line generate_keys printed'
 # then notarise and make the disk image, as in README.md
