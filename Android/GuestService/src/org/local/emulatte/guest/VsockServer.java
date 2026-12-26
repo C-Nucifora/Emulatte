@@ -18,6 +18,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
+import java.util.function.IntUnaryOperator;
 
 /** Accepts vsock connections from the host and answers one request on each. */
 final class VsockServer implements Runnable {
@@ -28,10 +29,17 @@ final class VsockServer implements Runnable {
 
     private final RequestHandler mHandler;
     private final int mPort;
+    private final IntUnaryOperator mPeerCid;
 
     VsockServer(RequestHandler handler, int port) {
+        this(handler, port, VsockServer::peerCid);
+    }
+
+    /** {@code peerCid} maps a connected socket to the CID at its other end. */
+    VsockServer(RequestHandler handler, int port, IntUnaryOperator peerCid) {
         mPort = port;
         mHandler = handler;
+        mPeerCid = peerCid;
     }
 
     private static native int peerCid(int fd);
@@ -61,10 +69,9 @@ final class VsockServer implements Runnable {
         }
     }
 
-    private void accept(FileDescriptor listener, Runnable accepted)
-            throws ErrnoException, IOException {
+    /** Calls {@code accepted} once a connection from the host has its own thread. */
+    void accept(FileDescriptor listener, Runnable accepted) throws ErrnoException, IOException {
         FileDescriptor connection = Os.accept(listener, (InetSocketAddress) null);
-        accepted.run();
         long started = SystemClock.elapsedRealtime();
         ParcelFileDescriptor socket;
         try {
@@ -73,13 +80,15 @@ final class VsockServer implements Runnable {
             Os.close(connection);
         }
 
-        int cid = peerCid(socket.getFd());
+        int cid = mPeerCid.applyAsInt(socket.getFd());
         if (cid != OsConstants.VMADDR_CID_HOST) {
             Log.w(TAG, "rejected connection from CID " + Integer.toUnsignedString(cid));
             socket.close();
             return;
         }
         new Thread(() -> serve(socket, started), "vsock-connection").start();
+        // Only now does the listener work. One that fails after each accept must still back off.
+        accepted.run();
     }
 
     private void serve(ParcelFileDescriptor socket, long started) {

@@ -11,7 +11,7 @@ final class ListenerRetry {
     private static final long FIRST_DELAY_MS = 500;
     private static final long MAX_DELAY_MS = 5_000;
 
-    /** Listens until it fails, and calls {@code accepted} for each connection. */
+    /** Listens until it fails, and calls {@code accepted} for each connection it hands on. */
     @FunctionalInterface
     interface Listener {
         void listen(Runnable accepted) throws Exception;

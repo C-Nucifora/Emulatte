@@ -72,7 +72,7 @@ File export and folder access use Android's file picker.
 
 - Android honours `android:persistent` for system apps only. A sideloaded copy would not get the same lifetime.
 - The service starts after user 0 unlocks, so connections fail during early boot. The Mac gives each startup `list` attempt 10 seconds. After a timeout, an unavailable service or an expected connection error, it waits 500 ms and tries again. Startup has no overall deadline.
-- If either vsock listener fails, the service tries to open it again after 0.5, 1, 2 and 4 seconds, then every 5 seconds. A connection that gets through starts the waits again from 0.5 seconds. An older guest always waits 5 seconds. Any Mac app works with either, because nothing it sends or receives has changed.
+- If either vsock listener fails, the service tries to open it again after 0.5, 1, 2 and 4 seconds, then every 5 seconds. A connection from the Mac that gets its own thread starts the waits again from 0.5 seconds. An older guest always waits 5 seconds. Any Mac app works with either, because nothing it sends or receives has changed.
 - It runs only as user 0. On a headless system user image it would not see the foreground user's apps.
 - The listener and connection threads catch every `Throwable`. A crash-looping persistent app can lead RescueParty to prompt for a factory reset.
 - A process restart drops open connections, including the folder share, display, clipboard and notification watches, accessibility streams, and pickers. On startup the service abandons leftover install sessions and turns off an accessibility service that the last run left on.
