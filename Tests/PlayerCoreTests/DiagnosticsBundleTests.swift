@@ -1,4 +1,5 @@
 import Darwin
+import EngineClient
 import Foundation
 import ImageStore
 import Testing
@@ -143,11 +144,15 @@ struct DiagnosticsBundleTests {
     try await withTemporaryFolder { root in
       let limit = DiagnosticsBundle.EngineReport.maximumBytes
       func read(_ text: String, paddedTo size: Int) throws -> DiagnosticsBundle.EngineReport {
-        let file = root.appending(path: "report.json")
-        var data = Data(text.utf8)
-        data.append(Data(repeating: 0x20, count: max(0, size - data.count)))
-        try data.write(to: file)
-        return try .init(reading: FileHandle(forReadingFrom: file))
+        let (app, command) = try OwnedDescriptor.socketPair()
+        var bytes = Array(text.utf8)
+        bytes += [UInt8](repeating: 0x20, count: max(0, size - bytes.count))
+        // The reader may leave early, so this can fail.
+        DispatchQueue.global().async { [bytes] in
+          try? app.write(bytes, within: .seconds(20))
+          app.close()
+        }
+        return try .init(from: command)
       }
       let reply = try read(#"{"stats":"a"}"#, paddedTo: limit)
       #expect(reply.stats == "a")
@@ -157,6 +162,12 @@ struct DiagnosticsBundleTests {
       #expect(throws: Problem.tooDeep) { try read(#"{"other":"# + deep + "}", paddedTo: 0) }
       #expect(throws: Problem.unreadable) { try read(#"{"stats":"#, paddedTo: 0) }
       #expect(throws: Problem.noAnswer) { try read("", paddedTo: 0) }
+      // A live app that stops halfway.
+      let (app, command) = try OwnedDescriptor.socketPair()
+      try app.write([0x7b], within: .seconds(5))
+      #expect(throws: Problem.tooSlow) {
+        try DiagnosticsBundle.EngineReport(from: command, within: .milliseconds(50))
+      }
       for problem in [Problem.tooLarge, .tooDeep] {
         var bundle = DiagnosticsBundle(settings: RuntimeConfiguration())
         bundle.support = root
@@ -181,9 +192,10 @@ struct DiagnosticsBundleTests {
       bundle.support = root
       bundle.includeApps = true
       // As it arrives from the other process.
-      let sent = root.appending(path: "sent.json")
-      try JSONEncoder().encode(report).write(to: sent)
-      bundle.report = try .init(reading: FileHandle(forReadingFrom: sent))
+      let (app, command) = try OwnedDescriptor.socketPair()
+      try app.write(Array(JSONEncoder().encode(report)), within: .seconds(5))
+      app.close()
+      bundle.report = try .init(from: command)
       let folder = root.appending(path: "report")
       try await bundle.collect(in: folder)
       let session = try contents(folder, "session.json")

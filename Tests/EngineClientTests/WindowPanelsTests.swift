@@ -177,12 +177,15 @@ struct WindowPanelsTests {
   @Test func anImportThatOutlivesItsDropIsNotOffered() {
     let drop = DropFiles()
     let cancelled = Mutex(0)
-    let first = drop.begin { cancelled.withLock { $0 += 1 } }
+    let first = drop.current
+    drop.onEnd(of: first) { cancelled.withLock { $0 += 1 } }
     #expect(drop.arrived("one.txt", for: first))
     #expect(drop.end() == ["one.txt"] && cancelled.withLock { $0 } == 1)
     // It finished copying after the window or the drop had ended.
     #expect(!drop.arrived("late.txt", for: first))
-    let second = drop.begin {}
+    drop.onEnd(of: first) { cancelled.withLock { $0 += 1 } }
+    #expect(cancelled.withLock { $0 } == 2)
+    let second = drop.current
     #expect(second != first && drop.arrived("two.txt", for: second))
     #expect(drop.end() == ["two.txt"])
   }

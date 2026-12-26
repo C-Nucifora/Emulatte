@@ -4,6 +4,7 @@
 #include <servers/bootstrap.h>
 #include <string.h>
 #include <sys/fileport.h>
+#include <time.h>
 #include <unistd.h>
 
 enum { request_id = 0x415701, answer_id, version = 1 };
@@ -58,25 +59,35 @@ void player_connections_close(mach_port_t port) {
     mach_port_mod_refs(mach_task_self(), port, MACH_PORT_RIGHT_RECEIVE, -1);
 }
 
+static uint64_t now_ms(void) {
+    // Time that the Mac sleeps doesn't count.
+    return clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000000;
+}
+
+static mach_msg_timeout_t remaining(uint64_t deadline) {
+    uint64_t now = now_ms();
+    return deadline > now ? (mach_msg_timeout_t)(deadline - now) : 0;
+}
+
 typedef enum {
     MESSAGE_VALID,    // The caller owns the rights in the envelope.
     MESSAGE_DROPPED,  // Something else arrived. Its rights are gone.
-    MESSAGE_NONE      // The queue is empty or the port cannot receive.
+    MESSAGE_NONE      // The deadline passed or the port cannot receive.
 } Receipt;
 
 // The same rules as in Runtime/FrameMemory/SurfaceBroker.c.
 static Receipt receive(Envelope *envelope, mach_port_t port, mach_msg_id_t id,
-                       mach_msg_size_t size, bool waits, audit_token_t *peer) {
+                       mach_msg_size_t size, uint64_t deadline, audit_token_t *peer) {
     mach_msg_header_t *h = &envelope->header;
     // Without MACH_RCV_LARGE the kernel destroys oversized messages.
-    const mach_msg_option_t options = MACH_RCV_MSG | MACH_RCV_INTERRUPT |
-        (waits ? 0 : MACH_RCV_TIMEOUT) |
+    const mach_msg_option_t options = MACH_RCV_MSG | MACH_RCV_INTERRUPT | MACH_RCV_TIMEOUT |
         MACH_RCV_TRAILER_TYPE(MACH_MSG_TRAILER_FORMAT_0) |
         MACH_RCV_TRAILER_ELEMENTS(MACH_RCV_TRAILER_AUDIT);
     mach_msg_return_t code;
     do {
         memset(envelope, 0, sizeof(*envelope));
-        code = mach_msg(h, options, 0, sizeof(*envelope), port, 0, MACH_PORT_NULL);
+        code = mach_msg(h, options, 0, sizeof(*envelope), port, remaining(deadline),
+                        MACH_PORT_NULL);
     } while (code == MACH_RCV_INTERRUPTED);
     if (code == MACH_RCV_TOO_LARGE) return MESSAGE_DROPPED;
     mach_msg_return_t kind = code & ~MACH_MSG_MASK;
@@ -101,7 +112,7 @@ bool player_connections_next(mach_port_t port, PlayerConnectionRequest *request)
     for (;;) {
         Envelope envelope;
         Receipt receipt =
-            receive(&envelope, port, request_id, sizeof(Request), false, &request->peer);
+            receive(&envelope, port, request_id, sizeof(Request), 0, &request->peer);
         if (receipt == MESSAGE_NONE) return false;
         if (receipt == MESSAGE_DROPPED) continue;
         mach_msg_header_t *h = &envelope.header;
@@ -145,7 +156,9 @@ bool player_connections_answer(mach_port_t reply, int descriptor) {
     return true;
 }
 
-int player_connections_ask(const char *name, uint32_t kind, audit_token_t *manager) {
+int player_connections_ask(const char *name, uint32_t kind, uint32_t timeout_ms,
+                           audit_token_t *manager) {
+    uint64_t deadline = now_ms() + timeout_ms;
     mach_port_t port = MACH_PORT_NULL, inbox = MACH_PORT_NULL;
     if (!name || strlen(name) >= BOOTSTRAP_MAX_NAME_LEN ||
         bootstrap_look_up(bootstrap_port, name, &port) != KERN_SUCCESS)
@@ -160,12 +173,26 @@ int player_connections_ask(const char *name, uint32_t kind, audit_token_t *manag
             },
             .version = version, .kind = kind
         };
-        // Neither step needs a deadline. The manager's exit ends both, because its
-        // port dies with it, and so does the only right to answer.
+        // The manager's exit ends both steps at once, because its port dies with
+        // it, and so does the only right to answer.
         Envelope envelope;
-        if (!mach_msg(&request.header, MACH_SEND_MSG, sizeof(request), 0, MACH_PORT_NULL,
-                      MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL) &&
-            receive(&envelope, inbox, answer_id, sizeof(Answer), true, manager) == MESSAGE_VALID) {
+        mach_msg_return_t sent =
+            mach_msg(&request.header, MACH_SEND_MSG | MACH_SEND_TIMEOUT, sizeof(request), 0,
+                     MACH_PORT_NULL, remaining(deadline), MACH_PORT_NULL);
+        Receipt receipt = MESSAGE_NONE;
+        if (sent) {
+            // A send that times out hands back the rights it had made. The reply
+            // right is ours to release, because mach_msg_destroy skips that field.
+            if (MACH_MSGH_BITS_LOCAL(request.header.msgh_bits) == MACH_MSG_TYPE_PORT_SEND_ONCE &&
+                MACH_PORT_VALID(request.header.msgh_local_port))
+                mach_port_deallocate(mach_task_self(), request.header.msgh_local_port);
+            mach_msg_destroy(&request.header);
+        } else {
+            receipt = receive(&envelope, inbox, answer_id, sizeof(Answer), deadline, manager);
+        }
+        if (receipt == MESSAGE_NONE && !remaining(deadline))
+            descriptor = PLAYER_CONNECTIONS_TIMED_OUT;
+        if (receipt == MESSAGE_VALID) {
             Answer *answer = &envelope.answer.message;
             if ((answer->header.msgh_bits & MACH_MSGH_BITS_COMPLEX) &&
                 answer->body.msgh_descriptor_count == 1 &&

@@ -27,6 +27,10 @@ public enum LauncherText {
     "This launcher was copied or moved. It only works where Emulatte made it, in Applications > Emulatte in your home folder. Open \(isolated(app)) from the Emulatte library. You can delete this copy."
   }
 
+  /// Emulatte runs but one of its answers is overdue.
+  public static let noAnswer =
+    "Emulatte didn’t answer in time. Try again. If that doesn’t help, quit this app and open it again."
+
   public static let waiting =
     "Waiting for Emulatte…\nOpen Android System if you need to unlock."
 

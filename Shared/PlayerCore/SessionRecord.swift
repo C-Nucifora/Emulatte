@@ -21,16 +21,8 @@ public struct SessionRecord: Codable, Sendable {
   /// Where launchers ask for a private link. Nil for an engine with named sockets.
   public let service: String?
 
-  /// How this process reaches the engine of each session that it has a way to.
-  /// Nothing in the record itself opens a connection that was passed.
-  private static let routes = Mutex<[UUID: EngineRoute]>([:])
-
-  public static func setRoute(_ route: EngineRoute?, for session: UUID) {
-    routes.withLock { $0[session] = route }
-  }
-
   public var route: EngineRoute {
-    Self.routes.withLock { $0[id] } ?? .runtime(runtime.path)
+    SessionRoutes.route(for: id.uuidString) ?? .runtime(runtime.path)
   }
   public var guest: GuestClient { GuestClient(route: route) }
 
