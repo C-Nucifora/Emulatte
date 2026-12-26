@@ -197,6 +197,31 @@ an existing label. An unnamed group uses its container title as its label
 during ordinary navigation. Both rotors skip password nodes and mark
 incomplete results.
 
+## Fields and inline links
+
+Use the guest’s role description for speech. The Android role still determines
+the AppKit control and its actions. For a field with an error, add “invalid”
+and the error to the spoken role. Limit the error there to 200 characters,
+including an ellipsis if needed. Keep the full error and tooltip in Help.
+Resolve only the direct label in the current tree. Omit the title element
+when Android has already copied its text into the field’s label.
+
+Each inline link needs a matching action and a UTF-16 range that covers whole
+characters in the value. Skip spans longer than 4,096 UTF-16 units before
+copying their text. Provide up to 64 link children per node, in reading
+order. The attributed text points to those children. Each link uses the
+view’s frame because Android supplies no character bounds. Hit testing still
+targets the view. A whole-text link normally arrives as one link control.
+A single span covering an entire static text value stays in Actions without
+adding a second navigation stop.
+
+Keep up to 64 Actions menu entries per node, including on older guests.
+Reserve named commands first, then take app actions in guest order. Use
+spare slots for links without children first, then for the remaining links
+as a fallback. Native actions such as Press and Increment stay available.
+Password nodes have no Actions menu entries. If either limit omits entries
+or a span is too long, the role says “incomplete”. The value stays intact.
+
 ## Guest behavior
 
 - When a node reports truncation, prefix AppKit’s role description with
@@ -325,3 +350,15 @@ The test suites allow one minute per test to catch stalled reads.
 5. Open a dialog over the app. Check which window’s headings and landmarks
    appear, where jumps land and where focus returns on dismissal. Lock
    Android and check that both lists clear.
+6. In the Android tree lab, find “📖 Read help or terms”. Try Links in the
+   VO-U rotor, then navigate with VO-Right Arrow and VO-Shift-Down Arrow.
+   Press “terms” with VO-Space and check for “Opened terms”. Repeat with
+   VO-Command-Space on the paragraph to use the Actions menu. Record which
+   paths reach each link and whether VoiceOver repeats a whole-text link.
+7. Move directly to the postal code field. Listen for “Postal code” once
+   and the value “123”. Check that the separate label is still reachable.
+   With hints off, listen for “invalid” and “Too short”. Read Help with
+   VO-Shift-H and check for “Too short. Enter four digits”. Turn hints on
+   and record whether VoiceOver repeats the error automatically.
+8. Check that “Changer” still works as a switch and “Onglet” as a tab.
+   Verify that a password field offers no app actions or links.

@@ -52,6 +52,7 @@ package struct GuestAccessibilityActions: Sendable {
 
     guard !targets.isEmpty, let value = node.value else { return }
     let length = value.utf16.count
+    // Take the first 64 valid spans by UTF-16 start offset, keeping guest order for ties.
     // Give spare menu slots to links without a child first. Stop before
     // copying any text that won't be used by either navigation path.
     let slots = Self.menuLimit - menu.count
