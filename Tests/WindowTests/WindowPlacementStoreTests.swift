@@ -9,6 +9,42 @@ struct WindowPlacementStoreTests {
   private let screen = WindowScreen(
     id: "main", visible: CGRect(x: 0, y: 0, width: 1080, height: 674))
 
+  @Test(arguments: [true, false])
+  func alwaysOnTopSurvivesTheSnapshotAndDefaultsFallback(_ enabled: Bool) async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let bundle = "org.launcher.plum"
+    func launcher() -> WindowPlacementStore {
+      WindowPlacementStore(appID: app, bundleID: bundle, support: folder, defaults: defaults)
+    }
+
+    let file = WindowStateKeys.placementFile(for: bundle, in: folder)
+    let first = launcher()
+    #expect(first.load() == nil)
+    let frame = CGRect(x: 490, y: 117, width: 399, height: 487)
+    let original = WindowPlacement(frame: frame, screen: screen, lockedAspect: nil)
+    #expect(!original.alwaysOnTop)
+    // A snapshot written before the launcher offered Always on Top.
+    let old = """
+      {"frame":[[490,117],[399,487]],"screen":{"id":"main","visible":[[0,0],[1080,674]]}}
+      """
+    try Data(old.utf8).write(to: file)
+    #expect(first.load() == original)
+
+    let changed = WindowPlacement(
+      frame: frame, screen: screen, lockedAspect: nil, alwaysOnTop: enabled)
+    first.save(changed)
+    await first.finish().value
+    let snapshot = try Data(contentsOf: file)
+    #expect(try JSONDecoder().decode(WindowPlacement.self, from: snapshot) == changed)
+    try FileManager.default.removeItem(at: file)
+    #expect(launcher().load() == changed)
+  }
+
   @Test func nextLauncherSeesFinalFrameEvenWithStaleOrMissingDefaults() async throws {
     let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
