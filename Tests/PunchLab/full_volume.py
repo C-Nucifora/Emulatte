@@ -31,7 +31,7 @@ def say(what, **more):
 
 
 def put(file, size, offset):
-    """None, or where there was no room."""
+    """None, or the call that had no room and its error, as in write:ENOSPC."""
     data, done, where = os.urandom(BLOCK) * (size // BLOCK), 0, "write"
     try:
         while done < size:
@@ -41,7 +41,7 @@ def put(file, size, offset):
     except OSError as error:
         if error.errno not in NO_ROOM:
             raise
-        return where
+        return f"{where}:{errno.errorcode[error.errno]}"
 
 
 def waiter(path):
@@ -72,13 +72,20 @@ def fill(path):
 
 
 def new_file(path):
-    """Whether an empty file can still be made."""
-    try:
-        os.close(os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600))
-        os.unlink(path)
-        return "made"
-    except OSError as error:
-        return errno.errorcode[error.errno]
+    """Makes, closes and removes an empty file. Which of the calls failed, and how."""
+    failed = []
+
+    def attempt(call, *more):
+        try:
+            return getattr(os, call)(*more)
+        except OSError as error:
+            failed.append(f"{call}:{errno.errorcode[error.errno]}")
+
+    file = attempt("open", path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
+    if file is not None:
+        attempt("close", file)
+        attempt("unlink", path)
+    return failed or "made and removed"
 
 
 def old_block(path):
@@ -137,7 +144,7 @@ def rounds(image, size):
         asked, where = fill(filler)
         say("full", volume=size, free_before=free, asked=asked, refused_at=where, says_free=image.free(),
             seconds=round(time.time() - began, 2), image_grew=image.taken() - below)
-        say("on the full volume", volume=size, new_file=new_file(image.point / "new"), old_block=old_block(late))
+        say("on the full volume", volume=size, new_file=new_file(image.point / f"new-{time.time_ns()}"), old_block=old_block(late))
         child = start(late)
         first = [child.stdout.readline().split()[0].decode() for _ in range(20)]
         say("a waiting block", volume=size, tries={word: first.count(word) for word in set(first)})
