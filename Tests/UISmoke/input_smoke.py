@@ -85,13 +85,13 @@ def stopped_runs(sent, contact, lift):
 
 
 def check_pace(trace, first, second):
-    # Only prove that the setting reaches playback. Exact factors belong in
-    # the clock-controlled unit tests. Display ticks can arrive late here.
+    # A late first receipt shortens the gap. A late second receipt lengthens it.
+    # This checks for faster playback. Both 2× and 4× fit the window.
     taps = [event for event in trace if event.get("command") in (first, second)]
     if [event["command"] for event in taps] != [first, second]:
         raise RuntimeError(f"Wrong paced contacts {taps}")
     gap = (taps[1]["received_ns"] - taps[0]["received_ns"]) / 1e9
-    if not 1 < gap < 4:
+    if not 0.25 < gap < 4:
         raise RuntimeError(f"Six-second wait at 4× gave a gap of {gap}s")
     print("Pace tap gap at the simulated engine", gap)
 
