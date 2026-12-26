@@ -517,7 +517,7 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
             return item
 
     def visible_apps():
-        return set(json.loads(tool("buttons", manager))) & apps
+        return obs.app_names(tool, manager)
 
     tool("menu", manager, "Open Library")
     wait("Applications row", lambda: tool("row-state", manager, "Applications"))
