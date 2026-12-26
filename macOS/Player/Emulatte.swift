@@ -37,6 +37,22 @@ enum Emulatte {
       delegate = LauncherDelegate(app: GuestApp(package: name, activity: activity, label: label))
     } else {
       EngineTrust.install(launcher: nil)
+      RecoveredSettings.onNotice { message, file in
+        Task { @MainActor in
+          let alert = NSAlert()
+          alert.messageText = "Emulatte couldn’t read saved settings"
+          alert.informativeText = message
+          if let file {
+            alert.addActions(primary: "Show in Finder", cancel: "Close")
+            if alert.runModal() == .alertFirstButtonReturn {
+              NSWorkspace.shared.activateFileViewerSelecting([file])
+            }
+          } else {
+            alert.addButton(withTitle: "OK")
+            _ = alert.runUpdateModal()
+          }
+        }
+      }
       // Before the library exists, because that reads settings and listens for launchers.
       switch LauncherLock.claim() {
       case .mine(let lock): delegate = LibraryDelegate(lock: lock)
