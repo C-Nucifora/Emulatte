@@ -33,15 +33,27 @@ extension Control {
   /// Test the actual position after the editor constrains a stick or region.
   /// Never claim a match the user cannot see.
   package func aligned(_ axis: ControlAxis, with other: Control, aspect: Double) -> Control? {
-    guard id != other.id, var target = alignmentCenter(aspect: aspect),
+    guard id != other.id, let center = alignmentCenter(aspect: aspect),
       let reference = other.alignmentCenter(aspect: aspect)
     else { return nil }
+    var target = center
     switch axis {
     case .row: target.y = reference.y
     case .column: target.x = reference.x
     }
+    guard target != center else { return self }
     var result = self
-    result.drag(.body, to: target, aspect: aspect)
+    if case .joystick(var stick) = kind {
+      // A turn can temporarily fit the other axis farther inside the picture.
+      // Matching one axis must leave the other stored coordinate alone.
+      switch axis {
+      case .row: stick.center.y = target.y
+      case .column: stick.center.x = target.x
+      }
+      result.kind = .joystick(stick)
+    } else {
+      result.drag(.body, to: target, aspect: aspect)
+    }
     guard let actual = result.alignmentCenter(aspect: aspect),
       actual.coincides(with: target)
     else { return nil }
@@ -65,7 +77,7 @@ extension ControlPlacement {
   ) -> (control: Control, guides: [ControlGuide]) {
     let free = moving(origin, handle, by: delta)
     guard snapping, !option, handle == .body, delta != .zero, size.width > 0, size.height > 0,
-      let center = free.alignmentCenter(aspect: aspect)
+      let center = origin.alignmentCenter(aspect: aspect)
     else { return (free, []) }
 
     struct Candidate {
@@ -74,7 +86,9 @@ extension ControlPlacement {
       let distance: CGFloat
       let retained: Bool
     }
+    // Keep measuring beyond the edge even after the control stops moving.
     let start = position(center)
+    let requested = CGPoint(x: start.x + delta.width, y: start.y + delta.height)
     var candidates: [Candidate] = []
     var occupied: [ControlPoint] = []
     for other in profile.controls where other.id != origin.id {
@@ -82,7 +96,7 @@ extension ControlPlacement {
       occupied.append(point)
       let target = position(point)
       for axis in ControlAxis.allCases {
-        let distance = axis == .row ? abs(start.y - target.y) : abs(start.x - target.x)
+        let distance = axis == .row ? abs(requested.y - target.y) : abs(requested.x - target.x)
         let guide = ControlGuide(axis, reference: other.id)
         let retained = previous.contains(guide)
         if distance <= (retained ? 6 : 4) {
@@ -112,9 +126,7 @@ extension ControlPlacement {
     }
     // Snapping back onto a fitted stick's original visible center is not
     // an edit. Keep its stored position for a future turn.
-    if let first = origin.alignmentCenter(aspect: aspect),
-      let last = result.alignmentCenter(aspect: aspect), last.coincides(with: first)
-    {
+    if let last = result.alignmentCenter(aspect: aspect), last.coincides(with: center) {
       return (origin, guides)
     }
     return (result, guides)

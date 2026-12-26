@@ -107,9 +107,46 @@ struct ControlAlignmentTests {
     history.undo()
     #expect(try history.current.fileData() == profile.fileData())
     let moved = try #require(stick.aligned(.row, with: moving, aspect: 0.5))
-    #expect(moved.alignmentCenter(aspect: 2) == point(0.4, 0.25))
+    #expect(moved.alignmentCenter(aspect: 0.5) == point(0.4, 0.25))
+    #expect(moved.alignmentCenter(aspect: 2) == point(0.2, 0.25))
     #expect(stick.aligned(.row, with: row, aspect: 0.5) == stick)
     #expect(stick.aligned(.column, with: moving, aspect: 0.5) == nil)
+  }
+
+  @Test func matchingOneAxisKeepsTheOtherStoredCoordinateAfterTurning() throws {
+    let tall = 360.0 / 800
+    let stick = Control.make(.joystick, id: "move", at: point(0.099, 0.5))
+    let visible = try #require(stick.alignmentCenter(aspect: tall))
+    #expect((visible.x * 1000).rounded() == 267)
+    let matched = try #require(stick.aligned(.row, with: column, aspect: tall))
+    #expect(matched.alignmentCenter(aspect: tall) == point(visible.x, 0.75))
+    #expect(matched.alignmentCenter(aspect: 2) == point(0.099, 0.75))
+
+    let high = Control.make(.joystick, id: "move", at: point(0.5, 0.099))
+    let across = try #require(high.aligned(.column, with: row, aspect: 2))
+    #expect(across.alignmentCenter(aspect: 2) == point(0.75, 0.12))
+    #expect(across.storedHandles(aspect: 2).first?.1 == point(0.75, 0.099))
+  }
+
+  @Test func draggingPastTheEdgeReleasesANearbyRow() {
+    let layout = ControlPlacement(size: CGSize(width: 640, height: 360))
+    let stick = joystick()
+    let near = tapButton("near", 0.75, 0.205)
+    let profile = ControlProfile(name: "Test", controls: [stick, near])
+    func move(_ dy: Double, keeping: [ControlGuide] = []) -> (
+      control: Control, guides: [ControlGuide]
+    ) {
+      layout.dragging(
+        stick, .body, by: CGSize(width: 0, height: dy), in: profile,
+        snapping: true, option: false, keeping: keeping)
+    }
+    let matched = move(-106)
+    #expect(matched.guides == [ControlGuide(.row, reference: "near")])
+    #expect(move(-112, keeping: matched.guides).guides == matched.guides)
+    let released = move(-113, keeping: matched.guides)
+    #expect(released.guides.isEmpty)
+    #expect(released.control.alignmentCenter(aspect: layout.aspect) == point(0.2, 0.2))
+    #expect(move(-180).guides.isEmpty)
   }
 
   @Test func returningToAFittedCenterKeepsTheStoredPosition() {
@@ -131,7 +168,7 @@ struct ControlAlignmentTests {
       let reachable = tapButton("possible", 0.8, edge + 0.005)
       #expect(control.aligned(.row, with: impossible, aspect: 2) == nil)
       let result = surface.dragging(
-        control, .body, by: CGSize(width: 0, height: -200),
+        control, .body, by: CGSize(width: 0, height: (edge - 0.5) * 400),
         in: ControlProfile(name: "Test", controls: [control, impossible, reachable]),
         snapping: true, option: false, keeping: [])
       #expect(result.guides == [.init(.row, reference: reachable.id)])
