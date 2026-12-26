@@ -54,6 +54,21 @@ struct SharingRecordTests {
     #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).count == 2)
   }
 
+  @Test func cleanupLeavesUndecodableRecordsAlone() throws {
+    let id = UUID()
+    let root = FileManager.default.temporaryDirectory.appending(path: id.uuidString)
+    let defaults = try #require(UserDefaults(suiteName: id.uuidString))
+    defer {
+      defaults.removePersistentDomain(forName: id.uuidString)
+      try? FileManager.default.removeItem(at: root)
+    }
+    let data = try JSONEncoder().encode([id.uuidString: ["damaged": true]])
+    let keys = [LocationChoiceStore.key, HostStateStore.key]
+    for key in keys { defaults.set(data, forKey: key) }
+    try InstancePreferences.forget(id, defaults: defaults, support: root)
+    for key in keys { #expect(defaults.data(forKey: key) == data) }
+  }
+
   @Test func preferenceByteBoundary() throws {
     let name = UUID().uuidString
     let root = FileManager.default.temporaryDirectory.appending(path: name)

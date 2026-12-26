@@ -94,8 +94,11 @@ struct AccessibilityConsentTests {
       for key in retained + removed { defaults.set(first.revision.uuidString, forKey: key) }
       let stores = [LocationChoiceStore.key, HostStateStore.key]
       for key in stores {
-        let saved = [id.uuidString: ["old": true], other.uuidString: ["future": true]]
-        defaults.set(try JSONEncoder().encode(saved), forKey: key)
+        var choice: [String: Any] = key == LocationChoiceStore.key
+          ? ["mode": "off"] : ["off": [], "resume": []]
+        choice["future"] = true
+        let saved = [id.uuidString: choice, other.uuidString: choice]
+        defaults.set(try JSONSerialization.data(withJSONObject: saved), forKey: key)
       }
       try InstancePreferences.forget(id, defaults: defaults)
       for key in arrays { #expect(defaults.stringArray(forKey: key) == [other.uuidString]) }
@@ -103,8 +106,9 @@ struct AccessibilityConsentTests {
       for key in retained { #expect(defaults.string(forKey: key) == first.revision.uuidString) }
       for key in stores {
         let data = try #require(defaults.data(forKey: key))
-        let result = try JSONDecoder().decode([String: [String: Bool]].self, from: data)
-        #expect(result == [other.uuidString: ["future": true]])
+        let result = try #require(try JSONSerialization.jsonObject(with: data) as? [String: [String: Any]])
+        #expect(result.count == 1)
+        #expect(result[other.uuidString]?["future"] as? Bool == true)
       }
     }
   }

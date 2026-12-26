@@ -73,6 +73,8 @@ public struct LocationChoiceStore {
     }
   }
 
+  var readable: Bool { saved.value != nil }
+
   private var saved: SavedRecord<[String: LocationChoice]> {
     .json(Self.key, defaults: defaults,
           message: "Emulatte couldn’t read your location choices. Location sharing is off until you choose it again.",

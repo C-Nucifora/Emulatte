@@ -232,6 +232,8 @@ public struct HostStateStore {
     }
   }
 
+  var readable: Bool { saved.value != nil }
+
   private var saved: SavedRecord<[String: Saved]> {
     .json(Self.key, defaults: defaults,
           message: "Emulatte couldn’t read which Mac settings Android should follow. Turn on the ones you want to share.",

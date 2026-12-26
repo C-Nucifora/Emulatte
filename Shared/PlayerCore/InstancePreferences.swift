@@ -21,14 +21,18 @@ package enum InstancePreferences {
 
   @discardableResult
   static func forget(
-    _ id: UUID, defaults: UserDefaults, stillPresent: () -> Bool = { true }
+    _ id: UUID, defaults: UserDefaults, support: URL = PlayerPaths.support,
+    stillPresent: () -> Bool = { true }
   ) throws -> () -> Void {
     for key in [clipboard, notifications] {
-      guard let saved = sharing(key, defaults: defaults).value, saved.contains(id.uuidString) else { continue }
+      guard let saved = sharing(key, defaults: defaults, support: support).value, saved.contains(id.uuidString) else { continue }
       defaults.set(saved.subtracting([id.uuidString]).sorted(), forKey: key)
     }
     // Leave other instances' choices intact, including keys from newer builds.
-    for key in [LocationChoiceStore.key, HostStateStore.key] {
+    let location = LocationChoiceStore(defaults: defaults, support: support)
+    let host = HostStateStore(defaults: defaults, support: support)
+    for (key, readable) in [(LocationChoiceStore.key, location.readable), (HostStateStore.key, host.readable)] {
+      guard readable else { continue }
       guard let data = defaults.data(forKey: key), data.count <= 4 << 20,
         (try? JSONScan.read(data, maxValues: key == LocationChoiceStore.key ? 32_768 : 65_536,
                             maxKeys: 4_096)) != nil,

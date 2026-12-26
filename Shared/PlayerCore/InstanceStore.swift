@@ -494,7 +494,7 @@ public struct InstanceStore: Sendable {
     let shared = try sharesPreferences(entry)
     return try InstanceRecord.moveWithoutSettings(in: entry) { folder in
       let restoreAccessibility = shared ? nil : try InstancePreferences.forget(
-        entry.originalID, defaults: defaults, stillPresent: entry.stillPresent)
+        entry.originalID, defaults: defaults, support: support, stillPresent: entry.stillPresent)
       do {
         // Recheck after the preference write, immediately before the move.
         try checkRemovalTarget(entry)
