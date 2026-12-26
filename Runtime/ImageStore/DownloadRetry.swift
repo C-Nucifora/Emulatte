@@ -5,8 +5,9 @@ struct PassingFailure: Error {}
 
 /// A chunk is the long, resumable part, so a failure that can pass gets six tries there, waiting
 /// 1, 2, 4, 8 and 16 s, to ride out a short loss of Wi-Fi. The manifest keeps three: a person is
-/// waiting to hear whether there is a download, and hears of a lost network after 3 s. Any other
-/// download failure gets three too. The numbers are judgement, not measured.
+/// waiting to hear whether there is a download. With no network each try fails at once and they
+/// hear after 3 s, but three tries that time out take about 183 s. Any other download failure gets
+/// three too. The numbers are judgement, not measured.
 enum DownloadRetry {
   static let chunkTries = 6
   static let otherTries = 3
