@@ -4,15 +4,15 @@ Date: Sat, 26 Dec 2026 08:50:14 +0000
 Subject: [PATCH] control speaker gain and mute per instance
 
 ---
- engine/hvf/vmm/src/control.rs                 |  38 ++++-
+ engine/hvf/vmm/src/control.rs                 |  38 +++-
  engine/hvf/vmm/src/cuttlefish.rs              |   4 +-
  engine/hvf/vmm/src/features.rs                |   4 +-
- engine/hvf/vmm/src/main.rs                    |  19 ++-
+ engine/hvf/vmm/src/main.rs                    |  19 +-
  .../hvf/vmm/src/virtio/gpu/surfaces/real.rs   |   1 +
- engine/hvf/vmm/src/virtio/sound.rs            |  87 ++++++++++-
- engine/hvf/vmm/src/virtio/sound/gain.rs       | 147 ++++++++++++++++++
+ engine/hvf/vmm/src/virtio/sound.rs            |  87 ++++++++-
+ engine/hvf/vmm/src/virtio/sound/gain.rs       | 173 ++++++++++++++++++
  engine/hvf/vmm/src/virtio/sound/tap.rs        |  32 +++-
- 8 files changed, 318 insertions(+), 14 deletions(-)
+ 8 files changed, 344 insertions(+), 14 deletions(-)
  create mode 100644 engine/hvf/vmm/src/virtio/sound/gain.rs
 
 diff --git a/engine/hvf/vmm/src/control.rs b/engine/hvf/vmm/src/control.rs
@@ -435,10 +435,10 @@ index 4f61b326b7eaee999f94eaf3bfe0996f5a8b48ea..32cf59d0e4df0710d254d3955b45f602
      /// guest's next.
 diff --git a/engine/hvf/vmm/src/virtio/sound/gain.rs b/engine/hvf/vmm/src/virtio/sound/gain.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..8230cebc71f23b2645d2566a504531ce092cefad
+index 0000000000000000000000000000000000000000..c4867fe7a2bab75812e75d07820c2241abc8a960
 --- /dev/null
 +++ b/engine/hvf/vmm/src/virtio/sound/gain.rs
-@@ -0,0 +1,147 @@
+@@ -0,0 +1,173 @@
 +//! Speaker level shared by an instance's control socket and playback queues.
 +//! The guest and the recording tap keep the original S16LE samples.
 +
@@ -462,7 +462,10 @@ index 0000000000000000000000000000000000000000..8230cebc71f23b2645d2566a504531ce
 +    pub fn set_gain(&self, value: &str) -> Result<(), String> {
 +        let gain = value.parse::<f64>().ok().filter(|n| (0.0..=1.0).contains(n))
 +            .ok_or("output gain must be between 0 and 1")?;
-+        self.0.lock().unwrap().gain = gain;
++        // Below half a step even -32768 rounds to silence. Keep the tie
++        // (it rounds to -1), and normalize negative zero after validation.
++        const MIN_GAIN: f64 = 0.5 / 32768.0;
++        self.0.lock().unwrap().gain = if gain < MIN_GAIN { 0.0 } else { gain };
 +        Ok(())
 +    }
 +
@@ -472,6 +475,8 @@ index 0000000000000000000000000000000000000000..8230cebc71f23b2645d2566a504531ce
 +
 +    pub fn line(&self) -> String {
 +        let level = self.0.lock().unwrap();
++        // Shortest round-trip decimal: at most 17 significant digits,
++        // four leading fractional zeroes and "0." for gains >= MIN_GAIN.
 +        format!("gain={} mute={}", level.gain, if level.muted { "on" } else { "off" })
 +    }
 +
@@ -577,10 +582,31 @@ index 0000000000000000000000000000000000000000..8230cebc71f23b2645d2566a504531ce
 +    }
 +
 +    #[test]
++    fn inaudible_gains_report_zero_and_the_smallest_audible_gain_round_trips() {
++        let control = Control::default();
++        for tiny in ["-0", "1e-320", "0.000015258789062499"] {
++            control.set_gain(tiny).unwrap();
++            assert_eq!(control.target().to_bits(), 0.0f64.to_bits());
++            assert_eq!(control.line(), "gain=0 mute=off");
++        }
++        for value in ["0.0000152587890625", "0.000015258789062500003", "0.1", "1"] {
++            control.set_gain(value).unwrap();
++            let line = control.line();
++            let gain = line.strip_prefix("gain=").unwrap().strip_suffix(" mute=off").unwrap();
++            assert!(gain.len() <= 23, "{gain}");
++            assert_eq!(gain.parse::<f64>().unwrap(), value.parse::<f64>().unwrap());
++        }
++        control.set_gain("0.0000152587890625").unwrap();
++        let mut sample = i16::MIN.to_le_bytes();
++        Ramp::default().apply(&control, 48000, 1, &mut sample);
++        assert_eq!(i16::from_le_bytes(sample), -1);
++    }
++
++    #[test]
 +    fn invalid_values_leave_the_level_alone() {
 +        let control = Control::default();
 +        control.set_gain("0.75").unwrap();
-+        for bad in ["-0.1", "1.01", "inf", "NaN", "", "loud"] {
++        for bad in ["-0.1", "-1e-320", "1.01", "inf", "-inf", "NaN", "", "loud"] {
 +            assert!(control.set_gain(bad).is_err());
 +            assert_eq!(control.line(), "gain=0.75 mute=off");
 +        }
