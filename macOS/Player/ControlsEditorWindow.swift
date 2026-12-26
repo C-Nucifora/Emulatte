@@ -115,18 +115,23 @@ final class ControlsEditorWindow: NSObject, NSWindowDelegate, NSMenuItemValidati
     if editingControls { model.deleteSelected() }
   }
 
+  static func saveChangesAlert() -> NSAlert {
+    let alert = NSAlert()
+    alert.messageText = "Save changes to the game controls?"
+    alert.informativeText = "Discard removes the unsaved changes."
+    alert.addActions(primary: "Save")
+    // Keep Discard third, separate from Save and Cancel.
+    alert.addButton(withTitle: "Discard").hasDestructiveAction = true
+    return alert
+  }
+
   /// AppKit needs an immediate answer. Cancel the close while a write is
   /// pending and retry it from the run loop once the write succeeds.
   func confirmClose(retry: @escaping @MainActor @Sendable () -> Void) -> Bool {
     guard !awaitingClose else { return false }
     if document.pending == nil {
       guard document.hasUnsavedChanges else { return true }
-      let alert = NSAlert()
-      alert.messageText = "Save changes to the game controls?"
-      alert.informativeText = "Discard removes the unsaved changes."
-      alert.addButton(withTitle: "Save")
-      alert.addButton(withTitle: "Cancel")
-      alert.addButton(withTitle: "Discard").hasDestructiveAction = true
+      let alert = Self.saveChangesAlert()
       switch alert.runModal() {
       case .alertFirstButtonReturn: model.save()
       case .alertThirdButtonReturn: model.revert()
