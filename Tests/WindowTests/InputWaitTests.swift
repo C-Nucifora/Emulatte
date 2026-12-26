@@ -76,6 +76,25 @@ struct InputWaitTests {
     #expect(!wait.announce)
   }
 
+  @Test func rejectedClickExplainsTheGapImmediatelyAndOnlyOnce() {
+    var wait = InputWait()
+    #expect(!showing(&wait, at: start))
+    for ms in [20, 50] {
+      wait.update(
+        visible: true, active: true, inputReady: false, cause: .resize,
+        clicked: true, now: start + .milliseconds(ms))
+      #expect(wait.showing)
+      #expect(wait.announce == (ms == 20))
+    }
+    #expect(showing(&wait, at: start + .milliseconds(60)))
+    #expect(!wait.announce)
+    let gap = wait.update(
+      visible: true, active: true, inputReady: true, cause: .resize, now: start + .milliseconds(80))
+    #expect(gap?.rejectedClick == true)
+    #expect(gap?.duration == .milliseconds(80))
+    #expect(!showing(&wait, at: start + .milliseconds(90)))
+  }
+
   @Test func ordinaryResizeDoesNotFlashOrSpeak() {
     var wait = InputWait()
     #expect(!showing(&wait, at: start))

@@ -140,6 +140,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
       self?.setSourceSize(.zero)
       self?.updateMessage()
     }
+    input.onClickWithoutLayout = { [weak self] in self?.updateMessage(clicked: true) }
     input.onKeyboardFocusNeeded = { [weak self] in
       self?.needsKeyboardFocus = true
       self?.updateMessage()
@@ -549,7 +550,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     if !value, currentDisplay != nil { resize() }
   }
 
-  private func updateMessage(cause: InputWait.Reason = .resize) {
+  private func updateMessage(cause: InputWait.Reason = .resize, clicked: Bool = false) {
     guard !closing else { return }
     let active = !paused && !streamFailing && hasFrame && (index == 0 || launched)
     let ready = input.sourceSize != .zero
@@ -558,11 +559,12 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     input.isInputEnabled = active
     let previous = inputWait.deadline
     if let gap = inputWait.update(
-      visible: visible, active: active, inputReady: ready, cause: cause, key: window.isKeyWindow, now: .now)
+      visible: visible, active: active, inputReady: ready, cause: cause, key: window.isKeyWindow,
+      clicked: clicked, now: .now)
     {
       let milliseconds = gap.duration / Duration.milliseconds(1)
       Self.inputLog.notice(
-        "Input gap \(gap.reason.rawValue, privacy: .public) \(milliseconds) ms shown \(gap.showedMessage ? 1 : 0)")
+        "Input gap \(gap.reason.rawValue, privacy: .public) \(milliseconds) ms shown \(gap.showedMessage ? 1 : 0) rejected \(gap.rejectedClick ? 1 : 0)")
     }
     let waiting = inputWait.showing
     if inputWait.deadline != previous {

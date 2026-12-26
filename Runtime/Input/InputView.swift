@@ -48,6 +48,8 @@ public final class InputView: NSView, NSMenuItemValidation {
     didSet { gamepad.redirect = onGamepadReport }
   }
 
+  /// A click inside the retained picture while the new layout is pending.
+  package var onClickWithoutLayout: (() -> Void)?
   public var onKeyboardFocusNeeded: (() -> Void)?
   /// The two ends of an accepted primary click in display coordinates.
   /// Use event times, since a text commit can delay delivery to Android.
@@ -703,7 +705,12 @@ public final class InputView: NSView, NSMenuItemValidation {
 
   public override func mouseDown(with event: NSEvent) {
     let point = convert(event.locationInWindow, from: nil)
-    guard isInputEnabled, window?.isKeyWindow == true, videoRect.contains(point) else { return }
+    guard isInputEnabled, window?.isKeyWindow == true else { return }
+    if sourceSize == .zero {
+      if pictureRect.contains(point) { onClickWithoutLayout?() }
+      return
+    }
+    guard videoRect.contains(point) else { return }
     liftPointer()
     syncModifiers(with: event)
     guard canStartTouch else { return }

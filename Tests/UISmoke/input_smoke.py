@@ -293,15 +293,15 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     wait("Plum subscribed after closing the editor", lambda: uncovered(closing))
     wait("Plum is key after closing the editor", lambda: hid("focused", pid) == "yes")
     message = "Waiting for Android…"
-    held = obs.observe(wait, "Editor closed and Plum is waiting for input",
-                       lambda: texts("Plum"), lambda labels: message in labels)
+    # Click without waiting for the ordinary half-second warning.
     # The following playback check counts every touch, including any queued
     # click that might leak through when the layout arrives.
     ignored = point(0.7, 0.3)
     move(ignored)
     pointer("down", ignored)
     pointer("up", ignored)
-    wait("Plum still waiting after the click", lambda: message in texts("Plum"))
+    held = obs.observe(wait, "Plum explains the ignored click",
+                       lambda: texts("Plum"), lambda labels: message in labels)
     guest.call("test.release", port=port)
     obs.observe(wait, "Plum cleared the message after the editor closed",
                 lambda: texts("Plum"), lambda labels: message not in labels, before=held)
