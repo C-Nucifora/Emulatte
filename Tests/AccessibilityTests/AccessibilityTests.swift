@@ -973,6 +973,46 @@ struct AccessibilityTests {
     #expect(window.rotor(rotor, resultFor: search) == nil)
   }
 
+  @Test func formErrorRotorTargetsTheOriginalFieldUntilCorrected() throws {
+    let tree = makeTree()
+    tree.send = { _ in Issue.record("Searching the rotor sent an Android action") }
+    func nodes(_ error: String) -> String {
+      """
+      {"id":1,"role":"window","bounds":[0,0,80,100],"children":[2]},
+      {"id":2,"role":"textField","bounds":[0,0,80,20],"children":[],"label":"Postal code",
+       "error":"\(error)","value":"123","actions":["click","setText"]},
+      {"id":3,"role":"window","bounds":[0,0,80,100],"children":[4]},
+      {"id":4,"role":"textArea","bounds":[0,0,80,20],"children":[],"error":"Other window"}
+      """
+    }
+    tree.apply(try snapshot(nodes("Too short"), roots: [1, 3]))
+    let window = try #require(tree.element(id: 1))
+    let field = try #require(tree.element(id: 2))
+    let rotor = try #require(window.accessibilityCustomRotors().first)
+    #expect(rotor.type == .custom && rotor.label == "Form errors")
+    #expect(rotor.itemSearchDelegate === window)
+    #expect(field.accessibilityCustomRotors().isEmpty)
+    let search = NSAccessibilityCustomRotor.SearchParameters()
+    search.searchDirection = .next
+    search.filterString = ""
+    let first = try #require(window.rotor(rotor, resultFor: search))
+    #expect(first.targetElement === field)
+    #expect(first.customLabel == "Postal code, Too short")
+    #expect(field.accessibilityValue() as? String == "123")
+    search.currentItem = first
+    #expect(window.rotor(rotor, resultFor: search) == nil)
+
+    search.currentItem = nil
+    tree.apply(try snapshot(nodes("Not found"), roots: [1, 3], seq: 2))
+    let updated = try #require(window.rotor(rotor, resultFor: search))
+    #expect(updated.targetElement === field)
+    #expect(updated.customLabel == "Postal code, Not found")
+    tree.apply(try snapshot(nodes(""), roots: [1, 3], seq: 3))
+    #expect(window.accessibilityCustomRotors().isEmpty)
+    #expect(window.rotor(rotor, resultFor: search) == nil)
+    #expect(tree.element(id: 3)?.accessibilityCustomRotors().count == 1)
+  }
+
   @Test func readsTheContainerTitleWhenAnUnnamedGroupChanges() throws {
     let tree = makeTree()
     func group(_ title: String) -> String {

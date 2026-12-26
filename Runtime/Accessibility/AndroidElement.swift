@@ -150,6 +150,8 @@ final class AndroidElement: NSAccessibilityElement, NSAccessibilityElementProtoc
     onMain(nil) { state in state.children.filter { $0.state.node?.selected == true } }
   }
 
+  private static let formErrorsLabel = "Form errors"
+
   override func accessibilityCustomRotors() -> [NSAccessibilityCustomRotor] {
     onMain([]) { state in
       guard let owner = state.proxy, let navigation = state.tree?.navigation[state.id] else { return [] }
@@ -159,6 +161,9 @@ final class AndroidElement: NSAccessibilityElement, NSAccessibilityElementProtoc
       }
       if navigation.hasLandmarks {
         rotors.append(NSAccessibilityCustomRotor(rotorType: .landmark, itemSearchDelegate: owner))
+      }
+      if navigation.hasFormErrors {
+        rotors.append(NSAccessibilityCustomRotor(label: Self.formErrorsLabel, itemSearchDelegate: owner))
       }
       return rotors
     }
@@ -173,6 +178,7 @@ final class AndroidElement: NSAccessibilityElement, NSAccessibilityElementProtoc
     switch rotor.type {
     case .heading: kind = .heading
     case .landmark: kind = .landmark
+    case .custom where rotor.label == Self.formErrorsLabel: kind = .formError
     default: return nil
     }
     let current = (parameters.currentItem?.targetElement as? AndroidElement)?.state

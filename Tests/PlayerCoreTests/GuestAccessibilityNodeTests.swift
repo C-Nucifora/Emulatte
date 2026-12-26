@@ -5,9 +5,9 @@ import Testing
 
 @Suite("Guest accessibility nodes")
 struct GuestAccessibilityNodeTests {
-  private func node(_ fields: String) throws -> GuestAccessibilityNode {
+  private func node(_ fields: String, id: Int = 1) throws -> GuestAccessibilityNode {
     let json = """
-      {"id":1,"bounds":[0,0,80,20],"children":[],\(fields)}
+      {"id":\(id),"bounds":[0,0,80,20],"children":[],\(fields)}
       """
     return try JSONDecoder().decode(GuestAccessibilityNode.self, from: Data(json.utf8))
   }
@@ -382,7 +382,38 @@ struct GuestAccessibilityNodeTests {
     #expect(!hidden.hasLandmarks)
   }
 
-  @Test func warnsInBothRotorsWithoutChangingTheSourceStrings() throws {
+  @Test func formErrorsFollowReadingOrderAndSearchOnlyTheSpokenLabel() throws {
+    var navigation = GuestAccessibilityNavigation()
+    navigation.append(try node(
+      #""role":"textField","label":"Postal code","hint":"ZIP","value":"123","error":"Too short""#))
+    navigation.append(try node(#""role":"text","error":"Ignore""#, id: 2))
+    navigation.append(try node(
+      #""role":"textArea","label":" ","hint":"Address","error":"Required","truncated":true"#, id: 3))
+    navigation.append(try node(#""role":"textField","value":"Draft","error":"Try again""#, id: 4))
+    #expect(navigation.hasFormErrors && !navigation.isEmpty)
+    #expect(navigation.search(.formError, from: nil, backwards: false, filter: "")?.label
+      == "Postal code, Too short")
+    #expect(navigation.search(.formError, from: 1, backwards: false, filter: "")?.label
+      == "Address, Required. Some content was omitted.")
+    #expect(navigation.search(.formError, from: nil, backwards: true, filter: "")?.label == "Try again")
+    #expect(navigation.search(.formError, from: 2, backwards: true, filter: "short")?.id == 1)
+    #expect(navigation.search(.formError, from: nil, backwards: false, filter: "ADDRESS")?.id == 3)
+    #expect(navigation.search(.formError, from: 4, backwards: false, filter: "") == nil)
+    for filter in ["123", "ZIP", "Draft", "Ignore"] {
+      #expect(navigation.search(.formError, from: nil, backwards: false, filter: filter) == nil)
+    }
+  }
+
+  @Test func formErrorsSkipPasswordsBlankErrorsAndOlderFieldsWithOnlyHelp() throws {
+    var navigation = GuestAccessibilityNavigation()
+    navigation.append(try node(#""role":"textField","password":true,"error":"Invalid password""#))
+    navigation.append(try node(#""role":"textArea","error":"  ""#, id: 2))
+    navigation.append(try node(#""role":"textField","help":"Required""#, id: 3))
+    #expect(navigation.isEmpty && !navigation.hasFormErrors)
+    #expect(navigation.search(.formError, from: nil, backwards: false, filter: "") == nil)
+  }
+
+  @Test func warnsInHeadingAndLandmarkRotorsWithoutChangingTheSourceStrings() throws {
     let button = try node(
       #""role":"button","heading":true,"label":"Open","paneTitle":"Mail","truncated":true"#)
     var navigation = GuestAccessibilityNavigation()
