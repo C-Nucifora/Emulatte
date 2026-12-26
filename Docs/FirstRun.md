@@ -93,6 +93,10 @@ Start installing another new app. Click **Cancel** in **Installer** while Androi
 
 Select an app in **Applications**. Choose **File > Get Info** (Cmd-I) to check its permissions or **File > Show in Android Settings** to open its settings. You can also right-click the app for these commands. In **Get Info**, **Clear Data…** opens Android's storage settings. **Force Stop…** can lose unsaved work. **Uninstall…** asks you to confirm in Android System.
 
+If the app offers a choice of languages, **Language…** opens its language settings in Android System. The language of other apps stays the same.
+
+If the app has expansion files, **Game Data** lists their names and sizes. Quit the game before using **Remove…** next to a file. The game may download it again or stop working until you reinstall the game.
+
 If a refresh fails and Emulatte offers **Show Android System**, choose **Not Now** to dismiss the alert without opening the window.
 
 ## Check two windows
