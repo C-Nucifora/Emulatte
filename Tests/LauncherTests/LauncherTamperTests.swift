@@ -94,6 +94,29 @@
         }
       }
 
+      @Test func eachScanReadsTheCurrentManagerAtTheSamePath() throws {
+        try withFolder { root in
+          let files = FileManager.default
+          let manager = root.appending(path: "Manager")
+          let first = try make(in: root).url
+          let second = try make(in: root, notes(package: "com.example.other")).url
+          try files.copyItem(at: TestProgram.genuine.get(), to: manager)
+          #expect(AppLauncher.repairAll(in: root, executable: manager).isEmpty)
+
+          try files.removeItem(at: manager)
+          try files.copyItem(at: TestProgram.impostor.get(), to: manager)
+          let changed = AppLauncher.repairAll(in: root, executable: manager)
+          #expect(Set(changed.map(\.path)) == [first.path, second.path])
+          let updated = try LauncherProgram(contentsOf: manager)
+          let requirement = try #require(updated.manager)
+          for app in [first, second] {
+            try #expect(code(of: app) == updated.code)
+            try #expect(propertyList(app)[AppLauncher.managerKey] as? String == requirement)
+          }
+          #expect(AppLauncher.repairAll(in: root, executable: manager).isEmpty)
+        }
+      }
+
       @Test func repairWaitsUntilTheBundleCanBeChanged() throws {
         try withFolder { root in
           let app = try make(in: root).url

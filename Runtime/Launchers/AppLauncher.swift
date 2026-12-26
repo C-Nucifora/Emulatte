@@ -94,7 +94,12 @@ public enum AppLauncher {
   public static func repair(
     _ launcher: URL, in directory: URL, executable: URL, mac: MacAppNames = .none
   ) throws -> Launcher? {
-    let program = try LauncherProgram(contentsOf: executable)
+    try repair(launcher, in: directory, program: LauncherProgram(contentsOf: executable), mac: mac)
+  }
+
+  private static func repair(
+    _ launcher: URL, in directory: URL, program: LauncherProgram, mac: MacAppNames
+  ) throws -> Launcher? {
     guard let found = try LauncherBundle(reading: launcher, program: program),
       isPlaced(launcher, in: directory, as: found.identity),
       let folder = try LockedFolder(for: found.identity, in: directory, create: false)
@@ -118,11 +123,13 @@ public enum AppLauncher {
     func names(in folder: URL) -> [String] {
       (try? files.contentsOfDirectory(atPath: folder.path)) ?? []
     }
+    lazy var program = try? LauncherProgram(contentsOf: executable)
     var changed: [URL] = []
     for folder in names(in: directory).map({ directory.appending(path: $0) }) {
       for name in names(in: folder) where name.hasSuffix(".app") && !name.hasPrefix(".") {
+        guard let program else { return [] }
         let launcher = try? repair(
-          folder.appending(path: name), in: directory, executable: executable, mac: mac)
+          folder.appending(path: name), in: directory, program: program, mac: mac)
         if let launcher, launcher.changed { changed.append(launcher.url) }
       }
     }
