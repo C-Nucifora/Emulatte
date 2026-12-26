@@ -196,6 +196,22 @@ struct InstallTests {
     try await check(Refusing(code: code), tries: tries)
   }
 
+  @Test(arguments: [
+    Refusing(status: 503), Refusing(code: .notConnectedToInternet), Refusing(code: .timedOut),
+    Refusing(status: 404),
+  ])
+  func theManifestKeepsThreeTries(server: Refusing) async throws {
+    let waits = Mutex<[Duration]>([])
+    let downloader = Downloader(base: base, transport: server) { wait in
+      waits.withLock { $0.append(wait) }
+    }
+    await #expect(throws: ImageStoreError.download) {
+      _ = try await downloader.manifest(keys: [], appVersion: "1.0.0")
+    }
+    #expect(await server.requests.all.count == 3)
+    #expect(waits.withLock { $0 } == [.seconds(1), .seconds(2)])
+  }
+
   /// The waits are recorded and not slept.
   private func check(_ server: Refusing, tries: Int) async throws {
     let waits = Mutex<[Duration]>([])

@@ -10,12 +10,16 @@ struct DownloadRetryTests {
 
   /// The runs and the recorded waits for an operation that fails with `errors` in turn and then
   /// succeeds. Nothing sleeps.
-  private func run(_ errors: [any Error]) async -> (runs: Int, waits: [Duration], worked: Bool) {
+  private func run(
+    _ errors: [any Error], passingTries: Int = DownloadRetry.chunkTries
+  ) async -> (runs: Int, waits: [Duration], worked: Bool) {
     var runs = 0
     var waits: [Duration] = []
     var worked = false
     do {
-      try await DownloadRetry.run(backoff: { waits.append($0) }, isOther: { $0 is Other }) {
+      try await DownloadRetry.run(
+        passingTries: passingTries, backoff: { waits.append($0) }, isOther: { $0 is Other }
+      ) {
         runs += 1
         if runs <= errors.count { throw errors[runs - 1] }
       }
@@ -32,6 +36,11 @@ struct DownloadRetryTests {
     #expect(failed.waits == seconds([1, 2, 4, 8, 16]))
     let late = await run(Array(repeating: PassingFailure(), count: 5))
     #expect(late.runs == 6 && late.worked)
+  }
+
+  @Test func theCallerSetsHowOftenAPassingFailureIsTried() async {
+    let failed = await run(Array(repeating: PassingFailure(), count: 9), passingTries: 3)
+    #expect(failed.runs == 3 && failed.waits == seconds([1, 2]) && !failed.worked)
   }
 
   @Test func anyOtherDownloadFailureKeepsThreeTries() async {

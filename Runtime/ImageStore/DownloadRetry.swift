@@ -3,11 +3,12 @@ import Foundation
 /// A download failure that another try can get past.
 struct PassingFailure: Error {}
 
-/// A failure that can pass gets six tries, waiting 1, 2, 4, 8 and 16 s, which outlasts a short
-/// loss of Wi-Fi. Any other download failure gets three. Both numbers are judgement, not
-/// measured.
+/// A chunk is the long, resumable part, so a failure that can pass gets six tries there, waiting
+/// 1, 2, 4, 8 and 16 s, to ride out a short loss of Wi-Fi. The manifest keeps three: a person is
+/// waiting to hear whether there is a download, and hears of a lost network after 3 s. Any other
+/// download failure gets three too. The numbers are judgement, not measured.
 enum DownloadRetry {
-  static let passingTries = 6
+  static let chunkTries = 6
   static let otherTries = 3
 
   /// A dropped or slow connection, or a network that is changing.
@@ -21,10 +22,11 @@ enum DownloadRetry {
     status == 408 || status == 429 || (500...599).contains(status)
   }
 
-  /// `isOther` says which errors besides `PassingFailure` are worth another try. The last error
+  /// `passingTries` is for `PassingFailure`, and `isOther` says which other errors are worth
+  /// `otherTries`. The last error
   /// is thrown as it came. This limits how often `operation` runs, not how long one run takes.
   static func run<T>(
-    backoff: (Duration) async throws -> Void, isOther: (any Error) -> Bool,
+    passingTries: Int, backoff: (Duration) async throws -> Void, isOther: (any Error) -> Bool,
     _ operation: () async throws -> T
   ) async throws -> T {
     var made = 1
