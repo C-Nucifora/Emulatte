@@ -1,9 +1,27 @@
+import EngineClient
+import Foundation
 import Testing
 
 @testable import PlayerCore
 
 @Suite("Engine boot failures")
 struct BootFailureTests {
+  @Test func packagedConnectionErrorsKeepTechnicalDetailsOutOfAlerts() {
+    let failures: [EngineError] = [
+      .invalidCommand("detail"), .socketPathTooLong("detail"), .cannotConnect(path: "detail", code: 1),
+      .untrustedPeer, .rejected(command: "detail", reason: "detail"), .protocolViolation(line: "detail"),
+      .disconnected, .transport(code: 1), .noReply(command: "detail"), .closed,
+    ]
+    for failure in failures {
+      let text = BootFailure.connection(failure, labels: .packaged)
+      #expect(!text.contains("engine") && !text.contains("detail"))
+      #expect(text.contains("start") || text.contains(RuntimeLabels.report))
+      let development = RuntimeLabels(development: true)
+      #expect(BootFailure.connection(failure, labels: development) == failure.localizedDescription)
+    }
+    #expect(BootFailure.connection(PlayerError("Keep this."), labels: .packaged) == "Keep this.")
+  }
+
   @Test func imageRefusalsUseTheWordAndIgnoreTheReason() throws {
     let messages = [
       "no-key": "Reinstall Emulatte", "missing": "missing", "malformed": "Update Emulatte",
