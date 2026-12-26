@@ -70,6 +70,12 @@ jobs:
       - name: Test Swift package
         run: python3 -B Tools/sample_swift_tests.py swift test -Xswiftc -warnings-as-errors
 
+      # Swift tasks get one thread, as on a Mac under load. A test that holds it hangs here.
+      - name: Test Swift package with one thread for Swift tasks
+        run: python3 -B Tools/sample_swift_tests.py swift test -Xswiftc -warnings-as-errors
+        env:
+          LIBDISPATCH_COOPERATIVE_POOL_STRICT: "1"
+
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
