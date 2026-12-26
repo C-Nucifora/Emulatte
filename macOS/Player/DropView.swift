@@ -65,6 +65,9 @@ final class DropView: NSView {
           failure = "Unlock Android System and try again."
           if total > 0 { failure = "Unlock Android System. The files are in Android Downloads." }
         } catch {
+          if let record = SessionRecord.current(), record.id == target.session, record.refreshRate != nil {
+            EngineLog.recordWindowFailure(error, in: record.runtime)
+          }
           let reason = BootFailure.connection(error, labels: .current)
           failure = total > 0 ? reason + " Check Android Downloads before trying again." : reason
         }
