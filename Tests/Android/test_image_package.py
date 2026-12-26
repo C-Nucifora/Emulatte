@@ -439,12 +439,13 @@ class ImagePackageTests(unittest.TestCase):
     def test_download_hosts_match_foundation(self):
         hosts = ("<h>", "a%", "h|x", "images.example.org", "a-b.test:443", "[2001:db8::1]:8443")
         urls = ["https://%s/manifest.json" % host for host in hosts]
-        # ImageSource uses URL(string:) and requires a host and this last path component.
+        urls.extend(["HTTPS://images.example.org/manifest.json", "Https://images.example.org/manifest.json"])
+        # ImageSource parses the address. Downloader also requires the exact lowercase scheme.
         swift = """
 import Foundation
 for text in CommandLine.arguments.dropFirst() {
     if let url = URL(string: text), url.host() != nil, url.lastPathComponent == "manifest.json",
-       url.query == nil, url.fragment == nil {
+       url.query == nil, url.fragment == nil, url.scheme == "https" {
         print(text)
     }
 }
