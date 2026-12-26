@@ -1,0 +1,50 @@
+import Foundation
+
+/// The manager owns one of these per session. A new watch always gets a fresh ID,
+/// even if Android reused the display number after a disconnect.
+struct LinkOffers: Sendable {
+  struct Source: Sendable, Equatable {
+    let session: UUID
+    let watch: UUID
+    let display: Int32
+  }
+
+  enum End: CaseIterable {
+    case dismissed, focusLost, paused, locked, disconnected, displayReplaced, switchedOff
+  }
+
+  let session: UUID
+  private var source: Source?
+  private var lastSequence: Int64 = 0
+  private var pending: (seq: Int64, link: GuestLink)?
+
+  init(session: UUID) { self.session = session }
+
+  /// Called after the owner has checked the lease, focus, lock and sharing choice.
+  mutating func begin(_ new: Source) {
+    guard new.session == session, new.display > 0, source == nil else { return }
+    source = new
+    lastSequence = 0
+  }
+
+  mutating func offer(_ event: LinkWire.Reply, from sender: Source) -> Bool {
+    guard source == sender, case .offer(let seq, let display, let link) = event,
+      display == sender.display, link.isWeb, seq > lastSequence else { return false }
+    lastSequence = seq
+    guard pending == nil else { return false }
+    pending = (seq, link)
+    return true
+  }
+
+  mutating func end(_ reason: End, from sender: Source) {
+    guard source == sender else { return }
+    pending = nil
+    if reason != .dismissed { source = nil }
+  }
+
+  mutating func take(seq: Int64, from sender: Source) -> GuestLink? {
+    guard source == sender, pending?.seq == seq else { return nil }
+    defer { pending = nil }
+    return pending?.link
+  }
+}
