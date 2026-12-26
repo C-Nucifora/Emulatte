@@ -331,8 +331,9 @@ in a burst and retains high priority if any message requested it.
 
 Android reads up to 6,000 views at depth 100. It visits windows front to
 back, so a separate dialog on top comes before the app beneath it. Android
-sends up to 1,500 nodes at depth 32, with 4 KiB per UTF-8 string and a 1 MiB
-text budget. Each custom action costs another 40 bytes. After 100,000
+sends up to 6,000 nodes at depth 101, with 16 KiB per UTF-8 string and a 1 MiB
+text budget. An older guest stops at 1,500 nodes, depth 32 and 4 KiB.
+Each custom action costs another 40 bytes. After 100,000
 numbered views the guest keeps IDs only for views still shown. It never
 reuses a number.
 
@@ -419,7 +420,7 @@ The test suites allow one minute per test to catch stalled reads.
    VoiceOver speaks. Android supplies no level. Use Headings to jump to a
    heading button and press it.
 3. Turn hints off. Read a field, static text and a button whose strings each
-   exceed 4 KiB. Record whether VoiceOver says “incomplete” for each role.
+   exceed 16 KiB. Record whether VoiceOver says “incomplete” for each role.
    Check help for the omission notice. Verify accessibility cannot replace
    or select the field’s text and keyboard edits preserve the unseen suffix.
 4. In Headings, find a group whose only text is in its children. Check that

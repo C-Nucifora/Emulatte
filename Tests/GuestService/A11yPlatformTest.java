@@ -171,10 +171,10 @@ final class A11yPlatformTest {
         refused("stale");
         info.refreshed = new AccessibilityNodeInfo(42, 12, "another view");
         refused("stale");
-        info.refreshed = new AccessibilityNodeInfo(42, 11, "é".repeat(2049));
+        info.refreshed = new AccessibilityNodeInfo(42, 11, "é".repeat(8193));
         refused("refused");
         check(AccessibilityNodeInfo.performed == 0);
-        info.refreshed.text = "é".repeat(2048);
+        info.refreshed.text = "é".repeat(8192);
         A11yActor.act(BRIDGE, new Displays(BRIDGE), REQUEST);
         check(AccessibilityNodeInfo.performed == 1);
         AccessibilityNodeInfo inner = new AccessibilityNodeInfo(44, 11, "nested");

@@ -26,8 +26,8 @@ import java.util.function.Supplier;
 /** Copies the windows and views of one display into {@link A11yNode} objects. */
 final class A11yReader {
     /**
-     * Most views read for one snapshot. Wrappers count here, so this is well above the limit on
-     * nodes sent. It bounds the calls into an app that never runs out of virtual views.
+     * Most views read for one snapshot. Wrappers count here but are not sent. It bounds the calls
+     * into an app that never runs out of virtual views.
      */
     private static final int MAX_READ = 6_000;
     /** The later steps recurse to this depth. */

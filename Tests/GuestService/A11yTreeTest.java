@@ -574,7 +574,7 @@ final class A11yTreeTest {
             }
             equal(A11yTree.MAX_DEPTH, build(top).nodes().size());
             check(!build(top).truncated());
-            last.children.add(text(99, "x"));
+            last.children.add(text(999, "x"));
             equal(A11yTree.MAX_DEPTH, build(top).nodes().size());
             check(build(top).truncated());
 
@@ -681,7 +681,7 @@ final class A11yTreeTest {
             // JSON turns each control character into six bytes.
             A11yNode[] nodes = new A11yNode[A11yTree.MAX_NODES - 1];
             for (int i = 0; i < nodes.length; i++) {
-                A11yNode node = nodes[i] = text(i + 1, "\u0001".repeat(i % 2 == 0 ? 90 : 200));
+                A11yNode node = nodes[i] = text(i + 1, "\u0001".repeat(i % 2 == 0 ? 60 : 120));
                 node.editable = node.clickable = node.checkable = node.item = true;
                 node.left = node.top = node.right = node.bottom = Integer.MIN_VALUE;
                 node.row = node.column = node.rowSpan = node.columnSpan = Integer.MAX_VALUE;
@@ -698,13 +698,19 @@ final class A11yTreeTest {
             A11yJson.Encoded encoded = A11yJson.encode(tree, GuestLimits.REPLY_BYTES);
             check(encoded.snapshot() == tree);
         });
+        test("limit: snapshots carry what the reader visits and the Mac keeps", () -> {
+            equal(6_000, A11yTree.MAX_NODES);
+            equal(101, A11yTree.MAX_DEPTH);
+            equal(16_384, A11yTree.MAX_STRING_BYTES);
+            equal(1_048_576, A11yTree.MAX_TEXT_BYTES);
+        });
         test("limit: a long string ends on a whole character", () -> {
             // Four bytes each, after one byte that puts the limit inside a character.
-            String value = "a" + "😀".repeat(1024);
+            String value = "a" + "😀".repeat(4096);
             A11yTree.Snapshot tree = build(text(1, value));
-            equal(1 + 2 * 1023, tree.nodes().get(1).value.length());
+            equal(1 + 2 * 4095, tree.nodes().get(1).value.length());
             check(tree.truncated());
-            check(!build(text(1, "😀".repeat(1024))).truncated());
+            check(!build(text(1, "😀".repeat(4096))).truncated());
         });
 
         test("limit: only the node with shortened text reports truncation", () -> {
@@ -1278,10 +1284,10 @@ final class A11yTreeTest {
             }
         });
         test("metadata: omit ranges outside the transmitted UTF-16 value but keep actions", () -> {
-            A11yNode node = text(1, "😀 " + "x".repeat(4095));
-            node.addLink(4096, 4098, () -> true);
+            A11yNode node = text(1, "😀 " + "x".repeat(16383));
+            node.addLink(16384, 16386, () -> true);
             node.addLink(3, 5, () -> true);
-            node.addLink(4094, 4096, () -> true);
+            node.addLink(16382, 16384, () -> true);
             String body = A11yJson.body(build(node));
             check(body.contains("\"links\":[{\"start\":3,\"end\":5,\"action\":2}]"));
             equal(3, node.offeredLinks);
@@ -1309,10 +1315,10 @@ final class A11yTreeTest {
             node.compose = false;
             check(!A11yJson.body(build(node)).contains("roleDescription"));
             node.compose = true;
-            node.error = node.roleDescription = "😀".repeat(1025);
+            node.error = node.roleDescription = "😀".repeat(4097);
             body = A11yJson.body(build(node));
-            check(body.contains("\"error\":\"" + "😀".repeat(1024) + "\""));
-            check(body.contains("\"roleDescription\":\"" + "😀".repeat(1024) + "\""));
+            check(body.contains("\"error\":\"" + "😀".repeat(4096) + "\""));
+            check(body.contains("\"roleDescription\":\"" + "😀".repeat(4096) + "\""));
             check(body.contains("\"truncated\":true"));
             node.error = node.roleDescription = node.text;
             node.addLink(0, 2, () -> true);

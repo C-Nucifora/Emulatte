@@ -134,6 +134,15 @@ final class A11yStreamTest {
             announcements.reset();
             equal(List.of(), update(announcements, tree(ids, live(1, "Again", 1))));
         });
+        test("announce: speech stays at 4 KiB when its element holds more", () -> {
+            A11yAnnouncements announcements = new A11yAnnouncements();
+            A11yIds ids = new A11yIds();
+            update(announcements, tree(ids));
+            String value = "a" + "😀".repeat(2_000);
+            A11yTree.Snapshot snapshot = tree(ids, live(1, value, 1));
+            equal(value, snapshot.nodes().get(1).value);
+            equal("a" + "😀".repeat(1_023), update(announcements, snapshot).get(0).text());
+        });
         test("announce: a region reads its children, except passwords and other regions", () -> {
             A11yAnnouncements announcements = new A11yAnnouncements();
             A11yIds ids = new A11yIds();

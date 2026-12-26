@@ -8,6 +8,9 @@ import java.util.Set;
 
 /** Finds live regions whose text changed between two snapshots. Has no Android types. */
 final class A11yAnnouncements {
+    /** Speech cannot be skimmed, so this stays far below what one element can hold. */
+    static final int MAX_BYTES = 4 << 10;
+
     record Announcement(String text, boolean assertive) {}
 
     private Map<Integer, String> mTexts = new HashMap<>();
@@ -42,7 +45,7 @@ final class A11yAnnouncements {
         if (item.node.live != 0) {
             StringBuilder text = new StringBuilder();
             read(item, text);
-            String now = A11yTree.prefix(text.toString(), A11yTree.MAX_STRING_BYTES);
+            String now = A11yTree.prefix(text.toString(), MAX_BYTES);
             texts.put(item.id, now);
             if (known && !now.isEmpty() && !now.equals(mTexts.get(item.id))) {
                 if (!sender.send(new Announcement(now, item.node.live == 2))) {
@@ -80,7 +83,7 @@ final class A11yAnnouncements {
     }
 
     private static void append(StringBuilder text, String part) {
-        if (!A11yTree.isBlank(part) && text.length() < A11yTree.MAX_STRING_BYTES) {
+        if (!A11yTree.isBlank(part) && text.length() < MAX_BYTES) {
             text.append(text.isEmpty() ? "" : " ").append(part);
         }
     }
