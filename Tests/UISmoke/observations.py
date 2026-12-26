@@ -15,13 +15,12 @@ LIBRARY_BUTTONS = {
     "Open Package",         # Choose an APK
     "Show Android System",  # Open the system display
     "Search",               # Search field's magnifying glass
-    "Clear text",           # Clear a nonempty search
     "Get F-Droid",          # Guide on the first, system-only boot
 }
 
 
 def app_names(tool, manager):
-    return set(json.loads(tool("buttons", manager))) - LIBRARY_BUTTONS
+    return set(json.loads(tool("buttons", manager, "library"))) - LIBRARY_BUTTONS
 
 
 class Unavailable(Exception):
