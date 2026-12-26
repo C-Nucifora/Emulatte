@@ -62,7 +62,16 @@ public enum InstanceText {
   /// Let the name choose its own direction without reordering the ID,
   /// version or surrounding question. Only labels get the isolates.
   static func isolatedName(_ name: String) -> String {
-    "\u{2068}\(shortName(name))\u{2069}"
+    isolated(shortName(name))
+  }
+
+  /// Keep the full filename visible, including its extension.
+  package static func isolatedFileName(_ name: String) -> String {
+    isolated(cleanedName(name))
+  }
+
+  private static func isolated(_ text: String) -> String {
+    "\u{2068}\(text)\u{2069}"
   }
 
   /// Use the picker's fallback when a damaged folder has no readable record.

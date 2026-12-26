@@ -16,6 +16,12 @@ struct InstanceRecordTests {
     try? FileManager.default.removeItem(at: folder.deletingLastPathComponent())
   }
 
+  @Test func fileNamesKeepTheirSuffixAndCannotReorderTheQuestion() {
+    let stem = String(repeating: "a", count: 60)
+    let shown = InstanceText.isolatedFileName("\(stem)\r\n\u{202e}data\u{2069}.obb")
+    #expect(shown == "\u{2068}\(stem) data.obb\u{2069}")
+  }
+
   @Test func readsBackWhatItWrote() throws {
     var record = InstanceRecord(name: "Android", release: TestRelease.make(3))
     record.waiting = TestRelease.make(4)
