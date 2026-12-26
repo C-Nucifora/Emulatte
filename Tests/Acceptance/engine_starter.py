@@ -26,12 +26,9 @@ def sockets(windows):
     yield "control.sock", ("control", "manager", NONE)
     yield "vsock.sock", ("guest", "manager", NONE)
     for display in windows:
-        # Before a window has its lease there is no control connection.
-        if display != NONE:
-            yield f"window-{display}-control.sock", ("control", "window", display)
+        yield f"window-{display}-control.sock", ("control", "window", display)
         yield f"window-{display}-vsock.sock", ("guest", "window", display)
-        if display != NONE:
-            yield f"window-{display}-end.sock", ("end", "window", display)
+        yield f"window-{display}-end.sock", ("end", "window", display)
 
 
 def listen(path):
@@ -116,9 +113,9 @@ def run(command, windows):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     window = CONTRACT["connections"]["displays"]["guest window"]
-    choices = [*range(window["first"], window["last"] + 1), NONE]
+    choices = range(window["first"], window["last"] + 1)
     parser.add_argument("--window", type=int, action="append", default=[], choices=choices, metavar="DISPLAY",
-                        help=f"also open the sockets of a window for this display, or {NONE} for one without a display yet")
+                        help="also open the sockets of a window for this display, 1 to 15")
     parser.add_argument("command", nargs="+", help="after --, the engine and its arguments")
     options = parser.parse_args()
     status = run(options.command, dict.fromkeys(options.window))

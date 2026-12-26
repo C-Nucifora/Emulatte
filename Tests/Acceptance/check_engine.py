@@ -308,12 +308,12 @@ class EngineTests(unittest.TestCase):
                 purpose = source.split("fn request(")[1].split("\n}")[0]
                 arms = re.findall(r'\((\d), (\d), ([^)]*)\) => Purpose::(\w+)\((\w+)::(\w+)', purpose)
                 kinds, roles = passed["kinds"], passed["roles"]
-                shown = {"NO_DISPLAY": (None, None, True), "0..DISPLAYS": (0, 15, False), "1..DISPLAYS | NO_DISPLAY": (1, 15, True)}
+                shown = {"NO_DISPLAY": (None, None, True), "1..DISPLAYS": (1, 15, False)}
                 self.assertEqual({(int(kind), int(role)): shown[display] for kind, role, display, *_ in arms},
                                  {(kinds[kind], roles[role]): (entry.get("first"), entry.get("last"), entry["none"])
                                   for name, entry in passed["displays"].items() for kind, role in [name.split()]})
                 end = passed["leaseEnd"]
-                self.assertIn(f'({end["kind"]}, {roles[end["role"]]}, 0..DISPLAYS) => return Some(Request::End(display))', purpose)
+                self.assertIn(f'({end["kind"]}, {roles[end["role"]]}, 1..DISPLAYS) => return Some(Request::End(display))', purpose)
                 self.assertIn("Request::End(_) if !parcel.descriptors.is_empty() => return Err(BAD_DESCRIPTOR)", source)
                 self.assertRegex(source.split("fn finish(")[1].split("\n}")[0], r"(?s)gate\.shut\(\);.*shutdown\(.*vsock::cut\(\);")
                 self.assertIn("finish(picked)", source.split("fn end(")[1].split("\n    }")[0])
@@ -333,6 +333,7 @@ class EngineTests(unittest.TestCase):
                 for example in passed["errorExamples"]:
                     self.assertIn(f'b"{example}\\n"', converse)
                 limits = passed["limits"]
+                self.assertEqual(numbers["WINDOW_GUESTS"], limits["windowGuestConnections"])
                 self.assertEqual(limits["windowLineBytes"], 64 * 1024)
                 self.assertIn("const WINDOW_LINE: u64 = 64 * 1024;", control)
                 self.assertIn(f'clone.take({limits["connectLineBytes"]})', vsock)

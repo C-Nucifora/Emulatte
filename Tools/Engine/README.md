@@ -591,10 +591,10 @@ Send a record of 16 bytes. One that passes a connection carries exactly one desc
 | Kind and role | Display | Where it leads |
 | --- | --- | --- |
 | Control, manager | 255 | Every command |
-| Control, window | 0 to 15 | The [commands for a window](#what-a-window-may-do), for this display only |
+| Control, window | 1 to 15 | The [commands for a window](#what-a-window-may-do), for this display only |
 | Guest, manager | 255 | Guest port 5701 |
-| Guest, window | 1 to 15, or 255 until the window holds its lease | Guest port 5702. The engine first writes this one byte to the guest |
-| Lease ended, window | 0 to 15, without a descriptor | [Ends the connections](#when-a-lease-ends) of this window |
+| Guest, window | 1 to 15 | Guest port 5702. The engine first writes this one byte to the guest |
+| Lease ended, window | 1 to 15, without a descriptor | [Ends the connections](#when-a-lease-ends) of this window |
 
 The engine answers each record with 16 bytes, in order.
 
@@ -611,7 +611,7 @@ The engine answers each record with 16 bytes, in order.
 | 1 | Unknown version |
 | 2 | Kind, role and display don't go together, a reserved byte is not 0 or the ID is 0 |
 | 3 | No descriptor, more than one, or one that is not a Unix stream socket. For kind 3, any descriptor |
-| 4 | No room for the connection. Those that are open are not affected. Try again when some have closed |
+| 4 | No room for the connection, or the window already has 32 guest connections open. Those that are open are not affected. Try again when some have closed |
 
 - Keep your copy of the descriptor until the answer arrives, then close it. While your copy is open, the client doesn't see the engine close the connection.
 - The first answer comes once the engine has set up Android's devices. A start that copies or checks images takes longer. The engine never waits for a record and starts Android without one.
@@ -622,15 +622,17 @@ The engine answers each record with 16 bytes, in order.
 
 On a guest connection the client writes `CONNECT <port>` and a line feed within 10 seconds, reads `OK <number>` or an answer that starts with `ERROR`, and then sends its request. The port has to be a number and has no effect. The role decides. Wait for the answer before you send the request, because bytes that arrive together with the first line can get lost. The guest service answers one request on each connection, so expect to pass many.
 
+A window has no guest connection before it holds its lease. The app does what is needed until then on its own connection. On port 5702 the guest allows five seconds for the byte and the first request together. The engine writes the byte as soon as the guest accepts, so ask for a connection only when you have a request to send. The guest decides which operations a window may use. The engine doesn't read them.
+
 The display is the number of the panel in the engine, not Android's display ID. The engine takes the byte only from the record and never falls back from port 5702 to 5701. If the guest refuses the connection, the client gets `ERROR connection refused` and needs a new one. An older image without `window-port` in `image.features` doesn't listen on 5702.
 
 Only passed connections keep a window to its display. A program that can open the developer engine's `vsock.sock` can ask for port 5701, or for 5702 with a byte of its choice.
 
 #### When a lease ends
 
-The engine can't see leases. When a window loses its lease, send kind 3 with the window role and its display. Wait for the answer before you pass a connection for the next window of that display.
+The engine can't see leases. When a window loses its lease, or its launcher exits or closes its link to you, send kind 3 with the window role and its display. Wait for the answer before you pass a connection for the next window of that display.
 
-The engine ends every connection that was passed for this display with the window role, control and guest. Once it has answered, no command of that window runs, and nothing more of it goes to Android, even if the client sent it earlier. Android can still finish a request that it had already received. Connections with display 255 have no window yet and stay open. The guest allows only `list` and `displays` on them.
+The engine ends every connection that was passed for this display with the window role, control and guest. Once it has answered, no command of that window runs, and nothing more of it goes to Android, even if the client sent it earlier. Android can still finish a request that it had already received.
 
 If you forget the record, the engine ends a window's guest connections when the last control connection for its display closes. A single one that closes is not enough, because an event stream can drop and reconnect. The engine notices a closed event stream only when it next has an event for it. It can't tell the old window from the next one. So if the old one keeps a control connection open, its connections stay, and the next window shares the display with it.
 
@@ -1066,6 +1068,7 @@ The app starts with 4 virtual CPUs, 4096 MiB of memory, a 720 × 1280 display an
 | Parts in one request for free disk space | 126, like the segments of any other disk request |
 | Size of one request for free disk space | 2^32 - 1 sectors of 512 bytes together, just under 2 TiB. This is the largest number the device can state |
 | Open connections from the app | The smaller of an eighth of the process's file limit and a quarter of `kern.num_taskthreads`. One uses up to four descriptors and two threads |
+| Open guest connections of one window | 32. The next one gets result 4. The app's own have no such limit |
 | A line on a window's control connection | 64 KiB. Longer ones close it |
 | The `CONNECT` line on a guest connection | 256 bytes, within 10 seconds |
 | Free space for an update | 2 GiB, and the size of the images that can't be cloned. The 2 GiB are an estimate of what the first boot of a new release writes |

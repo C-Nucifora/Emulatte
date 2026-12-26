@@ -201,7 +201,7 @@ index 5bbb62299fa1abad46b3728fb1b4f2c4a7c53aac..61027876613263167e3b8e2817b13aed
          let signed = parse(&args(&["--avb-key", "/k", "--avb-min-rollback", "1796428803"])).unwrap();
          assert_eq!((signed.avb_key, signed.avb_min_rollback), (Some("/k".into()), 1_796_428_803));
 diff --git a/engine/hvf/vmm/src/virtio/vsock.rs b/engine/hvf/vmm/src/virtio/vsock.rs
-index b100a666205dbeb51d13ce41df3d71320e929a7b..2ee6fbed487e0cfe6483db1e423864b041082816 100644
+index a506714bfd0e7bb928e3ba6ca4d6b921848f62a7..e23fa1e55c1f491cda14bf4fae2286f51d4642b0 100644
 --- a/engine/hvf/vmm/src/virtio/vsock.rs
 +++ b/engine/hvf/vmm/src/virtio/vsock.rs
 @@ -1,10 +1,10 @@
@@ -256,7 +256,7 @@ index b100a666205dbeb51d13ce41df3d71320e929a7b..2ee6fbed487e0cfe6483db1e423864b0
      Named,
      /// This port, whatever the line says.
      Port(u32),
-@@ -312,11 +317,13 @@ fn host_connect(shared: Arc<Shared>, stream: UnixStream, to: To, ticket: Option<
+@@ -311,11 +316,13 @@ fn host_connect(shared: Arc<Shared>, stream: UnixStream, to: To, ticket: Option<
      if reader.read_line(&mut line).is_err() {
          return;
      }
@@ -270,7 +270,7 @@ index b100a666205dbeb51d13ce41df3d71320e929a7b..2ee6fbed487e0cfe6483db1e423864b0
          To::Named => (port, None),
          To::Port(port) => (port, None),
          To::Window(display) => (WINDOW_SERVICE, Some(display)),
-@@ -468,12 +475,15 @@ fn drain(shared: Arc<Shared>, key: Key, serial: u64, mut stream: UnixStream) {
+@@ -467,12 +474,15 @@ fn drain(shared: Arc<Shared>, key: Key, serial: u64, mut stream: UnixStream) {
  }
  
  /// The Mac's end of a connection that the guest makes to `port`.

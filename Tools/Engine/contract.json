@@ -89,14 +89,14 @@
     "record": {"version": [0, 1], "kind": [1, 1], "role": [2, 1], "display": [3, 1], "reserved": [4, 4], "id": [8, 8]},
     "answer": {"version": [0, 1], "result": [1, 1], "reserved": [2, 6], "id": [8, 8]},
     "kinds": {"control": 1, "guest": 2},
-    "leaseEnd": {"kind": 3, "role": "window", "first": 0, "last": 15, "descriptors": 0},
+    "leaseEnd": {"kind": 3, "role": "window", "first": 1, "last": 15, "descriptors": 0},
     "roles": {"manager": 1, "window": 2},
     "noDisplay": 255,
     "displays": {
       "control manager": {"none": true},
-      "control window": {"first": 0, "last": 15, "none": false},
+      "control window": {"first": 1, "last": 15, "none": false},
       "guest manager": {"none": true},
-      "guest window": {"first": 1, "last": 15, "none": true}
+      "guest window": {"first": 1, "last": 15, "none": false}
     },
     "results": {"accepted": 0, "bad-version": 1, "bad-fields": 2, "bad-descriptor": 3, "no-resources": 4},
     "guestPorts": {"manager": 5701, "window": 5702},
@@ -108,7 +108,7 @@
     },
     "errorPrefix": "error ",
     "errorExamples": ["error not allowed", "error the line is too long"],
-    "limits": {"windowLineBytes": 65536, "connectLineBytes": 256, "connectSeconds": 10, "filesPerConnection": 8, "threadsPerConnection": 4}
+    "limits": {"windowGuestConnections": 32, "windowLineBytes": 65536, "connectLineBytes": 256, "connectSeconds": 10, "filesPerConnection": 8, "threadsPerConnection": 4}
   },
   "events": {
     "audio": {"status": "main", "args": ["playback <epoch> shm:<name>"], "app": "main"},

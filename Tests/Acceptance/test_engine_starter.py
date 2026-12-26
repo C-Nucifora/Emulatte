@@ -81,13 +81,12 @@ class StarterTests(unittest.TestCase):
                 return replies.readline().strip()
 
     def test_each_socket_has_its_purpose(self):
-        process = self.start("--window", "3", "--window", "255")
-        for name, purpose in (("window-255-vsock.sock", ("guest", "window", None)), ("control.sock", ("control", "manager", None)),
+        process = self.start("--window", "3", "--window", "15")
+        for name, purpose in (("window-15-vsock.sock", ("guest", "window", 15)), ("control.sock", ("control", "manager", None)),
                               ("vsock.sock", ("guest", "manager", None)), ("window-3-control.sock", ("control", "window", 3)),
                               ("window-3-vsock.sock", ("guest", "window", 3))):
             for _ in range(20):  # One short connection for each request.
                 self.assertEqual(self.ask(name), f"hello {purpose}")
-        self.assertFalse((self.runtime / "window-255-control.sock").exists())
         for path in self.runtime.iterdir():
             self.assertEqual(path.stat().st_mode & 0o777, 0o600, path.name)
         self.ask("control.sock", "stop")
@@ -121,6 +120,8 @@ class StarterTests(unittest.TestCase):
             self.assertIn("closed", output)
 
     def test_what_it_refuses(self):
+        for display in ("0", "16", "255"):
+            self.assertIn("invalid choice", self.start("--window", display).communicate(timeout=20)[1])
         self.runtime.mkdir(mode=0o755)
         self.runtime.chmod(0o755)
         process = self.start()
@@ -141,8 +142,8 @@ class ReceiveTests(unittest.TestCase):
     def test_fields_that_go_together(self):
         for display in range(256):
             shown = None if display == 255 else display
-            for fields, good in (((1, 1), display == 255), ((1, 2), display < 16), ((2, 1), display == 255),
-                                 ((2, 2), 0 < display < 16 or display == 255), ((0, 1), False), ((1, 0), False), ((3, 1), False)):
+            for fields, good in (((1, 1), display == 255), ((1, 2), 0 < display < 16), ((2, 1), display == 255),
+                                 ((2, 2), 0 < display < 16), ((0, 1), False), ((1, 0), False), ((3, 1), False)):
                 self.assertEqual(passed.purpose(*fields, display) is not None, good, (fields, display))
                 if good:
                     self.assertEqual(passed.purpose(*fields, display)[2], shown)
@@ -167,7 +168,7 @@ class ReceiveTests(unittest.TestCase):
         self.assertFalse(connection.get_inheritable())
         with open(os.devnull) as null:
             socket.send_fds(sender, [passed.lease_end(3, 4)], [null.fileno()])
-        sender.sendall(passed.lease_end(16, 4) + passed.lease_end(3, 5))
+        sender.sendall(passed.lease_end(0, 4) + passed.lease_end(3, 5))
         self.assertEqual(passed.receive(self.channel.child), (("end", "window", 3), 5))
         passed.accept_end(self.channel.child, 5)
         answers = sender.recv(1024)

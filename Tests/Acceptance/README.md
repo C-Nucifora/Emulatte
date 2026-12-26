@@ -50,7 +50,7 @@ two sockets in the runtime folder, so the tools here work with `--runtime` as
 before. Any program of yours can use these sockets, so use this for tests only.
 
 ```sh
-python3 -B Tests/Acceptance/engine_starter.py --window 3 --window 255 -- \
+python3 -B Tests/Acceptance/engine_starter.py --window 3 -- \
   avo-vmm cuttlefish IMAGES --instance DIR --runtime "$RUNTIME" --avb-key KEY
 ```
 
@@ -61,7 +61,6 @@ python3 -B Tests/Acceptance/engine_starter.py --window 3 --window 255 -- \
 | `window-3-control.sock` | Control for the window of display 3, with `--window 3` |
 | `window-3-vsock.sock` | Guest port 5702 for display 3, with `--window 3` |
 | `window-3-end.sock` | None. Connecting ends the lease of display 3, and the reply is the engine's result |
-| `window-255-vsock.sock` | Guest port 5702 before a window has a display, with `--window 255` |
 
 - The sockets appear once the engine can serve them. They go when it ends.
 - The engine writes the display's byte to the guest. A client must not send it.
@@ -74,7 +73,7 @@ Three checks of the window route need a running guest that lists `window-port`:
 
 1. Send `CONNECT 5701` on `window-3-vsock.sock` and then `install`. The guest
    answers `unknown operation`, because it is on port 5702.
-2. Connect again and send `list`. A refused request doesn't affect the next
+2. Connect again and send `displays`. A refused request doesn't affect the next
    connection.
 3. Start `displays.watch` on `window-3-vsock.sock` and `subscribe 3` on
    `window-3-control.sock`. Connect to `window-3-end.sock`. Both streams close.
