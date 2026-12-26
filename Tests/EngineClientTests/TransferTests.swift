@@ -1,3 +1,8 @@
+#if canImport(Darwin)
+  import Darwin
+#else
+  import Glibc
+#endif
 import Testing
 
 @testable import EngineClient
@@ -9,11 +14,13 @@ struct TransferTests {
     let bytes = (0..<3_000_000).map { UInt8(truncatingIfNeeded: $0) }
     async let sent: Void = onOwnThread(endedBy: one.descriptor) {
       try one.write(bytes, within: .seconds(1000))
-      one.close()
+      // Ends the message. Closing it here could hit a socket of another test.
+      guard shutdown(one.descriptor, Int32(SHUT_WR)) == 0 else { throw TransferError.failed(errno) }
     }
     async let read = onOwnThread(endedBy: other.descriptor) { try other.readToEnd(limit: 4_000_000, within: .seconds(1000)) }
     #expect(try await read == bytes)
     try await sent
+    one.close()
   }
 
   @Test func oneByteTooManyIsEnoughToKnow() throws {
