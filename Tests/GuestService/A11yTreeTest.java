@@ -1285,6 +1285,17 @@ final class A11yTreeTest {
             node.editable = node.showingHint = true;
             check(!A11yJson.body(build(node)).contains("\"links\""));
         });
+        test("links: a link near the start of a long text is sent with its range", () -> {
+            String start = "Read the Terms first. ";
+            for (int length : new int[] {9_000, A11yTree.MAX_STRING_BYTES, 20_000}) {
+                A11yNode node = text(1, start + "x".repeat(length - start.length()));
+                node.addLink(9, 14, () -> true);
+                String body = A11yJson.body(build(node));
+                check(body.contains("\"links\":[{\"start\":9,\"end\":14,\"action\":1}]"));
+                check(body.contains("{\"id\":1,\"label\":\"Terms\"}"));
+                equal(length > A11yTree.MAX_STRING_BYTES, body.contains("\"truncated\":true"));
+            }
+        });
         test("links: omit either split surrogate boundary without changing action IDs", () -> {
             A11yNode node = text(1, "a😀b");
             node.addLink(2, 4, () -> true);

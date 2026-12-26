@@ -254,22 +254,33 @@ struct GuestAccessibilityNodeTests {
     }
   }
 
-  @Test(arguments: [8192, 8193])
-  func limitsLinkedValuesInUTF16(_ length: Int) throws {
-    let value = String(repeating: "📖", count: 4095) + (length == 8192 ? "ab" : "abx")
+  @Test(arguments: [9_000, 16_384])
+  func offersALinkNearTheStartOfALongText(_ length: Int) throws {
+    let start = "Read the Terms first. "
+    let value = start + String(repeating: "x", count: length - start.utf16.count)
     let text = try node("""
-      "role":"text","value":"\(value)","links":[{"start":0,"end":2,"action":1}],
-      "actions":[{"id":1,"label":"Book"},{"id":2,"label":"Save"}]
+      "role":"text","value":"\(value)","links":[{"start":9,"end":14,"action":1}],
+      "actions":[{"id":1,"label":"Terms"},{"id":2,"label":"Save"}]
       """)
     let offered = GuestAccessibilityActions(text)
-    #expect(text.value == value)
-    #expect(offered.menu.map(\.name) == ["Save"])
-    #expect(offered.incomplete == (length > 8192))
-    #expect(offered.links.map(\.text) == (length == 8192 ? ["📖"] : []))
+    #expect(text.value == value && text.truncated != true)
+    #expect(offered.links.map(\.text) == ["Terms"])
     #expect(offered.menuLinks == offered.links)
+    #expect(offered.menu.map(\.name) == ["Save"] && !offered.incomplete)
+  }
 
-    let plain = try node(#""role":"text","value":"\#(value)","actions":["expand"]"#)
-    #expect(!GuestAccessibilityActions(plain).incomplete)
+  @Test func keepsLinksAfterACharacterThatIsTooLong() throws {
+    // Two bytes for each mark fill the 16 KiB that one string can hold.
+    let character = "a" + String(repeating: "\u{301}", count: 8_180)
+    let end = character.utf16.count
+    let inside = (1...1000).map { #"{"start":\#($0),"end":\#($0 + 1),"action":1}"# }
+    let text = try node("""
+      "role":"text","value":"\(character) Terms",
+      "links":[\(inside.joined(separator: ",")),{"start":\(end + 1),"end":\(end + 6),"action":2}],
+      "actions":[{"id":1,"label":"Inside"},{"id":2,"label":"Terms"}]
+      """)
+    let offered = GuestAccessibilityActions(text)
+    #expect(offered.links.map(\.text) == ["Terms"] && offered.incomplete)
   }
 
   @Test func skipsThousandsOfSpansInsideOneOversizedCharacter() throws {

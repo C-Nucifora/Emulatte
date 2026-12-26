@@ -243,8 +243,7 @@ extension GuestAccessibilityNode {
     children = try budget.readIDs(&ids, cut: &cut)
     label = try budget.text(fields.decodeIfPresent(String.self, forKey: .label), cut: &cut)
     var shortened = false
-    let original = try fields.decodeIfPresent(String.self, forKey: .value)
-    value = budget.text(original, cut: &shortened)
+    value = try budget.text(fields.decodeIfPresent(String.self, forKey: .value), cut: &shortened)
     let retainedLength = shortened ? (value?.utf16.count ?? 0) : nil
     if shortened { cut = true }
     hint = try budget.text(fields.decodeIfPresent(String.self, forKey: .hint), cut: &cut)
@@ -283,11 +282,9 @@ extension GuestAccessibilityNode {
     range = try fields.decodeIfPresent(Range.self, forKey: .range)
     if fields.contains(.links), try !fields.decodeNil(forKey: .links) {
       var spans = try fields.nestedUnkeyedContainer(forKey: .links)
-      // A text cut must not make a previously oversized value eligible for links.
-      let oversized = shortened && (original?.utf16.count ?? 0) > GuestAccessibilityActions.linkValueLimit
       var kept: [Link] = []
       // Charge every examined span, including rejected ones, before sorting.
-      while !oversized && !spans.isAtEnd && spans.currentIndex < 1024 && budget.spans > 0 {
+      while !spans.isAtEnd && spans.currentIndex < 1024 && budget.spans > 0 {
         let span = try spans.decode(Link.self)
         budget.spans -= 1
         if let retainedLength, span.start < 0 || span.start >= span.end || span.end > retainedLength {

@@ -247,10 +247,10 @@ targets the original field. Press it to start typing. The rotor disappears
 when Android clears the last error in that window.
 
 Each inline link needs a matching action and a nonempty UTF-16 range inside
-the value. Skip all links when the value exceeds 8,192 UTF-16 units. Examine
-only the first 1,024 spans in guest order, including invalid spans. When the
-guest sends more, keep named commands and app actions but omit any extra
-link actions from the menu. If an endpoint splits a character, include the
+the value. Examine only the first 1,024 spans in guest order, including
+invalid spans. A node offers at most 128 links in reading order, 64 as
+children and 64 more in Actions. When the guest sends more than 1,024 spans, keep named commands and app actions but omit any extra
+link actions from the menu, and mark the node incomplete. If an endpoint splits a character, include the
 whole character in the link text and keep the original action ID.
 Skip spans longer than 4,096 UTF-16 units before or after widening.
 Provide up to 64 link children per node, in reading order. Where links
@@ -356,7 +356,8 @@ fields also refuse selection edits. Ordinary typing still works.
 | Custom actions including links | None | 105,000 total | Excess custom actions cannot displace named commands. Labels share the display text budget. |
 | Selection | Any length, only pairs used | Read up to 8 integers | Ignore an oversized selection instead of treating its first two numbers as a selection. |
 | Inline spans examined | 1,024 per node at presentation | 1,024 per node at decode, 105,000 total | Charge invalid spans too. Exceeding either limit marks the snapshot incomplete and disables whole-field replacement throughout it. |
-| Linked value and link length | 8,192 and 4,096 UTF-16 units | Unchanged | Skip links in longer values and spans too long before or after widening. |
+| Value with links | 8,192 UTF-16 units | 16 KiB in UTF-8, as for any string | The old limit bounded walks through one very long character. The Mac now walks each such character once, so a long text keeps its links. |
+| Link length | 4,096 UTF-16 units | Unchanged | Skip spans too long before or after widening. |
 | Link children and Actions menu | 64 each per node | Unchanged | Give named commands priority. Extra links may be available only in Actions. |
 | Header repeated in a cell description | Full received text | 100 characters per header | Keep repeated speech brief. Move to the header to hear its full text. |
 | Spoken field error | 200 characters | Unchanged | Keep the rest of the retained error in Help. |

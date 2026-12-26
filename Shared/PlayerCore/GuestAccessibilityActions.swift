@@ -17,7 +17,6 @@ package struct GuestAccessibilityActions: Sendable {
   }
 
   private static let linkLimit = 64
-  static let linkValueLimit = 8192
   private static let linkLengthLimit = 4096
   // A11yTree.java:266 reserves positive IDs below this for links.
   private static let firstAppActionID = 0x02000000
@@ -61,22 +60,25 @@ package struct GuestAccessibilityActions: Sendable {
     guard !targets.isEmpty, let value = node.value else { return }
     let units = value.utf16
     let length = units.count
-    // Many spans can each require walking the same long character to find its boundaries.
-    guard length <= Self.linkValueLimit else {
-      incomplete = true
-      return
-    }
     // Take the first 64 valid spans by UTF-16 start offset, keeping guest order for ties.
     // Give spare menu slots to links without a child first. Stop before
     // copying any text that won't be used by either navigation path.
     let slots = Self.menuLimit - menu.count
     var start = value.startIndex
+    // Where the last character that is too long for a link ends.
+    var oversized = 0
     for span in spans.sorted(by: { $0.start < $1.start }) {
       guard let action = targets[span.action], span.start >= 0, span.start < span.end,
         span.end <= length else { continue }
       // Limit the copy both before and after including partial characters.
       let size = span.end - span.start
       guard size <= Self.linkLengthLimit else {
+        incomplete = true
+        continue
+      }
+      // Finding a boundary walks the whole character. Do that once for a long one, not for each
+      // of a thousand spans inside it.
+      guard span.start >= oversized else {
         incomplete = true
         continue
       }
@@ -99,6 +101,7 @@ package struct GuestAccessibilityActions: Sendable {
       let range = NSRange(indices, in: value)
       guard range.length <= Self.linkLengthLimit else {
         incomplete = true
+        if value.index(after: start) == end { oversized = range.upperBound }
         continue
       }
       // Android normally sends a single whole-text link as a link control.
