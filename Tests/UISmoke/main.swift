@@ -31,7 +31,54 @@ func isObservation() -> Bool {
   }
 }
 
-func unavailable() -> Never { exit(75) }
+// The driver handles one command at a time. Defer errors only while searching
+// siblings. A read of the matched control itself must still succeed.
+var scanErrors: [String]?
+
+func unavailable(_ errors: [String] = []) -> Never {
+  for error in errors + (scanErrors ?? []) { print(error) }
+  exit(75)
+}
+
+func scan<T>(_ read: () -> T) -> (T, [String]) {
+  precondition(scanErrors == nil)
+  scanErrors = []
+  defer { scanErrors = nil }
+  let result = read()
+  return (result, scanErrors ?? [])
+}
+
+func locate(_ lookup: () -> AXUIElement?) -> AXUIElement? {
+  if scanErrors != nil || !isObservation() { return lookup() }
+  let (match, errors) = scan(lookup)
+  if match == nil && !errors.isEmpty {
+    unavailable(errors)
+  }
+  return match
+}
+
+// Missing entries can never prove absence. Exit 75 even with a partial list.
+// The caller can still use a positive match in the returned entries.
+func printList<T: Encodable>(_ read: () -> [T]) throws {
+  let (items, errors) = scan(read)
+  let json = String(decoding: try JSONEncoder().encode(items), as: UTF8.self)
+  if !errors.isEmpty {
+    unavailable(errors + ["Partial \(json)"])
+  }
+  print(json)
+}
+
+func describeElement(_ element: AXUIElement) -> String {
+  // Bypass attribute() so an error reading the role or title can't recurse.
+  func string(_ key: String) -> String {
+    var value: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(element, key as CFString, &value) == .success,
+      let text = value as? String else { return "<unavailable>" }
+    return String(reflecting: text)
+  }
+  return "role=\(string(kAXRoleAttribute)) title=\(string(kAXTitleAttribute))"
+    + " description=\(string(kAXDescriptionAttribute))"
+}
 
 func attribute(_ element: AXUIElement, _ key: String, required: Bool = false) -> CFTypeRef? {
   var result: CFTypeRef?
@@ -44,8 +91,12 @@ func attribute(_ element: AXUIElement, _ key: String, required: Bool = false) ->
       if !required && key != kAXRoleAttribute && key != kAXWindowsAttribute { return nil }
       fallthrough
     default:
-      print("Unavailable \(key), AX error \(status.rawValue)")
-      unavailable()
+      let error = "Unavailable \(key), AX error \(status.rawValue) \(describeElement(element))"
+      if scanErrors != nil && !required && key != kAXWindowsAttribute {
+        scanErrors?.append(error)
+        return nil
+      }
+      unavailable([error])
     }
   }
   return result
@@ -91,16 +142,22 @@ func frame(_ element: AXUIElement) -> CGRect? {
 // SwiftUI can put a button's label in AXDescription instead of AXTitle.
 func buttonLabels(_ element: AXUIElement) -> [String]? {
   guard attribute(element, kAXRoleAttribute) as? String == kAXButtonRole else { return nil }
+  return buttonText(element)
+}
+
+func buttonText(_ element: AXUIElement) -> [String] {
   return [title(element), attribute(element, kAXDescriptionAttribute) as? String ?? ""]
     .filter { !$0.isEmpty }
 }
 
 func find(_ elements: [AXUIElement], matching test: (AXUIElement) -> Bool) -> AXUIElement? {
-  for element in elements {
-    if test(element) { return element }
-    if let match = find(children(element), matching: test) { return match }
+  locate {
+    for element in elements {
+      if test(element) { return element }
+      if let match = find(children(element), matching: test) { return match }
+    }
+    return nil
   }
-  return nil
 }
 
 func buttonNames(_ element: AXUIElement) -> [String] {
@@ -389,7 +446,7 @@ case "hid":
       let field = find(appWindows(pid), matching: { element in
         attribute(element, kAXRoleAttribute) as? String == kAXTextFieldRole
           && attribute(element, kAXIdentifierAttribute) as? String == "control-label"
-      }), attribute(field, kAXEnabledAttribute) as? Bool == true
+      }), attribute(field, kAXEnabledAttribute, required: true) as? Bool == true
     else {
       if isObservation() { unavailable() }
       fail("No enabled control label")
@@ -405,7 +462,7 @@ case "hid":
       }
       exit(0)
     }
-    guard attribute(field, kAXFocusedAttribute) as? Bool == true else {
+    guard attribute(field, kAXFocusedAttribute, required: true) as? Bool == true else {
       if isObservation() { unavailable() }
       fail("The control label lost focus")
     }
@@ -419,13 +476,13 @@ case "hid":
       }
       exit(0)
     }
-    guard let value = attribute(field, kAXValueAttribute) as? String else { unavailable() }
+    guard let value = attribute(field, kAXValueAttribute, required: true) as? String else { unavailable() }
     if args[2] == "label-range" {
       var range = CFRange(location: 0, length: 0)
-      guard value == "Tap", let selection = attribute(field, kAXSelectedTextRangeAttribute),
+      guard value == "Tap", let selection = attribute(field, kAXSelectedTextRangeAttribute, required: true),
         AXValueGetValue(selection as! AXValue, .cfRange, &range)
       else { unavailable() }
-      if range.length == 1, attribute(field, kAXSelectedTextAttribute) as? String != "a" {
+      if range.length == 1, attribute(field, kAXSelectedTextAttribute, required: true) as? String != "a" {
         unavailable()
       }
       print(range.location, range.length)
@@ -444,11 +501,13 @@ case "hid":
       })
     else { exit(0) }
     if args[2] == "selected-app" {
-      if attribute(target, kAXIdentifierAttribute) as? String == "selected-app" { print(args[4]) }
+      if attribute(target, kAXIdentifierAttribute, required: true) as? String == "selected-app" {
+        print(args[4])
+      }
       exit(0)
     }
-    guard let origin = attribute(target, kAXPositionAttribute),
-      let size = attribute(target, kAXSizeAttribute)
+    guard let origin = attribute(target, kAXPositionAttribute, required: true),
+      let size = attribute(target, kAXSizeAttribute, required: true)
     else { exit(0) }
     var point = CGPoint.zero
     var bounds = CGSize.zero
@@ -583,7 +642,7 @@ case "library-elements":
         "frame": NSNull(),
       ]
       if let rect = frame(element) {
-        row["frame"] = [rect.minX, rect.minY, rect.width, rect.height]
+        row["frame"] = [rect.minX, rect.minY, rect.width, rect.height].map { Double($0) }
       }
       rows.append(row)
     }
@@ -599,8 +658,9 @@ case "library-visible":
     var tiles: [String] = []
     var guide = false
     func visit(_ element: AXUIElement) {
-      let row = attribute(element, kAXRoleAttribute) as? String == kAXRowRole
-      let labels = buttonLabels(element) ?? []
+      let role = attribute(element, kAXRoleAttribute) as? String
+      let row = role == kAXRowRole
+      let labels = role == kAXButtonRole ? buttonText(element) : []
       let matches = apps.intersection(labels)
       guard matches.count <= 1 else {
         print("Ambiguous app button \(labels)")
@@ -615,9 +675,11 @@ case "library-visible":
       }
       children(element).forEach(visit)
     }
-    visit(window)
+    let (_, errors) = scan { visit(window) }
     if guide && rows == 4 && tiles.count == apps.count && Set(tiles) == apps {
       print("Visible sidebar and \(tiles.count) system apps")
+    } else if !errors.isEmpty {
+      unavailable(errors)
     }
   }
 case "app-grid":
@@ -652,25 +714,31 @@ case "app-grid":
     }
     points[name] = [Int(point.x + size.width / 2), Int(point.y + size.height / 2)]
   }
-  appWindows(pid_t(args[2])!).forEach(visit)
+  let windows = appWindows(pid_t(args[2])!)
+  let (_, errors) = scan { windows.forEach(visit) }
+  if points.count != apps.count && !errors.isEmpty {
+    unavailable(errors)
+  }
   print(String(decoding: try JSONEncoder().encode(points), as: UTF8.self))
 case "sheets":
   let windows = appWindows(pid_t(args[2])!)
   guard !windows.isEmpty else { unavailable() }
-  let sheets = windows.compactMap { window in
-    find([window]) { attribute($0, kAXRoleAttribute) as? String == kAXSheetRole }
+  try printList {
+    let sheets = windows.compactMap { window in
+      find([window]) { attribute($0, kAXRoleAttribute) as? String == kAXSheetRole }
+    }
+    return sheets.map(buttonNames)
   }
-  print(String(decoding: try JSONEncoder().encode(sheets.map(buttonNames)), as: UTF8.self))
 case "buttons":
-  let names = appWindows(pid_t(args[2])!).flatMap(buttonNames)
-  print(String(decoding: try JSONEncoder().encode(names), as: UTF8.self))
+  let windows = appWindows(pid_t(args[2])!)
+  try printList { windows.flatMap(buttonNames) }
 case "enabled-button", "button-state":
   if let button = find(
     appWindows(pid_t(args[2])!),
     matching: {
       buttonLabels($0)?.contains(args[3]) == true
     }) {
-    guard let enabled = attribute(button, kAXEnabledAttribute) as? Bool else { unavailable() }
+    guard let enabled = attribute(button, kAXEnabledAttribute, required: true) as? Bool else { unavailable() }
     if args[1] == "button-state" || enabled { print(enabled ? "enabled" : "disabled") }
   }
 case "row-state", "select-row":
@@ -683,7 +751,7 @@ case "row-state", "select-row":
     } != nil
   }) {
     if args[1] == "row-state" {
-      guard let selected = attribute(row, kAXSelectedAttribute) as? Bool else { unavailable() }
+      guard let selected = attribute(row, kAXSelectedAttribute, required: true) as? Bool else { unavailable() }
       print(selected ? "selected" : "available")
       exit(0)
     }
@@ -693,9 +761,12 @@ case "row-state", "select-row":
   }
 case "toggle-state":
   if let control = find(appWindows(pid_t(args[2])!), matching: {
-    attribute($0, kAXIdentifierAttribute) as? String == args[3]
+    guard let role = attribute($0, kAXRoleAttribute) as? String,
+      role == kAXCheckBoxRole || role == "AXSwitch" || role == kAXButtonRole
+    else { return false }
+    return attribute($0, kAXIdentifierAttribute) as? String == args[3]
   }) {
-    guard let value = attribute(control, kAXValueAttribute) as? Int else { unavailable() }
+    guard let value = attribute(control, kAXValueAttribute, required: true) as? Int else { unavailable() }
     print(value)
   }
 case "toggle":
@@ -970,7 +1041,7 @@ case "instance-name", "name-value":
     fail("No Android instance name field")
   }
   if args[1] == "name-value" {
-    guard let value = attribute(field, kAXValueAttribute) as? String else { unavailable() }
+    guard let value = attribute(field, kAXValueAttribute, required: true) as? String else { unavailable() }
     print(value)
     exit(0)
   }
@@ -980,26 +1051,30 @@ case "instance", "instance-state":
   let pid = pid_t(args[2])!
   func picker(_ element: AXUIElement, named: Bool = false) -> AXUIElement? {
     let role = attribute(element, kAXRoleAttribute) as? String
-    let matched = named || attribute(element, kAXIdentifierAttribute) as? String == "android-instance"
-      || title(element) == "Android instance"
-      || attribute(element, kAXDescriptionAttribute) as? String == "Android instance"
-    if matched, role == kAXPopUpButtonRole || role == kAXMenuButtonRole { return element }
+    let button = role == kAXPopUpButtonRole || role == kAXMenuButtonRole
+    let candidate = button || role == kAXGroupRole || !isObservation()
+    let matched = named || (candidate && (
+      attribute(element, kAXIdentifierAttribute) as? String == "android-instance"
+        || title(element) == "Android instance"
+        || attribute(element, kAXDescriptionAttribute) as? String == "Android instance"))
+    if matched && button { return element }
     for child in children(element) {
       if let found = picker(child, named: matched) { return found }
     }
     return nil
   }
-  guard let control = appWindows(pid).compactMap({ picker($0) }).first else {
+  let windows = appWindows(pid)
+  guard let control = locate({ windows.lazy.compactMap { picker($0) }.first }) else {
     if args[1] == "instance-state" { unavailable() }
     if args.count == 3 { print("missing"); exit(0) }
     fail("No Android instance picker")
   }
-  guard let enabled = attribute(control, kAXEnabledAttribute) as? Bool else {
+  guard let enabled = attribute(control, kAXEnabledAttribute, required: true) as? Bool else {
     if args.count == 3 { unavailable() }
     fail("Cannot read Android instance picker")
   }
   if args[1] == "instance-state" {
-    guard let value = attribute(control, kAXValueAttribute) as? String else { unavailable() }
+    guard let value = attribute(control, kAXValueAttribute, required: true) as? String else { unavailable() }
     let state: [String: Any] = ["enabled": enabled, "value": value]
     print(String(decoding: try JSONSerialization.data(withJSONObject: state), as: UTF8.self))
     exit(0)
@@ -1068,27 +1143,25 @@ case "texts", "window-texts":
   }
   let pid = pid_t(args[2])!
   let windows = args[1] == "window-texts" ? [appWindow(pid, title: args[3])] : appWindows(pid)
-  let found = windows.flatMap(texts)
-  print(String(decoding: try JSONEncoder().encode(found), as: UTF8.self))
+  try printList { windows.flatMap(texts) }
 case "bar":
   // The titles in one menu of an app's menu bar. Empty until the app has built it.
   guard AXIsProcessTrusted() else { fail("Window smoke test requires Accessibility") }
   let app = AXUIElementCreateApplication(pid_t(args[2])!)
-  var titles: [String] = []
-  if let bar = attribute(app, kAXMenuBarAttribute),
-    let menu = children(bar as! AXUIElement).first(where: { item in
+  guard let bar = attribute(app, kAXMenuBarAttribute) else { print("[]"); exit(0) }
+  let menus = children(bar as! AXUIElement)
+  let menu = locate {
+    menus.first { item in
       if args[3] == "application" {
         // The name of this menu depends on the launcher's bundle.
         guard let list = children(item).first else { return false }
         return children(list).contains { title($0).hasPrefix("Quit ") }
       }
       return title(item) == args[3]
-    }),
-    let list = children(menu).first
-  {
-    titles = children(list).map(title)
+    }
   }
-  print(String(decoding: try JSONEncoder().encode(titles), as: UTF8.self))
+  guard let menu, let list = children(menu).first else { print("[]"); exit(0) }
+  try printList { children(list).map(title) }
 case "quit":
   guard NSRunningApplication(processIdentifier: pid_t(args[2])!)?.terminate() == true else {
     fail("Could not request a normal quit for \(args[2])")

@@ -166,7 +166,7 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     obs.delivered_tap(driver, plum, 0)  # Bound A
     obs.delivered_tap(driver, plum, 1)  # Unbound S
     prompt = "Click inside this window to type"
-    wait("Plum asks for a click", lambda: display_focus("Plum") and prompt in texts("Plum"))
+    wait("Plum asks for a click", lambda: display_focus("Plum") and prompt in texts("Plum", presence=True))
     # If the wheel or either key sent input, it will appear before this click.
     click(point(0.27, 0.31))
     wait("Plum kept focus after the click",
@@ -215,14 +215,14 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     focus("Plum")
     wait("Prompt cleared on focus loss", lambda: prompt not in texts("Plum"))
     obs.delivered_tap(driver, plum, 0)
-    wait("Plum needs another click", lambda: display_focus("Plum") and prompt in texts("Plum"))
+    wait("Plum needs another click", lambda: display_focus("Plum") and prompt in texts("Plum", presence=True))
     click(point(0.6, 0.36))
 
     # Record before the guest opens its text editor, while R can play a macro.
     pid = running["Plum"].pid
 
-    def buttons():
-        return json.loads(tool("buttons", pid))
+    def buttons(*, presence=False):
+        return json.loads(tool("buttons", pid, presence=presence))
 
     # This editor covers Plum on the hosted desktop. See the stream go away
     # before each handoff so neither read can accept the preceding layout.
@@ -234,13 +234,13 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
 
     opening = len(events())
     tool("command", pid, "Game", "Edit Game Controls…")
-    wait("Macro on the canvas", lambda: "Combo step 1" in buttons())
+    wait("Macro on the canvas", lambda: "Combo step 1" in buttons(presence=True))
     tool("click", pid, "Combo step 1")
-    wait("Macro inspector", lambda: "Record macro" in buttons())
+    wait("Macro inspector", lambda: "Record macro" in buttons(presence=True))
     wait("Editor covered Plum", lambda: covered(opening))
     recording = len(events())
     tool("click", pid, "Record macro")
-    wait("Recording in Plum", lambda: "Stop recording" in buttons())
+    wait("Recording in Plum", lambda: "Stop recording" in buttons(presence=True))
     wait("Plum subscribed for recording", lambda: uncovered(recording))
     # Recording replaces Waiting for Android only when the input size is back.
     location = wait("Recording ready for touches", lambda: hid("text-point", pid, "Recording"))
@@ -269,7 +269,7 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     expect("Recorded drag ended", contact(end), lift)
     stopping = len(events())
     tool("click", pid, "Stop recording")
-    wait("Swipe in the editor", lambda: "End of Combo step 3" in buttons())
+    wait("Swipe in the editor", lambda: "End of Combo step 3" in buttons(presence=True))
     wait("Editor covered Plum after recording", lambda: covered(stopping))
     tool("click", pid, "Save")
 
@@ -301,7 +301,7 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     pointer("down", ignored)
     pointer("up", ignored)
     held = obs.observe(wait, "Plum explains the ignored click",
-                       lambda: texts("Plum"), lambda labels: message in labels)
+                       lambda: texts("Plum", presence=True), lambda labels: message in labels)
     guest.call("test.release", port=port)
     obs.observe(wait, "Plum cleared the message after the editor closed",
                 lambda: texts("Plum"), lambda labels: message not in labels, before=held)
@@ -315,7 +315,7 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     wait("No click prompt before the key", lambda: prompt not in texts("Plum"))
     obs.delivered_tap(driver, pid, 0)
     wait("Plum asks for the playback click",
-         lambda: hid("focused", pid) == "yes" and prompt in texts("Plum"))
+         lambda: hid("focused", pid) == "yes" and prompt in texts("Plum", presence=True))
     click(point(0.6, 0.36))  # Clear of the prompt in the middle of the picture.
     tap(15)
 
@@ -420,7 +420,7 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     pointer("up", margin)
     tap(0, "substitute")
     wait("Plum still needs a picture click",
-         lambda: display_focus("Plum") and prompt in texts("Plum"))
+         lambda: display_focus("Plum") and prompt in texts("Plum", presence=True))
 
     # The first click must both activate Plum and reach Android.
     focus("Lime")
@@ -649,7 +649,7 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
         tool("command", manager, "File", action + "…")
 
         def confirmation_focus():
-            sheets = json.loads(tool("sheets", manager))
+            sheets = json.loads(tool("sheets", manager, presence=True))
             if not any({"Cancel", action} <= set(buttons) for buttons in sheets):
                 return None
             item = focused_item()
@@ -675,10 +675,10 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     with measure("Cancel data removal"):
         tool("command", manager, "Emulatte", "Remove All Emulatte Data…")
 
-        def removal_sheet():
-            return {"Stop Android", "Cancel"} <= set(json.loads(tool("buttons", manager)))
+        def removal_sheet(*, presence=False):
+            return {"Stop Android", "Cancel"} <= set(json.loads(tool("buttons", manager, presence=presence)))
 
-        wait("Data removal asks to stop Android", removal_sheet)
+        wait("Data removal asks to stop Android", lambda: removal_sheet(presence=True))
         library_key(53)
         wait("Escape dismissed data removal and left Android running",
              lambda: not removal_sheet() and selected("Plum") and hid("focused", manager) == "yes")
@@ -744,7 +744,7 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
         guest.call("test.resize", sameDisplay=True)
         if text_connection() != prior:
             raise RuntimeError("Resize replaced the display or text connection")
-        held = obs.observe(wait, "Plum explains why input is waiting", lambda: texts("Plum"),
+        held = obs.observe(wait, "Plum explains why input is waiting", lambda: texts("Plum", presence=True),
                            lambda labels: message in labels, before=before)
         guest.call("test.present", port=port)
         obs.observe(wait, "Plum removed the message after presentation", lambda: texts("Plum"),

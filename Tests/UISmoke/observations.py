@@ -1,5 +1,6 @@
-"""Read a complete smoke-test observation before deciding what it means."""
+"""Read smoke-test observations and track incomplete Accessibility scans."""
 
+from collections import Counter
 import json
 import select
 import subprocess
@@ -9,6 +10,7 @@ import subprocess
 # from the whole list so an unexpected fifth tile still fails the check.
 LIBRARY_BUTTONS = {
     "Running",              # Runtime status in the sidebar
+    "Group by Category",    # Toolbar toggle when exposed as a button
     "Refresh",              # Reload the app list
     "Open Package",         # Choose an APK
     "Show Android System",  # Open the system display
@@ -26,18 +28,40 @@ class Unavailable(Exception):
     """The driver could not read the whole observation this time."""
 
 
-def invoke(driver, env, *args, reads=None):
+class ReadLog:
+    """Keep the last poll and count every failed driver call during a wait."""
+
+    def __init__(self):
+        self.last = {}
+        self.errors = Counter()
+
+    def report(self, description):
+        if self.errors:
+            print("Unavailable driver reads during wait", dict(self.errors))
+        print("Last driver observations", description, self.last)
+
+
+def invoke(driver, env, *args, reads=None, presence=False):
     try:
         value = subprocess.check_output([driver, *map(str, args)], env=env, text=True,
                                         timeout=30).strip()
     except subprocess.CalledProcessError as error:
-        if error.returncode == 75:
-            if reads is not None:
-                reads[args] = error.output.strip() if error.output else "unavailable"
+        if error.returncode != 75:
+            raise
+        lines = error.output.rstrip("\n").split("\n") if error.output else []
+        # A partial scan can show a named item or its frame, never absence.
+        partial = None
+        if lines and lines[-1].startswith("Partial "):
+            partial = lines.pop()[len("Partial "):]
+        if reads is not None:
+            reasons = [line for line in lines if line] or ["No driver diagnostic"]
+            reads.last[args] = reasons if partial is None else dict(errors=reasons, partial=partial)
+            reads.errors.update((args, reason) for reason in reasons)
+        if not presence or partial is None:
             raise Unavailable(args) from error
-        raise
+        return partial
     if reads is not None:
-        reads[args] = value
+        reads.last[args] = value
     return value
 
 

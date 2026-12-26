@@ -241,7 +241,7 @@ def app_info(driver, manager, tool, wait, texts, events, state):
         return tool("enabled-button", manager, button) == "enabled"
 
     def listed():
-        labels = {t.strip("\u2068\u2069") for t in texts("manager")}
+        labels = {t.strip("\u2068\u2069") for t in texts("manager", presence=True)}
         return ({"Game Data", "main.obb", "9 bytes"} <= labels
                 and enabled("Remove…"))
 
@@ -249,7 +249,7 @@ def app_info(driver, manager, tool, wait, texts, events, state):
     question = "Remove this game data?"
     for action in ("Cancel", "Remove"):
         tool("open-dialog", manager, "Remove…")
-        wait("Confirm game data removal", lambda: question in texts("manager")
+        wait("Confirm game data removal", lambda: question in texts("manager", presence=True)
              and enabled("Cancel") and enabled("Remove"))
         tool("dismiss-alert", manager, question, action)
         if action == "Cancel":
@@ -336,10 +336,10 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
     system = "Android System"
     log = stack.enter_context((output / "player.log").open("w"))
 
-    sample_reads = {}
+    reads = observations.ReadLog()
 
-    def tool(*args):
-        return observations.invoke(driver, env, *args, reads=sample_reads)
+    def tool(*args, presence=False):
+        return observations.invoke(driver, env, *args, reads=reads, presence=presence)
 
     def start(name, *args, bundle=None, stdin=None, stdout=log):
         if bundle:
@@ -389,12 +389,12 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
         # Check every prerequisite again on each poll, under the same deadline.
         checks = (*requires, (description, test))
         failed = description
-        unavailable = Counter()
+        reads.errors.clear()
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
             for name, process in running.items():
                 check(process.poll() is None, f"{name} exited early with {process.returncode}")
-            sample_reads.clear()
+            reads.last.clear()
             for failed, read in checks:
                 try:
                     result = read()
@@ -405,26 +405,21 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
             else:
                 print(description, result)
                 return result
-            for args, value in sample_reads.items():
-                if value.startswith("Unavailable "):
-                    unavailable[args, value] += 1
             time.sleep(0.1)
-        if unavailable:
-            print("Unavailable driver reads during wait", dict(unavailable))
-        print("Last driver observations", failed, sample_reads)
+        reads.report(failed)
         if requires and "manager" in running:
             try:
                 row, = inspect("manager")
                 if row["count"] == 1:
                     capture(row["window"], output / "library-at-timeout.png")
-                print("Library text at timeout", texts("manager"))
+                print("Library text at timeout", texts("manager", presence=True))
             except (subprocess.SubprocessError, observations.Unavailable) as error:
                 print("Library unavailable at timeout", error)
         try:
             if send_input:
                 print(tool("hid", "input-state"))
             if send_input and "Plum" in running:
-                print("Plum at timeout", texts("Plum"))
+                print("Plum at timeout", texts("Plum", presence=True))
                 sample("Plum", running["Plum"].pid)
             if "manager" in running:
                 print("Manager at timeout", state(), inspect("manager"))
@@ -474,8 +469,8 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
     def items():
         return {title for title, enabled in observations.status(tool, manager).items() if enabled}
 
-    def texts(label):
-        return json.loads(tool("texts", running[label].pid))
+    def texts(label, *, presence=False):
+        return json.loads(tool("texts", running[label].pid, presence=presence))
 
     def visible(label, row):
         return row["count"] == 1 and row["title"] == label and row["bundle"] == bundles[label]
@@ -535,8 +530,8 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
         wait("Setup status item", lambda: inspect("manager") and tool("status", manager))
         tool("menu", manager, "Set Up Android…")
         heading = "Set up Android" if configured else "Choose Android system files"
-        wait("Image setup", lambda: heading in texts("manager")
-             and "Choose Android Folder…" in (buttons := json.loads(tool("buttons", manager)))
+        wait("Image setup", lambda: heading in texts("manager", presence=True)
+             and "Choose Android Folder…" in (buttons := json.loads(tool("buttons", manager, presence=configured)))
              and ("Download Android" in buttons) == configured)
         quit("manager")
     del env["EMULATTE_IMAGE_MANIFEST_URL"], env["EMULATTE_IMAGE_PUBLIC_KEY"]
@@ -572,14 +567,18 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
     check(not first_boot["allowLocalNetwork"], "Unexpected --allow-local-network on first start")
     tool("menu", manager, "Open Library")
     wait("Library opened", library_title)
+
+    def library_menu(name):
+        return set(json.loads(tool("bar", manager, name, presence=True)))
+
     edit = {"Undo", "Redo", "Cut", "Copy", "Paste", "Select All"}
-    wait("Library Edit menu", lambda: edit | {"Find…"} <= set(json.loads(tool("bar", manager, "Edit"))))
+    wait("Library Edit menu", lambda: edit | {"Find…"} <= library_menu("Edit"))
     app_commands = {"Open", "Get Info", "Show in Android Settings", "Force Stop…", "Uninstall…"}
-    wait("Library app commands", lambda: app_commands <= set(json.loads(tool("bar", manager, "File"))))
+    wait("Library app commands", lambda: app_commands <= library_menu("File"))
     android = {"Back", "Start Android", "Stop Android", "Pause Android", "Android Settings",
                "Show Android System", "Force Stop Android…", "Keep Android Ready", "Open at Login",
                "Rename Instance…", "Remove Instance…"}
-    wait("Library Android menu", lambda: android <= set(json.loads(tool("bar", manager, "Android"))))
+    wait("Library Android menu", lambda: android <= library_menu("Android"))
     hosted = hosted_runner()
     if send_input:
         labels = ["Lime", "Plum", *extra]
@@ -600,8 +599,8 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
         refuse_list.touch()
         tool("click", manager, "Refresh")
         wait("Refresh error offers recovery and Not Now",
-             lambda: "Couldn’t refresh Applications" in texts("manager")
-             and {"Show Android System", "Not Now"} <= set(json.loads(tool("buttons", manager))))
+             lambda: "Couldn’t refresh Applications" in texts("manager", presence=True)
+             and {"Show Android System", "Not Now"} <= set(json.loads(tool("buttons", manager, presence=True))))
         refuse_list.unlink()
         tool("dismiss-alert", manager, "Couldn’t refresh Applications", "Not Now")
     if hosted:
@@ -614,7 +613,7 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
     wait("Lime opened before mute", lambda: any(e.get("launched") == "Lime" for e in events()))
 
     def window_mute_title(label, title):
-        return title in json.loads(tool("bar", running[label].pid, "Window"))
+        return title in json.loads(tool("bar", running[label].pid, "Window", presence=True))
 
     wait("Lime offers mute", lambda: window_mute_title("Lime", "Mute Android"))
     wait("Menu bar offers mute", lambda: "Mute Android" in items())
@@ -631,12 +630,13 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
                              lambda value: value == str(int(expected)))
 
     runtime_mute(True)
-    wait("Library offers unmute", lambda: "Unmute Android" in json.loads(tool("bar", manager, "Android")))
+    wait("Library offers unmute", lambda: "Unmute Android" in library_menu("Android"))
     Path(str(trace) + ".refuse-output").touch()
     tool("menu", manager, "Unmute Android")
     wait("Unmute refused", lambda: any(e.get("refusedOutput") == "output-mute off" for e in events()))
     warning = "Android Runtime needs attention"
-    wait("Sound error", lambda: warning in texts("manager") and "OK" in json.loads(tool("buttons", manager)))
+    wait("Sound error", lambda: warning in texts("manager", presence=True)
+         and "OK" in json.loads(tool("buttons", manager, presence=True)))
     tool("dismiss-alert", manager, warning, "OK")
     wait("Sound error closed", lambda: warning not in texts("manager"))
     runtime_mute(True)
@@ -650,10 +650,10 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
          lambda: observations.since(events, cursor, lambda e: e.get("droppedOutput") == "output-mute off")
          and observations.since(events, cursor, lambda e: e.get("command") == "output-level"))
     runtime_mute(False)
-    wait("Library offers mute again", lambda: "Mute Android" in json.loads(tool("bar", manager, "Android")))
+    wait("Library offers mute again", lambda: "Mute Android" in library_menu("Android"))
     observations.select_page(wait, tool, manager, "Sharing")
     observations.observe(
-        wait, "Sharing explains how to choose accessibility access", lambda: texts("manager"),
+        wait, "Sharing explains how to choose accessibility access", lambda: texts("manager", presence=True),
         lambda shown: "Turn on VoiceOver or Switch Control to choose whether to share Android text and controls."
         in shown)
     instance_note = Path(first_boot["instance"]) / "Instance.json"
@@ -772,7 +772,8 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
     for label in bundles:
         def menu(name, required, forbidden=()):
             observations.observe(wait, f"{label} {name} menu",
-                                 lambda: set(json.loads(tool("bar", running[label].pid, name))),
+                                 lambda: set(json.loads(tool("bar", running[label].pid, name,
+                                                             presence=not forbidden))),
                                  lambda titles: required <= titles and titles.isdisjoint(forbidden))
 
         menu("Edit", edit | {"Delete"}, {"Find…"})
@@ -936,7 +937,7 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
     refuse.touch()
     for label in bundles:
         wait(f"{label} reported its lost stream",
-             lambda: any("trying again" in text for text in texts(label)))
+             lambda: any("trying again" in text for text in texts(label, presence=True)))
     cursor = len(events())
     refuse.unlink()
     for label in bundles:
@@ -1199,7 +1200,7 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
     # This one never gets a window. Its alert must not keep it alive either.
     library["Fig"] = dict(package="local.emulatte.fig", activity="local.emulatte.fig.Main")
     open_app("Fig")
-    wait("Fig reported its error", lambda: "Cannot open Fig" in texts("Fig"))
+    wait("Fig reported its error", lambda: "Cannot open Fig" in texts("Fig", presence=True))
     # Quitting with windows open must take every launcher along.
     tool("quit", manager)
     try:
@@ -1264,7 +1265,7 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
         tool("hid", "focus", manager)
         wait("Removal library has focus", lambda: tool("hid", "focused", manager) == "yes")
         tool("command", manager, "Emulatte", "Remove All Emulatte Data…")
-        wait("Ready to remove test data", lambda: "Remove Emulatte data?" in texts("manager"))
+        wait("Ready to remove test data", lambda: "Remove Emulatte data?" in texts("manager", presence=True))
         tool("click", manager, "Remove Data")
 
         def report():
