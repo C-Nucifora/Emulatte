@@ -77,7 +77,7 @@ struct SurfaceBrokerTests {
     }
     let sent = player_broker_send(
       port, peer, session ?? self.session, support, window, slots, timeout)
-    finished.wait()
+    try #require(finished.wait(timeout: .now() + 45) == .success, "The client did not return.")
     return Handoff(sent: sent, received: received.withLock { $0 })
   }
 

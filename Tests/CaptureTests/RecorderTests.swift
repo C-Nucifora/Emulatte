@@ -3,6 +3,7 @@ import AppKit
 import CoreVideo
 import IOSurface
 import Testing
+import TestSupport
 
 @testable import WindowCapture
 
@@ -25,7 +26,7 @@ struct RecorderTests {
     try await recorder.appendAndSettle(solid(.red), at: 100)
     try await recorder.appendAndSettle(solid(.green), at: 100.1)
     try await recorder.appendAndSettle(solid(.blue), at: 101.5)
-    let summary = try await recorder.stop(at: 103)
+    let summary = try await recorder.stopAndWait(at: 103)
 
     #expect(!recorder.isRecording)
     #expect(summary.url == url)
@@ -45,7 +46,7 @@ struct RecorderTests {
   @Test func keepsColorsInTheirPlaces() async throws {
     let recorder = try makeRecorder(url)
     try await recorder.appendAndSettle(.quarters(width: 320, height: 240), at: 0)
-    _ = try await recorder.stop(at: 0.5)
+    _ = try await recorder.stopAndWait(at: 0.5)
 
     let frame = try #require(try await Movie.read(url).frames.first)
     for (x, y, expected) in [
@@ -65,7 +66,7 @@ struct RecorderTests {
     try await recorder.appendAndSettle(solid(.blue, 640, 320), at: 2)
     // Smaller with the same shape: scaled up to fill the movie.
     try await recorder.appendAndSettle(solid(.white, 160, 120), at: 3)
-    _ = try await recorder.stop(at: 4)
+    _ = try await recorder.stopAndWait(at: 4)
 
     let movie = try await Movie.read(url)
     #expect(movie.width == 320)
@@ -103,7 +104,7 @@ struct RecorderTests {
     #expect(recorder.width == 322)
     #expect(recorder.height == 242)
     try await recorder.appendAndSettle(solid(.red, 321, 241), at: 0)
-    _ = try await recorder.stop(at: 1)
+    _ = try await recorder.stopAndWait(at: 1)
     let movie = try await Movie.read(url)
     #expect(movie.width == 322)
     #expect(movie.height == 242)
@@ -120,7 +121,7 @@ struct RecorderTests {
     recorder.resume(at: 10)
     #expect(!recorder.isPaused)
     try await recorder.waitForFrames(2)
-    let summary = try await recorder.stop(at: 11)
+    let summary = try await recorder.stopAndWait(at: 11)
 
     #expect(summary.droppedFrames == 0)
     #expect(abs(summary.duration - 2) < 0.001)
@@ -135,7 +136,7 @@ struct RecorderTests {
     try await recorder.appendAndSettle(solid(.red), at: 0)
     recorder.pause(at: 2)
     try solid(.green).withFrame { try recorder.append($0, at: 3) }
-    let summary = try await recorder.stop(at: 60)
+    let summary = try await recorder.stopAndWait(at: 60)
 
     #expect(abs(summary.duration - 2) < 0.001)
     let movie = try await Movie.read(url)
@@ -149,7 +150,7 @@ struct RecorderTests {
     try solid(.green).withFrame { try recorder.append($0, at: 1) }
     recorder.resume(at: 5)
     try await recorder.waitForFrames(1)
-    let summary = try await recorder.stop(at: 6)
+    let summary = try await recorder.stopAndWait(at: 6)
 
     #expect(abs(summary.duration - 1) < 0.001)
     try await Movie.read(url).expectColors([.green, .green])
@@ -157,6 +158,7 @@ struct RecorderTests {
 
   @Test func dropsReplacedFramesUnderBackPressureAndCountsThem() async throws {
     let gate = Flag(true)
+    defer { gate.value = true }
     let recorder = try makeRecorder(url, inputGate: { gate.value })
     try await recorder.appendAndSettle(solid(.red), at: 0)
     gate.value = false
@@ -168,7 +170,7 @@ struct RecorderTests {
     gate.value = true
     // No further frame arrives. The waiting one still gets written.
     try await recorder.waitForFrames(2)
-    let summary = try await recorder.stop(at: 5)
+    let summary = try await recorder.stopAndWait(at: 5)
 
     #expect(summary.droppedFrames == 3)
     #expect(summary.frameCount == 3)
@@ -179,11 +181,12 @@ struct RecorderTests {
 
   @Test func stopWritesTheFrameThatIsStillWaiting() async throws {
     let gate = Flag(false)
+    defer { gate.value = true }
     let recorder = try makeRecorder(url, inputGate: { gate.value })
     try solid(.red).withFrame { try recorder.append($0, at: 0) }
     try solid(.green).withFrame { try recorder.append($0, at: 1) }
     gate.value = true
-    let summary = try await recorder.stop(at: 2)
+    let summary = try await recorder.stopAndWait(at: 2)
 
     #expect(summary.droppedFrames == 1)
     let movie = try await Movie.read(url)
@@ -192,23 +195,32 @@ struct RecorderTests {
     movie.expectColors([.green, .green])
   }
 
-  /// Runs `body` on a thread of its own, so that a hang fails one test. The
-  /// caller keeps the encoder stuck meanwhile, so `body` cannot have waited for it.
-  private func returns(_ body: @escaping @Sendable () -> Void) async -> Bool {
-    let done = DispatchSemaphore(value: 0)
-    Thread.detachNewThread {
-      body()
-      done.signal()
-    }
-    return await withCheckedContinuation { continuation in
-      Thread.detachNewThread {
-        continuation.resume(returning: done.wait(timeout: .now() + hangGuard) == .success)
+  /// The test can give up on a blocked caller, but cannot interrupt its
+  /// thread. Release any encoder gate on the way out, even on timeout.
+  @discardableResult
+  private func onOwnThread(_ body: @escaping @Sendable () -> Void) async throws -> Duration {
+    try await bounded {
+      await withCheckedContinuation { done in
+        Thread.detachNewThread {
+          let start = ContinuousClock.now
+          body()
+          done.resume(returning: start.duration(to: .now))
+        }
       }
     }
   }
 
+  /// The observer runs synchronously on the posting thread. It can wait
+  /// for the global queue, so post from outside Swift's pool.
+  @discardableResult
+  @MainActor private func quit(_ notifications: NotificationCenter) async throws -> Duration {
+    let name = NSApplication.willTerminateNotification
+    return try await onOwnThread { notifications.post(name: name, object: nil) }
+  }
+
   @Test func stoppingHoldsUpNoOtherCallerWhileTheEncoderIsBusy() async throws {
     let gate = Flag(true)
+    defer { gate.value = true }
     let recorder = try makeRecorder(url, inputGate: { gate.value })
     try await recorder.appendAndSettle(solid(.red), at: 0)
     gate.value = false
@@ -216,13 +228,16 @@ struct RecorderTests {
     let stopping = Task { try await recorder.stop(at: 2) }
     // The render queue still delivers frames and the menu asks for the state.
     let late = solid(.blue)
-    let returned = await returns {
-      while recorder.isRecording { Thread.sleep(forTimeInterval: 0.005) }
+    try await onOwnThread {
+      while recorder.isRecording {
+        if gate.value { return }  // The test gave up.
+        Thread.sleep(forTimeInterval: 0.005)
+      }
       try? late.withFrame { try recorder.append($0, at: 3) }
     }
     gate.value = true
-    #expect(returned)
-    #expect(try await stopping.value.frameCount == 3)
+    let summary = try await bounded { try await stopping.value }
+    #expect(summary.frameCount == 3)
     try await Movie.read(url).expectColors([.red, .green, .green])
   }
 
@@ -232,15 +247,16 @@ struct RecorderTests {
       init(_ recorder: WindowRecorder) { self.recorder = recorder }
     }
     let gate = Flag(true)
+    defer { gate.value = true }
     let owner = Owner(try makeRecorder(url, now: { 3 }, inputGate: { gate.value }))
     try await owner.recorder?.appendAndSettle(solid(.red), at: 0)
     gate.value = false
     try solid(.green).withFrame { try owner.recorder?.append($0, at: 1) }
     let ending = try #require(owner.recorder?.ending)
-    let returned = await returns { owner.recorder = nil }
+    try await onOwnThread { owner.recorder = nil }
     gate.value = true
-    #expect(returned)
-    #expect(try await ending.value().frameCount == 3)
+    let summary = try await bounded { try await ending.value() }
+    #expect(summary.frameCount == 3)
     try await Movie.read(url).expectColors([.red, .green, .green])
   }
 
@@ -267,7 +283,7 @@ struct RecorderTests {
   private func recordStillStretch(_ recorder: WindowRecorder, codec: FourCharCode) async throws {
     try await recorder.appendAndSettle(solid(.red), at: 0)
     try solid(.green).withFrame { try recorder.append($0, at: 50_000) }
-    let summary = try await recorder.stop(at: 100_000)
+    let summary = try await recorder.stopAndWait(at: 100_000)
     #expect(abs(summary.duration - 100_000) < 0.001)
     let movie = try await Movie.read(url)
     #expect(movie.codec == codec)
@@ -293,7 +309,7 @@ struct RecorderTests {
     memset(surface.baseAddress, 0, surface.bytesPerRow * surface.height)
     surface.unlock(options: [], seed: nil)
     try await recorder.waitForFrames(1)
-    _ = try await recorder.stop(at: 1)
+    _ = try await recorder.stopAndWait(at: 1)
 
     try await Movie.read(url).expectColors([.red, .red])
   }
@@ -304,7 +320,7 @@ struct RecorderTests {
     try await recorder.waitForFrames(1)
     try recorder.append(CaptureFrame(pixelBuffer: solid(.blue, 640, 480).pixelBuffer()), at: 1)
     try await recorder.waitForFrames(2)
-    _ = try await recorder.stop(at: 2)
+    _ = try await recorder.stopAndWait(at: 2)
 
     try await Movie.read(url).expectColors([.green, .blue, .blue])
   }
@@ -319,7 +335,7 @@ struct RecorderTests {
   @Test func recordsHEVC() async throws {
     let recorder = try makeRecorder(url, options: TestEncoder.options(.hevc))
     try await recorder.appendAndSettle(solid(.green), at: 0)
-    _ = try await recorder.stop(at: 1)
+    _ = try await recorder.stopAndWait(at: 1)
 
     let movie = try await Movie.read(url)
     #expect(movie.codec == kCMVideoCodecType_HEVC)
@@ -330,7 +346,7 @@ struct RecorderTests {
   @Test func givesASingleFrameOneFrameOfLength() async throws {
     let recorder = try makeRecorder(url)
     try await recorder.appendAndSettle(solid(.red), at: 7)
-    let summary = try await recorder.stop(at: 7)
+    let summary = try await recorder.stopAndWait(at: 7)
 
     #expect(summary.frameCount == 1)
     #expect(abs(summary.duration - 1.0 / 60) < 0.001)
@@ -339,33 +355,32 @@ struct RecorderTests {
 
   @Test func removesTheFileWhenNothingWasRecorded() async throws {
     let recorder = try makeRecorder(url)
-    await #expect(throws: CaptureError.noFrames) { _ = try await recorder.stop(at: 1) }
-    await #expect(throws: CaptureError.noFrames) { _ = try await recorder.stop(at: 2) }
+    await #expect(throws: CaptureError.noFrames) { _ = try await recorder.stopAndWait(at: 1) }
+    await #expect(throws: CaptureError.noFrames) { _ = try await recorder.stopAndWait(at: 2) }
     #expect(!FileManager.default.fileExists(atPath: url.path))
   }
 
   @Test func ignoresFramesAndReturnsTheSameResultAfterStopping() async throws {
     let recorder = try makeRecorder(url)
     try await recorder.appendAndSettle(solid(.red), at: 0)
-    let first = try await recorder.stop(at: 1)
+    let first = try await recorder.stopAndWait(at: 1)
     try solid(.green).withFrame { try recorder.append($0, at: 2) }
     recorder.pause(at: 2)
     #expect(!recorder.isPaused)
-    #expect(try await recorder.stop(at: 9) == first)
+    #expect(try await recorder.stopAndWait(at: 9) == first)
   }
 
-  // AppKit posts the notification on the main thread, and the handler blocks it.
   @Test @MainActor func finishesTheFileWhenTheAppQuits() async throws {
     let notifications = NotificationCenter()
     let recorder = try makeRecorder(
       url, now: { 52 }, notifications: notifications, quitLimit: hangGuard)
     try await recorder.appendAndSettle(solid(.red), at: 50)
-    notifications.post(name: NSApplication.willTerminateNotification, object: nil)
+    try await quit(notifications)
 
     #expect(!recorder.isRecording)
     let movie = try await Movie.read(url)
     #expect(abs(movie.duration - 2) < 0.05)
-    #expect(try await recorder.stop().frameCount == 2)
+    #expect(try await recorder.stopAndWait().frameCount == 2)
   }
 
   /// Whether a copy of the unfinished file already has a picture to show.
@@ -395,17 +410,8 @@ struct RecorderTests {
     }
     gate.value = false
     try solid(.black).withFrame { try recorder.append($0, at: Double(seconds + 1)) }
-    // Without a limit only a working encoder could end the wait.
-    let returned = DispatchSemaphore(value: 0)
-    Thread.detachNewThread {
-      if returned.wait(timeout: .now() + hangGuard) != .success { gate.value = true }
-    }
-    let start = ContinuousClock.now
-    notifications.post(name: NSApplication.willTerminateNotification, object: nil)
-    let waited = start.duration(to: .now)
-    let stillStuck = !gate.value
-    returned.signal()
-    #expect(stillStuck)
+    // A stuck encoder cannot finish before the quit deadline.
+    let waited = try await quit(notifications)
     #expect(waited > .milliseconds(900), "\(waited)")
 
     // The process would exit here and leave the file like this.
@@ -424,13 +430,16 @@ struct RecorderTests {
     let recorder = try makeRecorder(
       url, now: { 6 }, notifications: notifications, inputGate: { gate.value }, quitLimit: 0.2)
     try solid(.red).withFrame { try recorder.append($0, at: 5) }
-    notifications.post(name: NSApplication.willTerminateNotification, object: nil)
+    try await quit(notifications)
 
     #expect(FileManager.default.fileExists(atPath: url.path))
     let left = folder.file("left.mp4")
     try FileManager.default.copyItem(at: url, to: left)
-    let tracks = try? await AVURLAsset(url: left).loadTracks(withMediaType: .video)
-    #expect(tracks?.isEmpty ?? true)
+    let empty = try await bounded {
+      let tracks = try? await AVURLAsset(url: left).loadTracks(withMediaType: .video)
+      return tracks?.isEmpty ?? true
+    }
+    #expect(empty)
   }
 
   @Test func finishesTheFileWhenTheRecorderIsReleased() async throws {
@@ -439,7 +448,8 @@ struct RecorderTests {
     let ending = try #require(recorder?.ending)
     // The retry and notification closures hold the recorder weakly.
     recorder = nil
-    #expect(try await ending.value().frameCount == 2)
+    let summary = try await bounded { try await ending.value() }
+    #expect(summary.frameCount == 2)
 
     let movie = try await Movie.read(url)
     #expect(abs(movie.duration - 3) < 0.05)
@@ -469,7 +479,7 @@ struct RecorderTests {
     options.bitRate = 2_000_000
     let recorder = try makeRecorder(url, options: options)
     try await recorder.appendAndSettle(solid(.red), at: 0)
-    _ = try await recorder.stop(at: 1)
+    _ = try await recorder.stopAndWait(at: 1)
     try await Movie.read(url).expectColors([.red, .red])
   }
 }
