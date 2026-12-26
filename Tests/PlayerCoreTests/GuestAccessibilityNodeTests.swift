@@ -283,6 +283,29 @@ struct GuestAccessibilityNodeTests {
     #expect(offered.links.map(\.text) == ["Terms"] && offered.incomplete)
   }
 
+  /// Walking the long character for each span took more than a second each time. Four hundred of
+  /// those cannot fit in the limit even on a fast Mac. Walking the text once takes milliseconds,
+  /// so a busy machine has room.
+  @Test(.timeLimit(.minutes(1)), arguments: ["", "x", "xy"])
+  func walksALongCharacterOnceWhereverSpansStart(before: String) throws {
+    let character = "a" + String(repeating: "\u{301}", count: 8_180)
+    let start = before.utf16.count
+    let end = start + character.utf16.count
+    // Up to the character, across its start, and from inside it.
+    let spans = (0..<1_023).map {
+      #"{"start":\#($0 % (start + 1)),"end":\#(start + 1 + $0),"action":1}"#
+    }
+    let text = try node("""
+      "role":"text","value":"\(before)\(character) Terms",
+      "links":[\(spans.joined(separator: ",")),{"start":\(end + 1),"end":\(end + 6),"action":2}],
+      "actions":[{"id":1,"label":"Across"},{"id":2,"label":"Terms"}]
+      """)
+    for _ in 0..<400 {
+      let offered = GuestAccessibilityActions(text)
+      try #require(offered.links.map(\.text) == ["Terms"] && offered.incomplete)
+    }
+  }
+
   @Test func skipsThousandsOfSpansInsideOneOversizedCharacter() throws {
     let character = "a" + String(repeating: "\u{301}", count: 16_384)
     let spans = (1...4096).map {

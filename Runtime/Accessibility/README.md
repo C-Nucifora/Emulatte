@@ -358,7 +358,7 @@ fields also refuse selection edits. Ordinary typing still works.
 | Custom actions including links | None | 105,000 total | Excess custom actions cannot displace named commands. Labels share the display text budget. |
 | Selection | Any length, only pairs used | Read up to 8 integers | Ignore an oversized selection instead of treating its first two numbers as a selection. |
 | Inline spans examined | 1,024 per node at presentation | 1,024 per node at decode, 105,000 total | Charge invalid spans too. Exceeding either limit marks the snapshot incomplete and disables whole-field replacement throughout it. |
-| Value with links | 8,192 UTF-16 units | 16 KiB in UTF-8, as for any string | The old limit bounded walks through one very long character. The Mac now walks each such character once, so a long text keeps its links. |
+| Value with links | 8,192 UTF-16 units | 16 KiB in UTF-8, as for any string | The old limit bounded walks through one very long character. The Mac now walks the whole text once, wherever its spans start and end, so a long text keeps its links. |
 | Link length | 4,096 UTF-16 units | Unchanged | Skip spans too long before or after widening. |
 | Link children and Actions menu | 64 each per node | Unchanged | Give named commands priority. Extra links may be available only in Actions. |
 | Header repeated in a cell description | Full received text | 100 characters per header | Keep repeated speech brief. Move to the header to hear its full text. |
