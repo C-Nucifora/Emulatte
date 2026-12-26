@@ -60,7 +60,7 @@ jobs:
         env:
           MODE: ${{ matrix.name }}
           OUT: ${{ runner.temp }}/hunt
-        run: Tools/Engine/hunt-kills.sh "$MODE" 1500 3 "$RUNNER_TEMP/avo.tar.gz"
+        run: Tools/Engine/hunt-kills.sh "$MODE" 1500 3 40 "$RUNNER_TEMP/avo.tar.gz"
 
       - name: Keep what it printed
         if: always()

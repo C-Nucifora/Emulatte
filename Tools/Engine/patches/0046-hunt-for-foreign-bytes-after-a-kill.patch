@@ -5,8 +5,8 @@ Subject: [PATCH] hunt for foreign bytes after a kill
 
 ---
  .../hvf/vmm/src/virtio/block/tests/punch.rs   |   2 +
- .../vmm/src/virtio/block/tests/punch/hunt.rs  | 396 ++++++++++++++++++
- 2 files changed, 398 insertions(+)
+ .../vmm/src/virtio/block/tests/punch/hunt.rs  | 432 ++++++++++++++++++
+ 2 files changed, 434 insertions(+)
  create mode 100644 engine/hvf/vmm/src/virtio/block/tests/punch/hunt.rs
 
 diff --git a/engine/hvf/vmm/src/virtio/block/tests/punch.rs b/engine/hvf/vmm/src/virtio/block/tests/punch.rs
@@ -24,10 +24,10 @@ index 133c13303743401d6730c6bb965355f3f6cb05ce..ec4d3e69b6cf104012192155342c1a9d
  const SECTORS_PER_BLOCK: u64 = BLOCK / SECTOR;
 diff --git a/engine/hvf/vmm/src/virtio/block/tests/punch/hunt.rs b/engine/hvf/vmm/src/virtio/block/tests/punch/hunt.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..f568434236b16428c55d9296cb7c8946efe660e2
+index 0000000000000000000000000000000000000000..2eaca5128a89bc635ba6381fd70ce21c71ca92bc
 --- /dev/null
 +++ b/engine/hvf/vmm/src/virtio/block/tests/punch/hunt.rs
-@@ -0,0 +1,396 @@
+@@ -0,0 +1,432 @@
 +//! Repeats the strict kill test until it finds foreign data, with the same
 +//! seeds, steps, data and kills. Not part of the engine's series: only the
 +//! loop branch has it.
@@ -139,6 +139,34 @@ index 0000000000000000000000000000000000000000..f568434236b16428c55d9296cb7c8946
 +    foreign: u32,
 +}
 +
++/// hunt-guard.py, which knows how much the Mac may still write.
++struct Guard {
++    answers: BufReader<File>,
++    asks: File,
++}
++
++impl Guard {
++    fn new() -> Option<Guard> {
++        use std::os::fd::FromRawFd;
++        let given = std::env::var("AVO_GUARD").ok()?;
++        let (answers, asks) = given.split_once(',').unwrap();
++        // SAFETY: the guard passed both, and nothing else here uses them.
++        let [answers, asks] = [answers, asks].map(|fd| unsafe { File::from_raw_fd(fd.parse().unwrap()) });
++        // The processes that get killed have nothing to do with it.
++        for file in [&answers, &asks] {
++            // SAFETY: sets a flag of an open descriptor.
++            assert_ne!(unsafe { libc::fcntl(std::os::fd::AsRawFd::as_raw_fd(file), libc::F_SETFD, libc::FD_CLOEXEC) }, -1);
++        }
++        Some(Guard { answers: BufReader::new(answers), asks })
++    }
++
++    /// False at the end of the budget, and if the guard is gone.
++    fn may_go_on(&mut self) -> bool {
++        let mut answer = String::new();
++        self.asks.write_all(b"?\n").is_ok() && self.answers.read_line(&mut answer).is_ok() && answer == "go\n"
++    }
++}
++
 +/// AVO_HUNT is `plain` or `places`. It ends after AVO_HUNT_SECONDS or after
 +/// AVO_HUNT_HITS disks with foreign data, and puts those in AVO_HUNT_KEEP.
 +#[test]
@@ -157,7 +185,12 @@ index 0000000000000000000000000000000000000000..f568434236b16428c55d9296cb7c8946
 +    let (mut tally, mut places, mut run) = (Tally::default(), Places::default(), 0);
 +    let mut steps_of: BTreeMap<u64, usize> = BTreeMap::new();
 +    let say = |text: &str| io::stderr().write_all(text.as_bytes()).unwrap();
++    let mut guard = Guard::new();
 +    while Instant::now() < until && tally.foreign < most {
++        if guard.as_mut().is_some_and(|guard| !guard.may_go_on()) {
++            say("===== the write budget is spent\n");
++            break;
++        }
 +        run += 1;
 +        // From here to the kill it is the strict test, word for word.
 +        let dir = folder("punch-kill");
@@ -228,6 +261,9 @@ index 0000000000000000000000000000000000000000..f568434236b16428c55d9296cb7c8946
 +        fs::remove_dir_all(dir).unwrap();
 +        // Two runs back is enough for a block that was freed since.
 +        places.of_block.retain(|(of, _), _| of + 3 > run);
++        if run % 10 == 0 {
++            say(&format!("so far {} kills, {} with foreign data\n", tally.kills, tally.foreign));
++        }
 +    }
 +    let Tally { kills, writes, into_a_hole, torn, foreign } = tally;
 +    say(&format!("===== {mode}: {kills} kills in {run} runs, {writes} in a write, {into_a_hole} of them into a hole, \
