@@ -56,6 +56,7 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
   private var library: NSWindow?
   private var libraryIsOpen = false
   var removingData = false
+  var removalLock: SessionLock?
   private static let systemQuitLimit = Duration.seconds(60)
   private var status: MenuBar?
   private var muteWatch: AnyCancellable?

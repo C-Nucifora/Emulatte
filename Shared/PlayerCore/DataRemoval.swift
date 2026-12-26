@@ -6,6 +6,8 @@ import ImageStore
 extension PlayerData {
   package enum Group: String, CaseIterable, Sendable {
     case android = "Android instances"
+    case images = "Downloaded Android images"
+    case layouts = "Game control layouts and drafts"
     case launchers = "App launchers"
     case records = "Settings and records"
     case caches = "Caches and logs"
@@ -20,12 +22,57 @@ extension PlayerData {
     var imageFolders: [URL] = []
     var domains: Set<String> = [PlayerPaths.identifier]
 
-    struct Item: Sendable {
+    var protectedItems = false
+
+    package enum Review: Error {
+      case changed
+      case keepInstances(String)
+    }
+
+    struct Item: Equatable, Sendable {
+      let contents: [File]
       let url: URL
       let group: Group
       let device: dev_t
       let inode: ino_t
       let bytes: Int64
+    }
+
+    struct File: Equatable, Sendable {
+      let url: URL
+      let inode: ino_t
+      let size: Int64
+      let seconds: Int
+      let nanoseconds: Int
+    }
+
+    /// Take the lock before asking for a fresh inventory. Retain it through
+    /// the report so another manager cannot start while the app is quitting.
+    func confirm(_ refresh: () throws -> Removal) throws -> SessionLock {
+      try paths.checkDirectories(paths.support)
+      let manager = try SessionLock(support: paths.support, shared: true)
+      let current = try refresh()
+      guard current.entries == entries, current.items == items, current.domains == domains,
+        current.problems == problems, current.emptyFolders == emptyFolders,
+        current.imageFolders == imageFolders, current.protectedItems == protectedItems
+      else { throw Review.changed }
+      return manager
+    }
+
+    func clearPreferences(
+      _ id: String, defaults: UserDefaults = .standard, main: String = PlayerPaths.identifier
+    ) throws {
+      if protectedItems && id == main {
+        let marks = (defaults.persistentDomain(forName: id) ?? [:]).filter {
+          $0.key.hasPrefix("saved.") || $0.key.hasPrefix("containsSaved.")
+        }
+        defaults.setPersistentDomain(marks, forName: id)
+      } else {
+        defaults.removePersistentDomain(forName: id)
+      }
+      guard defaults.synchronize() else {
+        throw PlayerError("macOS couldn’t clear these preferences.")
+      }
     }
 
     package func bytes(_ group: Group) -> Int64 {
@@ -34,7 +81,8 @@ extension PlayerData {
 
     /// A preview grants no authority over a replacement file or a new instance.
     func remove(
-      android: Bool, removeInstance: (InstanceEntry) throws -> Void,
+      android: Bool, checkInstance: (InstanceEntry) throws -> Void = { _ in },
+      removeInstance: (InstanceEntry) throws -> Void,
       trash: (URL) throws -> Void, clear: (String) throws -> Void, finish: Bool = true
     ) throws -> [String] {
       let store = InstanceStore(support: paths.support)
@@ -46,11 +94,25 @@ extension PlayerData {
         _ = try FileManager.default.contentsOfDirectory(atPath: paths.instances.path)
       }
       let current = store.entries()
-      for entry in current { try store.withRemovalLocks(entry) {} }
+      for entry in current where entry.canRemove { try store.withRemovalLocks(entry) {} }
       guard current == entries else {
         throw PlayerError("The list of Android instances changed. Try again.")
       }
 
+      if android {
+        var blocked: [String] = []
+        for entry in entries {
+          do {
+            guard items.contains(where: { $0.url == entry.folder }) else {
+              throw PlayerError("This folder contains protected files or could not be checked.")
+            }
+            try store.withRemovalLocks(entry) { try checkInstance(entry) }
+          } catch {
+            blocked.append(entry.folder.path + "\n" + error.localizedDescription)
+          }
+        }
+        if !blocked.isEmpty { throw Review.keepInstances(blocked.joined(separator: "\n\n")) }
+      }
       var left = problems
       func attempt(_ url: URL, _ work: () throws -> Void) {
         do { try work() } catch { left.append(url.path + "\n" + error.localizedDescription) }
@@ -62,7 +124,13 @@ extension PlayerData {
             if entry.instance != nil {
               try removeInstance(entry)
             } else {
-              try store.withRemovalLocks(entry) { try trash(entry.folder) }
+              try store.withRemovalLocks(entry) {
+                try checkInstance(entry)
+                _ = try InstanceRecord.moveWithoutSettings(in: entry) { folder in
+                  try trash(folder)
+                  return nil
+                }
+              }
             }
           }
         }
@@ -73,7 +141,7 @@ extension PlayerData {
       for item in items {
         let url = item.url
         if entries.contains(where: { $0.folder == url }) { continue }
-        if item.group == .android && keepImages {
+        if item.group == .images && keepImages {
           if android { left.append(url.path + "\nKept for the remaining Android instances.") }
           continue
         }
@@ -86,7 +154,7 @@ extension PlayerData {
           guard info.st_dev == item.device, info.st_ino == item.inode else {
             throw PlayerError("This item changed after Emulatte checked it.")
           }
-          if item.group == .launchers {
+          if item.group == .launchers || item.group == .layouts {
             if url.pathExtension == "app" {
               guard let id = PlayerData.launcherID(url.deletingLastPathComponent().lastPathComponent),
                 try paths.ownsLauncher(url, id: id)
@@ -94,7 +162,7 @@ extension PlayerData {
             }
             try trash(url)
           } else {
-            try FileManager.default.removeItem(at: url)
+            try delete(item.contents, device: item.device)
           }
         }
       }
@@ -106,6 +174,7 @@ extension PlayerData {
             throw PlayerError("Check the preferences file.")
           }
           try clear(id)
+          if protectedItems && id == PlayerPaths.identifier { return }
           if unlink(file.path) != 0 && errno != ENOENT { throw fileError() }
         }
       }
@@ -116,38 +185,81 @@ extension PlayerData {
           if rmdir(url.path) != 0 && errno != ENOENT && errno != ENOTEMPTY { throw fileError() }
         }
       }
-      if finish { left += finishRemoval() }
+      if finish { left += finishRemoval(manager: manager) }
       return left
     }
 
-    /// The library holds Launchers.lock until the person closes the report.
-    package func finishRemoval() -> [String] {
+    package func finishRemoval(manager: SessionLock) -> [String] {
       var left: [String] = []
-      // The manager lock may have been created after the preview.
-      for name in [Support.manager, .launchers] {
-        let url = name.inFolder(paths.support)
-        do {
-          try paths.checkDirectories(paths.support)
-          if unlink(url.path) != 0 && errno != ENOENT { throw fileError() }
-        } catch { left.append(url.path + "\n" + error.localizedDescription) }
-      }
+      do {
+        try paths.checkDirectories(paths.support)
+        try manager.removeFile(in: paths.support)
+      } catch { left.append(error.localizedDescription) }
       if left.isEmpty, rmdir(paths.support.path) != 0, errno != ENOTEMPTY && errno != ENOENT {
         left.append(paths.support.path + "\n" + fileError().localizedDescription)
       }
       return left
     }
 
-    mutating func add(_ url: URL, _ group: Group) {
+    /// Refuse a mounted volume before listing its children. Check again when
+    /// deleting, including for mounts made after the confirmation.
+    private static func inspect(
+      _ url: URL, device: dev_t, files: inout [File], bytes: inout Int64
+    ) throws {
+      guard let info = try status(url), info.st_dev == device else {
+        throw PlayerError("Check this folder for a mounted volume. Eject it and try again.")
+      }
+      #if canImport(Darwin)
+        let changed = info.st_ctimespec
+      #else
+        let changed = info.st_ctim
+      #endif
+      files.append(File(url: url, inode: info.st_ino, size: Int64(info.st_size),
+        seconds: changed.tv_sec, nanoseconds: changed.tv_nsec))
+      bytes += Int64(info.st_blocks) * 512
+      if info.st_mode & S_IFMT == S_IFDIR {
+        for name in try FileManager.default.contentsOfDirectory(atPath: url.path).sorted() {
+          try inspect(url.appending(component: name), device: device, files: &files, bytes: &bytes)
+        }
+      }
+    }
+
+    /// Children precede their folders. Never walk into a newly added folder
+    /// or remove a file that did not appear in the confirmed inventory.
+    func delete(_ contents: [File], device: dev_t) throws {
+      for file in contents.reversed() {
+        let url = file.url
+        try paths.checkDirectories(url.deletingLastPathComponent())
+        guard let info = try status(url) else { continue }
+        guard info.st_dev == device else {
+          throw PlayerError("Eject the volume mounted at \(url.path) and try again.")
+        }
+        guard info.st_ino == file.inode else {
+          throw PlayerError("This item changed after Emulatte checked it.")
+        }
+        if info.st_mode & S_IFMT == S_IFDIR {
+          if rmdir(url.path) != 0 { throw fileError() }
+        } else if unlink(url.path) != 0 { throw fileError() }
+      }
+    }
+
+    mutating func add(_ url: URL, _ group: Group, instance: InstanceEntry? = nil) {
       do {
         guard let info = try status(url) else { return }
-        if group == .records || group == .android, info.st_mode & S_IFMT == S_IFDIR,
-          url.deletingLastPathComponent().path != paths.instances.path,
+        if group == .records || group == .layouts || group == .images, info.st_mode & S_IFMT == S_IFDIR,
           url.deletingLastPathComponent().path != Domain.state.folder(paths.library).path
         {
           throw PlayerError("A folder is in place of a file. Check its contents.")
         }
-        items.append(Item(url: url, group: group, device: info.st_dev, inode: info.st_ino,
-          bytes: InstanceStore.allocatedBytes(url)))
+        guard let parent = try status(url.deletingLastPathComponent()) else { throw Review.changed }
+        var contents: [File] = []
+        var bytes: Int64 = 0
+        try Self.inspect(url, device: parent.st_dev, files: &contents, bytes: &bytes)
+        if let instance, let usage = InstanceStorage.measure(instance, state: nil) {
+          bytes = usage.total.allocated
+        }
+        items.append(Item(contents: contents, url: url, group: group, device: info.st_dev,
+          inode: info.st_ino, bytes: bytes))
       } catch { problems.append(url.path + "\n" + error.localizedDescription) }
     }
 
@@ -155,7 +267,7 @@ extension PlayerData {
       do {
         try paths.checkDirectories(url)
         guard try status(url) != nil else { return [] }
-        return try FileManager.default.contentsOfDirectory(atPath: url.path)
+        return try FileManager.default.contentsOfDirectory(atPath: url.path).sorted()
       } catch {
         problems.append(url.path + "\n" + error.localizedDescription)
         return []
@@ -195,7 +307,13 @@ extension PlayerData {
     if try status(instances) != nil {
       _ = try FileManager.default.contentsOfDirectory(atPath: instances.path)
       plan.entries = InstanceStore(support: support).entries()
-      for entry in plan.entries { plan.add(entry.folder, .android) }
+      for entry in plan.entries {
+        if entry.canRemove {
+          plan.add(entry.folder, .android, instance: entry)
+        } else {
+          plan.problems.append(entry.folder.path + "\nCheck this folder in the Finder. Its name has changed.")
+        }
+      }
     }
     for kind in Support.allCases {
       switch kind {
@@ -205,7 +323,7 @@ extension PlayerData {
         for part in ImageFiles.Folder.allCases {
           let folder = part.url(in: root)
           for name in plan.names(folder) where part.owns(name) {
-            plan.add(folder.appending(component: name), .android)
+            plan.add(folder.appending(component: name), .images)
           }
           plan.imageFolders.append(folder)
         }
@@ -234,8 +352,11 @@ extension PlayerData {
     }
     for folder in [drafts, controls] {
       for name in plan.names(folder) where name.hasSuffix(".json") {
-        let package = String(name.dropLast(5).drop(while: { $0 == "~" }))
-        if ProfileStore.isPackageName(package) { plan.add(folder.appending(component: name), .records) }
+        let stem = name.dropLast(5)
+        let package = String(stem.first == "~" ? stem.dropFirst() : stem)
+        if package.contains("."), !package.hasSuffix("."), ProfileStore.isPackageName(package) {
+          plan.add(folder.appending(component: name), .layouts)
+        }
       }
       plan.emptyFolders.append(folder)
     }
@@ -280,6 +401,9 @@ extension PlayerData {
       excluded.append(item.url.path + "\nThis location was chosen for sharing or saving files.")
       return true
     }
+    // A mounted or unreadable folder can hide a marked file from this
+    // inventory. Keep the marks until a complete scan finds no overlap.
+    plan.protectedItems = !excluded.isEmpty || !plan.problems.isEmpty
     plan.problems += excluded
     plan.emptyFolders.removeAll(where: protected)
     plan.imageFolders.removeAll(where: protected)
