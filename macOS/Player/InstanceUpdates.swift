@@ -303,9 +303,13 @@ final class InstanceUpdates: ObservableObject {
         // A dropped reply must leave pause, resume and shutdown on a working connection.
         let control = try EngineControl(route: route)
         defer { control.close() }
-        guard let original = manager.peer, let peer = control.peer,
-          peer.matches(original, process: process.processIdentifier), process.isRunning
-        else { throw EngineError.untrustedPeer }
+        if case .passed = route {
+          // Nobody but the engine that this process started has the channel.
+        } else {
+          guard let original = manager.peer, let peer = control.peer,
+            peer.matches(original, process: process.processIdentifier), process.isRunning
+          else { throw EngineError.untrustedPeer }
+        }
         try await control.perform(.updateConfirm(current: attempt.current))
         answer = .confirmed
       } catch let error as EngineError {

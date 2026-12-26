@@ -71,6 +71,8 @@ enum Diagnostics {
     }
     if let session {
       bundle.runtime = session.runtime ?? bundle.runtime
+      bundle.passedRoute = session.route
+      bundle.isolatesWindows = session.isolatesWindows
       bundle.phase = session.phase.label
       bundle.bootTime = session.bootTime
       bundle.graphics = session.graphics

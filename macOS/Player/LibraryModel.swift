@@ -3,6 +3,7 @@ import AccessibilityBridge
 import AppKit
 import AppLaunchers
 import Combine
+import EngineClient
 import PlayerCore
 import UniformTypeIdentifiers
 
@@ -298,7 +299,7 @@ final class LibraryModel: ObservableObject {
   }
 
   func showSystem() throws {
-    guard let runtime = session.runtime, session.hasControl else {
+    guard let runtime = session.runtime, let route = session.route, session.hasControl else {
       throw PlayerError("The engine hasn't opened its control socket yet.")
     }
     systemPresentation = UUID()
@@ -307,8 +308,8 @@ final class LibraryModel: ObservableObject {
       systemDisplay.show()
       return
     }
-    let controller = try DisplayWindow(
-      runtime: runtime, managed: session.ownsEngine, title: "Android System")
+    let controller = DisplayWindow(
+      runtime: runtime, route: route, control: try EngineControl(route: route), managed: session.ownsEngine, title: "Android System")
     controller.onVisibilityChange = { [weak self, weak controller] state in
       guard let self, self.systemDisplay === controller, let wait = self.installWait,
         wait.window != state
