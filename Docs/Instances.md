@@ -43,7 +43,7 @@ Android Runtime shows how much space the selected instance uses. Expand the tota
 
 [InstanceStorage.swift](../Shared/PlayerCore/InstanceStorage.swift) reads file metadata without taking the instance lock. It records both the file length and the space allocated on disk (`st_blocks` in 512-byte units). It counts hard links once. On the same volume, files with the same nonzero clone ID share a data stream. The total counts that stream once, against the current version first. After a write the versions can still share some blocks. When disks of the same name in different versions may still share blocks, Emulatte shows an upper bound. Sharing with the download store alone doesn't affect the total. These numbers measure the instance's files. They don't predict how much space removing a folder would free.
 
-While Android runs and the Runtime page is visible, the app checks space once a minute. Opening the breakdown and changes to the disk-full warning also refresh it. The picker lists the instances before the scan starts. After 10 seconds without a result, the app reports that it couldn't measure the space. You can check another instance. A second scan of the same instance waits until the first one returns. Without a current state from the engine it shows only the total. Capacity and space in use both use decimal units like the Finder. The capacity row also shows the value from setup in GiB, for example 68.72 GB (64 GiB).
+While Android runs and the Runtime page is visible, the app checks space once a minute. Opening the breakdown and changes to the disk-full warning also refresh it. The picker lists the instances before the scan starts. After 10 seconds without a result, the app reports that it couldn't measure the space. You can check another instance. Until the timed-out scan finishes, another request for the same instance returns immediately without a result. The app doesn't queue a new scan. Without a current state from the engine it shows only the total. Capacity and space in use both use decimal units like the Finder. The capacity row also shows the value from setup in GiB, for example 68.72 GB (64 GiB).
 
 ## The app's record
 
@@ -222,7 +222,9 @@ The Runtime page also says what the update waits for, from the image's milestone
 | `boot` without `unlock` | Unlock Android to finish the update |
 | `boot` and `unlock` | The update finishes when its apps are ready |
 
-Outside updates the same milestones replace "Waiting for the guest service" while Android starts.
+Outside updates the same milestones replace the following message while Android starts.
+
+> Waiting for the guest service. Check Android System for prompts.
 
 ## Limits
 
