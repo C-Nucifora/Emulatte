@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Emulatte lab tests</title>
+<style>
+body { font: 16px sans-serif; }
+input, button { display:block; box-sizing:border-box; height:40px; width:100%; }
+#rows { height:200px; overflow:auto; }
+</style>
+<p id="title"></p>
+<script>
+const [mode, revealed, animated, signup, number] = location.hash.slice(1).split("-");
+const title = document.querySelector("#title");
+function element(tag, parent = document.body) {
+    return parent.appendChild(document.createElement(tag));
+}
+function field(value, password, parent) {
+    const node = element("input", parent);
+    node.autocomplete = "off";
+    node.type = password ? "password" : "text";
+    node.value = value;
+    return node;
+}
+if (mode === "list") {
+    const next = element("button");
+    next.textContent = "Next rows";
+    const rows = element("div");
+    rows.id = "rows";
+    for (let i = 0; i < 1000; i++) field("LabOnly729" + i, true, rows);
+    const update = () => title.textContent = "Lab rows " + (1 + Math.round(rows.scrollTop / 40));
+    next.onclick = () => rows.scrollTop += rows.clientHeight;
+    rows.onscroll = update;
+    update();
+} else {
+    title.textContent = "Lab web " + number;
+    const password = field("LabOnly729", true);
+    const toggle = element("button");
+    function reveal(show) {
+        password.type = show ? "text" : "password";
+        toggle.textContent = show ? "Hide" : "Reveal";
+    }
+    toggle.onclick = () => reveal(password.type === "password");
+    reveal(revealed === "true");
+    field("user" + number + "@example.test", false);
+    if (signup === "true") field("Name " + number, false);
+    element("button").textContent = "Continue";
+    if (animated === "true") {
+        const status = element("p");
+        let tick = 0;
+        setInterval(() => {
+            status.textContent = "Tick " + ++tick;
+            status.style.transform = "translateX(" + tick % 10 + "px)";
+        }, 300);
+    }
+    password.focus();
+}
+</script>
+</html>
