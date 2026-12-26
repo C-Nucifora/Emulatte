@@ -143,7 +143,7 @@ struct InstancePicker: View {
           .accessibilityLabel("Show \(name) in Finder")
         Button("Move to Trash…") { model.removeInstanceFromList(entry) }
           .accessibilityLabel("Move \(name) to Trash…")
-          .disabled(!session.canChangeInstance)
+          .disabled(!session.canManage(entry.instance))
       }
     }
   }

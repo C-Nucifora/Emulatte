@@ -655,8 +655,11 @@ final class RuntimeManager: NSObject, ObservableObject {
     }
   }
 
-  var canManageInstance: Bool {
-    canChangeInstance && !updates.inUse && settings.mode == .managed && settings.selection != nil
+  var canManageInstance: Bool { canManage(settings.selection?.id) }
+
+  func canManage(_ id: UUID?) -> Bool {
+    guard let id, canChangeInstance, settings.mode == .managed else { return false }
+    return id != settings.selection?.id || !updates.inUse
   }
 
   /// A row names its own folder. Menu commands use the current selection.
@@ -665,8 +668,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     row: InstanceEntry? = nil, _ change: @escaping @MainActor (InstanceEntry, String) async throws -> Void
   ) {
     let requested = settings
-    guard canChangeInstance, settings.mode == .managed,
-      let id = row == nil ? settings.selection?.id : row?.instance else { return }
+    guard let id = row == nil ? settings.selection?.id : row?.instance, canManage(id) else { return }
     selectingInstance = true
     Task {
       defer { selectingInstance = false }
