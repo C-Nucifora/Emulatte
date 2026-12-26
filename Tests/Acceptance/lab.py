@@ -10,6 +10,7 @@ import sys
 import time
 
 from accessibility import accessibility_option
+from lab_lock import check_lock
 from lab_watch import Watch
 from device_common import checked_reply
 from device_suite import displays
@@ -27,7 +28,7 @@ class Lab:
         self.args = args
         self.control = connect(stack, args.runtime / "control.sock", args.timeout)
         self.stream = stack.enter_context(self.control.makefile("rb"))
-        features = set(self.send("features").split())
+        features = set((self.send("features") or "").split())
         release = {"verified-boot", "min-rollback", "guarded-revert", "updates-in-place"}
         require({"stats", "subscribe-displays"} <= features and not features & release,
                 "Expected a current developer engine")
@@ -143,6 +144,10 @@ def parse_args(argv):
             mode.add_argument("--interactive", action="store_true")
         else:
             watch.set_defaults(once=False, interactive=True)
+    lock = commands.add_parser("lock", help="test watches and an open Mac file across a PIN lock")
+    lock.add_argument("display", type=int)
+    lock.add_argument("--bytes", type=int, required=True, help="synthetic file size")
+    accessibility_option(lock)
     log = commands.add_parser("log")
     log.add_argument("--check", choices=("completed", "interrupted"))
     args = parser.parse_args(argv)
@@ -163,8 +168,10 @@ def main(argv=None):
             lab.launch(args)
         elif args.command == "log":
             log_check(lab.guest, args.check)
-        elif args.command in ("watch", "field"):
+        elif args.command in ("watch", "field", "lock"):
             require(args.allow_accessibility, "Confirm permission with --allow-accessibility")
+            if args.command == "lock":
+                return check_lock(stack, lab.guest, args, emit)
             require(args.command != "field" or args.adb, "Field samples need --adb SERIAL")
             Watch(lab.guest, args, emit).run(stack, sys.stdin)
 
@@ -172,5 +179,5 @@ def main(argv=None):
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, ValueError, Unavailable, Rejected, subprocess.TimeoutExpired) as error:
+    except (EOFError, OSError, ValueError, Unavailable, Rejected, subprocess.TimeoutExpired) as error:
         sys.exit(str(error))
