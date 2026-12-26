@@ -24,27 +24,50 @@ package enum WindowGeometry {
     return visible.isEmpty ? content : visible
   }
 
-  /// Swap only the content. Preserve its area unless the screen requires a smaller window.
+  /// Swap only the content. Keep the title bar and the frame limits on their original axes.
   package static func turnedFrame(
-    _ frame: CGRect, in visible: CGRect, titleHeight: CGFloat, lockedAspect: CGSize?
+    _ frame: CGRect, in visible: CGRect, titleHeight: CGFloat, lockedAspect: CGSize?,
+    minimum: CGSize = .zero, maximum: CGSize? = nil
   ) -> CGRect? {
     guard frame.hasContent(below: titleHeight), visible.hasContent(below: titleHeight)
     else { return nil }
     let content = CGSize(width: frame.width, height: frame.height - titleHeight)
     let aspect = lockedAspect ?? content
-    guard aspect.isPositiveAndFinite else { return nil }
+    guard content.width != content.height, aspect.isPositiveAndFinite else { return nil }
+    let bounds = CGSize(
+      width: min(visible.width, maximum?.width ?? visible.width),
+      height: min(visible.height, maximum?.height ?? visible.height))
+    guard bounds.width >= minimum.width, bounds.height >= minimum.height,
+      bounds.width > 0, bounds.height > titleHeight
+    else { return nil }
     let scale = sqrt(content.width * content.height / (aspect.width * aspect.height))
-    let size = CGSize(width: aspect.height * scale, height: aspect.width * scale + titleHeight)
-    guard size.isPositiveAndFinite else { return nil }
-    var fitted = size
-    if size.width > visible.width || size.height > visible.height {
-      let rotated = CGSize(width: aspect.height, height: aspect.width)
-      guard let fit = fittedFrame(rotated, in: visible, titleHeight: titleHeight) else {
-        return nil
-      }
-      fitted = fit.size
+    guard scale.isFinite, scale > 0 else { return nil }
+    let lower = max(minimum.width / aspect.height, (minimum.height - titleHeight) / aspect.width)
+    let upper = min(bounds.width / aspect.height, (bounds.height - titleHeight) / aspect.width)
+    guard lower <= upper || lockedAspect == nil else { return nil }
+    let fit = min(max(lower, scale), upper)
+    var size = CGSize(width: aspect.height * fit, height: aspect.width * fit)
+    if fit != scale {
+      size.width = size.width.rounded()
+      size.height = size.height.rounded()
     }
-    let target = position(centered(fitted, in: frame), in: visible)
+    // When the exact ratio cannot fit, only an unlocked window may stretch.
+    if lower > upper {
+      size.width = max(size.width, minimum.width)
+      size.height = max(size.height, minimum.height - titleHeight)
+    }
+    guard size.width != size.height, (size.width > size.height) != (content.width > content.height)
+    else { return nil }
+    size.height += titleHeight
+    guard size.width >= minimum.width, size.height >= minimum.height,
+      size.width <= bounds.width, size.height <= bounds.height
+    else { return nil }
+    // Round the displacement so an odd difference reverses exactly on the second turn.
+    let centered = CGRect(
+      x: frame.minX + ((frame.width - size.width) / 2).rounded(),
+      y: frame.minY + ((frame.height - size.height) / 2).rounded(),
+      width: size.width, height: size.height)
+    let target = position(centered, in: visible)
     return target.hasContent(below: titleHeight) ? target : nil
   }
 
