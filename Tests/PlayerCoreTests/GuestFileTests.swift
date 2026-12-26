@@ -1,4 +1,5 @@
 #if os(macOS)
+  import APKInspector
   import Foundation
   import Synchronization
   import Testing
@@ -161,6 +162,110 @@
             }
           })
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
+      }
+    }
+
+    @Test func unknownFreeSpaceAllowsTheOfferedSize() async throws {
+      try await withTemporaryFolder { folder in
+        try await withGuest(
+          script: { guest in
+            try guest.expectRequest(["v": 1, "op": "file.export"])
+            try guest.reply(#"{"v":1,"ok":true,"name":"notes.txt","size":5}"#)
+            try guest.expectRequest(["v": 1, "op": "file.accept"])
+            try guest.writeFrame(Data("abcde".utf8))
+            try guest.writeFrame(Data())
+            try guest.reply(#"{"v":1,"ok":true}"#)
+            try guest.waitForClose()
+          },
+          test: { client in
+            let files = GuestFiles(socketPath: client.socketPath) { _ in nil }
+            _ = try await files.receive { folder.appending(path: $0.name) }
+          })
+        #expect(try Data(contentsOf: folder.appending(path: "notes.txt")) == Data("abcde".utf8))
+      }
+    }
+
+    @Test func unknownFreeSpaceStopsAFileLargerThanOffered() async throws {
+      try await withTemporaryFolder { folder in
+        let error = PlayerError(
+          "The file is larger than Android said, and Emulatte couldn’t read the free space at that location. Choose another location.")
+        try await withGuest(
+          script: { guest in
+            try guest.expectRequest(["v": 1, "op": "file.export"])
+            try guest.reply(#"{"v":1,"ok":true,"name":"endless","size":5}"#)
+            try guest.expectRequest(["v": 1, "op": "file.accept"])
+            try guest.writeFrame(Data("abcde".utf8))
+            try guest.writeFrame(Data("f".utf8))
+            try guest.waitForClose()
+          },
+          test: { client in
+            let files = GuestFiles(socketPath: client.socketPath) { _ in nil }
+            await expectError(error) {
+              _ = try await files.receive { _ in folder.appending(path: "endless") }
+            }
+          })
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
+      }
+    }
+
+    @Test func unknownFreeSpaceAndSizeAreRefusedBeforeAnythingIsSent() async throws {
+      try await withTemporaryFolder { folder in
+        let error = PlayerError(
+          "Emulatte couldn’t read the free space at that location, and Android didn’t say how large the file is. Choose another location.")
+        try await withGuest(
+          script: { guest in
+            try guest.expectRequest(["v": 1, "op": "file.export"])
+            try guest.reply(#"{"v":1,"ok":true,"name":"endless"}"#)
+            try guest.waitForClose()
+          },
+          test: { client in
+            let files = GuestFiles(socketPath: client.socketPath) { _ in nil }
+            await expectError(error) {
+              _ = try await files.receive { _ in folder.appending(path: "endless") }
+            }
+          })
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
+      }
+    }
+
+    /// Runs only on a hosted Mac, because it fills a disk image.
+    @Test(
+      .enabled(
+        if: ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true",
+        "Fills a disk image, so it runs only on a hosted Mac"))
+    func aFullDiskHasItsOwnMessageAndKeepsNothing() async throws {
+      try await withTemporaryFolder { folder in
+        try await withSmallDisk(in: folder) { volume in
+          try await withGuest(
+            script: { guest in
+              try guest.expectRequest(["v": 1, "op": "file.export"])
+              try guest.reply(#"{"v":1,"ok":true,"name":"film.mkv"}"#)
+              try guest.expectRequest(["v": 1, "op": "file.accept", "limit": 1 << 30])
+              for _ in 0..<300 {
+                do { try guest.writeFrame(Data(count: 1 << 20)) } catch { return }
+              }
+              try guest.writeFrame(Data())
+              try guest.reply(#"{"v":1,"ok":true}"#)
+            },
+            test: { client in
+              // Far more than the volume holds, as when the reported number is wrong.
+              let files = GuestFiles(socketPath: client.socketPath) { _ in 1 << 30 }
+              await expectError(
+                PlayerError(
+                  "The disk you chose is full. Free up space or choose another disk, then try again.")
+              ) {
+                _ = try await files.receive { _ in volume.appending(path: "film.mkv") }
+              }
+            })
+          let left = try FileManager.default.contentsOfDirectory(atPath: volume.path)
+          #expect(!left.contains("film.mkv"))
+          #expect(!left.contains(where: { UUID(uuidString: String($0.dropFirst())) != nil }))
+
+          // Why the limit can't replace that error. A full volume still reports free space.
+          #expect(try fillDisk(volume.appending(path: "filler")) == ENOSPC)
+          let free = try #require(FreeSpace.bytes(at: volume))
+          #expect(free > 0)
+        }
       }
     }
 

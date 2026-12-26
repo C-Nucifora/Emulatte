@@ -6,17 +6,17 @@ import Foundation
 public struct GuestFiles: Sendable {
   private static let chunkSize = 1 << 20
   private let socketPath: String
-  private let receiveLimit: @Sendable (URL) -> Int64
+  private let receiveLimit: @Sendable (URL) -> Int64?
 
   public init(socketPath: String) {
     self.init(socketPath: socketPath) { destination in
-      // A volume that cannot say how much is free still reports when it fills up.
       FreeSpace.bytes(at: destination.deletingLastPathComponent())
-        .map { GuestLimits.receivedBytes(free: Int64(clamping: $0)) } ?? .max
+        .map { GuestLimits.receivedBytes(free: Int64(clamping: $0)) }
     }
   }
 
-  init(socketPath: String, receiveLimit: @escaping @Sendable (URL) -> Int64) {
+  /// `receiveLimit` returns nil if the volume doesn't say how much is free.
+  init(socketPath: String, receiveLimit: @escaping @Sendable (URL) -> Int64?) {
     self.socketPath = socketPath
     self.receiveLimit = receiveLimit
   }
@@ -148,8 +148,26 @@ public struct GuestFiles: Sendable {
       guard let selected else { return nil }
       return try await Self.io {
         let limit = receiveLimit(selected)
-        guard offer.size ?? 0 <= limit else { throw Self.tooLarge(limit) }
-        try Self.save(from: socket, to: selected, limit: limit, progress: progress)
+        // Without either number, an app that never stops sending could fill the disk.
+        guard let cap = limit ?? offer.size else {
+          throw PlayerError(
+            "Emulatte couldn’t read the free space at that location, and Android didn’t say how large the file is. Choose another location."
+          )
+        }
+        let tooLarge = limit.map(Self.tooLarge) ?? PlayerError(
+          "The file is larger than Android said, and Emulatte couldn’t read the free space at that location. Choose another location."
+        )
+        guard offer.size ?? 0 <= cap else { throw tooLarge }
+        do {
+          try Self.save(
+            from: socket, to: selected, limit: limit, cap: cap, tooLarge: tooLarge,
+            progress: progress)
+        } catch where FullDisk.isCause(of: error) {
+          // The limit is no promise. Other programs use the disk too, and a full one can
+          // still report free space.
+          throw PlayerError(
+            "The disk you chose is full. Free up space or choose another disk, then try again.")
+        }
         return selected
       }
     }
@@ -203,9 +221,11 @@ public struct GuestFiles: Sendable {
     )
   }
 
-  /// An Android app can supply the bytes, and it does not have to stop.
+  /// An Android app can supply the bytes, and it does not have to stop. The guest gets `limit`
+  /// only if it comes from the free space, because it blames that when it stops there.
   private static func save(
-    from socket: GuestSocket, to destination: URL, limit: Int64, progress: (Int64) -> Void
+    from socket: GuestSocket, to destination: URL, limit: Int64?, cap: Int64,
+    tooLarge: PlayerError, progress: (Int64) -> Void
   ) throws {
     guard destination.isFileURL else { throw PlayerError("Choose a location on this Mac.") }
     let exists = PlayerError("A file with that name already exists. Choose another name.")
@@ -232,7 +252,7 @@ public struct GuestFiles: Sendable {
         let count = try length(socket)
         if count == 0 { break }
         guard count <= chunkSize else { throw GuestError.invalidReply }
-        guard Int64(count) <= limit - received else { throw tooLarge(limit) }
+        guard Int64(count) <= cap - received else { throw tooLarge }
         try autoreleasepool { try output.write(contentsOf: socket.read(count)) }
         received += Int64(count)
         progress(received)
