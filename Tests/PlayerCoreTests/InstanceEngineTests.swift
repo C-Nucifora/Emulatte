@@ -31,6 +31,20 @@ struct InstanceEngineTests {
       .split(separator: "\n").map(String.init)
   }
 
+  @Test func runtimeMustBeOutsideTheInstanceEvenThroughALink() throws {
+    let (_, folder) = try engine("exit 0")
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let instance = folder.appending(path: "instance")
+    let runtime = instance.appending(path: "runtime")
+    try FileManager.default.createDirectory(at: runtime, withIntermediateDirectories: true)
+    let link = folder.appending(path: "temporary")
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: runtime)
+    for path in [instance, runtime, link] {
+      #expect(throws: PlayerError.self) { try InstanceEngine.checkRuntime(path, outside: instance) }
+    }
+    try InstanceEngine.checkRuntime(folder.appending(path: "instance-2"), outside: instance)
+  }
+
   @Test func asksForTheStateAndReadsTheLastLine() throws {
     let (engine, folder) = try engine("echo 'state=none clone=yes'")
     defer { try? FileManager.default.removeItem(at: folder) }

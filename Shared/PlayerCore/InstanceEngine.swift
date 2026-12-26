@@ -8,6 +8,14 @@ import Foundation
 /// Runs the engine's commands that don't start Android: `state`, `update` and
 /// `update --revert`. Call it off the main thread.
 public struct InstanceEngine: Sendable {
+  /// The temporary directory can be redirected, including through a link.
+  static func checkRuntime(_ runtime: URL, outside instance: URL) throws {
+    let folder = instance.resolvingSymlinksInPath().standardizedFileURL.pathComponents
+    guard !runtime.resolvingSymlinksInPath().standardizedFileURL.pathComponents.starts(with: folder) else {
+      throw PlayerError("The temporary folder is inside this Android instance. Choose a temporary folder outside the instance and try again.")
+    }
+  }
+
   /// The system disks copied together at first start and on each update.
   static let systemImages = [
     "boot.img", "init_boot.img", "vendor_boot.img", "super.img", "vbmeta.img",

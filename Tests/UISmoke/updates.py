@@ -389,6 +389,10 @@ def walk(driver, program, output, home, stack):
 
     quit_manager()
     starts = [event for event in events() if "pid" in event]
+    for event in starts:
+        runtime = Path(event["runtime"]).resolve()
+        check(not runtime.is_relative_to(Path(event["instance"]).resolve()),
+              f"The app passed --runtime inside --instance: {event}")
     # Only the automatic revert names a disk. The simulator checked its number under vm.lock.
     guards = [event["ifUnstarted"] for event in events() if "ifUnstarted" in event]
     check(len(guards) == 2 and guards[0] is not None and guards[1] is None, guards)
