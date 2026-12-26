@@ -1,4 +1,5 @@
 import AppKit
+import AppLaunchers
 import Carbon
 import Combine
 import Lifecycle
@@ -33,8 +34,11 @@ enum Emulatte {
       // The name macOS shows, which may say that this is the Android app.
       let label = metadata["CFBundleName"] as? String
     {
+      guard let owner = (metadata[AppLauncher.instanceKey] as? String).flatMap(LauncherOwner.init)
+      else { exit(EXIT_FAILURE) }
       EngineTrust.install(launcher: metadata)
-      delegate = LauncherDelegate(app: GuestApp(package: name, activity: activity, label: label))
+      delegate = LauncherDelegate(
+        app: GuestApp(package: name, activity: activity, label: label), owner: owner)
     } else {
       EngineTrust.install(launcher: nil)
       // Before the library exists, because that reads settings and listens for launchers.
@@ -273,7 +277,10 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
       session.onTermination = { sender.reply(toApplicationShouldTerminate: $0) }
       return .terminateLater
     }
-    if session.phase == .stopped { return .terminateNow }
+    if session.phase == .stopped {
+      session.dropSwitch()
+      return .terminateNow
+    }
     if isSystemQuit {
       confirmedDownload = nil
       return waitForAndroid(sender)

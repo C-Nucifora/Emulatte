@@ -67,7 +67,9 @@ let package = Package(
       dependencies: ["FrameDisplay", "FrameMemoryTestSupport", "EngineClient", "FrameMemory"]),
     .testTarget(
       name: "PlayerCoreTests",
-      dependencies: ["PlayerCore", "APKInspector", "EngineClient", "FileLocks", "ImageStore"]),
+      dependencies: [
+        "PlayerCore", "APKInspector", "EngineClient", "FileLocks", "ImageStore", "AppLaunchers",
+      ]),
     .testTarget(name: "CaptureTests", dependencies: ["WindowCapture"]),
   ])
 
@@ -103,7 +105,9 @@ let package = Package(
         "ReleaseFloors.swift", "TextInputWire.swift",
       ]
     case "PlayerCoreTests":
-      target.dependencies = ["APKInspector", "EngineClient", "ImageStore", "PlayerCore", "zlib"]
+      target.dependencies = [
+        "APKInspector", "EngineClient", "ImageStore", "PlayerCore", "AppLaunchers", "zlib",
+      ]
       target.exclude = ["DiagnosticsBundleTests.swift", "VerifiedBootTests.swift"]
     case "EngineClientTests":
       target.exclude = ["SurfacePeerTests.swift"]

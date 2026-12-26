@@ -24,6 +24,11 @@ extension NSAlert {
     window.initialFirstResponder = primary ?? dismiss
   }
 
+  /// Takes back a question that is a sheet. Its caller gets `.abort`.
+  func endSheet() {
+    window.sheetParent?.endSheet(window, returnCode: .abort)
+  }
+
   /// A button can have only one key equivalent. Leave Return on OK and
   /// accept Escape only while this window is asking for acknowledgement.
   func runUpdateModal() -> NSApplication.ModalResponse {

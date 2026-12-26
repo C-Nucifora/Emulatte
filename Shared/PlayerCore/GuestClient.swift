@@ -1,5 +1,6 @@
 import APKInspector
 import Darwin
+import AppLaunchers
 import EngineClient
 import Foundation
 
@@ -47,6 +48,7 @@ public enum GuestError: LocalizedError, Sendable {
 
 public struct GuestApp: Codable, Hashable, Identifiable, Sendable {
   public let package: String
+  /// The full class name, however Android spells it.
   public let activity: String
   public let label: String
   /// Android's `ApplicationInfo.category`, or -1 if the app declares none.
@@ -64,7 +66,7 @@ public struct GuestApp: Codable, Hashable, Identifiable, Sendable {
     versionName: String = "", versionCode: Int64 = 0, system: Bool? = nil
   ) {
     self.package = package
-    self.activity = activity
+    self.activity = LauncherApp.fullActivity(activity, package: package)
     self.label = label
     self.category = category
     self.versionName = versionName
