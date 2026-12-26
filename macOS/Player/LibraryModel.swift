@@ -88,6 +88,7 @@ final class LibraryModel: ObservableObject {
     await self?.maintainLaunchers(permit)
   }
   let launcherCleanup = LauncherCleanup()
+  let ownershipScan = LauncherOwnershipScan()
   /// Looked up again with every list of apps.
   var macNames: MacAppNames?
   /// Read with the Mac names, with the name of the instance that runs.

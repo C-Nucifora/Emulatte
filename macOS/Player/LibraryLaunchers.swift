@@ -308,9 +308,14 @@ extension LibraryModel {
     let saved = Self.launcherLedger
     if case .missing = saved { return }
     guard let ledger = saved.value, ledger.canCleanUp(folder.path) else {
-      if let owner = Self.owner(of: folder.path),
-        try await Self.offPool({ AppLauncher.confirmsAbsence(of: owner, in: PlayerPaths.launchers) })
-      { return }
+      // Only explicit removal shows this warning. Quit doesn't wait for a scan.
+      guard session.removingInstance, session.onTermination == nil, !session.quitPending else { return }
+      if let owner = Self.owner(of: folder.path) {
+        let absent = await ownershipScan.run { wanted in
+          AppLauncher.confirmsAbsence(of: owner, in: PlayerPaths.launchers, isWanted: wanted)
+        }
+        if absent || session.onTermination != nil || session.quitPending { return }
+      }
       throw PlayerError(
         "The Android instance is in the Trash. Emulatte couldn’t tell which launchers to remove. Review them in ~/Applications/Emulatte.")
     }

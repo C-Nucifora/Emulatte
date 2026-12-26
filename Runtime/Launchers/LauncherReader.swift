@@ -28,25 +28,29 @@ enum LauncherReader {
     }
   }
 
-  static func openFile<T>(_ url: URL, limit: Int, body: (FileHandle, Int) throws -> T) throws -> T {
+  static func openFile<T>(
+    _ url: URL, limit: Int, isWanted: () -> Bool = { true }, body: (FileHandle, Int) throws -> T
+  ) throws -> T {
+    guard isWanted() else { throw CancellationError() }
     let fd = open(url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
     guard fd >= 0 else { throw Unreadable(url: url) }
     let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
     defer { try? file.close() }
     var status = stat()
-    guard fstat(fd, &status) == 0, status.st_mode & S_IFMT == S_IFREG,
+    guard isWanted(), fstat(fd, &status) == 0, status.st_mode & S_IFMT == S_IFREG,
       status.st_size >= 0, status.st_size <= limit else { throw Unreadable(url: url) }
     do {
       let result = try body(file, Int(status.st_size))
-      guard try file.seekToEnd() == UInt64(status.st_size) else { throw Unreadable(url: url) }
+      guard isWanted(), try file.seekToEnd() == UInt64(status.st_size) else { throw Unreadable(url: url) }
       return result
     } catch {
       throw Unreadable(url: url)
     }
   }
 
-  static func read(_ url: URL, limit: Int) throws -> Data {
-    try openFile(url, limit: limit) { file, size in
+  static func read(_ url: URL, limit: Int, isWanted: () -> Bool = { true }) throws -> Data {
+    try openFile(url, limit: limit, isWanted: isWanted) { file, size in
+      guard isWanted() else { throw CancellationError() }
       let bytes = try file.read(upToCount: size) ?? Data()
       guard bytes.count == size else { throw Unreadable(url: url) }
       return bytes
