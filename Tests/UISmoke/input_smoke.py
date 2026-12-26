@@ -302,5 +302,8 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     wait("Right arrow selected Plum", lambda: hid("selected-app", manager, "Plum"))
     tap(36)  # Return
     wait("Return opened Plum from the grid", lambda: hid("focused", pid) == "yes")
+    # Leaving the pointer over Lime can show a help tag when the library
+    # reopens. AppKit includes that window in the later window count.
+    move(center)
     library, = json.loads(tool("state", manager))["titles"]
     tool("close", manager, library)
