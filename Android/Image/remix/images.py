@@ -11,6 +11,7 @@ import composer
 import packages
 import policy
 import product
+import raw_super
 
 VERIFY = Path(__file__).resolve().parents[1] / "verify-images.sh"
 KEY = "keys/rsa4096.pem"
@@ -23,13 +24,14 @@ def call(*args):
     run(args, check=True)
 
 
-def extract(super_image, directory):
+def extract(super_image, directory, *, keep_raw=False):
     lp = directory / "lp"
     lp.mkdir(parents=True)
     raw = directory / "super.raw"
     call("simg2img", super_image, raw)
     call("lpunpack", raw, lp)
-    raw.unlink()
+    if not keep_raw:
+        raw.unlink()
     (directory / "fs").mkdir()
     for name in ("system", "system_ext", "vendor", "product", "odm"):
         call("fsck.erofs", f"--extract={directory}/fs/{name}", lp / f"{name}_a.img")
@@ -158,7 +160,7 @@ def verify(target, manifest):
                     if not chunk:
                         break
 
-    extract("result/super.img", Path("audit"))
+    extract("result/super.img", Path("audit"), keep_raw=True)
     verify_avb()
     for image in Path("lp").glob("*.img"):
         call("cmp", image, Path("audit/lp") / image.name)
@@ -188,4 +190,14 @@ def verify(target, manifest):
             resources = check_output(["aapt2", "dump", "resources", apk], text=True)
             if not re.search(r"bool/config_localDisplaysMirrorContent\s+\(\) false", resources):
                 raise ValueError("display overlay does not disable mirroring")
+    # Publish the same raw file lpunpack read. The engine can clone it on APFS.
+    finish_super(Path("result"), Path("audit/super.raw"))
     print("Verified both slots, partition contents, SELinux, APKs and JNI")
+
+
+def finish_super(result, raw):
+    original = result / "super.img"
+    with original.open("rb") as sparse, raw.open("rb") as expanded:
+        raw_super.check_raw(sparse, expanded)
+    raw.replace(original)
+    call(VERIFY, result)
