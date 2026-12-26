@@ -6,12 +6,13 @@ import Synchronization
 
 /// Setup can fail before there is an instance or an engine.log. Keep the last
 /// failure of each kind in this process for the library's diagnostics snapshot.
-/// Only fixed categories and numbers are safe here, never a reply or a path.
+/// Keep only categories, system error domains and numbers, never paths or replies.
 struct SetupDiagnostics: Encodable, Sendable {
   private static let latest = Mutex(SetupDiagnostics())
   private var oversizedReply: String?
   private var lockError: Int32?
   private var temporaryFolder: String?
+  private var installationDomain: String?
   private var installationError: Int?
 
   static var snapshot: Self { latest.withLock { $0 } }
@@ -21,7 +22,7 @@ struct SetupDiagnostics: Encodable, Sendable {
     case sessionLock(Int32)
     case temporaryFolderInsideInstance
     case temporaryPathTooLong
-    case installation(Int)
+    case installation(domain: String, code: Int)
   }
 
   static func record(_ failure: Failure) {
@@ -40,9 +41,10 @@ struct SetupDiagnostics: Encodable, Sendable {
       case .temporaryPathTooLong:
         saved.temporaryFolder = "Socket path too long"
         return "Socket path too long"
-      case .installation(let code):
+      case .installation(let domain, let code):
+        saved.installationDomain = domain
         saved.installationError = code
-        return "Installation failed (code \(code))"
+        return "Installation failed (\(domain), code \(code))"
       }
     }
     #if canImport(OSLog)
