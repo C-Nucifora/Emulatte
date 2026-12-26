@@ -2327,7 +2327,7 @@ index 0000000000000000000000000000000000000000..752cf8570522b972fb4e36bedcfbb4ef
 +    }
 +}
 diff --git a/engine/hvf/vmm/src/cuttlefish.rs b/engine/hvf/vmm/src/cuttlefish.rs
-index 2abc35c9d42672532a09639ab34ed931c1f7ae33..e75e88f282ba0c89c447eb71d9bb6421d2ba81a0 100644
+index 2abc35c9d42672532a09639ab34ed931c1f7ae33..dd3b6c463c56b1e862e541ce3c440b4f34b0d3d2 100644
 --- a/engine/hvf/vmm/src/cuttlefish.rs
 +++ b/engine/hvf/vmm/src/cuttlefish.rs
 @@ -8,6 +8,7 @@ use crate::gnss::Gnss;
@@ -2764,10 +2764,10 @@ index 2abc35c9d42672532a09639ab34ed931c1f7ae33..e75e88f282ba0c89c447eb71d9bb6421
 +        assert_eq!(refused(trust(0).verify_start(&running).map(drop)), "vbmeta: hash");
 +        swap(second);
 +        running.begin(trust(6).verify_start(&running).unwrap().rollback).unwrap();
-+        // Each refused one took a number.
-+        running.confirm(7, true).unwrap();
++        // None of those that were refused took a number.
++        running.confirm(2, true).unwrap();
 +        drop(running);
-+        assert!(state().starts_with("state=confirmed current=7 label=b ") && state().contains(" rollback=6 "), "{}", state());
++        assert!(state().starts_with("state=confirmed current=2 label=b ") && state().contains(" rollback=6 "), "{}", state());
 +        assert_eq!(refused(update(first, 0)), "vbmeta: rollback");
 +        fs::remove_dir_all(root).unwrap();
 +    }
@@ -2987,10 +2987,10 @@ index 8190ebe2a3fa867bd1add67761703d9d3610b7f4..99c3950f61e458298c0f9d17dbeea87c
  
  pub fn line() -> String {
 diff --git a/engine/hvf/vmm/src/instance.rs b/engine/hvf/vmm/src/instance.rs
-index daf89bf45efb3390f3c867337b62c7c48bb05ba3..f3f8e3afcfa39d1b2b335d40d2447a10d9dfafd2 100644
+index 68a037972fba1762756e403d29909b337c2a1643..80bcf2ddd25ca2ce7fd1b72fa254819535790aae 100644
 --- a/engine/hvf/vmm/src/instance.rs
 +++ b/engine/hvf/vmm/src/instance.rs
-@@ -1356,6 +1356,16 @@ impl Instance {
+@@ -1743,6 +1743,16 @@ impl Instance {
          self.number
      }
  

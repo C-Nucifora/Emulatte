@@ -70,7 +70,7 @@ class SchemaTests(unittest.TestCase):
                         self.assertNotEqual("values" in item, "type" in item)
                         if "type" in item:
                             self.assertIn(item["type"], ("positive", "unsigned", "date", "sha256",
-                                                         "label-or-dash", "version"))
+                                                         "label-or-dash", "version", "folder"))
                     if group == "exits":
                         self.assertTrue(name.isdigit())
                         if "words" in item:
@@ -344,9 +344,10 @@ class SwiftSourceTests(unittest.TestCase):
         keys = set(re.findall(r'(?:fields\[|(?:number|date|digest|flag)\()"([\w-]+)"', parser))
         for args in re.findall(r'try disks\((.*?)\)', parser):
             keys.update(quoted(args))
-        # The app also reads the optional lock report ahead of the engine release.
+        # The app also reads the optional lock report ahead of the engine release. What else
+        # comes with `locked` it reads once it shows it. Until then it ignores the key.
         expected = {key for key, item in CONTRACT["state"].items()
-                    if self.guarded or item["status"] != "guarded"}
+                    if (self.guarded or item["status"] != "guarded") and (item["status"] != "locked" or key in keys)}
         self.assertEqual(keys, expected | {"held"})
         self.assertIn('held = try flag("held")', parser)
         if self.guarded:

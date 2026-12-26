@@ -251,8 +251,16 @@ class EngineTests(unittest.TestCase):
         # keeps a refused instance free of a new vm.lock.
         manifest = "let mut manifest = checked(&instance)?" if "locked" in self.stages else "let manifest = checked(instance)?"
         self.assertLess(opened.index(f"let lock = lock({held})?"), opened.index(manifest))
-        self.assertEqual("locked" in self.stages, f"if checked({held})?.ready.is_none()" in opened)
+        # No instance in the folder is said before the lock, and so is another key.
+        early = ["let before = checked(&instance)?;", "if before.ready.is_none() {", "same_boot_state(&before, boot)?;",
+                 f"let lock = lock({held})?"] if "locked" in self.stages else [f"let lock = lock({held})?"]
+        self.assertEqual(sorted(early, key=opened.index), early)
         revert = instance.split("pub fn revert(")[1].split("\n}")[0]
+        if "locked" in self.stages:
+            # What a going back does under the lock, and what is refused there changes nothing.
+            self.assertIn("match go_back(&instance, check, if_unstarted, manifest, ready) {", revert)
+            self.assertIn("lock.refused(&instance);", revert)
+            revert += instance.split("\nfn go_back(")[1].split("\n}")[0]
         self.assertIn('let not_unused = |why: String| Problem::Update("not-unused", why)', revert)
         self.assertIn("let (instance, lock, manifest, ready) = open(instance, boot).map_err" if "locked" in self.stages
                       else "let (_lock, manifest, ready) = open(instance, boot).map_err", revert)
@@ -260,7 +268,7 @@ class EngineTests(unittest.TestCase):
         self.assertIn(f'Problem::Refused({damaged}, why) if if_unstarted.is_some() => not_unused(why)', revert)
         self.assertIn("Problem::Io(e) if if_unstarted.is_some() => not_unused(e.to_string())", revert)
         check = revert.index("let found = check(")
-        self.assertLess(check, revert.index("manifest.save(&instance)?" if "locked" in self.stages
+        self.assertLess(check, revert.index("manifest.save(instance)?" if "locked" in self.stages
                                             else "manifest.write(instance)?"))
         guard = revert[revert.index("open(instance, boot).map_err"):check]
         self.assertIn("if let Some(number) = if_unstarted", guard)
@@ -272,7 +280,7 @@ class EngineTests(unittest.TestCase):
             # `state` asks by the name, a going back by the folder it has open and on record.
             self.assertIn("matches!(release(instance, ready.current.number), Ok(Some(folder)) if unused(&folder, ready))", unused)
             unused = instance.split("fn unused(")[1].split("\n}")[0]
-            self.assertLess(guard.index("let now = proven(&instance, &manifest, ready.current.number)"),
+            self.assertLess(guard.index("let now = proven(instance, &manifest, ready.current.number)"),
                             guard.index("if !unused(&now, &ready)"))
         self.assertIn("waiting.attempts == 0", unused)
         self.assertIn("&& matches!(whole_folder(&folder, ready), Ok(true))", unused)
@@ -282,7 +290,7 @@ class EngineTests(unittest.TestCase):
             # Both names lead to the folders that are open, right before the manifest gives one up.
             both = revert.index("for (number, folder) in [(ready.current.number, &now), (previous.number, &before)]")
             self.assertLess(revert.index("let found = check("), both)
-            self.assertLess(both, revert.index("manifest.save(&instance)?"))
+            self.assertLess(both, revert.index("manifest.save(instance)?"))
             self.assertIn("if !instance.found(disks(number))?.is_some_and(|found| folder.is(&found).unwrap_or(false))",
                           revert[both:])
         else:
@@ -330,13 +338,16 @@ class EngineTests(unittest.TestCase):
         self.assertLess(current, previous)
         self.assertLess(previous, confirm.index("held.change(&self.folder,"))
         begin = source.split("pub fn begin(")[1].split("\n    }")[0]
+        # A start changes an instance that is there only from here on, and first of all
+        # it makes the ticket of its disks worth nothing.
+        self.assertLess(begin.index("self.ahead()?"), begin.index("mark_started(&self.disks)?"))
         self.assertLess(begin.index("mark_started(&self.disks)?"), begin.index("held.count(&self.folder, counts)?"))
         self.assertLess(begin.index("held.count(&self.folder, counts)?"),
                         begin.index("(held.running, held.begun) = (running, true)"))
         self.assertRegex(engine, r'instance\.begin\([^\n]*\)[^\n]*\?;\s*let stop = machine\.run\(')
         # The path is used once. After that every name is looked up in the open folder,
         # through no link, and nothing in the module takes a path to a file of the instance.
-        self.assertIn("Folder::open_at(above.fd(), &one_name(name)?, libc::O_NOFOLLOW)", source)
+        self.assertIn("Folder::open_at(above.fd(), &one_name(name)?, libc::O_NOFOLLOW, false)", source)
         self.assertIn("let flags = flags | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;", source)
         self.assertNotRegex(source, r'\.join\(|PathBuf|fs::(?!DirBuilder|Metadata|Permissions|TryLockError|File\b)\w+\(|'
                                     r'File::(?:open|create|options)\(|libc::(?:open|stat|unlink|rename|mkdir|rmdir|'
@@ -345,8 +356,8 @@ class EngineTests(unittest.TestCase):
                      "fcopyfile", "fgetattrlist", "fstatvfs"):
             self.assertIn(f"libc::{call}(", source)
         self.assertEqual(sorted(re.findall(r'fn (\w+)(?:<[^>]*>)?\([^)]*: &Path\b', source)),
-                         ["adopt", "named", "open", "open", "open", "open_given", "private_directory", "revert",
-                          "stale_socket", "state", "would_clone"],
+                         ["adopt", "named", "open", "open", "open", "open_given", "private_directory",
+                          "private_directory_or_new", "revert", "stale_socket", "state", "would_clone"],
                          "a folder is opened, a missing one is asked about, a socket is named, and a message names one")
         self.check_record(source, files)
         # Nor does the engine: the logs, the boot config, the lock state and the recovery request.
@@ -367,42 +378,17 @@ class EngineTests(unittest.TestCase):
                       "&& taken(&file))", source)
         self.assertIn('if held(instance) { " held=yes" } else { "" }', source)
         locked = source.split("fn lock(")[1].split("\n}")[0]
-        self.assertLess(locked.index("take(&instance.0)?"), locked.index("take(&file)?"))
-        # Nothing is removed before the manifest that gives it up has been synced.
-        clear = source.split("fn clear_while(")[1].split("\n}")[0]
-        proof = "going(instance, number, recorded, making)?"
-        self.assertLess(clear.index("instance.sync()?"), clear.index(proof))
-        # Only the folder on record: opened by its name through no link, compared with the
-        # record, emptied as the folder that is open, and its name removed last.
-        self.assertLess(clear.index(proof), clear.index("folder.remove(&entry)?"))
-        self.assertLess(clear.index("folder.remove(&entry)?"), clear.index("instance.remove_folder(&name, &folder)?"))
-        self.assertIn("Going::Other => return Err(", clear)
-        going = source.split("\nfn going(")[1].split("\n}")[0]
-        self.assertIn("match instance.sub(disks(number))", going)
-        self.assertIn("Some(inode) if here && found.ino() == inode => Going::Ours(folder),", going)
-        self.assertIn("None if here && making => Going::Unrecorded(folder),", going)
-        # A folder on nobody's record goes only by a call that takes an empty one. Nothing
-        # that removes it lists it.
-        unrecorded = clear.split("Going::Unrecorded(_) => {")[1].split("Going::Ours(folder) => {")[0]
-        self.assertIn("instance.remove_empty(&name)?", unrecorded)
-        self.assertNotIn("names()", unrecorded)
-        # Right before each thing that goes: the releases that stay are where the record
-        # says, and for a going back that nobody asked for, no mark has come.
-        emptied = clear.split("Going::Ours(folder) => {")[1]
-        for check in ("stays()?;", "if guard.is_some_and(|holds| !holds()) {"):
-            self.assertLess(emptied.index("step();"), emptied.index(check))
-            self.assertLess(emptied.index(check), emptied.index("folder.remove(&entry)?"))
-        self.assertLess(emptied.rindex("stays()?;"), emptied.index("instance.remove_folder(&name, &folder)?"))
-        self.assertIn("if proven(instance, &manifest, release.number).is_err() {", clear)
-        removed = source.split("fn remove_folder(")[1].split("\n    }")[0]
-        self.assertLess(removed.index("folder.is(&found)"), removed.index("libc::AT_REMOVEDIR"))
-        self.assertEqual(len(re.findall(r'(?<!inodes)\.remove(?:_folder|_empty)?\(', source)), 7,
-                         "a partial file of a manifest or of `put`, a stale socket, a folder that `make` could not "
-                         "name, and the three in `clear`")
+        self.assertLess(locked.index("take(&instance.0)?"), locked.index("take(&lock.file)"))
+        # A vm.lock that this command makes is known as such, and goes if the command is refused.
+        self.assertIn("libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | O_CLOFORK", locked)
+        self.assertIn("lock.refused(instance);", locked)
+        self.check_gate(source)
         # A folder is made under a name of its own and named by a rename that replaces nothing.
-        made = source.split("fn make(")[1].split("\n    }")[0]
-        self.assertLess(made.index("libc::mkdirat("), made.index("self.sub(&new)?"))
-        self.assertLess(made.index("self.sub(&new)?"), made.index("libc::renameatx_np("))
+        made = source.split("fn make_as(")[1].split("\n    }")[0]
+        self.assertLess(made.index("libc::mkdirat("), made.index("self.sub(new)?"))
+        # What a folder needs before anybody finds it under its name: its record and its ticket.
+        self.assertLess(made.index("self.sub(new)?"), made.index("first(&folder)?"))
+        self.assertLess(made.index("first(&folder)?"), made.index("libc::renameatx_np("))
         self.assertIn("libc::RENAME_EXCL", made)
         # Sockets are never in an instance, and only a socket makes room for one.
         self.assertIn("if runtime == options.instance {", engine)
@@ -416,6 +402,102 @@ class EngineTests(unittest.TestCase):
         self.assertIn('if !crate::instance::is_label(name) || name.starts_with(\'.\') || !name.ends_with(".bmp") '
                       "|| name.len() == 4 {", files["control.rs"])
 
+    def check_gate(self, source):
+        """From `locked` on one function takes anything out of a release's folder, on evidence
+        from both sides: what the manifest on the disk lists, and the ticket in the folder."""
+        # The call under every removal is there once, and these are all that reach it.
+        self.assertEqual(source.count("libc::unlinkat("), 1)
+        unlink = source.split("    fn unlink(")[1].split("\n    }")[0]
+        self.assertIn("libc::unlinkat(self.fd(), name.as_ptr(), flags)", unlink)
+        callers = {name: source.split(f"fn {name}(")[1].split("\n}" if name == "gate" else "\n    }")[0]
+                   for name in ("gate", "remove", "remove_folder", "remove_empty", "make")}
+        self.assertEqual(sorted(name for name, body in callers.items() for _ in re.findall(r"\.unlink\(", body)),
+                         ["gate", "make", "remove", "remove_empty", "remove_folder"])
+        self.assertEqual(len(re.findall(r"\.unlink\(", source)), 5)
+        self.assertEqual(sorted(re.findall(r"(\w+)\.remove_folder\(", source)), ["above", "instance"])
+        self.assertEqual(re.findall(r"(\w+)\.remove_empty\(", source), ["instance"])
+        gate = callers["gate"]
+        self.assertIn("instance.remove_folder(&name, &folder)?", gate)
+        self.assertIn("instance.remove_empty(&name)", gate)
+        # Whatever else has a release's folder open takes nothing out of it, and the one
+        # rename that reaches into one brings its ticket.
+        self.assertEqual(len(re.findall(r"if self\.1 \{\s*return Err\(not_the_gate\(\)\);", source)), 5)
+        for name in ("pub fn remove", "pub fn rename", "pub fn fresh", "pub fn put", "fn hand"):
+            self.assertIn("return Err(not_the_gate());", source.split(f"    {name}(")[1].split("\n    }")[0], name)
+        hand = source.split("    fn hand(")[1].split("\n    }")[0]
+        self.assertIn("one_name(TICKET.as_ref())?", hand)
+        self.assertEqual(len(re.findall(r"\.hand\(", source)), 1)
+        self.assertIn("let release = last.starts_with(b\"disks-\") || last.starts_with(b\".disks-\");", source)
+        # The gate reads the manifest from the disk, and only these two call it.
+        self.assertIn("let listed = manifest_text(instance)?", gate)
+        self.assertEqual(len(re.findall(r"\bgate\(instance, number\)", source)), 2)
+        self.assertIn("gate(instance, number)", source.split("\nfn clear(")[1].split("\n}")[0])
+        self.assertIn("gate(instance, number)", source.split("\nfn undo(")[1].split("\n}")[0])
+        # Nothing is removed before the manifest that gives it up has been synced.
+        clear = source.split("\nfn clear(")[1].split("\n}")[0]
+        self.assertLess(clear.index("instance.sync()?"), clear.index("gate(instance, number)"))
+        # The evidence, on both sides.
+        permit = source.split("\nfn permit(")[1].split("\n}")[0]
+        for proof in ("(making || manifest.dropping == Some(number))", "&& manifest.folder == Some(own.ino())",
+                      "&& found.dev() == own.dev()", "&& on_record",
+                      "&& manifest.tickets.get(&number).is_some_and(|ticket| ticketed(&folder, ticket))",
+                      "&& (manifest.unused != Some(number) || matches!(folder.found(STARTED), Ok(None)))"):
+            self.assertIn(proof, permit)
+        self.assertIn("let on_record = manifest.inodes.get(&number).is_some_and(|inode| found.ino() == *inode);", permit)
+        # Looked at again right before each file that goes, with the name that still leads
+        # to the folder that is open. The ticket goes last, and the folder after it.
+        granted = gate.split("let granted = |folder: &Folder|")[1].split("};")[0]
+        self.assertIn("instance.found(&name)?.is_some_and(|found| folder.is(&found).unwrap_or(false))", granted)
+        self.assertIn("named && stays() && matches!(permit(instance, &manifest, number, &name)?, Permit::Granted(now)", granted)
+        emptied = gate.split("Permit::Granted(folder) => folder,")[1]
+        order = ["folder.sync()?;", "entries.sort();", "entries.retain(|entry| entry != TICKET && entry != STARTED);",
+                 "entries.extend(marked.then(|| STARTED.into()));", "entries.push(TICKET.into());", "step();",
+                 "if !granted(&folder)? {", "folder.unlink(&entry, 0)?;", "if !stays() {", "instance.remove_folder(&name, &folder)?;"]
+        self.assertEqual(sorted(order, key=emptied.index), order)
+        # Without the evidence only an empty folder goes, and nothing lists it to make it so.
+        denied = gate.split("Permit::Denied(_) => {")[1].split("Permit::Granted(folder) => folder,")[0]
+        self.assertIn("instance.remove_empty(&name)", denied)
+        self.assertNotIn("names()", denied)
+        self.assertNotIn(".unlink(", denied)
+        removed = source.split("fn remove_folder(")[1].split("\n    }")[0]
+        self.assertLess(removed.index("folder.is(&found)"), removed.index("libc::AT_REMOVEDIR"))
+        # A ticket comes into a folder whole, before the manifest that lists it, and whoever
+        # uses a folder makes it worth nothing first, after every check.
+        issue = source.split("\nfn issue(")[1].split("\n}")[0]
+        order = ["instance.create(&partial)?", "file.sync_all()?", "instance.hand(&partial, folder)?"]
+        self.assertEqual(sorted(order, key=issue.index), order)
+        confirm = source.split("pub fn confirm(")[1].split("\n    }")[0]
+        self.assertLess(confirm.index("issue(&self.previous"), confirm.index("held.change(&self.folder,"))
+        back = source.split("\nfn go_back(")[1].split("\n}")[0]
+        self.assertLess(back.index("issue(&now, instance, &ticket)?"), back.index("manifest.save(instance)?"))
+        self.assertLess(back.rindex("return Err("), back.index("issue(&now, instance, &ticket)?"))
+        self.assertIn("if_unstarted.map(|_| ready.current.number)", back)
+        build = source.split("\nfn build<T>(")[1].split("\n}")[0]
+        order = ["manifest.tickets.insert(number, ticket.clone());", "manifest.write(instance)?;", "instance.make_as(",
+                 "manifest.inodes.insert(number, folder.inode()?);", "issue(folder, instance, &ticket)"]
+        self.assertEqual(sorted(order, key=build.index), order)
+        ahead = source.split("    fn ahead(")[1].split("\n    }")[0]
+        order = ["held.manifest.write(&self.folder)?", "clear(&self.folder, held.manifest.clone())?", "spend(&self.disks)?",
+                 "held.ahead = true;"]
+        self.assertEqual(sorted(order, key=ahead.index), order)
+        taken = source.split("\nfn take_as_found(")[1].split("\n}")[0]
+        order = ["whole_folder(&folder, &ready)?", "check(&folder, &ready.rollback)?.vbmeta != found.vbmeta", "spend(folder)?;",
+                 "manifest.write(instance)?;"]
+        self.assertEqual(sorted(order, key=taken.index), order)
+        # A command that is refused leaves nothing: its folder goes through the gate, the
+        # manifest gets its bytes back, and a vm.lock that it made goes too.
+        undo = source.split("\nfn undo(")[1].split("\n}")[0]
+        order = ["gate(instance, number)", "None => instance.remove(MANIFEST),", "Some(text) => write_manifest(instance, text),"]
+        self.assertEqual(sorted(order, key=undo.index), order)
+        self.assertEqual(len(re.findall(r"undo\(instance, number, &before\);", source)), 2)
+        self.assertEqual(len(re.findall(r"lock\.refused\(&?instance\);", source)), 6)
+        self.assertIn("if !ahead && self.lock.made {", source)
+        # Nor does a start change an instance that is there before `begin`.
+        start = source.split("\nfn start(")[1].split("\n}")[0]
+        after = start.split("let ready = manifest.ready.clone()")[1]
+        for change in ("clear(", ".write(", "spend(", ".save("):
+            self.assertNotIn(change, after)
+
     def check_record(self, source, files):
         """From `locked` on no instance is taken as it is found, unless somebody asks."""
         judged = source.split("\nfn judge_as(")[1].split("\n}")[0]
@@ -423,25 +505,31 @@ class EngineTests(unittest.TestCase):
                       judged)
         self.assertIn("on_record &= manifest.inodes.get(&release.number).is_some_and(|inode| now == Some((own.dev(), *inode)));",
                       judged)
-        self.assertRegex(judged, r'if !taking && !on_record \{\s*return Ok\(Look::Damaged\("replaced-disks"\)\);')
+        self.assertRegex(judged, r'if !taking && !on_record \{\s*return Ok\(replaced\(\)\);')
+        # In every state of the manifest, also before a first start is through.
+        early = judged.index("if !taking && !manifest.old && manifest.folder.is_some_and(|folder| instance.inode().ok() != Some(folder)) {")
+        self.assertLess(early, judged.index("if let Some(ready) = &manifest.ready {"))
         # Only `adopt` looks past the record, and it writes after everything it can check.
-        self.assertEqual(source.count("checked_as(&instance, true)"), 2)
         adopt = source.split("\npub fn adopt(")[1].split("\n}")[0]
-        self.assertEqual(source.count("_as(instance, true)") + source.count("look_as(instance, true)"), 0)
-        order = ["let lock = lock(&instance)?", "same_boot_state(&manifest, boot)?", "whole_folder(&folder, &ready)?",
-                 "check(&folder, &ready.rollback)?.vbmeta != found.vbmeta", "manifest.write(&instance)?"]
+        taken = source.split("\nfn take_as_found(")[1].split("\n}")[0]
+        self.assertEqual((adopt.count("checked_as(&instance, true)"), taken.count("checked_as(instance, true)")), (1, 1))
+        self.assertEqual(len(re.findall(r"_as\(&?instance, true\)", source)), 2)
+        adopt += source.split("\nfn take_as_found(")[1].split("\n}")[0]
+        order = ["else if !held(&instance) {", "let lock = lock(&instance)?", "same_boot_state(&manifest, boot)?",
+                 "whole_folder(&folder, &ready)?", "check(&folder, &ready.rollback)?.vbmeta != found.vbmeta",
+                 "manifest.write(instance)?"]
         self.assertEqual(sorted(order, key=adopt.index), order)
         # An older manifest is written anew only by an operation that goes ahead.
         migrate = source.split("\nfn migrate(")[1].split("\n}")[0]
         self.assertNotIn(".write(", migrate)
-        prepare = source.split("\npub fn prepare(")[1].split("\n}")[0]
-        self.assertLess(prepare.index("whole_folder(folder, ready)?"), prepare.index("if migrated {\n        manifest.write(&instance)?;"))
+        ahead = source.split("    fn ahead(")[1].split("\n    }")[0]
+        self.assertIn("if held.migrated {\n            held.manifest.write(&self.folder)?;", ahead)
+        self.assertEqual(source.count("manifest.old = false"), 0)
         # A going back that nobody asked for looks again right before the manifest gives the disks up.
-        revert = source.split("pub fn revert(")[1].split("\n}")[0]
-        again = revert.index("if if_unstarted.is_some() && !still_unused() {")
+        revert = source.split("\nfn go_back(")[1].split("\n}")[0]
+        again = revert.index("if if_unstarted.is_some() && !unused(&now, &ready) {")
         self.assertLess(revert.index("let found = check("), again)
-        self.assertLess(again, revert.index("manifest.save(&instance)?"))
-        self.assertIn("clear_while(&instance, manifest, guard)", revert)
+        self.assertLess(again, revert.index("manifest.save(instance)?"))
         self.assertIn('Some("adopt") => parse_adopt(&args[1..]).and_then(cuttlefish::update)', files["main.rs"])
         self.assertIn("_ if *adopt => instance::adopt(instance, &boot, check),", files["cuttlefish.rs"])
 
@@ -496,6 +584,10 @@ class EngineTests(unittest.TestCase):
                 keys = set(re.findall(r'\b([a-z][a-z-]*)=', state))
                 self.assertEqual(keys, dict(self.entries("state")).keys())
                 values = re.findall(r'state=([a-z-]+)', state)
+                if "locked" in self.stages:
+                    # One line for a word alone, one that names a folder, one with the releases.
+                    self.assertEqual(values.count("damaged"), 3)
+                    values = [value for at, value in enumerate(values) if value != "damaged" or at == values.index("damaged")]
                 expected = CONTRACT["state"]["state"]["values"]
                 if "updates" in self.stages:
                     self.assertIn("state={state} current={number} label={label} vbmeta={vbmeta}", state)
@@ -514,6 +606,13 @@ class EngineTests(unittest.TestCase):
                 self.assertCountEqual(values, expected)
                 self.assertCountEqual(re.findall(r'boot=([a-z-]+)', state), CONTRACT["state"]["boot"]["values"])
                 reasons = re.findall(r'Look::Damaged\("([a-z-]+)"\)', source)
+                if "locked" in self.stages:
+                    # These two say more than a word: which folder, and which releases.
+                    reasons += re.findall(r'reason=([a-z-]+)', state)
+                    self.assertIn('"state=damaged reason=leftover-disks leftover=disks-{number}{held}"', state)
+                    self.assertIn('String::from("state=damaged reason=replaced-disks")', state)
+                    self.assertRegex(state, r'write!\(line, " current=\{current\}"\)[^}]*\}?\s*if let Some\(previous\) = previous '
+                                            r'\{\s*write!\(line, " previous=\{previous\}"\)')
                 known = CONTRACT["state"]["reason"]
                 self.assertEqual(set(reasons), set(known["values"] + (known["lockedValues"] if "locked" in self.stages else [])))
                 for value in CONTRACT["state"]["clone"]["values"]:

@@ -1,0 +1,2477 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Sat, 26 Dec 2026 11:27:07 +0000
+Subject: [PATCH] remove release folders through one gate with tickets
+
+---
+ engine/hvf/vmm/src/instance.rs                | 1049 ++++++++++++-----
+ engine/hvf/vmm/src/instance/tests.rs          |  151 ++-
+ engine/hvf/vmm/src/instance/tests/updates.rs  |   67 +-
+ .../vmm/src/instance/tests/updates/between.rs |    6 +-
+ .../vmm/src/instance/tests/updates/stale.rs   |  226 +++-
+ 5 files changed, 1104 insertions(+), 395 deletions(-)
+
+diff --git a/engine/hvf/vmm/src/instance.rs b/engine/hvf/vmm/src/instance.rs
+index daf89bf45efb3390f3c867337b62c7c48bb05ba3..68a037972fba1762756e403d29909b337c2a1643 100644
+--- a/engine/hvf/vmm/src/instance.rs
++++ b/engine/hvf/vmm/src/instance.rs
+@@ -4,16 +4,30 @@
+ //! instance.manifest   which folder starts, and whether an update waits
+ //! disks-1/            one release: its eight images and the four data disks
+ //!   started           there once Android has run from this folder
++//!   ticket            the engine's own: what lets the folder go, with the
++//!                     manifest that names the same value
+ //! disks-2/            the next release, while an update waits
+ //! vm.lock             locked by the engine that uses the instance, as the
+ //!                     folder itself is
+ //! ```
+ //!
+ //! A first start is one rename of the manifest. Before that the instance does
+-//! not exist, and a cut-off start is cleared by the next one. The engine only
+-//! ever removes a folder that the manifest named beforehand, as being made or
+-//! as going away. Whatever else is there makes the instance `damaged`, and
+-//! stays: a manifest that got lost must not cost anybody their data.
++//! not exist, and a cut-off start is cleared by the next one that gets
++//! through. The engine only ever removes a folder that the manifest named
++//! beforehand, as being made or as going away. Whatever else is there makes
++//! the instance `damaged`, and stays: a manifest that got lost must not cost
++//! anybody their data.
++//!
++//! One function removes anything in a release's folder: `gate`. It wants
++//! evidence from both sides, read at that moment: the manifest on the disk
++//! lists the folder with a ticket, and the folder holds the same ticket.
++//! Whatever uses a folder makes its ticket worth nothing first. So a manifest
++//! that comes back from somewhere, or a removal that was cut off, takes
++//! nothing that was written since.
++//!
++//! A command that is refused leaves every byte as it was. What can refuse
++//! one comes before its first change. A first start and an update copy their
++//! images before they can verify them, and take that back if they are refused.
+ //!
+ //! An update gets a folder of its own, with clones of the data disks. Android
+ //! runs from that, and the old folder stays as it was until the update is
+@@ -29,7 +43,7 @@
+ //! folder itself, wherever that is by now, and never through a link.
+ 
+ use crate::{android, sparse};
+-use std::collections::BTreeMap;
++use std::collections::{BTreeMap, BTreeSet};
+ use std::ffi::{CStr, CString, OsStr, OsString};
+ use std::fmt::Write as _;
+ use std::fs::{self, File};
+@@ -47,6 +61,9 @@ const MANIFEST_MAX: u64 = 64 << 10;
+ /// next start on.
+ const LAYOUT: u32 = 2;
+ const STARTED: &str = "started";
++/// In a release's folder while the manifest gives that folder up: the same
++/// value as in the manifest, and which instance it is.
++const TICKET: &str = "ticket";
+ 
+ /// What a release brings. The engine never writes these again.
+ const IMAGES: [&str; 8] = [
+@@ -141,20 +158,29 @@ impl Ready {
+ struct Manifest {
+     /// Read from layout 1, which knows no folder by anything but its name.
+     old: bool,
+-    /// The highest folder number so far, so that none comes back.
++    /// The highest folder number in use. One comes back only when the command
++    /// that took it was refused and took back everything it made.
+     last: u32,
+     /// The instance's own folder, by its inode, when `inodes` was last true.
+     /// A copy or a restore of the whole instance has another, and all its
+     /// folders have new ones.
+     folder: Option<u64>,
+-    /// Folders the engine may remove: one it has not finished, and one that
+-    /// is going away.
+-    making: Option<u32>,
++    /// Folders the engine may remove: what it has not finished, and one that
++    /// is going away. A command makes one folder. Another one is here only
++    /// as what an earlier command left when it was cut off: it stays listed,
++    /// and stays where it is, until a command that goes through removes it.
++    making: BTreeSet<u32>,
+     dropping: Option<u32>,
+     /// Which folder each number is: its inode, from when the engine made the
+     /// folder or first took it as it was. A name can lead to another folder
+     /// by now, and the engine empties and removes only the one it recorded.
+     inodes: BTreeMap<u32, u64>,
++    /// The ticket of each folder that the manifest gives up. The same value is
++    /// in a file in that folder, and only the two together let it be removed.
++    tickets: BTreeMap<u32, String>,
++    /// The folder that `dropping` names was given up unasked, because
++    /// nothing had run from it. It goes only while that is still so.
++    unused: Option<u32>,
+     /// None before the first start is through.
+     ready: Option<Ready>,
+ }
+@@ -168,6 +194,13 @@ enum Look {
+     NewLayout,
+     /// The word of `state`'s `reason`.
+     Damaged(&'static str),
++    /// A folder that the manifest gives up is still there, and nothing lets
++    /// the engine remove it. Its number.
++    Leftover(u32),
++    /// The folders are not the ones on record. The numbers of the current
++    /// release and of the one before a waiting update, as the manifest names
++    /// them: whoever asks twice sees if that changed in between.
++    Replaced(Option<(u32, Option<u32>)>),
+ }
+ 
+ /// Why an instance does not start.
+@@ -231,7 +264,13 @@ fn step() {
+ /// A folder that is open. Whoever has one has the folder itself and not a
+ /// path to it, so nothing that happens to its name or to the folders above it
+ /// changes what a call here reaches.
+-pub struct Folder(File);
++pub struct Folder(File, bool);
++
++/// The one message of everything that would take something out of a
++/// release's folder and is not the gate.
++fn not_the_gate() -> io::Error {
++    io::Error::other("only the gate removes anything in a release's folder")
++}
+ 
+ /// What a name in a folder is. A link is a link here, wherever it leads.
+ struct Found {
+@@ -301,7 +340,7 @@ impl Folder {
+         match (path.parent(), path.file_name()) {
+             (Some(above), Some(name)) => {
+                 let above = Folder::open_given(if above.as_os_str().is_empty() { Path::new(".") } else { above })?;
+-                Folder::open_at(above.fd(), &one_name(name)?, libc::O_NOFOLLOW)
++                Folder::open_at(above.fd(), &one_name(name)?, libc::O_NOFOLLOW, false)
+             }
+             // The root, or the folder above this one. Neither is a link.
+             _ => Folder::open_given(path),
+@@ -310,15 +349,15 @@ impl Folder {
+ 
+     /// A folder that somebody gives us to read from, which may be a link.
+     pub fn open_given(path: &Path) -> io::Result<Folder> {
+-        Folder::open_at(libc::AT_FDCWD, &CString::new(path.as_os_str().as_bytes())?, 0)
++        Folder::open_at(libc::AT_FDCWD, &CString::new(path.as_os_str().as_bytes())?, 0, false)
+     }
+ 
+     /// O_CLOFORK because the instance's folder is its lock. O_NONBLOCK so
+     /// that a FIFO under the name keeps nobody waiting before it is refused.
+-    fn open_at(from: libc::c_int, name: &CStr, flags: libc::c_int) -> io::Result<Folder> {
++    fn open_at(from: libc::c_int, name: &CStr, flags: libc::c_int, release: bool) -> io::Result<Folder> {
+         let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NONBLOCK | libc::O_CLOEXEC | O_CLOFORK | flags;
+         // SAFETY: a C string. The descriptor is new and nobody else's.
+-        unsafe { Ok(Folder(File::from_raw_fd(done(libc::openat(from, name.as_ptr(), flags))?))) }
++        unsafe { Ok(Folder(File::from_raw_fd(done(libc::openat(from, name.as_ptr(), flags))?), release)) }
+     }
+ 
+     fn fd(&self) -> libc::c_int {
+@@ -334,13 +373,13 @@ impl Folder {
+     /// `other` towards the root, one open folder at a time.
+     pub fn holds(&self, other: &Folder) -> io::Result<bool> {
+         let place = |folder: &Folder| folder.0.metadata().map(|found| (found.dev(), found.ino()));
+-        let (own, mut at) = (place(self)?, Folder::open_at(other.fd(), c".", 0)?);
++        let (own, mut at) = (place(self)?, Folder::open_at(other.fd(), c".", 0, false)?);
+         loop {
+             let here = place(&at)?;
+             if here == own {
+                 return Ok(true);
+             }
+-            let above = Folder::open_at(at.fd(), c"..", 0)?;
++            let above = Folder::open_at(at.fd(), c"..", 0, false)?;
+             if place(&above)? == here {
+                 return Ok(false);
+             }
+@@ -350,7 +389,12 @@ impl Folder {
+ 
+     /// A folder in this one. None if nothing has the name.
+     pub fn sub(&self, name: impl AsRef<OsStr>) -> io::Result<Option<Folder>> {
+-        match Folder::open_at(self.fd(), &one_name(name.as_ref())?, libc::O_NOFOLLOW) {
++        // A release's folder is known by the name it has in its instance:
++        // `disks-<n>`, or the private name it has while it is made. Every
++        // release's folder that the engine has open came through here.
++        let last = name.as_ref().as_bytes();
++        let release = last.starts_with(b"disks-") || last.starts_with(b".disks-");
++        match Folder::open_at(self.fd(), &one_name(name.as_ref())?, libc::O_NOFOLLOW, release) {
+             Ok(folder) => Ok(Some(folder)),
+             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+             Err(e) => Err(e),
+@@ -405,6 +449,10 @@ impl Folder {
+ 
+     /// The same, and empty: a log starts here.
+     pub fn fresh(&self, name: impl AsRef<OsStr>) -> io::Result<File> {
++        // Emptying a file takes what is in it.
++        if self.1 {
++            return Err(not_the_gate());
++        }
+         let file = self.kept(name)?;
+         file.set_len(0)?;
+         Ok(file)
+@@ -413,6 +461,10 @@ impl Folder {
+     /// A small file that is whole or not there: written under a name that
+     /// nothing else has, and then renamed. Nothing is removed to make room.
+     pub fn put(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
++        // The rename takes the place of what has the name.
++        if self.1 {
++            return Err(not_the_gate());
++        }
+         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+         let (mut file, partial) = loop {
+             let partial = format!(".{name}.{}.{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+@@ -468,7 +520,7 @@ impl Folder {
+     /// Every name here.
+     pub fn names(&self) -> io::Result<Vec<OsString>> {
+         // A stream of its own, so that two readers do not share a position.
+-        let again = Folder::open_at(self.fd(), c".", 0)?;
++        let again = Folder::open_at(self.fd(), c".", 0, self.1)?;
+         let mut names = Vec::new();
+         // SAFETY: the stream takes the descriptor over and closes it. An
+         // entry is read before the next call, and its name is a C string.
+@@ -496,9 +548,18 @@ impl Folder {
+ 
+     /// Removes a file here, or a link, and never a folder.
+     pub fn remove(&self, name: impl AsRef<OsStr>) -> io::Result<()> {
+-        let name = one_name(name.as_ref())?;
++        if self.1 {
++            return Err(not_the_gate());
++        }
++        self.unlink(name.as_ref(), 0)
++    }
++
++    /// The call under every removal. Whoever calls it for a release's folder,
++    /// or for the name of one, is the gate.
++    fn unlink(&self, name: &OsStr, flags: libc::c_int) -> io::Result<()> {
++        let name = one_name(name)?;
+         // SAFETY: a C string.
+-        done(unsafe { libc::unlinkat(self.fd(), name.as_ptr(), 0) }).map(drop)
++        done(unsafe { libc::unlinkat(self.fd(), name.as_ptr(), flags) }).map(drop)
+     }
+ 
+     /// Removes `folder`, which is empty, from here. A name is all that the
+@@ -508,26 +569,39 @@ impl Folder {
+         if !self.found(name)?.is_some_and(|found| folder.is(&found).unwrap_or(false)) {
+             return Err(io::Error::other(format!("{name} is another folder than it was. It stays")));
+         }
+-        let name = one_name(name.as_ref())?;
+-        // SAFETY: a C string.
+-        done(unsafe { libc::unlinkat(self.fd(), name.as_ptr(), libc::AT_REMOVEDIR) }).map(drop)
++        self.unlink(name.as_ref(), libc::AT_REMOVEDIR)
+     }
+ 
+     /// Removes the folder under `name` if it is empty. The call takes nothing
+     /// else, and nothing is listed or removed to make it so.
+     fn remove_empty(&self, name: &str) -> io::Result<()> {
+-        let c_name = one_name(name.as_ref())?;
+-        // SAFETY: a C string.
+-        done(unsafe { libc::unlinkat(self.fd(), c_name.as_ptr(), libc::AT_REMOVEDIR) }).map(drop).map_err(|e| io::Error::new(e.kind(), format!("{name}: {e}")))
++        self.unlink(name.as_ref(), libc::AT_REMOVEDIR).map_err(|e| io::Error::new(e.kind(), format!("{name}: {e}")))
+     }
+ 
+     /// Both names are in this folder.
+     pub fn rename(&self, from: impl AsRef<OsStr>, to: impl AsRef<OsStr>) -> io::Result<()> {
++        // A rename takes the place of what has the new name.
++        if self.1 {
++            return Err(not_the_gate());
++        }
+         let (from, to) = (one_name(from.as_ref())?, one_name(to.as_ref())?);
+         // SAFETY: two C strings.
+         done(unsafe { libc::renameat(self.fd(), from.as_ptr(), self.fd(), to.as_ptr()) }).map(drop)
+     }
+ 
++    /// Moves the file `from` here into `folder` as its ticket, in one step.
++    /// The one rename that reaches into a release's folder, and all it can
++    /// take the place of there is the ticket from before. Nothing leaves a
++    /// release's folder this way.
++    fn hand(&self, from: &str, folder: &Folder) -> io::Result<()> {
++        if self.1 {
++            return Err(not_the_gate());
++        }
++        let (from, to) = (one_name(from.as_ref())?, one_name(TICKET.as_ref())?);
++        // SAFETY: two C strings.
++        done(unsafe { libc::renameat(self.fd(), from.as_ptr(), folder.fd(), to.as_ptr()) }).map(drop)
++    }
++
+     /// A new folder here, for this account alone, open. A name that is taken
+     /// is an error, and what has it stays.
+     ///
+@@ -539,22 +613,33 @@ impl Folder {
+     /// afterwards.
+     fn make(&self, name: impl AsRef<OsStr>) -> io::Result<Folder> {
+         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+-        let (to, c_name) = (name.as_ref(), one_name(name.as_ref())?);
+         // The clock is not a secret. It keeps two engines' names apart, and
+         // a name that is taken all the same is only tried again.
+         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_nanos());
+-        let (new, c_new) = loop {
++        loop {
+             let new = format!(".new-{}-{now:x}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+-            let c_new = one_name(new.as_ref())?;
+-            // SAFETY: a C string.
+-            match done(unsafe { libc::mkdirat(self.fd(), c_new.as_ptr(), 0o700) }) {
+-                Ok(_) => break (new, c_new),
+-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+-                Err(e) => return Err(e),
++            match self.make_as(&new, name.as_ref(), |_| Ok(())) {
++                Err(e) if e.kind() == io::ErrorKind::AlreadyExists && !self.has(&new) && !self.has(name.as_ref()) => {}
++                Err(e) => {
++                    // Its own folder, empty, under the name it was made with.
++                    // No release's: those the gate removes.
++                    let _ = self.unlink(new.as_ref(), libc::AT_REMOVEDIR);
++                    return Err(e);
++                }
++                Ok(folder) => return Ok(folder),
+             }
+-        };
+-        let made = self.sub(&new)?.filter(|folder| folder.names().is_ok_and(|names| names.is_empty()));
++        }
++    }
++
++    /// The same under the private name `new`. `first` is what the folder
++    /// needs before anybody can find it under its name.
++    fn make_as(&self, new: &str, name: &OsStr, first: impl FnOnce(&Folder) -> io::Result<()>) -> io::Result<Folder> {
++        let (c_new, c_name) = (one_name(new.as_ref())?, one_name(name)?);
++        // SAFETY: a C string.
++        done(unsafe { libc::mkdirat(self.fd(), c_new.as_ptr(), 0o700) })?;
++        let made = self.sub(new)?.filter(|folder| folder.names().is_ok_and(|names| names.is_empty()));
+         let Some(folder) = made else { return Err(io::Error::other(format!("{new} is another folder than the one just made"))) };
++        first(&folder)?;
+         // SAFETY: two C strings. Neither call replaces what has the name.
+         #[cfg(target_os = "macos")]
+         let named = done(unsafe { libc::renameatx_np(self.fd(), c_new.as_ptr(), self.fd(), c_name.as_ptr(), libc::RENAME_EXCL) });
+@@ -564,18 +649,14 @@ impl Folder {
+         // moment before, and the plain rename takes the place of nothing but
+         // an empty folder: it fails on one that holds anything.
+         let named = match named {
+-            Err(e) if matches!(e.raw_os_error(), Some(libc::ENOTSUP | libc::EINVAL)) => match self.found(to)? {
++            Err(e) if matches!(e.raw_os_error(), Some(libc::ENOTSUP | libc::EINVAL)) => match self.found(name)? {
+                 // SAFETY: two C strings.
+                 None => done(unsafe { libc::renameat(self.fd(), c_new.as_ptr(), self.fd(), c_name.as_ptr()) }),
+                 Some(_) => Err(io::Error::from_raw_os_error(libc::EEXIST)),
+             },
+             named => named,
+         };
+-        if let Err(e) = named {
+-            // Its own folder, empty, under the name it was made with.
+-            let _ = self.remove_folder(&new, &folder);
+-            return Err(io::Error::new(e.kind(), format!("{}: {e}", to.to_string_lossy())));
+-        }
++        named.map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", name.to_string_lossy())))?;
+         Ok(folder)
+     }
+ 
+@@ -605,6 +686,13 @@ impl Folder {
+ /// and takes only while the path still leads to that folder: a restore can
+ /// put another one there at any moment.
+ pub fn private_directory(path: &Path) -> io::Result<Folder> {
++    private_directory_or_new(path).map(|(folder, _)| folder)
++}
++
++/// The same, and whether the folder is new: a start that is refused removes
++/// what it made itself.
++fn private_directory_or_new(path: &Path) -> io::Result<(Folder, bool)> {
++    let mut new = false;
+     let folder = match Folder::open(path) {
+         Err(e) if e.kind() == io::ErrorKind::NotFound => {
+             let (Some(above), Some(name)) = (path.parent(), path.file_name()) else { return Err(e) };
+@@ -623,6 +711,7 @@ pub fn private_directory(path: &Path) -> io::Result<Folder> {
+                     if !above.found(name)?.is_some_and(|found| made.is(&found).unwrap_or(false)) {
+                         return Err(io::Error::other("another folder took its place while it was made. Nothing was written there"));
+                     }
++                    new = true;
+                     made
+                 }
+             }
+@@ -630,7 +719,7 @@ pub fn private_directory(path: &Path) -> io::Result<Folder> {
+         opened => opened.map_err(real_folder)?,
+     };
+     folder.check_private()?;
+-    Ok(folder)
++    Ok((folder, new))
+ }
+ 
+ /// The folder for the engine's sockets, open from the start to the end.
+@@ -673,6 +762,11 @@ pub fn is_label(text: &str) -> bool {
+     (1..=128).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+ }
+ 
++/// A ticket: 32 hex digits that nobody can guess.
++fn is_ticket(text: &str) -> bool {
++    text.len() == 32 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
++}
++
+ fn is_digest(text: &str) -> bool {
+     text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+ }
+@@ -726,8 +820,8 @@ impl Manifest {
+     /// The folders it gives up, each with the inode the engine recorded for
+     /// it, and whether it is the one that was being made.
+     fn going(&self) -> impl Iterator<Item = (u32, Option<u64>, bool)> + use<'_> {
+-        let both = [(self.making, true), (self.dropping, false)];
+-        both.into_iter().filter_map(|(number, making)| number.map(|number| (number, self.inodes.get(&number).copied(), making)))
++        let both = self.making.iter().map(|number| (*number, true)).chain(self.dropping.map(|number| (number, false)));
++        both.map(|(number, making)| (number, self.inodes.get(&number).copied(), making))
+     }
+ 
+     /// One item on a line, and a sum over all of them.
+@@ -743,14 +837,21 @@ impl Manifest {
+         if let Some(folder) = self.folder {
+             line(format!("folder {folder}"));
+         }
+-        for (name, number) in [("making", self.making), ("dropping", self.dropping)] {
+-            if let Some(number) = number {
+-                line(format!("{name} {number}"));
+-            }
++        for number in &self.making {
++            line(format!("making {number}"));
++        }
++        if let Some(number) = self.dropping {
++            line(format!("dropping {number}"));
+         }
+         for (number, inode) in &self.inodes {
+             line(format!("inode {number} {inode}"));
+         }
++        for (number, ticket) in &self.tickets {
++            line(format!("ticket {number} {ticket}"));
++        }
++        if let Some(number) = self.unused {
++            line(format!("unused {number}"));
++        }
+         if let Some(ready) = &self.ready {
+             let Ready { current, waiting, boot, sizes, rollback } = ready;
+             line(format!("current {}", current.number));
+@@ -785,7 +886,7 @@ impl Manifest {
+         // sum, the order, and every line it does not know.
+         // Layout 1 knows a folder by its name alone.
+         let old = version == Some(1);
+-        let fits = |manifest: &Manifest| !old || manifest.folder.is_none() && manifest.inodes.is_empty();
++        let fits = |manifest: &Manifest| !old || manifest.folder.is_none() && manifest.inodes.is_empty() && manifest.tickets.is_empty() && manifest.unused.is_none();
+         Ok(Manifest::read(text).filter(fits).map(|manifest| Manifest { old, ..manifest }).filter(|manifest| manifest.text() == text))
+     }
+ 
+@@ -802,7 +903,9 @@ impl Manifest {
+                 ["last", number] => manifest.last = number.parse().ok()?,
+                 ["folder", inode] => manifest.folder = Some(inode.parse().ok()?),
+                 ["inode", number, inode] => _ = manifest.inodes.insert(number.parse().ok()?, inode.parse().ok()?),
+-                ["making", number] => manifest.making = Some(number.parse().ok()?),
++                ["ticket", number, ticket] if is_ticket(ticket) => _ = manifest.tickets.insert(number.parse().ok()?, ticket.to_string()),
++                ["unused", number] => manifest.unused = Some(number.parse().ok()?),
++                ["making", number] => _ = manifest.making.insert(number.parse().ok()?),
+                 ["dropping", number] => manifest.dropping = Some(number.parse().ok()?),
+                 ["current", number] => current = Some(number.parse::<u32>().ok()?),
+                 ["previous", number] => previous = Some(number.parse::<u32>().ok()?),
+@@ -823,30 +926,19 @@ impl Manifest {
+             };
+             manifest.ready = Some(Ready { current: release(current)?, waiting, boot: boot?, sizes: sizes.try_into().ok()?, rollback });
+         }
+-        // It has to make sense as well. A number is only ever used once.
++        // It has to make sense as well. No number is there twice.
+         let ready = manifest.ready.iter().flat_map(Ready::releases).map(|release| release.number);
+-        let named: Vec<u32> = [manifest.making, manifest.dropping].into_iter().flatten().chain(ready).collect();
++        let named: Vec<u32> = manifest.making.iter().copied().chain(manifest.dropping).chain(ready).collect();
+         let sound = named.iter().all(|number| (1..=manifest.last).contains(number)) && (1..named.len()).all(|at| !named[..at].contains(&named[at]));
+         // An inode is of a folder that the manifest names.
+-        (sound && manifest.inodes.keys().all(|number| named.contains(number))).then_some(manifest)
++        let given_up = |number: &u32| manifest.making.contains(number) || manifest.dropping == Some(*number);
++        let tickets = manifest.tickets.keys().all(given_up) && manifest.unused.is_none_or(|number| manifest.dropping == Some(number));
++        (sound && tickets && manifest.inodes.keys().all(|number| named.contains(number))).then_some(manifest)
+     }
+ 
+     /// Whole or not at all: a synced copy, one rename, and the folder synced.
+     fn write(&self, instance: &Folder) -> io::Result<()> {
+-        let partial = format!(".{MANIFEST}");
+-        if instance.found(&partial)?.is_some() {
+-            step();
+-            instance.remove(&partial)?;
+-        }
+-        step();
+-        let mut file = instance.create(&partial)?;
+-        step();
+-        file.write_all(self.text().as_bytes())?;
+-        file.sync_all()?;
+-        step();
+-        instance.rename(&partial, MANIFEST)?;
+-        step();
+-        instance.sync()
++        write_manifest(instance, self.text().as_bytes())
+     }
+ 
+     /// Writes it as what counts from now on. The rename may be done, and only
+@@ -862,6 +954,59 @@ impl Manifest {
+     }
+ }
+ 
++/// A manifest's bytes on the disk, whole or not at all: a synced copy, one
++/// rename, and the folder synced.
++fn write_manifest(instance: &Folder, text: &[u8]) -> io::Result<()> {
++    let partial = unfinished(instance, MANIFEST)?;
++    step();
++    let mut file = instance.create(&partial)?;
++    step();
++    file.write_all(text)?;
++    file.sync_all()?;
++    step();
++    instance.rename(&partial, MANIFEST)?;
++    step();
++    instance.sync()
++}
++
++/// The name for an unfinished copy of `name` in the instance: `.<name>`, or
++/// that with the first number that is free. A command that was cut off can
++/// have left such a file. It stays where it is, because the command that
++/// comes now may be refused, and then it has removed nothing. `tidy` takes
++/// those files away once a command goes through. Something else under the
++/// name, such as a link, is nobody's unfinished copy, and is in the way.
++fn unfinished(instance: &Folder, name: &str) -> io::Result<String> {
++    let mut partial = format!(".{name}");
++    for at in 1u64.. {
++        if !instance.found(&partial)?.is_some_and(|found| found.is_file()) {
++            break;
++        }
++        partial = format!(".{name}.{at}");
++    }
++    Ok(partial)
++}
++
++/// Whether `found` under `name` is an unfinished copy that `unfinished` named.
++fn is_unfinished(name: &OsStr, found: &Found) -> bool {
++    let Some(name) = name.to_str() else { return false };
++    [MANIFEST, TICKET].iter().any(|of| {
++        let rest = name.strip_prefix('.').and_then(|name| name.strip_prefix(of));
++        rest.is_some_and(|rest| rest.is_empty() || rest.strip_prefix('.').is_some_and(|at| !at.is_empty() && at.bytes().all(|b| b.is_ascii_digit())))
++    }) && found.is_file()
++}
++
++/// Removes the unfinished copies that commands left when they were cut off.
++/// Only a command that goes through does this.
++fn tidy(instance: &Folder) -> io::Result<()> {
++    for name in instance.names()? {
++        if instance.found(&name)?.is_some_and(|found| is_unfinished(&name, &found)) {
++            step();
++            instance.remove(&name)?;
++        }
++    }
++    Ok(())
++}
++
+ /// The manifest's bytes, if there is one.
+ fn manifest_text(instance: &Folder) -> io::Result<Option<Vec<u8>>> {
+     match instance.found(MANIFEST)? {
+@@ -949,6 +1094,12 @@ fn judge_as(instance: &Folder, text: Option<&[u8]>, taking: bool) -> io::Result<
+         Ok(Ok(Some(manifest))) => manifest,
+         _ => return Ok(Look::Damaged("manifest")),
+     };
++    // The instance's own folder is the one on record, in every state of the
++    // manifest: also when a first start has not got through yet.
++    let replaced = || Look::Replaced(manifest.ready.as_ref().map(|ready| (ready.current.number, ready.waiting.as_ref().map(|waiting| waiting.previous.number))));
++    if !taking && !manifest.old && manifest.folder.is_some_and(|folder| instance.inode().ok() != Some(folder)) {
++        return Ok(replaced());
++    }
+     if let Some(ready) = &manifest.ready {
+         if !whole(instance, ready)? {
+             return Ok(Look::Damaged("disks"));
+@@ -968,71 +1119,222 @@ fn judge_as(instance: &Folder, text: Option<&[u8]>, taking: bool) -> io::Result<
+             }
+         }
+         if !taking && !on_record {
+-            return Ok(Look::Damaged("replaced-disks"));
++            return Ok(replaced());
+         }
+     }
+     for number in there {
+-        let removable = manifest.making == Some(number) || manifest.dropping == Some(number);
++        let removable = manifest.making.contains(&number) || manifest.dropping == Some(number);
+         // What the engine may remove has to be a folder, or it is not ours.
+         let known = manifest.ready.iter().flat_map(Ready::releases).any(|release| release.number == number) || removable && instance.found(disks(number))?.is_none_or(|folder| folder.is_folder());
+         // An older manifest calls disks unfinished that Android has run from.
+-        let ran = manifest.making == Some(number) && release(instance, number)?.is_some_and(|folder| !matches!(folder.found(STARTED), Ok(None)));
++        let ran = manifest.making.contains(&number) && release(instance, number)?.is_some_and(|folder| !matches!(folder.found(STARTED), Ok(None)));
+         if !known || ran {
+             return Ok(Look::Damaged("unknown-disks"));
+         }
+     }
+-    if !taking && leftover(instance, &manifest)? {
+-        return Ok(Look::Damaged("leftover-disks"));
++    if !taking && let Some(number) = leftover(instance, &manifest)? {
++        return Ok(Look::Leftover(number));
+     }
+     Ok(Look::Manifest(manifest))
+ }
+ 
+-/// What has the name of a folder that the manifest gives up.
+-enum Going {
++/// The name that a release's folder has while it is being made: one that
++/// nobody finds by its number, and that the manifest still leads to.
++fn unnamed(number: u32) -> String {
++    format!(".disks-{number}.new")
++}
++
++/// A new ticket: 32 hex digits from the system's random numbers.
++fn new_ticket() -> io::Result<String> {
++    let mut bytes = [0u8; 16];
++    // SAFETY: the call writes no more than the 16 bytes that are here.
++    done(unsafe { libc::getentropy(bytes.as_mut_ptr().cast(), bytes.len()) })?;
++    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
++}
++
++/// Puts a ticket into a release's folder: the value that the manifest names
++/// when it gives the folder up. Whose folder it is the manifest says, which
++/// names its own instance's folder, and the gate holds it to that. The ticket
++/// is written and synced beside the folder, and comes into it by one
++/// rename: a folder has a whole ticket or none, whenever the power goes and
++/// whoever looks meanwhile. The gate syncs the folder before it trusts it.
++fn issue(folder: &Folder, instance: &Folder, ticket: &str) -> io::Result<()> {
++    let partial = unfinished(instance, TICKET)?;
++    step();
++    let mut file = instance.create(&partial)?;
++    file.write_all(format!("{ticket}\n").as_bytes())?;
++    file.sync_all()?;
++    step();
++    instance.hand(&partial, folder)?;
++    let _ = folder.sync();
++    Ok(())
++}
++
++/// Makes a folder's ticket worth nothing, for good, before anything uses the
++/// folder. Whatever a manifest says afterwards, from wherever it comes back,
++/// nothing that is written there from now on can be removed by it.
++fn spend(folder: &Folder) -> io::Result<()> {
++    if folder.found(TICKET)?.is_none_or(|found| found.is_file() && found.size == 0) {
++        return Ok(());
++    }
++    step();
++    let file = folder.open_file(TICKET, libc::O_WRONLY)?;
++    file.set_len(0)?;
++    file.sync_all()?;
++    folder.sync()
++}
++
++/// Whether `folder` holds this ticket.
++fn ticketed(folder: &Folder, ticket: &str) -> bool {
++    let read = || -> io::Result<Vec<u8>> {
++        let mut text = Vec::new();
++        folder.file(TICKET)?.take(128).read_to_end(&mut text)?;
++        Ok(text)
++    };
++    read().is_ok_and(|text| text == format!("{ticket}\n").as_bytes())
++}
++
++/// What the name of a folder that the manifest gives up leads to.
++enum Permit {
+     Gone,
+-    /// The folder that the engine recorded, open.
+-    Ours(Folder),
+-    /// A folder under a number that the manifest reserved, and on nobody's
+-    /// record: the engine ended between naming it and making it, or
+-    /// something else took the name first.
+-    Unrecorded(Folder),
+-    /// Something else. It is not the engine's to touch.
++    /// The folder on record, with its ticket: both sides say that it goes.
++    Granted(Folder),
++    /// A folder, and nothing that lets the engine take anything out of it.
++    Denied(Folder),
++    /// No folder at all.
+     Other,
+ }
+ 
+-/// Opens such a folder, through no link, and says whether it is the one with
+-/// the inode that the engine recorded, on the instance's own volume.
+-fn going(instance: &Folder, number: u32, recorded: Option<u64>, making: bool) -> io::Result<Going> {
+-    let folder = match instance.sub(disks(number)) {
+-        Ok(None) => return Ok(Going::Gone),
++/// Looks for the evidence that a folder may go, on both sides and fresh:
++/// `manifest` is this instance's, by the folder that it names as its own, and
++/// lists the number with a ticket and with the folder's inode. The folder
++/// under `name` is that one, on the instance's own volume, and holds the same
++/// ticket. A going back that nobody asked for also needs
++/// that still nothing has run from the disks.
++fn permit(instance: &Folder, manifest: &Manifest, number: u32, name: &str) -> io::Result<Permit> {
++    let folder = match instance.sub(name) {
++        Ok(None) => return Ok(Permit::Gone),
+         Ok(Some(folder)) => folder,
+-        Err(e) if no_folder(&e) => return Ok(Going::Other),
++        Err(e) if no_folder(&e) => return Ok(Permit::Other),
+         Err(e) => return Err(e),
+     };
++    let making = manifest.making.contains(&number);
+     let found = folder.0.metadata()?;
+-    let here = found.dev() == instance.0.metadata()?.dev();
+-    Ok(match recorded {
+-        Some(inode) if here && found.ino() == inode => Going::Ours(folder),
+-        None if here && making => Going::Unrecorded(folder),
+-        _ => Going::Other,
+-    })
+-}
+-
+-/// Whether a folder that the manifest gives up is still there as something
+-/// else than the engine recorded. It stays until a person has looked at it.
+-fn leftover(instance: &Folder, manifest: &Manifest) -> io::Result<bool> {
+-    for (number, recorded, making) in manifest.going() {
+-        let left = match going(instance, number, recorded, making)? {
+-            Going::Other => true,
+-            // Only to say so. What removes such a folder does not list it.
+-            Going::Unrecorded(folder) => !folder.names()?.is_empty(),
+-            Going::Gone | Going::Ours(_) => false,
++    // A folder goes on record while it is still empty, and gets its ticket
++    // after that. So one without a record has nothing in it that is ours.
++    let on_record = manifest.inodes.get(&number).is_some_and(|inode| found.ino() == *inode);
++    let own = instance.0.metadata()?;
++    let granted = (making || manifest.dropping == Some(number))
++        && manifest.folder == Some(own.ino())
++        && found.dev() == own.dev()
++        && on_record
++        && manifest.tickets.get(&number).is_some_and(|ticket| ticketed(&folder, ticket))
++        && (manifest.unused != Some(number) || matches!(folder.found(STARTED), Ok(None)));
++    Ok(if granted { Permit::Granted(folder) } else { Permit::Denied(folder) })
++}
++
++/// The names under which a folder that the manifest gives up can be.
++fn names_of(manifest: &Manifest, number: u32) -> Vec<String> {
++    let unnamed = manifest.making.contains(&number).then(|| unnamed(number));
++    [Some(disks(number)), unnamed].into_iter().flatten().collect()
++}
++
++/// The number of a folder that the manifest gives up and that is still there
++/// with something in it, without the evidence that lets it go. It stays until
++/// a person has looked at it.
++fn leftover(instance: &Folder, manifest: &Manifest) -> io::Result<Option<u32>> {
++    for (number, _, _) in manifest.going() {
++        for name in names_of(manifest, number) {
++            let left = match permit(instance, manifest, number, &name)? {
++                Permit::Other => true,
++                // Only to say so. What removes such a folder does not list it.
++                // An engine that makes the folder at this moment puts its
++                // ticket there between the two looks, so the first is not
++                // the last word: `state` waits for no lock.
++                Permit::Denied(folder) => !folder.names()?.is_empty() && matches!(permit(instance, manifest, number, &name)?, Permit::Denied(_) | Permit::Other),
++                Permit::Gone | Permit::Granted(_) => false,
++            };
++            if left {
++                return Ok(Some(number));
++            }
++        }
++    }
++    Ok(None)
++}
++
++/// What the gate did about a folder.
++enum Gone {
++    Removed,
++    /// Why not. The folder is as it was at that moment.
++    Left(String),
++}
++
++/// The gate: the one function that unlinks or removes anything in a
++/// release's folder. Whatever gives a folder up comes through here: a confirm,
++/// a going back, asked for or not, the clearing up after a start or an update
++/// that did not get through, and all of those again when a later start picks
++/// them up after a crash.
++///
++/// It takes nobody's word. It reads the manifest from the disk, and removes
++/// the folder only on the evidence of `permit`, looked at again right before
++/// each file that goes: the folder is the one that is open and still has its
++/// name, its ticket is there, and the releases that stay are where the record
++/// says. The ticket goes last, so that what a crash leaves half emptied can
++/// still be finished, and the mark that Android ran right before it. Without the evidence only an empty folder goes, by a
++/// call that takes nothing else.
++fn gate(instance: &Folder, number: u32) -> io::Result<Gone> {
++    let listed = manifest_text(instance)?.and_then(|text| String::from_utf8(text).ok()).and_then(|text| Manifest::parse(&text).ok().flatten());
++    let Some(manifest) = listed.filter(|manifest| manifest.making.contains(&number) || manifest.dropping == Some(number)) else {
++        return Ok(Gone::Left("the manifest on the disk does not give it up".into()));
++    };
++    let stays = || manifest.ready.iter().flat_map(Ready::releases).all(|release| proven(instance, &manifest, release.number).is_ok());
++    for name in names_of(&manifest, number) {
++        let granted = |folder: &Folder| -> io::Result<bool> {
++            let named = instance.found(&name)?.is_some_and(|found| folder.is(&found).unwrap_or(false));
++            Ok(named && stays() && matches!(permit(instance, &manifest, number, &name)?, Permit::Granted(now) if now.inode()? == folder.inode()?))
++        };
++        let folder = match permit(instance, &manifest, number, &name)? {
++            Permit::Gone => continue,
++            Permit::Other => return Ok(Gone::Left(format!("{name} is no folder"))),
++            Permit::Denied(_) => {
++                #[cfg(test)]
++                if let Some(arrives) = tests::UNRECORDED.take() {
++                    arrives();
++                }
++                step();
++                if !stays() || instance.remove_empty(&name).is_err() {
++                    return Ok(Gone::Left(format!("{name} is not the folder that this instance gave up, or has lost its ticket")));
++                }
++                continue;
++            }
++            Permit::Granted(folder) => folder,
+         };
+-        if left {
+-            return Ok(true);
++        // The ticket is on the disk for good before the first file goes.
++        folder.sync()?;
++        eprintln!("[vmm] removing {name}");
++        // In an order that no volume decides: the disks and images by their
++        // names, then the mark that Android ran, then the ticket. So a folder
++        // that still has all its disks still says whether they were used.
++        let mut entries = folder.names()?;
++        entries.sort();
++        let marked = entries.iter().any(|entry| entry == STARTED);
++        entries.retain(|entry| entry != TICKET && entry != STARTED);
++        entries.extend(marked.then(|| STARTED.into()));
++        entries.push(TICKET.into());
++        for entry in entries {
++            step();
++            if !granted(&folder)? {
++                return Ok(Gone::Left(format!("{name} changed while it was removed")));
++            }
++            folder.unlink(&entry, 0)?;
++        }
++        step();
++        if !stays() {
++            return Ok(Gone::Left(format!("a release that stays is not where the record says, so {name} stays too")));
+         }
++        instance.remove_folder(&name, &folder)?;
+     }
+-    Ok(false)
++    Ok(Gone::Removed)
+ }
+ 
+ /// Reads the instance without its lock. An engine may change it meanwhile, so
+@@ -1155,6 +1457,17 @@ fn told(instance: &Folder) -> io::Result<String> {
+         Look::OldLayout => return Ok(format!("state=old-layout{held}")),
+         Look::NewLayout => return Ok(format!("state=new-layout{held}")),
+         Look::Damaged(reason) => return Ok(format!("state=damaged reason={reason}{held}")),
++        Look::Leftover(number) => return Ok(format!("state=damaged reason=leftover-disks leftover=disks-{number}{held}")),
++        Look::Replaced(numbers) => {
++            let mut line = String::from("state=damaged reason=replaced-disks");
++            if let Some((current, previous)) = numbers {
++                write!(line, " current={current}").unwrap();
++                if let Some(previous) = previous {
++                    write!(line, " previous={previous}").unwrap();
++                }
++            }
++            return Ok(line + held);
++        }
+         Look::Nothing | Look::Manifest(Manifest { ready: None, .. }) => return Ok(format!("state=none clone={clone}{held}")),
+         Look::Manifest(Manifest { ready: Some(ready), .. }) => ready,
+     };
+@@ -1201,11 +1514,37 @@ fn take(file: &File) -> Result<(), Problem> {
+ /// restore of the folder puts a new vm.lock in its place, which a second
+ /// engine could lock, and that is why it does not do alone. The folder's lock
+ /// lasts as long as the `Folder`, and the other as long as the file from here.
+-fn lock(instance: &Folder) -> Result<File, Problem> {
++fn lock(instance: &Folder) -> Result<Lock, Problem> {
+     take(&instance.0)?;
+-    let file = instance.open_file("vm.lock", libc::O_WRONLY | libc::O_CREAT | O_CLOFORK).map_err(|e| io::Error::new(e.kind(), format!("vm.lock: {e}")))?;
+-    take(&file)?;
+-    Ok(file)
++    let named = |e: io::Error| io::Error::new(e.kind(), format!("vm.lock: {e}"));
++    let (file, made) = match instance.open_file("vm.lock", libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | O_CLOFORK) {
++        Ok(file) => (file, true),
++        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (instance.open_file("vm.lock", libc::O_WRONLY | O_CLOFORK).map_err(named)?, false),
++        Err(e) => return Err(named(e).into()),
++    };
++    let lock = Lock { file, made };
++    if let Err(busy) = take(&lock.file) {
++        lock.refused(instance);
++        return Err(busy);
++    }
++    Ok(lock)
++}
++
++/// The lock on vm.lock, and whether this command made that file.
++struct Lock {
++    file: File,
++    made: bool,
++}
++
++impl Lock {
++    /// The command did not get through. A vm.lock that it made itself goes
++    /// again, while the folder's lock is still held: a command that is
++    /// refused leaves the instance as it was.
++    fn refused(self, instance: &Folder) {
++        if self.made {
++            let _ = instance.remove("vm.lock");
++        }
++    }
+ }
+ 
+ /// Puts the folders of an instance from an older engine on record, in memory:
+@@ -1243,45 +1582,76 @@ fn replaced(number: u32) -> Problem {
+ 
+ /// Finds the instance's disks, or makes them for a first start.
+ pub fn prepare(request: &Request) -> Result<Instance, Problem> {
+-    let instance = private_directory(request.instance)?;
++    let (instance, new) = private_directory_or_new(request.instance)?;
++    let instance = Arc::new(instance);
++    let started = hold(&instance, request);
++    if started.is_err() && new {
++        // What a start that is refused made itself goes again, if nothing is
++        // in it: no release's folder, and not anybody's data.
++        let above = request.instance.parent().filter(|above| !above.as_os_str().is_empty()).unwrap_or(Path::new("."));
++        if let (Ok(above), Some(name)) = (Folder::open_given(above), request.instance.file_name().and_then(OsStr::to_str)) {
++            let _ = above.remove_folder(name, &instance);
++        }
++    }
++    started
++}
++
++fn hold(instance: &Arc<Folder>, request: &Request) -> Result<Instance, Problem> {
+     // Before the lock, which makes vm.lock: an instance that is refused
+     // stays exactly as it is. Under the lock once more, for good.
+-    checked(&instance)?;
+-    let lock = lock(&instance)?;
+-    let mut manifest = checked(&instance)?;
++    same_boot_state(&checked(instance)?, &request.boot)?;
++    let lock = lock(instance)?;
++    match start(instance, request) {
++        Ok((disks, number, previous, manifest, migrated)) => {
++            let held = Held { manifest, running: Indexes::new(), counted: false, asked: false, begun: false, migrated, ahead: false };
++            Ok(Instance { folder: instance.clone(), disks: Arc::new(disks), number, previous, held: Mutex::new(held), lock })
++        }
++        Err(problem) => {
++            lock.refused(instance);
++            Err(problem)
++        }
++    }
++}
++
++/// What a start does under the lock. Everything that can refuse it comes
++/// before the first change.
++fn start(instance: &Folder, request: &Request) -> Result<(Folder, u32, Option<(u32, Folder)>, Manifest, bool), Problem> {
++    let mut manifest = checked(instance)?;
+     same_boot_state(&manifest, &request.boot)?;
+-    let migrated = migrate(&instance, &mut manifest)?;
+-    let mut manifest = clear(&instance, manifest)?;
++    let migrated = migrate(instance, &mut manifest)?;
+     if manifest.ready.is_none() {
+-        let made = Images::open(request.images).and_then(|images| make(&instance, &images, request, &mut manifest));
+-        if made.is_err() {
+-            // The next start would do it too. The first problem counts.
+-            let _ = clear(&instance, manifest.clone());
++        let images = Images::open(request.images)?;
++        // The images can only be verified as the copy that the instance
++        // keeps: a sparse one has to be unpacked first. So a start that is
++        // refused then takes back what it made, to the last byte. What an
++        // earlier start left that did not get through stays until this one
++        // is through: a start that is refused removes nothing either.
++        let before = manifest_text(instance)?;
++        let number = free_number(instance, &manifest)?;
++        if let Err(problem) = make(instance, &images, request, &mut manifest) {
++            undo(instance, number, &before);
++            return Err(problem);
+         }
+-        made?;
+     }
+-    let ready = manifest.ready.as_ref().expect("found or made above");
++    let ready = manifest.ready.clone().expect("found or made above");
+     let number = ready.current.number;
+     // The disks of this start, held from here on like the instance, and the
+     // ones from before an update that waits. Each is the folder on record,
+     // and whole: by its name a moment ago, and now as the folder that is open.
+     let damaged = || Problem::Refused("damaged", "a disk is missing or has another size. Restore the whole folder".into());
+-    let disks = proven(&instance, &manifest, number)?;
++    let disks = proven(instance, &manifest, number)?;
+     let previous = match &ready.waiting {
+-        Some(waiting) => Some((waiting.previous.number, proven(&instance, &manifest, waiting.previous.number)?)),
++        Some(waiting) => Some((waiting.previous.number, proven(instance, &manifest, waiting.previous.number)?)),
+         None => None,
+     };
+     for folder in [Some(&disks), previous.as_ref().map(|(_, folder)| folder)].into_iter().flatten() {
+-        if !whole_folder(folder, ready)? {
++        if !whole_folder(folder, &ready)? {
+             return Err(damaged());
+         }
+     }
+-    // The start goes ahead. Only now is an older manifest written anew.
+-    if migrated {
+-        manifest.write(&instance)?;
+-    }
+-    let held = Held { manifest, running: Indexes::new(), counted: false, asked: false, begun: false };
+-    Ok(Instance { folder: Arc::new(instance), disks: Arc::new(disks), number, previous, held: Mutex::new(held), _lock: lock })
++    // Nothing of an instance that was there has changed so far, and nothing
++    // does before `begin`: whoever starts it may still find a reason not to.
++    Ok((disks, number, previous, manifest, migrated))
+ }
+ 
+ /// An instance that starts. It is this process's until that ends, and only one
+@@ -1297,7 +1667,19 @@ pub struct Instance {
+     /// confirm gives up this one, and no other that may have its name by then.
+     previous: Option<(u32, Folder)>,
+     held: Mutex<Held>,
+-    _lock: File,
++    lock: Lock,
++}
++
++/// A start that ends before it went ahead leaves the instance as it found
++/// it: a vm.lock that it made goes again, while the folder's lock is still
++/// held.
++impl Drop for Instance {
++    fn drop(&mut self) {
++        let ahead = self.held.get_mut().map_or(true, |held| held.ahead);
++        if !ahead && self.lock.made {
++            let _ = self.folder.remove("vm.lock");
++        }
++    }
+ }
+ 
+ struct Held {
+@@ -1311,6 +1693,11 @@ struct Held {
+     /// Whether `begin` is through: the disks are marked, the start is counted
+     /// on the disk, and `running` says from what Android runs.
+     begun: bool,
++    /// The manifest is one of the older layout, with its folders on record
++    /// in memory. The start that goes ahead writes that.
++    migrated: bool,
++    /// Whether the start went ahead: from then on it changes the instance.
++    ahead: bool,
+ }
+ 
+ impl Held {
+@@ -1379,8 +1766,31 @@ impl Instance {
+         Ok(self.folder.found(disks(number))?.is_some_and(|found| folder.is(&found).unwrap_or(false)))
+     }
+ 
++    /// The start goes ahead: every check of it is through, and nothing can
++    /// refuse it any more. Until here it has changed nothing in an instance
++    /// that was there. Now what earlier commands gave up goes, a manifest of
++    /// the older layout is written anew, and the ticket in the folder of
++    /// these disks is worth nothing from here on, whatever manifest comes
++    /// back: Android will write to them.
++    fn ahead(&self) -> io::Result<()> {
++        let mut held = self.held.lock().unwrap();
++        if held.ahead {
++            return Ok(());
++        }
++        // The record first: the gate goes by the manifest that is on the disk.
++        if held.migrated {
++            held.manifest.write(&self.folder)?;
++            held.migrated = false;
++        }
++        held.manifest = clear(&self.folder, held.manifest.clone())?;
++        spend(&self.disks)?;
++        held.ahead = true;
++        Ok(())
++    }
++
+     /// Comes right before Android runs, from images with these indexes.
+     pub fn begin(&self, running: Indexes) -> io::Result<()> {
++        self.ahead()?;
+         // From here on the folder holds somebody's data.
+         mark_started(&self.disks)?;
+         let mut held = self.held.lock().unwrap();
+@@ -1434,10 +1844,15 @@ impl Instance {
+             Some((old, folder)) if *old == gone && self.named(gone, folder).unwrap_or(false) => {}
+             _ => return Err(moved(gone)),
+         }
++        // The folder that goes gets its ticket before the manifest gives it
++        // up. The gate needs both, and nothing else makes them.
++        let ticket = new_ticket().and_then(|ticket| issue(&self.previous.as_ref().expect("looked above").1, &self.folder, &ticket).map(|()| ticket));
++        let ticket = ticket.map_err(|e| format!("not saved: {e}"))?;
+         let running = held.running.clone();
+         let saved = held.change(&self.folder, |manifest| {
+             let ready = manifest.ready.as_mut().expect("looked above");
+             manifest.dropping = ready.waiting.take().map(|waiting| waiting.previous.number);
++            manifest.tickets.insert(gone, ticket);
+             for (location, index) in running {
+                 let highest = ready.rollback.entry(location).or_default();
+                 *highest = index.max(*highest);
+@@ -1456,7 +1871,7 @@ impl Instance {
+ 
+ /// An instance that is there, for a change to it that no engine makes: its
+ /// folder, open and locked, and the lock on vm.lock.
+-fn open(path: &Path, boot: &Boot) -> Result<(Folder, File, Manifest, Ready), Problem> {
++fn open(path: &Path, boot: &Boot) -> Result<(Folder, Lock, Manifest, Ready), Problem> {
+     if *boot == Boot::Orange {
+         return Err(Problem::Update("developer", "this engine starts any image, so it cannot tell a good update".into()));
+     }
+@@ -1467,15 +1882,26 @@ fn open(path: &Path, boot: &Boot) -> Result<(Folder, File, Manifest, Ready), Pro
+         Err(e) => return Err(real_folder(e).into()),
+     };
+     instance.check_private()?;
+-    if checked(&instance)?.ready.is_none() {
++    let before = checked(&instance)?;
++    if before.ready.is_none() {
+         return Err(none());
+     }
++    same_boot_state(&before, boot)?;
+     let lock = lock(&instance)?;
+-    let mut manifest = checked(&instance)?;
+-    same_boot_state(&manifest, boot)?;
+-    migrate(&instance, &mut manifest)?;
+-    let ready = manifest.ready.clone().ok_or_else(none)?;
+-    Ok((instance, lock, manifest, ready))
++    let opened = (|| {
++        let mut manifest = checked(&instance)?;
++        same_boot_state(&manifest, boot)?;
++        migrate(&instance, &mut manifest)?;
++        let ready = manifest.ready.clone().ok_or_else(none)?;
++        Ok((manifest, ready))
++    })();
++    match opened {
++        Ok((manifest, ready)) => Ok((instance, lock, manifest, ready)),
++        Err(problem) => {
++            lock.refused(&instance);
++            Err(problem)
++        }
++    }
+ }
+ 
+ /// Takes an instance as it is: puts its own folder and the folder of each
+@@ -1497,35 +1923,60 @@ pub fn adopt(instance: &Path, boot: &Boot, check: Check) -> Result<String, Probl
+         Err(e) => return Err(real_folder(e).into()),
+     };
+     instance.check_private()?;
+-    if checked_as(&instance, true)?.ready.is_none() {
++    // Whoever holds the instance comes first: a first start that is still
++    // at work has no release yet, and is not "no instance".
++    let before = checked_as(&instance, true)?;
++    if let Some(ready) = &before.ready {
++        same_boot_state(&before, boot)?;
++        let _ = ready;
++    } else if !held(&instance) {
+         return Err(none());
+     }
+     let lock = lock(&instance)?;
+-    let mut manifest = checked_as(&instance, true)?;
++    match take_as_found(&instance, boot, check) {
++        Ok(()) => changed(instance, lock),
++        Err(problem) => {
++            lock.refused(&instance);
++            Err(problem)
++        }
++    }
++}
++
++fn take_as_found(instance: &Folder, boot: &Boot, check: Check) -> Result<(), Problem> {
++    let mut manifest = checked_as(instance, true)?;
+     same_boot_state(&manifest, boot)?;
+-    let ready = manifest.ready.clone().ok_or_else(none)?;
+-    let mut inodes = BTreeMap::new();
++    let ready = manifest.ready.clone().ok_or_else(|| Problem::Refused("none", "there is no instance in this folder".into()))?;
++    let mut folders = Vec::new();
+     for found in ready.releases() {
+         let missing = || Problem::Refused("damaged", "a disk is missing or has another size. Restore the whole folder".into());
+-        let folder = release(&instance, found.number)?.ok_or_else(missing)?;
++        let folder = release(instance, found.number)?.ok_or_else(missing)?;
+         if !whole_folder(&folder, &ready)? {
+             return Err(missing());
+         }
+         if check(&folder, &ready.rollback)?.vbmeta != found.vbmeta {
+             return Err(another_release());
+         }
+-        inodes.insert(found.number, folder.inode()?);
++        folders.push((found.number, folder));
++    }
++    // Nothing refuses it any more. Each folder that goes on record is used
++    // from here on, so a ticket that is still in it is worth nothing, before
++    // the record says so. If this ends in between, the instance is as it
++    // was and its folders are safe: on no record, and without a ticket.
++    let mut inodes = BTreeMap::new();
++    for (number, folder) in &folders {
++        spend(folder)?;
++        inodes.insert(*number, folder.inode()?);
+     }
+-    manifest = Manifest { old: false, folder: Some(instance.inode()?), inodes, ..manifest };
+-    manifest.write(&instance)?;
+-    changed(instance, lock)
++    manifest = Manifest { old: false, folder: Some(instance.inode()?), inodes, tickets: BTreeMap::new(), unused: None, ..manifest };
++    manifest.write(instance)?;
++    Ok(tidy(instance)?)
+ }
+ 
+ /// What `state` says about an instance that an update or a going back has
+ /// just changed: about the folder they worked in, wherever its path leads by
+ /// now. Their locks go first.
+-fn changed(instance: Folder, lock: File) -> Result<String, Problem> {
+-    drop(lock);
++fn changed(instance: Folder, lock: Lock) -> Result<String, Problem> {
++    drop(lock.file);
+     instance.0.unlock()?;
+     Ok(told(&instance)?)
+ }
+@@ -1534,44 +1985,72 @@ fn changed(instance: Folder, lock: File) -> Result<String, Problem> {
+ /// Gives the new state of the instance.
+ pub fn update(update: &Update) -> Result<String, Problem> {
+     let (instance, lock, manifest, ready) = open(update.instance, &update.boot)?;
++    match add(&instance, update, manifest, ready) {
++        Ok(()) => changed(instance, lock),
++        Err(problem) => {
++            lock.refused(&instance);
++            Err(match problem {
++                Problem::Io(e) if e.kind() == io::ErrorKind::StorageFull => Problem::Update("no-space", format!("the disk ran full: {e}")),
++                other => other,
++            })
++        }
++    }
++}
++
++/// What can refuse an update without a look at the images comes before the
++/// first change. The images can only be verified as the copy that the
++/// instance keeps, because a sparse one has to be unpacked first. An update
++/// that is refused then takes back what it made, to the last byte.
++fn add(instance: &Folder, update: &Update, manifest: Manifest, ready: Ready) -> Result<(), Problem> {
+     if ready.waiting.is_some() {
+         return Err(Problem::Update("pending", "another update waits. Confirm it or go back first".into()));
+     }
+-    if !clones(&instance) {
++    if !clones(instance) {
+         return Err(no_clone());
+     }
+-    let mut manifest = clear(&instance, manifest)?;
+     let images = Images::open(update.images)?;
+-    room(to_copy(&images, &instance)?, free(&instance)?)?;
+-    let made = add(&instance, &images, update, &mut manifest, ready);
+-    if made.is_err() {
+-        let _ = clear(&instance, manifest);
+-    }
+-    made.map_err(|problem| match problem {
+-        Problem::Io(e) if e.kind() == io::ErrorKind::StorageFull => Problem::Update("no-space", format!("the disk ran full: {e}")),
+-        other => other,
+-    })?;
+-    changed(instance, lock)
+-}
+-
+-fn add(instance: &Folder, images: &Images, update: &Update, manifest: &mut Manifest, ready: Ready) -> Result<(), Problem> {
+-    let old = proven(instance, manifest, ready.current.number)?;
+-    let (new, folder, ()) = build(instance, images, manifest, |folder| {
+-        DATA.iter().try_for_each(|(name, _)| {
+-            eprintln!("[vmm] cloning {name}");
+-            clone(&old, folder, name)
+-        })
+-    })?;
+-    let found = (update.check)(&folder, &ready.rollback)?;
+-    if let Some(why) = older(found.facts.as_ref(), ready.current.facts.as_ref()) {
+-        return Err(Problem::Update("older", why));
++    room(to_copy(&images, instance)?, free(instance)?)?;
++    let old = proven(instance, &manifest, ready.current.number)?;
++    // What earlier commands gave up stays until this one is through: an
++    // update that is refused removes nothing either.
++    let mut manifest = manifest;
++    let before = manifest_text(instance)?;
++    let number = free_number(instance, &manifest)?;
++    let made = (|| {
++        let (new, folder, ()) = build(instance, &images, &mut manifest, |folder| {
++            DATA.iter().try_for_each(|(name, _)| {
++                eprintln!("[vmm] cloning {name}");
++                clone(&old, folder, name)
++            })
++        })?;
++        let found = (update.check)(&folder, &ready.rollback)?;
++        if let Some(why) = older(found.facts.as_ref(), ready.current.facts.as_ref()) {
++            return Err(Problem::Update("older", why));
++        }
++        let current = Release { number: new, label: update.label.into(), vbmeta: found.vbmeta, facts: found.facts };
++        let waiting = Some(Waiting { previous: ready.current.clone(), attempts: 0 });
++        // The new folder is a release from here on, and stays on record as
++        // the folder that it is.
++        let mut made = Manifest { ready: Some(Ready { current, waiting, ..ready.clone() }), ..manifest.clone() };
++        made.making.remove(&new);
++        made.tickets.remove(&new);
++        made.save(instance)?;
++        manifest = made;
++        Ok(())
++    })();
++    match made {
++        Err(problem) => {
++            undo(instance, number, &before);
++            Err(problem)
++        }
++        Ok(()) => {
++            // It is done. The next start clears up otherwise.
++            if let Err(e) = clear(instance, manifest) {
++                eprintln!("[vmm] what an earlier command left is still there: {e}");
++            }
++            Ok(())
++        }
+     }
+-    let current = Release { number: new, label: update.label.into(), vbmeta: found.vbmeta, facts: found.facts };
+-    let waiting = Some(Waiting { previous: ready.current, attempts: 0 });
+-    // The new folder is a release from here on, and stays on record as the
+-    // folder that it is.
+-    *manifest = Manifest { making: None, ready: Some(Ready { current, waiting, ..ready }), ..manifest.clone() };
+-    Ok(manifest.save(instance)?)
+ }
+ 
+ /// Makes the release from before the update the current one again, and throws
+@@ -1585,6 +2064,17 @@ pub fn revert(instance: &Path, boot: &Boot, check: Check, if_unstarted: Option<u
+         Problem::Io(e) if if_unstarted.is_some() => not_unused(e.to_string()),
+         other => other,
+     })?;
++    match go_back(&instance, check, if_unstarted, manifest, ready) {
++        Ok(()) => changed(instance, lock),
++        Err(problem) => {
++            lock.refused(&instance);
++            Err(problem)
++        }
++    }
++}
++
++fn go_back(instance: &Folder, check: Check, if_unstarted: Option<u32>, manifest: Manifest, ready: Ready) -> Result<(), Problem> {
++    let not_unused = |why: String| Problem::Update("not-unused", why);
+     let Some(Waiting { previous, .. }) = ready.waiting.clone() else {
+         return Err(Problem::Update("not-pending", "nothing to go back from".into()));
+     };
+@@ -1595,8 +2085,8 @@ pub fn revert(instance: &Path, boot: &Boot, check: Check, if_unstarted: Option<u
+         Problem::Refused("replaced", why) if if_unstarted.is_some() => not_unused(why),
+         other => other,
+     };
+-    let now = proven(&instance, &manifest, ready.current.number).map_err(guarded)?;
+-    let before = proven(&instance, &manifest, previous.number).map_err(guarded)?;
++    let now = proven(instance, &manifest, ready.current.number).map_err(guarded)?;
++    let before = proven(instance, &manifest, previous.number).map_err(guarded)?;
+     // The lock keeps every engine from starting them after this.
+     if let Some(number) = if_unstarted {
+         if ready.current.number != number {
+@@ -1610,14 +2100,11 @@ pub fn revert(instance: &Path, boot: &Boot, check: Check, if_unstarted: Option<u
+     if found.vbmeta != previous.vbmeta {
+         return Err(another_release());
+     }
+-    let manifest = clear(&instance, manifest)?;
+     // Verifying takes a while, and a restore can come in that time. Right
+-    // before the manifest gives a folder up, what that rests on is looked at
+-    // once more: for an unasked going back that nothing ran from the disks,
+-    // and for every one that both names still lead to the folders open here.
+-    let waiting = ready.clone();
+-    let still_unused = || unused(&now, &waiting);
+-    if if_unstarted.is_some() && !still_unused() {
++    // before anything changes, what the decision rests on is looked at once
++    // more: for an unasked going back that nothing ran from the disks, and
++    // for every one that both names still lead to the folders open here.
++    if if_unstarted.is_some() && !unused(&now, &ready) {
+         return Err(not_unused("Android may have run from these disks. Ask before going back".into()));
+     }
+     for (number, folder) in [(ready.current.number, &now), (previous.number, &before)] {
+@@ -1625,19 +2112,21 @@ pub fn revert(instance: &Path, boot: &Boot, check: Check, if_unstarted: Option<u
+             return Err(guarded(replaced(number)));
+         }
+     }
+-    let dropping = Some(ready.current.number);
+-    let ready = Some(Ready { current: previous, waiting: None, ..ready });
+-    let manifest = Manifest { dropping, ready, ..manifest };
+-    manifest.save(&instance)?;
++    // From here on it goes ahead. The folder that goes gets its ticket, and
++    // the manifest says with it whether the going back was asked for: the
++    // gate looks again for a mark that Android ran, now and after any crash.
++    let manifest = clear(instance, manifest)?;
++    let ticket = new_ticket()?;
++    issue(&now, instance, &ticket)?;
++    let (dropping, unused) = (Some(ready.current.number), if_unstarted.map(|_| ready.current.number));
++    let mut manifest = Manifest { dropping, unused, ready: Some(Ready { current: previous, waiting: None, ..ready.clone() }), ..manifest };
++    manifest.tickets.insert(ready.current.number, ticket);
++    manifest.save(instance)?;
+     // It is done. The next start clears up otherwise.
+-    // And before each thing that goes, that no mark has come: by then the
+-    // folder is no longer whole, so that is all there is to look at.
+-    let unmarked = || matches!(now.found(STARTED), Ok(None));
+-    let guard: Option<&dyn Fn() -> bool> = if if_unstarted.is_some() { Some(&unmarked) } else { None };
+-    if let Err(e) = clear_while(&instance, manifest, guard) {
++    if let Err(e) = clear(instance, manifest) {
+         eprintln!("[vmm] the new disks are still there: {e}");
+     }
+-    changed(instance, lock)
++    Ok(())
+ }
+ 
+ fn another_release() -> Problem {
+@@ -1767,8 +2256,8 @@ fn checked_as(instance: &Folder, taking: bool) -> Result<Manifest, Problem> {
+         Look::Damaged("no-manifest") => refused("damaged", "instance.manifest is missing. Put it back, or restore the whole folder"),
+         Look::Damaged("manifest") => refused("damaged", "instance.manifest is unreadable. Restore the whole folder"),
+         Look::Damaged("disks") => refused("damaged", "a disk is missing or has another size. Restore the whole folder"),
+-        Look::Damaged("leftover-disks") => refused("leftover", "a disks folder that this instance gave up is still there, and is not the one it made. It was not removed. Look at what is in it and move it out of the instance"),
+-        Look::Damaged("replaced-disks") => refused("replaced", "this instance's folders are not the ones on its record: it was copied, restored or put together by hand. Nothing was removed. `avo-vmm adopt` takes it as it is"),
++        Look::Leftover(number) => Err(Problem::Refused("leftover", format!("disks-{number} is still there. This instance gave that folder up, and nothing shows any more that what is in it may go. It was not removed. Look at what is in it and move it out of the instance"))),
++        Look::Replaced(_) => refused("replaced", "this instance's folders are not the ones on its record: it was copied, restored or put together by hand. Nothing was removed. `avo-vmm adopt` takes it as it is"),
+         Look::Damaged(_) => refused("damaged", "there are disks that instance.manifest does not know. Restore the whole folder"),
+     }
+ }
+@@ -1787,84 +2276,30 @@ fn same_boot_state(manifest: &Manifest, is: &Boot) -> Result<(), Problem> {
+     Err(Problem::BootState(format!("its disks were made {how}. Start it with the engine and image it was made with, or make a new instance")))
+ }
+ 
+-/// Removes the folders that `manifest` gives up, and then says so. Not before
+-/// that manifest is on the disk for good: it may have come by a rename whose
+-/// sync failed, and then a power cut can still bring the one from before
+-/// back, which needs these folders.
+-///
+-/// Each is opened by its name, through no link, and has to be the folder that
+-/// the engine recorded before anything in it goes. It is emptied through that
+-/// open folder, and its name goes last, by a call that takes nothing but an
+-/// empty folder. What has the name and is something else stays as it is, and
+-/// stays in the manifest, so that `state` can say so.
++/// Has the gate remove the folders that `manifest` gives up, and then says
++/// so. Not before that manifest is on the disk for good: it may have come by
++/// a rename whose sync failed, and then a power cut can still bring the one
++/// from before back, which needs these folders. What the gate leaves stays in
++/// the manifest, so that `state` can say so.
+ fn clear(instance: &Folder, manifest: Manifest) -> io::Result<Manifest> {
+-    clear_while(instance, manifest, None)
+-}
+-
+-/// `guard` is what else the caller decided by. It has to hold right before
+-/// each thing that goes.
+-fn clear_while(instance: &Folder, manifest: Manifest, guard: Option<&dyn Fn() -> bool>) -> io::Result<Manifest> {
+-    if manifest.making.is_none() && manifest.dropping.is_none() {
++    // Whoever calls this goes through: what unfinished copies are left go too.
++    tidy(instance)?;
++    if manifest.making.is_empty() && manifest.dropping.is_none() {
+         return Ok(manifest);
+     }
+     instance.sync()?;
+-    // What a removal rests on, looked at right before each thing that goes:
+-    // the releases that stay are where the record says, and whatever else
+-    // the caller decided by still holds, such as that nothing ran from the
+-    // disks. If a release that stays is not there, nothing goes. The other
+-    // one may be the last copy of somebody's data.
+-    let stays = || -> io::Result<()> {
+-        for release in manifest.ready.iter().flat_map(Ready::releases) {
+-            if proven(instance, &manifest, release.number).is_err() {
+-                return Err(io::Error::other(format!("disks-{} is not where the record says. Nothing was removed", release.number)));
+-            }
+-        }
+-        Ok(())
+-    };
+     let mut left = manifest.clone();
+-    for (number, recorded, making) in manifest.going() {
+-        let name = disks(number);
+-        match going(instance, number, recorded, making)? {
+-            Going::Gone => {}
+-            // It stays as it is, and so does the manifest: `state` says so
+-            // from now on, and nothing starts until somebody has looked.
+-            Going::Other => return Err(io::Error::other(format!("{name} is not the folder that this instance gave up. It was not removed"))),
+-            // Nobody can say whose this folder is. It goes only by a call
+-            // that takes nothing but an empty folder, and is never emptied.
+-            Going::Unrecorded(_) => {
+-                #[cfg(test)]
+-                if let Some(arrives) = tests::UNRECORDED.take() {
+-                    arrives();
+-                }
+-                step();
+-                stays()?;
+-                instance.remove_empty(&name)?;
+-            }
+-            Going::Ours(folder) => {
+-                eprintln!("[vmm] removing {name}");
+-                for entry in folder.names()? {
+-                    step();
+-                    stays()?;
+-                    if guard.is_some_and(|holds| !holds()) {
+-                        // Somebody's data after all. The folder goes off the
+-                        // record, so that no later start takes it for given up.
+-                        left.inodes.remove(&number);
+-                        left.write(instance)?;
+-                        return Err(io::Error::other(format!("{name} may hold data that Android wrote. It was not removed")));
+-                    }
+-                    // Still that folder, right before each thing that goes.
+-                    if recorded.is_some_and(|inode| folder.inode().ok() != Some(inode)) {
+-                        return Err(io::Error::other(format!("{name} is another folder than it was")));
+-                    }
+-                    folder.remove(&entry)?;
+-                }
+-                step();
+-                stays()?;
+-                instance.remove_folder(&name, &folder)?;
+-            }
++    for (number, _, making) in manifest.going() {
++        if let Gone::Left(why) = gate(instance, number)? {
++            return Err(io::Error::other(format!("{why}. It was not removed")));
++        }
++        if making {
++            left.making.remove(&number);
++        } else {
++            (left.dropping, left.unused) = (None, None);
+         }
+-        if making { left.making = None } else { left.dropping = None }
+         left.inodes.remove(&number);
++        left.tickets.remove(&number);
+     }
+     step();
+     instance.sync()?;
+@@ -1872,20 +2307,62 @@ fn clear_while(instance: &Folder, manifest: Manifest, guard: Option<&dyn Fn() ->
+     Ok(left)
+ }
+ 
++/// Takes back what a command did that did not get through: the gate removes
++/// the folder `number`, which it made, and the manifest is again, byte for
++/// byte, what it was before. So a command that is refused leaves nothing
++/// behind, also not a number that is used up or a newer layout, and takes
++/// nothing with it: what an earlier command left is still there, and still
++/// listed. If the folder does not go, the manifest keeps listing it.
++fn undo(instance: &Folder, number: u32, before: &Option<Vec<u8>>) {
++    if instance.sync().is_err() || !matches!(gate(instance, number), Ok(Gone::Removed)) {
++        return;
++    }
++    step();
++    let written = match before {
++        None => instance.remove(MANIFEST),
++        Some(text) => write_manifest(instance, text),
++    };
++    if written.is_ok() {
++        let _ = instance.sync();
++    }
++}
++
++/// The number of the next folder: the first after the last whose name for a
++/// folder that is being made is free. A folder can be under such a name that
++/// no manifest names any more, when somebody put an older manifest back.
++/// It is not this run's, so it stays, and its number is not used.
++fn free_number(instance: &Folder, manifest: &Manifest) -> io::Result<u32> {
++    let next = |number: u32| number.checked_add(1).ok_or_else(|| io::Error::other("no numbers for disks are left"));
++    let mut number = next(manifest.last)?;
++    while instance.found(unnamed(number))?.is_some() {
++        number = next(number)?;
++    }
++    Ok(number)
++}
++
+ /// Makes a folder with `images`, and with the data disks that `data` puts
+ /// there. The manifest names it before it is there, as one to remove, and
+ /// records which folder it is as soon as it is made. Whoever calls this turns
+ /// it into a release.
+ fn build<T>(instance: &Folder, images: &Images, manifest: &mut Manifest, data: impl FnOnce(&Folder) -> Result<T, Problem>) -> Result<(u32, Folder, T), Problem> {
+-    let number = manifest.last.checked_add(1).ok_or_else(|| io::Error::other("no numbers for disks are left"))?;
+-    *manifest = Manifest { old: false, last: number, folder: Some(instance.inode()?), making: Some(number), ..manifest.clone() };
++    let number = free_number(instance, manifest)?;
++    // The ticket is in the manifest before the folder is there. The folder
++    // goes on record while it is empty, gets its ticket then, and its name
++    // last. So whatever ends this run, the gate finds both sides of what was
++    // made, and takes nothing for it that is not the folder on record.
++    let ticket = new_ticket()?;
++    *manifest = Manifest { old: false, last: number, folder: Some(instance.inode()?), ..manifest.clone() };
++    manifest.making.insert(number);
++    manifest.tickets.insert(number, ticket.clone());
+     manifest.write(instance)?;
+     step();
+     // A name that something else took meanwhile is an error, and what has it
+-    // is not this engine's: nothing on record says so.
+-    let folder = instance.make(disks(number))?;
+-    manifest.inodes.insert(number, folder.inode()?);
+-    manifest.write(instance)?;
++    // is not this engine's: it has no ticket.
++    let folder = instance.make_as(&unnamed(number), disks(number).as_ref(), |folder| {
++        manifest.inodes.insert(number, folder.inode()?);
++        manifest.write(instance)?;
++        issue(folder, instance, &ticket)
++    })?;
+     for name in IMAGES {
+         eprintln!("[vmm] preparing {name}");
+         copy(images, &folder, name)?;
+@@ -1920,8 +2397,14 @@ fn make(instance: &Folder, images: &Images, request: &Request, manifest: &mut Ma
+     let found = (request.check)(&folder, &Indexes::new())?;
+     let current = Release { number, label: request.label.into(), vbmeta: found.vbmeta, facts: found.facts };
+     let ready = Ready { current, waiting: None, boot: request.boot.clone(), sizes, rollback: found.rollback };
+-    *manifest = Manifest { making: None, ready: Some(ready), ..manifest.clone() };
+-    Ok(manifest.write(instance)?)
++    // In memory only once it is on the disk: until then the folder is one
++    // that the manifest gives up, for whoever has to take it back.
++    let mut made = Manifest { ready: Some(ready), ..manifest.clone() };
++    made.making.remove(&number);
++    made.tickets.remove(&number);
++    made.write(instance)?;
++    *manifest = made;
++    Ok(())
+ }
+ 
+ /// Copies an image, which may be a sparse one, and gives its size.
+diff --git a/engine/hvf/vmm/src/instance/tests.rs b/engine/hvf/vmm/src/instance/tests.rs
+index 3e4c1d720c55af9032801f3a9f823dc6e6f2513a..e9c64098a89af722754032f1907cce9b24190499 100644
+--- a/engine/hvf/vmm/src/instance/tests.rs
++++ b/engine/hvf/vmm/src/instance/tests.rs
+@@ -75,11 +75,30 @@ fn on_record(instance: &Path, numbers: &[u32]) -> String {
+ /// own: what the engine writes when it makes them.
+ fn recorded(instance: &Path, manifest: Manifest) -> Manifest {
+     let inode = |path: &Path| fs::metadata(path).ok().map(|found| found.ino());
+-    let named = manifest.making.into_iter().chain(manifest.dropping).chain(manifest.ready.iter().flat_map(Ready::releases).map(|release| release.number));
++    let named = manifest.making.clone().into_iter().chain(manifest.dropping).chain(manifest.ready.iter().flat_map(Ready::releases).map(|release| release.number));
+     let inodes = named.filter_map(|number| Some((number, inode(&folder(instance, number))?))).collect();
+     Manifest { folder: inode(instance), inodes, ..manifest }
+ }
+ 
++/// Gives each folder that `manifest` gives up its ticket, as the engine does
++/// before it publishes such a manifest.
++fn with_tickets(instance: &Path, mut manifest: Manifest) -> Manifest {
++    for number in manifest.making.clone().into_iter().chain(manifest.dropping) {
++        let ticket = new_ticket().unwrap();
++        issue(&release(&opened(instance), number).unwrap().unwrap(), &opened(instance), &ticket).unwrap();
++        manifest.tickets.insert(number, ticket);
++    }
++    manifest
++}
++
++/// A start up to where Android would run: every check of it, and then what a
++/// start changes once nothing can refuse it any more.
++fn started(request: &Request) -> Result<Instance, Problem> {
++    let instance = prepare(request)?;
++    instance.ahead()?;
++    Ok(instance)
++}
++
+ /// A folder as the engine has it.
+ fn opened(path: &Path) -> Folder {
+     Folder::open(path).unwrap()
+@@ -136,7 +155,7 @@ impl Place {
+ 
+     /// A start, up to where Android runs.
+     fn start(&self) -> PathBuf {
+-        let instance = prepare(&self.request()).unwrap();
++        let instance = started(&self.request()).unwrap();
+         instance.begin(Indexes::new()).unwrap();
+         folder(&self.instance, instance.number())
+     }
+@@ -146,7 +165,7 @@ impl Place {
+     }
+ 
+     fn word(&self) -> &'static str {
+-        match prepare(&self.request()) {
++        match started(&self.request()) {
+             Err(Problem::Refused(word, _)) => word,
+             other => panic!("{:?}", other.err()),
+         }
+@@ -160,25 +179,38 @@ impl Place {
+         fs::read_to_string(self.instance.join(MANIFEST)).unwrap()
+     }
+ 
+-    /// Every name in the instance, with what the file holds.
+-    fn everything(&self) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+-        fn list(folder: &Path, all: &mut BTreeMap<PathBuf, Option<Vec<u8>>>) {
++    /// Every name in the instance, with its size and what the file holds. A
++    /// large file is a disk, and is read only if `whole`: otherwise the time
++    /// of its last change stands for what it holds.
++    fn tree(&self, whole: bool) -> BTreeMap<PathBuf, (u64, Result<Vec<u8>, i128>)> {
++        fn list(folder: &Path, whole: bool, all: &mut BTreeMap<PathBuf, (u64, Result<Vec<u8>, i128>)>) {
+             for entry in fs::read_dir(folder).unwrap() {
+                 let path = entry.unwrap().path();
+                 let found = fs::symlink_metadata(&path).unwrap();
+                 if found.is_dir() {
+-                    list(&path, all);
++                    list(&path, whole, all);
+                 }
+-                // The blank disks are large, and nothing but zeros.
+-                let small = found.is_file() && found.len() < 1 << 20;
+-                all.insert(path.clone(), small.then(|| fs::read(&path).unwrap()));
++                let read = found.is_file() && (whole || found.len() < 1 << 20);
++                let changed = i128::from(found.mtime()) * 1_000_000_000 + i128::from(found.mtime_nsec());
++                // A folder is what is in it, and that is listed.
++                let holds = if read { Ok(fs::read(&path).unwrap()) } else { Err(if found.is_file() { changed } else { 0 }) };
++                all.insert(path.clone(), (found.len(), holds));
+             }
+         }
+         let mut all = BTreeMap::new();
+-        list(&self.instance, &mut all);
++        list(&self.instance, whole, &mut all);
+         all
+     }
+ 
++    fn everything(&self) -> BTreeMap<PathBuf, (u64, Result<Vec<u8>, i128>)> {
++        self.tree(false)
++    }
++
++    /// The same, with every byte of every disk.
++    fn every_byte(&self) -> BTreeMap<PathBuf, (u64, Result<Vec<u8>, i128>)> {
++        self.tree(true)
++    }
++
+     /// `state` and a start both refuse, and nothing changes.
+     fn is_refused(&self, state: &str, word: &str) {
+         let before = self.everything();
+@@ -245,7 +277,7 @@ fn a_first_start_makes_the_instance_and_later_ones_find_it() {
+     fs::write(disks.join("userdata.img"), [7; 4096]).unwrap();
+     fs::remove_dir_all(&place.images).unwrap();
+     let before = place.everything();
+-    let again = prepare(&Request {
++    let again = started(&Request {
+         data_size: Some(1 << 30),
+         label: "other",
+         ..place.request()
+@@ -282,7 +314,7 @@ fn new_files_are_private_whatever_the_images_are() {
+     let raw = fs::read(place.images.join("vbmeta.img")).unwrap();
+     sparse.extend_from_slice(&raw);
+     fs::write(place.images.join("vbmeta.img"), sparse).unwrap();
+-    let instance = prepare(&Request {
++    let instance = started(&Request {
+         data_size: Some(1 << 30),
+         ..place.request()
+     })
+@@ -347,7 +379,7 @@ fn a_crash_at_any_moment_leaves_no_instance_or_a_whole_one() {
+         }
+         cut += 1;
+     }
+-    assert_eq!(cut, 28, "every file, folder, rename and sync");
++    assert_eq!(cut, 31, "every file, folder, rename and sync, and the ticket: written, handed over, and spent");
+ }
+ 
+ #[test]
+@@ -362,7 +394,7 @@ fn a_lost_or_older_manifest_costs_no_data() {
+         // says apart from that is what tells one from the next.
+         let said = |text: &Option<String>| {
+             let lines = text.iter().flat_map(|text| text.lines()).filter(|line| !line.starts_with("folder ") && !line.starts_with("end "));
+-            lines.map(|line| if line.starts_with("inode ") { "inode" } else { line }).collect::<Vec<_>>().join(" ")
++            lines.map(|line| line.split(' ').next().filter(|word| ["inode", "ticket"].contains(word)).unwrap_or(line)).collect::<Vec<_>>().join(" ")
+         };
+         if history.last().map(said) != Some(said(&text)) {
+             history.push(text);
+@@ -383,13 +415,19 @@ fn a_lost_or_older_manifest_costs_no_data() {
+     fs::remove_file(place.instance.join(MANIFEST)).unwrap();
+     place.is_refused("state=damaged reason=no-manifest", "damaged");
+     for making in [1, 2] {
+-        place.set_manifest(history[making].as_ref().unwrap());
++        // As another instance's manifest, which is what it is, and as this
++        // instance's own from that moment.
++        let older = history[making].as_ref().unwrap();
++        place.set_manifest(older);
++        place.is_refused("state=damaged reason=replaced-disks", "replaced");
++        let own = Manifest { folder: fs::metadata(&place.instance).ok().map(|found| found.ino()), ..Manifest::parse(older).unwrap().unwrap() };
++        place.set_manifest(own.text());
+         place.is_refused("state=damaged reason=unknown-disks", "damaged");
+     }
+     // This one is of another instance's folders, as after a restore. Nobody
+     // takes the disks as they are, unless somebody asks for that.
+     place.set_manifest(history[3].as_ref().unwrap());
+-    place.is_refused("state=damaged reason=replaced-disks", "replaced");
++    place.is_refused("state=damaged reason=replaced-disks current=1", "replaced");
+     assert!(adopt(&place.instance, &Boot::Orange, &unsigned).ok().unwrap().starts_with("state=confirmed"));
+     assert!(place.state().starts_with("state=confirmed"));
+     assert_eq!(
+@@ -421,26 +459,41 @@ fn a_folder_goes_only_if_the_manifest_gives_it_up() {
+     }
+     fs::write(disks(1).join(STARTED), b"").unwrap();
+     let current = Release { number: 3, ..ready.current.clone() };
+-    let manifest = Manifest { last: 3, making: Some(2), dropping: Some(1), ready: Some(Ready { current, ..ready }), ..Manifest::default() };
++    let manifest = Manifest { last: 3, making: [2].into(), dropping: Some(1), ready: Some(Ready { current, ..ready }), ..Manifest::default() };
+     let manifest = recorded(&place.instance, manifest);
+     place.set_manifest(Manifest { dropping: None, inodes: [2, 3].map(|number| (number, manifest.inodes[&number])).into(), ..manifest.clone() }.text());
+     place.is_refused("state=damaged reason=unknown-disks", "damaged");
+-    // Nor do folders go that are not on record as the ones given up. They
+-    // stay, and nothing starts until somebody has looked at them.
+-    place.set_manifest(Manifest { inodes: [(3, manifest.inodes[&3])].into(), ..manifest.clone() }.text());
+-    place.is_refused("state=damaged reason=leftover-disks", "leftover");
++    // Nor do folders go without the evidence on both sides. They stay, and
++    // nothing starts until somebody has looked at them. Without a ticket:
++    place.set_manifest(manifest.text());
++    place.is_refused("state=damaged reason=leftover-disks leftover=disks-2", "leftover");
++    let manifest = with_tickets(&place.instance, manifest);
++    // With one, and not on record as the folder that it is.
++    place.set_manifest(Manifest { inodes: [2, 3].map(|number| (number, manifest.inodes[&number])).into(), ..manifest.clone() }.text());
++    place.is_refused("state=damaged reason=leftover-disks leftover=disks-1", "leftover");
++    // With the ticket of another time, with one that is spent, or with one
++    // that is not whole.
++    for other in [format!("{}\n", "0".repeat(32)), String::new(), manifest.tickets[&1].clone()] {
++        let ticket = disks(1).join(TICKET);
++        let right = fs::read(&ticket).unwrap();
++        fs::write(&ticket, other).unwrap();
++        place.set_manifest(manifest.text());
++        place.is_refused("state=damaged reason=leftover-disks leftover=disks-1", "leftover");
++        fs::write(&ticket, right).unwrap();
++    }
++    // Nor does a ticket do alone: a copy of the folder has the same one.
+     place.set_manifest(Manifest { inodes: [1, 3].map(|number| (number, manifest.inodes[&number])).into(), ..manifest.clone() }.text());
+-    place.is_refused("state=damaged reason=leftover-disks", "leftover");
++    place.is_refused("state=damaged reason=leftover-disks leftover=disks-2", "leftover");
+     // Disks that ran may go when they are meant to, however often that is cut
+     // off.
+     place.set_manifest(manifest.text());
+     for at in 0..9 {
+         assert!(place.state().starts_with("state=confirmed current=3 "), "{at}: {}", place.state());
+-        let _ = crash(at, || prepare(&place.request()));
++        let _ = crash(at, || started(&place.request()));
+     }
+     assert_eq!(place.start(), disks(3));
+     assert_eq!(numbers(&opened(&place.instance)).unwrap(), [3]);
+-    assert_eq!(place.manifest(), Manifest { making: None, dropping: None, inodes: [(3, manifest.inodes[&3])].into(), ..manifest }.text());
++    assert_eq!(place.manifest(), Manifest { making: [].into(), dropping: None, inodes: [(3, manifest.inodes[&3])].into(), tickets: BTreeMap::new(), ..manifest }.text());
+ }
+ 
+ #[test]
+@@ -560,7 +613,7 @@ fn an_instance_from_an_earlier_engine_is_left_alone() {
+ fn an_instance_stays_in_its_boot_state() {
+     let place = Place::new("boot");
+     let green = |key: &str| Boot::Green(key.repeat(64));
+-    let problem = |boot: Boot| match prepare(&Request {
++    let problem = |boot: Boot| match started(&Request {
+         boot,
+         ..place.request()
+     }) {
+@@ -609,7 +662,7 @@ fn an_instance_stays_in_its_boot_state() {
+         "a".repeat(64)
+     );
+     assert_eq!(place.state(), state);
+-    assert!(prepare(&Request {
++    assert!(started(&Request {
+         boot: green("a"),
+         ..place.request()
+     })
+@@ -621,7 +674,7 @@ fn an_instance_stays_in_its_boot_state() {
+ #[test]
+ fn one_engine_at_a_time() {
+     let place = Place::new("busy");
+-    let lock = prepare(&place.request()).unwrap();
++    let lock = started(&place.request()).unwrap();
+     assert_eq!(place.word(), "busy");
+     // `state` asks nobody.
+     assert!(place.state().starts_with("state=confirmed"));
+@@ -642,7 +695,7 @@ fn a_child_on_its_way_does_not_keep_the_instance() {
+         }
+     });
+     while !children.is_finished() {
+-        drop(prepare(&place.request()).expect("whoever had it is gone"));
++        drop(started(&place.request()).expect("whoever had it is gone"));
+     }
+     children.join().unwrap();
+ }
+@@ -653,32 +706,27 @@ fn a_first_start_that_fails_leaves_nothing_in_the_way() {
+     let away = place.root.join("away");
+     for name in ["vbmeta_system.img", "userdata.img"] {
+         fs::rename(place.images.join(name), &away).unwrap();
+-        let Err(Problem::Io(e)) = prepare(&place.request()) else {
++        let Err(Problem::Io(e)) = started(&place.request()) else {
+             panic!("{name}")
+         };
+         assert!(e.to_string().contains(name), "{e}");
+-        assert_eq!(
+-            (
+-                place.state().as_str(),
+-                numbers(&opened(&place.instance)).unwrap().len()
+-            ),
+-            ("state=none clone=yes", 0)
+-        );
++        // A start that is refused leaves nothing: no folder, and no instance.
++        assert_eq!((place.state().as_str(), place.instance.exists()), ("state=none clone=yes", false));
+         fs::rename(&away, place.images.join(name)).unwrap();
+     }
+     fs::write(place.images.join("vbmeta.img"), [1; 4096]).unwrap();
+     assert!(
+-        matches!(prepare(&place.request()), Err(Problem::Io(_))),
++        matches!(started(&place.request()), Err(Problem::Io(_))),
+         "Android could not start from it"
+     );
+-    assert_eq!(place.state(), "state=none clone=yes");
++    assert_eq!((place.state().as_str(), place.instance.exists()), ("state=none clone=yes", false));
+     let mut vbmeta = b"AVB0".to_vec();
+     vbmeta.resize(4096, 0);
+     fs::write(place.images.join("vbmeta.img"), vbmeta).unwrap();
+     assert_eq!(
+         place.start(),
+-        place.instance.join("disks-4"),
+-        "a number is used once"
++        place.instance.join("disks-1"),
++        "what was refused used up no number either"
+     );
+ }
+ 
+@@ -694,7 +742,7 @@ fn state_only_looks() {
+     assert_eq!(place.everything(), before);
+     fs::set_permissions(&place.instance, fs::Permissions::from_mode(0o755)).unwrap();
+     assert!(state(&place.instance).is_err(), "others can open it");
+-    assert!(matches!(prepare(&place.request()), Err(Problem::Io(_))));
++    assert!(matches!(started(&place.request()), Err(Problem::Io(_))));
+ }
+ 
+ #[test]
+@@ -728,22 +776,9 @@ fn state_is_right_while_an_engine_works() {
+                 make(&instance, &images, &place.request(), &mut manifest).unwrap();
+                 // And away again, as disks that are given up.
+                 let current = manifest.ready.as_ref().unwrap().current.number;
+-                Manifest {
+-                    dropping: Some(current),
+-                    ready: None,
+-                    ..manifest.clone()
+-                }
+-                .write(&opened(&place.instance))
+-                .unwrap();
+-                clear(
+-                    &opened(&place.instance),
+-                    Manifest {
+-                        dropping: Some(current),
+-                        ready: None,
+-                        ..manifest
+-                    },
+-                )
+-                .unwrap();
++                let given_up = with_tickets(&place.instance, Manifest { dropping: Some(current), ready: None, ..manifest });
++                given_up.write(&opened(&place.instance)).unwrap();
++                clear(&opened(&place.instance), given_up).unwrap();
+             }
+         });
+         let mut seen = std::collections::BTreeSet::new();
+diff --git a/engine/hvf/vmm/src/instance/tests/updates.rs b/engine/hvf/vmm/src/instance/tests/updates.rs
+index 51be42461a0ce67ea6f748752e25e0fa1e11a7a8..9ef26035099bc3769b1b9b42ee4af22395ffc635 100644
+--- a/engine/hvf/vmm/src/instance/tests/updates.rs
++++ b/engine/hvf/vmm/src/instance/tests/updates.rs
+@@ -53,8 +53,9 @@ impl Place {
+         place
+     }
+ 
++    /// A start whose checks are through, before Android runs.
+     fn hold(&self) -> Instance {
+-        prepare(&Request { boot: green(), check: &check, ..self.request() }).unwrap()
++        started(&Request { boot: green(), check: &check, ..self.request() }).unwrap()
+     }
+ 
+     /// A start, up to where Android runs.
+@@ -459,10 +460,10 @@ fn a_crash_at_any_moment_leaves_one_release_with_its_own_data() {
+     let back: Step = |place| place.revert().unwrap();
+     let base = Place::installed("cuts");
+     for (name, before, step, changes) in [
+-        ("update", &[][..], new, 26),
++        ("update", &[][..], new, 28),
+         ("first start", &[new], run, 6),
+-        ("confirm", &[new, run], confirm, 27),
+-        ("go back", &[new, run], back, 23),
++        ("confirm", &[new, run], confirm, 30),
++        ("go back", &[new, run], back, 26),
+     ] {
+         let from = copied(&base, "cuts-from");
+         before.iter().for_each(|step| step(&from));
+@@ -499,7 +500,7 @@ fn an_older_manifest_never_costs_data_that_android_wrote() {
+     let mut history = vec![place.manifest()];
+     place.update_to(&SECOND).unwrap();
+     // What it said while the new folder was being made.
+-    let making = Manifest { last: 2, making: Some(2), ..Manifest::parse(&history[0]).unwrap().unwrap() };
++    let making = Manifest { last: 2, making: [2].into(), ..Manifest::parse(&history[0]).unwrap().unwrap() };
+     history.extend([making.text(), place.manifest()]);
+     drop(place.run("written by 2"));
+     history.push(place.manifest());
+@@ -530,7 +531,7 @@ impl Place {
+         let before = self.everything();
+         assert_eq!(self.state(), format!("state=damaged reason={reason}"));
+         let request = Request { boot: green(), check: &check, ..self.request() };
+-        assert!(matches!(prepare(&request), Err(Problem::Refused("damaged", _))));
++        assert!(matches!(started(&request), Err(Problem::Refused("damaged", _))));
+         assert_eq!(word(self.update_to(&SECOND)), "damaged");
+         assert_eq!(word(self.revert()), "damaged");
+         assert_eq!(self.everything(), before);
+@@ -614,7 +615,7 @@ fn a_replaced_lock_file_lets_no_second_engine_in() {
+     let first = place.hold();
+     // A restore of the folder puts another vm.lock in its place.
+     fs::remove_file(place.instance.join("vm.lock")).unwrap();
+-    assert_eq!(word(prepare(&Request { boot: green(), check: &check, ..place.request() }).map(drop)), "busy");
++    assert_eq!(word(started(&Request { boot: green(), check: &check, ..place.request() }).map(drop)), "busy");
+     assert_eq!(word(place.update_to(&SECOND)), "busy");
+     drop(first);
+     drop(place.hold());
+@@ -702,7 +703,7 @@ fn the_last_number_is_the_last() {
+     private(&place.instance);
+     place.set_manifest(with_sum(&format!("emulatte-instance 1\nstate new\nlast {}\n", u32::MAX)));
+     assert_eq!(place.state(), "state=none clone=yes");
+-    assert!(matches!(prepare(&place.request()), Err(Problem::Io(_))));
++    assert!(matches!(started(&place.request()), Err(Problem::Io(_))));
+     assert_eq!(place.folders(), [0u32; 0]);
+ }
+ 
+@@ -803,7 +804,7 @@ fn a_damaged_manifest_costs_nothing() {
+             "state=new-layout" => newer += 1,
+             other => panic!("round {round}: {other}\n{}", String::from_utf8_lossy(&text)),
+         }
+-        let start = prepare(&Request { boot: green(), check: &check, ..place.request() });
++        let start = started(&Request { boot: green(), check: &check, ..place.request() });
+         assert!(matches!(start, Err(Problem::Refused("damaged" | "new-layout", _))), "round {round}");
+         assert!(matches!(place.update_to(&SECOND), Err(Problem::Refused("damaged" | "new-layout", _))), "round {round}");
+         assert!(matches!(place.revert(), Err(Problem::Refused("damaged" | "new-layout", _))), "round {round}");
+@@ -836,7 +837,7 @@ fn the_parser_takes_its_own_text_and_nothing_else() {
+         let Ok(Some(manifest)) = Manifest::parse(&text) else { continue };
+         taken += 1;
+         assert_eq!(manifest.text(), text);
+-        let named: Vec<u32> = manifest.making.into_iter().chain(manifest.dropping).chain(manifest.ready.iter().flat_map(Ready::releases).map(|release| release.number)).collect();
++        let named: Vec<u32> = manifest.making.iter().copied().chain(manifest.dropping).chain(manifest.ready.iter().flat_map(Ready::releases).map(|release| release.number)).collect();
+         assert!(named.iter().all(|number| (1..=manifest.last).contains(number)), "{text}");
+         assert!((1..named.len()).all(|at| !named[..at].contains(&named[at])), "{text}");
+     }
+@@ -876,11 +877,17 @@ fn state_says_when_an_engine_holds_the_instance() {
+     assert!(!place.instance.exists());
+ }
+ 
+-/// Every name under `root`, with what its file holds or where its link leads.
++/// Every name under `root`, with what its file holds or where its link leads:
++/// what is somebody's in a release's folder. The engine's own ticket in it is
++/// not, and comes and goes with what the engine decides about the folder, so
++/// it is left out here. `Place::everything` leaves nothing out.
+ fn contents(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+     fn list(root: &Path, folder: &Path, all: &mut BTreeMap<PathBuf, Vec<u8>>) {
+         for entry in fs::read_dir(folder).unwrap() {
+             let path = entry.unwrap().path();
++            if folder == root && path.file_name() == Some(TICKET.as_ref()) {
++                continue;
++            }
+             let found = fs::symlink_metadata(&path).unwrap();
+             let holds = if found.is_dir() {
+                 list(root, &path, all);
+@@ -986,7 +993,7 @@ fn whatever_takes_the_folders_place_is_never_touched() {
+     let back = |place: &Place, ()| line(revert(&place.instance, &green(), &check, None), "state=confirmed current=1 ");
+     swapped("go back", &running, |_| (), back, "state=confirmed current=1 ", &[1]);
+     swapped("go back unasked", &waiting, |_| (), |place, ()| place.revert_unused(2).unwrap(), "state=confirmed current=1 ", &[1]);
+-    let first = |place: &Place, ()| drop(prepare(&Request { boot: green(), check: &check, ..place.request() }).unwrap());
++    let first = |place: &Place, ()| drop(started(&Request { boot: green(), check: &check, ..place.request() }).unwrap());
+     swapped("first start", &fresh, |place| _ = place.release(&FIRST), first, "state=confirmed current=1 ", &[1]);
+ }
+ 
+@@ -1020,7 +1027,7 @@ fn a_link_in_place_of_disks_is_never_followed() {
+     drop(base.run("written by 2"));
+     // The start may meet the link too. Then it is refused, and that is that.
+     let confirm: Work = |place| {
+-        let Ok(engine) = prepare(&Request { boot: green(), check: &check, ..place.request() }) else { return false };
++        let Ok(engine) = started(&Request { boot: green(), check: &check, ..place.request() }) else { return false };
+         engine.begin(Indexes::new()).is_ok() && engine.confirm(2, true).is_ok()
+     };
+     let back: Work = |place| place.revert().is_ok();
+@@ -1048,7 +1055,7 @@ fn a_link_in_place_of_disks_is_never_followed() {
+             assert_eq!(contents(&elsewhere), theirs, "{name} {at}: what the link leads to");
+             assert!(fs::symlink_metadata(&disks).unwrap().is_symlink(), "{name} {at}: the link stays too");
+             // Nor does the next start go through it, or `state`.
+-            let _ = prepare(&Request { boot: green(), check: &check, ..place.request() });
++            let _ = started(&Request { boot: green(), check: &check, ..place.request() });
+             let _ = place.state();
+             assert_eq!(contents(&elsewhere), theirs, "{name} {at}: after another start");
+         }
+@@ -1105,7 +1112,7 @@ fn nothing_goes_before_a_sync_has_worked() {
+     // one needs the old disks. So they stay, for this engine and the next.
+     assert_eq!((place.folders(), place.data(1)), (vec![1, 2], "written by 1".into()));
+     drop(instance);
+-    assert!(prepare(&Request { boot: green(), check: &check, ..place.request() }).is_err());
++    assert!(started(&Request { boot: green(), check: &check, ..place.request() }).is_err());
+     assert_eq!((place.folders(), place.data(1)), (vec![1, 2], "written by 1".into()));
+     SYNC_FAILS.set(false);
+     drop(place.hold());
+@@ -1146,7 +1153,7 @@ fn whatever_is_in_the_lock_files_place_the_folder_says_who_holds_it() {
+     let lock = place.instance.join("vm.lock");
+     let (instance, request) = (place.instance.clone(), move |instance: &Path, images: &Path| {
+         let (instance, images) = (instance.to_path_buf(), images.to_path_buf());
+-        promptly(move || prepare(&Request { instance: &instance, images: &images, data_size: None, label: "first", boot: green(), check: &check }).map(drop))
++        promptly(move || started(&Request { instance: &instance, images: &images, data_size: None, label: "first", boot: green(), check: &check }).map(drop))
+     });
+     let says = move || promptly({
+         let instance = instance.clone();
+@@ -1327,7 +1334,7 @@ fn a_confirm_gives_up_only_the_folders_it_opened() {
+         drop(engine);
+         // Nor does anybody else take such an instance for a good one.
+         assert_ne!(place.says("state"), "confirmed", "{name}: {}", place.state());
+-        assert!(prepare(&Request { boot: green(), check: &check, ..place.request() }).is_err(), "{name}");
++        assert!(started(&Request { boot: green(), check: &check, ..place.request() }).is_err(), "{name}");
+         assert!(place.revert().is_err() && place.revert_unused(2).is_err(), "{name}");
+         assert_eq!(contents(&place.root), before, "{name}: nor by a start or a going back");
+     }
+@@ -1351,9 +1358,9 @@ fn only_the_folder_on_record_is_given_up() {
+     let place = copied(&base, "record-back");
+     drop(place.hold());
+     let theirs = replace(&place, 2);
+-    assert_eq!(place.state(), "state=damaged reason=replaced-disks");
++    assert_eq!(place.state(), "state=damaged reason=replaced-disks current=2 previous=1");
+     assert_eq!((word(place.revert()), word(place.revert_unused(2))), ("replaced", "not-unused"));
+-    assert_eq!(word(prepare(&Request { boot: green(), check: &check, ..place.request() }).map(drop)), "replaced");
++    assert_eq!(word(started(&Request { boot: green(), check: &check, ..place.request() }).map(drop)), "replaced");
+     assert_eq!(word(place.update_to(&SECOND)), "replaced");
+     assert_eq!(contents(&folder(&place.instance, 2)), theirs);
+     // In the middle of one, right before each change that it makes. What it
+@@ -1393,7 +1400,7 @@ fn only_the_folder_on_record_is_given_up() {
+             }
+             if let Some(theirs) = held.take() {
+                 assert_eq!(contents(&folder(&place.instance, 2)), theirs, "{unused} {at}: what took the folder's place");
+-                let _ = prepare(&Request { boot: green(), check: &check, ..place.request() });
++                let _ = started(&Request { boot: green(), check: &check, ..place.request() });
+                 assert_eq!(contents(&folder(&place.instance, 2)), theirs, "{unused} {at}: after another start");
+             }
+         }
+@@ -1409,8 +1416,8 @@ fn only_the_folder_on_record_is_given_up() {
+     let theirs = replace(&place, 1);
+     // The folder stays, and nothing starts or changes until somebody has
+     // looked at it.
+-    assert_eq!(place.state(), "state=damaged reason=leftover-disks");
+-    assert_eq!(word(prepare(&Request { boot: green(), check: &check, ..place.request() }).map(drop)), "leftover");
++    assert_eq!(place.state(), "state=damaged reason=leftover-disks leftover=disks-1");
++    assert_eq!(word(started(&Request { boot: green(), check: &check, ..place.request() }).map(drop)), "leftover");
+     assert_eq!((word(place.update_to(&SECOND)), word(place.revert())), ("leftover", "leftover"));
+     assert_eq!(contents(&folder(&place.instance, 1)), theirs);
+     // Somebody moves it away, and that is the end of it.
+@@ -1425,7 +1432,7 @@ fn only_the_folder_on_record_is_given_up() {
+ #[test]
+ fn a_folder_that_the_engine_did_not_make_stays() {
+     type Work = fn(&Place) -> bool;
+-    let first: Work = |place| prepare(&Request { boot: green(), check: &check, ..place.request() }).is_ok();
++    let first: Work = |place| started(&Request { boot: green(), check: &check, ..place.request() }).is_ok();
+     let update: Work = |place| place.update_to(&SECOND).is_ok();
+     let installed = Place::installed("made");
+     for (name, work, number) in [("first start", first, 1), ("update", update, 2)] {
+@@ -1452,10 +1459,10 @@ fn a_folder_that_the_engine_did_not_make_stays() {
+             let Some(theirs) = held.take() else { continue };
+             assert!(swapped && !done, "{name} {at}: the name was taken, so nothing is made");
+             assert_eq!(contents(&folder(&place.instance, number)), theirs, "{name} {at}");
+-            assert_eq!(place.state(), "state=damaged reason=leftover-disks", "{name} {at}");
++            assert_eq!(place.state(), format!("state=damaged reason=leftover-disks leftover=disks-{number}"), "{name} {at}");
+             // The next try leaves it too, and says why it goes no further.
+             assert!(!work(&place), "{name} {at}");
+-            assert_eq!(word(prepare(&Request { boot: green(), check: &check, ..place.request() }).map(drop)), "leftover", "{name} {at}");
++            assert_eq!(word(started(&Request { boot: green(), check: &check, ..place.request() }).map(drop)), "leftover", "{name} {at}");
+             assert_eq!(contents(&folder(&place.instance, number)), theirs, "{name} {at}: after another try");
+             // Somebody moves it out, and the instance is what it was.
+             fs::rename(folder(&place.instance, number), place.root.join("looked-at")).unwrap();
+@@ -1480,8 +1487,8 @@ fn an_instance_is_taken_as_it_is_only_when_somebody_asks() {
+     };
+     let refused = |place: &Place| {
+         let before = place.everything();
+-        assert_eq!(place.state(), "state=damaged reason=replaced-disks");
+-        assert_eq!(word(prepare(&Request { boot: green(), check: &check, ..place.request() }).map(drop)), "replaced");
++        assert_eq!(place.state(), "state=damaged reason=replaced-disks current=2 previous=1");
++        assert_eq!(word(started(&Request { boot: green(), check: &check, ..place.request() }).map(drop)), "replaced");
+         assert_eq!((word(place.update_to(&SECOND)), word(place.revert()), word(place.revert_unused(2))), ("replaced", "replaced", "not-unused"));
+         assert_eq!(place.everything(), before, "nothing is removed, emptied or written");
+     };
+@@ -1541,8 +1548,8 @@ fn an_instance_is_taken_as_it_is_only_when_somebody_asks() {
+     SYNC_FAILS.set(false);
+     drop(engine);
+     let restored = duplicate(&place, "layout-restored");
+-    assert_eq!(restored.state(), "state=damaged reason=replaced-disks");
+-    assert_eq!(adopt(&restored.instance, &green(), &check).unwrap(), "state=damaged reason=leftover-disks");
++    assert_eq!(restored.state(), "state=damaged reason=replaced-disks current=2");
++    assert_eq!(adopt(&restored.instance, &green(), &check).unwrap(), "state=damaged reason=leftover-disks leftover=disks-1");
+     assert_eq!((restored.folders(), restored.data(1)), (vec![1, 2], "written by 1".into()));
+ }
+ 
+@@ -1556,7 +1563,7 @@ fn a_path_names_a_folder_by_its_last_name_alone() {
+     for written in ["link", "link/", "link/.", "link//", "link/./"] {
+         let path = place.root.join(written);
+         assert!(Folder::open(&path).is_err() && state(&path).is_err(), "{written}");
+-        assert!(prepare(&Request { instance: &path, ..place.request() }).is_err(), "{written}");
++        assert!(started(&Request { instance: &path, ..place.request() }).is_err(), "{written}");
+     }
+     for written in ["instance", "instance/", "instance/.", "link/../instance"] {
+         assert!(state(&place.root.join(written)).unwrap().starts_with("state=confirmed "), "{written}");
+diff --git a/engine/hvf/vmm/src/instance/tests/updates/between.rs b/engine/hvf/vmm/src/instance/tests/updates/between.rs
+index d3e8e5b45ec2a081d4b659d1df673301b1a55a3a..17370fe713bfd523c9864006a8b299a44dd64008 100644
+--- a/engine/hvf/vmm/src/instance/tests/updates/between.rs
++++ b/engine/hvf/vmm/src/instance/tests/updates/between.rs
+@@ -31,7 +31,7 @@ fn partly_restored(name: &str, layout: u32) -> (Place, PathBuf, BTreeMap<PathBuf
+ fn confirmed_as_found(name: &str, layout: u32) {
+     let (place, restored, theirs) = partly_restored(name, layout);
+     let before = contents(&restored);
+-    let confirmed = match prepare(&Request { instance: &restored, boot: green(), check: &check, ..place.request() }) {
++    let confirmed = match started(&Request { instance: &restored, boot: green(), check: &check, ..place.request() }) {
+         Ok(engine) => engine.begin(check(engine.disks(), &Indexes::new()).unwrap().rollback).is_ok() && engine.confirm(2, true).is_ok(),
+         Err(_) => false,
+     };
+@@ -130,12 +130,12 @@ fn a_folder_on_nobodys_record_goes_only_while_it_is_empty() {
+     let place = Place::installed("unrecorded");
+     // As after a start that ended between naming a folder and making it.
+     let manifest = Manifest::parse(&place.manifest()).unwrap().unwrap();
+-    Manifest { last: 2, making: Some(2), ..manifest }.write(&opened(&place.instance)).unwrap();
++    Manifest { last: 2, making: [2].into(), ..manifest }.write(&opened(&place.instance)).unwrap();
+     let new = folder(&place.instance, 2);
+     private(&new);
+     let arrives = new.join("userdata.img");
+     UNRECORDED.set(Some(Box::new(move || fs::write(arrives, b"arrived").unwrap())));
+-    let _ = prepare(&Request { boot: green(), check: &check, ..place.request() });
++    let _ = started(&Request { boot: green(), check: &check, ..place.request() });
+     assert!(UNRECORDED.take().is_none(), "the engine came to the folder");
+     assert_eq!(fs::read(new.join("userdata.img")).ok(), Some(b"arrived".to_vec()));
+ }
+diff --git a/engine/hvf/vmm/src/instance/tests/updates/stale.rs b/engine/hvf/vmm/src/instance/tests/updates/stale.rs
+index fb2524a3b8e76c7c36219c799e20080df29b36d1..e20adf613147d9f0e300b44fc167f4c1a8bc5067 100644
+--- a/engine/hvf/vmm/src/instance/tests/updates/stale.rs
++++ b/engine/hvf/vmm/src/instance/tests/updates/stale.rs
+@@ -8,8 +8,8 @@ fn request(place: &Place) -> Request<'_> {
+ }
+ 
+ /// A restored instance beside `place`: its manifest as `text`, a copy of one
+-/// release, and the folder `moved` itself, which Android then writes to there.
+-fn used_elsewhere(place: &Place, text: &str, moved: u32) -> PathBuf {
++/// release, and the folder `moved` itself.
++fn restored_beside(place: &Place, text: &str, moved: u32) -> Place {
+     let restored = place.root.join("restored");
+     private(&restored);
+     fs::write(restored.join(MANIFEST), text).unwrap();
+@@ -20,10 +20,27 @@ fn used_elsewhere(place: &Place, text: &str, moved: u32) -> PathBuf {
+         fs::copy(entry.path(), folder(&restored, copied).join(entry.file_name())).unwrap();
+     }
+     fs::rename(folder(&place.instance, moved), folder(&restored, moved)).unwrap();
+-    adopt(&restored, &green(), &check).unwrap();
+-    fs::write(folder(&restored, moved).join("userdata.img"), format!("{:4096}", "written elsewhere")).unwrap();
+-    fs::rename(folder(&restored, moved), folder(&place.instance, moved)).unwrap();
+-    restored
++    Place { instance: restored, images: place.images.clone(), root: place.root.join("nothing") }
++}
++
++/// The same, taken as it is there. Android then writes to the folder `moved`,
++/// and somebody moves it back.
++fn used_elsewhere(place: &Place, text: &str, moved: u32) {
++    let restored = restored_beside(place, text, moved);
++    adopt(&restored.instance, &green(), &check).unwrap();
++    fs::write(folder(&restored.instance, moved).join("userdata.img"), format!("{:4096}", "written elsewhere")).unwrap();
++    fs::rename(folder(&restored.instance, moved), folder(&place.instance, moved)).unwrap();
++}
++
++/// An instance whose going back was cut off right after the manifest gave
++/// the new disks up, and that manifest from before.
++fn cut_off(name: &str) -> (Place, String) {
++    let place = Place::installed(name);
++    place.update_to(&SECOND).unwrap();
++    let waiting = place.manifest();
++    assert!(crash(5, || place.revert_unused(2)).is_none());
++    assert!(place.manifest().contains("dropping 2") && place.manifest().contains("ticket 2 "));
++    (place, waiting)
+ }
+ 
+ fn kept(place: &Place, number: u32) -> String {
+@@ -37,10 +54,10 @@ fn a_revert_that_was_cut_off_does_not_remove_what_was_written_since() {
+     place.update_to(&SECOND).unwrap();
+     let waiting = place.manifest();
+     // Cut off right after the manifest gave the new disks up.
+-    assert!(crash(4, || place.revert_unused(2)).is_none());
++    assert!(crash(5, || place.revert_unused(2)).is_none());
+     assert!(place.manifest().contains("dropping 2"));
+     used_elsewhere(&place, &waiting, 2);
+-    let _ = prepare(&request(&place));
++    let _ = started(&request(&place));
+     let _ = place.update_to(&SECOND);
+     assert_eq!(kept(&place, 2), "written elsewhere");
+ }
+@@ -52,11 +69,11 @@ fn a_confirm_that_was_cut_off_does_not_remove_what_was_written_since() {
+     place.update_to(&SECOND).unwrap();
+     let waiting = place.manifest();
+     let engine = place.begin();
+-    assert!(crash(4, || engine.confirm(2, true)).is_none());
++    assert!(crash(5, || engine.confirm(2, true)).is_none());
+     drop(engine);
+     assert!(place.manifest().contains("dropping 1"));
+     used_elsewhere(&place, &waiting, 1);
+-    let _ = prepare(&request(&place));
++    let _ = started(&request(&place));
+     let _ = place.update_to(&SECOND);
+     assert_eq!(kept(&place, 1), "written elsewhere");
+ }
+@@ -66,7 +83,7 @@ fn a_confirm_that_was_cut_off_does_not_remove_what_was_written_since() {
+ fn a_first_installation_that_was_cut_off_is_not_cleared_in_another_folder() {
+     let place = Place::new("stale-first");
+     place.release(&FIRST);
+-    assert!(crash(12, || prepare(&request(&place)).map(drop)).is_none());
++    assert!(crash(12, || started(&request(&place)).map(drop)).is_none());
+     let unfinished = contents(&folder(&place.instance, 1));
+     assert!(place.manifest().contains("making 1") && !unfinished.is_empty());
+     // Somebody moves what is there into a folder of another instance.
+@@ -75,7 +92,7 @@ fn a_first_installation_that_was_cut_off_is_not_cleared_in_another_folder() {
+     fs::write(other.instance.join(MANIFEST), place.manifest()).unwrap();
+     fs::rename(folder(&place.instance, 1), folder(&other.instance, 1)).unwrap();
+     let said = other.state();
+-    let started = prepare(&request(&other)).is_ok();
++    let started = started(&request(&other)).is_ok();
+     assert_eq!(
+         (said.starts_with("state=none"), started, folder(&other.instance, 1).is_dir() && contents(&folder(&other.instance, 1)) == unfinished, folder(&other.instance, 2).exists()),
+         (false, false, true, false),
+@@ -83,11 +100,12 @@ fn a_first_installation_that_was_cut_off_is_not_cleared_in_another_folder() {
+     );
+ }
+ 
+-/// What a refused command may not change: every name, with what it holds.
++/// What a refused command may not change: every name in the instance, with
++/// its size and every byte that it holds.
+ fn refused_and_unchanged(name: &str, place: &Place, refused: &dyn Fn() -> bool) {
+-    let before = (place.root.join("instance").exists(), if place.instance.exists() { place.everything() } else { BTreeMap::new() });
++    let before = (place.root.join("instance").exists(), if place.instance.exists() { place.every_byte() } else { BTreeMap::new() });
+     assert!(refused(), "{name}: not refused");
+-    let after = (place.root.join("instance").exists(), if place.instance.exists() { place.everything() } else { BTreeMap::new() });
++    let after = (place.root.join("instance").exists(), if place.instance.exists() { place.every_byte() } else { BTreeMap::new() });
+     assert!(before == after, "{name}: a refusal changed the instance");
+ }
+ 
+@@ -126,8 +144,11 @@ fn a_command_that_is_refused_changes_nothing() {
+                 matches!(update(&Update { instance: &place.instance, images, label: "second", boot: other_key.clone(), check: &check }), Err(Problem::BootState(_)))
+             });
+             refused_and_unchanged(&why("a start with another key"), &place, &|| {
+-                matches!(prepare(&Request { boot: other_key.clone(), check: &check, ..place.request() }), Err(Problem::BootState(_)))
++                matches!(started(&Request { boot: other_key.clone(), check: &check, ..place.request() }), Err(Problem::BootState(_)))
+             });
++            // The images of a start are verified after the instance is taken. A
++            // start that ends there has changed nothing either.
++            refused_and_unchanged(&why("a start that ends before it goes ahead"), &place, &|| prepare(&request(&place)).is_ok());
+             refused_and_unchanged(&why("an adoption with another key"), &place, &|| matches!(adopt(&place.instance, &other_key, &check), Err(Problem::BootState(_))));
+             refused_and_unchanged(&why("an update that is not signed for this instance"), &place, &|| {
+                 let refuses: Check = &|_, _| Err(Problem::NotVerified("vbmeta".into(), "signature", "not ours".into()));
+@@ -143,7 +164,7 @@ fn a_command_that_is_refused_changes_nothing() {
+     refused_and_unchanged("used disks", &place, &|| word(place.revert_unused(2)) == "not-unused");
+     refused_and_unchanged("another number", &place, &|| word(place.revert_unused(1)) == "not-unused");
+     let engine = place.hold();
+-    refused_and_unchanged("a start of a held instance", &place, &|| word(prepare(&request(&place)).map(drop)) == "busy");
++    refused_and_unchanged("a start of a held instance", &place, &|| word(started(&request(&place)).map(drop)) == "busy");
+     refused_and_unchanged("an update of a held instance", &place, &|| word(place.update_to(&SECOND)) == "busy");
+     refused_and_unchanged("a going back of a held instance", &place, &|| word(place.revert()) == "busy");
+     refused_and_unchanged("an adoption of a held instance", &place, &|| word(adopt(&place.instance, &green(), &check)) == "busy");
+@@ -153,9 +174,75 @@ fn a_command_that_is_refused_changes_nothing() {
+     place.release(&FIRST);
+     refused_and_unchanged("a first start with images that are not ours", &place, &|| {
+         let refuses: Check = &|_, _| Err(Problem::NotVerified("vbmeta".into(), "signature", "not ours".into()));
+-        word(prepare(&Request { boot: green(), check: refuses, ..place.request() }).map(drop)) == "signature"
++        word(started(&Request { boot: green(), check: refuses, ..place.request() }).map(drop)) == "signature"
+     });
+     refused_and_unchanged("an adoption of nothing", &place, &|| word(adopt(&place.instance, &green(), &check)) == "none");
++    // What a command that was cut off has left is not the next one's to
++    // remove, if that one is refused. A first start:
++    let refuses: Check = &|_, _| Err(Problem::NotVerified("vbmeta".into(), "signature", "not ours".into()));
++    assert!(crash(12, || started(&request(&place)).map(drop)).is_none());
++    assert!(place.manifest().contains("making 1") && folder(&place.instance, 1).join("boot.img").exists());
++    refused_and_unchanged("a first start after one that was cut off", &place, &|| word(started(&Request { boot: green(), check: refuses, ..place.request() }).map(drop)) == "signature");
++    drop(place.run("written by 2"));
++    assert_eq!((place.says("current"), place.folders()), ("2".into(), vec![2]), "the start that gets through clears up");
++    // An update:
++    let place = Place::installed("refused-left");
++    let before_first = Release { index: FIRST.index, facts: "17 2026-11-05 2026-11-05 2026-11-05" };
++    assert!(crash(12, || place.update_to(&SECOND)).is_none());
++    assert!(place.manifest().contains("making 2") && folder(&place.instance, 2).join("boot.img").exists());
++    refused_and_unchanged("an older update after one that was cut off", &place, &|| word(place.update_to(&before_first)) == "older");
++    refused_and_unchanged("a start that ends before it goes ahead, after an update that was cut off", &place, &|| prepare(&request(&place)).is_ok());
++    refused_and_unchanged("an unsigned update after one that was cut off", &place, &|| {
++        word(update(&Update { instance: &place.instance, images: place.release(&SECOND), label: "second", boot: green(), check: refuses })) == "signature"
++    });
++    place.update_to(&SECOND).unwrap();
++    assert_eq!((place.says("current"), place.folders()), ("3".into(), vec![1, 3]), "the update that gets through clears up");
++    // And a confirm that was cut off while the old disks went.
++    let engine = place.run("written by 3");
++    assert!(crash(9, || engine.confirm(3, true)).is_none());
++    drop(engine);
++    let left = fs::read_dir(folder(&place.instance, 1)).unwrap().count();
++    assert!(place.manifest().contains("dropping 1") && left > 1 && left < 12, "{left}");
++    refused_and_unchanged("an older update after a confirm that was cut off", &place, &|| word(place.update_to(&older)) == "older");
++    // Nor is the unfinished copy of a manifest or of a ticket that a command left.
++    assert!(crash(1, || place.update_to(&SECOND)).is_none());
++    assert!(place.instance.join(format!(".{MANIFEST}")).is_file());
++    refused_and_unchanged("an older update after a manifest that was not finished", &place, &|| word(place.update_to(&older)) == "older");
++    assert!(place.instance.join(format!(".{MANIFEST}")).is_file());
++    refused_and_unchanged("a start that ends before it goes ahead, after a confirm that was cut off", &place, &|| prepare(&request(&place)).is_ok());
++    drop(place.hold());
++    assert_eq!(place.folders(), vec![3]);
++    let left: Vec<_> = fs::read_dir(&place.instance).unwrap().map(|entry| entry.unwrap().file_name()).filter(|name| name.as_encoded_bytes().starts_with(b".")).collect();
++    assert!(left.is_empty(), "a start that goes through tidies up: {left:?}");
++}
++
++// A copy of a folder has the folder's ticket. It is another folder all the
++// same, at every moment of the one that is being made.
++#[test]
++fn a_copy_of_an_unfinished_folder_is_not_the_folder() {
++    for at in 0..40 {
++        let place = Place::new("copied-unfinished");
++        place.release(&FIRST);
++        if crash(at, || prepare(&request(&place)).map(drop)).is_some() {
++            assert!(at > 20, "{at}");
++            break;
++        }
++        let Some(name) = [disks(1), unnamed(1)].into_iter().find(|name| place.instance.join(name).is_dir()) else { continue };
++        let (made, copy) = (place.instance.join(&name), place.root.join("copy"));
++        private(&copy);
++        for entry in fs::read_dir(&made).unwrap() {
++            let entry = entry.unwrap();
++            fs::copy(entry.path(), copy.join(entry.file_name())).unwrap();
++        }
++        fs::rename(&made, place.root.join("made")).unwrap();
++        fs::rename(&copy, &made).unwrap();
++        let before = contents(&made);
++        let state = place.state();
++        // An empty folder is nobody's loss, and the engine may say nothing.
++        assert_eq!(state.starts_with("state=damaged"), fs::read_dir(&made).unwrap().count() > 0, "{at}: {state}");
++        let _ = started(&request(&place));
++        assert!(before.is_empty() || contents(&made) == before, "{at}: a start took something out of the copy");
++    }
+ }
+ 
+ // Finding 5
+@@ -163,7 +250,7 @@ fn a_command_that_is_refused_changes_nothing() {
+ fn an_adoption_during_a_first_installation_is_busy() {
+     let place = Place::new("adopt-first");
+     place.release(&FIRST);
+-    assert!(crash(12, || prepare(&request(&place)).map(drop)).is_none());
++    assert!(crash(12, || started(&request(&place)).map(drop)).is_none());
+     // The installation goes on: its engine holds the instance.
+     let installing = lock(&opened(&place.instance)).ok().unwrap();
+     assert_eq!(word(adopt(&place.instance, &green(), &check)), "busy");
+@@ -179,8 +266,105 @@ fn a_folder_that_moves_while_it_is_emptied_keeps_what_is_left() {
+     let (old, away) = (folder(&place.instance, 1), place.root.join("away"));
+     let all = contents(&old);
+     let moved = away.clone();
+-    // Right before the first file goes.
+-    let (_, reached) = meanwhile(4, move || fs::rename(old, moved).unwrap(), || engine.confirm(2, true).is_ok());
++    // Right before the first file goes: the manifest has given the folder up.
++    let manifest = place.instance.join(MANIFEST);
++    let moves = move || {
++        assert!(fs::read_to_string(manifest).unwrap().contains("dropping 1"));
++        fs::rename(old, moved).unwrap()
++    };
++    let (_, reached) = meanwhile(6, moves, || engine.confirm(2, true).is_ok());
+     assert!(reached);
+     assert_eq!(contents(&away), all, "what was in the folder when it moved");
+ }
++
++// A refusal changes nothing, and a ticket is a part of that.
++#[test]
++fn a_failed_adoption_invalidates_nothing() {
++    let (place, waiting) = cut_off("adopt-fails");
++    let restored = restored_beside(&place, &waiting, 2);
++    let before = restored.every_byte();
++    assert!(matches!(adopt(&restored.instance, &Boot::Green("b".repeat(64)), &check), Err(Problem::BootState(_))));
++    let vbmeta = folder(&restored.instance, 2).join("vbmeta.img");
++    let good = fs::read(&vbmeta).unwrap();
++    let mut other = good.clone();
++    other[200] ^= 1;
++    fs::write(&vbmeta, other).unwrap();
++    assert_eq!(word(adopt(&restored.instance, &green(), &check)), "hash");
++    fs::write(&vbmeta, good).unwrap();
++    let frp = folder(&restored.instance, 2).join("frp.img");
++    fs::rename(&frp, restored.instance.join("frp.img")).unwrap();
++    assert_eq!(word(adopt(&restored.instance, &green(), &check)), "damaged");
++    fs::rename(restored.instance.join("frp.img"), &frp).unwrap();
++    let refuses: Check = &|_, _| Err(Problem::NotVerified("vbmeta".into(), "signature", "not ours".into()));
++    assert_eq!(word(adopt(&restored.instance, &green(), refuses)), "signature");
++    assert!(restored.every_byte() == before, "a refused adoption changed the instance");
++    // The folder is as it was when its instance gave it up: back there, the
++    // going back that was cut off goes on.
++    fs::rename(folder(&restored.instance, 2), folder(&place.instance, 2)).unwrap();
++    drop(started(&request(&place)).ok().unwrap());
++    assert_eq!((place.says("state"), place.folders()), ("confirmed".into(), vec![1]));
++}
++
++// An adoption makes each ticket worth nothing before it puts the folder on
++// record. Cut off in between, it leaves a folder that nothing removes, and
++// that `state` names.
++#[test]
++fn an_adoption_that_cannot_publish_leaves_its_folders_safe() {
++    let (place, waiting) = cut_off("adopt-cut");
++    let restored = restored_beside(&place, &waiting, 2);
++    let all = contents(&folder(&restored.instance, 2));
++    assert!(crash(1, || adopt(&restored.instance, &green(), &check)).is_none());
++    assert_eq!(fs::read(folder(&restored.instance, 2).join(TICKET)).unwrap(), b"", "the ticket is spent");
++    // Where it is: not taken yet, and it says so. Nothing has gone.
++    assert_eq!(restored.manifest(), waiting);
++    assert_eq!(restored.state(), "state=damaged reason=replaced-disks current=2 previous=1");
++    assert_eq!(word(started(&request(&restored)).map(drop)), "replaced");
++    assert_eq!(contents(&folder(&restored.instance, 2)), all);
++    // Back in the instance that gave it up: it stays, and is named.
++    fs::rename(folder(&restored.instance, 2), folder(&place.instance, 2)).unwrap();
++    assert_eq!(place.state(), "state=damaged reason=leftover-disks leftover=disks-2");
++    assert_eq!((word(started(&request(&place)).map(drop)), word(place.update_to(&SECOND)), word(place.revert())), ("leftover", "leftover", "leftover"));
++    assert_eq!(contents(&folder(&place.instance, 2)), all);
++    // And the adoption can be asked for again.
++    fs::rename(folder(&place.instance, 2), folder(&restored.instance, 2)).unwrap();
++    let line = adopt(&restored.instance, &green(), &check).unwrap();
++    assert!(line.starts_with("state=pending attempts=0 started=no current=2 "), "{line}");
++}
++
++// Whatever else has a release's folder open takes nothing out of it.
++#[test]
++fn only_the_gate_takes_anything_out_of_a_releases_folder() {
++    let place = Place::installed("gate-only");
++    let disks = release(&opened(&place.instance), 1).unwrap().unwrap();
++    let before = place.every_byte();
++    assert!(disks.remove("userdata.img").is_err(), "removed");
++    assert!(disks.rename("userdata.img", "frp.img").is_err(), "renamed over another");
++    assert!(disks.fresh("userdata.img").is_err(), "emptied");
++    assert!(disks.put("userdata.img", b"").is_err(), "written over");
++    assert!(disks.hand("userdata.img", &opened(&place.instance)).is_err(), "moved out");
++    assert!(place.every_byte() == before);
++    // The rule is for a folder that is a release's by where it is, and not
++    // for whatever has such a name: an instance may be called anything.
++    let named = Place { instance: place.root.join("disks-7"), images: place.images.clone(), root: place.root.join("nothing") };
++    drop(started(&request(&named)).ok().unwrap());
++    assert!(named.state().starts_with("state=confirmed current=1 "), "{}", named.state());
++}
++
++// Somebody puts an older manifest back over an update that was cut off. The
++// folder that was being made is on no record then. It stays, and is in
++// nobody's way: the next update takes the number after it.
++#[test]
++fn a_folder_that_no_manifest_names_any_more_is_in_nobodys_way() {
++    let cut = (0..12).find_map(|at| {
++        let place = Place::installed("orphan");
++        let confirmed = place.manifest();
++        (crash(at, || place.update_to(&SECOND)).is_none() && place.instance.join(unnamed(2)).is_dir()).then_some((place, confirmed))
++    });
++    let (place, confirmed) = cut.expect("cut off before the folder had its name");
++    place.set_manifest(&confirmed);
++    let older = Release { index: FIRST.index, facts: "17 2026-11-05 2026-11-05 2026-11-05" };
++    refused_and_unchanged("an older update beside a folder on no record", &place, &|| word(place.update_to(&older)) == "older");
++    place.update_to(&SECOND).unwrap();
++    assert_eq!((place.says("current"), place.folders()), ("3".into(), vec![1, 3]));
++    assert!(place.instance.join(unnamed(2)).is_dir());
++}
