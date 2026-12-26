@@ -75,7 +75,7 @@ struct DataRemovalTests {
           try move($0)
           return nil
         }
-      } trash: { try move($0) } clear: { cleared.insert($0) }
+      } trash: { try move($0) } clear: { cleared.insert($0); return false }
       #expect(left.isEmpty)
       #expect(cleared == [PlayerPaths.identifier, id])
       for url in [app, store.directory(first.id), aside, removed[1], removed[2], removed[3]] {
@@ -109,7 +109,7 @@ struct DataRemovalTests {
       let plan = try paths.preview()
       try identify("org.example.other")
       let left = try plan.remove(android: true, removeInstance: { _, _, _ in },
-        trash: { _ in Issue.record("Moved a different app") }, clear: { _ in })
+        trash: { _ in Issue.record("Moved a different app") }, clear: { _ in false })
       #expect(left.contains { $0.contains(app.path) })
       for url in personal { #expect(files.fileExists(atPath: url.path)) }
       for url in removed { #expect(!files.fileExists(atPath: url.path)) }
@@ -125,7 +125,7 @@ struct DataRemovalTests {
       let plan = try paths.preview(saved: ["saved." + export.path, "saved." + photo.path])
       let left = try plan.remove(android: true, removeInstance: { _, _, _ in }, trash: {
         try files.moveItem(at: $0, to: paths.library.appending(component: "Trash"))
-      }, clear: { _ in })
+      }, clear: { _ in false })
       #expect(left.count == 2)
       #expect(try Data(contentsOf: export) == Data("keep".utf8))
       #expect(try Data(contentsOf: photo) == Data("keep".utf8))
@@ -140,11 +140,50 @@ struct DataRemovalTests {
       try write(image)
       try write(paths.placement(PlayerPaths.identifier))
       let left = try paths.preview().remove(android: false, removeInstance: { _, _, _ in Issue.record("removed") },
-        trash: { _ in Issue.record("trashed") }, clear: { _ in })
+        trash: { _ in Issue.record("trashed") }, clear: { _ in false })
       #expect(left.isEmpty)
       #expect(store.entries().first?.record == record)
       #expect(files.fileExists(atPath: image.path))
       #expect(!files.fileExists(atPath: paths.placement(PlayerPaths.identifier).path))
+    }
+  }
+
+  @Test(arguments: [true, false])
+  func remainingInstancesKeepTheirSharingChoices(remove: Bool) throws {
+    try home { paths, store, trash in
+      let first = try store.create(release: nil)
+      let second = try store.create(release: nil)
+      let suite = UUID().uuidString
+      let defaults = try #require(UserDefaults(suiteName: suite))
+      defer { defaults.removePersistentDomain(forName: suite) }
+      let guest = UUID()
+      let allowed = "accessibilitySharing.\(first.id).\(UUID())"
+      let denied = "accessibilitySharing.\(second.id).\(guest)"
+      let linked = "accessibilitySharing.attached.\(guest)"
+      let revision = UUID().uuidString
+      defaults.setPersistentDomain([
+        allowed: revision, denied: "denied", linked: "revoked", "unrelated": true,
+        "accessibilitySharing.\(UUID()).\(UUID())": "denied",
+        "accessibilitySharing.attached.\(UUID())": "denied",
+      ], forName: suite)
+      let file = PlayerData.Domain.preferences.url(PlayerPaths.identifier, in: paths.library)
+      try write(file)
+      let plan = try paths.preview()
+      let left = try plan.remove(android: remove) { entry, confirmed, manager in
+        try store.remove(entry, state: { InstanceState(kind: .none) }, confirmed: confirmed,
+          holding: manager, defaults: defaults) { url in
+          if entry.originalID == second.id { throw PlayerError("Trash unavailable") }
+          try files.moveItem(at: url, to: trash)
+          return trash
+        }
+      } trash: { _ in Issue.record("Unexpected move") } clear: { _ in
+        try plan.clearPreferences(suite, defaults: defaults, main: suite)
+      }
+      #expect(left.count == (remove ? 1 : 0))
+      #expect(files.fileExists(atPath: file.path))
+      var expected = [denied: "denied", linked: "revoked"]
+      if !remove { expected[allowed] = revision }
+      #expect(defaults.persistentDomain(forName: suite) as? [String: String] == expected)
     }
   }
 
@@ -176,7 +215,7 @@ struct DataRemovalTests {
       for android in [true, false] {
         #expect(throws: PlayerError.self) {
           try plan.remove(android: android, removeInstance: { _, _, _ in Issue.record("removed") },
-            trash: { _ in Issue.record("trashed") }, clear: { _ in Issue.record("cleared") })
+            trash: { _ in Issue.record("trashed") }, clear: { _ in Issue.record("cleared"); return false })
         }
       }
       #expect(store.entries().count == 2)
@@ -194,7 +233,7 @@ struct DataRemovalTests {
       try files.moveItem(at: paths.controls, to: outside)
       try files.createSymbolicLink(at: paths.controls, withDestinationURL: outside)
       let left = try plan.remove(android: true, removeInstance: { _, _, _ in throw PlayerError("busy") },
-        trash: { _ in }, clear: { _ in })
+        trash: { _ in }, clear: { _ in false })
       #expect(left.contains { $0.contains(store.directory(record.id).path) })
       #expect(left.contains { $0.contains(file.path) })
       #expect(files.fileExists(atPath: outside.appending(component: "com.test.json").path))
@@ -216,7 +255,7 @@ struct DataRemovalTests {
       for file in rewrites { try Data("updated".utf8).write(to: file, options: .atomic) }
       let (current, manager) = try plan.confirm { try paths.preview() }
       let left = try current.remove(android: false, holding: manager, removeInstance: { _, _, _ in },
-        trash: { _ in }, clear: { _ in })
+        trash: { _ in }, clear: { _ in false })
       #expect(left.isEmpty)
       for file in rewrites { #expect(!files.fileExists(atPath: file.path)) }
     }
@@ -259,7 +298,7 @@ struct DataRemovalTests {
       let current = try paths.preview(saved: marks)
       #expect(current.retainedMarks.isEmpty)
       #expect(current.items.contains { $0.url.path == paths.cache.path })
-      _ = try current.remove(android: false, removeInstance: { _, _, _ in }, trash: { _ in }, clear: { _ in })
+      _ = try current.remove(android: false, removeInstance: { _, _, _ in }, trash: { _ in }, clear: { _ in false })
       #expect(!files.fileExists(atPath: paths.cache.path))
     }
   }
@@ -326,7 +365,7 @@ struct DataRemovalTests {
           try store.checkRemoval(entry, state: state)
           return state
         }, removeInstance: { _, _, _ in Issue.record("Moved an instance") },
-          trash: { _ in Issue.record("Moved a layout") }, clear: { _ in Issue.record("Cleared settings") })
+          trash: { _ in Issue.record("Moved a layout") }, clear: { _ in Issue.record("Cleared settings"); return false })
         Issue.record("Did not offer to keep instances")
       } catch PlayerData.Removal.Review.keepInstances(let reason) {
         #expect(reason.contains("update is waiting"))
@@ -347,6 +386,8 @@ struct DataRemovalTests {
       let suite = UUID().uuidString
       let defaults = try #require(UserDefaults(suiteName: suite))
       defer { defaults.removePersistentDomain(forName: suite) }
+      let choice = "accessibilitySharing.\(record.id).\(UUID())"
+      defaults.set("denied", forKey: choice)
       let left = try plan.remove(android: true, removeInstance: { entry, confirmed, manager in
         try store.remove(entry, state: { InstanceState(kind: .none) }, confirmed: confirmed,
           holding: manager, defaults: defaults) { url in
@@ -354,7 +395,10 @@ struct DataRemovalTests {
           #expect(store.entries().first?.record?.settings.isEmpty == true)
           throw PlayerError("Trash unavailable")
         }
-      }, trash: { _ in Issue.record("Bypassed instance removal") }, clear: { _ in })
+      }, trash: { _ in Issue.record("Bypassed instance removal") }, clear: { _ in
+        try plan.clearPreferences(suite, defaults: defaults, main: suite)
+      })
+      #expect(defaults.string(forKey: choice) == "denied")
       #expect(left.contains { $0.contains("Trash unavailable") })
       #expect(store.entries().first?.record?.setting("localNetwork", as: Bool.self) == true)
     }
@@ -386,7 +430,7 @@ struct DataRemovalTests {
       let plan = try paths.preview()
       #expect(plan.problems.count == 2 && plan.items.isEmpty)
       let left = try plan.remove(android: true, removeInstance: { _, _, _ in Issue.record("Moved copy") },
-        trash: { _ in }, clear: { _ in })
+        trash: { _ in }, clear: { _ in false })
       #expect(left.count == 2)
       #expect(left.allSatisfy { $0.contains("folder name changed") && $0.contains("Android Runtime") })
       for name in try files.contentsOfDirectory(atPath: paths.instances.path) {
@@ -416,7 +460,7 @@ struct DataRemovalTests {
             try files.moveItem(at: url, to: trash)
             return trash
           }
-        }, trash: { _ in Issue.record("Bypassed instance removal") }, clear: { _ in })
+        }, trash: { _ in Issue.record("Bypassed instance removal") }, clear: { _ in false })
       }
       for consent in [[:], [folder: changed]] {
         do {

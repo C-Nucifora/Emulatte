@@ -98,20 +98,28 @@ extension PlayerData {
       return (current, manager)
     }
 
+    package var hasRemainingInstances: Bool { entries.contains { $0.stillPresent() } }
+
+    /// Return true when the preferences file must remain. Check the actual
+    /// folders after moving instances, while the library lock is still held.
     func clearPreferences(
       _ id: String, defaults: UserDefaults = .standard, main: String = PlayerPaths.identifier
-    ) throws {
-      if !retainedMarks.isEmpty && id == main {
-        let marks = (defaults.persistentDomain(forName: id) ?? [:]).filter {
-          retainedMarks.contains($0.key)
-        }
-        defaults.setPersistentDomain(marks, forName: id)
-      } else {
+    ) throws -> Bool {
+      var kept: [String: Any] = [:]
+      if id == main {
+        let remaining = Set(entries.filter { $0.stillPresent() }.map(\.originalID))
+        let keys = retainedMarks.union(AccessibilityConsent.retainedKeys(for: remaining, defaults: defaults))
+        kept = (defaults.persistentDomain(forName: id) ?? [:]).filter { keys.contains($0.key) }
+      }
+      if kept.isEmpty {
         defaults.removePersistentDomain(forName: id)
+      } else {
+        defaults.setPersistentDomain(kept, forName: id)
       }
       guard defaults.synchronize() else {
         throw PlayerError("macOS couldn’t clear these preferences.")
       }
+      return !kept.isEmpty
     }
 
     package func bytes(_ group: Group) -> Int64 {
@@ -123,7 +131,7 @@ extension PlayerData {
       android: Bool, holding lock: SessionLock? = nil, confirmed: [URL: InstanceState] = [:],
       checkInstance: (InstanceEntry) throws -> InstanceState = { _ in InstanceState(kind: .none) },
       removeInstance: (InstanceEntry, InstanceState?, SessionLock) throws -> Void,
-      trash: (URL) throws -> Void, clear: (String) throws -> Void, finish: Bool = true
+      trash: (URL) throws -> Void, clear: (String) throws -> Bool, finish: Bool = true
     ) throws -> [String] {
       let store = InstanceStore(support: paths.support)
       try paths.checkDirectories(paths.support)
@@ -209,8 +217,7 @@ extension PlayerData {
           if let info = try status(file), info.st_mode & S_IFMT != S_IFREG {
             throw PlayerError("Check the preferences file.")
           }
-          try clear(id)
-          if !retainedMarks.isEmpty && id == PlayerPaths.identifier { return }
+          if try clear(id) { return }
           if unlink(file.path) != 0 && errno != ENOENT { throw fileError() }
         }
       }

@@ -399,7 +399,8 @@ Turn on Open at Login so you can check that removal turns it off.
    Items & Extensions**, check that Emulatte is no longer set to open at login.
 5. Before reopening, inspect `defaults read org.local.emulatte` and
    `~/Library/Saved Application State/org.local.emulatte.savedState`.
-   Expect the save marks to remain. Record any old preferences or window
+   Expect the save marks and the remaining instances’ accessibility choices
+   to remain. Record any other old preferences or window
    state that came back. Run the loop again. Reopen, select the instance in
    **Android Runtime** and choose any custom engine, images or key again.
    Start it and check that its apps and camera and network choices remain.
