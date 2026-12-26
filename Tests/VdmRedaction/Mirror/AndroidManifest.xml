@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.local.emulatte.mirror">
+    <uses-permission android:name="android.permission.CAPTURE_VIDEO_OUTPUT" />
+    <application android:testOnly="true" android:debuggable="true" android:allowBackup="false" />
+    <instrumentation android:name=".Capture" android:targetPackage="org.local.emulatte.mirror" />
+</manifest>

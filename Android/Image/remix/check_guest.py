@@ -73,18 +73,35 @@ def sign_fixture(apk, output, name):
     packages.certificate(output)
 
 
+def build_mirror(output):
+    source = remix.ROOT / "Tests/VdmRedaction"
+    fixture = {"name": "Sensitive", "source": source / "Sensitive"}
+    sign_fixture(packages.build_unsigned(fixture), output / "Sensitive.apk", "sensitive")
+
+    # Only this test instrumentation needs the development platform signature.
+    Path("packages").mkdir(exist_ok=True)
+    helper = {"name": "Mirror", "source": source / "Mirror"}
+    packages.build_one(helper, packages.certificate("framework-res.apk"))
+    apk = Path("packages/Mirror.apk")
+    report = subprocess.check_output(["aapt2", "dump", "badging", apk], text=True)
+    if re.findall(r"uses-permission: name='([^']+)'", report) != ["android.permission.CAPTURE_VIDEO_OUTPUT"]:
+        raise ValueError("unexpected mirror permissions")
+    apk.replace(output / apk.name)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("work", help="private work directory outside the checkout")
     parser.add_argument("--cache-key", action="store_true")
     parser.add_argument("--probe", action="store_true", help="also test and sign the standalone probe")
     parser.add_argument("--redaction", action="store_true", help="also build the Gate 2 colour fixture")
+    parser.add_argument("--mirror", action="store_true", help="build the development mirror lab APKs")
     parser.add_argument("--vdm", action="store_true", help="also sign the development virtual window APK")
     args = parser.parse_args()
     guest = remix.arguments(["--guest-only", args.work])
     guest.vdm = args.vdm
     inputs, _, target = remix.pins(guest)
-    if not args.vdm:
+    if not args.vdm and not args.mirror:
         inputs = {name: pin for name, pin in inputs.items() if not name.startswith("keys/")}
     if args.cache_key:
         hashes = [digest for digest, _ in inputs.values()]
@@ -121,10 +138,13 @@ def main():
         if args.probe:
             with remix.step("Build and test the probe"):
                 build_probe(guest.work / "EmulatteProbe.apk")
-        if args.redaction:
+        if args.redaction or args.mirror:
             with remix.step("Build the virtual display redaction fixture"):
                 app = {"name": "VdmRedaction", "source": remix.ROOT / "Tests/VdmRedaction"}
                 sign_fixture(packages.build_unsigned(app), guest.work / "VdmRedaction.apk", "redaction")
+        if args.mirror:
+            with remix.step("Build the mirror lab helper and sensitive windows"):
+                build_mirror(guest.work)
 
 
 if __name__ == "__main__":

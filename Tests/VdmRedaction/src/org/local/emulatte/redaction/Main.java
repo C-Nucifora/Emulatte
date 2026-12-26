@@ -20,6 +20,7 @@ public final class Main extends Activity {
     private FrameLayout backdrop;
     private View panel;
     private int scene;
+    private String mirror;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -32,17 +33,41 @@ public final class Main extends Activity {
     public void onAttachedToWindow() {
         super.onAttachedToWindow();
         Display display = getDisplay();
-        if (display.getDisplayId() == Display.DEFAULT_DISPLAY
-                || (display.getFlags() & Display.FLAG_SECURE) != 0) {
+        mirror = getIntent().getStringExtra("mirror");
+        boolean secure = (display.getFlags() & Display.FLAG_SECURE) != 0;
+        if (display.getDisplayId() == Display.DEFAULT_DISPLAY || secure != (mirror != null)) {
             finish();
             return;
         }
-        drawScene();
+        if (mirror == null) {
+            drawScene();
+            return;
+        }
+        switch (mirror) {
+            case "control" -> scene = 0;
+            case "window" -> scene = 1;
+            case "child" -> scene = 4;
+            case "backdrop" -> backdrop.setBackgroundColor(Color.GREEN);
+            default -> throw new IllegalArgumentException(mirror);
+        }
+        if (!mirror.equals("backdrop")) drawScene();
+        // Keep the display changing even when the whole sensitive window is black.
+        View marker = new View(this) {
+            private boolean bright;
+
+            @Override
+            protected void onDraw(Canvas canvas) {
+                bright = !bright;
+                canvas.drawColor(bright ? Color.WHITE : Color.BLUE);
+                postInvalidateOnAnimation();
+            }
+        };
+        backdrop.addView(marker, new FrameLayout.LayoutParams(32, 32, Gravity.LEFT | Gravity.CENTER_VERTICAL));
     }
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
-        if (event.getKeyCode() != KeyEvent.KEYCODE_A) return super.dispatchKeyEvent(event);
+        if (mirror != null || event.getKeyCode() != KeyEvent.KEYCODE_A) return super.dispatchKeyEvent(event);
         if (event.getAction() == KeyEvent.ACTION_UP && scene < 5) {
             scene++;
             drawScene();
