@@ -374,9 +374,11 @@ struct InstanceStoreTests {
     }
   }
 
-  @Test func anEngineThatOutlivesTheAppStillProtectsItsFolder() throws {
+  @Test(arguments: [false, true])
+  func anEngineThatOutlivesTheAppStillProtectsItsFolder(setAside: Bool) throws {
     try withStore { store in
-      _ = try store.create(release: nil)
+      let record = try store.create(release: nil)
+      if setAside { _ = try store.setAside(store.directory(record.id)) }
       let entry = try #require(store.entries().first)
       let file = entry.folder.appending(path: "vm.lock")
       let engine = Process()
@@ -413,7 +415,7 @@ struct InstanceStoreTests {
         #expect(entry.stillPresent())
       }
       #expect(engine.terminationStatus == 0)
-      #expect(try store.setAside(entry.folder) != nil)
+      if !setAside { #expect(try store.setAside(entry.folder) != nil) }
     }
   }
 
