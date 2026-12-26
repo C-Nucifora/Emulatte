@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import time
 
+import observations as obs
 import updates
 from updates import check
 
@@ -50,8 +51,7 @@ def walk(driver, program, output, home, stack):
     running = {}
 
     def tool(*args):
-        return subprocess.check_output([driver, *map(str, args)], env=env, text=True,
-                                       timeout=30).strip()
+        return obs.invoke(driver, env, *args)
 
     def start(name, *args):
         process = subprocess.Popen([*map(str, args)], env=env, stdout=log, stderr=log)
@@ -68,15 +68,25 @@ def walk(driver, program, output, home, stack):
     def texts(name):
         return json.loads(tool("texts", running[name].pid))
 
+    def items():
+        return json.loads(tool("items", manager))
+
     def wait(description, test):
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
-            if result := test():
+            try:
+                result = test()
+            except obs.Unavailable:
+                result = None
+            if result:
                 print(description)
                 return result
             time.sleep(0.1)
         for name, process in running.items():
-            print(f"{name} at timeout", process.poll(), process.poll() is None and texts(name))
+            try:
+                print(f"{name} at timeout", process.poll(), process.poll() is None and texts(name))
+            except (obs.Unavailable, subprocess.SubprocessError) as error:
+                print(f"{name} at timeout is unreadable: {error}")
         raise TimeoutError(description)
 
     def starts():
@@ -109,15 +119,15 @@ def walk(driver, program, output, home, stack):
                     displayHeight=1280, refreshRate=60)
     manager = start("manager", program, "--wake", "-pauseAfterLastApp", "NO", "-runtimeConfiguration",
                     "<" + json.dumps(settings).encode().hex() + ">")
-    wait("Status item", lambda: tool("status", manager))
+    obs.observe(wait, "Status item", lambda: tool("status", manager), bool)
     wait("The launcher without an instance went to the Trash", lambda: not old.exists())
     tool("menu", manager, "Start Android")
     wait("The first instance runs", lambda: runs(first))
     wait("The first instance has launchers", lambda: info(first))
     check(info(first)["CFBundleName"] == "Plum", info(first))
     tool("menu", manager, "Stop Android")
-    wait("Android stopped", lambda: not session.exists()
-         and "Start Android" in json.loads(tool("items", manager)))
+    wait("Session ended", lambda: not session.exists())
+    obs.observe(wait, "Android stopped", items, lambda titles: "Start Android" in titles)
 
     # The first instance is still the selected one. The second has never listed
     # its apps here, so make the launcher that its first start would have made.
@@ -136,7 +146,8 @@ def walk(driver, program, output, home, stack):
     # One engine runs at a time, so the other launcher asks.
     launch("first", first)
     question = "Stop “\u2068Android 2\u2069” and open \u2068Plum\u2069?"
-    wait("The other instance's launcher asks first", lambda: question in texts("first"))
+    obs.observe(wait, "The other instance's launcher asks first", lambda: texts("first"),
+                lambda shown: question in shown)
     check(runs(second) and starts() == [first, second], "It stopped Android before the answer")
     tool("press", running["first"].pid, "Stop and Open")
     wait("Its own instance runs after that", lambda: runs(first))
@@ -151,8 +162,8 @@ def walk(driver, program, output, home, stack):
     shutil.rmtree(support / "Instances" / second)
     leftover = bundle(second)
     launch("removed", second)
-    wait("A removed instance's launcher says so",
-         lambda: any("was removed or set aside" in text for text in texts("removed")))
+    obs.observe(wait, "A removed instance's launcher says so", lambda: texts("removed"),
+                lambda shown: any("was removed or set aside" in text for text in shown))
     tool("press", running["removed"].pid, "Move to Trash")
     wait("It removed itself", lambda: not leftover.exists() and running["removed"].poll() is not None)
     check(bundle(first), "The other instance lost its launcher")
