@@ -114,11 +114,17 @@ struct InstanceStorageTests {
         done(InstanceStorage.measure(item, state: state))
       }
     }
+    let (deadline, release) = AsyncStream<Void>.makeStream()
+    defer { release.finish() }
+    reader.waitForDeadline = {
+      for await _ in deadline {}
+      try Task.checkCancellation()
+    }
+    let usage = try #require(InstanceStorage.measure(entry, state: nil))
     let request = Task { await reader.usage(entry, state: nil) }
     var iterator = scans.makeAsyncIterator()
     let finish = try #require(await iterator.next())
     let declined = await reader.usage(other, state: nil)
-    let usage = try #require(InstanceStorage.measure(entry, state: nil))
     finish(usage)
     try #require(declined == nil)
     #expect(await request.value == usage)

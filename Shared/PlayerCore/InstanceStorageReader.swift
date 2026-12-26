@@ -119,6 +119,11 @@ public final class InstanceStorageReader {
     measure(entry, request)
   }
 
+  // Tests can hold the deadline while a second request arrives.
+  var waitForDeadline: @MainActor () async throws -> Void = {
+    try await Task.sleep(for: .seconds(10))
+  }
+
   private func measure(_ entry: InstanceEntry, _ request: Request) {
     let id = entry.id
     if let scan = scans[id], scan.deadline == nil {
@@ -130,7 +135,7 @@ public final class InstanceStorageReader {
     let deadline = Task {
       // Normal scans take milliseconds. A blocked file system call can outlast
       // this wait, so only its completion releases the slot.
-      do { try await Task.sleep(for: .seconds(10)) } catch { return }
+      do { try await waitForDeadline() } catch { return }
       self.scans[id]?.deadline = nil
       if let next = self.waiting, next.entry.id == id {
         self.waiting = nil
