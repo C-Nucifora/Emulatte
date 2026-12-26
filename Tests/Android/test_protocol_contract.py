@@ -78,6 +78,12 @@ class SchemaTests(unittest.TestCase):
             self.assertEqual(op["lock"], "unlocked")
             self.assertEqual(set(op["codes"]), {"locked", "stale", "refused"})
 
+    def test_accessibility_status_reports_the_android_switch(self):
+        status = OPERATIONS["a11y.status"]
+        self.assertEqual(status["reply"], {"instance": "string", "revision": "string",
+                                          "revoked": "boolean", "enabled?": "boolean"})
+        self.assertEqual(status["codes"], ["unavailable"])
+
     def test_accessibility_truncation_is_optional_on_each_node(self):
         snapshot = OPERATIONS["a11y.watch"]["events"]["snapshot"]
         self.assertEqual(snapshot["truncated"], "boolean")

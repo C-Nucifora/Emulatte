@@ -311,7 +311,8 @@ class Android:
         package = req.get("package")
         if op == "a11y.status":
             return dict(instance=self.accessibility_instance, revision=self.accessibility_revision,
-                        revoked="revoked" in self.faults)
+                        revoked="revoked" in self.faults,
+                        enabled=bool(self.watchers.get("a11y.connect")))
         if op == "a11y.action":
             if not any(p.grant == req.get("grant") for p in self.watchers.get("a11y.connect", ())):
                 return error("Bridge off", "disabled")

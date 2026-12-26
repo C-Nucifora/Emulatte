@@ -91,12 +91,33 @@ final class A11ySession {
         });
     }
 
-    static void status(JSONObject reply) throws JSONException, RequestException {
+    static void status(Context context, JSONObject reply)
+            throws JSONException, RequestException {
         synchronized (LOCK) {
             if (sConsent == null) {
                 throw unavailable();
             }
-            reply.put("instance", sConsent.instance().toString())
+            boolean enabled;
+            try {
+                // getString returns null both for a missing entry and some provider failures.
+                Bundle result = context.getContentResolver().call(Settings.Secure.CONTENT_URI,
+                        Settings.CALL_METHOD_GET_SECURE, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+                        null);
+                if (result == null || !result.containsKey(Settings.Secure.VALUE)) {
+                    throw unavailable();
+                }
+                enabled = A11yServiceList.contains(result.getString(Settings.Secure.VALUE),
+                        context.getPackageName(), A11yBridge.class.getName());
+                A11yConsent observed = sConsent.status(enabled, sGrant != null);
+                if (observed != sConsent) {
+                    sGrant = null;
+                    save(context, observed);
+                }
+            } catch (RuntimeException failure) {
+                throw unavailable();
+            }
+            reply.put("enabled", enabled)
+                    .put("instance", sConsent.instance().toString())
                     .put("revision", sConsent.revision().toString())
                     .put("revoked", sConsent.revoked());
         }

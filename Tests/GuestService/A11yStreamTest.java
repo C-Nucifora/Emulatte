@@ -197,6 +197,17 @@ final class A11yStreamTest {
             equal(original, original.finish(false));
             equal(active, active.finish(true).begin(revision));
         });
+        test("status: distinguish idle and opening from a live Android removal", () -> {
+            A11yConsent first = A11yConsent.fresh();
+            equal(first, first.status(false, false));
+            A11yConsent active = first.begin(first.revision().toString());
+            equal(active, active.status(false, false)); // Not listed yet during enable.
+            equal(active, active.status(true, true));
+            A11yConsent revoked = active.status(false, true);
+            check(revoked.revoked() && !revoked.active() && refuses(revoked, first));
+            equal(revoked, revoked.status(true, false)); // A stale list cannot revive it.
+            equal(revoked, revoked.status(false, false));
+        });
         test("Settings removal blocks stale opens even if the event was lost", () -> {
             A11yConsent first = A11yConsent.fresh();
             String previous = first.revision().toString();
