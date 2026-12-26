@@ -1008,9 +1008,88 @@ struct AccessibilityTests {
     #expect(updated.targetElement === field)
     #expect(updated.customLabel == "Postal code, Not found")
     tree.apply(try snapshot(nodes(""), roots: [1, 3], seq: 3))
-    #expect(window.accessibilityCustomRotors().isEmpty)
+    #expect(window.accessibilityCustomRotors().map(\.type) == [.textField])
     #expect(window.rotor(rotor, resultFor: search) == nil)
-    #expect(tree.element(id: 3)?.accessibilityCustomRotors().count == 1)
+    #expect(tree.element(id: 3)?.accessibilityCustomRotors().map(\.type) == [.custom, .textField])
+  }
+
+  @Test func fieldRotorLeavesWebContentAndPasswordsOutAndNeverPresses() throws {
+    let tree = makeTree()
+    tree.send = { _ in Issue.record("A rotor jump sent an action") }
+    tree.apply(try snapshot("""
+      {"id":1,"role":"window","bounds":[0,0,80,100],"children":[2,4,5,6]},
+      {"id":2,"role":"web","bounds":[0,0,80,30],"children":[3,7]},
+      {"id":3,"role":"textField","bounds":[0,0,80,10],"children":[],"label":"Web field"},
+      {"id":4,"role":"textField","bounds":[0,30,80,40],"children":[],"password":true},
+      {"id":5,"role":"textArea","bounds":[0,40,80,60],"children":[],"hint":"Comment","actions":["click"]},
+      {"id":6,"role":"textField","bounds":[0,60,80,80],"children":[],"value":"Draft"},
+      {"id":7,"role":"link","bounds":[0,10,80,30],"children":[],"label":"Web link"}
+      """))
+    let window = try #require(tree.element(id: 1))
+    #expect(window.accessibilityCustomRotors().map(\.type) == [.textField])
+    let rotor = try #require(window.accessibilityCustomRotors().first)
+    let search = NSAccessibilityCustomRotor.SearchParameters()
+    search.searchDirection = .next
+    search.filterString = ""
+    let comment = try #require(window.rotor(rotor, resultFor: search))
+    #expect(comment.targetElement === tree.element(id: 5))
+    #expect(comment.customLabel == "Comment")
+    search.currentItem = comment
+    let unnamed = try #require(window.rotor(rotor, resultFor: search))
+    #expect(unnamed.targetElement === tree.element(id: 6))
+    #expect(unnamed.customLabel != nil && unnamed.customLabel != "Draft")
+    #expect(tree.focusedElement == nil)
+  }
+
+  @Test func linksRotorReusesTheLiveChildrenAndRejectsReplacedSpans() throws {
+    let tree = makeTree()
+    func nodes(_ name: String) -> String {
+      """
+      {"id":1,"role":"window","bounds":[0,0,80,80],"children":[2,3]},
+      {"id":2,"role":"link","bounds":[0,0,80,20],"children":[],"label":"About","actions":["click"]},
+      {"id":3,"role":"text","bounds":[0,20,80,40],"children":[],"value":"Read \(name) or terms",
+       "links":[{"start":5,"end":9,"action":1},{"start":13,"end":18,"action":2}],
+       "actions":[{"id":1,"label":"Open"},{"id":2,"label":"Terms"}]},
+      {"id":4,"role":"link","bounds":[0,0,80,20],"children":[],"label":"Elsewhere"}
+      """
+    }
+    var requests: [ElementAction] = []
+    tree.send = { requests.append($0) }
+    tree.apply(try snapshot(nodes("help"), roots: [1, 4]))
+    let window = try #require(tree.element(id: 1))
+    let paragraph = try #require(tree.element(id: 3))
+    let rotor = try #require(window.accessibilityCustomRotors().first)
+    #expect(rotor.type == .link)
+    let search = NSAccessibilityCustomRotor.SearchParameters()
+    search.searchDirection = .next
+    search.filterString = ""
+    let about = try #require(window.rotor(rotor, resultFor: search))
+    #expect(about.targetElement === tree.element(id: 2))
+    search.currentItem = about
+    let help = try #require(window.rotor(rotor, resultFor: search))
+    let link = try #require(help.targetElement as? InlineLink)
+    #expect(link === paragraph.state.links.first)
+    #expect(help.customLabel == "help")
+    search.currentItem = help
+    let terms = try #require(window.rotor(rotor, resultFor: search))
+    #expect(terms.targetElement === paragraph.state.links.last)
+    #expect(terms.customLabel == "terms")
+    search.currentItem = terms
+    #expect(window.rotor(rotor, resultFor: search) == nil)
+    #expect(requests.isEmpty)
+    #expect(link.accessibilityPerformPress())
+    #expect(requests.first?.action == .custom(id: 1, label: "Open"))
+
+    tree.apply(try snapshot(nodes("more"), roots: [1, 4], seq: 2))
+    search.currentItem = help
+    #expect(window.rotor(rotor, resultFor: search) == nil)
+    #expect(!link.accessibilityPerformPress())
+    search.currentItem = nil
+    search.filterString = "mor"
+    let replacement = try #require(window.rotor(rotor, resultFor: search))
+    #expect(replacement.targetElement === paragraph.state.links.first)
+    tree.clear()
+    #expect(window.rotor(rotor, resultFor: search) == nil)
   }
 
   @Test func readsTheContainerTitleWhenAnUnnamedGroupChanges() throws {

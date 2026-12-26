@@ -409,8 +409,75 @@ struct GuestAccessibilityNodeTests {
     navigation.append(try node(#""role":"textField","password":true,"error":"Invalid password""#))
     navigation.append(try node(#""role":"textArea","error":"  ""#, id: 2))
     navigation.append(try node(#""role":"textField","help":"Required""#, id: 3))
-    #expect(navigation.isEmpty && !navigation.hasFormErrors)
+    #expect(!navigation.hasFormErrors)
     #expect(navigation.search(.formError, from: nil, backwards: false, filter: "") == nil)
+  }
+
+  @Test func nativeFieldSearchUsesNamesAndHintsWithoutSearchingTypedValues() throws {
+    var navigation = GuestAccessibilityNavigation()
+    navigation.append(try node(#""role":"textField","label":"Email","value":"draft""#))
+    navigation.append(try node(#""role":"textField","label":"Secret","password":true"#, id: 2))
+    navigation.append(try node(#""role":"textField","label":"Web""#, id: 3), inWebArea: true)
+    navigation.append(try node(
+      #""role":"textArea","label":" ","hint":"Résumé","truncated":true"#, id: 4))
+    navigation.append(try node(#""role":"textField","value":"Private""#, id: 5))
+    #expect(navigation.hasTextFields && !navigation.hasLinks)
+    #expect(navigation.search(.textField, from: nil, backwards: false, filter: "")?.label == "Email")
+    #expect(navigation.search(.textField, from: 1, backwards: false, filter: "")?.label
+      == "Résumé. Some content was omitted.")
+    #expect(navigation.search(.textField, from: 5, backwards: true, filter: "RÉ")?.id == 4)
+    let unnamed = try #require(navigation.search(.textField, from: nil, backwards: true, filter: ""))
+    #expect(unnamed.id == 5 && unnamed.label == nil)
+    for filter in ["Private", "draft", "Secret", "Web"] {
+      #expect(navigation.search(.textField, from: nil, backwards: false, filter: filter) == nil)
+    }
+  }
+
+  @Test func linksFollowTheControlsAndVisibleSpanChildrenInBothDirections() throws {
+    var navigation = GuestAccessibilityNavigation()
+    let text = try node("""
+      "role":"text","value":"Go home or back",
+      "links":[{"start":11,"end":15,"action":2},{"start":3,"end":7,"action":1}],
+      "actions":[{"id":1,"label":"home"},{"id":2,"label":"back"}]
+      """)
+    navigation.append(text)
+    navigation.append(try node(#""role":"link","label":"First""#, id: 2))
+    navigation.appendInlineLinks(of: text, links: GuestAccessibilityActions(text).links)
+    navigation.append(try node(#""role":"link","label":"Web""#, id: 3), inWebArea: true)
+    navigation.append(try node(#""role":"link","value":"Last","truncated":true"#, id: 4))
+    #expect(navigation.hasLinks && !navigation.hasTextFields)
+    func link(_ id: Int?, _ index: Int? = nil, backwards: Bool = false, filter: String = "")
+      -> GuestAccessibilityNavigation.Item?
+    {
+      navigation.search(.link, from: id, inlineIndex: index, backwards: backwards, filter: filter)
+    }
+    #expect(link(nil)?.label == "First")
+    #expect(link(1)?.label == "First")
+    #expect(link(2)?.inlineIndex == 0)
+    #expect(link(1, 0)?.label == "back")
+    #expect(link(1, 1)?.label == "Last. Some content was omitted.")
+    #expect(link(4) == nil)
+    #expect(link(4, backwards: true)?.inlineIndex == 1)
+    #expect(link(1, 1, backwards: true)?.label == "home")
+    #expect(link(1, 0, backwards: true)?.id == 2)
+    #expect(link(2, backwards: true) == nil)
+    #expect(link(nil, filter: "BACK")?.inlineIndex == 1)
+    #expect(link(99) == nil)
+    #expect(link(1, 2) == nil)
+  }
+
+  @Test func inlineSearchDoesNotPromoteEnteredTextOrMenuOnlyLinks() throws {
+    var navigation = GuestAccessibilityNavigation()
+    for (index, role) in ["textField", "textArea", "text"].enumerated() {
+      let end = role == "text" ? 4 : 3
+      let item = try node("""
+        "role":"\(role)","value":"text","links":[{"start":0,"end":\(end),"action":1}],
+        "actions":[{"id":1,"label":"action"}]
+        """, id: index + 1)
+      navigation.append(item)
+      navigation.appendInlineLinks(of: item, links: GuestAccessibilityActions(item).links)
+    }
+    #expect(!navigation.hasLinks)
   }
 
   @Test func warnsInHeadingAndLandmarkRotorsWithoutChangingTheSourceStrings() throws {

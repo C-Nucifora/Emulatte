@@ -98,6 +98,19 @@ final class ElementState {
     if table == nil { table = TableLayout() }
     table?.update(self)
   }
+
+  // The mirror has removed cycles and the snapshot bounds the depth.
+  func collectNavigation(
+    into items: inout GuestAccessibilityNavigation, depth: Int, inWebArea: Bool
+  ) {
+    guard let node else { return }
+    let web = inWebArea || node.role == .web
+    items.append(node, depth: depth, inWebArea: web)
+    for child in children {
+      child.state.collectNavigation(into: &items, depth: depth + 1, inWebArea: web)
+    }
+    if !web { items.appendInlineLinks(of: node, links: presentation.links) }
+  }
 }
 
 // AppKit expects non-Sendable results such as views. Unwrap on the same
@@ -165,6 +178,12 @@ final class AndroidElement: NSAccessibilityElement, NSAccessibilityElementProtoc
       if navigation.hasFormErrors {
         rotors.append(NSAccessibilityCustomRotor(label: Self.formErrorsLabel, itemSearchDelegate: owner))
       }
+      if navigation.hasTextFields {
+        rotors.append(NSAccessibilityCustomRotor(rotorType: .textField, itemSearchDelegate: owner))
+      }
+      if navigation.hasLinks {
+        rotors.append(NSAccessibilityCustomRotor(rotorType: .link, itemSearchDelegate: owner))
+      }
       return rotors
     }
   }
@@ -178,20 +197,44 @@ final class AndroidElement: NSAccessibilityElement, NSAccessibilityElementProtoc
     switch rotor.type {
     case .heading: kind = .heading
     case .landmark: kind = .landmark
+    case .textField: kind = .textField
+    case .link: kind = .link
     case .custom where rotor.label == Self.formErrorsLabel: kind = .formError
     default: return nil
     }
-    let current = (parameters.currentItem?.targetElement as? AndroidElement)?.state
-    if parameters.currentItem != nil && current == nil { return nil }
+    let previous = parameters.currentItem?.targetElement
+    let element = (previous as? AndroidElement)?.state
+    let link = (previous as? InlineLink)?.target
+    if parameters.currentItem != nil && element == nil && link == nil { return nil }
     let backwards = parameters.searchDirection == .previous
     let filter = parameters.filterString
     return onMain(nil) { state in
       guard let tree = state.tree, let navigation = tree.navigation[state.id] else { return nil }
+      var current = element
+      var inlineIndex: Int?
+      if let link {
+        guard let owner = link.owner,
+          let index = owner.links.firstIndex(where: { $0.target === link }) else { return nil }
+        current = owner
+        inlineIndex = index
+      }
       if let current, tree.element(id: current.id)?.state !== current { return nil }
-      guard let item = navigation.search(kind, from: current?.id, backwards: backwards, filter: filter),
+      guard let item = navigation.search(
+        kind, from: current?.id, inlineIndex: inlineIndex, backwards: backwards, filter: filter),
         let target = tree.element(id: item.id) else { return nil }
-      let result = NSAccessibilityCustomRotor.ItemResult(targetElement: target)
-      result.customLabel = item.label
+      let result: NSAccessibilityCustomRotor.ItemResult
+      if let index = item.inlineIndex {
+        guard target.state.links.indices.contains(index) else { return nil }
+        result = NSAccessibilityCustomRotor.ItemResult(targetElement: target.state.links[index])
+      } else {
+        result = NSAccessibilityCustomRotor.ItemResult(targetElement: target)
+      }
+      // Give unnamed fields a role label so AppKit never needs a value as the name.
+      if kind == .textField, item.label == nil {
+        result.customLabel = target.state.node?.role.macRole.description(with: nil) ?? "Text field"
+      } else {
+        result.customLabel = item.label
+      }
       return result
     }
   }
