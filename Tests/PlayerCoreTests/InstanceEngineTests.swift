@@ -801,6 +801,21 @@ struct InstanceEngineTests {
     }
   }
 
+  @Test func aMissingSystemFolderDoesNotListEveryFileAsDamaged() throws {
+    let (_, folder) = try engine("exit 0")
+    defer { try? FileManager.default.removeItem(at: folder) }
+    for download in [false, true] {
+      let failure = #expect(throws: PlayerError.self) {
+        try InstanceEngine.requireImages(in: folder.appending(path: "missing"), canDownload: download)
+      }
+      let message = try #require(failure?.message)
+      #expect(message.contains("can’t find the folder"))
+      #expect(!message.contains(".img"))
+      #expect(message.contains("download Android again") == download)
+      #expect(message.contains("choose a folder") == !download)
+    }
+  }
+
   @Test func incompleteSystemImagesNeverReachAnUpdate() throws {
     try withInstance { tools, first, images, release in
       let files = FileManager.default
