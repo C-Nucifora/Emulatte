@@ -163,8 +163,9 @@ A window's event stream carries only `frames`, `frame` and `frames-off` for its 
 4. Get the running code with `SecCodeCopyGuestWithAttributes` and `kSecGuestAttributeAudit`. Today's launcher check uses the process ID. Keep the rest of it: the bundle is in its place, every file is what this app would write, and the running code has that bundle's hash.
 5. Read the launcher's Android instance from the checked bundle. Refuse one that does not belong to the running instance.
 6. Make a socket pair for the private link. Answer on the reply port from the message with one end of it, wrapped with `fileport_makeport`.
-7. When the launcher exits, close the link and follow the [end of a lease](#end-of-a-lease).
-8. Run the checks off the main thread. They read whole files.
+7. If this process has a link already, close that one first.
+8. When the launcher exits, close the link and follow the [end of a lease](#end-of-a-lease).
+9. Run the checks off the main thread. They read whole files.
 
 The message has a version, a kind and a reply port. Kind 1 asks for a link. Kind 2 is for `--diagnostics` and is answered with data only, never with a connection. It is accepted only from a process that runs the manager's own code.
 
@@ -205,7 +206,8 @@ The answer is 16 bytes in the engine's answer format, with the connected descrip
 - Apart from a fault of ours, a launcher can be connected and not send kind 9 in two cases. A window that hangs is not one of them, because kind 9 goes out from the link's own queue, also for an answer that nobody waits for any more.
   - Its process is stopped, by a debugger or a stop signal. It can't ask for more either, so the manager holds only what it had already asked for, 13 at most. That ends when the process continues or is force quit.
   - Android content has taken it over and it stays silent on purpose. It can reach 64. That ends when its process ends, when Android stops or when the manager closes the link, which request 129 also causes.
-- One such launcher leaves the manager enough open files, and normally so do 15, because the app raises its own limit when it starts (`OpenFileLimit`). That is not so if macOS refuses the raise or the hard limit is low. With the 256 that the Finder gives, two such launchers use up the rest if Android also has 128 files of the shared folder open. New connections then fail for every window until one of the two is quit. We accept that, because it takes two launchers that were taken over and a Mac with a low limit.
+- All this is counted for each link, so a launcher process has only one. When it asks for a second, the manager closes the first with everything that it held. Otherwise a launcher that was taken over could open link after link with 64 connections each, and about 160 links would use up the 10,240 files that the manager may open at most. The order in which the requests arrive decides, not the order in which the checks finish. So a request that a launcher gave up on can't close its newer link. A correct launcher closes its link before it asks again.
+- With one link each, 15 such launchers normally leave the manager enough open files, because the app raises its own limit when it starts (`OpenFileLimit`). If macOS refuses the raise or the hard limit is low, two of them can use up what the shared folder leaves. New connections then fail for every window until one of the two is quit. We accept that, because it takes two launchers that were taken over and a Mac with a low limit.
 - Kind 9 for a connection that nobody sent, or a second time, ends the link.
 
 | Result | Meaning |
@@ -337,6 +339,7 @@ Everything else is refused there, including `list`, `launch`, `content.offer`, `
 | --- | --- | --- | --- | --- |
 | Time for the panel byte and the first request on port 5702 | 5 seconds in total | Guest | A connection that says nothing must not hold a thread | Nothing. The Mac writes both at once |
 | Requests of one launcher waiting at the manager | 64 | Manager | One that misbehaves must not use up the manager's memory. A launcher has 13 at most when everything happens at once. Answers that it hasn't read yet count too, and connections until it says that it has them. The manager refuses requests 65 to 128, and request 129 closes the link | An error that says to wait, or to quit the app and open it again. After a closed link the window closes |
+| Links of one launcher process | 1. No limit before | Manager | What a launcher can make the manager hold is limited for each link | Nothing. A correct launcher closes its link before it asks for another. One that doesn't loses the older link |
 | The engine takes a window's connection | 10 seconds | Manager | A stalled engine must not hold a launcher's request | "Android isn't ready. Wait a moment and try again." |
 | A launcher waits for a connection | 20 seconds | Launcher | The manager gives up 2 seconds sooner, whatever its own steps took, so that its reason arrives | "Android isn't ready. Wait a moment and try again." |
 | The engine answers a command from the manager | 10 seconds for each, from when it can begin | Manager | Each takes moments, also under load. An engine that needs longer would use up all panels | The sentence for that operation, see above. It goes away when the engine answers |
@@ -352,7 +355,7 @@ Everything else is refused there, including `list`, `launch`, `content.offer`, `
 | The diagnostics report | 10 seconds to send and to read | Both ends | A command must end | The ZIP says "reply took too long" |
 | Offering a drop to an app | 60 seconds. None before | Manager, or the launcher with today's engine | As for other requests to Android | An error for that drop |
 | Open guest connections for each window | 32 | Engine | A window that is taken over must not use up the guest's threads. A window normally holds three long ones | An error for that request. The window stays |
-| Open passed connections in all | The smaller of an eighth of the engine's file limit and a quarter of the Mac's thread limit | Engine | Android's disks and network need files too | An error for that request. It must allow 15 windows, so the engine first raises its own file limit. It starts with the limit that the app raised for itself, or with the Finder's 256 if macOS refused. The engine logs the result |
+| Open passed connections in all | The smaller of an eighth of the engine's file limit and a quarter of the Mac's thread limit | Engine | Android's disks and network need files too | An error for that request. It must allow 15 windows, so the engine first raises its own file limit. It starts with the limit that the app raised for itself, or with the old one if macOS refused. The engine logs the result |
 | One command line from a window | 64 KiB | Engine | A window must not fill the engine's memory | The connection closes and the window reconnects |
 | The `CONNECT` line | 256 bytes within 10 seconds | Engine | Same | An error for that request |
 
