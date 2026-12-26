@@ -143,7 +143,7 @@ In a game that steers by tilting, open the editor and choose **Presets > Tilt wi
 
 ## Check screenshots and recordings
 
-Open **File** in an app window. Check that **Copy Screenshot**, **Save Screenshot** and **Start Recording** are disabled and the menu explains why. The current display paths can include protected content. Emulatte needs frames with that content removed by Android before it can capture them.
+Open **File** in an app window. Check that **Copy Screenshot**, **Save Screenshot** and **Start Recording** are absent. The current display paths can include protected content. Emulatte needs frames with that content removed by Android before it can capture them.
 
 ## Check VoiceOver and typing
 
