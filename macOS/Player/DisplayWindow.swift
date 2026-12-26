@@ -222,15 +222,18 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
       status.isVisible = visible
       surfaces.visibilityChanged(visible)
     }
+    defer { if visible != wasVisible { updateMessage() } }
     if let subscriptions = WindowEvents.shared.update(self), wasVisible && !visible {
-      input.releaseInput()
       if !subscriptions.contains(index) { frames.didUnsubscribe() }
       // Rules 20 to 22 of SurfaceProtocol: a hidden window keeps its accepted
       // pool. The producer publishes nothing meanwhile and gives a current frame
       // when this window is seen again, in the same pool. So the pool stays
       // mapped, and so does the input size, because the pool has shown its first
       // frame and no later one would set the size again.
-      guard !frames.hasSurfaces else { return }
+      if frames.hasSurfaces {
+        input.releaseInput()
+        return
+      }
       // The window can still be seen, in Mission Control or as it is uncovered,
       // so it keeps its last picture. The layout may change while nobody
       // watches, so touches wait for the one that comes with the next frame.
@@ -502,6 +505,8 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
 
   private var launched = false
   private var hasFrame = false
+  private var inputWait = InputWait()
+  private var waitTask: Task<Void, Never>?
   private var paused = false
   private var streamFailing = false
 
@@ -526,7 +531,22 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
   private func updateMessage() {
     guard !closing else { return }
     let active = !paused && !streamFailing && hasFrame && (index == 0 || launched)
-    input.isInputEnabled = active
+    let ready = input.sourceSize != .zero
+    // Block input immediately. Only the message waits for a slow frame.
+    input.isInputEnabled = active && ready
+    let previous = inputWait.deadline
+    let waiting = inputWait.update(
+      visible: visible && active, hasPicture: hasFrame, inputReady: ready, now: .now)
+    if inputWait.deadline != previous {
+      waitTask?.cancel()
+      waitTask = nil
+      if let deadline = inputWait.deadline {
+        waitTask = Task { [weak self] in
+          do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+          self?.updateMessage()
+        }
+      }
+    }
     if paused {
       message.stringValue = "Android is paused"
     } else if waitingForUnlock {
@@ -542,10 +562,12 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
       message.stringValue = "Opening \(window.title)…"
     } else if !hasFrame {
       message.stringValue = "Waiting for Android display \(index)…"
+    } else if waiting {
+      message.stringValue = "Waiting for Android…"
     } else if needsKeyboardFocus {
       message.stringValue = "Click inside this window to type"
     }
-    message.isHidden = active && !needsKeyboardFocus
+    message.isHidden = active && !waiting && !needsKeyboardFocus
   }
 
   private func copyText(to destination: InputView.ClipboardDestination) {
@@ -593,6 +615,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
       }
       // Do not send touches using a mode the user has not seen yet.
       setSourceSize(.zero)
+      updateMessage()
       frames.onFirstFrame = { [weak self] in
         self?.showedFirstFrame(width: info.width, height: info.height)
       }
@@ -764,6 +787,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     guard !closing else { return }
     let savePlacement = window.finishPlacement()
     closing = true
+    waitTask?.cancel()
     accessibilityWatch?.stop()
     accessibilityWatch = nil
     drops.cancel()
