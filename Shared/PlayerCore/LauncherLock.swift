@@ -26,7 +26,7 @@ public final class LauncherLock: Sendable {
   /// that one copy had quit and another had taken its place.
   public static func claim(support: URL = PlayerPaths.support) -> Claim {
     guard (try? PlayerPaths.privateDirectory(support)) != nil else { return .unavailable }
-    let path = support.appending(path: "Launchers.lock").path
+    let path = PlayerData.Support.launchers.inFolder(support).path
     let fd = LockFile.open(path, O_CREAT | O_RDWR | O_NOFOLLOW, 0o600)
     guard fd >= 0 else { return .unavailable }
     while flock(fd, LOCK_EX | LOCK_NB) != 0 {
@@ -41,8 +41,8 @@ public final class LauncherLock: Sendable {
 
 /// Whether some process holds this lock, including the one that asks. Asking
 /// takes no lock, or a copy starting at that moment would be refused.
-private func isLocked(_ name: String, in support: URL) -> Bool {
-  let fd = LockFile.open(support.appending(path: name).path, O_RDONLY | O_NOFOLLOW)
+private func isLocked(_ name: PlayerData.Support, in support: URL) -> Bool {
+  let fd = LockFile.open(name.inFolder(support).path, O_RDONLY | O_NOFOLLOW)
   guard fd >= 0 else { return false }
   defer { close(fd) }
   return LockFile.isLocked(fd)
@@ -53,5 +53,5 @@ extension SessionLock {
   /// is not, because its own lock counts too.
   public static var isTaken: Bool { isTaken(support: PlayerPaths.support) }
 
-  static func isTaken(support: URL) -> Bool { isLocked("Manager.lock", in: support) }
+  static func isTaken(support: URL) -> Bool { isLocked(.manager, in: support) }
 }

@@ -21,8 +21,7 @@ final class GetApps: ObservableObject {
   /// Tells the current download's reports from those of a cancelled one.
   private var attempt = 0
 
-  private static let folder = URL.cachesDirectory.appending(
-    path: "\(PlayerPaths.identifier)/GetApps", directoryHint: .isDirectory)
+  private static let folder = PlayerData.current.installers
 
   /// Downloads and checks F-Droid, then passes the file to `open`.
   func getFDroid(open: @escaping @MainActor (URL) -> Void) {
