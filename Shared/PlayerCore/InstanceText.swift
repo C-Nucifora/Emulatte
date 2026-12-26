@@ -15,7 +15,8 @@ public enum InstanceText {
   static func proposedName(_ name: String) throws -> String {
     let result = boundedName(name)
     guard !result.overflow else {
-      throw PlayerError("Choose a shorter name. This name takes more than 1,024 bytes.")
+      throw PlayerError(
+        "Choose a shorter name. This name is too long to store because emoji and accented letters take up extra space.")
     }
     guard !result.name.isEmpty else { throw PlayerError("Enter a name with visible characters.") }
     guard result.name.count <= maximumNameLength else {
