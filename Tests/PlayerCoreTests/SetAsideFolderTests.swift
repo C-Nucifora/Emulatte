@@ -51,6 +51,12 @@ struct SetAsideFolderTests {
         #endif
         if !entry.canRemove {
           #expect(throws: PlayerError.self) { try store.checkRemoval(entry, state: .init(kind: .confirmed)) }
+          #expect(throws: PlayerError.self) {
+            try InstanceRecord.moveWithoutSettings(in: entry) { _ in
+              Issue.record("Moved a Finder copy")
+              return nil
+            }
+          }
         }
       }
     }
@@ -87,6 +93,12 @@ struct SetAsideFolderTests {
       #expect(throws: PlayerError.self) {
         try store.remove(entry, state: { pending }, confirmed: .init(kind: .confirmed), defaults: defaults) { _ in
           Issue.record("An update appeared after the question")
+          return nil
+        }
+      }
+      #expect(throws: PlayerError.self) {
+        try store.remove(entry, state: { .init(kind: .confirmed) }, confirmed: pending, defaults: defaults) { _ in
+          Issue.record("The update finished after the question")
           return nil
         }
       }

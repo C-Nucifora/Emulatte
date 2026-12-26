@@ -144,6 +144,7 @@ public struct InstanceEntry: Equatable, Sendable, Identifiable {
   }
 
   func checkRemovalRecord() throws {
+    guard canRemove else { throw PlayerError(InstanceText.changedInstance) }
     guard recordFile != .unsafe else { throw PlayerError(InstanceText.unsafeRecord) }
     // Readable records can be rewritten atomically without changing their
     // contents, including when restoring settings after a failed move.
@@ -480,7 +481,9 @@ public struct InstanceStore: Sendable {
     defer { withExtendedLifetime((manager, lock)) {} }
     let current = try state()
     try checkRemoval(entry, state: current)
-    if entry.setAside != nil, current.kind == .pending, confirmed != current {
+    if entry.setAside != nil, current.kind == .pending || confirmed?.kind == .pending,
+      confirmed != current
+    {
       throw PlayerError(InstanceText.changedInstance)
     }
     try Self.requireIdleEngine(in: entry.folder, forRemoval: true)
