@@ -41,7 +41,8 @@ struct AccessibilitySessionTests {
           }
         },
         publish: { self.published = $0 },
-        ask: {
+        ask: { instance in
+          #expect(instance == self.status.instance)
           self.prompts += 1
           return true
         },

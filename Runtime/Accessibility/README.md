@@ -15,7 +15,9 @@ the logical Android id on its leased port. That id can change on reconnect.
 
 With Android running, open **Emulatte > Settings… > Android accessibility**.
 Turn on VoiceOver or Switch Control. The manager asks once for each Android
-instance. Choose **Don’t Allow** to keep sharing off. To change your mind,
+instance. The question shows its name and short ID. For **Running engine**,
+it shows the guest’s short ID instead. Choose **Don’t Allow** to keep
+sharing off. To change your mind,
 use **Share Android Text and Controls…** or **Stop Sharing Android Text and
 Controls** in Settings.
 
@@ -72,7 +74,11 @@ grant detaches the tree and cancels queued work.
 Both processes observe the VoiceOver and Switch Control properties of
 `NSWorkspace` with KVO. Turning both off, pausing or stopping Android closes
 the sockets. The Mac retries a lost connection, transient unbind, disabled
-watch or busy or unavailable service after one second. Removing the service in
+watch or busy or unavailable service after one second, with no attempt limit.
+After three consecutive connection failures Settings shows recovery steps.
+An explicit unavailable reply shows them immediately. While both features
+are off, Settings only retries a status lookup while the page is open.
+Removing the service in
 Android Settings changes the guest’s saved revision, even if the socket
 breaks before the Mac receives `revoked`. That stops automatic reconnection.
 Use Emulatte Settings to allow sharing again. An older guest, an unrecognized
