@@ -96,6 +96,8 @@ def preview(args):
 
 
 class Lab:
+    report_name = "footprint.json"
+
     def __init__(self, args):
         self.args = args
         self.started = time.monotonic()
@@ -142,12 +144,15 @@ class Lab:
             time.sleep(min(remaining, 0.5))
 
     @contextmanager
-    def engine(self, root, returning, info):
+    def engine(self, root, returning, info, *, extra_env=None):
         runtime = root / "r"
         runtime.mkdir(mode=0o700)
         require(len(os.fsencode(runtime / "vsock.sock_4294967295")) < 104,
                 "Use a shorter TMPDIR for Darwin Unix sockets")
         env = dict(os.environ, AVO_GPU_CACHE_DIR=str(root / "cache"), ANDROID_EMU_HEADLESS="1")
+        env.pop("AVO_VMM_OUTPUT_WAV", None)
+        if extra_env:
+            env.update(extra_env)
         self.alone()
         guest = Guest(runtime, self.timeout())
         log = root / "engine.log"
@@ -282,7 +287,7 @@ class Lab:
         self.report.update(mac=mac, engine=version, features=features, cpus=4, memory_mib=4096,
                            gpu="gfxstream", app=APP)
         args.output.mkdir(mode=0o700)
-        dest = args.output / "footprint.json"
+        dest = args.output / self.report_name
         try:
             self.measure_all()
             with dest.open("x") as stream:
@@ -293,8 +298,11 @@ class Lab:
             if not any(args.output.iterdir()):
                 args.output.rmdir()
             raise
-        table(self.report)
+        self.display()
         print(dest)
+
+    def display(self):
+        table(self.report)
 
     def measure_all(self):
         self.measure(False)
