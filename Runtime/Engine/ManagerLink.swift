@@ -1,0 +1,272 @@
+#if canImport(Darwin)
+  import Dispatch
+#else
+  // Linux Dispatch does not mark every type as Sendable.
+  @preconcurrency import Dispatch
+#endif
+import Synchronization
+
+/// What a launcher asks of the manager on its private link. It never names its
+/// panel, its app or its role, because the manager knows them.
+public enum LinkRequest: Sendable {
+  case freePanels
+  case panel
+  case control
+  case guest
+  case launch
+  case importFile(OwnedDescriptor)
+  /// Offers the files imported since the last drop, or this text.
+  case deliver(text: String?)
+  case cancelDrop
+}
+
+/// Why the manager refused, beside the engine's own results up to 5.
+public enum LinkRefusal: UInt8, Error, Sendable {
+  case notReady = 16
+  case locked = 17
+  case notInstalled = 18
+  case cannotOpen = 19
+  case noPanel = 20
+  case failed = 21
+}
+
+public enum LinkAnswer: Sendable {
+  case done
+  /// The panels in use, from 1 to 15.
+  case panels(Set<Int>)
+  case connection(OwnedDescriptor)
+  case refused(UInt8)
+
+  public static func refused(_ reason: LinkRefusal) -> Self { .refused(reason.rawValue) }
+}
+
+/// The format of the private link. `Docs/Design/Admission.md` has the details.
+enum LinkRecord {
+  static let version: UInt8 = 1
+  /// The guest takes no longer request than this. `Docs/Design/Admission.md` lists it.
+  static let maximumText = 1 << 20
+
+  static func bytes(of request: LinkRequest, id: UInt64) -> [UInt8] {
+    let (kind, text): (UInt8, String?) =
+      switch request {
+      case .freePanels: (1, nil)
+      case .panel: (2, nil)
+      case .control: (3, nil)
+      case .guest: (4, nil)
+      case .launch: (5, nil)
+      case .importFile: (6, nil)
+      case .deliver(let text): (7, text)
+      case .cancelDrop: (8, nil)
+      }
+    let body = Array((text ?? "").utf8)
+    return [version, kind, 0, 0] + .littleEndian(UInt32(body.count)) + .littleEndian(id) + body
+  }
+
+  /// How much text follows, or nil if a launcher would never send this.
+  static func bodyLength(_ bytes: [UInt8]) -> Int? {
+    let length = bytes[4..<8].reversed().reduce(0) { $0 << 8 | Int($1) }
+    guard bytes[0] == version, 1...8 ~= bytes[1], bytes[2] == 0, bytes[3] == 0,
+      bytes.recordID != 0, length == 0 || bytes[1] == 7 && length <= maximumText
+    else { return nil }
+    return length
+  }
+
+  static func request(_ record: RecordSocket.Record) -> LinkRequest? {
+    let kind = record.bytes[1]
+    guard record.descriptors.count == (kind == 6 ? 1 : 0) else { return nil }
+    switch kind {
+    case 1: return .freePanels
+    case 2: return .panel
+    case 3: return .control
+    case 4: return .guest
+    case 5: return .launch
+    case 6: return .importFile(record.descriptors[0])
+    case 7:
+      if record.body.isEmpty { return .deliver(text: nil) }
+      return String(validating: record.body, as: UTF8.self).map { .deliver(text: $0) }
+    case 8: return .cancelDrop
+    default: return nil
+    }
+  }
+
+  static func bytes(of answer: LinkAnswer, id: UInt64) -> [UInt8] {
+    var result: UInt8 = 0
+    var mask: UInt16 = 0
+    switch answer {
+    case .done, .connection: break
+    case .panels(let used): for panel in used where 1...15 ~= panel { mask |= 1 << panel }
+    case .refused(let code): result = code
+    }
+    return [version, result] + .littleEndian(mask) + [0, 0, 0, 0] + .littleEndian(id)
+  }
+}
+
+/// The manager's end of one launcher's link.
+public final class LauncherConnection: Sendable {
+  /// Answers one request, once, from any thread. Later answers do nothing.
+  public final class Reply: Sendable {
+    private let send: Mutex<(@Sendable (LinkAnswer) -> Void)?>
+
+    init(_ send: @escaping @Sendable (LinkAnswer) -> Void) { self.send = Mutex(send) }
+
+    public func callAsFunction(_ answer: LinkAnswer) {
+      let send = send.withLock { send in
+        defer { send = nil }
+        return send
+      }
+      send?(answer)
+    }
+
+    /// A request that nobody answered must not leave the launcher waiting.
+    deinit { self(.refused(.failed)) }
+  }
+
+  private let socket: RecordSocket
+
+  /// `onRequest` runs on a private queue, in the order of the requests. Answers
+  /// can go out in another order. `onEnd` is called once, after the last request.
+  public init(
+    _ descriptor: OwnedDescriptor,
+    onRequest: @escaping @Sendable (LinkRequest, Reply) -> Void,
+    onEnd: @escaping @Sendable () -> Void
+  ) {
+    socket = RecordSocket(
+      descriptor, bodyLength: LinkRecord.bodyLength,
+      onRecord: { socket, record throws(EngineError) in
+        guard let request = LinkRecord.request(record) else {
+          throw .protocolViolation(line: "A request that no launcher makes")
+        }
+        let id = record.bytes.recordID
+        onRequest(request, Reply { Self.send($0, id: id, on: socket) })
+      },
+      onEnd: { _ in onEnd() })
+  }
+
+  deinit { socket.close() }
+
+  public func close() { socket.close() }
+
+  private static func send(_ answer: LinkAnswer, id: UInt64, on socket: RecordSocket) {
+    var passed: OwnedDescriptor?
+    if case .connection(let descriptor) = answer { passed = descriptor }
+    // Fails only if the launcher is gone, and then nobody waits.
+    try? socket.send(LinkRecord.bytes(of: answer, id: id), passing: passed)
+  }
+}
+
+/// A launcher's end of its link. This is its only way to the engine and to Android.
+public final class ManagerLink: Sendable {
+  public typealias Completion = @Sendable (Result<LinkAnswer, EngineError>) -> Void
+
+  private final class Requests: Sendable {
+    struct State {
+      var lastID: UInt64 = 0
+      var waiting: [UInt64: (request: LinkRequest, completion: Completion)] = [:]
+    }
+    let state = Mutex(State())
+
+    func answer(_ record: RecordSocket.Record) throws(EngineError) {
+      let bytes = record.bytes
+      let waiting = state.withLock { $0.waiting.removeValue(forKey: bytes.recordID) }
+      guard bytes[0] == LinkRecord.version, let (request, completion) = waiting,
+        let answer = Self.read(bytes, record.descriptors, for: request)
+      else {
+        let error = EngineError.protocolViolation(line: "An unexpected answer from Emulatte")
+        waiting?.completion(.failure(error))
+        throw error
+      }
+      completion(.success(answer))
+    }
+
+    private static func read(
+      _ bytes: [UInt8], _ descriptors: [OwnedDescriptor], for request: LinkRequest
+    ) -> LinkAnswer? {
+      if bytes[1] != 0 { return descriptors.isEmpty ? .refused(bytes[1]) : nil }
+      switch request {
+      case .control, .guest: return descriptors.count == 1 ? .connection(descriptors[0]) : nil
+      case .freePanels:
+        let mask = UInt16(bytes[2]) | UInt16(bytes[3]) << 8
+        return descriptors.isEmpty ? .panels(Set((1...15).filter { mask & 1 << $0 != 0 })) : nil
+      default: return descriptors.isEmpty ? .done : nil
+      }
+    }
+
+    func end(_ reason: EngineError) {
+      let waiting = state.withLock { state in
+        defer { state.waiting = [:] }
+        return state.waiting
+      }
+      for request in waiting.values { request.completion(.failure(reason)) }
+    }
+  }
+
+  private let requests = Requests()
+  private let socket: RecordSocket
+
+  /// `onEnd` is called once, on a private queue. The manager ends the link when
+  /// Android stops, or when it no longer trusts this launcher.
+  public init(_ descriptor: OwnedDescriptor, onEnd: @escaping @Sendable (EngineError) -> Void) {
+    socket = RecordSocket(
+      descriptor,
+      onRecord: { [requests] _, record throws(EngineError) in try requests.answer(record) },
+      onEnd: { [requests] reason in
+        requests.end(reason)
+        onEnd(reason)
+      })
+  }
+
+  deinit { socket.close() }
+
+  public func close() { socket.close() }
+
+  /// Sends a request without waiting. `completion` is called once, on an
+  /// arbitrary thread. There is no time limit, because Android may take long.
+  public func post(_ request: LinkRequest, completion: @escaping Completion) {
+    do throws(EngineError) {
+      if case .deliver(let text?) = request, text.isEmpty || text.utf8.count > LinkRecord.maximumText {
+        throw .invalidCommand("The text is empty or longer than 1 MiB.")
+      }
+      var file: OwnedDescriptor?
+      if case .importFile(let descriptor) = request { file = descriptor }
+      // Sent under the lock, so the requests go out in the order of their numbers.
+      try requests.state.withLock { state throws(EngineError) in
+        state.lastID += 1
+        let id = state.lastID
+        state.waiting[id] = (request, completion)
+        do throws(EngineError) {
+          try socket.send(LinkRecord.bytes(of: request, id: id), passing: file)
+        } catch {
+          state.waiting[id] = nil
+          throw error
+        }
+      }
+    } catch {
+      completion(.failure(error))
+    }
+  }
+
+  public func ask(_ request: LinkRequest) async throws -> LinkAnswer {
+    try await withCheckedThrowingContinuation { continuation in
+      post(request) { continuation.resume(with: $0) }
+    }
+  }
+}
+
+extension ManagerLink: ConnectionSource {
+  /// Waits for the manager and the engine, so don't call this on the main thread.
+  public func open(_ kind: ConnectionKind) throws(EngineError) -> OwnedDescriptor {
+    let answered = DispatchSemaphore(value: 0)
+    let result = Mutex<Result<LinkAnswer, EngineError>?>(nil)
+    post(kind == .control ? .control : .guest) { answer in
+      result.withLock { $0 = answer }
+      answered.signal()
+    }
+    answered.wait()
+    switch result.withLock({ $0 }) {
+    case .success(.connection(let descriptor)): return descriptor
+    case .success(.refused(let code)): throw .connectionRefused(result: code)
+    case .failure(let error): throw error
+    default: throw .disconnected
+    }
+  }
+}
