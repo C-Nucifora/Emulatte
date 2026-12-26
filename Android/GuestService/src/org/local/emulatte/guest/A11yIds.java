@@ -36,7 +36,7 @@ final class A11yIds {
         private record Size(int count, long window) {}
 
         private record Origin(long session, int window) {
-            // Only needed when another registration cannot fit in the host budget.
+            // The field must stay masked regardless of the window registration.
             static final Origin AMBIGUOUS = new Origin(-1, -1);
         }
 
@@ -101,6 +101,14 @@ final class A11yIds {
                 mWindows.put(id, keys);
             } else if (keys.size() == 0) {
                 return false;
+            }
+            // An old read can finish after a new session has marked the same numbers.
+            // Its password could now have any registration, including an unmarked one.
+            if (session < mLastSession) {
+                Origin previous = keys.first.replace(key.field(), Origin.AMBIGUOUS);
+                if (previous != null) {
+                    return previous.session() == mLastSession;
+                }
             }
             if (keys.matches(key, session)) {
                 return false;
