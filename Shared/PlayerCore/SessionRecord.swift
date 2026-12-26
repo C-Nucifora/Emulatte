@@ -147,7 +147,7 @@ public final class DisplayLease: Sendable {
     try PlayerPaths.privateDirectory(locks)
     // Scanout 0 is the guest's system and permission display.
     for candidate in displays where !occupiedPorts.contains(candidate) {
-      let path = locks.appending(path: "\(candidate).lock").path
+      let path = PlayerData.displayLock(candidate, in: support).path
       let fd = LockFile.open(path, O_CREAT | O_RDWR | O_NOFOLLOW, 0o600)
       guard fd >= 0 else {
         throw PlayerError("Could not open a display lock. \(String(cString: strerror(errno)))")
@@ -187,7 +187,7 @@ public final class DisplayLease: Sendable {
   package static func owns(
     port: Int, session: UUID, pid: pid_t, support: URL = PlayerPaths.support
   ) -> Bool {
-    let path = PlayerData.Support.displays.inFolder(support).appending(path: "\(port).lock").path
+    let path = PlayerData.displayLock(port, in: support).path
     let fd = LockFile.open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
     guard fd >= 0 else { return false }
     defer { close(fd) }
@@ -240,7 +240,7 @@ public final class DisplayLease: Sendable {
 
   static func reclaim(_ index: Int, session: UUID, pid: pid_t, support: URL) -> Reclaim {
     let owner = Array(Self.owner(session, pid).utf8)
-    let path = PlayerData.Support.displays.inFolder(support).appending(path: "\(index).lock").path
+    let path = PlayerData.displayLock(index, in: support).path
     let fd = LockFile.open(path, O_RDWR | O_NOFOLLOW)
     guard fd >= 0 else { return .notAbandoned }
     func isRecorded() -> Bool {
