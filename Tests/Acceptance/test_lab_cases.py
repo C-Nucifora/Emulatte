@@ -68,6 +68,13 @@ class CasesTest(unittest.TestCase):
             return
         if self.kind == "compose" and not peer.sequence:
             self.trace.append(f"{peer.display} window {len(self.trace) + 1}")
+            if self.props["log.tag.EmulatteLab"] == "VERBOSE":
+                self.trace.extend([f"{peer.display} mask 1 3 saved exact 1",
+                                   f"{peer.display} mask 2 5 none ambiguous 0",
+                                   f"{peer.display} mask 3 5 remembered none 1",
+                                   f"{peer.display} mask 3 3 carried none 0",
+                                   f"{peer.display} mask 3 3 LabOnly729 none 1",
+                                   f"{peer.display + 1} mask 1 7 signal none 0"])
         nodes = []
 
         def add(role, label, **fields):
@@ -208,8 +215,8 @@ class CasesTest(unittest.TestCase):
             return str(self.swipe_disabled).lower()
         if parts[:2] == ("locksettings", "verify"):
             return "Lock credential verified successfully"
-        if parts[:2] == ("setprop", lab_tree.LABEL_MODE):
-            self.props[lab_tree.LABEL_MODE] = parts[2]
+        if parts[0] == "setprop":
+            self.props[parts[1]] = parts[2]
             return ""
         if parts[0] == "getprop":
             return self.props[parts[1]]
@@ -364,6 +371,27 @@ class CasesTest(unittest.TestCase):
                        and r["animated"] == animated]
             self.assertEqual(len(windows), 2)
             self.assertNotEqual(*windows)
+            for watch in ("initial", "reconnect"):
+                reasons = [(r["seq"], r["node"], r["source"], r["editor"], r["focused"])
+                           for r in rows if r.get("event") == "mask" and r["animated"] == animated
+                           and r["watch"] == watch]
+                self.assertEqual(reasons, [(1, 3, "saved", "exact", True),
+                                           (2, 5, "none", "ambiguous", False),
+                                           (3, 5, "remembered", "none", True),
+                                           (3, 3, "carried", "none", False)])
+        self.assertNotIn("LabOnly729", json.dumps(rows))
+        self.assertEqual(self.props["log.tag.EmulatteLab"], "INFO")
+
+    def test_compose_trace_restores_tag_on_failure(self):
+        def inspect(kind, *args):
+            if kind == "compose":
+                self.assertEqual(self.props["log.tag.EmulatteLab"], "VERBOSE")
+                raise ValueError("simulated interruption")
+
+        with patch.object(lab_cases.Cases, "inspect", side_effect=inspect):
+            with self.assertRaisesRegex(ValueError, "simulated interruption"):
+                self.run_cases("revealed")
+        self.assertEqual(self.props["log.tag.EmulatteLab"], "INFO")
 
     def test_restarted_process_must_not_inherit_a_password_label(self):
         self.restart_masked = True

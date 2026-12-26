@@ -1,6 +1,6 @@
 --- a/Android/GuestService/src/org/local/emulatte/guest/A11yIds.java
 +++ b/Android/GuestService/src/org/local/emulatte/guest/A11yIds.java
-@@ -44,2 +44,7 @@
+@@ -83,2 +83,7 @@
          private int mCount;
 +        private long mAdditions;
 +
@@ -8,20 +8,67 @@
 +            return mAdditions;
 +        }
          private boolean mMaskUnknown;
-@@ -73,2 +78,3 @@
+@@ -124,2 +129,3 @@
              keys.remember(key, session);
 +            ++mAdditions;
              if (keys.size() >= 2) {
-@@ -139,2 +145,6 @@
- 
-+    long additions() {
-+        return mSecret.additions();
+@@ -137,2 +143,17 @@
+             mCount -= mWindows.put(id, new Window()).size() - 1;
++        }
++
++        synchronized String labSource(A11yNode node, long session) {
++            if (node.labSignal) {
++                return "signal";
++            }
++            Window keys = mWindows.get(node.mark.host());
++            if (keys != null && keys.matches(node.mark, session)) {
++                if (keys.first.get(node.mark.field()).session() != session) {
++                    return "carried";
++                }
++                // An editor match can add a mark after the tree has been encoded.
++                return node.password ? "remembered" : "saved";
++            }
++            return node.password ? "overflow" : "none";
+         }
+@@ -183,2 +204,3 @@
+         if (node.hasPasswordSignal()) {
++            node.labSignal = true;
+             mSecret.add(node.mark, mSession);
+@@ -192,2 +214,10 @@
+         return mSecret.add(key, mSession);
 +    }
 +
-     int markedWindows() {
++    String labSource(A11yNode node) {
++        return mSecret.labSource(node, mSession);
++    }
++
++    long additions() {
++        return mSecret.additions();
+     }
+--- a/Android/GuestService/src/org/local/emulatte/guest/A11yNode.java
++++ b/Android/GuestService/src/org/local/emulatte/guest/A11yNode.java
+@@ -81,2 +81,3 @@
+     boolean editorMasked;
++    boolean labSignal;
+     boolean showingHint;
+--- a/Android/GuestService/src/org/local/emulatte/guest/A11yRead.java
++++ b/Android/GuestService/src/org/local/emulatte/guest/A11yRead.java
+@@ -20,2 +20,12 @@
+         mMaskAll = maskAll;
++    }
++
++    String labEditor(A11yNode node) {
++        if (!node.editorMasked) {
++            return "none";
++        }
++        if (mMaskAll) {
++            return "fallback";
++        }
++        return mMatch == null ? "ambiguous" : "exact";
+     }
 --- a/Android/GuestService/src/org/local/emulatte/guest/A11yWatch.java
 +++ b/Android/GuestService/src/org/local/emulatte/guest/A11yWatch.java
-@@ -157,2 +157,23 @@
+@@ -178,2 +178,29 @@
          mBridge.ids.shown(display, keys);
 +        trace(display, "marks", mBridge.ids.additions());
 +        if (mSeq == 0) {
@@ -35,6 +82,12 @@
 +            nodes.forEach((id, node) -> {
 +                if (node.handle instanceof android.view.accessibility.AccessibilityNodeInfo info
 +                        && "org.local.emulatte.lab".equals(info.getPackageName())) {
++                    if (node.isSecret()
++                            && android.util.Log.isLoggable("EmulatteLab", android.util.Log.VERBOSE)) {
++                        trace(display, "mask " + (mSeq + 1) + " " + id + " "
++                                + mBridge.ids.labSource(node) + " " + read.labEditor(node),
++                                node.focused ? 1 : 0);
++                    }
 +                    int pid = info.getExtras().getInt("org.local.emulatte.lab.restartPid");
 +                    if (pid > 0) {
 +                        long host = node.mark.host();

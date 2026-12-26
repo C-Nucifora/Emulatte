@@ -467,6 +467,24 @@ node IDs can repeat across sessions. Check every `clear-text` row, including
 sequence 1, even if the following sample is masked. On a toggle timeout,
 `uncached` in the fixture steps means the guest accepted an uncached read.
 
+During the two Compose runs, `revealed` temporarily sets the lab trace
+tag to `VERBOSE`. After each watch, look for a `mask` row for each masked
+fixture node in each new snapshot. Match `watch`, `animated`, `seq` and
+`node` to the sample. The row includes the node’s own `focused` flag.
+The trace records no field text or keyboard dump. An older lab guest
+without this trace cannot explain a mask.
+
+| Field | Values |
+| --- | --- |
+| `source` | `signal` means Android reported a password flag or type. `saved` means a new mark appeared during this read. `remembered` means the mark already existed in this session. `carried` means it spans sessions. `overflow` means a wider store rule applied. `none` means the editor alone masked this read. |
+| `editor` | `exact` means one focused window and field on the keyboard’s display. `ambiguous` means the keyboard could not identify a unique field. `fallback` means editor changes forced a read with all fields masked. `none` means the keyboard did not mask this field. |
+
+A single ambiguous match cannot save a mark. A stale focus paired with
+a new password editor can look exact and leave a mark. Look for `saved`
+with `exact`, followed by `remembered` with `none`. An ordinary keyboard
+type later cannot prove the text is safe. A revealed password can also
+lose both password signals without changing its text.
+
 The `unknown-display` rows in `fields` and `revealed` count password editor
 reports while the authorised watch is open. Compare `unknown` with `reports`.
 Each case fails if it receives no reports. Check that the matching lab guest

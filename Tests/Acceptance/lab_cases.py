@@ -40,6 +40,17 @@ def fixture_trace(args, kind):
     return trace
 
 
+def compose_trace(args):
+    lines = adb(args, "logcat", "-d", "-v", "raw", "-s", "EmulatteLab:D")
+    pattern = (rf"(?m)^{args.display} mask (\d+) (\d+) "
+               r"(signal|saved|remembered|carried|overflow|none) "
+               r"(exact|ambiguous|fallback|none) ([01])$")
+    windows = [int(w) for w in re.findall(rf"(?m)^{args.display} window (\d+)$", lines)]
+    masks = [dict(seq=int(seq), node=int(node), source=source, editor=editor, focused=focus == "1")
+             for seq, node, source, editor, focus in re.findall(pattern, lines)]
+    return windows, masks
+
+
 def identities(args):
     lines = adb(args, "logcat", "-d", "-v", "raw", "-s", "EmulatteLab:D")
     pattern = rf"(?m)^{args.display} identity (\d+) (\d+) (\d+) (-?\d+) (-?\d+) (-?\d+)$"
@@ -197,12 +208,18 @@ class Cases:
             watch = Watch(self.lab.guest, options, self.record)
             trace = self.context.get("fixture") == "compose" and self.context.get("revealed")
             if trace:
-                before = events(options)
+                before, prior_masks = compose_trace(options)
             with watch.live(stack):
                 if trace:
-                    windows = [v for k, v in since(options, before) if k == "window"]
-                    self.record(event="registration", windows=windows)
+                    windows, _ = compose_trace(options)
+                    require(windows[:len(before)] == before, "Window trace rotated or was cleared")
+                    self.record(event="registration", windows=windows[len(before):])
                 yield watch
+            if trace:
+                _, rows = compose_trace(options)
+                require(rows[:len(prior_masks)] == prior_masks, "Mask trace rotated or was cleared")
+                for row in rows[len(prior_masks):]:
+                    self.record(event="mask", **row)
         watch.wait_closed()
 
     def launch(self, kind, revealed=False, animated=False, signup=False, form=0):
@@ -398,8 +415,14 @@ class Cases:
                 self.inspect(kind)
         elif selected == "revealed":
             for kind in ("native", "compose", "web"):
-                for animated in (False, True):
-                    self.inspect(kind, True, animated)
+                if kind == "compose":
+                    adb(self.args, "shell", "setprop", "log.tag.EmulatteLab", "VERBOSE")
+                try:
+                    for animated in (False, True):
+                        self.inspect(kind, True, animated)
+                finally:
+                    if kind == "compose":
+                        adb(self.args, "shell", "setprop", "log.tag.EmulatteLab", "DEBUG")
             self.restart(False)
             self.restart(True)
             self.run("browser")
