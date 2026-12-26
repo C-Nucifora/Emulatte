@@ -142,7 +142,7 @@ struct InstanceStoreTests {
       #expect(family.count == 90 && family.utf8.count > 1024)
       for name in [family, full + "x"] {
         let error = #expect(throws: PlayerError.self) { try store.rename(entry, to: name) }
-        #expect(error?.message.contains("1,024 bytes") == true)
+        #expect(error?.message == "Choose a shorter name. This name is too long to store because emoji and accented letters take up extra space.")
         #expect(try InstanceRecord.read(in: folder) == record)
       }
       try store.rename(entry, to: full)
