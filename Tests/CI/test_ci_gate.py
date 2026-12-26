@@ -29,35 +29,54 @@ def swift_assertion_issues(source):
     ignored = r'//[^\n]*|/\*.*?\*/|(?P<hash>#+)".*?"(?P=hash)|""".*?"""|"(?:\\.|[^"\\])*"'
     source = re.sub(ignored, lambda m: re.sub(r"[^\n]", " ", m[0]), source, flags=re.DOTALL)
 
+    # Keep effects on the function itself, across line breaks. Strip nested
+    # parameter lists before looking for the arrow to the return type.
+    functions = {}
+    for declaration in re.finditer(r"\bfunc\s+\w+[^{};]*\{", source):
+        signature = declaration[0]
+        while re.search(r"\([^()]*\)", signature):
+            signature = re.sub(r"\([^()]*\)", "", signature)
+        functions[declaration.end() - 1] = signature.partition("->")[0]
+
     # Swift infers whether a closure throws before expanding #expect. A try
     # outside the macro anywhere in that closure is enough, even after it.
+    # Recognize a catch-all after simple pattern catches. Nested catch
+    # bodies and the exhaustiveness of typed errors need a Swift compiler.
+    catches_all = re.compile(r"(?:\s*catch\b[^{}]*\{[^{}]*\})*\s*catch(?:\s+(?:let\s+\w+|_))?\s*\{")
     issues = {}
     scopes = []
     throwing, synchronous = False, False
     pending, calls = set(), []
+    control = re.compile(r"\b(?:if|guard|for|while|switch|else|catch|repeat)\b(?!\s*:)")
     tokens = r"[{}()]|#(?:expect|require)\s*\(|\btry\b[?!]?|\b(?:throw|await)\b"
     for match in re.finditer(tokens, source):
         token, start = match[0], match.start()
         if token == "{":
             header = source[source.rfind("\n", 0, start) + 1:start].rsplit("{", 1)[-1]
+            signature = functions.get(start, "")
             # Control flow belongs to the enclosing function or closure.
-            if re.search(r"\b(?:if|guard|for|while|switch|else|catch|repeat)\b", header):
+            if not signature and control.search(header):
                 scopes.append(None)
                 continue
-            scopes.append((throwing, synchronous, pending, calls))
-            # Swift can infer async for closures. Only check a named function
-            # whose full signature is visible on this line.
-            synchronous = bool(re.search(r"\bfunc\s+\w+\s*\(", header) and not re.search(r"\basync\b", header))
-            throwing = bool(re.search(r"\b(?:rethrows|throws|do)\b(?!:)", header)
+            is_do = bool(re.search(r"\bdo\s*$", header))
+            scopes.append((throwing, synchronous, pending, calls, is_do))
+            if not is_do:
+                synchronous = bool(signature and not re.search(r"\basync\b", signature))
+            throwing = bool(re.search(r"\b(?:rethrows|throws)\b", signature)
                             or re.match(r"[^{};\n]*\bthrows\b[^{};\n]*\bin\b", source[start + 1:]))
             pending, calls = set(), []
         elif token == "}" and scopes:
             outer = scopes.pop()
             if outer is not None:
-                if not throwing:
-                    for offset in pending:
+                inner_throws, inner_pending = throwing, pending
+                throwing, synchronous, pending, calls, is_do = outer
+                if is_do:
+                    if not catches_all.match(source, match.end()):
+                        throwing |= inner_throws
+                        pending.update(inner_pending)
+                elif not inner_throws:
+                    for offset in inner_pending:
                         issues[offset] = "Move the throwing call before #expect"
-                throwing, synchronous, pending, calls = outer
         elif token.endswith("("):
             calls.append((token, start) if token.startswith("#") else None)
         elif token == ")" and calls:
@@ -72,7 +91,7 @@ def swift_assertion_issues(source):
                 issues[offset] = "Mark the test function async"
             elif name.startswith("#require"):
                 # The requirement itself can throw, even for an await-only argument.
-                if not re.search(r"\btry[?!]?(?:\s+await)?\s+(?:[\w.]+\(\s*)*$", source[:offset]):
+                if not re.search(r"\btry[?!]?(?:\s+await)?\s+(?:[\w.]+\(\s*(?:\w+:\s*)?)*$", source[:offset]):
                     issues[offset] = "Use try before #require"
             elif token == "try":
                 pending.add(offset)
@@ -294,6 +313,27 @@ class DependencyTests(unittest.TestCase):
         """
         self.assertEqual([line for line, _ in swift_assertion_issues(source)], [4, 7, 17, 18, 21, 23])
 
+    def test_swift_assertion_scopes(self):
+        # Checked with swiftc 6.4.4. A throws in another function's type
+        # does not make this function or closure throwing.
+        rejected = [
+            "func f() throws { try wait(for: 1) { #expect(try value() == 1) } }",
+            "func f(for second: Int) { #expect(try value() == 1) }",
+            "func f(_ body: () throws -> Void) { #expect(try value() == 1) }",
+            "func f() -> () throws -> Void { #expect(try value() == 1); return {} }",
+            "let f: () throws -> Void = { #expect(try value() == 1) }",
+            "func f() throws { try wrap { do { _ = try value() } catch {}; #expect(try value() == 1) } }",
+        ]
+        accepted = [
+            "func f(_ body: () throws -> Void) throws { #expect(try value() == 1) }",
+            "func f() throws\n  -> Void\n{ #expect(try value() == 1) }",
+            "func f() async throws { try take(value: #require(await x())) }",
+            "func f() throws { try wrap { do { _ = try value() } catch Failure.one {}; #expect(try value() == 1) } }",
+        ]
+        for source in rejected + accepted:
+            with self.subTest(source=source):
+                self.assertEqual(bool(list(swift_assertion_issues(source))), source in rejected)
+
     def test_json_readers_use_the_depth_guard(self):
         # No exceptions for locally generated bytes. Encoding is unrestricted.
         forbidden = re.compile(r"\bJSONDecoder\b|\bJSONSerialization\s*\.\s*jsonObject\b")
@@ -307,7 +347,9 @@ class DependencyTests(unittest.TestCase):
 
     def test_swift_geometry_imports_core_graphics(self):
         # Linux Foundation provides geometry methods that need CoreGraphics on macOS.
-        geometry = re.compile(r"\b(?:CGPoint|CGSize|CGRect|CGFloat|CGVector|CGAffineTransform)\b")
+        # A declaration in this file also covers inferred members like .zero.
+        # NSPoint, NSSize and NSRect are aliases for the CoreGraphics types.
+        geometry = re.compile(r"\b(?:(?:CG|NS)(?:Point|Size|Rect)|CGFloat|CGVector|CGAffineTransform)\b")
         frameworks = re.compile(r"(?m)^[ \t]*import[ \t]+(?:CoreGraphics|AppKit|SwiftUI)\b")
         for folder in ("Shared", "Runtime", "macOS", "Tests"):
             for path in (ROOT / folder).rglob("*.swift"):
