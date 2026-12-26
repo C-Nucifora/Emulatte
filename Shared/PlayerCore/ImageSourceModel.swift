@@ -178,6 +178,7 @@ public final class ImageSourceModel {
     // These already say what to do.
     if let failure = error as? PlayerError { return failure.message }
     guard let failure = error as? ImageStoreError else {
+      SetupDiagnostics.record(.installation((error as NSError).code))
       return "Emulatte couldn’t finish setting up Android. \(RuntimeLabels.report)"
     }
     switch failure {
