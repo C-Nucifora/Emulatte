@@ -1,6 +1,6 @@
 """The simulated engine's instances and updates, which the UI smoke test walks."""
 
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import os
 from pathlib import Path
 import runpy
@@ -8,6 +8,7 @@ import socketserver
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -44,7 +45,7 @@ class InstanceLayoutTests(unittest.TestCase):
     def engine(self, *arguments, **environment):
         result = subprocess.run(
             [sys.executable, "-B", str(ENGINE), *map(str, arguments)], capture_output=True, text=True,
-            env=dict(os.environ, **environment))
+            env=dict(os.environ, **environment), timeout=120)
         return result.returncode, result.stdout.strip().splitlines(), result.stderr.strip()
 
     def state(self, **environment):
@@ -66,9 +67,61 @@ class InstanceLayoutTests(unittest.TestCase):
         return self.engine("update", "--revert", "--instance", self.instance, "--avb-key", self.key,
                            *options)
 
+    @contextmanager
+    def running(self, images, *, hold=False):
+        """The simulated engine as a process of its own, as the app starts it. Gives what
+        sends a line to its control socket, and what lets Android run after `hold`."""
+        runtime, trace, wait = self.root / "run", self.root / "trace", self.root / "wait"
+        runtime.mkdir(mode=0o700, exist_ok=True)
+        environment = dict(os.environ, SMOKE_TRACE=str(trace))
+        if hold:
+            wait.touch()
+            environment["SMOKE_HOLD_START"] = str(wait)
+        engine = subprocess.Popen(
+            [sys.executable, "-B", str(ENGINE), "cuttlefish", str(images), "--runtime", str(runtime),
+             "--instance", str(self.instance), "--avb-key", str(self.key)],
+            env=environment, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        try:
+            deadline = time.monotonic() + 20
+            while not (runtime / "control.sock").exists():
+                self.assertIsNone(engine.poll(), "the engine ended before it listened")
+                self.assertLess(time.monotonic(), deadline, "no control socket")
+                time.sleep(0.02)
+            with ExitStack() as stack:
+                sock = connect(stack, runtime / "control.sock", 20)
+                replies = stack.enter_context(sock.makefile("rb"))
+
+                def runs():
+                    wait.unlink()
+                    while '"running": true' not in trace.read_text():
+                        self.assertIsNone(engine.poll())
+                        time.sleep(0.02)
+
+                yield (lambda line: command(sock, replies, line)), runs
+        finally:
+            engine.terminate()
+            try:
+                engine.wait(20)
+            finally:
+                engine.kill()
+                engine.stderr.close()
+
+    def files(self, folder):
+        """Every file under a folder with what it holds, and every link with where it leads."""
+        found = {}
+        for path in sorted(folder.rglob("*")):
+            name = str(path.relative_to(folder))
+            if path.is_symlink():
+                found[name] = os.readlink(path)
+            elif path.is_file():
+                size = path.stat().st_size
+                found[name] = path.read_bytes() if size < 1 << 20 else size
+        return found
+
     def test_state_says_who_holds_the_instance(self):
         self.assertNotIn("held", self.state())
         self.assertFalse((self.instance / "vm.lock").exists(), "asking makes no lock file")
+        lock = self.instance / "vm.lock"
         held, _, _ = instances.start(self.instance, self.images(1001), self.key, "first", 1)
         with held:
             state = self.state()
@@ -76,12 +129,61 @@ class InstanceLayoutTests(unittest.TestCase):
             self.assertTrue(instances.state_line(self.instance).endswith(" clone=yes held=yes"))
             code, _, error = self.update(self.images(1002))
             self.assertEqual((code, error), (81, "error: instance: busy: an engine or an update holds vm.lock"))
-            # A restore of the folder puts another vm.lock in its place. The folder is locked too.
-            (self.instance / "vm.lock").unlink()
+            # A restore of the folder puts another vm.lock in its place, or none. The folder
+            # is locked too, and `state` asks both.
+            lock.unlink()
             self.assertEqual(self.update(self.images(1002))[0], 81)
-            self.assertNotIn("held", self.state(), "the question asks vm.lock alone")
+            self.assertEqual(self.state()["held"], "yes", "no lock file")
+            lock.touch()
+            self.assertEqual(self.state()["held"], "yes", "another lock file")
+            # Nobody waits for the other end of a FIFO.
+            lock.unlink()
+            os.mkfifo(lock)
+            self.assertEqual(self.state()["held"], "yes", "a FIFO")
+            self.assertEqual(self.update(self.images(1002))[0], 81)
         self.assertNotIn("held", self.state())
+        start = ("cuttlefish", self.images(1001), "--instance", self.instance, "--runtime", self.root,
+                 "--avb-key", self.key)
+        change = ("update", self.images(1002), "--instance", self.instance, "--avb-key", self.key)
+        for arguments in (start, change):
+            self.assertEqual(self.engine(*arguments)[0], 1)
+        self.assertTrue(lock.is_fifo())
+        # Nor does anybody follow a link, to lock what it leads to or to make it.
+        theirs = self.root / "theirs"
+        for there in (True, False):
+            lock.unlink()
+            if there:
+                theirs.write_bytes(b"theirs")
+            lock.symlink_to(theirs)
+            for arguments in (start, change):
+                self.assertEqual(self.engine(*arguments)[0], 1)
+            self.assertNotIn("held", self.state())
+            self.assertEqual(theirs.read_bytes() if theirs.exists() else None, b"theirs" if there else None)
+            theirs.unlink(missing_ok=True)
+        # A file with a second name could be somebody else's as well.
+        lock.unlink()
+        lock.touch()
+        os.link(lock, self.root / "second")
+        self.assertEqual(self.engine(*change)[0], 1)
+        (self.root / "second").unlink()
         self.assertEqual(self.update(self.images(1002))[0], 0)
+
+    def test_state_does_not_wait_for_a_fifo(self):
+        self.start(self.images(1001))
+        manifest = self.instance / instances.MANIFEST
+        saved = manifest.read_bytes()
+        manifest.unlink()
+        os.mkfifo(manifest)
+        self.assertEqual(self.state(), dict(state="damaged", reason="manifest"))
+        with self.assertRaisesRegex(instances.Refusal, "damaged"):
+            self.start(self.images(1001))
+        manifest.unlink()
+        manifest.symlink_to(self.root / "theirs")
+        (self.root / "theirs").write_bytes(saved)
+        self.assertEqual(self.state(), dict(state="damaged", reason="manifest"), "nor through a link")
+        manifest.unlink()
+        manifest.write_bytes(saved)
+        self.assertEqual(self.state()["state"], "confirmed")
 
     def test_refused_instance_gets_no_lock_file(self):
         (self.instance / "disks-1").mkdir()
@@ -106,38 +208,152 @@ class InstanceLayoutTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "^Android has not started from these disks yet$"):
             instances.confirm(self.instance, current, begun=False)
         self.assertEqual(instances.state_line(self.instance), before)
-        instances.confirm(self.instance, current)
-        self.assertEqual(self.state()["state"], "confirmed")
-        # Confirming again is fine whenever it comes.
+        # The engine itself, asked on its control socket. It listens before Android runs.
+        with self.running(self.images(1002), hold=True) as (send, runs):
+            waiting = self.state()
+            self.assertEqual((waiting["state"], waiting["attempts"], waiting["started"]), ("pending", "1", "yes"))
+            for _ in range(2):
+                with self.assertRaisesRegex(ValueError, "error Android has not started from these disks yet"):
+                    send("update-confirm %d" % current)
+                self.assertEqual(self.state(), waiting)
+                self.assertTrue(instances.disks(self.instance, int(waiting["previous"])).is_dir())
+            runs()
+            send("update-confirm %d" % current)
+            self.assertEqual(self.state()["state"], "confirmed")
+            self.assertFalse(instances.disks(self.instance, int(waiting["previous"])).exists())
+            # Confirming again is fine whenever it comes.
+            send("update-confirm %d" % current)
         instances.confirm(self.instance, current, begun=False)
 
-    def test_engine_leaves_a_moved_folder_alone(self):
-        self.start(self.images(1001))
-        self.assertEqual(self.update(self.images(1002))[0], 0)
-        current = int(self.state()["current"])
-        engine, _, pending = instances.start(self.instance, self.images(1002), self.key, "second", 1)
-        self.assertTrue(pending)
-        # The app sets the folder aside while the engine lives and puts another instance there.
-        aside, other = self.root / "aside", self.root / "other"
+    def other_instance(self):
+        """Another instance, as an app would put it where this one was."""
+        other = self.root / "other"
         other.mkdir(mode=0o700)
         held, _, _ = instances.start(other, self.images(1001), self.key, "other", 1)
         held.close()
+        return other
+
+    def swap(self, other, link):
+        """Sets the instance's folder aside and puts `other` there, or a link to it.
+        Returns where each of them is afterwards."""
+        aside = self.root / "aside"
         self.instance.rename(aside)
+        if link:
+            self.instance.symlink_to(other)
+            return aside, other
         other.rename(self.instance)
-        files = lambda: {path.name: path.read_bytes() for path in self.instance.rglob("*") if path.is_file()}
-        before = files()
-        with engine:
-            instances.asked_to_stop(self.instance, engine)
-            with self.assertRaisesRegex(OSError, "moved or replaced"):
-                instances.confirm(self.instance, current, engine)
-            self.assertEqual(files(), before)
-            self.assertEqual(self.state()["label"], "other")
-            # Back in its place, it is the engine's again.
-            self.instance.rename(other)
-            aside.rename(self.instance)
+        return aside, self.instance
+
+    def test_an_engine_stays_in_the_folder_it_holds(self):
+        for link in (False, True):
+            with self.subTest(link=link):
+                self.root = Path(tempfile.mkdtemp(prefix="held-", dir=self.root))
+                self.instance = self.root / "instance"
+                self.instance.mkdir(mode=0o700)
+                self.start(self.images(1001))
+                self.assertEqual(self.update(self.images(1002))[0], 0)
+                pending = self.state()
+                other = self.other_instance()
+                with self.running(self.images(1002)) as (send, _):
+                    # The app sets the folder aside while the engine lives and puts
+                    # another instance there. The engine's locks allow that.
+                    aside, there = self.swap(other, link)
+                    before = self.files(there)
+                    if link:
+                        # A link is no instance to `state`, as to any engine.
+                        self.assertEqual(self.engine("state", "--instance", self.instance)[0], 1)
+                    else:
+                        self.assertEqual(self.state()["label"], "other")
+                    send("update-confirm " + pending["current"])
+                    self.assertEqual(self.files(there), before, "the instance that is there now")
+                    self.instance = aside
+                    confirmed = self.state()
+                    self.assertEqual((confirmed["state"], confirmed["current"], confirmed["held"]),
+                                     ("confirmed", pending["current"], "yes"))
+                    self.assertFalse(instances.disks(aside, int(pending["previous"])).exists())
+                # It ends, asked to, and writes nothing where its path leads now either.
+                self.assertEqual(self.files(there), before)
+
+    def test_an_engine_that_stops_counts_in_the_folder_it_holds(self):
+        self.start(self.images(1001))
+        self.assertEqual(self.update(self.images(1002))[0], 0)
+        other = self.other_instance()
+        with self.running(self.images(1002)):
             self.assertEqual(self.state()["attempts"], "1")
-            instances.asked_to_stop(self.instance, engine)
-            self.assertEqual(self.state()["attempts"], "0")
+            aside, there = self.swap(other, False)
+            before = self.files(there)
+        self.assertEqual(self.files(there), before)
+        self.instance = aside
+        self.assertEqual(self.state()["attempts"], "0", "a stop that somebody asked for is no failed start")
+
+    def test_an_update_stays_in_the_folder_it_opened(self):
+        for link in (False, True):
+            for revert in (False, True):
+                with self.subTest(link=link, revert=revert):
+                    self.root = Path(tempfile.mkdtemp(prefix="opened-", dir=self.root))
+                    self.instance = self.root / "instance"
+                    self.instance.mkdir(mode=0o700)
+                    self.start(self.images(1001))
+                    if revert:
+                        self.assertEqual(self.update(self.images(1002))[0], 0)
+                    other = self.other_instance()
+                    moved = {}
+                    verify = instances.installed_release
+
+                    def swap_while_verifying(*arguments, **options):
+                        # Verifying the images is when an update takes longest.
+                        if not moved:
+                            moved["aside"], moved["there"] = self.swap(other, link)
+                            moved["before"] = self.files(moved["there"])
+                        return verify(*arguments, **options)
+
+                    instance = self.instance
+                    with patch.object(instances, "installed_release", swap_while_verifying):
+                        if revert:
+                            line = instances.revert(instance, self.key)
+                        else:
+                            line = instances.update(instance, self.images(1002), self.key, "second")
+                    self.assertEqual(self.files(moved["there"]), moved["before"], "the instance that is there now")
+                    # It says how the folder is that it changed.
+                    self.assertTrue(line.startswith("state=confirmed current=1 " if revert else "state=pending "), line)
+                    self.assertEqual(line, instances.state_line(moved["aside"]))
+
+    def test_nothing_goes_before_a_sync_has_worked(self):
+        self.start(self.images(1001))
+        self.assertEqual(self.update(self.images(1002))[0], 0)
+        pending = self.state()
+        old = instances.disks(self.instance, int(pending["previous"]))
+        unsynced = self.root / "trace.unsynced"
+        with self.running(self.images(1002)) as (send, _):
+            # The manifest is renamed, and the folder's sync after that fails. Everybody
+            # reads the change, so the answer is yes.
+            unsynced.touch()
+            send("update-confirm " + pending["current"])
+            self.assertEqual(self.state()["state"], "confirmed")
+            # A power cut could still bring the manifest from before back, and that one
+            # needs the old disks.
+            self.assertEqual(sorted(path.name for path in old.iterdir()),
+                             sorted(instances.SYSTEM + instances.DATA + ("started",)))
+            self.assertEqual(instances.read(self.instance)[1]["dropping"], int(pending["previous"]))
+            send("update-confirm " + pending["current"])
+            self.assertTrue(old.is_dir())
+            unsynced.unlink()
+        # Nor does a start remove them while the disk cannot sync.
+        with patch.object(instances, "SYNC_FAILS", True):
+            with self.assertRaises(OSError):
+                self.start(self.images(1002))
+            self.assertTrue((old / "userdata.img").is_file())
+        self.start(self.images(1002))
+        self.assertFalse(old.exists())
+        # Going back is the same the other way around.
+        self.assertEqual(self.update(self.images(1003))[0], 0)
+        new = instances.disks(self.instance, int(self.state()["current"]))
+        with patch.object(instances, "SYNC_FAILS", True):
+            line = instances.revert(self.instance, self.key)
+            self.assertTrue(line.startswith("state=confirmed "), line)
+            self.assertTrue((new / "userdata.img").is_file())
+        self.start(self.images(1002))
+        self.assertFalse(new.exists())
 
     def test_first_start_makes_a_confirmed_instance(self):
         self.assertEqual(self.state(), dict(state="none", clone="yes"))
@@ -311,7 +527,8 @@ class InstanceLayoutTests(unittest.TestCase):
         def confirm_after_last_name(path):
             nonlocal confirmed
             found = lstat(path)
-            if path == old / instances.DATA[-1] and not confirmed:
+            # A reader reaches the instance through its open folder, so by a relative path.
+            if path.parts[-2:] == (old.name, instances.DATA[-1]) and not confirmed:
                 confirmed = True
                 instances.confirm(self.instance, int(pending["current"]))
             return found
@@ -370,7 +587,7 @@ class InstanceLayoutTests(unittest.TestCase):
                     before = (self.instance / instances.MANIFEST).read_bytes()
                     with self.assertRaises(instances.Refusal):
                         instances.update(self.instance, self.images(1003), self.key, "third")
-                    self.assertEqual(remove.call_args.args[0].parent, retired)
+                    self.assertEqual(remove.call_args.args[0].parent.name, retired.name)
                     self.assertEqual((self.instance / instances.MANIFEST).read_bytes(), before)
                 self.assertEqual(self.state()["state"], "confirmed")
                 (retired / "boot.img").unlink()
@@ -696,7 +913,7 @@ class InstanceLayoutTests(unittest.TestCase):
         lstat = Path.lstat
 
         def deny_marker(path):
-            if path == folder / "started":
+            if path.parts[-2:] == (folder.name, "started"):
                 raise PermissionError
             return lstat(path)
 

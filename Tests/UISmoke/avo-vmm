@@ -157,14 +157,22 @@ class WindowSimulator(Simulator):
         if line.startswith("update-confirm "):
             # The driver makes this file to stand for a disk that can't take the manifest.
             unsaved = Path(self.trace.name + ".unsaved").exists()
-            # And this one for a confirm that comes before Android runs.
-            begun = not Path(self.trace.name + ".early").exists()
+            # This one for a confirm that comes before Android runs. The engine listens
+            # before that too, and takes a confirm only once the start is counted on the
+            # disk and Android's processors run.
+            begun = getattr(self, "running", True) and not Path(self.trace.name + ".early").exists()
+            # And this one for a disk that renames the manifest and then cannot sync.
+            instances.SYNC_FAILS = Path(self.trace.name + ".unsynced").exists()
+            # The engine's own folder, open since the start. A path may lead to another
+            # instance by now, and that one is not this engine's to change.
+            held = getattr(self, "instance_lock", None)
             try:
-                instances.confirm(self.instance, int(line.split()[1]), getattr(self, "instance_lock", None), begun,
-                                  unsaved=unsaved)
+                instances.confirm(self.instance, int(line.split()[1]), held, begun, unsaved=unsaved)
             except (instances.Refusal, OSError) as error:
                 raise ValueError(f"not saved: {error}") from error
-            self.log(confirmed=instances.state_line(self.instance))
+            finally:
+                instances.SYNC_FAILS = False
+            self.log(confirmed=instances.state_of(held) if held else instances.state_line(self.instance))
             drop = Path(self.trace.name + ".drop-confirm")
             if drop.exists():
                 drop.unlink()
@@ -290,15 +298,17 @@ def change(argv):
         check_smoke_settings(parser, args)
         try:
             if args.revert:
-                instances.revert(args.instance, args.avb_key, args.avb_min_rollback, args.if_unstarted)
+                line = instances.revert(args.instance, args.avb_key, args.avb_min_rollback, args.if_unstarted)
                 if path := os.environ.get("SMOKE_TRACE"):
                     with open(path, "a") as trace:
                         print(json.dumps(dict(ifUnstarted=args.if_unstarted)), file=trace)
             else:
-                instances.update(args.instance, args.images, args.avb_key, args.label,
-                                 args.avb_min_rollback)
+                line = instances.update(args.instance, args.images, args.avb_key, args.label,
+                                        args.avb_min_rollback)
         except instances.Refusal as refusal:
             fail(refusal)
+        # The state of the folder that was changed, wherever the path leads by now.
+        return print(line)
     print(instances.state_line(args.instance))
 
 
@@ -324,6 +334,8 @@ def main():
     args, _ = parser.parse_known_args()
     check_smoke_settings(parser, args)
     instances.check_folder(args.instance)
+    # The engine works inside the instance's folder at times, so no other path is relative.
+    args.runtime, args.images, args.avb_key = (path.absolute() for path in (args.runtime, args.images, args.avb_key))
     try:
         held, release, pending = instances.start(
             args.instance, args.images, args.avb_key, args.label, args.data_size_gib,
@@ -331,15 +343,17 @@ def main():
     except instances.Refusal as refusal:
         fail(refusal)
     # The same file takes every start of one test, so it grows.
-    with held, open(os.environ.get("SMOKE_TRACE", os.devnull), "a") as trace:
+    with held, open(os.path.abspath(os.environ.get("SMOKE_TRACE", os.devnull)), "a") as trace:
         engine = WindowSimulator(args.runtime)
         engine.trace = trace
         engine.instance = args.instance
         engine.instance_lock = held
+        # The control socket listens from here on, and Android does not run yet.
+        engine.running = False
         engine.release = release
         engine.log(pid=os.getpid(), runtime=str(args.runtime), instance=str(args.instance),
                    images=str(args.images), allowLocalNetwork=args.allow_local_network, pending=pending,
-                   state=instances.state_line(args.instance), behaviour=release["behaviour"])
+                   state=instances.state_of(held), behaviour=release["behaviour"])
 
         def terminate(*_):
             engine.asked = True
@@ -348,6 +362,13 @@ def main():
         signal.signal(signal.SIGTERM, terminate)
         unlock = Path(trace.name + ".unlock")
         with engine:
+            hold = os.environ.get("SMOKE_HOLD_START")
+            # A test keeps Android from running for as long as this file is there.
+            while hold and os.path.exists(hold) and not engine.stop.wait(0.02):
+                pass
+            engine.running = True
+            if hold:
+                engine.log(running=True)
             engine.reach("start")
             if release["behaviour"] != "hang":
                 engine.reach("data", "boot")
@@ -369,7 +390,7 @@ def main():
                 engine.hidden_service.rename(args.runtime / "vsock.sock")
         if engine.asked:
             instances.asked_to_stop(args.instance, held)
-        engine.log(stopped=True, state=instances.state_line(args.instance))
+        engine.log(stopped=True, state=instances.state_of(held))
 
 
 if __name__ == "__main__":
