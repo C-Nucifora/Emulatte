@@ -211,6 +211,8 @@ def check_lab_features(fs, apex, *, lab_log_stream=False):
                 raise ValueError(f"missing package name in {apk}")
             if package == "org.local.emulatte.mirror":
                 raise ValueError(f"lab mirror helper in release image: {apk}")
+            if package == "org.local.emulatte.transitions":
+                raise ValueError(f"lab transition fixture in release image: {apk}")
 
     check_vdm_permissions(fs)
 

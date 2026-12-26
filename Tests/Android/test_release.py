@@ -434,6 +434,11 @@ class LabFeatures(Scratch):
             </privapp-permissions></permissions>""")
         self.check()
 
+    def test_refuse_transition_fixture(self):
+        self.write("fs/system/app/Other.apk", "org.local.emulatte.transitions\n")
+        with self.assertRaisesRegex(ValueError, "lab transition fixture"):
+            self.check()
+
     def test_refuse_renamed_lab_mirror_in_apps_and_apexes(self):
         for name in ("fs/product/app/Other.apk", "apex/service.apex!/app/Other.apk"):
             with self.subTest(name=name):

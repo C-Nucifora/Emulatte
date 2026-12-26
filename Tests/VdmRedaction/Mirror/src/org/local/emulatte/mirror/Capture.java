@@ -34,6 +34,7 @@ public final class Capture extends Instrumentation {
     private long timeoutMs;
     private int source;
     private long durationMs;
+    private String expectedLabel;
 
     @Override
     public void onCreate(Bundle args) {
@@ -41,6 +42,7 @@ public final class Capture extends Instrumentation {
         source = Integer.parseInt(args.getString("display", "-1"));
         durationMs = Long.parseLong(args.getString("duration", "0"));
         timeoutMs = Long.parseLong(args.getString("timeout", "0"));
+        expectedLabel = args.getString("label", "public");
         start();
     }
 
@@ -50,7 +52,11 @@ public final class Capture extends Instrumentation {
         try {
             Context context = getTargetContext();
             checkGrants(context);
-            if ("sms".equals(scene)) {
+            if ("peek".equals(scene)) {
+                Shade check = new Shade(getUiAutomation(
+                        UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES), timeoutMs);
+                result.putString("label", check.await(expectedLabel));
+            } else if ("sms".equals(scene)) {
                 String sms = Telephony.Sms.getDefaultSmsPackage(context);
                 result.putString("sms", sms == null ? "none" : sms);
                 result.putString("roleAvailable", Boolean.toString(context.getSystemService(

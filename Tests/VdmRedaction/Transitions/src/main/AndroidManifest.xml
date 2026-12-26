@@ -1,0 +1,16 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <application android:theme="@android:style/Theme.Material.Light.NoActionBar.Fullscreen"
+        android:allowBackup="false" android:label="Redaction transitions" android:testOnly="true">
+        <activity android:name=".Target" android:canDisplayOnRemoteDevices="true" android:exported="true" android:permission="android.permission.DUMP"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density" />
+        <activity android:name=".Primary" android:canDisplayOnRemoteDevices="true" android:exported="true" android:permission="android.permission.DUMP"
+            android:taskAffinity="org.local.emulatte.transitions.primary" />
+        <activity android:name=".Other" android:canDisplayOnRemoteDevices="true" android:exported="true" android:permission="android.permission.DUMP"
+            android:taskAffinity="org.local.emulatte.transitions.other" />
+        <activity android:name=".Share" android:canDisplayOnRemoteDevices="true" android:exported="true" android:permission="android.permission.DUMP"
+            android:taskAffinity="org.local.emulatte.transitions.share" />
+        <service android:name=".Projection" android:exported="false" android:foregroundServiceType="mediaProjection" />
+    </application>
+</manifest>
