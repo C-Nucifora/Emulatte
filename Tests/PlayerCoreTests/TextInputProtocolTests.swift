@@ -3,6 +3,7 @@
   import Foundation
   import Synchronization
   import Testing
+  import TestSupport
 
   @testable import PlayerCore
 
@@ -202,10 +203,14 @@
             defer { signal.finish() }
             return try await connection.next { signal.yield() }
           }
-          var reads = started.makeAsyncIterator()
-          try #require(await reads.next() != nil)
-          reading.cancel()
-          await expectError(CancellationError()) { _ = try await reading.value }
+          defer { connection.close() }
+          let result = try await bounded {
+            var reads = started.makeAsyncIterator()
+            try #require(await reads.next() != nil)
+            reading.cancel()
+            return await reading.result
+          }
+          #expect(throws: CancellationError.self) { _ = try result.get() }
         })
     }
 
