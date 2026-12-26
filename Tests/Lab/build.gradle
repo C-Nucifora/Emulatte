@@ -6,6 +6,7 @@ plugins {
 
 android {
     namespace 'org.local.emulatte.lab'
+    sourceSets.main.java.srcDir 'game/src/main/java'
     compileSdk 35
     defaultConfig {
         minSdk 35

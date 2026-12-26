@@ -11,6 +11,7 @@ if someone renames or signs the APK again.
 | LazyColumn and web list | Scroll through 1,000 password inputs in five-row steps |
 | Nested SurfaceControlViewHosts | Reach a native form two embedding levels below the app window |
 | Large tree and file worker | Pause a large snapshot and a write to the lab's zero-filled file during a PIN lock |
+| Frame pacing | Compare the same drawing loop in the lab app and a permission-free test game |
 
 The only app permission is `android.permission.POST_NOTIFICATIONS`. The lock
 case posts public synthetic notifications before, during and after lock.
@@ -623,7 +624,7 @@ python3 -B Tests/Lab/collect.py "$revision" "$work"
 ```
 
 Transfer only the contents of `$work/lab-$revision` to the Mac or an orphan
-`lab/` branch. The collector never pushes. Each bundle has five APKs, the
+`lab/` branch. The collector never pushes. Each bundle has six APKs, the
 source commit, install instructions and checksums. Never publish the build
 directory or its caches. The APK signing keys for standalone apps are local
 to the build. The instrumented guest has the development platform signature.

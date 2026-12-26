@@ -1,0 +1,14 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'org.local.emulatte.lab.game'
+    compileSdk 35
+    defaultConfig {
+        minSdk 35
+        targetSdk 35
+        versionCode 1
+        versionName '1'
+    }
+}
