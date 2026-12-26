@@ -151,7 +151,8 @@ final class AccessibilityTree: InputAccessibility {
         if old.role != node.role || old.bounds != node.bounds || old.children != node.children
           || old.rows != node.rows || old.columns != node.columns || old.row != node.row
           || old.column != node.column || old.rowSpan != node.rowSpan || old.columnSpan != node.columnSpan
-          || old.actions != node.actions || old.links != node.links || old.password != node.password
+          || old.actions != node.actions || old.password != node.password
+          || old.links?.count != node.links?.count || old.linkSpans != node.linkSpans
           || (node.links != nil && old.value != node.value)
           || old.truncated != node.truncated || old.spokenRole != node.spokenRole
           || old.fieldError != node.fieldError || old.labeledBy != node.labeledBy
