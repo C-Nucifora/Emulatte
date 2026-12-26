@@ -78,7 +78,7 @@ The command-line option `--diagnostics <output.zip>` accepts `--include-apps` an
 
 ## Removing data
 
-Save what you need first. To remove one instance, locate it with **Show in Finder**, stop Android, quit Emulatte and move only that folder to the Trash. This removes its apps, accounts and files from Emulatte. Mac preferences, launchers and exported files can remain.
+Save what you need first. Stop Android, choose the instance in **Android Runtime**, then click **Remove Instance…**. Check the name and ID before clicking **Move to Trash**. The Trash still holds the Android apps, accounts and files until you empty it. You can [put the folder back](Instances.md#rename-or-remove-an-instance). This won't restore the instance's Mac settings, sharing permissions or launchers. Other instances keep their launchers and window positions. Exported files and shared game controls stay where they are.
 
 For a full removal, turn off **Android > Open at Login** in the library. The same switch appears as **Open at login** under **Background activity** in **Android Runtime**. Stop Android and quit Emulatte. Trash the app and use Finder's **Go > Go to Folder** to check these locations.
 
