@@ -6,7 +6,7 @@ struct SettledLaunchersTests {
   private var settled = SettledLaunchers()
 
   private func app(_ name: String, label: String = "App", version: Int64 = 1) -> LauncherApp {
-    LauncherApp(package: name, activity: ".Main", label: label, versionCode: version)
+    LauncherApp(owner: .attached, package: name, activity: ".Main", label: label, versionCode: version)
   }
 
   @Test mutating func onlyChangedAppsNeedWork() {
@@ -30,7 +30,7 @@ struct SettledLaunchersTests {
 
   @Test mutating func reinstallChecksEveryActivityEvenAtTheSameVersion() {
     let notes = app("notes")
-    let edit = LauncherApp(package: "notes", activity: ".Edit", label: "Edit", versionCode: 1)
+    let edit = LauncherApp(owner: .attached, package: "notes", activity: ".Edit", label: "Edit", versionCode: 1)
     let apps = [notes, app("maps"), edit]
     for app in apps { settled.settle(app) }
     let previous = settled.installation(of: "notes")

@@ -24,6 +24,7 @@
             "LSApplicationCategoryType": "public.app-category.productivity",
             "MDItemKeywords": "Android, com.example.notes",
             "PlayerPackage": "com.example.notes",
+            "PlayerInstance": "6F9619FF-8B86-D011-B42D-00C04FC964FF",
             "PlayerActivity": "com.example.notes.MainActivity",
             "PlayerLabel": "Work/Notes & Ideas",
           ]
@@ -86,9 +87,64 @@
           try #expect(
             propertyList(first)["CFBundleIdentifier"] as? String
               != propertyList(second)["CFBundleIdentifier"] as? String)
-          try AppLauncher.remove(package: "com.example.notes", activity: ".MainActivity", in: root)
+          try AppLauncher.remove(
+            owner: owner, package: "com.example.notes", activity: ".MainActivity", in: root)
           #expect(!FileManager.default.fileExists(atPath: first.path))
           try #expect(!make(in: root, notes(package: "com.example.other")).changed)
+        }
+      }
+
+      @Test func oneAppInTwoInstancesGetsTwoLaunchers() throws {
+        try withFolder { root in
+          let first = try make(in: root).url
+          var later = AppLauncher.installed(in: root).naming(notes(owner: otherOwner), instance: "Work")
+          let second = try make(in: root, later).url
+          let info = try propertyList(second)
+          #expect(info["CFBundleIdentifier"] as? String
+            != (try propertyList(first)["CFBundleIdentifier"] as? String))
+          #expect(info["CFBundleName"] as? String == "Notes (Work)")
+          #expect(second.lastPathComponent == "Notes.app")
+          try #expect(propertyList(first)["CFBundleName"] as? String == "Notes")
+          // Android lists the first instance's apps again.
+          let again = AppLauncher.installed(in: root).naming(notes(), instance: "Home")
+          try #expect(!make(in: root, again).changed)
+          // An Emulatte update keeps the name. Renaming the instance changes it.
+          let program = try TestProgram.genuine.get()
+          #expect(AppLauncher.repairAll(in: root, executable: program).isEmpty)
+          later = AppLauncher.installed(in: root).naming(notes(owner: otherOwner), instance: "Office")
+          try #expect(make(in: root, later).url.path == second.path)
+          try #expect(propertyList(second)["CFBundleName"] as? String == "Notes (Office)")
+          try AppLauncher.remove(
+            owner: owner, package: "com.example.notes", activity: ".MainActivity", in: root)
+          #expect(FileManager.default.fileExists(atPath: second.path))
+        }
+      }
+
+      @Test func onlyLaunchersWithoutAnInstanceAreSwept() throws {
+        try withFolder { root in
+          let kept = try make(in: root).url
+          let files = FileManager.default
+          func plant(_ folder: String, _ identifier: String) throws -> URL {
+            let app = root.appending(path: "\(folder)/Notes.app")
+            try files.createDirectory(
+              at: app.appending(path: "Contents/MacOS"), withIntermediateDirectories: true)
+            try Data().write(to: app.appending(path: "Contents/MacOS/PlayerLauncher"))
+            try PropertyListSerialization.data(
+              fromPropertyList: [
+                "CFBundleIdentifier": identifier, "PlayerPackage": "notes",
+                "PlayerActivity": "notes.Main",
+              ], format: .xml, options: 0
+            ).write(to: app.appending(path: "Contents/Info.plist"))
+            return app
+          }
+          let key = String(repeating: "a", count: 32)
+          let old = try plant(key, "org.local.emulatte.launcher.h" + key)
+          let unrelated = try plant("Other", "com.example.unrelated")
+          let swept = AppLauncher.trashUnbound(in: root)
+          #expect(swept.map(\.bundleID) == ["org.local.emulatte.launcher.h" + key])
+          #expect(swept.map(\.appID) == ["notes/notes.Main"])
+          #expect(!files.fileExists(atPath: old.deletingLastPathComponent().path))
+          for url in [kept, unrelated] { #expect(files.fileExists(atPath: url.path)) }
         }
       }
 
@@ -111,7 +167,8 @@
           try plist.write(to: app.appending(path: "Contents/Info.plist"))
 
           #expect(throws: AppLauncherError.occupied(app)) { try make(in: root) }
-          try AppLauncher.remove(package: "com.example.notes", activity: ".MainActivity", in: root)
+          try AppLauncher.remove(
+            owner: owner, package: "com.example.notes", activity: ".MainActivity", in: root)
           try #expect(Data(contentsOf: app.appending(path: "Contents/Info.plist")) == plist)
         }
       }
@@ -134,10 +191,12 @@
       @Test func removalDeletesTheFolderAndReinstallingReusesThePath() throws {
         try withFolder { root in
           let app = try make(in: root).url
-          try AppLauncher.remove(package: "com.example.notes", activity: ".MainActivity", in: root)
+          try AppLauncher.remove(
+            owner: owner, package: "com.example.notes", activity: ".MainActivity", in: root)
           try #expect(FileManager.default.contentsOfDirectory(atPath: root.path).isEmpty)
           // Removing it twice is harmless.
-          try AppLauncher.remove(package: "com.example.notes", activity: ".MainActivity", in: root)
+          try AppLauncher.remove(
+            owner: owner, package: "com.example.notes", activity: ".MainActivity", in: root)
           try #expect(make(in: root).url.path == app.path)
         }
       }
@@ -147,7 +206,8 @@
           let app = try make(in: root).url
           let other = app.deletingLastPathComponent().appending(path: "Keep.txt")
           try Data("mine".utf8).write(to: other)
-          try AppLauncher.remove(package: "com.example.notes", activity: ".MainActivity", in: root)
+          try AppLauncher.remove(
+            owner: owner, package: "com.example.notes", activity: ".MainActivity", in: root)
           #expect(!FileManager.default.fileExists(atPath: app.path))
           #expect(FileManager.default.fileExists(atPath: other.path))
         }

@@ -22,6 +22,10 @@ extension LibraryModel {
     repairedLaunchers = true
     DispatchQueue.global(qos: .utility).async {
       guard let program = try? AppLauncher.program else { return }
+      // These could open any instance, so none of them is worth repairing.
+      for old in AppLauncher.trashUnbound(in: PlayerPaths.launchers) {
+        try? Self.forgetPlacement(appID: old.appID, bundleID: old.bundleID)
+      }
       let mac = MacAppNames.installed(launchers: PlayerPaths.launchers)
       AppLauncher.repairAll(in: PlayerPaths.launchers, executable: program, mac: mac)
         .forEach(AppLauncher.announce)
@@ -32,16 +36,19 @@ extension LibraryModel {
   func icon(for app: GuestApp) async -> LauncherIconCache.Rendered? {
     guard let record = session.record else { return nil }
     let package = app.package
+    let owner = session.launcherOwner
     return await iconResults.value(
       for: package, version: app.versionCode, keep: { icons[package] = $0.preview }
     ) { [self] in
+      if installed == nil { await findNames(for: owner) }
       guard !Task.isCancelled, record.id == session.record?.id, session.ready,
         let icon = try? await record.guest.icon(
           package: package, size: AndroidIcon.requestedPixels),
         !Task.isCancelled, record.id == session.record?.id,
         let rendered = try? await iconCache.render(
           AndroidIcon(png: icon.png, adaptive: icon.adaptive), package: package,
-          version: app.versionCode),
+          version: app.versionCode,
+          badge: installed?.launchers.sharesPackage(package, of: owner) == true ? owner : nil),
         record.id == session.record?.id
       else { return nil }
       return rendered
@@ -60,21 +67,43 @@ extension LibraryModel {
     }
   }
 
-  private func findMacNames() async {
-    macNames = try? await Self.offPool {
-      MacAppNames.installed(launchers: PlayerPaths.launchers)
+  private func findNames(for owner: LauncherOwner) async {
+    let found = try? await Self.offPool {
+      let instance =
+        switch owner {
+        case .instance(let id): InstanceStore().shownName(of: id)
+        case .attached: "Running engine"
+        }
+      return (
+        MacAppNames.installed(launchers: PlayerPaths.launchers),
+        (launchers: AppLauncher.installed(in: PlayerPaths.launchers), instance: instance)
+      )
     }
+    // Android can stop meanwhile, and another instance start.
+    guard session.record != nil, owner == session.launcherOwner else { return }
+    macNames = found?.0
+    installed = found?.1
   }
 
-  func launcherApp(_ app: GuestApp) -> LauncherApp {
-    LauncherApp(app).compared(with: macNames ?? .none)
+  func launcherApp(_ app: GuestApp) -> LauncherApp { launcherApp(app, owner: session.launcherOwner) }
+
+  private func launcherApp(_ app: GuestApp, owner: LauncherOwner) -> LauncherApp {
+    let named = LauncherApp(app, owner: owner).compared(with: macNames ?? .none)
+    guard let installed else { return named }
+    return installed.launchers.naming(named, instance: installed.instance)
   }
 
   /// Checks or rebuilds the launcher, and returns the bundle that passed.
-  func makeLauncher(_ app: GuestApp, icns: Data?, task: Task<Void, Never>) async throws -> URL {
-    if macNames == nil { await findMacNames() }
+  func makeLauncher(
+    _ app: GuestApp, icon: LauncherIconCache.Rendered?, task: Task<Void, Never>
+  ) async throws -> URL {
+    let owner = session.launcherOwner
+    if installed == nil { await findNames(for: owner) }
     try Task.checkCancellation()
-    return try await makeLauncher(launcherApp(app), icns: icns, task: task)
+    // Another instance's names and launchers must never mix with this app.
+    guard session.record != nil, owner == session.launcherOwner else { throw CancellationError() }
+    let named = launcherApp(app, owner: owner)
+    return try await makeLauncher(named, icns: icon?.icns(for: named), task: task)
   }
 
   private func makeLauncher(
@@ -111,12 +140,13 @@ extension LibraryModel {
   func syncLaunchers(confirming previous: Set<String>? = nil) {
     guard let record = session.record else { return }
     let apps = session.library
+    let owner = session.launcherOwner
     // A switch can cancel even the first icon lookup. Save this owner's claim now.
     var ledger = Self.launcherLedger
     let step = ledger.record(
-      Set(apps.map(\.id)), instance: session.instance?.path, confirming: previous
-    ) { !FileManager.default.fileExists(atPath: $0) }
+      Set(apps.map(\.id)), instance: session.instance?.path, confirming: previous)
     Self.launcherLedger = ledger
+    let deleted = ledger.deleted { !FileManager.default.fileExists(atPath: $0) }
     if case .remove(let removed, _) = step {
       pendingLauncherRemoval = removed
     } else {
@@ -143,13 +173,20 @@ extension LibraryModel {
         guard !Task.isCancelled, record.id == session.record?.id else { return }
       }
       pendingLauncherRemoval = nil
+      // Nothing will ever list the apps of an instance that is gone.
+      for folder in deleted {
+        try? await trashLaunchers(of: URL(filePath: folder, directoryHint: .isDirectory))
+        guard !Task.isCancelled, record.id == session.record?.id else { return }
+      }
       // A Mac app may have arrived since the last list.
-      await findMacNames()
+      await findNames(for: owner)
       guard !Task.isCancelled, record.id == session.record?.id else { return }
-      let named = apps.map { launcherApp($0) }
+      let named = apps.map { launcherApp($0, owner: owner) }
+      let elsewhere = installed?.launchers.count(besides: owner) ?? 0
       guard let (automatic, missing) = try? await Self.offPool({
         let existing = Set(named.filter { AppLauncher.exists(for: $0, in: PlayerPaths.launchers) })
-        let automatic = LauncherAllowance.automatic(in: named, hasLauncher: existing.contains)
+        let automatic = LauncherAllowance.automatic(
+          in: named, elsewhere: elsewhere, hasLauncher: existing.contains)
         return (automatic, automatic.subtracting(existing))
       }), !Task.isCancelled, record.id == session.record?.id else { return }
       // A previously skipped app may now fit, even if its icon hasn't changed.
@@ -167,7 +204,7 @@ extension LibraryModel {
         }
         // If this fails, opening the app tries again and reports the reason.
         guard let task = syncTask else { return }
-        let launcher = try? await makeLauncher(name, icns: icon?.icns, task: task)
+        let launcher = try? await makeLauncher(name, icns: icon?.icns(for: name), task: task)
         guard !Task.isCancelled else { return }
         guard installation == settled.installation(of: app.package) else { continue }
         if icon != nil, launcher != nil { settled.settle(name) }
@@ -188,28 +225,40 @@ extension LibraryModel {
     set { UserDefaults.standard.set(try? JSONEncoder().encode(newValue), forKey: ledgerKey) }
   }
 
-  /// The manager holds Launchers.lock and prevents starts until the ledger
-  /// and window placements are settled. Shared launchers keep both copies.
+  nonisolated static func forgetPlacement(
+    appID: String, bundleID: String, defaults own: UserDefaults? = nil
+  ) throws {
+    guard let defaults = own ?? UserDefaults(suiteName: bundleID) else {
+      throw CocoaError(.fileReadUnknown)
+    }
+    try WindowPlacementStore.forget(
+      appID: appID, bundleID: bundleID, support: PlayerPaths.support, defaults: defaults
+    ) { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
+  }
+
+  private nonisolated static func owner(of folder: String) -> LauncherOwner? {
+    UUID(uuidString: URL(filePath: folder).lastPathComponent).map { .instance($0) }
+  }
+
+  /// The manager holds Launchers.lock and lets nothing start from this instance
+  /// until the ledger and window placements are settled.
   func trashLaunchers(of folder: URL) async throws {
     let ledger = Self.launcherLedger
     let (updated, complete) = try await Self.offPool {
       var updated = ledger
       let complete = updated.forget(instance: folder.path) { id in
         let parts = id.split(separator: "/", maxSplits: 1).map(String.init)
-        guard parts.count == 2 else { return }
+        guard parts.count == 2, let owner = Self.owner(of: folder.path) else { return }
         let launcher = try AppLauncher.trash(
-          package: parts[0], activity: parts[1], in: PlayerPaths.launchers)
-        guard let defaults = UserDefaults(suiteName: launcher.bundleID) else {
-          throw CocoaError(.fileReadUnknown)
-        }
-        try WindowPlacementStore.forget(
-          appID: launcher.appID, bundleID: launcher.bundleID, support: PlayerPaths.support,
-          defaults: defaults
-        ) { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
+          owner: owner, package: parts[0], activity: parts[1], in: PlayerPaths.launchers)
+        try Self.forgetPlacement(appID: launcher.appID, bundleID: launcher.bundleID)
       }
       return (updated, complete)
     }
-    Self.launcherLedger = updated
+    // Another list can have arrived for the instance that runs.
+    var latest = Self.launcherLedger
+    latest.adopt(folder.path, from: updated)
+    Self.launcherLedger = latest
     if !complete {
       throw PlayerError("The Android instance is in the Trash. Emulatte couldn’t move all its app launchers or window positions to the Trash.")
     }
@@ -224,16 +273,18 @@ extension LibraryModel {
       updated.forget(removed, instance: instance) { id in
         guard !task.isCancelled else { throw CancellationError() }
         let parts = id.split(separator: "/", maxSplits: 1).map(String.init)
-        guard parts.count == 2 else { return }
+        guard parts.count == 2, let owner = Self.owner(of: instance) else { return }
         try AppLauncher.remove(
-          package: parts[0], activity: parts[1], in: PlayerPaths.launchers,
+          owner: owner, package: parts[0], activity: parts[1], in: PlayerPaths.launchers,
           isCurrent: { !task.isCancelled })
       }
       return updated
     }
-    // A new list may have claimed these launchers while removal was in flight.
+    // A new list may have named these apps again while removal was in flight.
     guard let updated, !Task.isCancelled, record.id == session.record?.id else { return }
-    Self.launcherLedger = updated
+    var latest = Self.launcherLedger
+    latest.adopt(instance, from: updated)
+    Self.launcherLedger = latest
   }
 
   /// A launcher whose code is not this copy of Emulatte's never gets a session.
@@ -272,9 +323,9 @@ extension LibraryModel {
 }
 
 extension LauncherApp {
-  init(_ app: GuestApp) {
+  init(_ app: GuestApp, owner: LauncherOwner) {
     self.init(
-      package: app.package, activity: app.activity, label: app.label, category: app.category,
+      owner: owner, package: app.package, activity: app.activity, label: app.label, category: app.category,
       versionName: app.versionName, versionCode: app.versionCode)
   }
 }

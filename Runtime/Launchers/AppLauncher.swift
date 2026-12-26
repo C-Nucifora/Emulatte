@@ -11,14 +11,15 @@ import Foundation
 /// activities.
 ///
 /// ```swift
-/// let app = LauncherApp(package: "com.example.notes", activity: ".Main", label: "Notes")
+/// let app = LauncherApp(
+///   owner: .instance(id), package: "com.example.notes", activity: ".Main", label: "Notes")
 /// let launcher = try AppLauncher.make(in: folder, executable: program, app: app, icns: nil)
 /// if launcher.changed { AppLauncher.announce(launcher.url) }
 /// ```
 ///
-/// Each package and activity pair gets its own folder in `directory`, holding
-/// one `.app`. Two apps with the same label therefore never meet. The bundle is
-/// signed ad hoc, which is for development on this Mac only.
+/// Each package and activity pair in each Android instance gets its own folder in
+/// `directory`, holding one `.app`. Two apps with the same label therefore never
+/// meet, and neither does one app in two instances. The bundle is signed ad hoc, which is for development on this Mac only.
 ///
 /// These calls block while they read, write and sign. Keep them off the main
 /// thread and off Swift's cooperative pool, which signature checks can starve.
@@ -119,38 +120,33 @@ public enum AppLauncher {
   public static func repairAll(
     in directory: URL, executable: URL, mac: MacAppNames = .none
   ) -> [URL] {
-    let files = FileManager.default
-    func names(in folder: URL) -> [String] {
-      (try? files.contentsOfDirectory(atPath: folder.path)) ?? []
-    }
     lazy var program = try? LauncherProgram(contentsOf: executable)
     var changed: [URL] = []
-    for folder in names(in: directory).map({ directory.appending(path: $0) }) {
-      for name in names(in: folder) where name.hasSuffix(".app") && !name.hasPrefix(".") {
-        guard let program else { return [] }
-        let launcher = try? repair(
-          folder.appending(path: name), in: directory, program: program, mac: mac)
-        if let launcher, launcher.changed { changed.append(launcher.url) }
-      }
+    for url in bundles(in: directory) {
+      guard let program else { return [] }
+      let launcher = try? repair(url, in: directory, program: program, mac: mac)
+      if let launcher, launcher.changed { changed.append(launcher.url) }
     }
     return changed
   }
 
   /// Whether this app has a launcher's folder, in whatever state.
   public static func exists(for app: LauncherApp, in directory: URL) -> Bool {
-    guard let identity = try? LauncherIdentity(package: app.package, activity: app.activity)
+    guard
+      let identity = try? LauncherIdentity(
+        owner: app.owner, package: app.package, activity: app.activity)
     else { return false }
     return FileManager.default.fileExists(atPath: directory.appending(path: identity.key).path)
   }
 
   /// Deletes the launcher of an uninstalled app. Leaves anything Emulatte did
-  /// not make where it is. A new instance can claim the launcher while we
-  /// wait for the lock, so check ownership again before deleting anything.
+  /// not make where it is. Android can list the app again while we wait for the
+  /// lock, so check that before deleting anything.
   public static func remove(
-    package: String, activity: String, in directory: URL,
+    owner: LauncherOwner, package: String, activity: String, in directory: URL,
     isCurrent: @Sendable () -> Bool = { true }
   ) throws {
-    let identity = try LauncherIdentity(package: package, activity: activity)
+    let identity = try LauncherIdentity(owner: owner, package: package, activity: activity)
     guard let folder = try LockedFolder(for: identity, in: directory, create: false)
     else { return }
     defer { folder.unlock() }
@@ -159,10 +155,10 @@ public enum AppLauncher {
 
   /// Removing an instance is reversible. Return the bundle ID even if the
   /// launcher has already gone, so its window placement can go with it.
-  public static func trash(package: String, activity: String, in directory: URL) throws
-    -> (bundleID: String, appID: String)
-  {
-    let identity = try LauncherIdentity(package: package, activity: activity)
+  public static func trash(
+    owner: LauncherOwner, package: String, activity: String, in directory: URL
+  ) throws -> (bundleID: String, appID: String) {
+    let identity = try LauncherIdentity(owner: owner, package: package, activity: activity)
     if let folder = try LockedFolder(for: identity, in: directory, create: false) {
       defer { folder.unlock() }
       try folder.removeLauncher(of: identity, trash: true, isCurrent: { true })
@@ -170,19 +166,52 @@ public enum AppLauncher {
     return (identity.bundleIdentifier, identity.package + "/" + identity.activity)
   }
 
-  /// Whether `process` is running the launcher at `url`, and that launcher is
-  /// one this copy of Emulatte would write. Its name and icon come from the
-  /// bundle itself, because Android may not be running to compare them with.
-  public static func isRunning(
-    _ process: pid_t, launcher url: URL, in directory: URL, executable: URL
-  ) -> Bool {
+  /// Every launcher in `directory` that says which Android it belongs to.
+  public static func installed(in directory: URL) -> InstalledLaunchers {
+    InstalledLaunchers(bundles(in: directory).compactMap { try? LauncherBundle.item(at: $0) })
+  }
+
+  /// Moves launchers from before they belonged to an instance to the Trash.
+  /// Returns their IDs, so their window placements can go as well.
+  public static func trashUnbound(in directory: URL) -> [(bundleID: String, appID: String)] {
+    bundles(in: directory).compactMap { url in
+      guard let ids = try? LauncherBundle.unbound(at: url),
+        (try? FileManager.default.trashItem(at: url, resultingItemURL: nil)) != nil
+      else { return nil }
+      // Fails if something else is in the folder, which stays.
+      rmdir(url.deletingLastPathComponent().path)
+      return ids
+    }
+  }
+
+  private static func bundles(in directory: URL) -> [URL] {
+    func names(in folder: URL) -> [String] {
+      (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+    }
+    return names(in: directory).map { directory.appending(path: $0) }.flatMap { folder in
+      names(in: folder).filter { $0.hasSuffix(".app") && !$0.hasPrefix(".") }
+        .map { folder.appending(path: $0) }
+    }
+  }
+
+  /// The Android that the launcher at `url` belongs to, if `process` is running
+  /// it and it is one this copy of Emulatte would write. Its name and icon come
+  /// from the bundle itself, because Android may not be running to compare them
+  /// with. The process can't change the answer: it is sealed in the code that
+  /// the kernel started, and in the folder and bundle ID made from it.
+  public static func owner(
+    ofProcess process: pid_t, launcher url: URL, in directory: URL, executable: URL
+  ) -> LauncherOwner? {
     guard let program = try? LauncherProgram(contentsOf: executable),
       let bundle = try? LauncherBundle(reading: url, program: program),
       isPlaced(url, in: directory, as: bundle.identity),
-      let hash = try? bundle.verify(url)
-    else { return false }
-    return CodeSignature.isRunning(process, hash: hash)
+      let hash = try? bundle.verify(url), CodeSignature.isRunning(process, hash: hash)
+    else { return nil }
+    return bundle.identity.owner
   }
+
+  /// The key in a launcher's `Info.plist` for the Android it belongs to.
+  public static let instanceKey = "PlayerInstance"
 
   /// The key in a launcher's `Info.plist` for the requirement that its manager
   /// meets. The launcher's signature covers it, and a manager opens only launchers

@@ -4,11 +4,13 @@ import Testing
 @Suite("Launchers nobody asked for")
 struct LauncherAllowanceTests {
   private func app(_ package: String, _ activity: Int = 0) -> LauncherApp {
-    LauncherApp(package: package, activity: ".Entry\(activity)", label: "App", versionCode: 1)
+    LauncherApp(owner: .attached, package: package, activity: ".Entry\(activity)", label: "App", versionCode: 1)
   }
 
-  private func automatic(_ apps: [LauncherApp], kept: Set<LauncherApp> = []) -> Set<LauncherApp> {
-    LauncherAllowance.automatic(in: apps) { kept.contains($0) }
+  private func automatic(
+    _ apps: [LauncherApp], kept: Set<LauncherApp> = [], elsewhere: Int = 0
+  ) -> Set<LauncherApp> {
+    LauncherAllowance.automatic(in: apps, elsewhere: elsewhere) { kept.contains($0) }
   }
 
   @Test func ordinaryAppsAllGetOne() {
@@ -33,6 +35,14 @@ struct LauncherAllowanceTests {
     #expect(automatic(apps) == Set(apps.prefix(256)))
     let kept = Set(apps.suffix(300))
     #expect(automatic(apps, kept: kept) == kept)
+  }
+
+  @Test func allInstancesShareTheTotal() {
+    let apps = (0..<300).map { app("com.example.app\($0)") }
+    #expect(automatic(apps, elsewhere: 200) == Set(apps.prefix(56)))
+    // Its own launchers stay, even if the other instances used up the rest.
+    let kept = Set(apps.suffix(3))
+    #expect(automatic(apps, kept: kept, elsewhere: 256) == kept)
   }
 }
 

@@ -84,6 +84,8 @@ final class LibraryModel: ObservableObject {
   var repairedLaunchers = false
   /// Looked up again with every list of apps.
   var macNames: MacAppNames?
+  /// Read with the Mac names, with the name of the instance that runs.
+  var installed: (launchers: InstalledLaunchers, instance: String)?
   var settled = SettledLaunchers()
   private(set) var iconCache = LauncherIconCache(previewPixels: 2 * LibraryModel.iconPoints)
 
@@ -182,6 +184,7 @@ final class LibraryModel: ObservableObject {
       // A render already in progress can only write to the old cache.
       self?.iconCache = LauncherIconCache(previewPixels: 2 * Self.iconPoints)
       self?.settled = SettledLaunchers()
+      self?.installed = nil
       self?.opening.removeAll()
       self?.icons.removeAll()
       if let self {
@@ -520,7 +523,7 @@ final class LibraryModel: ObservableObject {
         guard !Task.isCancelled, record.id == session.record?.id, session.ready,
           session.library.contains(app)
         else { return }
-        let url = try await makeLauncher(app, icns: icon?.icns, task: task)
+        let url = try await makeLauncher(app, icon: icon, task: task)
         guard !Task.isCancelled, record.id == session.record?.id, session.ready,
           session.library.contains(app)
         else { return }

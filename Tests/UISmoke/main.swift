@@ -431,7 +431,9 @@ case "make":
   let launcher = try AppLauncher.make(
     in: FileManager.default.homeDirectoryForCurrentUser.appending(path: "Applications/Emulatte"),
     executable: URL(filePath: args[2]),
-    app: LauncherApp(package: args[3], activity: args[4], label: args[5]), icns: nil)
+    app: LauncherApp(
+      owner: LauncherOwner(args[3])!, package: args[4], activity: args[5], label: args[6]),
+    icns: nil)
   print(launcher.url.path)
 case "inspect":
   let pids = args.dropFirst(2).compactMap { pid_t($0) }

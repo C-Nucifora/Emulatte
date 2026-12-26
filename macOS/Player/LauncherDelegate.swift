@@ -1,4 +1,5 @@
 import AppKit
+import AppLaunchers
 import Lifecycle
 import PlayerCore
 
@@ -9,12 +10,21 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
   NSMenuItemValidation, NSMenuDelegate
 {
   private let app: GuestApp
+  /// The only Android that this launcher opens, from its signed Info.plist.
+  private let owner: LauncherOwner
   private var controller: DisplayWindow?
   private var pending: Task<Void, Never>?
   private var waiting: NSWindow?
   private var terminating = false
   private var quitting = false
-  private var wakeReply: AsyncStream<Bool>.Continuation?
+  private enum Reply {
+    case ready, failed
+    /// The running instance, if stopping it would let this app open.
+    case otherAndroid(UUID?)
+  }
+  private var wakeReply: AsyncStream<Reply>.Continuation?
+  /// A question is on screen in place of the waiting window.
+  private var isAsking = false
   private var manager: NSRunningApplication?
   private var sessionID: UUID?
   private var reopenAfterClose = false
@@ -23,7 +33,14 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
   /// The manager's settings. Another process's changes arrive through KVO.
   private let managerDefaults = UserDefaults(suiteName: PlayerPaths.identifier)
 
-  init(app: GuestApp) { self.app = app }
+  init(app: GuestApp, owner: LauncherOwner) {
+    self.app = app
+    self.owner = owner
+  }
+
+  private func isOwn(_ record: SessionRecord) -> Bool {
+    owner == (record.instance.map(LauncherOwner.instance) ?? .attached)
+  }
 
   func applicationWillFinishLaunching(_ notification: Notification) {
     updateRelaunch()
@@ -56,7 +73,7 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     let args = CommandLine.arguments
     if let flag = args.firstIndex(of: "--session") {
       guard flag + 1 < args.count, let expected = UUID(uuidString: args[flag + 1]),
-        SessionRecord.current()?.id == expected
+        let record = SessionRecord.current(), record.id == expected, isOwn(record)
       else {
         NSApp.terminate(nil)
         return
@@ -67,13 +84,18 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
   }
 
   private func beginLaunch() {
+    if case .instance(let id) = owner, !InstanceStore().exists(id) {
+      // After this callback, for the reason given at the other alert below.
+      RunLoop.main.perform { [self] in MainActor.assumeIsolated { offerRemoval() } }
+      return
+    }
     let center = DistributedNotificationCenter.default()
     center.removeObserver(self)
     let request = RuntimeManager.WakeRequest(session: sessionID)
     // Keep validation cancellable even if the app list or display query stalls.
     let spinner = Task { [weak self] in
       do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
-      guard let self, self.controller == nil, !self.terminating else { return }
+      guard let self, self.controller == nil, !self.terminating, !self.isAsking else { return }
       self.showWaiting()
     }
     pending = Task { [self] in
@@ -136,7 +158,84 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
       .first { !$0.isTerminated }
   }
 
-  private func findSession(_ request: RuntimeManager.WakeRequest) async throws -> SessionRecord {
+  private func findSession(_ first: RuntimeManager.WakeRequest) async throws -> SessionRecord {
+    var request = first
+    while true {
+      switch try await wake(request) {
+      case .ready:
+        guard let record = SessionRecord.current(), isOwn(record),
+          record.manager == self.manager?.processIdentifier,
+          request.session == nil || request.session == record.id
+        else { throw PlayerError("The Android session ended.") }
+        return record
+      case .failed:
+        // The manager owns the startup error or configuration screen.
+        NSApp.terminate(nil)
+        throw CancellationError()
+      case .otherAndroid(nil):
+        switch owner {
+        case .instance(let id):
+          throw PlayerError(
+            LauncherText.usesRunningEngine(app: app.label, own: InstanceStore().shownName(of: id)))
+        case .attached: throw PlayerError(LauncherText.needsRunningEngine(app: app.label))
+        }
+      case .otherAndroid(let running?):
+        guard case .instance(let id) = owner, await confirmReplacing(running, with: id) else {
+          NSApp.terminate(nil)
+          throw CancellationError()
+        }
+        try Task.checkCancellation()
+        // The manager stops that one, then starts this one when asked again.
+        request = RuntimeManager.WakeRequest(session: nil, replacing: running)
+        showWaiting()
+      }
+    }
+  }
+
+  private func confirmReplacing(_ running: UUID, with own: UUID) async -> Bool {
+    let store = InstanceStore()
+    let question = LauncherText.replace(
+      app: app.label, own: store.shownName(of: own), running: store.shownName(of: running))
+    isAsking = true
+    defer { isAsking = false }
+    dismissWaiting()
+    return await withCheckedContinuation { continuation in
+      RunLoop.main.perform { [self] in
+        MainActor.assumeIsolated { continuation.resume(returning: ask(question)) }
+      }
+    }
+  }
+
+  private func ask(_ question: LauncherText.Question) -> Bool {
+    let alert = NSAlert()
+    alert.alertStyle = .warning
+    alert.messageText = question.title
+    alert.informativeText = question.detail
+    alert.addActions(destructive: question.proceed)
+    NSApp.activate()
+    return alert.runModal() == .alertFirstButtonReturn
+  }
+
+  /// Its instance is gone, so no answer from the manager could open it.
+  private func offerRemoval() {
+    if ask(LauncherText.gone(app: app.label)) {
+      do {
+        let launcher = try AppLauncher.trash(
+          owner: owner, package: app.package, activity: app.activity, in: PlayerPaths.launchers)
+        // These preferences are this process's own, which a suite name can't open.
+        try LibraryModel.forgetPlacement(
+          appID: launcher.appID, bundleID: launcher.bundleID, defaults: .standard)
+      } catch {
+        let alert = NSAlert()
+        alert.messageText = "Couldn’t move the launcher to the Trash"
+        alert.informativeText = error.localizedDescription
+        alert.runModal()
+      }
+    }
+    NSApp.terminate(nil)
+  }
+
+  private func wake(_ request: RuntimeManager.WakeRequest) async throws -> Reply {
     let workspace = NSWorkspace.shared
     let id = PlayerPaths.identifier
     if let current = SessionRecord.current(),
@@ -162,9 +261,11 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     }
     try Task.checkCancellation()
     let center = DistributedNotificationCenter.default()
-    let (replies, reply) = AsyncStream<Bool>.makeStream()
+    let (replies, reply) = AsyncStream<Reply>.makeStream()
     wakeReply = reply
-    for name in [RuntimeManager.wakeReady, RuntimeManager.startFailed] {
+    for name in [
+      RuntimeManager.wakeReady, RuntimeManager.startFailed, RuntimeManager.otherAndroid,
+    ] {
       center.addObserver(
         self, selector: #selector(receivedWake(_:)), name: name, object: request.token.uuidString)
     }
@@ -185,22 +286,14 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
       center.removeObserver(self)
     }
     var iterator = replies.makeAsyncIterator()
-    let ready = await iterator.next()
+    let answer = await iterator.next()
     try Task.checkCancellation()
-    guard let ready else { throw PlayerError("Emulatte closed before Android was ready.") }
-    guard ready else {
-      // The manager owns the startup error or configuration screen.
-      NSApp.terminate(nil)
-      throw CancellationError()
-    }
-    guard let record = SessionRecord.current(),
-      record.manager == self.manager?.processIdentifier,
-      request.session == nil || request.session == record.id
-    else { throw PlayerError("The Android session ended.") }
-    return record
+    guard let answer else { throw PlayerError("Emulatte closed before Android was ready.") }
+    return answer
   }
 
   private func showWaiting() {
+    guard waiting == nil else { return }
     let window = NSWindow(
       contentRect: NSRect(x: 0, y: 0, width: 350, height: 165),
       styleMask: [.titled, .closable], backing: .buffered, defer: false)
@@ -304,7 +397,13 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
   }
 
   @objc private func receivedWake(_ note: Notification) {
-    wakeReply?.yield(note.name == RuntimeManager.wakeReady)
+    switch note.name {
+    case RuntimeManager.wakeReady: wakeReply?.yield(.ready)
+    case RuntimeManager.otherAndroid:
+      let running = (note.userInfo?["instance"] as? String).flatMap(UUID.init(uuidString:))
+      wakeReply?.yield(.otherAndroid(running))
+    default: wakeReply?.yield(.failed)
+    }
     wakeReply?.finish()
   }
   @objc private func managerExited(_ note: Notification) {
