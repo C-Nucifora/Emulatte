@@ -19,7 +19,7 @@ final class ControlsPlacementView: NSView, NSMenuItemValidation {
 
   var announce: @MainActor (NSView, String) -> Void = { view, message in
     NSAccessibility.post(
-      element: view, notification: .announcementRequested,
+      element: view.window ?? view, notification: .announcementRequested,
       userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.high.rawValue])
   }
 
