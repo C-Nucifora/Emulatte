@@ -400,6 +400,17 @@ class Plan(Scratch):
             target.register(path, manifest)
 
 
+class LabPackages(Scratch):
+    def test_renamed_lab_apk_is_refused_even_with_a_release_key(self):
+        self.write("fs/system/app/Renamed.apk")
+        self.write("keys/release.x509.pem")
+        with patch.object(audit, "der", return_value=b"cert"), \
+                patch.object(audit.packages, "certificate", return_value=hashlib.sha256(b"cert").hexdigest()), \
+                patch.object(audit, "check_output", return_value="org.local.emulatte.lab\n"):
+            with self.assertRaisesRegex(ValueError, "lab fixture"):
+                audit.signers(self.work / "fs", self.work / "keys")
+
+
 class LabFeatures(Scratch):
     def setUp(self):
         super().setUp()
