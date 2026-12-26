@@ -142,20 +142,20 @@ Tools/Engine/build-avo-vmm.sh "$work/avo.tar.gz"
 Tools/Engine/build-avo-vmm.sh --dev "$work/avo.tar.gz"
 ```
 
-Then test the release engine, which has every patch.
+Then test the release engine. Its tag excludes developer instrumentation.
 
 ```sh
 cd "$work/engine/engine/hvf"
+git switch --detach release
 export AVO_VMM_MUTE=1
 export TMPDIR=$(mktemp -d /tmp/avo.XXXXXXXX)
 cargo test --workspace --locked -- --skip hypervisor_tests
 ```
 
-CI skips the tests in `hypervisor_tests` modules because its runner has no access to Hypervisor.framework. Last, test the developer engine from the commit before the first hardening patch.
+CI skips the tests in `hypervisor_tests` modules because its runner has no access to Hypervisor.framework. Last, test the developer engine with its instrumentation and without the release hardening patches.
 
 ```sh
-harden=$(git log --reverse --format='%H %s' upstream..series | awk '$2 == "harden" {print $1; exit}')
-git switch --detach "${harden:?}^"
+git switch --detach developer
 cargo test --workspace --locked -- --skip hypervisor_tests
 ```
 

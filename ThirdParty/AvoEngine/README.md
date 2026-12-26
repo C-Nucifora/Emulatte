@@ -42,14 +42,15 @@ Android once it runs. Cameras tell Android which way they look. With a flag, mem
 or disk space that the guest has free goes back to the Mac. A window can get its frames in
 IOSurfaces that the renderer fills.
 
-The last patches, named `harden`, set SELinux to enforcing, disable the serial
+The `harden` patches set SELinux to enforcing, disable the serial
 console, remove debug ramdisk overrides, name the variant and start only images
-signed with a given key. `avo-vmm` has every patch. `avo-vmm-dev` leaves out the
-`harden` patches.
+signed with a given key. Only `avo-vmm` includes these patches.
+Only `avo-vmm-dev` includes the `developer` patches, which add an optional WAV
+capture of audio submitted to the Mac.
 
 Under `engine/hvf/vmm/src` the patches add `avb.rs`, `avb/`, `disk/`, `features.rs`,
 `instance.rs`, `instance/`, `milestones.rs`, `net/`, `stats.rs`,
-`virtio/balloon.rs`,
+`virtio/balloon.rs`, `virtio/sound/wav.rs` (developer only),
 `virtio/gpu/surfaces.rs` and `virtio/gpu/surfaces/`, and change these files.
 
 - `android.rs`, `control.rs`, `cuttlefish.rs`, `disk.rs`, `frames.rs`,
