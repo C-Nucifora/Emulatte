@@ -1,3 +1,6 @@
+#if os(macOS)
+  import Darwin
+#endif
 import Foundation
 import ImageStore
 import Testing
@@ -45,6 +48,9 @@ struct InstanceEngineTests {
     let sibling = folder.appending(path: "instance-2")
     try FileManager.default.createDirectory(at: sibling, withIntermediateDirectories: false)
     try InstanceEngine.checkRuntime(sibling, outside: instance)
+    let alias = folder.appending(path: "outside")
+    try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: sibling)
+    try InstanceEngine.checkRuntime(alias, outside: instance)
     #expect(throws: PlayerError.self) {
       try InstanceEngine.checkRuntime(folder.appending(path: "missing"), outside: instance)
     }
@@ -53,7 +59,12 @@ struct InstanceEngineTests {
       if FileManager.default.fileExists(atPath: alternate.path) {
         #expect(throws: PlayerError.self) { try InstanceEngine.checkRuntime(alternate, outside: instance) }
       }
-      let data = URL(filePath: "/System/Volumes/Data" + runtime.resolvingSymlinksInPath().path)
+      for path in ["/var/tmp", "/private/var/tmp"] {
+        try InstanceEngine.checkRuntime(URL(filePath: path), outside: instance)
+      }
+      let path = try #require(realpath(runtime.path, nil))
+      defer { free(path) }
+      let data = URL(filePath: "/System/Volumes/Data" + String(cString: path))
       if FileManager.default.fileExists(atPath: data.path) {
         #expect(throws: PlayerError.self) { try InstanceEngine.checkRuntime(data, outside: instance) }
       }

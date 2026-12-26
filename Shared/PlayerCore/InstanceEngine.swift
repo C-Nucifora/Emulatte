@@ -11,14 +11,21 @@ public struct InstanceEngine: Sendable {
   /// The temporary directory can be redirected, including through a link.
   static func checkRuntime(_ runtime: URL, outside instance: URL) throws {
     let error = PlayerError(InstanceText.invalidRuntime)
+    // Foundation can shorten /private/var back to the /var symlink.
+    // Keep the physical path all the way up to the root for lstat.
+    func resolved(_ url: URL) throws -> URL {
+      guard let path = realpath(url.path, nil) else { throw error }
+      defer { free(path) }
+      return URL(filePath: String(cString: path), directoryHint: .isDirectory)
+    }
     func identity(_ folder: URL) throws -> (dev_t, ino_t) {
       var info = stat()
       guard lstat(folder.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else { throw error }
       return (info.st_dev, info.st_ino)
     }
     // APFS can give the same directory different paths, even without a link.
-    let forbidden = try identity(instance.resolvingSymlinksInPath())
-    var folder = runtime.resolvingSymlinksInPath().standardizedFileURL
+    let forbidden = try identity(resolved(instance))
+    var folder = try resolved(runtime)
     while true {
       guard try identity(folder) != forbidden else { throw error }
       if folder.path == "/" { return }
