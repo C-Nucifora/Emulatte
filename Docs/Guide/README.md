@@ -41,5 +41,6 @@ Emulatte runs Android apps in separate windows on your Mac. They share one runni
 
 - [Fix an installation problem](InstallProblems.md)
 - [Get Android working again](Problems.md)
+- [Find a copy of damaged settings](RecoveredSettings.md)
 - [Save a diagnostic report](Diagnostics.md)
 - [Remove Emulatte and its data](Remove.md)
