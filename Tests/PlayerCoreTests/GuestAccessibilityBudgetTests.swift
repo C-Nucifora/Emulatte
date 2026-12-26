@@ -112,13 +112,26 @@ struct GuestAccessibilityBudgetTests {
     #expect((tree.nodes[0].truncated == true) == tree.truncated)
   }
 
-  @Test func rejectedCommandsCountTowardTheCombinedBudget() throws {
+  @Test func excessCustomActionsCannotDisplaceLaterNamedCommands() throws {
+    let mixed = actions(0, 195_000).dropLast() + #","expand"]"#
     let tree = try snapshot([
-      node(1, fields: actions(194_999, 0)),
+      node(1, fields: String(mixed)),
+      node(2, fields: #","actions":["click","focus"]"#),
+    ], roots: "1,2")
+    #expect(tree.truncated && tree.nodes[0].truncated == true)
+    #expect(tree.nodes[0].actions?.count == 105_001)
+    #expect(tree.nodes[0].actions?.last == .named("expand"))
+    #expect(tree.nodes[1].actions == [.named("click"), .named("focus")])
+    #expect(tree.nodes[1].truncated == nil)
+  }
+
+  @Test func rejectedNamedCommandsSpendOnlyTheirOwnAllowance() throws {
+    let tree = try snapshot([
+      node(1, fields: actions(90_000, 0)),
       node(2, fields: actions(1, 1)),
-    ])
+    ], roots: "1,2")
     #expect(tree.truncated && tree.nodes[1].truncated == true)
-    #expect(tree.nodes[1].actions == [.named("click")])
+    #expect(tree.nodes[1].actions == [.custom(id: 33554432, label: "Save")])
   }
 
   @Test(arguments: [16_384, 16_385])
@@ -169,13 +182,23 @@ struct GuestAccessibilityBudgetTests {
     #expect(presentation.menu.isEmpty)
   }
 
-  @Test func neverShortensAnActionNameIntoACommand() throws {
+  @Test func namedCommandsSurviveAFullTextBudget() throws {
     let text = String(repeating: "a", count: 16_384)
     var nodes = (1...383).map { node($0, fields: #","value":"\#(text)""#) }
-    let label = String(text.dropLast(5))
-    nodes.append(node(384, fields: #","label":"\#(label)","actions":["clickMore","focus"]"#))
-    let tree = try snapshot(nodes)
-    #expect(tree.truncated && tree.nodes.last?.truncated == true)
-    #expect(tree.nodes.last?.actions == [.named("focus")])
+    nodes.append(node(384, fields: #","actions":[{"id":33554432,"label":"\#(text)"}]"#))
+    nodes.append(node(385, fields: #","actions":["click","setText"]"#))
+    let tree = try snapshot(nodes, roots: "385")
+    #expect(!tree.truncated && tree.nodes.last?.truncated == nil)
+    #expect(tree.nodes.last?.actions == [.named("click"), .named("setText")])
+  }
+
+  @Test(arguments: [64, 65])
+  func limitsCommandNamesInUTF8WithoutShortening(bytes: Int) throws {
+    let name = String(repeating: "x", count: bytes - 4) + "📖"
+    let tree = try snapshot([node(1, fields: #","actions":["\#(name)","focus"]"#)])
+    #expect(tree.truncated == (bytes > 64))
+    let expected: [GuestAccessibilityAction] =
+      bytes == 64 ? [.named(name), .named("focus")] : [.named("focus")]
+    #expect(tree.nodes[0].actions == expected)
   }
 }

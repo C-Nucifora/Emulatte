@@ -312,11 +312,10 @@ fields also refuse selection edits. Ordinary typing still works.
 | Root and child IDs combined | None | 6,000 | Repeated references also cost traversal work. Later branches may be missing. |
 | Reachable levels, root at one | None | 128 | Stop descending at the last retained parent and mark it incomplete. |
 | Display text and action labels | None | 16 KiB per string, 6 MiB total in UTF-8 | Keep whole Unicode scalars. Discard selections and links past a shortened value. |
-| Named actions | None | 60 per node, 90,000 total | Keep earlier commands. Names count toward the text budget and are never shortened into other commands. |
-| Custom actions including links | None | 105,000 total | Keep a separate allowance for app and link actions. |
-| Action entries examined | None | 195,000 total | Count rejected entries toward the sum of the two allowances. Later actions may be unavailable. |
+| Named actions | None | 60 per node, 90,000 examined per snapshot, 64 UTF-8 bytes per name | Commands have their own allowance. Skip longer names whole so they cannot trigger a different command. |
+| Custom actions including links | None | 105,000 total | Excess custom actions cannot displace named commands. Labels share the display text budget. |
 | Selection | Any length, only pairs used | Read up to 8 integers | Ignore an oversized selection instead of treating its first two numbers as a selection. |
-| Inline spans examined | 1,024 per node at presentation | 1,024 per node at decode, 105,000 total | Charge invalid spans too. Omitted links stay out of the menu. |
+| Inline spans examined | 1,024 per node at presentation | 1,024 per node at decode, 105,000 total | Charge invalid spans too. Exceeding either limit marks the snapshot incomplete and disables whole-field replacement throughout it. |
 | Linked value and link length | 8,192 and 4,096 UTF-16 units | Unchanged | Skip links in longer values and spans too long before or after widening. |
 | Link children and Actions menu | 64 each per node | Unchanged | Give named commands priority. Extra links may be available only in Actions. |
 | Spoken field error | 200 characters | Unchanged | Keep the rest of the retained error in Help. |
