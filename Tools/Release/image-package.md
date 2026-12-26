@@ -123,7 +123,7 @@ The app also needs a confirmed instance with a known release and verified boot. 
 
 "The release the instance runs" is not always the newest one the app downloaded. So the app keeps the `sequence` and the facts of that release with each instance.
 
-If a condition fails, say why. Some releases can start a new instance with empty data. A release below either minimum or signed for another app key cannot start a new instance either.
+If a condition fails, say why. Some releases can start a new instance with empty data. The old instance stays. A release below either minimum or signed for another app key cannot start a new instance either.
 
 | Failed | Tell the user |
 | --- | --- |
