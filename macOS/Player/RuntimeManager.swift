@@ -585,26 +585,35 @@ final class RuntimeManager: NSObject, ObservableObject {
         }) {
           throw PlayerError(RuntimeLabels.current.invalidNumber(field))
         }
-        let chosen = try await Task.detached(priority: .userInitiated) {
-          try requested.selecting(Self.entry(wanted), source: source)
-        }.value
-        guard switcher.active?.id == id else { return }
-        if chosen.images != nil {
+        let outcome = try await SwitchPreflight.run(
+          isCurrent: { switcher.active?.id == id },
+          choose: {
+            try await Task.detached(priority: .userInitiated) {
+              try requested.selecting(Self.entry(wanted), source: source)
+            }.value
+          },
           // There is a downloaded package but the engine found no disks.
-          guard await ask({ self.confirmNewInstance() }) else { return callOffSwitch(id) }
-        }
-        let plan = try await Task.detached(priority: .userInitiated) {
-          try chosen.prepare(cameraAuthorized: cameraAuthorized, source: source)
-        }.value
-        guard switcher.active?.id == id else { return plan.cleanUp() }
-        prepared = (plan, chosen)
-        // The launcher has already said that apps close. Ask only about more than that.
-        if phase != .stopped, phase != .stopping {
-          var state = backgroundState()
-          state.hasApps = false
-          if let warning = state.warning(before: .stop) {
-            guard await ask({ self.agrees(to: warning) }) else { return callOffSwitch(id) }
-          }
+          needsEmptyDisk: { $0.images != nil },
+          agreesToEmptyDisk: { await ask { self.confirmNewInstance() } },
+          prepare: { chosen in
+            try await Task.detached(priority: .userInitiated) {
+              try chosen.prepare(cameraAuthorized: cameraAuthorized, source: source)
+            }.value
+          },
+          discard: { $0.cleanUp() },
+          keep: { prepared = ($0, $1) },
+          agreesToStop: {
+            // The launcher has already said that apps close. Ask only about more than that.
+            guard phase != .stopped, phase != .stopping else { return true }
+            var state = backgroundState()
+            state.hasApps = false
+            guard let warning = state.warning(before: .stop) else { return true }
+            return await ask { self.agrees(to: warning) }
+          })
+        switch outcome {
+        case .ready: break
+        case .cancelled: return callOffSwitch(id)
+        case .superseded: return
         }
         // Android can have stopped or restarted during a question.
         switch switcher.checked(id, running: currentBoot) {
@@ -649,7 +658,8 @@ final class RuntimeManager: NSObject, ObservableObject {
     guard let active = switcher.active, case .instance(let wanted) = active.target else { return }
     let store = InstanceStore()
     var running: String?
-    if case .instance(let id)? = currentOwner { running = store.shownName(of: id) }
+    // One that is stopping has gone by the time anybody reads this.
+    if phase != .stopping, case .instance(let id)? = currentOwner { running = store.shownName(of: id) }
     error = LauncherText.cannotReplace(
       own: store.shownName(of: wanted), running: running, problem: failure.localizedDescription)
     dropSwitch()
@@ -672,20 +682,19 @@ final class RuntimeManager: NSObject, ObservableObject {
 
   /// Called once the engine has gone and everything about it is cleared.
   private func continueSwitch() {
-    guard let active = switcher.active else { return }
-    if onTermination != nil {
-      dropSwitch()
-    } else if active.stage == .starting {
-      // The target itself stopped before it was ready.
-      if let problem = error, case .instance(let wanted) = active.target,
-        case .instance(let stopped)? = active.replaces?.owner
+    switch switcher.engineEnded(isQuitting: onTermination != nil) {
+    case .nothing: return
+    case .drop: dropSwitch()
+    case .failed(let target, let replaced):
+      if let problem = error, case .instance(let wanted) = target,
+        case .instance(let stopped)? = replaced
       {
         let store = InstanceStore()
         error = LauncherText.stoppedForNothing(
           own: store.shownName(of: wanted), stopped: store.shownName(of: stopped), problem: problem)
       }
       dropSwitch()
-    } else if switcher.stopped() {
+    case .start:
       // Whoever ended the engine still has to finish with it.
       Task { startSwitched() }
     }
