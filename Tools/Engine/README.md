@@ -395,6 +395,7 @@ Both engines have these changes.
 - A guest flush syncs only the partitions written since the last one. Before, it synced all seven writable partitions. Each sync is still an `F_FULLFSYNC` that finishes before the guest gets its answer.
 - Android can tell the engine which parts of its data disk are free. The engine counts that, and gives the space back to the Mac only with `--return-free-space`. See [Free disk space](#free-disk-space).
 - The engine skips the frames of a display that nobody watches. When a subscriber comes, it publishes the current picture at once.
+- A display that nobody watches keeps no picture in shared memory. Its memory and name go at the next skipped frame. With a GPU renderer they also go within about a second if the display has stopped drawing. The next subscriber gets a new layout under a new name. The first frame after boot is still read back for `gpu first-frame`, and goes the same way.
 - It publishes a ring frame only if its pixels changed. Android presents every display when any of them draws, so an idle window would otherwise get as many frames as the busiest one. The engine still reads each of them back to compare.
 - With a GPU renderer, a window can get its frames in IOSurfaces instead of the shared memory ring. See [Frames in IOSurfaces](#frames-in-iosurfaces).
 - Turning the microphone on opens it for a recording that is already running. Turning it off closes it, and throws away what it recorded and Android has not got yet. A recording that goes on gets silence. After the next `microphone on` it gets only what the microphone records from then on.
@@ -544,7 +545,7 @@ The virtual link has no IPv6. The rules cover IPv6 addresses all the same, inclu
 | `--allow-local-network` | Off | Lets Android reach local devices and the Mac's network addresses. See [Access to the Mac's own servers](#access-to-the-macs-own-servers) |
 | `--allow-host-loopback` | Off | Lets Android reach the Mac's `127.0.0.1` at `10.0.2.2` |
 | `--output-gain N` | 1 | Sets linear [speaker gain](#speaker-gain-and-mute) from 0 to 1 before the first sample |
-| `--output-muted` | Off | Starts with the speakers muted. Screen recordings still include Android audio |
+| `--output-muted` | Off | Starts with the speakers muted |
 | `--return-free-memory` | Off | Gives memory that Android has free back to the Mac. See [Free memory](#free-memory) |
 | `--return-free-space` | Off | Gives disk space that Android has freed back to the Mac. See [Free disk space](#free-disk-space) |
 | `--support-dir DIR` | `~/Library/Application Support/Emulatte` | The folder whose `Displays` holds the windows' lease files. See [Frames in IOSurfaces](#frames-in-iosurfaces) |
@@ -628,6 +629,7 @@ Turn an app feature on because the engine lists its word, not because of a versi
 | `motion` | The `motion` command |
 | `output-gain` | [Speaker gain and mute](#speaker-gain-and-mute) at launch and on the control socket |
 | `private-folders` | `--instance` and `--runtime` must be yours with mode 0700, or the engine refuses to start |
+| `private-sound` | Nothing Android plays is copied into shared memory, and no `audio playback` event is sent |
 | `return-free-memory` | `--return-free-memory` |
 | `return-free-space` | `--return-free-space` |
 | `stats` | The `stats` command |
@@ -654,7 +656,7 @@ Version 2 lists the patch series in `engineStages`. Each series includes the ear
 | `guarded` | Automatic rollback under the instance lock at `6d3e0ba` |
 | `measured` | Punch times and volumes that can't punch holes at `e31ae01` |
 | `audio` | Per-instance speaker gain and mute |
-| `locked` | The folder lock and the open folder, folders on record in layout 2, `held` in `state`, a confirm that waits for `milestone data`, nothing removed before a sync, `--runtime` outside the instance, and a stricter manifest |
+| `locked` | The folder lock and the open folder, folders on record in layout 2, `held` in `state`, a confirm that waits for `milestone data`, nothing removed before a sync, `--runtime` outside the instance, a stricter manifest, and no sound in shared memory |
 
 `measuredDiskCounters` lists the counters that came with `measured`. No feature word came with them, and earlier engines advertise `stats` and `return-free-space` without them. A client has to look for each key and accept that it is missing.
 
@@ -664,7 +666,7 @@ The default check uses `activeEngine`, now `locked`. Change it in the same commi
 
 `releaseRequired` marks the three words packaging requires. Both binaries advertise `local-network-guard`. Only the release binary advertises `verified-boot` and `min-rollback`, along with `updates-in-place` and `guarded-revert`. Both binaries parse the update verb. The developer binary refuses changes with exit 80 and the word `developer`.
 
-`lockedErrors` has the answers to `update-confirm` that came with `locked`, `lockedWords` the words of exit 81 and `lockedValues` the reasons in `state`. `required` on a flag names the stage from which a start refuses to go without it. The Swift client treats them as any other refusal until it handles them, so they are not in `errors`. The same goes for `held` in `state`, which the app's parser passes over.
+`lockedErrors` has the answers to `update-confirm` that came with `locked`, `lockedWords` the words of exit 81 and `lockedValues` the reasons in `state`. `required` on a flag names the stage from which a start refuses to go without it. `until` on an event names the last stage whose engines send it. Later engines never do, and the checker asserts that. The app keeps listening for the `audio` event so it can remove that memory's name after an older engine. The Swift client treats them as any other refusal until it handles them, so they are not in `errors`. The same goes for `held` in `state`, which the app's parser passes over.
 
 The boot `args` give the app's fixed arguments. `options` lists optional groups and `engineOnly` lists other flags the parser accepts. With a rollback floor the app passes `--avb-min-rollback` on boot, update and revert. The minimum image sequence applies to downloads and new instances. It never goes to the engine. `updateWords` and `updateValues` extend exit 81 and the state reply from the updates series onward.
 
@@ -780,7 +782,9 @@ For these commands, clients check only the `error ` prefix, including the space.
 
 Live changes fade over 5 ms, starting with the next period sent to the output worker. At 48 kHz stereo with 1,024 frames per period, up to six queued periods (128 ms) can still play before mute begins. Larger periods can take longer. The output device can add further delay.
 
-Android's mixer and clock keep running. Screen recordings keep Android's original audio even while the speakers are muted. The engine retains the original samples of attenuated buffers until their playback callbacks, reusing storage per buffer. This takes up to one extra copy of the output pool. The microphone is independent.
+Android's mixer and clock keep running. The engine keeps no copy of the original samples, muted or not. The microphone is independent.
+
+What Android plays stays in the audio path. Earlier engines also copied the last ten seconds into shared memory named `/avo.<pid>.audio` and announced it with the `audio playback` event, for a recorder that was never built. Any program of the same user could open it. An engine with `private-sound` makes no such memory and sends no such event.
 
 ### Sound timing
 
