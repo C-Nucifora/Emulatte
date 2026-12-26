@@ -8,6 +8,7 @@ import json
 import os
 import re
 from pathlib import Path
+import plistlib
 import select
 import shutil
 import signal
@@ -15,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from uuid import uuid4
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -1177,7 +1179,23 @@ def exercise(driver, output, home, stack, send_input):
         cache = disposable / "Library/Caches/org.local.emulatte/GPU"
         cache.mkdir(parents=True)
         (cache / "pipeline").write_bytes(b"smoke")
-        manager = start("manager", PROGRAM, "--wake")
+        runtime = temporary / "ap.Abc123"
+        runtime.mkdir(mode=0o700)
+        (runtime / ".emulatte-runtime").touch()
+        preferences = disposable / "Library/Preferences/org.local.emulatte.plist"
+        preferences.parent.mkdir()
+        preferences.write_bytes(plistlib.dumps({"removalTest": True}))
+        # A new instance has a record before its first boot creates disks.
+        identifier = str(uuid4()).upper()
+        support.mkdir(parents=True, mode=0o700)
+        instances = support / "Instances"
+        instances.mkdir(mode=0o700)
+        instance = instances / identifier
+        instance.mkdir(mode=0o700)
+        record = dict(format=1, id=identifier, name="Removal test",
+                      created="2026-01-01T00:00:00Z", settings={})
+        (instance / "Instance.json").write_text(json.dumps(record))
+        manager = start("manager", PROGRAM, "--wake", "-runtimeConfiguration", configuration(disposable))
         wait("Removal manager started in its own home",
              lambda: (support / "Launchers.lock").is_file() and tool("status", manager))
         tool("menu", manager, "Open Library")
@@ -1195,6 +1213,8 @@ def exercise(driver, output, home, stack, send_input):
         wait("Removed test data", report)
         tool("open-dialog", manager, "Quit Emulatte")
         gone("manager", 20)
+        for path in (instance, preferences, runtime):
+            check(not path.exists(), f"Removal left {path.relative_to(disposable)}")
         check_removed(disposable)
 
 
