@@ -17,8 +17,16 @@ struct AppGameDataTests {
       self.refusal = refusal
     }
 
-    func listObb(package: String) -> [GuestObbFile] {
+    private var listingError: GuestError?
+
+    func failList(_ error: GuestError) { listingError = error }
+    func replaceFiles(_ json: String) throws {
+      files = try JSONDecoder().decode([GuestObbFile].self, from: Data(json.utf8))
+    }
+
+    func listObb(package: String) throws -> [GuestObbFile] {
       requests.append("list " + package)
+      if let listingError { throw listingError }
       return files
     }
 
@@ -53,9 +61,44 @@ struct AppGameDataTests {
     #expect(data.message?.contains("Quit") == true)
     #expect(await guest.requests == ["list com.game"])
     await data.remove(file, package: "com.game", guest: guest, running: false)
-    #expect(await guest.requests == ["list com.game", "remove com.game main.obb", "list com.game"])
+    #expect(await guest.requests == [
+      "list com.game", "list com.game", "remove com.game main.obb", "list com.game",
+    ])
     #expect(data.files.map(\.name) == ["patch.obb"])
     #expect(data.message == nil)
+  }
+
+  @Test func hidesListFailuresUntilGameDataIsKnown() async throws {
+    for error in [GuestError.locked, .gameDataRefused, .gameDataNeedsRestart, .invalidReply] {
+      let guest = try Guest()
+      await guest.failList(error)
+      let data = AppGameData()
+      await data.refresh(package: "com.app", guest: guest)
+      #expect(data.files.isEmpty)
+      #expect(data.message == nil)
+    }
+
+    let guest = try Guest()
+    let data = AppGameData()
+    await data.refresh(package: "com.game", guest: guest)
+    let file = try #require(data.files.first)
+    await guest.failList(.locked)
+    await data.remove(file, package: "com.game", guest: guest, running: false)
+    #expect(data.files.isEmpty)
+    #expect(data.message?.contains("Get Info") == true)
+    #expect(await guest.requests == ["list com.game", "list com.game"])
+  }
+
+  @Test func leavesAReplacementFileAloneAndShowsItsNewSize() async throws {
+    let guest = try Guest()
+    let data = AppGameData()
+    await data.refresh(package: "com.game", guest: guest)
+    let file = try #require(data.files.first)
+    try await guest.replaceFiles(#"[{"name":"main.obb","size":23}]"#)
+    await data.remove(file, package: "com.game", guest: guest, running: false)
+    #expect(data.files.first?.size == 23)
+    #expect(data.message?.contains("changed") == true)
+    #expect(await guest.requests == ["list com.game", "list com.game"])
   }
 
   @Test func distinguishesMissingFilesFromRefusedAccess() async throws {
@@ -66,6 +109,7 @@ struct AppGameDataTests {
     try await guest.removeObb(package: "com.game", name: file.name)
     await data.remove(file, package: "com.game", guest: guest, running: false)
     #expect(data.message?.contains("already gone") == true)
+    #expect(await guest.requests == ["list com.game", "remove com.game main.obb", "list com.game"])
     #expect(data.files.map(\.name) == ["patch.obb"])
 
     let denied = try Guest(refusal: .gameDataRefused)
