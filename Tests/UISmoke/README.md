@@ -361,8 +361,10 @@ manager and shutdown path all come from the built app.
 
 ## Check removal in the Mac app
 
-Use a disposable Mac account with only test data. The final run moves even
-old-layout instance folders to the Trash and deletes downloaded Android
+Use a disposable Mac account with only test data. If you want anything back,
+copy `~/Library/Application Support/Emulatte` elsewhere before starting.
+The final run moves game control layouts and even old-layout instance
+folders to the Trash and deletes downloaded Android
 images for good. Every copy of Emulatte with the same bundle identifier in
 that account loses settings, launchers and Open at Login. Keep the Trash
 intact until you have compared the results.
@@ -395,12 +397,17 @@ Turn on Open at Login so you can check that removal turns it off.
    anything moves. Cancel and verify both layouts are still there.
 4. Reopen the sheet and clear **Android instances**. Leave the sheet open for
    one minute without changing anything. Confirm once. Expect the report
-   without another question. Compare the Trash with the sheet. Launchers,
+   without another question. If the sheet asks again, record the exact path
+   under **Changed item** before responding. If no path appears, record the
+   full question. Note whether each repeat names the same file, a new database
+   journal or a window state file. Compare the Trash with the sheet. Launchers,
    layouts, drafts and `com.example.check.json` should be there. Instances,
    downloaded images and the two marked files should remain in place.
-   Check the report for the protected cache. While the report is open, open
-   a second copy of the app. It must not start Android or take over the
-   library. Quit from the report. In **System Settings > General > Login
+   Check the report for the protected cache. While the report is open,
+   run `open -n /Applications/Emulatte.app` with the path to your build,
+   or open a copy from another folder. A normal launch just brings the
+   running copy forward. The second copy must not start Android or take
+   over the library. Quit from the report. In **System Settings > General > Login
    Items & Extensions**, check that Emulatte is no longer set to open at login.
 5. Before reopening, inspect `defaults read org.local.emulatte` and
    `~/Library/Saved Application State/org.local.emulatte.savedState`.
