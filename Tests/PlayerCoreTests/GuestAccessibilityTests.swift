@@ -1,5 +1,6 @@
 #if os(macOS)
   import Foundation
+  import Synchronization
   import Testing
 
   @testable import PlayerCore
@@ -106,6 +107,34 @@
           await expectError(CancellationError()) { try await session.value }
           #expect(connected == true)
         })
+    }
+
+    @Test func eachWatchDeliversASnapshotBeforeReadingAnother() async throws {
+      let steps = Mutex<[String]>([])
+      let next = Mutex(0)
+      try await GuestClient.readAccessibilityEvents(
+        read: {
+          let index = next.withLock { count in
+            defer { count += 1 }
+            return count
+          }
+          steps.withLock { $0.append("read \(index)") }
+          if index == 0 { return .ready }
+          if index == 3 { return .disconnected }
+          guard index < 3 else { return nil }
+          let json = #"{"seq":\#(index),"roots":[],"nodes":[],"truncated":false}"#
+          return .snapshot(try JSONDecoder().decode(GuestAccessibilitySnapshot.self, from: Data(json.utf8)))
+        },
+        receive: { event in
+          switch event {
+          case .ready: steps.withLock { $0.append("ready") }
+          case .snapshot(let snapshot): steps.withLock { $0.append("apply \(snapshot.seq)") }
+          case .disconnected: steps.withLock { $0.append("closed") }
+          default: Issue.record("Unexpected watch event.")
+          }
+        })
+      let order = steps.withLock { $0 }
+      #expect(order == ["read 0", "ready", "read 1", "apply 1", "read 2", "apply 2", "read 3", "closed"])
     }
 
     @Test func readsSnapshotsAnnouncementsAndLockEvents() async throws {
