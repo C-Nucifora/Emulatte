@@ -69,16 +69,28 @@
             try guest.reply(reply)
           },
           test: { client in
-            let words = await client.imageFeatures()
+            let words = try await client.imageFeatures()
             #expect(words == expected)
           })
       }
     }
 
+    @Test func oversizedImageFeaturesNeverEnableAPrefix() async throws {
+      try await withGuest(
+        script: { guest in
+          _ = try guest.request()
+          let words = String(repeating: #""vdm","#, count: 256) + #""keyboard""#
+          try guest.reply(#"{"v":1,"ok":true,"image":{"features":[\#(words)]}}"#)
+        },
+        test: { client in
+          await expectError(GuestError.replyTooLarge) { _ = try await client.imageFeatures() }
+        })
+    }
+
     @Test func aLostAnswerSaysNothingAboutTheImage() async throws {
       try await withGuest(
         script: { guest in try guest.expectRequest(["v": 1, "op": "image.info"]) },
-        test: { client in #expect(await client.imageFeatures() == nil) })
+        test: { client in #expect(try await client.imageFeatures() == nil) })
     }
 
     @Test func aRejectedDisplaySnapshotDoesNotReplaceThePreviousOne() async throws {

@@ -841,14 +841,22 @@ final class RuntimeManager: NSObject, ObservableObject {
         pauseIfIdle()
         if ownsEngine { updates.guestReady(session.guest, control: control) }
         if let selection = plan.selection {
-          let image = await session.guest.imageFeatures()
+          let image: Set<String>?
+          do {
+            image = try await session.guest.imageFeatures()
+          } catch GuestError.replyTooLarge {
+            guard !Task.isCancelled, record?.id == session.id else { return }
+            self.error = GuestError.replyTooLarge.localizedDescription
+            image = nil
+          }
           guard !Task.isCancelled, record?.id == session.id else { return }
           if let image {
             instanceFeatures.image = image
             do { try instanceFeatures.save(selection.id) }
             catch { self.error = error.localizedDescription }
           }
-          gates = RuntimeGates(engine: features, image: instanceFeatures.image)
+          // Preserve the previous answer on disk, but require a fresh one for this session.
+          gates = RuntimeGates(engine: features, image: image ?? [])
           if gates.camera {
             if plan.camera == nil {
               camera.connect(instance: selection.id, controlPath: plan.controlPath, camera: nil)

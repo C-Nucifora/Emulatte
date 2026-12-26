@@ -141,9 +141,11 @@ public struct GuestClient: Sendable {
 
   /// Guests can predate either the field or the whole request. Returns nil if Android gave no
   /// usable answer, which says nothing about the image.
-  public func imageFeatures() async -> Set<String>? {
+  public func imageFeatures() async throws -> Set<String>? {
     do {
       return Set(try await imageInfo().features ?? [])
+    } catch GuestError.replyTooLarge {
+      throw GuestError.replyTooLarge
     } catch GuestError.rejected("unknown operation") {
       return []
     } catch {
