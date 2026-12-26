@@ -66,7 +66,7 @@ Two engines ran side by side with separate runtime folders, adb servers and GPU 
 
 The first [disk test](Tools/Engine/README.md#free-disk-space) checked a mounted file system. The revised check passed twice. It confirmed clean unmounts and matching file hashes after a cold boot.
 
-The first capture diagnostic failed before its first frame. With a corrected guest, the mirror display delivered frames. The control detected all eight targets and reported zero exposed frames. It counts the expected targets separately. The stream stopped cleanly. Later tests [caught password fields in the mirrored picture](Docs/Privacy.md#screenshots-and-recording). Capture in the app stays off.
+The first capture diagnostic failed before its first frame. With a corrected guest, the mirror display delivered frames. The control detected all eight targets and reported zero exposed frames. It counts the expected targets separately. The stream stopped cleanly. Later tests caught password fields in the mirrored picture. [Capture in the app stays off](Docs/Privacy.md#screenshots-and-recording).
 
 In a separate [memory test](Tests/Lab/README.md#memory-results-on-26-december-2026), the engine's median idle footprint was 5,262 MiB with memory return off and 5,201 MiB with it on. Both boots shared the Mac's file cache. One run on one Mac can't tell us what a second guest would cost.
 

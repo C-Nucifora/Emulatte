@@ -43,6 +43,16 @@ Emulatte skips this extra description for headers, editable fields and passwords
 
 ## Stop sharing
 
-Turn off both VoiceOver and Switch Control to pause sharing. To withdraw permission, return to **Android accessibility** and choose **Stop Sharing Android Text and Controls** or **Withdraw Saved Permission**, whichever appears. You can also withdraw a saved choice for a stopped local instance.
+Turn off both VoiceOver and Switch Control to pause sharing. To withdraw permission, return to **Android accessibility** and choose **Stop Sharing Android Text and Controls** or **Withdraw Saved Permission**, whichever appears. You can also withdraw a saved choice for a stopped local instance. Select it in **Android Runtime** first. If another program runs Android, connect to that instance first.
+
+Turning off the service in Android Settings keeps sharing off once Emulatte detects the change. If you switch another accessibility service on or off as the session closes, Emulatte may ask for permission again.
+
+## Restores and older versions
+
+Before restoring a backup outside Emulatte, stop sharing in Settings. An old disk can still contain a permission you withdrew later.
+
+If you [go back to an earlier Android version](../Instances.md), Emulatte turns off accessibility sharing. It restores your choice if the engine refuses and confirms that the disks have not changed. An automatic return from an update that never started keeps your choice. If Android gets a new identity or you switch connection modes, Emulatte won't repeat the prompt or carry over an approval. Use Settings to share again.
+
+Older builds without the Android accessibility settings can share automatically when VoiceOver or Switch Control is on.
 
 [Review privacy](Privacy.md) · [User guide](README.md)

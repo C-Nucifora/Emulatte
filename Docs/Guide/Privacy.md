@@ -12,7 +12,7 @@ Turning off sharing can't take back data an app has already received.
 
 ## Know what stays on your Mac
 
-Stop Android to remove its pictures and sound from shared memory. While Android runs, other programs running as your Mac user can read them. Shared memory keeps about the last ten seconds of Android's sound, even while you mute Android.
+Stop Android to remove its pictures and sound from shared memory. While Android runs, other programs running as your Mac user can read them and control Android. Shared memory keeps about the last ten seconds of Android's sound, even while you mute Android.
 
 You can't turn off the startup, kernel and engine logs. Release images don't copy Android's app and system logs to your Mac unless you ask for them in a diagnostic report.
 
@@ -24,6 +24,6 @@ Emulatte doesn't offer screenshots or recordings of Android windows. Android can
 
 This section does not apply to release images. Use a release image to avoid these logs. Development images write Android's app and system logs, including installed app names, to the instance folder without a request from you.
 
-Read the [full privacy guide](../Privacy.md) for saved data, logs and removal details.
+Read the [full privacy page](../Privacy.md) for saved data, logs and removal.
 
 [User guide](README.md)

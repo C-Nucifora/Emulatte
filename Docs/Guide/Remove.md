@@ -16,4 +16,4 @@ Emulatte moves app launchers, game layouts and drafts to the Trash. It deletes s
 
 Your shared folder, files saved to locations you chose, exported layouts, diagnostics ZIPs and original Android folders stay on the Mac. macOS keeps its own permission records and crash reports. Review **System Settings > Privacy & Security** and **System Settings > Notifications** separately.
 
-[Full removal details](../Privacy.md#removing-data) · [User guide](README.md)
+[Full removal details](../Removal.md) · [User guide](README.md)

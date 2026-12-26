@@ -9,8 +9,14 @@ The ZIP can include Mac and display details, settings, Android status and update
 3. Click **Collect**. Check **Android System** for a permission request. Emulatte waits up to a minute.
 4. If you requested Android logs, review the filtered text before choosing **Save…**. If the log is unavailable, choose **Save Without Log…** to keep the rest of the report. Choose a location for the ZIP.
 
-Android accepts one log request at a time. Wait one minute after a completed request or six minutes after an interrupted one. Time asleep doesn't count.
+Android accepts one log request at a time. Emulatte waits up to 60 seconds. If the log reader reported its final size, even for no messages, wait 60 seconds after the request ends. If the reader stops before reporting the size, wait 360 seconds. If the guest service dies during collection, the six minutes start when it restarts. Time asleep doesn't count. Android remembers your answer to its permission prompt for one minute.
 
 Open the ZIP and review every file before sharing it. Filters can miss names, account details and secrets.
+
+## Command-line options
+
+Run these only when you want their output. `--diagnostics <output.zip>` accepts `--include-apps` and `--include-crashes`. It never requests Android logs.
+
+`--probe <socket-folder>` prints app names, components and display details from a running Android to the terminal, even while Android is locked. `--inspect <package>` prints details of package files on your Mac, such as names, identifiers and permissions.
 
 [Read about diagnostics and privacy](../Privacy.md#diagnostics) · [User guide](README.md)
