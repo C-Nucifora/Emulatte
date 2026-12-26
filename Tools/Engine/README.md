@@ -641,8 +641,11 @@ Version 2 lists the patch series in `engineStages`. Each series includes the ear
 | `updates` | Verified boot, rollback protection and in-place updates at `c3f421d` |
 | `extended` | Local network guard and disk discard at `6a543ab` |
 | `guarded` | Automatic rollback under the instance lock at `6d3e0ba` |
+| `measured` | Punch times and volumes that can't punch holes at `df1b8ce` |
 
-The default check uses `activeEngine`, now `guarded`. Change it in the same commit that promotes a patch series. An unexpected feature or missing module fails the check. To check an older series, use its own checkout script and patches and name the stage explicitly, for example `python3 -B Tests/Acceptance/check_engine.py "$engine_dir" --engine updates`.
+`measuredDiskCounters` lists the counters that came with `measured`. No feature word came with them, and earlier engines advertise `stats` and `return-free-space` without them. A client has to look for each key and accept that it is missing.
+
+The default check uses `activeEngine`, now `measured`. Change it in the same commit that promotes a patch series. An unexpected feature or missing module fails the check. To check an older series, use its own checkout script and patches and name the stage explicitly, for example `python3 -B Tests/Acceptance/check_engine.py "$engine_dir" --engine updates`.
 
 `app` groups the words Swift uses by client code. The base client uses `main`, instance updates use `held`, the local network switch uses `network` and automatic rollback uses `guarded`. `sim` marks the acceptance simulator's subset. `smoke` records what the UI fixture advertises, including the optional surface test.
 
@@ -650,7 +653,7 @@ The default check uses `activeEngine`, now `guarded`. Change it in the same comm
 
 The boot `args` give the app's fixed arguments. `options` lists optional groups and `engineOnly` lists other flags the parser accepts. With a rollback floor the app passes `--avb-min-rollback` on boot, update and revert. The minimum image sequence applies to downloads and new instances. It never goes to the engine. `updateWords` and `updateValues` extend exit 81 and the state reply from the updates series onward.
 
-Both variants keep local network access and disk space reclamation off by default. The network switch passes `--allow-local-network` only with user consent and `local-network-guard`. Host loopback has a separate flag. The engine reports the discard counters in `diskCounters` even without `--return-free-space`. That flag enables hole punching. The app does not pass it. `disk.punch_unsupported`, `disk.punch_us` and `disk.punch_max_us` came later than the word `return-free-space`, so look for the key itself.
+Both variants keep local network access and disk space reclamation off by default. The network switch passes `--allow-local-network` only with user consent and `local-network-guard`. Host loopback has a separate flag. The engine reports the discard counters in `diskCounters` even without `--return-free-space`. That flag enables hole punching. The app does not pass it.
 
 Each string in `args` is one form after the command, event or verb. An empty string means no arguments. Angle brackets name fields with examples in `samples`. A vertical bar separates alternatives. The suffixes `?`, `*` and `+` mean optional, zero or more and one or more. For example, `display` takes `<display> <width> <height> <hz>?` or `<display> off`. An exit can lack a stable word. Exit 78 adds a partition before the word.
 
@@ -793,7 +796,7 @@ This is not a way to erase data safely.
 
 Android has run with the flag once, on one Mac. The engine punched about 522 MiB, `userdata.img` went from 701 to 184 MiB, and the files that were checked were intact. Nobody has cut the power, run it for long or checked the file system afterwards. The flag stays off by default until that is done.
 
-The engine's tests punch real holes on APFS. They compare random requests with a model, also on a clone, and kill the process at random moments. They need `TMPDIR` on APFS and fail elsewhere. A kill leaves what macOS had in memory, so they say nothing about a power cut.
+The engine's tests punch real holes on APFS. They compare random requests with a model, also on a clone. They kill the process at random moments and check that every request that had its answer is there, flushed or not. That shows what a crash of the engine leaves behind. macOS keeps it in memory, so it doesn't show that a flush reaches the drive or what a power cut leaves. The tests need `TMPDIR` on APFS and fail elsewhere. One mounts a small exFAT disk image and gives each `hdiutil` call at most 60 seconds.
 
 ### Instance storage
 
@@ -962,7 +965,7 @@ The [ad hoc Mac bundle](../Release/README.md) built from `236018a7` supplied the
 
 On the first run the [acceptance runner](../../Tests/Acceptance/README.md#choose-checks) waited for a picture on an empty display before launching the app again. That wait timed out. On restart, the corrected runner checked removal and reattachment first, then required new app content after launch. Settings drew on display 2, resized to 960 × 720 and reopened at 720 × 1280 on display 3. These checks read the shared frame ring. They do not cover native windows, IOSurface presentation, local network filtering, microphone or discard behaviour.
 
-The engine's own tests pass for both engines, with 324 passed and 5 ignored for `avo-vmm`, and 303 passed and 4 ignored for `avo-vmm-dev`. That leaves out the six [that need the hypervisor](#tests-that-need-the-hypervisor). Four ignored tests need the Mac's audio output, a Bluetooth controller, a [renderer](#frames-in-iosurfaces) and a volume that can't clone files. The last two pass too. The fifth takes a folder with a stock, remixed or release image set in `EMULATTE_STOCK_IMAGES`. It accepts the images with their key and finds their Android version, and refuses another key, a flipped bit in each image and a lower rollback index. It passes for a remix and for a signed release.
+The engine's own tests pass for both engines, with 335 passed and 5 ignored for `avo-vmm`, and 314 passed and 4 ignored for `avo-vmm-dev`. That leaves out the six [that need the hypervisor](#tests-that-need-the-hypervisor). Four ignored tests need the Mac's audio output, a Bluetooth controller, a [renderer](#frames-in-iosurfaces) and a volume that can't clone files. The last two pass too. The fifth takes a folder with a stock, remixed or release image set in `EMULATTE_STOCK_IMAGES`. It accepts the images with their key and finds their Android version, and refuses another key, a flipped bit in each image and a lower rollback index. It passes for a remix and for a signed release.
 
 Before verified boot, both engines booted stock and remixed Android 17 images on an M3 Pro. The release engine now refuses those images. Device tests covered the features of patches 0001 to 0018. Patches 0027 and 0028 ran on a guest as separate changes. A second start of a remixed instance opened its data without an image folder. Current [Android images](../../Android/Image/README.md#boot-milestones) include the four init actions. Older images can boot without sending milestones.
 
