@@ -538,8 +538,10 @@ struct RuntimeView: View {
     let label = RuntimeLabels.current.label(field)
     let text = Binding(
       get: {
-        session.emptiedNumbers.contains(field)
-          ? "" : session.invalidNumbers[field] ?? RuntimeLabels.number(value.wrappedValue)
+        NumberEntry.text(
+          emptied: session.emptiedNumbers.contains(field),
+          unfinished: session.invalidNumbers[field], value: value.wrappedValue, mac: mac
+        ) { RuntimeLabels.number($0) }
       },
       set: { input in
         guard session.phase == .stopped else { return }
