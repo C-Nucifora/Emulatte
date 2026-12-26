@@ -56,7 +56,9 @@ struct LibraryView: View {
         case .runtime: RuntimeView(model: model, session: session, updates: session.updates)
         }
       }
-      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      // The split view probes the detail at zero width. Wrapped text at that
+      // width must not set the minimum height of both panes.
+      .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
       .navigationTitle((model.page ?? .apps).rawValue)
       .toolbar {
         if model.page == .apps, session.ready {

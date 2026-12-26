@@ -1470,3 +1470,12 @@ final class RuntimeManager: NSObject, ObservableObject {
     microphone.refresh()
   }
 }
+
+#if DEBUG
+  extension RuntimeManager {
+    func setLibraryForLayoutTest(phase: Phase, apps: [GuestApp]) {
+      self.phase = phase
+      library = apps
+    }
+  }
+#endif
