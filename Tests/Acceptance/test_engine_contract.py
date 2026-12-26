@@ -165,8 +165,7 @@ class SwiftSourceTests(unittest.TestCase):
             words.update(quoted(match[1]))
         if self.held:
             words.update(quoted(self.files["InstanceState"].split("public struct InstanceState")[0]))
-        # The app recognises speaker controls ahead of the engine release.
-        self.assertEqual(words, self.expected("features") | {"output-gain"})
+        self.assertEqual(words, self.expected("features"))
 
     def test_local_network_consent(self):
         if not self.network:
@@ -225,12 +224,11 @@ class SwiftSourceTests(unittest.TestCase):
         verbs = set(re.findall(r'argument: "(--[\w-]+)"', text))
         verbs.update(re.findall(r'\[\s*"([a-z]+)",\s*(?:\w+\.path|"--)', text))
         self.assertEqual(verbs, self.expected("verbs"))
-        audio = {"--output-gain": {"arg": "gain"}, "--output-muted": {}}
-        self.assertEqual(flags - verbs, self.expected("flags") | audio.keys())
+        self.assertEqual(flags - verbs, self.expected("flags"))
         for flag in flags - verbs:
             values = re.findall(rf'"{flag}"\s*,\s*([^\s,\]]+)', text)
             takes_value = any(not value.startswith('"--') for value in values)
-            self.assertEqual(takes_value, "arg" in (audio | CONTRACT["flags"])[flag], flag)
+            self.assertEqual(takes_value, "arg" in CONTRACT["flags"][flag], flag)
         self.assertIn('arguments += ["--gpu", "gfxstream", "--gfxstream-dir", renderer.path]', text)
         self.assertIn('process.arguments = arguments + options.arguments', text)
         self.assertIn('arguments += ["--cameras", camera.rawValue]', text)
@@ -248,7 +246,7 @@ class SwiftSourceTests(unittest.TestCase):
         self.assertEqual([" ".join(values.get(v, v) for v in fields)], launch["args"])
         options = [form for form in launch["options"] if form.split()[0] in flags]
         self.assertEqual(set(re.findall(r'--[\w-]+', " ".join(launch["args"] + options))),
-                         flags - verbs - UPDATE_ONLY - (audio.keys() - CONTRACT["flags"].keys()))
+                         flags - verbs - UPDATE_ONLY)
 
     def test_update_arguments_when_present(self):
         if not self.held:
@@ -279,14 +277,15 @@ class SwiftSourceTests(unittest.TestCase):
         self.assertLess(revert.index("BootMode.arguments("), revert.index('"--if-unstarted"'))
 
     def test_command_names(self):
-        encoders = ("EngineCommand", "FrameSubscription", "LocationFix", "GamepadReport", "SurfaceProtocol", "OutputLevel")
+        encoders = ("EngineCommand", "FrameSubscription", "LocationFix", "GamepadReport",
+                    "SurfaceProtocol", "OutputLevel")
         text = "\n".join(self.files[name] for name in encoders)
         names = set(re.findall(r'(?:return (?:enabled \? )?|into: |Data\()"([a-z-]+)(?= |")', text))
         queries = self.files["EngineQuery"].split("package static func")[0]
         for cases in re.findall(r'\bcase ([\w, ]+)', queries):
             names.update(cases.split(", "))
         names.update(re.findall(r'static let query = "([a-z-]+)"', self.files["OutputLevel"]))
-        self.assertEqual(names, self.expected("commands") | {"output-gain", "output-mute", "output-level"})
+        self.assertEqual(names, self.expected("commands"))
 
     def test_event_dispatch(self):
         dispatch = self.files["EngineEvent"].split("switch fields.first")[1].split("default:")[0]
@@ -481,8 +480,8 @@ class SimulatorTests(unittest.TestCase):
             fixture = (script.parent / "instances.py").read_text()
             self.assertIn('Refusal(80, "update", "not-unused"', fixture)
             self.assertIn('fields.append("started="', fixture)
-        expected = {k for k, v in CONTRACT["features"].items() if v.get("smoke") in stages}
-        self.assertCountEqual(words.split(), expected | {"output-gain"})
+        self.assertCountEqual(words.split(), [k for k, v in CONTRACT["features"].items()
+                                              if v.get("smoke") in stages])
         optional = re.search(r'words = "([^"]+)" if offers', source)[1].split()
         self.assertCountEqual(optional, [k for k, v in CONTRACT["features"].items()
                                          if v.get("smoke") == "optional"])
