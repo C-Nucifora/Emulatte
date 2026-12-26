@@ -94,3 +94,54 @@ struct RecoveredSettingsTests {
     #expect(defaults.string(forKey: "runtimeConfiguration") == "damaged")
   }
 }
+
+extension RecoveredSettingsTests {
+  @Test func unsafeBackupsAndInterruptedPublicationDoNotBlockSaving() throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    let files = FileManager.default
+    defer { try? files.removeItem(at: root) }
+    func save() throws -> URL {
+      try #require(RecoveredSettings.preserve(Data([1]), record: "sound", message: "", support: root))
+    }
+    let first = try save()
+    let folder = first.deletingLastPathComponent()
+    try files.setAttributes([.posixPermissions: 0o644], ofItemAtPath: first.path)
+    let second = try save()
+    #expect(first != second)
+    try files.removeItem(at: second)
+    try files.createSymbolicLink(at: second, withDestinationURL: first)
+    let third = try save()
+    #expect(second != third)
+    try files.linkItem(at: third, to: root.appending(path: "other"))
+    let fourth = try save()
+    #expect(third != fourth)
+    let temporary = folder.appending(path: "." + UUID().uuidString)
+    try files.linkItem(at: fourth, to: temporary)
+    #expect(try save() == fourth)
+    #expect(!files.fileExists(atPath: temporary.path))
+    #expect(try files.destinationOfSymbolicLink(atPath: second.path) == first.path)
+  }
+
+  @Test func recoveryBudgetsLeaveOriginalsAlone() throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    let files = FileManager.default
+    defer { try? files.removeItem(at: root) }
+    func preserve(_ data: Data, _ name: String) -> URL? {
+      RecoveredSettings.preserve(data, record: name, message: "", support: root)
+    }
+    #expect(preserve(Data(count: RecoveredSettings.valueBytes + 1), "large") == nil)
+    let first = try #require(preserve(Data(count: RecoveredSettings.valueBytes), "first"))
+    let handle = try FileHandle(forWritingTo: first)
+    try handle.truncate(atOffset: UInt64(RecoveredSettings.folderBytes - 1))
+    try handle.close()
+    #expect(preserve(Data([1]), "last") != nil)
+    #expect(preserve(Data([1]), "over") == nil)
+    try files.removeItem(at: first)
+    for index in 1..<RecoveredSettings.fileCount {
+      let url = first.deletingLastPathComponent().appending(path: "other-\(index)")
+      try Data().write(to: url)
+    }
+    #expect(preserve(Data([2]), "extra") == nil)
+    #expect(preserve(Data([1]), "last") != nil)
+  }
+}
