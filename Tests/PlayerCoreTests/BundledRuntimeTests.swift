@@ -65,7 +65,7 @@
         var error = #expect(throws: PlayerError.self) {
           try settings.validate(bundled: bundled, signing: signing)
         }
-        #expect(error?.message.contains("avo-vmm-dev") == true)
+        #expect(error?.message.contains("Use Built-in beside Android support in Android Runtime") == true)
         try settings.validate(bundled: bundled, signing: FakeSignatures())
 
         settings.executable = nil
@@ -74,7 +74,7 @@
         error = #expect(throws: PlayerError.self) {
           try settings.validate(bundled: bundled, signing: signing)
         }
-        #expect(error?.message.contains("Use Built-in") == true)
+        #expect(error?.message.contains("Use Built-in beside Android verification in Android Runtime") == true)
         try settings.validate(bundled: bundled, signing: FakeSignatures())
 
         // Any program can write a key to the settings, so a missing one is no way in.
@@ -132,11 +132,11 @@
         }
         settings.executable = fake.root.appending(path: "old/avo-vmm")
         try makeFile(settings.executable!, mode: 0o755)
-        try refuses("Engine")
+        try refuses("Android support")
         settings.executable = nil
         settings.renderer = fake.root.appending(path: "old/Renderer", directoryHint: .isDirectory)
         try makeRenderer(settings.renderer!)
-        try refuses("GPU renderer")
+        try refuses("Graphics")
       }
     }
 

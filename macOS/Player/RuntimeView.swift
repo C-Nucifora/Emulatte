@@ -71,15 +71,18 @@ struct RuntimeView: View {
             && (updates.snapshot?.state.current?.label != nil || updates.isWaiting || updates.problem != nil))
       {
         ImageSetupView(session: session, updates: updates, setup: setup) {
-          choose("Android image folder", value: imageFolder, folder: true)
+          choose(
+            Self.acceptsOwnParts ? "Android image folder" : "Android system files",
+            value: imageFolder, folder: true)
         }
         if needsImage {
-          numeric("New data disk", value: $session.settings.dataSizeGiB, unit: "GiB")
-            .disabled(!session.canChangeInstance)
+          newDisk.disabled(!session.canChangeInstance)
         }
       } else if needsImage {
         AndroidImageSetup {
-          choose("Android image folder", value: imageFolder, folder: true)
+          choose(
+            Self.acceptsOwnParts ? "Android image folder" : "Android system files",
+            value: imageFolder, folder: true)
         }.disabled(!session.canChangeInstance)
       }
       UpdateSection(session: session, updates: updates)
@@ -119,29 +122,33 @@ struct RuntimeView: View {
           Button("Show in Finder", action: session.showInstanceInFinder)
             .help("Show the folder that holds this Android instance")
           Text(
-            "Development images continuously save Android system and app messages in logcat.log, which you can delete along with logcat.1.log after stopping Android."
+            "Development versions of Android keep a log of system and app messages. After you stop Android, you can delete logcat.log and logcat.1.log from this folder."
           )
           .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         if let identity = session.engineIdentity {
-          LabeledContent("Engine version", value: identity.line)
+          if Self.acceptsOwnParts {
+            LabeledContent("Engine version", value: identity.line)
+          } else {
+            LabeledContent("Android support version", value: identity.version)
+          }
         }
         if session.hasControl {
           Button("Show Android System", action: model.openSystem)
           if session.ownsEngine, let runtime = session.runtime {
-            LabeledContent("Socket folder") {
+            LabeledContent(Self.acceptsOwnParts ? "Socket folder" : "Connection folder") {
               Text(runtime.path).textSelection(.enabled).font(.callout.monospaced())
             }
           }
         }
         if let elapsed = session.bootTime, session.ready {
           LabeledContent(
-            "Time to app list",
+            "Time to load the app list",
             value: elapsed.formatted(
               .units(allowed: [.minutes, .seconds, .milliseconds], width: .abbreviated)))
         }
         if let stall = session.gpuStallMilliseconds, session.hasControl {
-          LabeledContent("Last GPU stall", value: "\(stall) ms")
+          LabeledContent("Last graphics delay", value: "\(stall) ms")
         }
       }
       if let output = session.output {
@@ -200,12 +207,18 @@ struct RuntimeView: View {
         if session.settings.mode == .managed {
           engineRow
           if let key = bundled?.avbKey {
-            builtIn("Android public key", value: $session.settings.avbKey, folder: false,
-                    version: nil, detail: key.path, canOverride: Self.acceptsOwnParts)
-          } else {
+            builtIn(
+              Self.acceptsOwnParts ? "Android public key" : "Android verification",
+              value: $session.settings.avbKey, folder: false,
+              version: nil, detail: key.path, canOverride: Self.acceptsOwnParts)
+          } else if Self.acceptsOwnParts {
             path("Android public key", value: $session.settings.avbKey, folder: false)
           }
-          if session.engineIdentity.map({ $0.variant == "developer" }) ?? session.settings.isDeveloperEngine {
+          if !Self.acceptsOwnParts, let bundled, bundled.avbKey == nil {
+            Text("Emulatte can’t verify Android. Reinstall Emulatte.")
+          } else if Self.acceptsOwnParts,
+            session.engineIdentity.map({ $0.variant == "developer" }) ?? session.settings.isDeveloperEngine
+          {
             VStack(alignment: .leading, spacing: 4) {
               Label("Development setup", systemImage: "exclamationmark.triangle.fill")
                 .font(.callout.weight(.semibold))
@@ -215,23 +228,22 @@ struct RuntimeView: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             }
-          } else if session.settings.avbKey == nil, bundled?.avbKey == nil {
+          } else if Self.acceptsOwnParts, session.settings.avbKey == nil, bundled?.avbKey == nil {
             Text("The release engine needs a public key. For a development image, choose avo-vmm-dev.")
               .font(.callout).foregroundStyle(.secondary)
           }
           if !needsImage {
-            path("Android images", value: imageFolder,
-                 empty: session.settings.selection == nil ? nil : "Uses its own disks")
-            DataDiskRow(updates: updates) {
-              numeric("New data disk", value: $session.settings.dataSizeGiB, unit: "GiB")
-            }
+            path(
+              Self.acceptsOwnParts ? "Android images" : "Android system files", value: imageFolder,
+              empty: session.settings.selection == nil ? nil : "Saved with this instance")
+            DataDiskRow(updates: updates) { newDisk }
           }
           rendererRow
-        } else {
+        } else if Self.acceptsOwnParts {
           path("Socket folder", value: $session.settings.activeRuntime)
         }
       } header: {
-        Text("Runtime")
+        Text(Self.acceptsOwnParts ? "Runtime for development builds" : "Android setup")
       } footer: {
         RuntimeFooter {
           Text(runtimeHelp)
@@ -241,8 +253,9 @@ struct RuntimeView: View {
           }
           if session.settings.mode == .managed, !needsImage {
             if session.settings.selection == nil {
+              let suggested = RuntimeConfiguration.suggestedDataSizeGiB
               Text(
-                "The suggested capacity is \(RuntimeConfiguration.suggestedDataSizeGiB) GiB. The disk grows as Android writes data."
+                "The suggested limit is \(suggested) GiB (\(finderSize(suggested)) in Finder). Android uses space on this Mac as you add apps and data."
               ).task(id: session.phase) {
                 availableGiB =
                   session.phase == .stopped ? RuntimeConfiguration.availableInstanceSpaceGiB : nil
@@ -250,16 +263,16 @@ struct RuntimeView: View {
               if let availableGiB {
                 Text(
                   availableGiB == 0
-                    ? "Less than 1 GiB is free on the volume for Android data."
-                    : "\(availableGiB) GiB is free on the volume for Android data."
+                    ? "Less than 1 GiB is available for Android on this Mac."
+                    : "About \(finderSize(availableGiB)) is available for Android on this Mac."
                 )
                 if session.settings.dataSizeGiB > availableGiB {
-                  Text("You can choose a larger disk. Android waits if the volume fills up.")
+                  Text("You can set a higher limit. If the disk fills up, Android waits until you free up space.")
                 }
               }
             } else {
               Text(
-                "Choosing a different image folder sets up Android with an empty data disk. To return to your apps and data, choose this instance from the list above."
+                "Choosing a different folder sets up a new copy of Android. To return to your apps and data, choose this instance from the list above."
               )
               .accessibilityIdentifier("runtime-data-help")
             }
@@ -269,27 +282,27 @@ struct RuntimeView: View {
       if session.settings.mode == .managed {
         Section {
           numeric("Virtual CPUs", value: $session.settings.cpus, unit: "CPUs")
-          numeric("Memory", value: $session.settings.memoryMiB, unit: "MiB")
+          numeric("Memory", value: $session.settings.memoryMiB, unit: "MB")
           systemDisplaySize
           numeric("Refresh rate", value: $session.settings.refreshRate, unit: "Hz")
         } header: {
-          Text("Virtual machine")
+          Text("Performance and display")
         } footer: {
           RuntimeFooter {
             Text(
-              "This Mac has \(ProcessInfo.processInfo.processorCount) CPU cores and \(ProcessInfo.processInfo.physicalMemory >> 30) GiB of memory. All Android displays use the same refresh rate. Each app window sets its own size."
+              "This Mac has \(ProcessInfo.processInfo.processorCount) CPU cores and \(ProcessInfo.processInfo.physicalMemory >> 30) GB of memory (1,024 MB per GB). All Android displays use the same refresh rate. Each app window sets its own size."
             )
             if let maximum = RuntimeConfiguration.maximumCPUs,
               session.settings.cpus > ProcessInfo.processInfo.processorCount
             {
               Text(
-                "The hypervisor allows up to \(maximum) virtual CPUs. Assigning more than the physical core count can slow Android down."
+                "You can give Android up to \(maximum) virtual CPUs. Choosing more than the number of cores on this Mac can slow Android down."
               )
             }
             if session.settings.rendererFolder(with: bundled) != nil,
               ProcessInfo.processInfo.physicalMemory >> 30 > 30
             {
-              Text("GPU rendering supports up to 30,720 MiB of guest memory.")
+              Text("When Android uses this Mac’s graphics hardware, you can give Android up to 30,720 MB of memory.")
             }
           }
         }.disabled(session.phase != .stopped)
@@ -327,7 +340,7 @@ struct RuntimeView: View {
               "Installs, transfers and folder sharing keep Android awake. So does showing Android notifications on this Mac, for as long as it is on."
             )
           } else {
-            Text("Keep Android ready requires a local engine.")
+            Text("To use Keep Android ready, let Emulatte start Android on this Mac.")
           }
         }
       }
@@ -340,16 +353,16 @@ struct RuntimeView: View {
     }
     if let gpu = session.graphics, session.phase != .stopping, session.phase != .paused {
       return session.gpuHasFrame
-        ? "Rendering on \(gpu)" : "\(gpu) · Waiting for the first GPU frame"
+        ? "Using \(gpu) for graphics" : "\(gpu) · Waiting for Android to show a picture"
     }
     switch session.phase {
-    case .stopped: return "Inspect packages without starting Android."
+    case .stopped: return "You can review an app’s files without starting Android."
     case .waitingForAndroid:
-      return "Waiting for the guest service. Check Android System for prompts."
+      return "Waiting for Android to respond. Open Android System to see if it needs your attention."
     case .running:
       if session.settings.mode == .attach { return "Connected to Android API \(session.sdk)" }
       return session.settings.rendererFolder(with: bundled) == nil
-        ? "Software rendering" : "Waiting for GPU information"
+        ? "Using software for graphics" : "Checking graphics hardware"
     case .paused: return "Resume to use your Android apps."
     default: return "Emulatte"
     }
@@ -381,15 +394,19 @@ struct RuntimeView: View {
   }
 
   private var runtimeHelp: String {
+    if !Self.acceptsOwnParts {
+      if session.settings.mode == .attach {
+        return "Choose Local engine to let Emulatte start Android on this Mac."
+      }
+      if bundled == nil { return "This copy of Emulatte is incomplete. Reinstall Emulatte." }
+      return "If an app shows a blank screen or distorted graphics, stop Android and click Use Software next to Graphics. Click Use Built-in to switch back."
+    }
     if session.settings.mode == .attach {
       return
         "Choose a private folder with control.sock and vsock.sock. Use one display manager per engine. Disconnecting leaves Android running."
     }
     if bundled != nil {
-      return
-        Self.acceptsOwnParts
-        ? "Android needs a Cuttlefish image with Emulatte Guest Service. Override the built-in engine or renderer only for development."
-        : "Android needs a Cuttlefish image with Emulatte Guest Service."
+      return "Android needs a Cuttlefish image with Emulatte Guest Service. Override the built-in engine or renderer only for development."
     }
     return
       "Use a trusted avo-vmm executable and a Cuttlefish image with Emulatte Guest Service. Select a gfxstream folder for GPU acceleration. Without one, Android uses software rendering."
@@ -398,9 +415,10 @@ struct RuntimeView: View {
   @ViewBuilder private var engineRow: some View {
     if let bundled {
       builtIn(
-        "Engine", value: $session.settings.executable, folder: false,
+        Self.acceptsOwnParts ? "Engine" : "Android support",
+        value: $session.settings.executable, folder: false,
         version: bundled.version.map { "Emulatte \($0)" }, canOverride: Self.acceptsOwnParts)
-    } else {
+    } else if Self.acceptsOwnParts {
       path("Engine", value: $session.settings.executable, folder: false)
     }
   }
@@ -408,10 +426,11 @@ struct RuntimeView: View {
   @ViewBuilder private var rendererRow: some View {
     if let bundled {
       builtIn(
-        "GPU renderer", value: $session.settings.renderer, folder: true,
+        Self.acceptsOwnParts ? "GPU renderer" : "Graphics",
+        value: $session.settings.renderer, folder: true,
         version: bundled.rendererVersion, detail: bundled.rendererBuild,
         canOverride: Self.acceptsOwnParts, software: $session.settings.softwareRendering)
-    } else {
+    } else if Self.acceptsOwnParts {
       path("GPU renderer", value: $session.settings.renderer, optional: true)
     }
   }
@@ -519,7 +538,28 @@ struct RuntimeView: View {
     numeric(height, value: $session.settings.displayHeight, unit: "px")
   }
 
-  private func numeric(_ name: String, value: Binding<Int>, unit: String) -> some View {
+  private func finderSize(_ gib: Int) -> String {
+    InstanceStorage.formatted(Int64(gib) << 30)
+  }
+
+  private var newDisk: some View {
+    let size = session.settings.dataSizeGiB
+    // The disk is configured in whole GiB. Show the same capacity in Finder units
+    // without changing the value or the field name used by validation.
+    let equivalent: String?
+    if session.invalidNumbers["New data disk"] == nil, size > 0, size <= Int.max >> 30 {
+      equivalent = "\(finderSize(size)) in Finder"
+    } else {
+      equivalent = nil
+    }
+    return numeric(
+      "New data disk", value: $session.settings.dataSizeGiB, unit: "GiB",
+      label: Self.acceptsOwnParts ? nil : "Storage for apps and data", detail: equivalent)
+  }
+
+  private func numeric(
+    _ name: String, value: Binding<Int>, unit: String, label: String? = nil, detail: String? = nil
+  ) -> some View {
     let text = Binding(
       get: { session.invalidNumbers[name] ?? String(value.wrappedValue) },
       set: { input in
@@ -531,11 +571,16 @@ struct RuntimeView: View {
         session.invalidNumbers[name] = nil
         value.wrappedValue = number
       })
-    return LabeledContent(name) {
-      TextField(name, text: text)
+    return LabeledContent {
+      TextField(label ?? name, text: text)
         .labelsHidden().multilineTextAlignment(.trailing).textFieldStyle(.roundedBorder)
         .frame(width: 88)
       Text(unit).foregroundStyle(.secondary).frame(width: 35, alignment: .leading)
+    } label: {
+      VStack(alignment: .leading, spacing: 2) {
+        Text(label ?? name)
+        if let detail { Text(detail).font(.callout).foregroundStyle(.secondary) }
+      }
     }
   }
 }
@@ -550,15 +595,15 @@ private struct AndroidImageSetup: View {
   var body: some View {
     Section {
       VStack(alignment: .leading, spacing: 10) {
-        Text("Choose an Android image").font(.title2.weight(.semibold))
-        Text("The engine and GPU renderer are built in. Android isn't included.")
+        Text("Choose Android system files").font(.title2.weight(.semibold))
+        Text("This copy of Emulatte can’t download Android.")
         Text(
-          "For now, images are built from source with the guide in the Emulatte repository, or made with the development repack it describes."
+          "Choose the folder that contains the Android system files. The guide explains how to prepare them."
         ).font(.callout).foregroundStyle(.secondary)
         HStack(spacing: 14) {
-          Button("Choose Image Folder…", action: chooseFolder)
+          Button("Choose Android Folder…", action: chooseFolder)
           .buttonStyle(.borderedProminent).controlSize(.large)
-          Link("Image guide", destination: Self.guide)
+          Link("Setup guide", destination: Self.guide)
         }
       }
       .fixedSize(horizontal: false, vertical: true)
@@ -597,7 +642,7 @@ private struct AndroidAccessibilitySettings: View {
         ? "Sharing is inactive. You can withdraw the saved permission now."
         : "To allow sharing, run Android and turn on VoiceOver or Switch Control."
     case .checking: "Checking Android accessibility permission…"
-    case .unsupported: "Sharing is off. This guest needs an updated accessibility service."
+    case .unsupported: "Sharing is off. Update Android to share text and controls."
     case .unavailable: "Sharing is off. Android could not confirm accessibility permission."
     case .asking: "Waiting for your permission."
     case .off: "Sharing is off for this Android instance."

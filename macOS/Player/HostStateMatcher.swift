@@ -205,7 +205,7 @@ struct MatchMacSection: View {
           "If you change one of these in Android’s settings, the Mac leaves it alone. Turn its switch on again to match the Mac. Changing the language restarts open Android apps."
         )
         if !matcher.isSupported {
-          Text("This Android image is too old to match the Mac. Use a newer build.")
+          Text("Update Android to match settings on this Mac.")
         }
         if let failure = matcher.failure {
           Text(failure)
