@@ -227,7 +227,10 @@ final class WindowHost: NSWindow, NSWindowRestoration, NSMenuDelegate {
     let alert = NSAlert()
     let range = InterfaceSize.dpiRange
     alert.messageText = "Custom interface size"
-    alert.informativeText = "Enter a whole number from \(range.lowerBound) to \(range.upperBound) dpi."
+    alert.informativeText = """
+      Enter a whole number from \(range.lowerBound) to \(range.upperBound) dpi. \
+      Custom density stays fixed when you move this window between screens.
+      """
     let field = DensityField(frame: NSRect(x: 0, y: 0, width: 240, height: 24))
     field.cell?.usesSingleLineMode = true
     field.cell?.isScrollable = true
