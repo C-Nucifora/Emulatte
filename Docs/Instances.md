@@ -37,6 +37,12 @@ Stop Android and choose an instance in **Android Runtime**. Both commands also a
 
 To restore an instance before emptying the Trash, stop Android. In the Finder, open the Trash, select the UUID folder and choose **File > Put Back**. If Put Back isn't available, move the folder back to `~/Library/Application Support/Emulatte/Instances` with its original UUID. Keep any folder already there. Choose the restored instance in **Android Runtime**. Its Mac settings and sharing permissions are gone. Putting back the folder doesn't bring back app launchers or their saved window positions. Emulatte can make launchers again when Android lists its apps.
 
+### When the settings file can’t be read
+
+Emulatte can’t safely clear individual choices in an unreadable or newer `Instance.json`. Before moving the folder to the Trash, it renames that file to `Instance.json.set-aside` without changing its contents. If that name is already taken, removal stops without replacing either file. If the move fails, Emulatte tries to restore the original name and tells you if it can’t. A folder with no settings file needs no rename.
+
+**Put Back** alone won’t make an instance with only `Instance.json.set-aside` usable again. Emulatte never reads that file as settings. To recover the original settings, stop Android, put back the whole folder and check that the file belongs to this instance. Keep a backup. If there is no `Instance.json`, rename `Instance.json.set-aside` to `Instance.json` in the Finder. **This also restores the permissions saved in the file, including camera and local network access.** Use a version of Emulatte that understands the file and check these choices before starting Android. Renaming the file can’t repair damage or convert an old disk layout. Restore a working backup if needed.
+
 ## Space on this Mac
 
 Android Runtime shows how much space the selected instance uses. Expand the total to see Android data, system images, the previous version kept for going back and other files. Data disk capacity is the size Android sees. A new 64 GiB disk can take very little space on the Mac.

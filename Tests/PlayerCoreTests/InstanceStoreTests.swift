@@ -557,6 +557,128 @@ struct InstanceStoreTests {
     }
   }
 
+  @Test(arguments: ["damaged", "newer", "wrong instance", "missing", "empty"])
+  func removeWithoutAReadableRecord(kind: String) throws {
+    try withStore { store in
+      let selected = try store.create(release: nil)
+      let id = UUID(), folder = store.directory(id)
+      try PlayerPaths.privateDirectory(folder)
+      let file = folder.appending(path: InstanceRecord.fileName)
+      let saved = folder.appending(path: InstanceRecord.setAsideName)
+      var record = InstanceRecord(id: id, name: "Old")
+      try record.set(true, for: "camera")
+      switch kind {
+      case "damaged": try Data("broken".utf8).write(to: file)
+      case "newer":
+        record.format += 1
+        try record.write(in: folder)
+      case "wrong instance": try selected.write(in: folder)
+      case "missing": try Data([1]).write(to: folder.appending(path: "userdata.img"))
+      default: break
+      }
+      let bytes = try? Data(contentsOf: file)
+      let entry = try #require(store.entries().first { $0.instance == id })
+      #expect(entry.record == nil)
+      let state = InstanceState(kind: kind == "empty" ? .none : .oldLayout)
+      try store.checkRemoval(entry, state: state)
+      let suite = UUID().uuidString
+      let defaults = try #require(UserDefaults(suiteName: suite))
+      defer { defaults.removePersistentDomain(forName: suite) }
+      let key = InstancePreferences.clipboard
+      defaults.set([id.uuidString, selected.id.uuidString], forKey: key)
+      let permission = "accessibilitySharing.\(id).\(UUID())"
+      defaults.set(UUID().uuidString, forKey: permission)
+      let trash = store.support.appending(path: "Trash")
+      try store.remove(entry, state: {
+        #expect(throws: PlayerError.self) { try SessionLock(support: store.support) }
+        #expect(throws: PlayerError.self) { try InstanceLock(folder: folder) }
+        return state
+      }, defaults: defaults) { target in
+        #expect(target == folder)
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+        #expect((try? Data(contentsOf: saved)) == bytes)
+        #expect(defaults.stringArray(forKey: key) == [selected.id.uuidString])
+        #expect(defaults.string(forKey: permission) == nil)
+        try FileManager.default.moveItem(at: target, to: trash)
+        return trash
+      }
+      #expect(try store.record(of: selected.id).record == selected)
+      try FileManager.default.moveItem(at: trash, to: folder)
+      if bytes != nil {
+        #expect(throws: PlayerError.self) { try store.record(of: id) }
+        #expect(try Data(contentsOf: saved) == bytes)
+      }
+      #expect(store.entries().first { $0.instance == id }?.record == nil)
+    }
+  }
+
+  @Test func evenAReadableSetAsideRecordIsNeverUsed() throws {
+    try withStore { store in
+      let id = try store.create(release: nil).id
+      try store.save(true, as: "localNetwork", of: id)
+      let folder = store.directory(id)
+      try FileManager.default.moveItem(
+        at: folder.appending(path: InstanceRecord.fileName),
+        to: folder.appending(path: InstanceRecord.setAsideName))
+      let entry = try #require(store.entries().first)
+      #expect(entry.record == nil && entry.instance == id)
+      #expect(!store.setting("localNetwork", of: id, fallback: false))
+      #expect(throws: PlayerError.self) { try store.record(of: id) }
+      #expect(!FileManager.default.fileExists(atPath: folder.appending(path: InstanceRecord.fileName).path))
+    }
+  }
+
+  @Test func unreadableRecordChangesAndConflictsStopRemoval() throws {
+    try withStore { store in
+      let id = try store.create(release: nil).id
+      let folder = store.directory(id)
+      let file = folder.appending(path: InstanceRecord.fileName)
+      let saved = folder.appending(path: InstanceRecord.setAsideName)
+      try Data("first".utf8).write(to: file)
+      let stale = try #require(store.entries().first)
+      try Data("second".utf8).write(to: file, options: .atomic)
+      let state = InstanceState(kind: .oldLayout)
+      #expect(throws: PlayerError.self) {
+        try store.remove(stale, state: { state }) { _ in Issue.record("Moved a replacement"); return nil }
+      }
+      let entry = try #require(store.entries().first)
+      try Data("existing".utf8).write(to: saved)
+      let error = #expect(throws: PlayerError.self) {
+        try store.remove(entry, state: { state }) { _ in Issue.record("Overwrote a file"); return nil }
+      }
+      #expect(error?.message == InstanceText.recordConflict)
+      #expect(try String(contentsOf: saved, encoding: .utf8) == "existing")
+      #expect(try String(contentsOf: file, encoding: .utf8) == "second")
+    }
+  }
+
+  @Test(arguments: [true, false])
+  func failedRemovalRestoresTheRecordWithoutOverwritingANewFile(conflict: Bool) throws {
+    try withStore { store in
+      let id = try store.create(release: nil).id
+      let folder = store.directory(id)
+      let file = folder.appending(path: InstanceRecord.fileName)
+      let saved = folder.appending(path: InstanceRecord.setAsideName)
+      try Data("original".utf8).write(to: file)
+      let entry = try #require(store.entries().first)
+      let error = #expect(throws: PlayerError.self) {
+        try store.remove(entry, state: { InstanceState(kind: .oldLayout) }) { _ in
+          #expect(try String(contentsOf: saved, encoding: .utf8) == "original")
+          if conflict { try Data("replacement".utf8).write(to: file) }
+          throw CocoaError(.fileWriteNoPermission)
+        }
+      }
+      #expect(entry.stillPresent())
+      #expect(try String(contentsOf: file, encoding: .utf8) == (conflict ? "replacement" : "original"))
+      if conflict {
+        #expect(error?.message == InstanceText.cannotRestoreRecord)
+        #expect(try String(contentsOf: saved, encoding: .utf8) == "original")
+      } else {
+        #expect(!FileManager.default.fileExists(atPath: saved.path))
+      }
+    }
+  }
+
   @Test func onlyAnIdleInstanceCanGoToTheTrash() throws {
     try withStore { store in
       let record = try store.create(release: nil)
