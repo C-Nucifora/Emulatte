@@ -1,20 +1,21 @@
 import GameControls
 import SwiftUI
 
-/// A blank canvas with the proportions of the Android display.
+/// The editor and the live window share the same controls and outlines.
 struct ControlsEditorCanvas: View {
   let model: ControlsEditorModel
+  var live = false
 
   private static let space = "controls-picture"
 
   var body: some View {
     GeometryReader { proxy in
-      let size = model.canvas.fitted(in: proxy.size)
+      let size = live ? proxy.size : model.canvas.fitted(in: proxy.size)
       let warned = Set(model.warnings.flatMap(\.controls))
       ZStack(alignment: .topLeading) {
-        picture(size)
+        if live { Color.clear } else { picture(size) }
         // Mouse-look covers a large area, so it goes under everything else.
-        ForEach(stacked) { control in
+        ForEach(model.draft.stackedControls) { control in
           let hasWarning = warned.contains(control.id)
           let tint: Color = hasWarning ? .red : (model.selection == control.id ? .accentColor : .white)
           outline(of: control, in: size, tint: tint)
@@ -25,14 +26,9 @@ struct ControlsEditorCanvas: View {
       .coordinateSpace(.named(Self.space))
       .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
     }
-    .padding(12)
-    .background(Color.black)
+    .padding(live ? 0 : 12)
+    .background(live ? Color.clear : Color.black)
     .environment(\.colorScheme, .dark)
-  }
-
-  private var stacked: [Control] {
-    let controls = model.draft.controls
-    return controls.filter { $0.type == .mouseLook } + controls.filter { $0.type != .mouseLook }
   }
 
   private func picture(_ size: CGSize) -> some View {
@@ -45,7 +41,7 @@ struct ControlsEditorCanvas: View {
   }
 
   private func place(_ point: ControlPoint, in size: CGSize) -> CGPoint {
-    CGPoint(x: point.x * size.width, y: point.y * size.height)
+    ControlPlacement(size: size).position(point)
   }
 
   /// The parts of a control that show its reach.
@@ -112,7 +108,15 @@ struct ControlsEditorCanvas: View {
     let handles = control.handles(aspect: model.aspect)
     return ForEach(handles.indices, id: \.self) { index in
       let (handle, point) = handles[index]
+      let target = PlacementTarget(control.id, handle)
+      let active = live && model.placementTarget == target
       marker(for: control, handle: handle, tint: tint)
+        .overlay {
+          if active { RoundedRectangle(cornerRadius: 6).stroke(.yellow, lineWidth: 2).padding(-3) }
+        }
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { extent in
+          if live { model.markerSizes[target] = extent }
+        }
         .overlay(alignment: .topTrailing) {
           // Macros have numbered steps instead of a body. Mark the first handle of either.
           if warned && index == 0 {
@@ -127,10 +131,13 @@ struct ControlsEditorCanvas: View {
         .gesture(dragging(control, handle, in: size))
         .accessibilityElement()
         .accessibilityLabel(accessibilityName(of: control, handle: handle))
-        .accessibilityValue(warned ? "Warning" : "")
+        .accessibilityValue(value(at: point, warned: warned))
+        .accessibilityAddTraits(active ? .isSelected : [])
         .accessibilityAddTraits(.isButton)
-        .accessibilityAction { model.selection = control.id }
-        .position(place(point, in: size))
+        .accessibilityAction {
+          if live { model.select(target) } else { model.selection = control.id }
+        }
+        .position(live ? ControlPlacement(size: size).grip(point) : place(point, in: size))
     }
   }
 
@@ -143,13 +150,22 @@ struct ControlsEditorCanvas: View {
       .onEnded { _ in model.endDrag() }
   }
 
+  private func value(at point: ControlPoint, warned: Bool) -> String {
+    let warning = warned ? "Warning" : ""
+    guard live else { return warning }
+    let x = Int((point.x * 100).rounded())
+    let y = Int((point.y * 100).rounded())
+    return (warned ? "Warning. " : "") + "\(x)% across, \(y)% down"
+  }
+
   private func accessibilityName(of control: Control, handle: ControlHandle) -> String {
-    switch handle {
-    case .body: control.label
-    case .radius, .corner: "Resize \(control.label)"
-    case .end: "End of \(control.label)"
-    case .step(let index): "\(control.label) step \(index + 1)"
-    case .stepEnd(let index): "End of \(control.label) step \(index + 1)"
+    let name = control.label.isEmpty ? ControlsEditorNames.type(control.type) : control.label
+    return switch handle {
+    case .body: name
+    case .radius, .corner: "Resize \(name)"
+    case .end: "End of \(name)"
+    case .step(let index): "\(name) step \(index + 1)"
+    case .stepEnd(let index): "End of \(name) step \(index + 1)"
     }
   }
 

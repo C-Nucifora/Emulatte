@@ -471,6 +471,7 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
       name, object: request.payload, userInfo: nil, deliverImmediately: true)
   }
 
+  @objc func placeGameControls(_ sender: Any?) { controller?.placeGameControls() }
   @objc func editGameControls(_ sender: Any?) { controller?.editGameControls() }
   @objc func reopenApp(_ sender: Any?) {
     guard !terminating, let record = SessionRecord.current(), record.id == sessionID else { return }
@@ -511,6 +512,7 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
   func validateMenuItem(_ item: NSMenuItem) -> Bool {
     switch item.action {
     case #selector(reopenApp(_:)): return !terminating && controller?.canReopen == true
+    case #selector(placeGameControls(_:)): return controller?.canPlaceGameControls == true
     case #selector(editGameControls(_:)): return controller?.canEditGameControls == true
     case #selector(toggleGameControls(_:)):
       item.state = controller?.usesGameControls == true ? .on : .off
