@@ -110,8 +110,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     control = try EngineControl(socketPath: path)
     controlPath = path
     let available = NSScreen.main?.visibleFrame.size ?? NSSize(width: 960, height: 800)
-    let height = min(760, available.height * 0.8)
-    let box = NSRect(x: 0, y: 0, width: (height * 9 / 16).rounded(), height: height.rounded())
+    let box = NSRect(origin: .zero, size: FirstWindowSize.on(visibleHeight: available.height))
     drops = DropView(frame: box)
     input = InputView(frame: box, display: index, control: control)
     typing = TextInputSession(guest: GuestClient(runtime: runtime), port: index)
