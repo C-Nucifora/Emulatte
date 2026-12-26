@@ -607,7 +607,7 @@ Turn an app feature on because the engine lists its word, not because of a versi
 | `data-size` | `--data-size-gib` |
 | `guarded-revert` | `started` in `state`, `--if-unstarted` and `not-unused`. Only in `avo-vmm` |
 | `guest-shutdown` | `SIGTERM` and the end of the parent process ask Android's guest service to shut down |
-| `instance-held` | `held=yes` in `state`, the lock on the instance folder, and an engine that writes nothing into a folder that was moved under it. `update-confirm` waits for Android with it |
+| `instance-held` | `held=yes` in `state`, the lock on the instance folder, and an engine that reaches the instance through the folder it has open, wherever that folder is moved. `update-confirm` waits for Android with it |
 | `instance-state` | `avo-vmm state`, `--label` and exit 81. See [Instance storage](#instance-storage) |
 | `live-microphone` | `microphone on` reaches a recording that is already running |
 | `local-network-guard` | Android can't reach local networks or the Mac's network addresses unless you pass `--allow-local-network` |
@@ -640,7 +640,7 @@ Version 2 lists the patch series in `engineStages`. Each series includes the ear
 | `updates` | Verified boot, rollback protection and in-place updates at `c3f421d` |
 | `extended` | Local network guard and disk discard at `6a543ab` |
 | `guarded` | Automatic rollback under the instance lock at `6d3e0ba` |
-| `locked` | The folder lock, `held` in `state`, a confirm that waits for Android and a stricter manifest at `3103dcd` |
+| `locked` | The folder lock and the open folder, `held` in `state`, a confirm that waits for Android, nothing removed before a sync, and a stricter manifest |
 
 The default check uses `activeEngine`, now `locked`. Change it in the same commit that promotes a patch series. An unexpected feature or missing module fails the check. To check an older series, use its own checkout script and patches and name the stage explicitly, for example `python3 -B Tests/Acceptance/check_engine.py "$engine_dir" --engine updates`.
 
@@ -808,13 +808,19 @@ disks-1/            one release: its eight images and the four data disks
 disks-2/            the next release, while an update waits
 ```
 
-The engine never writes the eight images again. With `avo-vmm-dev` the guest can write `super.img` and `vbmeta.img`. It refuses separate `--userdata` or `--disks` paths. One engine at a time can use an instance. It locks `vm.lock` there and the folder itself, and both locks end with the engine, also when it is killed. So a restore that replaces `vm.lock` under a running engine lets no second engine in. Stop the VM before backing up the instance, and restore the whole folder together.
+The engine never writes the eight images again. With `avo-vmm-dev` the guest can write `super.img` and `vbmeta.img`. It refuses separate `--userdata` or `--disks` paths. One engine at a time can use an instance. It locks the folder itself and `vm.lock` there, and both locks end with the engine, also when it is killed. So a restore that replaces `vm.lock` under a running engine lets no second engine in. `vm.lock` has to be a regular file with one name. The engine opens no link and no FIFO there, and makes nothing that a link leads to. Stop the VM before backing up the instance, and restore the whole folder together.
 
-**The engine removes a `disks-` folder only if the manifest says that it may.** The manifest names a folder as being made before the folder exists, and as going away before it goes. If a `disks-` folder is there that the manifest doesn't account for, or there is no manifest, the instance is damaged and nothing is removed. The same holds for a folder that an older manifest calls unfinished but that Android has run from. So a manifest that got lost, or that a backup put back alone, costs no data. `damaged` never counts as a first start, whatever else is in the folder. A `disks-` folder counts whatever way its number is written, so a `disks-01` beside an instance makes it damaged too.
+**The engine removes a `disks-` folder only if the manifest says that it may.** The manifest names a folder as being made before the folder exists, and as going away before it goes. It removes one only after that manifest has been synced to the disk. If the sync fails, the folder stays, and the next start tries again. If a `disks-` folder is there that the manifest doesn't account for, or there is no manifest, the instance is damaged and nothing is removed. The same holds for a folder that an older manifest calls unfinished but that Android has run from. So a manifest that got lost, or that a backup put back alone, costs no data. `damaged` never counts as a first start, whatever else is in the folder. A `disks-` folder counts whatever way its number is written, so a `disks-01` beside an instance makes it damaged too.
 
 You can cancel the first start at any point. Until its last step, one rename, there is no instance. The next start clears what is left and begins again.
 
-Nothing in an instance depends on where its folder is. Move it while the engine is stopped, and ask `state` first: its line ends with `held=yes` while an engine or an update holds the instance. The locks go along with a folder that is moved under a running engine anyway. The path does not, and another instance may be there by then. So that engine writes and removes nothing there any more. It leaves `attempts` as it is, answers `update-confirm` with `not saved`, and ends instead of starting Android again after a guest restart.
+Nothing in an instance depends on where its folder is. Move it while the engine is stopped, and ask `state` first: its line ends with `held=yes` while an engine or an update holds the instance.
+
+**An engine uses the path of its instance once.** A start, an `update` and a `--revert` open the folder, lock it, and from then on reach everything through that open folder: the manifest, each `disks-<n>` folder, the disks and images, the mark that Android ran, the logs and their rotation, `bootconfig.txt`, `oemlock_state`, `bluetooth.log`, a `snapshot`, and the recovery request on `misc.img`. Each name is looked up in the folder that is open and never through a link. The folder of the release that starts is opened the same way, once, and stays open.
+
+So when a folder is moved under a running engine, or another instance is put in its place, the engine goes on in the folder it opened. It counts its start there, confirms there and removes the old disks there. Whatever has the path now is not touched, whether it is a folder or a link to one on another volume. A `disks-<n>` name that has become a link is not followed either: the engine removes nothing through it and calls the instance `damaged` at the next look. After `update` and `--revert`, the state line is that of the folder they changed. Before Android starts again after a guest restart, the engine checks that the manifest is the one it wrote last and that the disks it has open still have their name, and ends if not.
+
+One kind of name stays outside this. A Unix socket is bound and removed by its path, because macOS has no call that takes a folder for it. The sockets are in `--runtime`, which holds no instance data. Without `--runtime` they are in the instance folder under its path, so pass `--runtime`, as the app does.
 
 There is no migration for an instance of an earlier engine, which kept its disks beside the logs. The engine leaves it alone and refuses it.
 
@@ -824,7 +830,7 @@ There is no migration for an instance of an earlier engine, which kept its disks
 build/Engine/avo-vmm state --instance DIR
 ```
 
-This prints one line and exits with 0. It starts nothing and changes nothing, so it also works while the engine runs. It keeps no lock. To learn whether somebody holds the instance, it takes a shared lock on `vm.lock` and lets it go at once, without making the file. A start that meets that instant tries again for 100 ms before it answers `busy`. It exits with 1 if the folder is not yours with mode 0700. Apps ask this and don't read the files.
+This prints one line and exits with 0. It starts nothing and changes nothing, so it also works while the engine runs. It opens the folder once and reads everything from there. It keeps no lock. To learn whether somebody holds the instance, it takes a shared lock on the folder and one on `vm.lock`, and lets each go at once. Either says `held=yes`, so a `vm.lock` that a restore replaced hides no engine. It makes no file, follows no link and does not wait at a FIFO. A start that meets that instant tries each lock again for 100 ms before it answers `busy`. It exits with 1 if the folder is not yours with mode 0700, or is a link. Apps ask this and don't read the files.
 
 ```text
 state=none clone=yes
@@ -915,9 +921,9 @@ While an update is pending, the engine works like this.
 | --- | --- |
 | `pending`, right number | `ok`. The new state is on the disk. The engine raises the rollback indexes in the same step, then deletes the old folder. There is no way back |
 | `confirmed`, right number | `ok`. Nothing changes, so sending it twice is safe |
-| `pending`, right number, before Android runs | `error Android has not started from these disks yet`. The socket listens a moment before the start counts. Nothing changes, and the old folder stays. Send it again once Android runs |
+| `pending`, right number, before Android runs | `error Android has not started from these disks yet`. The socket listens before the start counts. The engine takes a confirm once the folder is marked, the start is counted on the disk and a processor of Android's has run. A start that failed at one of those stays unconfirmed. Nothing changes, and the old folder stays. Send it again once Android runs |
 | Another number | `error the current disks are 3` |
-| The manifest can't be written, or the instance folder was moved under the engine | `error not saved: <reason>`. Still `pending`, and Android goes on. Try again. If the new manifest reached the disk and only the sync after it failed, the answer is `ok`, because the next start would go by the disk |
+| The manifest can't be written | `error not saved: <reason>`. Still `pending`, and Android goes on. Try again. If the new manifest reached the disk and only the sync after it failed, the answer is `ok`, because the next start would go by the disk. The old folder stays until a sync has worked, in this engine or at the next start: until then a power cut can bring the manifest from before back |
 
 `--revert` works at any time while the state is `pending`, with a stopped engine. It checks the old system, makes the old folder current again and **deletes the new disks**. If Android has run from them, everything the person did since the update is lost. So it needs the person's yes. An app should offer it for as long as the update is pending.
 
@@ -949,7 +955,7 @@ The app starts with 4 virtual CPUs, 4096 MiB of memory, a 720 × 1280 display an
 | `instance.manifest` | 64 KiB. A real one is under 1 KiB |
 | `--label` | 128 characters |
 | `--avb-min-rollback` | A whole number up to 2^64 - 1. 0 if not given |
-| Tries for the instance lock at a start | 20, 5 ms apart, because `state` holds a shared lock for the instant of its question |
+| Tries for each of the two instance locks at a start | 20, 5 ms apart, because `state` holds a shared lock on each for the instant of its question. `busy` comes after 100 ms at the folder's lock, or 200 ms if only `vm.lock` is taken |
 | Looks at a manifest that keeps changing | 64. Then `state` exits with 1 and a start with an error |
 | Words in `instance.manifest` | An Android version of up to 32 digits and dots, patch levels as `YYYY-MM-DD`, rollback locations of up to 64 letters, digits and `_` |
 | Each `vbmeta` structure | Up to 64 KiB |
