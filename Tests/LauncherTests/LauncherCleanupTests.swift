@@ -176,6 +176,31 @@ struct LauncherCleanupTests {
     await cleanup.stop()
   }
 
+  /// Each look can stall, so none follows a stop.
+  @Test func nothingIsLookedAtAfterAStop() async throws {
+    let cleanup = LauncherCleanup()
+    let gate = Gate()
+    let looks = Mutex(0)
+    let saved = Saved(ledger())
+    let running = Task {
+      await cleanup.run(
+        latest: { saved.ledger },
+        .init(
+          isDeleted: { _ in
+            looks.withLock { $0 += 1 }
+            gate.pass()
+            return true
+          }, remove: { _, _, _ in Issue.record("Moved after the stop") }, keep: saved.keep))
+    }
+    try await waitUntil { gate.isReached }
+    let stopping = Task { await cleanup.stop() }
+    for _ in 0..<20 { await Task.yield() }
+    gate.open()
+    await stopping.value
+    await running.value
+    #expect(looks.withLock { $0 } == 1 && saved.saves == 0)
+  }
+
   /// The attempt from the start is busy when another instance goes and the person
   /// quits. That instance needs an attempt of its own, in the same time.
   @Test func quittingAlsoTakesWhatWentMeanwhile() async throws {
