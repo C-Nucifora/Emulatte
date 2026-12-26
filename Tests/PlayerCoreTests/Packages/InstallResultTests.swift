@@ -32,6 +32,7 @@ struct InstallResultTests {
 
   @Test func distinguishesRefusalFromAnUncertainOutcome() {
     #expect(InstallResult.locked.message?.hasPrefix("Unlock Android") == true)
+    #expect(InstallResult.locked.message?.contains("transfer will start over") == true)
     #expect(!InstallResult.locked.needsCheck)
     #expect(InstallResult.declined.message == "Installation was cancelled in Android.")
     #expect(!InstallResult.declined.needsCheck)
