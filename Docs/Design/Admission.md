@@ -16,6 +16,9 @@ Such a program can send touches and keys through `control.sock`. Through `vsock.
 - Development builds use the hardened runtime by default. A separate debug variant allows a debugger.
 - `--diagnostics` asks the running app for live data.
 - The names of the shared frame memory are a separate task afterwards.
+- A window gets no guest connection before it holds a panel. The manager checks the app and the free panels itself.
+- The manager launches apps and delivers drops. A window can do neither.
+- The clipboard stays shared by all of Android in this stage.
 
 ## Who connects today
 
@@ -64,12 +67,12 @@ The manager passes `--connections-stdin` and one end of a `SOCK_STREAM` Unix soc
 
 ### Record
 
-A record is 16 bytes and carries exactly one descriptor in `SCM_RIGHTS`, sent with one `sendmsg`. Numbers are little-endian.
+A record is 16 bytes, sent with one `sendmsg`. A connection record carries exactly one descriptor in `SCM_RIGHTS`. The record that ends a window carries none. Numbers are little-endian.
 
 | Offset | Size | Field | Values |
 | --- | --- | --- | --- |
 | 0 | 1 | Version | 1 |
-| 1 | 1 | Kind | 1 control, 2 guest |
+| 1 | 1 | Kind | 1 control, 2 guest, 3 end a window |
 | 2 | 1 | Role | 1 manager, 2 window |
 | 3 | 1 | Display | See below |
 | 4 | 4 | Reserved | 0 |
@@ -81,14 +84,17 @@ The display is the physical panel number, which is also the number of the lease.
 | --- | --- |
 | Manager, either kind | 255 |
 | Window, control | 1 to 15, from its lease |
-| Window, guest | 1 to 15 once the window holds its lease. 255 before that |
+| Window, guest | 1 to 15, from its lease |
+| End a window, with the window role | 1 to 15 |
+
+Any other value is refused with result 2. There is no value for a window without a panel.
 
 The engine answers every record with 16 bytes on the same channel.
 
 | Offset | Size | Field | Values |
 | --- | --- | --- | --- |
 | 0 | 1 | Version | 1 |
-| 1 | 1 | Result | 0 accepted, 1 unknown version, 2 bad kind, role or display, 3 no descriptor or more than one, 4 no resources |
+| 1 | 1 | Result | 0 accepted, 1 unknown version, 2 bad kind, role or display, 3 wrong number of descriptors, 4 no resources, 5 this window has 32 guest connections open |
 | 2 | 6 | Reserved | 0 |
 | 8 | 8 | ID | From the record |
 
@@ -98,16 +104,21 @@ The engine answers every record with 16 bytes on the same channel.
 - After results 1 to 3 the channel stays usable, because the length is fixed. A channel that ends inside a record counts as closed.
 - The answer must not wait for the new connection to do anything. A slow window must not hold up the others.
 
+#### End a window
+
+The manager can't close a window's connections itself. The engine has one end and the launcher the other. On a record of kind 3 the engine closes every control and guest connection with that panel number, both ways, including the streams to Android. It refuses new ones for that panel from the moment it reads the record. It answers 0 once all of them have ended, and accepts the panel again after that. The answer is the same if there was nothing to close.
+
 ### Engine
 
 1. Read records and hand each descriptor to the code that serves an accepted connection today.
 2. Keep the role and display with the connection. The client can't change them.
 3. Enforce [the roles](#roles) before a command runs. A refused command gets `error not allowed` and the connection stays open.
-4. For a guest connection, read the `CONNECT <port>` line as now, ignore its number and choose the port from the role. On a connection to port 5702, first write the display from the record as one unsigned byte, exactly once and before anything from the client. Never take that byte from the client. Port 5701 gets no such byte.
+4. For a guest connection, read the `CONNECT <port>` line as now, ignore its number and choose the port from the role. On a connection to port 5702, first write the display from the record as one unsigned byte, exactly once and before anything from the client. Never take that byte from the client. Port 5701 gets no such byte. If port 5702 can't be reached, end the connection. Never try 5701 instead.
 5. Ask Android to shut down over a guest connection made inside the process. `vsock.sock` will be gone.
-6. When the channel closes, close every passed connection first and then begin the existing shutdown.
-7. In a `harden` patch, remove both listeners from `avo-vmm` and refuse to start a guest without `--connections-stdin`. Remove the paths for connections that the guest starts, such as `vsock.sock_<port>`, after checking upstream for users. `avo-vmm-dev` keeps its named sockets.
-8. Add the word, the flag and the refusal to [contract.json](../../Tools/Engine/contract.json) and the engine guide.
+6. Allow 32 open guest connections for each window. Refuse the next one with result 5 and close its descriptor.
+7. When the channel closes, close every passed connection first and then begin the existing shutdown.
+8. In a `harden` patch, remove both listeners from `avo-vmm` and refuse to start a guest without `--connections-stdin`. Remove the paths for connections that the guest starts, such as `vsock.sock_<port>`, after checking upstream for users. `avo-vmm-dev` keeps its named sockets.
+9. Add the word, the flag and the refusal to [contract.json](../../Tools/Engine/contract.json) and the engine guide.
 
 `surface-enable` and the event stream read the window's process from the peer token. With a passed socket this still works, because the launcher has just sent the command and the manager has closed its copy. Test it. It decides who gets the surfaces, not who may connect.
 
@@ -141,7 +152,7 @@ A manager connection may use every command. A window connection may use these.
 4. Get the running code with `SecCodeCopyGuestWithAttributes` and `kSecGuestAttributeAudit`. Today's launcher check uses the process ID. Keep the rest of it: the bundle is in its place, every file is what this app would write, and the running code has that bundle's hash.
 5. Read the launcher's Android instance from the checked bundle. Refuse one that does not belong to the running instance.
 6. Make a socket pair for the private link. Answer on the reply port from the message with one end of it, wrapped with `fileport_makeport`.
-7. Close the link and every connection made through it when the launcher exits.
+7. When the launcher exits, close the link and follow the [end of a lease](#end-of-a-lease).
 8. Run the checks off the main thread. They read whole files.
 
 The message has a version, a kind and a reply port. Kind 1 asks for a link. Kind 2 is for `--diagnostics` and is answered with data only, never with a connection. It is accepted only from a process that runs the manager's own code.
@@ -150,19 +161,74 @@ The message has a version, a kind and a reply port. Kind 1 asks for a link. Kind
 
 ### Private link
 
-The launcher asks with 16 bytes: version 1, kind as in the engine's record, display, five zero bytes and an ID. The manager answers in the engine's answer format, with the connected descriptor attached if the result is 0. Result 5 means that Android is not ready.
+Every message from the launcher is 16 bytes. A file or a text follows the rules below.
 
-- The manager sets the role to window. The request has no field for it.
-- The guest answers one request on each connection. A launcher asks for a fresh descriptor for every request and never keeps one for later.
-- A guest request with display 255 is for the time before the lease. It gives access to `list` and `displays` only, and that connection never gains more.
-- A guest request with display 1 to 15 needs the same lease check as a control connection.
-- For a control connection the manager checks that the launcher holds the lease of that display ([SessionRecord.swift](../../Shared/PlayerCore/SessionRecord.swift)). The first accepted display is the only one for this link.
-- When the lease ends, the manager closes all of the window's connections, and only then lets another window use that number. Otherwise an old connection could reach the next window's app.
-- If the image does not list the feature word `window-port`, the manager asks the engine for a guest connection with the manager role, and reports the missing isolation in diagnostics. It learns the word over its own connection. The missing word is the only reason. A connection that fails on an image with the word is an error, and never a reason to use the full port.
+| Offset | Size | Field | Values |
+| --- | --- | --- | --- |
+| 0 | 1 | Version | 1 |
+| 1 | 1 | Kind | See below |
+| 2 | 2 | Reserved | 0 |
+| 4 | 4 | Length | Bytes of text after this message, for kind 7 only. Otherwise 0 |
+| 8 | 8 | ID | Chosen by the launcher, never 0 and never repeated on one link |
+
+| Kind | The launcher asks for | The manager |
+| --- | --- | --- |
+| 1 | The free panels | Checks over its own connection that Android lists the app, and answers with the occupied panels |
+| 2 | Its panel | Finds the lease that this process holds and fixes the panel for the life of the link |
+| 3 | A control connection | Passes one with the window role and the fixed panel |
+| 4 | A guest connection | The same, for one request |
+| 5 | To open or reopen its app | Launches it on the panel |
+| 6 | To import a file | Takes one read-only descriptor and imports the file |
+| 7 | To deliver a drop | Offers the files imported since the last kind 7 or 8, or the text that follows |
+| 8 | To cancel a drop | Stops the import and forgets the files of this drop |
+
+The answer is 16 bytes in the engine's answer format, with the connected descriptor attached for kinds 3 and 4. For kind 1 the two bytes after the result are a mask of the occupied panels, bit 1 for panel 1. Answers can come in another order than the requests, so match the ID.
+
+| Result | Meaning |
+| --- | --- |
+| 0 to 5 | As from the engine |
+| 16 | Android is not ready |
+| 17 | Android is locked |
+| 18 | Android no longer lists the app |
+| 19 | The app can't open this content |
+| 20 | The launcher holds no panel, or more than one |
+| 21 | Android refused or failed |
+
+- **The launcher never names a panel, an app or a role.** The manager reads the package and activity from the bundle it verified. It finds the panel by looking at the leases ([SessionRecord.swift](../../Shared/PlayerCore/SessionRecord.swift)): the one that is locked and names this session and this process.
+- Kinds 3 to 8 need a fixed panel. The manager checks the lease again for each.
+- The guest answers one request on each connection. A launcher asks for a fresh connection for every request and never keeps one for later.
+- To launch, the manager first resolves the panel to Android's current display ID over its own connection. A refusal because Android is locked is result 17, so the launcher can ask for the unlock as today.
+
+#### Drops
+
+A launcher opens each dropped file itself, read-only and without following a link, and passes the descriptor. It passes no path and no name.
+
+- The manager checks with `fstat` that the descriptor is a regular file. It takes the name from `F_GETPATH` and refuses the file if that fails. The checks for links, aliases and packages stay in the launcher, because they need the original path.
+- It imports over its own connection and keeps the name that Android's reply gives. Kind 7 offers exactly those names, to the package of the verified bundle on the fixed panel.
+- A text is at most the guest's request limit. The manager refuses a longer one and closes the link, because it can't skip what it won't read.
+- Files that arrived stay in Android Downloads if the offer then fails, as today.
+- Promised files are refused, also as today.
+
+A path would be enough while the app is not sandboxed. A descriptor is as easy here, because the link already passes them. It names one file that can't be swapped after the drop. It is opened with the launcher's own access, so the manager never opens a file because a window asked. Nothing in this step changes if the app is sandboxed later. A path would then stop working without a security-scoped bookmark.
+
+#### End of a lease
+
+A lease ends when the launcher closes its window, quits or crashes. The kernel frees the lock at once when a process ends, so another launcher can take the same number before anything is closed. The manager therefore does this in order:
+
+1. Refuse kinds 3 to 8 on the old link and stop its import.
+2. Send the record that ends the window and wait for the answer. That closes typing, the display watch, accessibility and every other connection of that panel.
+3. Unplug the panel if the launcher didn't.
+4. Only then answer kind 2 for that number on another link. Until then that launcher waits.
+
+#### An image without the window port
+
+The manager reads the features of `image.info` over its own connection on port 5701. If they don't include `window-port`, it asks the engine for guest connections with the manager role for its windows, and shows the missing isolation in diagnostics. Launches and drops go through the manager either way.
+
+The missing word is the only reason. If the word is there, a connection to port 5702 that fails is an error, whatever the cause.
 
 ### Launcher
 
-1. Look up the name from the session record, send the request and wait for the answer.
+1. Look up the name from the session record, send the request and wait for the answer. Then ask for the free panels, take a lease, and only after that ask for connections.
 2. Check the audit token of the answer against `PlayerManager` in its own `Info.plist`. Refuse anything else.
 3. Trust descriptors because they came over that link. The parent check in `EnginePeer` would see the manager, which made the pair.
 4. Read the engine's token for surface handoffs after the engine's first reply. [LineSocket.swift](../../Runtime/Engine/LineSocket.swift) reads it at connect, when it would name the manager. The update confirmation compares these tokens too.
@@ -175,30 +241,41 @@ Never use a ticket that a launcher presents on a named socket. A program in the 
 2. Make the pair before the engine starts, pass one end as standard input and mark the other close-on-exec.
 3. Remove `--probe` from release builds. `--diagnostics` sends kind 2 and collects only files if the app is not running or does not answer.
 4. Sign with the hardened runtime in [build-macos.sh](../../Tools/build-macos.sh). Without it a `DYLD_` variable can load code into the manager. The debug variant leaves it out, allows a debugger and says so in the Runtime page. Its launchers are its own, because they name the exact build that made them.
-5. Attaching to a running engine stays a development feature for `avo-vmm-dev` and the lab starter.
+5. When Android closes a display watch, ask for a new connection at once. Today the window waits 2 seconds, which would show after a resize that gives the panel a new Android ID.
+6. Attaching to a running engine stays a development feature for `avo-vmm-dev` and the lab starter.
 
 ## Guest service
 
 The Mac side closes the hole without a guest change. The split limits what a launcher can do if Android content takes it over.
 
 1. Listen on vsock port 5702 as well as 5701, with the same check that the peer is the host.
-2. On port 5702 read one byte before the request. 255 allows `list` and `displays`. 1 to 15 is the panel that every later check uses. Any other value is refused.
+2. On port 5702 read one byte before the request. 1 to 15 is the panel that every later check uses. Refuse any other value and a connection that ends first. Allow 5 seconds in total for this byte and the first request.
 3. Keep the port and panel with the connection. Refuse an operation that the port does not allow with an error and no `code`, before reading its arguments.
-4. List `window-port` in the features of `image.info` on port 5701.
-5. Record which operations each port allows in [protocol.json](../../Android/GuestService/protocol.json), so both sides test the same list.
+4. Resolve the panel to Android's display ID once for each connection, and keep that ID. Close the connection when that display goes, also if a new one comes up on the same panel. This includes `displays.watch`, which must end and not fall silent.
+5. List `window-port` in the features of `image.info` on port 5701.
+6. Record which operations each port allows in [protocol.json](../../Android/GuestService/protocol.json), so both sides test the same list.
 
 | Port 5702 allows | Used for |
 | --- | --- |
-| `list`, `displays` | Finding the app and a free panel. The only two before the lease |
-| `displays.watch`, `display.density`, `launch` | Opening and sizing the window |
+| `displays`, `displays.watch`, `display.density` | Following and sizing the window's own panel |
 | `text.attach` | Typing |
 | `clipboard.get`, `clipboard.set` | The Edit menu's copy commands |
-| `content.offer`, `file.import` | Drops |
 | `a11y.watch`, `a11y.action` | VoiceOver, with the grant that the manager made |
 
-These twelve apply to the window's own panel. The clipboard and Downloads belong to all of Android, so a lease does not make them private.
+Everything else is refused there, including `list`, `launch`, `content.offer`, `file.import`, `a11y.status`, `a11y.connect`, `install`, `shutdown`, notifications, settings, folders, `clipboard.watch` and the virtual device operations. Port 5701 keeps every operation.
 
-Everything else is refused there, including `a11y.status`, `a11y.connect`, `install`, `shutdown`, notifications, settings, folders, `clipboard.watch` and the virtual device operations. Port 5701 keeps every operation.
+**Why a window can't launch.** A review of the first guest version proved that a connection for panel 1 could start Settings and an unrelated app there. Android also moves an app that is open on another display to the display in the request. One window could pull another window's app over, see it and type into it.
+
+**Why the guest keeps the display ID.** The same review removed a panel and put a new one on the same number. The old typing connection stayed open, and Android accepted its text for the new panel. The guest and the Mac each close such connections, so that neither depends on the other.
+
+**The clipboard is not isolated.** It belongs to all of Android. Any window can read and replace it, whichever app copied. The same goes for Downloads, which windows can no longer reach.
+
+## New limits
+
+| Limit | Value | Where | Why | What a person sees |
+| --- | --- | --- | --- | --- |
+| Time for the panel byte and the first request on port 5702 | 5 seconds in total | Guest | A connection that says nothing must not hold a thread | Nothing. The Mac writes both at once |
+| Open guest connections for each window | 32 | Engine | A window that is taken over must not use up the guest's threads. A window normally holds three long ones | An error for that request. The window stays |
 
 ## Tests and tools
 
@@ -212,17 +289,22 @@ Everything else is refused there, including `a11y.status`, `a11y.connect`, `inst
 1. A separate program of the same user finds no socket in the runtime folder and gets nothing from the Mach service.
 2. A program sends the Mach request and then runs `exec` on a genuine launcher. The manager refuses it.
 3. The manager refuses a launcher with one changed byte, an extra entitlement or a wrong location.
-4. A window connection is refused another display, `pause`, `microphone`, `update-confirm` and plain `subscribe`. It may use `stats` and `subscribe none`.
+4. The engine refuses a window record with display 0, 16 or 255. A window connection is refused another display, `pause`, `microphone`, `update-confirm` and plain `subscribe`. It may use `stats` and `subscribe none`.
 5. A window connection that writes `CONNECT 5701` reaches only port 5702 on an image with `window-port`. The first byte the guest reads is the manager's, whatever the client sends. A failure there never leads to port 5701.
 6. Killing the manager closes every launcher connection, and Android still shuts down cleanly.
 7. Bad records, split records, missing or extra descriptors and a full queue leak no descriptor and do not hold up other windows.
-8. Surfaces work over passed descriptors, also after a launcher restarts. A new window on the same panel gets nothing from the old window's connections.
+8. Surfaces work over passed descriptors, also after a launcher restarts.
 9. The launcher refuses an answer from a process that is not its manager.
 10. The engine's child processes and `codesign` do not inherit the channel or a passed descriptor.
+11. A launcher is killed and another takes the same panel at once. The new one gets no connection until the engine has ended the old ones. Text sent on the old typing connection reaches no app.
+12. A launcher can't open another app or activity, launch on another panel, or offer a file that the manager did not import in this drop.
+13. A drop of a FIFO, a folder, a deleted file and a file that changes during the import fails cleanly. Cancelling leaves the window usable.
+14. The 33rd guest connection of a window is refused, and the next window still gets one.
+15. An image without `window-port` works, and diagnostics say what is missing.
 
 ## Order of work
 
-The engine can start with the channel and roles, and the guest with the second port. Neither waits for the other. The Mac side starts with the `fileport_makeport` proof. The `harden` patch that removes the listeners lands last, together with the Mac side, because an older app can't use that engine.
+The engine can start with the channel, the roles and the end of a window, and the guest with the second port. Neither waits for the other. The Mac side starts with the `fileport_makeport` proof. The `harden` patch that removes the listeners lands last, together with the Mac side, because an older app can't use that engine.
 
 ## Stage 2: with the Developer ID
 
@@ -236,6 +318,7 @@ The engine can start with the channel and roles, and the guest with the second p
 
 - **Frame memory stays readable.** Ring names follow a pattern with the engine's process ID, so a program of the same user can probably open them. This design protects input and guest operations, not pixels. The separate task covers it.
 - **Another program can start the engine.** While the app is closed, it can run a genuine engine on the person's instance and own the channel. Stage 2 covers our signed engine. Nothing here protects the disk files.
+- **The clipboard** can carry text between any two windows, as described above.
 - **Code injected into our own process** has all its rights. The hardened runtime is the defence.
 - **`Process` and inherited descriptors.** Only the three standard ones should reach the engine. Case 10 has to prove it.
 - **Development builds stay weaker.** Anyone can make an ad hoc signature, and a program that the person can write can be replaced before it starts.
