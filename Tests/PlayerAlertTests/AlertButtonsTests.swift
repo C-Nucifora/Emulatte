@@ -35,6 +35,7 @@ struct AlertButtonsTests {
     _ = NSApplication.shared
     let (sheet, apps, crashes, android) = LibraryDelegate.diagnosticsSheet()
     #expect(sheet.buttons.map { $0.title } == ["Collect", "Cancel"])
+    #expect(sheet.informativeText.contains("Review the zip before sharing."))
     #expect(apps.state == .off && crashes.state == .off && android.state == .off)
   }
 
