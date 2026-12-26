@@ -270,16 +270,12 @@ final class MacFolderSession {
         return created;
     }
 
-    synchronized String open(String id, String mode, boolean truncate, int uid)
-            throws IOException {
-        if (!mUsage.mayOpen(uid)) {
-            throw new IOException("Too many Mac files are open.");
-        }
+    synchronized String open(String id, String mode, boolean truncate) throws IOException {
         // A separate op keeps older Macs from truncating during proxy setup.
         String handle = call(truncate ? "prepare" : "open",
                 Map.of("id", required(id), "mode", required(mode)),
                 reply -> RequestHandler.requireString(reply, "handle"));
-        if (!mUsage.opened(handle, uid)) {
+        if (!mUsage.opened(handle)) {
             disconnect();
             throw new IOException("Duplicate Mac file handle.");
         }
