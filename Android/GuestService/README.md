@@ -774,10 +774,14 @@ In Android's file picker the root is called "Mac". Apps can browse, read, write 
 
 An app sees a file error once it reaches one of these limits:
 
-- Android allows 128 open files across all apps and 64 per app. At startup, Emulatte tries to raise its open-file limit to 10,240. The Mac reserves up to half that allowance for shared files and temporary copies.
+- Android's file buffers may take an eighth of the service's heap. That is 192 open files across all apps with today's 192 MiB heap, and half of them, 96, for one app. At startup, Emulatte tries to raise its open-file limit to 10,240. The Mac reserves up to half that allowance for shared files and temporary copies.
 - 125,000 files and folders created by one app during one share.
 - 250,000 files and folders that the Mac has given an ID during one share. Listing a folder with more fails instead of leaving some out.
 - A write that ends past what the disk could hold with every gap in the file filled in.
+
+Android [keeps a 128 KiB buffer for each open file](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/com/android/internal/os/FuseAppLoop.java#355) until the app closes it, even if the Mac has disconnected. A file therefore counts from before Android creates its descriptor until the app closes it, and a new share does not start again from zero.
+
+An older guest stops at 128 files, or 64 for one app. A newer Mac app works with it unchanged. An older Mac app that was opened from Finder allows 128 files. With a newer guest it refuses the next one, the Android app sees the same file error as at the guest's own limit, and files that are already open keep working.
 
 If the Mac cannot quarantine or register a new file or folder, it removes it again.
 

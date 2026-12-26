@@ -238,16 +238,20 @@ public final class MacFolderProvider extends DocumentsProvider {
         if (session == null || storage == null) {
             throw new FileNotFoundException(UNAVAILABLE);
         }
-        try {
+        MacFolderOpens.Room room = MacFolderOpens.SHARED.reserve(Binder.getCallingUid());
+        if (room == null) {
+            throw new FileNotFoundException(UNAVAILABLE);
+        }
+        try (room) {
             String handle;
             // An open can wait behind another request.
             synchronized (session) {
                 if (signal != null) {
                     signal.throwIfCanceled();
                 }
-                handle = session.open(documentId, mode, truncate, Binder.getCallingUid());
+                handle = session.open(documentId, mode, truncate);
             }
-            MacFile file = new MacFile(session, handle, access, signal);
+            MacFile file = new MacFile(session, handle, access, signal, room.keep());
             return file.open(storage, truncate);
         } catch (IOException | ErrnoException e) {
             if (signal != null) {
@@ -262,13 +266,16 @@ public final class MacFolderProvider extends DocumentsProvider {
         private final String mHandle;
         private final int mAccess;
         private final CancellationSignal mSignal;
+        private final MacFolderOpens.Room mRoom;
         private final AtomicBoolean mReleased = new AtomicBoolean();
 
-        MacFile(MacFolderSession session, String handle, int access, CancellationSignal signal) {
+        MacFile(MacFolderSession session, String handle, int access, CancellationSignal signal,
+                MacFolderOpens.Room room) {
             mSession = session;
             mHandle = handle;
             mAccess = access;
             mSignal = signal;
+            mRoom = room;
         }
 
         ParcelFileDescriptor open(StorageManager storage, boolean truncate)
@@ -380,6 +387,8 @@ public final class MacFolderProvider extends DocumentsProvider {
                 mSession.close(mHandle);
             } catch (IOException ignored) {
                 // The Mac also closes its handles on disconnect.
+            } finally {
+                mRoom.release();
             }
             if ((mAccess & ParcelFileDescriptor.MODE_WRITE_ONLY) != 0
                     && MacFolderSession.current() == mSession) {

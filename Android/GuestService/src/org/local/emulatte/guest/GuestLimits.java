@@ -8,10 +8,10 @@ final class GuestLimits {
     /** The largest ordinary JSON reply GuestClient can read. Excludes the four-byte header. */
     static final int REPLY_BYTES = 16 << 20;
 
-    /** Mac files open at once. An app opened from Finder may open 256 and needs half for itself. */
-    static final int FOLDER_HANDLES = 128;
-    /** Half of those, so one app cannot lock the others out. */
-    static final int FOLDER_HANDLES_PER_APP = FOLDER_HANDLES / 2;
+    /** FuseAppLoop.FUSE_MAX_WRITE. Android keeps a buffer this large for each open Mac file. */
+    private static final int FOLDER_BUFFER_BYTES = 128 << 10;
+    /** Mac files open at once. */
+    static final int FOLDER_HANDLES = folderHandles(Runtime.getRuntime().maxMemory());
     /** Files and folders one app can create per share. Half of what the Mac keeps track of. */
     static final int FOLDER_CREATES_PER_APP = 125_000;
 
@@ -29,4 +29,9 @@ final class GuestLimits {
     static final long ALERT_INTERVAL_MILLIS = 1_000;
 
     private GuestLimits() {}
+
+    /** Gives the buffers an eighth of the heap. The rest is for all other requests. */
+    static int folderHandles(long heapBytes) {
+        return (int) Math.min(Integer.MAX_VALUE, heapBytes / 8 / FOLDER_BUFFER_BYTES);
+    }
 }

@@ -19,7 +19,7 @@ javac --release 17 -encoding UTF-8 -Xlint:all -cp "$work" -d "$work" \
     "$source/LogRequests.java" "$tests/LogRequestsTest.java" \
     "$source/Wire.java" "$source/Arguments.java" "$source/RequestException.java" \
     "$source/WindowRequest.java" "$source/GuestAccess.java" "$tests/GuestAccessTest.java" \
-    "$source/NotificationMirror.java" "$source/GuestLimits.java" "$source/MacFolderUsage.java" \
+    "$source/NotificationMirror.java" "$source/GuestLimits.java" "$source/MacFolderUsage.java" "$source/MacFolderOpens.java" \
     "$source/ExportStream.java" "$source/HostStateRules.java" "$source/ManageRules.java" \
     "$source/SharingState.java" "$source/WifiRetry.java" "$tests/WifiRetryTest.java" \
     "$source/ClipboardFilter.java" "$source/ContentOfferPlan.java" "$source/ObbFiles.java" \
