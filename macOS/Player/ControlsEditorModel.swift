@@ -1,4 +1,5 @@
 import AppKit
+import CoreGraphics
 import PlayerCore
 import GameControls
 import Observation
