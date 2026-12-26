@@ -407,9 +407,15 @@ class LabPackages(Scratch):
         self.write("keys/release.x509.pem")
         with patch.object(audit, "der", return_value=b"cert"), \
                 patch.object(audit.packages, "certificate", return_value=hashlib.sha256(b"cert").hexdigest()), \
-                patch.object(audit, "check_output", return_value="org.local.emulatte.lab\n"):
-            with self.assertRaisesRegex(ValueError, "lab fixture"):
-                audit.signers(self.work / "fs", self.work / "keys")
+                patch.object(audit, "check_output") as package:
+            for name in ("org.local.emulatte.lab", "org.local.emulatte.lab.game",
+                         "org.local.emulatte.lab.other.fixture"):
+                with self.subTest(name=name), self.assertRaisesRegex(ValueError, "lab fixture"):
+                    package.return_value = name + "\n"
+                    audit.signers(self.work / "fs", self.work / "keys")
+            package.return_value = "org.local.emulatte.labels\n"
+            self.assertEqual(audit.signers(self.work / "fs", self.work / "keys"),
+                             {"system/app/Renamed.apk": "release.x509.pem"})
 
 
 class LabFeatures(Scratch):
