@@ -311,7 +311,7 @@ public struct GuestClient: Sendable {
     guard payload.count <= 1 << 20 else {
       throw PlayerError("The request exceeds the guest's 1 MiB limit.")
     }
-    let socket = try GuestSocket()
+    let socket = GuestSocket()
     let deadline = socket.expire(after: timeout)
     defer { deadline?.cancel() }
     return try await withTaskCancellationHandler {

@@ -26,8 +26,10 @@ let package = Package(
     .target(name: "AppLaunchers", dependencies: ["FileLocks"], path: "Runtime/Launchers"),
     .target(name: "Lifecycle", path: "Runtime/Lifecycle"),
     .target(
+      name: "ConnectionBroker", path: "Runtime/Connections", linkerSettings: [.linkedLibrary("bsm")]),
+    .target(
       name: "PlayerCore", dependencies: ["APKInspector", "EngineClient", "FileLocks", "ImageStore",
-        "AppLaunchers"],
+        "AppLaunchers", "ConnectionBroker"],
       path: "Shared/PlayerCore"),
     .executableTarget(
       name: "Emulatte",
@@ -70,6 +72,7 @@ let package = Package(
       name: "PlayerCoreTests",
       dependencies: [
         "PlayerCore", "APKInspector", "EngineClient", "FileLocks", "ImageStore", "AppLaunchers",
+        "FrameMemoryTestSupport",
       ]),
     .testTarget(name: "CaptureTests", dependencies: ["WindowCapture"]),
   ])
@@ -95,7 +98,8 @@ let package = Package(
       target.dependencies = ["APKInspector", "EngineClient", "ImageStore", "AppLaunchers"]
       target.exclude = [
         "AppSource.swift", "AppSourceDownload.swift", "AppSourceSignature.swift",
-        "BundledRuntime.swift", "DiagnosticsBundle.swift", "EngineLog.swift", "FolderAccess.swift",
+        "BundledRuntime.swift", "ConnectionService.swift", "DiagnosticsBundle.swift",
+        "EngineLog.swift", "FolderAccess.swift",
         "GuestAccessibility.swift", "GuestApps.swift", "GuestClient.swift", "GuestClipboard.swift",
         "GuestClipboardTransport.swift", "GuestClock.swift", "GuestDisplays.swift",
         "GuestFiles.swift", "GuestFolder.swift", "GuestLimits.swift",
