@@ -213,14 +213,45 @@ extension MacroStep: Codable {
   }
 }
 
-/// Timed taps and swipes, run once for each press.
+public enum MacroSpeed: Double, Codable, CaseIterable, Sendable {
+  case half = 0.5
+  case normal = 1
+  case double = 2
+  case quadruple = 4
+}
+
+/// Timed taps, swipes and waits. The count includes the first run.
 public struct MacroControl: Codable, Equatable, Sendable {
   public var bindings: [InputBinding]
   public var steps: [MacroStep]
+  public var repeatCount: Int
+  public var speed: MacroSpeed
 
-  public init(bindings: [InputBinding], steps: [MacroStep]) {
+  public init(
+    bindings: [InputBinding], steps: [MacroStep], repeatCount: Int = 1, speed: MacroSpeed = .normal
+  ) {
     self.bindings = bindings
     self.steps = steps
+    self.repeatCount = repeatCount
+    self.speed = speed
+  }
+
+  private enum CodingKeys: CodingKey { case bindings, steps, repeatCount, speed }
+
+  public init(from decoder: any Decoder) throws {
+    let values = try decoder.container(keyedBy: CodingKeys.self)
+    bindings = try values.decode([InputBinding].self, forKey: .bindings)
+    steps = try values.decode([MacroStep].self, forKey: .steps)
+    repeatCount = values.contains(.repeatCount) ? try values.decode(Int.self, forKey: .repeatCount) : 1
+    speed = values.contains(.speed) ? try values.decode(MacroSpeed.self, forKey: .speed) : .normal
+  }
+
+  public func encode(to encoder: any Encoder) throws {
+    var values = encoder.container(keyedBy: CodingKeys.self)
+    try values.encode(bindings, forKey: .bindings)
+    try values.encode(steps, forKey: .steps)
+    if repeatCount != 1 { try values.encode(repeatCount, forKey: .repeatCount) }
+    if speed != .normal { try values.encode(speed, forKey: .speed) }
   }
 }
 
@@ -310,7 +341,7 @@ extension Control: Codable {
 ///
 /// Each input drives the first control in the list that binds it.
 public struct ControlProfile: Codable, Equatable, Sendable {
-  public static let currentVersion = 2
+  public static let currentVersion = 3
 
   public var version: Int
   public var name: String

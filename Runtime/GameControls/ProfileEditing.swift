@@ -51,6 +51,7 @@ public enum ControlLimits {
   /// Over all the roles of one control.
   public static let bindings = 256
   public static let macroSteps = 1000
+  public static let macroRuns = 1...999
   /// Characters in an id or a label.
   public static let textLength = 1000
 }

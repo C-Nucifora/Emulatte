@@ -5,10 +5,10 @@ import Testing
 
 @Suite("Saved game settings")
 struct ProfileConformanceTests {
-  @Test(arguments: [0, 1, 2, 3])
+  @Test(arguments: [0, 1, 2, 3, 4])
   func supportedVersions(_ version: Int) throws {
     let file = Data(#"{"version":\#(version),"name":"Sample","controls":[]}"#.utf8)
-    if version == 1 || version == 2 {
+    if (1...3).contains(version) {
       #expect(try ControlProfile.load(from: file) == ControlProfile(name: "Sample"))
     } else {
       #expect(throws: ProfileError.unsupportedVersion(version)) {

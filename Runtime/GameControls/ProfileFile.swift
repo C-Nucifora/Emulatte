@@ -35,11 +35,11 @@ extension ControlProfile {
       // The version comes first: a newer file may not decode as this one.
       let document = try CheckedJSON(data, bytes: ControlLimits.fileBytes, acceptsUTF8BOM: true)
       let version = try document.decode(Header.self).version
-      guard version == 1 || version == currentVersion else {
+      guard (1...currentVersion).contains(version) else {
         throw ProfileError.unsupportedVersion(version)
       }
       profile = try document.decode(ControlProfile.self)
-      // Version 2 adds control kinds. All version 1 fields have the same meaning.
+      // Older macros default to one run at recorded speed.
       profile.version = currentVersion
     } catch let error as ProfileError {
       throw error
@@ -57,7 +57,14 @@ extension ControlProfile {
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
     let data: Data
     do {
-      data = try encoder.encode(self)
+      // Older players would silently ignore new playback settings in a version 2 file.
+      var file = self
+      let needsVersionThree = controls.contains { control in
+        guard case .macro(let macro) = control.kind else { return false }
+        return macro.repeatCount != 1 || macro.speed != .normal
+      }
+      if !needsVersionThree { file.version = 2 }
+      data = try encoder.encode(file)
     } catch {
       throw .unreadable(Self.describe(error))
     }
@@ -168,6 +175,10 @@ private struct Checker {
       try value(body.strength, "strength", ControlLimits.shakeStrength)
       try value(body.duration, "duration", ControlLimits.shakeDuration)
     case .macro(let body):
+      let runs = ControlLimits.macroRuns
+      guard runs.contains(body.repeatCount) else {
+        throw .invalid("\(id) must run between \(runs.lowerBound) and \(runs.upperBound) times")
+      }
       guard !body.steps.isEmpty else { throw .invalid("\(id) has no steps") }
       guard body.steps.count <= ControlLimits.macroSteps else {
         throw .invalid("\(id) has more than \(ControlLimits.macroSteps) steps")
@@ -176,11 +187,11 @@ private struct Checker {
         switch step {
         case .tap(let at, let duration):
           try point(at, "steps.at")
-          try value(duration, "steps.duration", 0.01...60)
+          try value(duration, "steps.duration", ControlLimits.stepDuration)
         case .swipe(let from, let to, let duration):
           try point(from, "steps.from")
           try point(to, "steps.to")
-          try value(duration, "steps.duration", 0.01...60)
+          try value(duration, "steps.duration", ControlLimits.stepDuration)
         case .wait(let duration):
           try value(duration, "steps.duration", 0...60)
         }
