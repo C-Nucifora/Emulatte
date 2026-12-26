@@ -872,8 +872,7 @@ final class RuntimeManager: NSObject, ObservableObject {
         pauseIfIdle()
         if ownsEngine { updates.guestReady(session.guest, control: control) }
         if let selection = plan.selection {
-          let disks = plan.snapshot?.state.current
-          let identity = disks?.label ?? disks?.vbmeta ?? plan.snapshot?.record.release?.identity
+          let identity = plan.snapshot?.imageIdentity
           var cached = instanceFeatures.cachedImage(
             for: identity, pending: plan.snapshot?.state.kind == .pending)
           let image: Set<String>?
