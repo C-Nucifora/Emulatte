@@ -17,17 +17,17 @@ struct InputWaitTests {
   func oneAnnouncementAndOneMeasurementPerGap(reason: InputWait.Reason) {
     var wait = InputWait()
     wait.update(visible: true, active: true, inputReady: false, cause: reason, now: start)
-    #expect(!wait.enabled && !wait.announce)
+    #expect(!wait.announce)
     let deadline = start + InputWait.delay
     #expect(showing(&wait, at: deadline))
     #expect(wait.announce)
     #expect(showing(&wait, at: deadline + .milliseconds(5)))
-    #expect(!wait.announce && !wait.enabled)
+    #expect(!wait.announce)
     let gap = wait.update(
       visible: true, active: true, inputReady: true, cause: .resize, now: start + .seconds(1))
     #expect(gap?.reason == reason)
     #expect(gap?.duration == .seconds(1))
-    #expect(wait.enabled && !wait.showing && !wait.announce)
+    #expect(!wait.showing && !wait.announce)
     #expect(wait.reason == nil)
   }
 
@@ -61,6 +61,28 @@ struct InputWaitTests {
     #expect(!showing(&wait, at: deadline - .milliseconds(1)))
     #expect(showing(&wait, at: deadline))
     #expect(!showing(&wait, at: deadline, picture: false))
+    #expect(wait.deadline == nil)
+  }
+
+  @Test func backgroundWaitAnnouncesOnlyWhenMadeKey() {
+    var wait = InputWait()
+    wait.update(visible: true, active: true, inputReady: false, cause: .space, key: false, now: start)
+    let later = start + .seconds(1)
+    wait.update(visible: true, active: true, inputReady: false, cause: .space, key: false, now: later)
+    #expect(wait.showing && !wait.announce)
+    #expect(showing(&wait, at: later))
+    #expect(wait.announce)
+    #expect(showing(&wait, at: later))
+    #expect(!wait.announce)
+  }
+
+  @Test func ordinaryResizeDoesNotFlashOrSpeak() {
+    var wait = InputWait()
+    #expect(!showing(&wait, at: start))
+    #expect(!showing(&wait, at: start + .milliseconds(150)))
+    #expect(!showing(&wait, at: start + .milliseconds(499)))
+    #expect(!wait.announce)
+    #expect(!showing(&wait, at: start + .milliseconds(499), ready: true))
     #expect(wait.deadline == nil)
   }
 

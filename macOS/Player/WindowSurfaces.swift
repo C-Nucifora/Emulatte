@@ -38,8 +38,8 @@ final class WindowSurfaces {
   }
 
   /// An offer of a pool. `onFirstFrame` runs when the pool's first frame is on
-  /// screen, as the ring's callback does for a layout. Until then the view
-  /// keeps showing the ring, and the input keeps its size.
+  /// screen. The view invalidates touch coordinates when it installs the
+  /// imported pool, leaving the old layout usable if import fails.
   func take(_ offer: EngineSurfacePool, onFirstFrame: @escaping @MainActor @Sendable () -> Void) {
     guard let session = request.session(for: offer.id) else { return }
     frames.map(surfacePool: offer, session: session, control: control, onFirstFrame: onFirstFrame)

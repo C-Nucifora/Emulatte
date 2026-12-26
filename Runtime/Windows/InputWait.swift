@@ -5,10 +5,10 @@ package struct InputWait {
     case editor, uncover, space, resize
   }
 
-  /// About seven frames at 60 Hz, like the window's resize settling interval.
-  package static let delay = Duration.milliseconds(120)
+  /// Leave short changes of layout silent, including ordinary resizes.
+  package static let delay = Duration.milliseconds(500)
   package private(set) var reason: Reason?
-  package private(set) var enabled = false
+  private var announced = false
   package private(set) var showing = false
   package private(set) var announce = false
   private var start: ContinuousClock.Instant?
@@ -20,27 +20,26 @@ package struct InputWait {
   /// Report only gaps that ended with a usable picture.
   @discardableResult
   package mutating func update(
-    visible: Bool, active: Bool, inputReady: Bool, cause: Reason, now: ContinuousClock.Instant
-  ) -> (reason: Reason, duration: Duration)? {
-    enabled = active && inputReady
+    visible: Bool, active: Bool, inputReady: Bool, cause: Reason, key: Bool = true, now: ContinuousClock.Instant
+  ) -> (reason: Reason, duration: Duration, showedMessage: Bool)? {
     announce = false
     guard visible, active, !inputReady else {
       defer {
         start = nil
         reason = nil
         showing = false
+        announced = false
       }
-      if visible, enabled, let start, let reason { return (reason, now - start) }
+      if visible, active, inputReady, let start, let reason { return (reason, now - start, showing) }
       return nil
     }
     if start == nil {
       start = now
       reason = cause
     }
-    if !showing, let deadline, now >= deadline {
-      showing = true
-      announce = true
-    }
+    if let deadline { showing = now >= deadline }
+    announce = showing && key && !announced
+    if announce { announced = true }
     return nil
   }
 }
