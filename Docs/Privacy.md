@@ -94,10 +94,14 @@ reinstall. Select an instance again in **Android Runtime**. If you supplied
 your own engine, images or key, choose them again. Camera and local network
 choices stay with each instance you keep.
 
-If the list changes while the question is open, Emulatte asks again. If an
-instance has a pending update or cannot be removed, cancel or keep all
-instances and remove the other data. Stop a running engine before either
-choice. If you mounted a volume inside a cache folder, eject it and try again.
+If the list changes while the question is open, Emulatte asks again. If a
+current instance has a pending update or cannot be removed, cancel or keep
+all instances and remove the other data. For an update in a folder set aside
+earlier, Emulatte asks again before moving both Android versions to the
+Trash. Finder copies and folders with unrecognised dates stay in place and
+appear in the report. Stop a running engine before either choice.
+
+If you mounted a volume inside a cache folder, eject it and try again.
 Emulatte skips folders that contain a mounted volume.
 
 Sizes use the same disk measurement as Android Runtime. They are upper bounds
