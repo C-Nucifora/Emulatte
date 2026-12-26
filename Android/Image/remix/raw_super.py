@@ -2,8 +2,10 @@
 """Convert an older development image folder's super.img in place."""
 
 import argparse
+import fcntl
 import hashlib
 import os
+import re
 import stat
 import struct
 import subprocess
@@ -70,13 +72,60 @@ def check_raw(source, raw):
         raise ValueError("missing liblp geometry in super.img")
 
 
+def clean_interrupted(folder):
+    # TemporaryDirectory creates private folders with eight random characters.
+    # Never recurse or follow a link left in place of a staging directory.
+    for name in os.listdir(folder):
+        if not re.fullmatch(r"\.raw-super-[a-z0-9_]{8}", name):
+            continue
+        info = os.stat(name, dir_fd=folder, follow_symlinks=False)
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            continue
+        work = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=folder)
+        try:
+            if not os.path.samestat(info, os.fstat(work)):
+                continue
+            entries = os.listdir(work)
+            if entries == ["super.img"]:
+                image = os.stat("super.img", dir_fd=work, follow_symlinks=False)
+                if not stat.S_ISREG(image.st_mode) or image.st_uid != os.getuid() or image.st_nlink != 1:
+                    continue
+                os.unlink("super.img", dir_fd=work)
+            elif entries:
+                continue
+        finally:
+            os.close(work)
+        os.rmdir(name, dir_fd=folder)
+        print(f"Removed interrupted conversion folder {name}.", file=sys.stderr)
+
+
+def warn_if_dense(info):
+    allocated = info.st_blocks * 512
+    if allocated >= info.st_size:
+        print("Warning: super.img has no space savings from holes. "
+              f"{allocated:,} bytes allocated for {info.st_size:,} logical bytes.", file=sys.stderr)
+
+
 def convert(folder):
+    directory = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        try:
+            fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError("Another conversion is running in this folder.") from None
+        return convert_locked(folder, directory)
+    finally:
+        os.close(directory)
+
+
+def convert_locked(folder, directory):
     path = folder / "super.img"
     if (folder / "installed.json").exists() or (folder / "manifest.json").exists():
         raise ValueError("use an unpacked development folder, never an installed or signed package")
     before = path.lstat()
     if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
         raise ValueError("super.img must be a regular file with no other links")
+    clean_interrupted(directory)
     subprocess.run([Path(__file__).resolve().parents[1] / "verify-images.sh", folder], check=True)
     with tempfile.TemporaryDirectory(dir=folder, prefix=".raw-super-") as work:
         staged = Path(work) / "super.img"
@@ -92,6 +141,7 @@ def convert(folder):
             raw.flush()
             os.fsync(raw.fileno())
             check_raw(source, raw)
+        warn_if_dense(staged.stat())
         after = path.lstat()
         if (not os.path.samestat(before, after) or before.st_mtime_ns != after.st_mtime_ns
                 or before.st_size != after.st_size):

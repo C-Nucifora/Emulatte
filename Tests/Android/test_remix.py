@@ -11,6 +11,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 from xml.etree import ElementTree as ET
 
@@ -61,6 +62,38 @@ class RawSuper(Scratch):
         with patch.object(raw_super.subprocess, "run"), self.assertRaisesRegex(ValueError, "no conversion"):
             raw_super.convert(self.work)
         self.assertEqual(self.image.read_bytes(), self.expanded)
+
+    def test_retry_only_removes_private_conversion_files(self):
+        stale = Path(tempfile.mkdtemp(dir=self.work, prefix=".raw-super-"))
+        (stale / "super.img").write_bytes(b"partial")
+        unrelated = self.work / ".raw-super-backup"
+        unrelated.mkdir(mode=0o700)
+        (unrelated / "super.img").write_bytes(b"keep")
+        extra = self.work / ".raw-super-abcdefgh"
+        extra.mkdir(mode=0o700)
+        (extra / "note").touch()
+        (extra / "super.img").touch()
+        (self.work / ".raw-super-12345678").symlink_to(unrelated, target_is_directory=True)
+        linked = self.work / ".raw-super-87654321"
+        linked.mkdir(mode=0o700)
+        (linked / "super.img").symlink_to(unrelated / "super.img")
+        log = io.StringIO()
+        with patch.object(raw_super.subprocess, "run"), contextlib.redirect_stderr(log):
+            raw_super.convert(self.work)
+        self.assertFalse(stale.exists())
+        self.assertIn(stale.name, log.getvalue())
+        self.assertNotIn("Warning", log.getvalue())
+        self.assertEqual((unrelated / "super.img").read_bytes(), b"keep")
+        self.assertTrue((extra / "super.img").exists())
+        self.assertTrue((linked / "super.img").is_symlink())
+
+    def test_full_allocation_warns_with_allocated_and_logical_bytes(self):
+        log = io.StringIO()
+        with contextlib.redirect_stderr(log):
+            raw_super.warn_if_dense(SimpleNamespace(st_size=8192, st_blocks=16))
+            raw_super.warn_if_dense(SimpleNamespace(st_size=8192, st_blocks=24))
+        self.assertIn("8,192 bytes allocated for 8,192 logical bytes", log.getvalue())
+        self.assertIn("12,288 bytes allocated for 8,192 logical bytes", log.getvalue())
 
     def test_failed_conversion_leaves_the_original_alone(self):
         for invalid in (self.sparse[:-1], self.sparse + b"x", self.sparse.replace(b"gDla", b"oops")):
