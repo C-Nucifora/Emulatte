@@ -42,6 +42,11 @@
             "The call ended before the folder was unlocked.")
           try #require(DispatchTime.now() < deadline, "The call never opened the folder.")
         }
+        // Give the call time to get from that open into flock, so that code which
+        // looks before it locks sees the folder as it was. This fixes no timing
+        // problem. It can only make the test stronger. Under load the test falls
+        // back to proving that the call arrived, and it never fails a correct build.
+        usleep(300_000)
         let changed = Result { try change() }
         flock(folder, LOCK_UN)
         try #require(done.wait(timeout: deadline) == .success, "The call did not finish.")
@@ -51,7 +56,7 @@
         return failure.withLock { $0 }
       }
 
-      @Test func anErrorAfterTheWaitGivesTheLockBack() throws {
+      @Test func anErrorLeavesTheFolderUnlocked() throws {
         try withFolder { root in
           let launchers = root.appending(path: "Launchers")
           let app = try make(in: launchers).url
@@ -105,7 +110,7 @@
         }
       }
 
-      @Test func aRepairKeepsWhatWasWrittenWhileItWaited() throws {
+      @Test func aRepairKeepsWhatWasWrittenBeforeItsLock() throws {
         try withFolder { root in
           let launchers = root.appending(path: "Launchers")
           let app = try make(in: launchers).url
