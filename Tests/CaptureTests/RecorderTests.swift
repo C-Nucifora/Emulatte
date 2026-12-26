@@ -210,8 +210,8 @@ struct RecorderTests {
     }
   }
 
-  /// The observer runs synchronously on the posting thread. It can wait
-  /// for the global queue, so post from outside Swift's pool.
+  /// For a stuck encoder. The observer blocks the posting thread, so this posts
+  /// from a thread that the test can give up on.
   @discardableResult
   @MainActor private func quit(_ notifications: NotificationCenter) async throws -> Duration {
     let name = NSApplication.willTerminateNotification
@@ -370,12 +370,15 @@ struct RecorderTests {
     #expect(try await recorder.stopAndWait(at: 9) == first)
   }
 
+  // AppKit posts the notification on the main thread, and the handler blocks it.
   @Test @MainActor func finishesTheFileWhenTheAppQuits() async throws {
     let notifications = NotificationCenter()
+    // No test timer can resume a blocked main thread, so the handler's own limit
+    // is the 45 s guard here.
     let recorder = try makeRecorder(
-      url, now: { 52 }, notifications: notifications, quitLimit: hangGuard)
+      url, now: { 52 }, notifications: notifications, quitLimit: 45)
     try await recorder.appendAndSettle(solid(.red), at: 50)
-    try await quit(notifications)
+    notifications.post(name: NSApplication.willTerminateNotification, object: nil)
 
     #expect(!recorder.isRecording)
     let movie = try await Movie.read(url)
