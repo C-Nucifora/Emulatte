@@ -78,6 +78,11 @@ class SchemaTests(unittest.TestCase):
             self.assertEqual(op["lock"], "unlocked")
             self.assertEqual(set(op["codes"]), {"locked", "stale", "refused"})
 
+    def test_accessibility_truncation_is_optional_on_each_node(self):
+        snapshot = OPERATIONS["a11y.watch"]["events"]["snapshot"]
+        self.assertEqual(snapshot["truncated"], "boolean")
+        self.assertEqual(snapshot["nodes"][0]["truncated?"], "boolean")
+
     def test_log_is_an_unlocked_download_without_arguments(self):
         self.assertEqual(OPERATIONS["diagnostics.log"],
                          {"reply_bytes": True, "codes": ["locked", "log_cooldown"], "lock": "unlocked"})

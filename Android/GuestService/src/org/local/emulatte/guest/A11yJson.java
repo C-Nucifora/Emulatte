@@ -55,6 +55,7 @@ final class A11yJson {
         if (!node.enabled) {
             mOut.append(",\"enabled\":false");
         }
+        flag("truncated", item.truncated);
         flag("focused", node.focused);
         flag("selected", node.selected);
         flag("password", node.isSecret());

@@ -29,6 +29,7 @@ final class A11yTree {
         final A11yNode node;
         final List<Item> children = new ArrayList<>();
         String role;
+        boolean truncated;
         String label;
         String value;
         String hint;
@@ -89,10 +90,11 @@ final class A11yTree {
             A11yNode source = visible.get(item.node.labeledBy);
             if (source != null && source != item.node) {
                 if (mTextBytes >= MAX_TEXT_BYTES) {
-                    mTruncated = true;
-                    break;
+                    mTruncated = item.truncated = true;
+                    continue;
                 }
-                item.label = nonBlank(isBlank(source.description) ? source.text : source.description);
+                item.label = nonBlank(item,
+                        isBlank(source.description) ? source.text : source.description);
             }
         }
     }
@@ -158,7 +160,7 @@ final class A11yTree {
         if (node.isSecret()) {
             // Any app-supplied string can contain part of the password, even an action label.
             if (text != null && !text.isEmpty()) {
-                item.value = cut("\u2022".repeat(text.length()));
+                item.value = cut(item, "\u2022".repeat(text.length()));
             }
         } else {
             describeNonSecret(item, text);
@@ -180,52 +182,56 @@ final class A11yTree {
 
     private void describeNonSecret(Item item, String text) {
         A11yNode node = item.node;
-        text = text == null || text.isEmpty() ? null : cut(text);
-        item.label = nonBlank(node.description);
+        item.label = nonBlank(item, node.description);
         if (A11yRole.isText(item.role)) {
-            item.value = text;
-        } else if (item.label == null && !isBlank(text)) {
-            item.label = text;
+            item.value = text == null || text.isEmpty() ? null : cut(item, text);
+        } else if (item.label == null) {
+            item.label = nonBlank(item, text);
         }
         if (item.label == null) {
-            item.label = nonBlank(node.title);
+            item.label = nonBlank(item, node.title);
         }
-        item.hint = nonBlank(isBlank(node.hint) && node.showingHint ? node.text : node.hint);
-        item.state = nonBlank(node.state);
+        item.hint = nonBlank(item, isBlank(node.hint) && node.showingHint ? node.text : node.hint);
+        item.state = nonBlank(item, node.state);
         if (isBlank(node.error)) {
-            item.help = nonBlank(node.tooltip);
+            item.help = nonBlank(item, node.tooltip);
         } else {
-            item.help = cut(isBlank(node.tooltip) || node.error.equals(node.tooltip)
+            item.help = cut(item, isBlank(node.tooltip) || node.error.equals(node.tooltip)
                     ? node.error : node.error + ". " + node.tooltip);
         }
 
         for (A11yNode.CustomAction action : node.customActions) {
             if (mTextBytes >= MAX_TEXT_BYTES) {
-                mTruncated = true;
+                mTruncated = item.truncated = true;
                 break;
             }
             mTextBytes += CUSTOM_ACTION_BYTES;
-            item.customActions.add(new A11yNode.CustomAction(action.id(), cut(action.label())));
+            item.customActions.add(new A11yNode.CustomAction(
+                    action.id(), cut(item, action.label())));
         }
         // App custom IDs start at 0x02000000. The snapshot budget keeps link IDs below that.
         for (A11yNode.InlineLink link : node.links) {
             if (mTextBytes >= MAX_TEXT_BYTES) {
-                mTruncated = true;
+                mTruncated = item.truncated = true;
                 break;
             }
             String label = node.text.substring(link.start(), link.end());
             mTextBytes += CUSTOM_ACTION_BYTES;
-            item.customActions.add(new A11yNode.CustomAction(++node.offeredLinks, cut(label)));
+            item.customActions.add(new A11yNode.CustomAction(
+                    ++node.offeredLinks, cut(item, label)));
         }
     }
 
-    private String nonBlank(String value) {
-        return isBlank(value) ? null : cut(value);
+    private String nonBlank(Item item, String value) {
+        return isBlank(value) ? null : cut(item, value);
     }
 
-    private String cut(String value) {
+    private String cut(Item item, String value) {
         String kept = prefix(value);
-        mTruncated |= kept.length() < value.length();
+        if (kept.length() < value.length()) {
+            item.truncated = true;
+            mTruncated = true;
+        }
         mTextBytes += kept.getBytes(StandardCharsets.UTF_8).length;
         return kept;
     }

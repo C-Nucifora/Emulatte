@@ -798,6 +798,7 @@ Only `id`, `role`, `bounds` and `children` are always there. Flags are left out 
 | `label` | The content description, else the text of anything but a text role, else the window or pane title. An unnamed field can also take the description or text of its visible label. |
 | `value` | The text of a `text`, `heading`, `textField` or `textArea` |
 | `hint`, `state`, `help` | Hint, state description and help. Help gives the error first, then the tooltip if different. |
+| `truncated` | True if the guest shortened a string on this node or omitted a label or action for lack of space. Absent on older guests. |
 | `enabled`, `focused`, `selected`, `password`, `expanded` | Booleans. `expanded` is absent if the node does not expand. |
 | `checked` | 0, 1 or 2 for mixed. Absent if not checkable. |
 | `range` | `min`, `max` and `current`. Absent if Android reports an open or indeterminate range. |
@@ -869,7 +870,7 @@ The code logs no text, description or value from any app. It logs the class name
 | Numbered views | 100,000 | About 10 MB. Past this, only views in the last snapshot of some display keep their numbers. This does not prune password marks. |
 | Password marks | Guest process lifetime | One window and view ID pair per recognised field, without a count limit. The guest keeps no text in this set. |
 
-`truncated` is true if any of the first seven cut something. Do not write a cut `value` back with `setText`. That would lose the rest. The guest refuses `setText` on a password field if the text has a bullet in it, because that text started from the masked value.
+The snapshot field `truncated` is true if any of the first seven cut something. A node can also carry its own `truncated` flag. A cut elsewhere in the tree does not set this flag. Do not write a cut `value` back with `setText`. That would lose the rest. The guest refuses `setText` on a password field if the text has a bullet in it, because that text started from the masked value.
 
 #### Android 17 sources
 

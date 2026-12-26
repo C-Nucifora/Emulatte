@@ -277,6 +277,25 @@ final class A11yTreeTest {
             check(!build(text(1, "😀".repeat(1024))).truncated());
         });
 
+        test("limit: only the node with shortened text reports truncation", () -> {
+            String exact = "😀".repeat(A11yTree.MAX_STRING_BYTES / 4);
+            A11yNode field = text(1, exact + "!");
+            field.editable = true;
+            A11yNode button = view(2);
+            button.className = "android.widget.Button";
+            button.description = exact + "!";
+            A11yTree.Snapshot tree = build(field, button, text(3, exact));
+            check(tree.truncated());
+            String body = A11yJson.body(tree);
+            equal(3, body.split("\"truncated\":true", -1).length - 1);
+            equal(exact, tree.nodes().get(1).value);
+            equal(exact, tree.nodes().get(2).label);
+            check(!body.substring(body.indexOf("\"id\":4")).contains("truncated"));
+            field.password = true;
+            field.text = "code";
+            field.description = exact + "!";
+            check(!A11yJson.body(build(field)).contains("\"truncated\":true"));
+        });
         test("password: only bullets leave, however the field is marked", () -> {
             List<Consumer<A11yNode>> marks = List.of(n -> n.password = true,
                     n -> n.inputType = 0x81, n -> n.inputType = 0x91, n -> n.inputType = 0xe1,
