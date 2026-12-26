@@ -863,14 +863,15 @@ disks-1/            one release: its eight images and the four data disks
   vbmeta.img vbmeta_system.img vbmeta_system_dlkm.img vbmeta_vendor_dlkm.img
   userdata.img metadata.img misc.img frp.img
   started           an empty file, there once Android has run from this folder
+  ticket            the engine's own. With the manifest it says whether the folder may go
 disks-2/            the next release, while an update waits
 ```
 
 The engine never writes the eight images again. With `avo-vmm-dev` the guest can write `super.img` and `vbmeta.img`. It refuses separate `--userdata` or `--disks` paths. One engine at a time can use an instance. It locks the folder itself and `vm.lock` there, and both locks end with the engine, also when it is killed. So a restore that replaces `vm.lock` under a running engine lets no second engine in. `vm.lock` has to be a regular file with one name. The engine opens no link and no FIFO there, and makes nothing that a link leads to. Stop the VM before backing up the instance, and restore the whole folder together.
 
-**The engine removes a `disks-` folder only if the manifest says that it may.** The manifest names a folder as being made before the folder exists, and as going away before it goes. It removes one only after that manifest has been synced to the disk. If the sync fails, the folder stays, and the next start tries again. If a `disks-` folder is there that the manifest doesn't account for, or there is no manifest, the instance is damaged and nothing is removed. The same holds for a folder that an older manifest calls unfinished but that Android has run from. So a manifest that got lost, or that a backup put back alone, costs no data. `damaged` never counts as a first start, whatever else is in the folder. A `disks-` folder counts whatever way its number is written, so a `disks-01` beside an instance makes it damaged too.
+**The engine removes a `disks-` folder only if the manifest and the folder both say that it may.** The manifest names a folder as being made before the folder exists, and as going away before it goes, each time with a ticket: a random value that is also in a file in that folder. Only the two together let anything in the folder go, and only after that manifest has been synced to the disk. [One gate for everything that goes](#one-gate-for-everything-that-goes) has the rules. If the sync fails, the folder stays, and the next start tries again. If a `disks-` folder is there that the manifest doesn't account for, or there is no manifest, the instance is damaged and nothing is removed. The same holds for a folder that an older manifest calls unfinished but that Android has run from. So a manifest that got lost, or that a backup put back alone, costs no data. `damaged` never counts as a first start, whatever else is in the folder. A `disks-` folder counts whatever way its number is written, so a `disks-01` beside an instance makes it damaged too.
 
-You can cancel the first start at any point. Until its last step, one rename, there is no instance. The next start clears what is left and begins again.
+You can cancel the first start at any point. Until its last step, one rename, there is no instance. The next start makes disks of its own under the next number, and clears what is left once it is through.
 
 Nothing in an instance depends on where its folder is. Move it while the engine is stopped, and ask `state` first: its line ends with `held=yes` while an engine or an update holds the instance.
 
@@ -893,10 +894,10 @@ It does not promise to be right while another program changes files inside an in
 | A start, an `update`, a `--revert`, `state` | The instance's own folder and every release's folder with the record | `state=damaged reason=replaced-disks`, exit 81 `replaced`. Nothing is removed, emptied or written |
 | `update-confirm` | The folder Android runs from and the folder that goes, each with the one this engine opened | `error replaced: <reason>`. Still `pending`, nothing removed |
 | `--revert`, with or without `--if-unstarted` | Both folders with the record when the command opens them, and again after the old system is verified | Exit 81 `replaced`, or 80 `not-unused` with `--if-unstarted`. Nothing removed |
-| Removing a folder that the manifest gave up | The folder under that name, opened through no link, with the record. It is emptied through the open folder, and its name is removed last by a call that takes only an empty folder. Before each file that goes, the release that stays has to be where the record says, and for `--if-unstarted` no mark that Android ran may have come | `state=damaged reason=leftover-disks`, exit 81 `leftover`. The folder and the manifest stay. If the release that stays is gone, nothing is removed |
-| Cleaning up after a start or an update that failed | Only a folder that this run made and put on record. A folder that took the number first makes the creation fail and stays | As above |
+| Removing a folder that the manifest gave up | The folder under that name, opened through no link, with the record and with its ticket. It is emptied through the open folder, the ticket last, and its name is removed by a call that takes only an empty folder. Before each file that goes, the name has to lead to the folder that is open, the ticket has to be there, the release that stays has to be where the record says, and for `--if-unstarted` no mark that Android ran may have come | `state=damaged reason=leftover-disks leftover=disks-<n>`, exit 81 `leftover`. The folder and the manifest stay. If the release that stays is gone, nothing is removed |
+| Taking back a start or an update that is refused | Only the folder that this run made, by the ticket that this run put there. A folder that took the number first makes the creation fail and stays | As above |
 
-A new folder is made under a name of its own, opened there, and then given its name by a rename that replaces nothing. So the engine knows which folder it made, whatever has the name afterwards. A folder under a number that the manifest reserved, and on nobody's record, goes only by a call that takes an empty folder. The engine never lists it and never empties it.
+A new folder is made under a name of its own, `.disks-<n>.new`, and opened there. It goes on record, gets its ticket, and is then given its name by a rename that replaces nothing. So the engine knows which folder it made, whatever has the name afterwards. A folder under a number that the manifest names, without the ticket, goes only by a call that takes an empty folder. The engine never empties it.
 
 A `leftover` folder uses space until somebody deals with it. The engine never decides that. Move the `disks-<n>` folder out of the instance, or delete it after a look. The next start then drops the mark and goes on. An app can show the folder and offer both.
 
@@ -907,6 +908,58 @@ An instance from an engine before layout 2 has no record. With one release, the 
 Sockets are the one thing an engine makes by a path, because macOS has no call that takes a folder for it. So a start needs `--runtime`, and refuses one that is the instance's folder or inside it. The engine keeps the runtime folder open. Before it binds a socket it removes what an earlier engine left under that name, through the open folder and only if it is a socket. Anything else there is an error and stays.
 
 There is no migration for an instance of an earlier engine, which kept its disks beside the logs. The engine leaves it alone and refuses it.
+
+#### One gate for everything that goes
+
+One function in the engine, `gate` in `instance.rs`, unlinks a file in a release's folder or removes such a folder. Nothing else does. Every path leads through it:
+
+| What leads there | The calls |
+|---|---|
+| `update-confirm`: the release from before the update goes | `Instance::confirm`, `clear`, `gate` |
+| `--revert`: the new release goes because somebody asked | `go_back`, `clear`, `gate` |
+| `--revert --if-unstarted`: the same, unasked | `go_back`, `clear`, `gate`, with `unused <n>` in the manifest |
+| A first start or an `update` is refused after it made its folder | `undo`, `gate` |
+| A start goes ahead after one of the above was cut off by a crash, a kill or a sync that failed | `Instance::begin`, `Instance::ahead`, `clear`, `gate` |
+| An `update` is through after the same | `add`, `clear`, `gate` |
+| A folder that the manifest names is empty and has no ticket | `gate`, by a call that takes only an empty folder |
+
+You can check that by search. `unlinkat` is in `instance.rs` once, in `Folder::unlink`, and that has these callers:
+
+| Caller | What it can remove |
+|---|---|
+| `gate` | A file in a release's folder that it has open, on the evidence below |
+| `Folder::remove_folder`, from `gate` | A release's folder that is empty, while its name still leads to the folder that is open |
+| `Folder::remove_empty`, from `gate` | A folder under a name that the manifest gives up, if it is empty |
+| `Folder::remove_folder`, from `prepare` | The instance's own folder, if a first start that is refused made it and it is empty |
+| `Folder::remove` | A file in a folder that is no release's: an unfinished copy of the manifest or of a ticket (`tidy`), the manifest of a first start that is refused (`undo`), a `vm.lock` that a refused command made, a socket in the runtime folder, and the unfinished file of a `put` that failed |
+| `Folder::make` | The empty folder that it made a moment ago, if it cannot give it its name |
+
+A folder that the engine reached as `disks-<n>` in an instance, or under the name it has while it is made, refuses `remove`, `rename`, `fresh` and `put`. Two functions write in a release's folder without the gate, and both touch only the file `ticket`: `issue` puts it there by `Folder::hand`, and `spend` empties it.
+
+**The evidence.** The gate takes nobody's word. It reads the manifest from the disk when it is called, and removes a folder only if all of this holds then, and again right before each file that goes:
+
+- the manifest is this instance's: its `folder` line is the inode of the folder that the engine has open;
+- it lists the folder's number as `making` or `dropping`, with a `ticket` line;
+- the folder under that name is on the instance's own volume and is the one on record. A folder that is being made goes on record while it is still empty, and gets its ticket after that. So a ticket alone lets nothing go: a copy of the folder has the same one;
+- the file `ticket` in the folder holds the same value;
+- the name still leads to the folder that is open, and every release that stays is where the record says;
+- for `--if-unstarted`, the manifest says `unused <n>` and the folder has no `started` mark. So the condition holds when a later start goes on with it, too.
+
+The files go in an order that no volume decides: the disks and images by their names, then the `started` mark, then the ticket, and the folder after that. So a folder that still has all its disks still says whether Android ran from them, and a crash after the ticket leaves an empty folder, which the call for empty folders takes. A folder that is listed and has something in it, but no ticket or another one, is never removed. `state` says `leftover-disks` and names it.
+
+**A ticket's life.** A ticket is 32 hex digits from the system's random numbers. `issue` writes it beside the folder, syncs it, and moves it into the folder by one rename, before the manifest that lists it is written. So a folder has a whole ticket or none. Whatever uses a folder empties its ticket first and syncs that, after everything that could refuse the command and before the first write to a disk. A start does it right before Android runs. `adopt` does it for each folder that it puts on record. From then on no manifest lets the folder go, wherever that manifest comes from, because no manifest names an empty ticket. The next time the engine gives the folder up, it gets a new one.
+
+So a confirm or a going back that was cut off is finished later only for a folder that nothing has used since. A folder that went into another instance, was taken there with `adopt`, was written to and came back stays, and the instance is `leftover`. If `adopt` is cut off after it emptied a ticket and before it wrote its record, the instance is as it was, `replaced`, its folders have no ticket, and nothing removes them. `adopt` can be asked again.
+
+A confirm and a going back by hand are a person's decision to discard a release as it is at that moment. Everything that a start writes later is protected.
+
+An engine from before layout 2 knows no tickets and empties none. It calls an instance of layout 2 `new-layout` and leaves it alone. It meets one of these folders only if somebody builds an older manifest around it by hand. If that engine then starts Android from a folder that its instance had given up, and the folder is put back, the ticket is still whole and the folder goes. Nothing in the folder says that an older engine used it. Don't run an older engine on folders taken out of an instance.
+
+**A refusal changes nothing.** A command that answers a refusal leaves the manifest, every release's folder with every file in it, and `vm.lock` as they were: the same names, sizes and bytes. That holds for `update`, `--revert` and `adopt` whenever they don't exit with 0, and for a start that ends with 78, 79 or 81 before Android runs. It covers the layout of the manifest, the next folder number, a `vm.lock` that the command would have made, the instance's folder if a first start made it, and whatever an earlier command left when it was cut off: a refused command doesn't finish that either. That goes for a folder that was given up and is still there, and for the unfinished copy of a manifest or a ticket beside it (`.instance.manifest` and `.ticket`, with a number after the name if it is taken). A command that goes through removes those copies.
+
+Almost every refusal comes before the first change. A first start and an `update` are the exception. They have to copy the images before they can verify them, because a sparse image is verified as what it unpacks to. If they are refused after that, the gate removes the folder they made, and the manifest gets its old bytes back. A start changes an instance that is there only once every check of it is through, in `Instance::begin`: then it removes what earlier commands gave up, writes a manifest of the older layout anew, and empties the ticket of its disks. The logs that a start writes beside the disks are no part of this promise.
+
+An error that is no refusal, such as a disk that fails in the middle of a write, can leave a change. The next command then finds a manifest that is whole and folders that it accounts for.
 
 #### The state of an instance
 
@@ -921,6 +974,8 @@ state=none clone=yes
 state=confirmed current=1 label=a91b vbmeta=<64 hex digits> android=17 patch-system=2026-12-05 patch-vendor=2026-12-05 patch-boot=2026-12-05 rollback=1796428801 boot=green key=<64 hex digits> data-size=68719476736 clone=yes
 state=pending attempts=1 started=yes current=2 label=5f2c vbmeta=<64 hex digits> android=17 patch-system=2027-01-05 patch-vendor=2027-01-05 patch-boot=2027-01-05 previous=1 previous-label=a91b previous-vbmeta=<64 hex digits> rollback=1796428801 boot=green key=<64 hex digits> data-size=68719476736 clone=yes
 state=damaged reason=no-manifest
+state=damaged reason=leftover-disks leftover=disks-1
+state=damaged reason=replaced-disks current=2 previous=1
 state=confirmed current=1 label=a91b ... data-size=68719476736 clone=yes held=yes
 ```
 
@@ -933,11 +988,11 @@ state=confirmed current=1 label=a91b ... data-size=68719476736 clone=yes held=ye
 | `new-layout` | From a newer engine | Exit 81 |
 | `damaged` | The manifest and the folders don't fit together. Restoring the whole instance folder helps, and so does putting the right manifest back | Exit 81 |
 
-A start, an `update` or a `--revert` that ends with 81 for one of the last three removes and changes nothing. It makes no `vm.lock` either.
+A command that ends with 81 removes and changes nothing, like every command that is refused. It makes no `vm.lock` either.
 
 | Key | Meaning |
 | --- | --- |
-| `current`, `previous` | The numbers of the folders that start now and before the update. `previous`, `previous-label` and `previous-vbmeta` are there only while `pending`. Numbers only go up, and a start or an update that failed uses one too |
+| `current`, `previous` | The numbers of the folders that start now and before the update. `previous`, `previous-label` and `previous-vbmeta` are there only while `pending`. A number is used once. It comes again only if the start or the update that took it was refused and took everything back. With `reason=replaced-disks` the two numbers are there alone, as the manifest names them, so that whoever asks twice sees whether the manifest changed in between. They are missing if the manifest names no release |
 | `attempts` | Only while `pending`. Starts of the new release that did not end because somebody asked. A running one counts |
 | `started` | Only while `pending`. `no` if Android has certainly never run from the disks of `current`. `yes` if it has, or if there is any doubt. A start that somebody stopped counts here, but not in `attempts` |
 | `label` | What `--label` said, or `-` |
@@ -948,7 +1003,8 @@ A start, an `update` or a `--revert` that ends with 81 for one of the last three
 | `data-size` | Bytes of `userdata.img` |
 | `clone` | Whether the volume can clone files. An instance on one that can't does not update |
 | `held` | `yes` at the end of the line while an engine, an `update` or a `--revert` holds the instance. Not there otherwise, and never from an engine that doesn't list `instance-held`. It is true for the moment of the answer |
-| `reason` | `no-manifest`, `manifest` for one that is unreadable, `disks` for one that is missing or has another size, `unknown-disks` for a folder the manifest doesn't account for, `replaced-disks` for an instance whose folders are not the ones on record, `leftover-disks` for a folder that the instance gave up and that is another one now |
+| `reason` | `no-manifest`, `manifest` for one that is unreadable, `disks` for one that is missing or has another size, `unknown-disks` for a folder the manifest doesn't account for, `replaced-disks` for an instance whose folders are not the ones on record, `leftover-disks` for a folder that the instance gave up and that nothing lets go any more: it is another folder now, or its ticket is gone or another one |
+| `leftover` | Only with `reason=leftover-disks`: the name of that folder in the instance, such as `disks-1`, for an app to show |
 
 Ignore keys you don't know.
 
@@ -977,9 +1033,11 @@ rollback system_other 1796428801
 end 1f0c
 ```
 
-Digests are cut short here. The first line has the version of the layout. `state` is `new`, `confirmed` or `pending` with the count of `attempts`. `last` is the highest folder number ever used, so a number never comes back. `making 2` names a folder that is not finished and `dropping 1` one that is going away. They come after `last`, and the engine may remove those two. `state new` with `making 1` is a first install under way, which the command `state` reports as `none`. `current` and `previous` name the folders, and `previous` is there only while an update waits. A `disks` line has the number, label, vbmeta digest, Android version and the patch levels of system, vendor and boot, or four `-` where the images don't say. The older folder comes first. `boot` is `orange`, or `green` with the digest of the key. `size` has the four data disks in this order. `rollback` has one line for each location. `end` is the SHA-256 of every byte before that line.
+Digests are cut short here. The first line has the version of the layout. `state` is `new`, `confirmed` or `pending` with the count of `attempts`. `last` is the highest folder number in use. A command that is refused puts it back with the rest of the manifest. `making 2` names a folder that is not finished and `dropping 1` one that is going away. They come after `last`, and the engine may remove those. There can be more than one `making` line: a command makes one folder, and any other is what an earlier command left when it was cut off. `state new` with `making 1` is a first install under way, which the command `state` reports as `none`. `current` and `previous` name the folders, and `previous` is there only while an update waits. A `disks` line has the number, label, vbmeta digest, Android version and the patch levels of system, vendor and boot, or four `-` where the images don't say. The older folder comes first. `boot` is `orange`, or `green` with the digest of the key. `size` has the four data disks in this order. `rollback` has one line for each location. `end` is the SHA-256 of every byte before that line.
 
-`folder` is the inode of the instance's own folder, and each `inode` line that of a `disks-<n>` folder, from when the engine made it. They come with layout 2. The engine reads a manifest of layout 1, which has neither, and writes it as layout 2 at the next start, update or going back. An engine from before layout 2 calls such an instance `new-layout` and leaves it alone, so an instance does not go back to an older engine. `making 2` has an `inode` line of its own once the folder is made.
+`folder` is the inode of the instance's own folder, and each `inode` line that of a `disks-<n>` folder, from when the engine made it. They come with layout 2. The engine reads a manifest of layout 1, which has neither, and writes it as layout 2 at the next start, update or going back. An engine from before layout 2 calls such an instance `new-layout` and leaves it alone, so an instance does not go back to an older engine. `making 2` has an `inode` line of its own as soon as the folder is made, while it is still empty.
+
+`ticket 2 <32 hex digits>` comes after the `inode` lines, one for each folder that `making` or `dropping` names, with the value that the file `ticket` in that folder holds. `unused 2` after those says that `dropping 2` is a going back that nobody asked for. See [One gate for everything that goes](#one-gate-for-everything-that-goes). A manifest of layout 1 has neither.
 
 The engine takes a manifest only if it would write the same bytes itself. So a wrong sum, a missing line, a line it doesn't know and a number written another way all mean `damaged`. So do an Android version with anything but digits and dots, a patch level that is no date and a rollback location with anything but letters, digits and `_`. A higher version in the first line means `new-layout`. The engine replaces the file with a synced copy and one rename, and never edits it.
 
@@ -991,18 +1049,18 @@ build/Engine/avo-vmm adopt --instance DIR --avb-key FILE [--avb-min-rollback IND
 
 `adopt` puts the instance's own folder and the folder of each release on record, whichever folders those are. Nothing else does that. Use it only with an engine that lists `instance-adopt`, with a stopped engine, and only after a person has said that this is their instance: the engine can't know. An app shows where the folder is and what `state` would say, asks, and then calls it.
 
-It checks first what can be checked, and changes nothing if one of these fails:
+It checks first what can be checked, and changes nothing if one of these fails, also no ticket:
 
 - the manifest is of this engine's layouts and fits the folders that are there (81 with `damaged`, `old-layout` or `new-layout`);
 - every disk is there at its size (81 `damaged`);
 - the boot state and key are the instance's (79);
 - the images of each release are signed with the key and are the release that the manifest names (78).
 
-An instance that an engine, an `update` or a `--revert` holds is not taken: `adopt` takes both of the instance's locks itself, and answers 81 `busy` while Android runs or anything else works on the instance.
+An instance that an engine, an `update` or a `--revert` holds is not taken: `adopt` takes both of the instance's locks itself, and answers 81 `busy` while Android runs or anything else works on the instance. That goes for a first start that is still making its disks, too. Without a holder, a folder with no release in it answers 81 `none`.
 
 The developer engine has no key, and `adopt` there has a defined answer too. It checks the manifest, the disks and the boot state, which has to be the developer's own, and that the images of each release have the vbmeta digest that the manifest names. It cannot say who made those images, as it cannot at a start. It ignores `--avb-key` and `--avb-min-rollback`. An instance of the release engine answers 79 there, as at a start.
 
-Then it writes the manifest in layout 2 and prints the new `state` line. A folder that the manifest had given up is on no record afterwards. The engine keeps it, and the instance is `leftover` until somebody moves that folder out. An instance that is already on record prints its state and changes nothing but the manifest's bytes.
+Then it empties the ticket in each folder that it takes, writes the manifest in layout 2 and prints the new `state` line. A folder that the manifest had given up is on no record afterwards and has no ticket line. The engine keeps it, and the instance is `leftover` until somebody moves that folder out. An instance that is already on record prints its state and changes nothing but the manifest's bytes.
 
 #### Update an instance
 
@@ -1013,7 +1071,7 @@ build/Engine/avo-vmm update --revert [--if-unstarted N] --instance DIR --avb-key
 
 The developer engine refuses updates because it does not verify image signatures.
 
-The first puts a new release into an instance and keeps its data. The second goes back to the release from before. Both need a stopped engine, and print the new `state` line last. You can end them at any time and look at `state` afterwards. The package's `userdata.img` is never used for an existing instance.
+The first puts a new release into an instance and keeps its data. The second goes back to the release from before. Both need a stopped engine, and print the new `state` line last. You can end them at any time and look at `state` afterwards. A folder that an update left when it was cut off stays until a start or an update gets through, and counts against the room on the volume until then. The package's `userdata.img` is never used for an existing instance.
 
 An update makes a new folder with the new images and clones of the data disks. The new Android runs on the clones, and the old folder stays as it was until the update is confirmed. So going forward and going back are one rename of the manifest each. A crash leaves the instance in one state or the other. The volume has to be able to clone files, as APFS can.
 
