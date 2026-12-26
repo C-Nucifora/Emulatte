@@ -129,6 +129,10 @@ struct InstanceEngineTests {
     let entry = try #require(store.entries().first)
     let tools = try InstanceTools(binary: engine.binary, boot: .release(Data([1])), store: store)
     #expect(try tools.snapshot(of: record.id).inUse)
+    let lock = try InstanceLock(folder: entry.folder)
+    let running = try tools.snapshot(of: record.id, holding: lock, runningHere: true)
+    lock.unlock()
+    #expect(!running.inUse)
     #expect(throws: PlayerError.self) { try tools.rename(entry, to: "Work") }
     #expect(throws: PlayerError.self) { try tools.setAside(entry.folder) }
     #expect(throws: PlayerError.self) { try tools.checkRemoval(entry) }
@@ -150,6 +154,55 @@ struct InstanceEngineTests {
     #expect(failure?.message == UpdateDecision.Refusal.inUse.explanation)
     #expect(try calls(folder).allSatisfy { !$0.hasPrefix("update ") })
     #expect(try InstanceRecord.read(in: entry.folder) == record)
+  }
+
+  @Test func adoptionRequiresTheSameIdleFoldersAndTheAdvertisedCommand() throws {
+    let (engine, folder) = try engine(
+      """
+      case "$1" in
+        --features) echo "instance-state verified-boot min-rollback instance-held $(cat "$folder/words")" ;;
+        state) cat "$folder/state" ;;
+        adopt)
+          [ "$(cat "$5")" = "public key" ] || exit 79
+          echo 'state=damaged reason=leftover-disks' > "$folder/state" ;;
+      esac
+      """)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = InstanceStore(support: folder.appending(path: "Support"))
+    let id = try store.create(release: nil).id
+    let entry = try #require(store.entries().first)
+    let disk = entry.folder.appending(path: "disks-1")
+    try FileManager.default.createDirectory(at: disk, withIntermediateDirectories: false)
+    let state = folder.appending(path: "state")
+    let replaced = Data("state=damaged reason=replaced-disks".utf8)
+    try replaced.write(to: state)
+    func tools(_ words: String) throws -> InstanceTools {
+      try Data(words.utf8).write(to: folder.appending(path: "words"))
+      return try InstanceTools(
+        binary: engine.binary, boot: .release(Data("public key".utf8), minimumRollback: 7), store: store)
+    }
+    let old = try tools("")
+    #expect(throws: PlayerError.self) { try old.checkAdoption(entry) }
+    let current = try tools("instance-adopt")
+    let proposal = try current.checkAdoption(entry)
+    #expect(proposal.detail.contains(entry.folder.path) && proposal.detail.contains("disks-1"))
+    #expect(throws: PlayerError.self) { try old.adopt(proposal) }
+    for line in ["state=damaged reason=replaced-disks held=yes", "state=damaged reason=leftover-disks",
+                 InstanceStateTests.confirmed()] {
+      try Data(line.utf8).write(to: state)
+      #expect(throws: PlayerError.self) { try current.adopt(proposal) }
+    }
+    try replaced.write(to: state)
+    try FileManager.default.moveItem(at: disk, to: folder.appending(path: "original"))
+    try FileManager.default.createDirectory(at: disk, withIntermediateDirectories: false)
+    #expect(throws: PlayerError.self) { try current.adopt(proposal) }
+    #expect(try calls(folder).allSatisfy { !$0.hasPrefix("adopt ") })
+    try current.adopt(current.checkAdoption(entry))
+    let commands = try calls(folder).filter { $0.hasPrefix("adopt ") }
+    #expect(commands.count == 1)
+    #expect(commands.first?.hasPrefix("adopt --instance \(store.directory(id).path) --avb-key ") == true)
+    #expect(commands.first?.hasSuffix("--avb-min-rollback 7") == true)
+    #expect(try InstanceRecord.read(in: entry.folder) == entry.record)
   }
 
   @Test func automaticRevertsRecheckTheDisksAndNeverFallBack() throws {
@@ -290,6 +343,35 @@ struct InstanceEngineTests {
     try #require(python.terminationStatus == 0)
 
     return InstanceEngine(binary: tests.appending(path: "UISmoke/avo-vmm"))
+  }
+
+  @Test func simulatorExitAndStateAgreeOnRecovery() throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    let instance = root.appending(path: "instance", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(
+      at: instance, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    defer { try? FileManager.default.removeItem(at: root) }
+    let simulated = try prepareEngine(in: root, instance: instance)
+    var env = simulated.environment
+    env["SMOKE_TRACE"] = root.appending(path: "trace").path
+    let engine = InstanceEngine(binary: simulated.binary, environment: env)
+    let key = root.appending(path: "key")
+    for issue in [InstanceRecovery.leftover, .replaced] {
+      try Data("exit-\(issue.rawValue)".utf8).write(to: root.appending(path: "trace.instance"))
+      let result = try engine.run(
+        ["cuttlefish", instance.path, "--instance", instance.path, "--runtime", root.path, "--avb-key", key.path],
+        timeout: InstanceEngine.stateTimeout)
+      let refusal = EngineRefusal(status: result.status, lastError: result.lastError)
+      let state = try engine.state(of: instance)
+      #expect(InstanceRecovery(refusal) == issue && InstanceRecovery(state.kind) == issue)
+      #expect(InstanceText.refusedStart(refusal) == InstanceText.recovery(issue))
+      #expect(InstanceText.cannotStart(state.kind) == InstanceText.recovery(issue))
+      #expect(UpdateText.explain(update: refusal) == InstanceText.recovery(issue))
+      #expect(UpdateText.notice(.cannotGoBack(refusal)) == InstanceText.recovery(issue))
+      #expect(!InstanceText.offersRemoval(state.kind))
+    }
+    #expect(try engine.adopt(instance: instance, key: key, minimumRollback: nil) == nil)
+    #expect(try engine.state(of: instance).kind == .confirmed)
   }
 
   @Test func theSimulatedEngineAndTheAppAgreeOnEveryLine() throws {

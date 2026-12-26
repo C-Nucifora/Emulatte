@@ -60,6 +60,7 @@ final class RuntimeManager: NSObject, ObservableObject {
       if settings.images != oldValue.images || settings.mode != oldValue.mode
         || settings.selection != oldValue.selection
       {
+        exitRecovery = nil
         damagedInstance = nil
         damagedInstanceIsRemovable = false
       }
@@ -89,6 +90,8 @@ final class RuntimeManager: NSObject, ObservableObject {
   @Published private(set) var hasControl = false
   @Published private(set) var diskWarning: String?
   @Published private(set) var spaceReturnNotice: String?
+  /// The engine can find a changed folder after the last state query.
+  @Published private(set) var exitRecovery: InstanceRecovery?
   /// The instance that stopped the last start. Cleared by the next one.
   @Published private(set) var damagedInstance: URL?
   /// Removing that instance is a sensible way out, as for one in the old layout.
@@ -514,6 +517,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     started = .now
     phase = .starting
     stopReason = nil
+    exitRecovery = nil
     error = nil
     damagedInstance = nil
     damagedInstanceIsRemovable = false
@@ -600,6 +604,13 @@ final class RuntimeManager: NSObject, ObservableObject {
     } else {
       NSWorkspace.shared.open(folder.deletingLastPathComponent())
     }
+  }
+
+  func checkInstanceAgain() {
+    exitRecovery = nil
+    damagedInstance = nil
+    damagedInstanceIsRemovable = false
+    updates.refresh()
   }
 
   func setAsideAndStartFresh() {
@@ -1216,6 +1227,7 @@ final class RuntimeManager: NSObject, ObservableObject {
       // Its disks need the engine and images they were made with, or a fresh start.
       if status == 79 { damagedInstance = plan?.instance }
     } else if let refused = InstanceText.refusedStart(refusal) {
+      exitRecovery = InstanceRecovery(refusal)
       error = refused
     } else if !restart, phase != .stopping || rendererFailedBeforeBoot, status != 0 || record == nil {
       switch status {

@@ -36,7 +36,7 @@ struct RuntimeView: View {
       if session.settings.mode == .managed {
         InstancePicker(model: model, session: session, updates: updates)
       }
-      if let setup = session.imageSetup, session.settings.mode == .managed,
+      if let setup = session.imageSetup, session.settings.mode == .managed, !updates.inUse, updates.recovery == nil,
         needsImage || setup.manages(session.settings.images)
           || (session.settings.images == nil
             && (updates.snapshot?.state.current?.label != nil || updates.isWaiting || updates.problem != nil))
@@ -68,7 +68,15 @@ struct RuntimeView: View {
           Spacer()
           controls
         }.padding(.vertical, 4)
-        if session.damagedInstance != nil && !updates.inUse {
+        if let issue = updates.recovery {
+          Text(InstanceText.recovery(issue)).fixedSize(horizontal: false, vertical: true)
+          HStack {
+            if updates.canAdopt {
+              Button("Use This Android…", action: model.useThisAndroid)
+            }
+            Button("Check Again", action: session.checkInstanceAgain)
+          }.disabled(!session.canChangeInstance)
+        } else if session.damagedInstance != nil && !updates.inUse {
           VStack(alignment: .leading, spacing: 8) {
             Label("This Android instance can't start", systemImage: "exclamationmark.triangle.fill")
               .font(.callout.weight(.semibold)).foregroundStyle(.orange)

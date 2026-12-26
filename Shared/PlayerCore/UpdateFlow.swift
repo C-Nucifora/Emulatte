@@ -254,6 +254,10 @@ public struct UpdateFlow: Equatable, Sendable {
         return [.readState]
       }
       if let state { follow(state, expected: waiting?.expected) }
+      if InstanceRecovery(refusal) != nil {
+        goingBack = nil
+        return []
+      }
       guard let update = waiting else {
         goingBack = nil
         return []
@@ -523,6 +527,7 @@ public enum UpdateText {
     case .unknownFailure:
       return "Emulatte couldn't tell why Android failed verification. It kept both versions. Check the public key in Runtime and try starting Android again."
     case .cannotGoBack(let refusal):
+      if let issue = InstanceRecovery(refusal) { return InstanceText.recovery(issue) }
       if refusal.imageFailure == "rollback" { return previousTooOld }
       return "Emulatte couldn't go back to the previous version. \(explain(revert: refusal)) The update is still waiting, and nothing was erased."
     case .tooLate:
@@ -539,6 +544,7 @@ public enum UpdateText {
 
   /// Why `update` did not make the update. The state is as it was before.
   public static func explain(update refusal: EngineRefusal) -> String {
+    if let issue = InstanceRecovery(refusal) { return InstanceText.recovery(issue) }
     switch (refusal.status, refusal.word) {
     case (78, let word):
       return "The new Android images failed their check. Nothing changed, and your Android keeps working as it is. Wait for a newer release.\(engineWord(word))"

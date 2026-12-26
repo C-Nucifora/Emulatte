@@ -131,6 +131,8 @@ State queries name the instance UUID. A passive read can see an update in progre
 | `pending` | Starts the new release and follows [the update](#an-update-that-waits) |
 | `old-layout` | Doesn't start. Offers to set the instance aside or to move it to the Trash, and shows what the folder holds before it moves anything. Return chooses **Show in Finder** in the removal alert. Click **Move to Trash** to remove the folder |
 | `new-layout` | Doesn't start. Says to update Emulatte |
+| `damaged reason=replaced-disks` or exit 81 `replaced` | The instance was copied, restored or changed outside Emulatte. Choose **Show in Finder** to inspect it. With an engine that lists `instance-adopt`, **Use This Android…** asks whether to accept the instance folder and its disk folders. Return shows the folder and Escape cancels. Click **Use This Android** only if you recognise this copy. The engine checks the disks and records the folders. Android stays stopped |
+| `damaged reason=leftover-disks` or exit 81 `leftover` | An interrupted update left a folder behind. Choose **Show in Finder**. Move only the leftover folder outside the instance, then choose **Check Again**. The engine doesn’t identify it by name. Leave the folders alone if you’re unsure |
 | `damaged` | Doesn't start. Says to restore the whole folder from a backup. Never offers removal as the repair. Setting aside stays on offer, which deletes nothing |
 | Another word | Doesn't start. Says to update Emulatte |
 

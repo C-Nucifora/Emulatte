@@ -52,6 +52,8 @@ public struct InstanceTools: Sendable {
       throw PlayerError(
         "This folder uses an older layout or contains files the engine can't open. Choose another instance. The folder and its data are still in place.")
     }
+    // Select a restored folder so the Runtime page can offer its recovery.
+    if state.isHeld(by: features) || InstanceRecovery(state.kind) != nil { return state }
     if let message = InstanceText.cannotStart(state.kind) { throw PlayerError(message) }
     if state.kind == .none {
       guard let downloaded, entry.record?.release == downloaded, entry.record?.waiting == nil else {
@@ -172,6 +174,10 @@ public struct InstanceTools: Sendable {
     guard features.contains(EngineWord.updatesInPlace) else {
       throw PlayerError(UpdateDecision.Refusal.engineTooOld.explanation)
     }
+    return try withBootKey(body)
+  }
+
+  private func withBootKey<Value>(_ body: (URL) throws -> Value) throws -> Value {
     let folder = FileManager.default.temporaryDirectory.appending(
       path: "emulatte-key-\(UUID().uuidString)", directoryHint: .isDirectory)
     try FileManager.default.createDirectory(
@@ -181,6 +187,60 @@ public struct InstanceTools: Sendable {
       throw PlayerError(UpdateDecision.Refusal.developer.explanation)
     }
     return try body(key)
+  }
+
+  /// The person accepts these directories for this instance, once.
+  package struct Adoption: Equatable, Sendable {
+    fileprivate let entry: InstanceEntry
+    fileprivate let folders: [String: InstanceEntry.DiskFolder]
+
+    package var detail: String {
+      let names = folders.keys.sorted().joined(separator: ", ")
+      return "This Android instance was copied, restored or changed outside Emulatte. The engine will accept the folder below and the disks listed in the instance’s record. Continue only if you recognise this copy and its data.\n\n\(entry.folder.path)\nDisk folders in this copy\n\(names)"
+    }
+  }
+
+  package func checkAdoption(_ entry: InstanceEntry) throws -> Adoption {
+    guard features.contains(EngineWord.instanceAdopt), features.contains(EngineWord.instanceState) else {
+      throw PlayerError(InstanceText.engineTooOld)
+    }
+    try boot.checkEngine(identity: identity, features: features)
+    guard let id = entry.instance, entry.folder.path == store.directory(id).path, entry.stillPresent()
+    else { throw PlayerError(InstanceText.changedFolders) }
+    let state = try engine.state(of: entry.folder)
+    guard state.held != true else { throw InstanceStore.engineBusy }
+    guard InstanceRecovery(state.kind) == .replaced, entry.stillPresent(),
+      try InstanceRecord.read(in: entry.folder) == entry.record
+    else { throw PlayerError(InstanceText.changedFolders) }
+    let folders = try entry.diskFolders()
+    guard !folders.isEmpty else { throw PlayerError(InstanceText.changedFolders) }
+    return Adoption(entry: entry, folders: folders)
+  }
+
+  package func adopt(_ accepted: Adoption) throws {
+    let entry = accepted.entry
+    let manager = try SessionLock(support: store.support, shared: true)
+    let lock = try InstanceLock(folder: entry.folder)
+    defer { withExtendedLifetime((manager, lock)) {} }
+    guard try checkAdoption(entry) == accepted else { throw PlayerError(InstanceText.changedFolders) }
+    let refusal: EngineRefusal?
+    switch boot {
+    case .release:
+      refusal = try withBootKey { key in
+        try engine.adopt(instance: entry.folder, key: key, minimumRollback: boot.minimumRollback)
+      }
+    case .developer:
+      // The developer engine accepts the same command and ignores the required key argument.
+      refusal = try engine.adopt(instance: entry.folder, key: URL(filePath: "/dev/null"), minimumRollback: nil)
+    }
+    if let refusal {
+      if let message = InstanceText.refusedStart(refusal) { throw PlayerError(message) }
+      throw PlayerError("The engine couldn’t accept these Android disks. Check the instance folder and the Android public key, then try again.")
+    }
+    // A successful adoption can still leave an interrupted update's folder.
+    let state = try engine.state(of: entry.folder)
+    guard state.kind == .confirmed || state.kind == .pending || InstanceRecovery(state.kind) == .leftover
+    else { throw PlayerError(InstanceText.cannotStart(state.kind) ?? InstanceText.noDisks) }
   }
 
   /// Runs `update` with the images of `release`, with Android stopped. It holds

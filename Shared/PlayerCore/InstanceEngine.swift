@@ -76,6 +76,12 @@ public struct InstanceEngine: Sendable {
     }
   }
 
+  func adopt(instance: URL, key: URL, minimumRollback: Int?) throws -> EngineRefusal? {
+    let arguments = ["adopt", "--instance", instance.path]
+      + BootMode.arguments(key: key, minimumRollback: minimumRollback)
+    return try change(arguments, title: "adopt", instance: instance)
+  }
+
   /// Makes the update. Nil means that it waits now. Whatever comes back, and
   /// also after a cancellation, `state` says what is true.
   public func update(
