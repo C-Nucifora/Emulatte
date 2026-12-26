@@ -1,4 +1,5 @@
 import Foundation
+import RecordIO
 
 #if canImport(Darwin)
   import Darwin
@@ -28,8 +29,7 @@ package final class WindowPlacementStore {
         do {
           try data.write(to: file, options: .atomic)
         } catch {
-          // Let the next launch use defaults if we could not replace an old snapshot.
-          _ = unlink(file.path)
+          RecordFile.logOnce("Could not save the window position.")
         }
       }
     }
@@ -56,14 +56,22 @@ package final class WindowPlacementStore {
   }
 
   package func load() -> WindowPlacement? {
-    let decoder = JSONDecoder()
-    if let data = try? Data(contentsOf: file),
-      let saved = try? decoder.decode(WindowPlacement.self, from: data)
-    {
-      return saved
+    do {
+      let data = try RecordFile.read(file, limit: RecordFile.small)
+      return try RecordFile.smallValue(WindowPlacement.self, data: data)
+    } catch POSIXError.ENOENT {
+      // First launch or an older version with only a preference.
+    } catch {
+      RecordFile.logOnce("Could not read the window position file.")
     }
-    guard let data = defaults.data(forKey: key) else { return nil }
-    return try? decoder.decode(WindowPlacement.self, from: data)
+    guard let value = defaults.object(forKey: key) else { return nil }
+    guard let data = value as? Data,
+      let placement = try? RecordFile.smallValue(WindowPlacement.self, data: data)
+    else {
+      RecordFile.logOnce("Could not read the saved window position.")
+      return nil
+    }
+    return placement
   }
 
   package func save(_ placement: WindowPlacement) {
