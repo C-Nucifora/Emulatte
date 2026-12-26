@@ -88,7 +88,7 @@ def preview(args):
     shell("pm", "path", PACKAGE)
     print("# Refuse revoked accessibility consent.")
     shell("am", "get-current-user")
-    if "lock" in selected or "swipe" in selected:
+    if set(selected) & {"lock", "swipe", "install-locked"}:
         print("# Stop if user 0 already has a credential.")
         shell("locksettings", "verify", "--user", "0")
     shell("input", "keyevent", "KEYCODE_WAKEUP")
@@ -139,6 +139,25 @@ def preview(args):
             inspect("nested")
         elif name == "lock":
             lock()
+        elif name == "install-locked":
+            from lab_install import INSTALLER, PROBE
+            print("# Check the probe and installer are absent before setting the temporary PIN.")
+            shell("pm", "list", "packages", "-u", "--user", "0")
+            shell("dumpsys", "package", "installs")
+            shell("dumpsys", "activity", "activities")
+            print(shlex.join(pin_command(args)))
+            shell("input", "keyevent", "KEYCODE_SLEEP")
+            print("# Wait for lock, wake, check the lock again and stream EmulatteProbe.apk.")
+            shell("input", "keyevent", "KEYCODE_WAKEUP")
+            print("# Poll for a pending session and display 0 prompt. Require a quiet socket,")
+            print("# absent package and locked clipboard. Close the socket and verify abandonment.")
+            shell("dumpsys", "package", "installs")
+            shell("dumpsys", "activity", "activities")
+            shell("pm", "list", "packages", "-u", "--user", "0")
+            print("# Only if a prompt or a newly installed probe remains, clean it up.")
+            shell("am", "force-stop", "--user", "0", INSTALLER)
+            shell("pm", "uninstall", PROBE)
+            print("# Close PIN shell stdin to clear, verify and wake.")
         elif name == "service-off":
             print("# Check the idle switch and require an empty accessibility list.")
             shell("settings", "get", "secure", SERVICES)

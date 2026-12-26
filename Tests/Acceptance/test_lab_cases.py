@@ -5,6 +5,7 @@ import io
 import json
 from pathlib import Path
 import shlex
+import socket
 import tempfile
 import unittest
 import uuid
@@ -13,6 +14,7 @@ from urllib.request import build_opener, ProxyHandler
 
 import lab
 import lab_cases
+import lab_install
 import lab_sharing
 from sim import Simulator, Service
 
@@ -257,6 +259,70 @@ class CasesTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "lost watch"):
                 self.run_cases("swipe")
         self.assertFalse(self.swipe or self.sim.locked)
+
+    def test_install_waits_for_confirmation_and_abandons_before_pin_cleanup(self):
+        self.assertIn("dumpsys package installs", self.preview("install-locked"))
+        apk = self.root / "EmulatteProbe.apk"
+        apk.write_bytes(b"probe")
+        original = lab.Guest.request
+        active = prompt = installed = False
+
+        @contextmanager
+        def pin(args):
+            try:
+                yield
+            finally:
+                self.assertFalse(active or prompt or installed)
+                self.sim.locked = False
+
+        @contextmanager
+        def request(guest, op, **fields):
+            nonlocal active, prompt, installed
+            if op != "install":
+                with original(guest, op, **fields) as pair:
+                    yield pair
+                return
+            self.assertTrue(self.sim.locked)
+            self.assertEqual(fields, dict(package=lab_install.PROBE, parts=[dict(name="base.apk", size=5)]))
+            active = prompt = True
+            installed = broken
+            host, peer = socket.socketpair()
+            try:
+                with host, peer, host.makefile("rb") as stream:
+                    yield host, stream
+                    self.assertEqual(peer.recv(5), b"probe")
+            finally:
+                self.assertTrue(self.sim.locked)
+                active = False
+
+        def shell(args, command, *parts):
+            nonlocal prompt, installed
+            if parts[:3] == ("pm", "list", "packages"):
+                return "package:" + lab_cases.PACKAGE + ("\npackage:" + lab_install.PROBE if installed else "")
+            if parts == ("dumpsys", "package", "installs"):
+                session = "appPackageName=" + lab_install.PROBE if active else ""
+                return f"Active install sessions:\n{session}\nFinalized install sessions:"
+            if parts == ("dumpsys", "activity", "activities"):
+                return "Display #0\n  " + ("* Hist #0: com.android.packageinstaller/.Install" if prompt else "home")
+            if parts == ("input", "keyevent", "KEYCODE_WAKEUP") and self.sim.locked:
+                return ""
+            if parts[:2] == ("am", "force-stop") and parts[-1] == lab_install.INSTALLER:
+                prompt = False
+                return ""
+            if parts == ("pm", "uninstall", lab_install.PROBE):
+                installed = False
+                return "Success"
+            return self.adb(args, command, *parts)
+
+        with patch("lab_install.temporary_pin", pin), patch("lab_pin.adb", shell), \
+                patch.object(lab.Guest, "request", request):
+            broken = False
+            rows = self.run_cases("install-locked", "--probe", str(apk))
+            self.assertTrue(any(r.get("abandoned") for r in rows))
+            broken = True
+            with self.assertRaisesRegex(ValueError, "installed under the PIN"):
+                self.run_cases("install-locked", "--probe", str(apk))
+        self.assertFalse(self.sim.locked)
 
     def test_pin_and_picker(self):
         original = Service.stream
