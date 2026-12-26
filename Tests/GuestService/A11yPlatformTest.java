@@ -23,6 +23,8 @@ final class A11yPlatformTest {
         try {
             metadata();
             windows();
+            restart(false);
+            restart(true);
             refresh();
             watch();
             announcements();
@@ -155,9 +157,81 @@ final class A11yPlatformTest {
     private static String once() throws Exception {
         int[] reads = {0};
         A11ySession.stop = () -> reads[0]++ > 0;
+        return stream();
+    }
+
+    private static String stream() throws Exception {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         A11yWatch.stream(BRIDGE, new Displays(), REQUEST, null, out);
         return out.toString(StandardCharsets.UTF_8);
+    }
+
+    /** Exercise the real bridge callback, watch loop, reader, schedule and output. */
+    private static void restart(boolean consecutive) throws Exception {
+        long base = consecutive ? 60 : 50;
+        AccessibilityNodeInfo root = new AccessibilityNodeInfo(42, base, "");
+        AccessibilityNodeInfo first = composeField(base + 1, "first secret");
+        AccessibilityNodeInfo second = composeField(base + 2, "ordinary");
+        first.focused = true;
+        root.children.add(first);
+        root.children.add(second);
+        show(root);
+        SystemClock.now = 0;
+        A11yEditor.start(7, 0x8081);
+        int[] turns = {0};
+        A11ySession.stop = () -> {
+            A11yWatch watch = BRIDGE.watches.iterator().next();
+            switch (++turns[0]) {
+                case 1 -> {} // Initial read.
+                case 2 -> SystemClock.now = 500; // Quiet screen, confirmed password.
+                case 3 -> {
+                    SystemClock.now = 600;
+                    if (consecutive) {
+                        first.focused = false;
+                        second.focused = true;
+                        second.text = "second secret";
+                    }
+                    A11yEditor previous = A11yEditor.current();
+                    A11yEditor.start(7, 0x8081);
+                    A11yBridge.editorChanged(previous);
+                    check(watch.schedule.next() == 600);
+                }
+                case 4 -> {
+                    // Focus moves before the keyboard reports the ordinary input type.
+                    SystemClock.now = 700;
+                    first.focused = false;
+                    second.focused = !consecutive;
+                    BRIDGE.onAccessibilityEvent(new AccessibilityEvent(7, 42,
+                            AccessibilityEvent.TYPE_WINDOWS_CHANGED, 0));
+                }
+                case 5 -> {
+                    SystemClock.now = 800;
+                    A11yEditor previous = A11yEditor.current();
+                    A11yEditor.start(7, 0x8001);
+                    A11yBridge.editorChanged(previous);
+                }
+                default -> { return true; }
+            }
+            return false;
+        };
+        String wire = stream();
+        check(turns[0] == 6 && wire.contains("snapshot") && !wire.contains("secret"));
+        check(BRIDGE.ids.isSecret(new A11yNode(new A11yNode.Key(42, base + 2), null))
+                == consecutive);
+        if (!consecutive) {
+            check(wire.lastIndexOf("ordinary") > wire.indexOf("ordinary"));
+        }
+        A11yEditor.current().finish();
+    }
+
+    private static AccessibilityNodeInfo composeField(long id, String value) {
+        AccessibilityNodeInfo field = new AccessibilityNodeInfo(42, id, value) {
+            @Override public List<String> getAvailableExtraData() {
+                return List.of("androidx.compose.ui.semantics.id");
+            }
+        };
+        field.editable = true;
+        return field;
     }
 
     private static void watch() throws Exception {
@@ -182,6 +256,7 @@ final class A11yPlatformTest {
     }
 
     private static void announcements() throws Exception {
+        SystemClock.now = 0;
         AccessibilityNodeInfo region = new AccessibilityNodeInfo(42, 14, "before");
         region.live = 1;
         show(region);
