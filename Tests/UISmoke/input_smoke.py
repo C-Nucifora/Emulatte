@@ -240,12 +240,22 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     obs.delivered_tap(driver, plum, 6, "command")
     wait("Placement undo restored the draft",
          lambda: obs.command_state(tool, plum, "Edit", "Redo") == "enabled off")
-    before = wait("Tap selection before the click", lambda: tool("button-selection", plum, "Tap"))
+
+    def tap_selection():
+        return tool("button-selection", plum, "Tap")
+
+    before = wait("Tap selection before the click", tap_selection)
+    if before == "selected":
+        # Undo restores the position but can leave Tap selected. Tab moves
+        # to the only other handle in this profile, the first step of Combo.
+        obs.delivered_tap(driver, plum, 48)
+        wait("Tab moved selection to Combo", lambda: tool("button-selection", plum, "Combo step 1") == "selected"
+             and tap_selection() in ("unselected", "unsupported"))
     with obs.pressed(tool, "click", plum, "Tap") as uncertain:
-        if uncertain and before != "unselected":
-            raise RuntimeError(f"Cannot prove a new Tap selection from {before}")
+        if uncertain and before == "unsupported":
+            raise RuntimeError("Cannot confirm Tap selection without AXSelected")
         if before != "unsupported":
-            wait("Tap selected before Command-Delete", lambda: tool("button-selection", plum, "Tap") == "selected")
+            wait("Tap selected before Command-Delete", lambda: tap_selection() == "selected")
     obs.delivered_tap(driver, plum, 51, "command")
     wait("Command-Delete removed Tap", lambda: placing(with_tap=False))
     obs.delivered_tap(driver, plum, 6, "command")
