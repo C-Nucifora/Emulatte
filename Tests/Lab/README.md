@@ -19,6 +19,112 @@ the selected URI and never opens a Mac path. The web page uses no network
 resources. WebView loads it from APK assets. The browser uses the same page
 served on loopback by the runner.
 
+## Measure a headless Android guest
+
+Use a quiet Apple silicon Mac with macOS 15 or newer, Python 3.9 or newer and
+Android platform-tools 37 or newer on PATH. Close Emulatte and any other
+engine. Use a local [developer engine and renderer](../../Tools/Engine/README.md),
+a fresh [development image](../../Android/Image/remix/README.md) with the
+normal guest service, and the [lab bundle](#collect-binaries-on-a-builder).
+Only EmulatteLab.apk is installed. Keep the Mac awake. No window, root access,
+screen recording, global adb server or settings change is needed.
+
+Set the paths in one Terminal session. Choose a new results folder under an
+existing parent. Preview first. It prints the conditional second boot and the
+commands repeated each second without running anything.
+
+```sh
+SOURCE='/path/to/Emulatte'
+IMAGES='/path/to/development/images'
+BUNDLE='/path/to/emulatte-lab'
+RESULTS='/path/to/new-private-results'
+measure_guest() {
+    python3 -B "$SOURCE/Tests/Lab/footprint.py" \
+        --engine "$SOURCE/build/Engine/avo-vmm-dev" --renderer "$SOURCE/build/Renderer" \
+        --images "$IMAGES" --bundle "$BUNDLE" --output "$RESULTS" "$@"
+}
+measure_guest --dry-run
+```
+
+Run once after checking the paths.
+
+```sh
+measure_guest
+```
+
+Allow **under 25 minutes** including setup and cleanup. Sampling takes nine
+minutes, or fourteen if the engine advertises `return-free-memory`. Work stops
+at minute 24 to leave a minute for teardown. A timeout fails the run.
+The script times each boot, phase and shutdown. Allow room for one temporary
+instance, including the eight system images and a sparse 64 GiB data disk.
+The second boot starts from the same images with fresh data and GPU cache.
+
+| Phase | Time | What runs |
+| --- | --- | --- |
+| idle | 5 min | Home after first boot, before installation |
+| app | 2 min | The ordinary native form in LabActivity on display 0, no animation or user input |
+| closed | 2 min | Home after force-stopping the app |
+| return_idle | 5 min if supported | Fresh boot with `--return-free-memory`, again before installation |
+
+Both boots use 4 vCPUs, 4,096 MiB, a 720 × 1280 display at 60 Hz and gfxstream.
+The runner waits for guest service replies, user 0 and boot completion. It
+checks the foreground package and awake state at the start and end of each
+phase. A sleeping guest or unexpected launcher invalidates the reading. It
+never sends periodic input to keep the display awake.
+
+The runner refuses another avo-vmm or avo-vmm-dev process and prints its PID.
+Each boot uses its own private folder, foreground adb server and Unix sockets.
+USB, mDNS and emulator discovery are disabled. A private relay connects to
+this engine's vsock port 5555 or 6520. The runner checks the image fingerprint
+before installing anything. It never runs a general adb kill-server command.
+The temporary path must fit Darwin's 104-byte Unix socket address.
+
+On completion or interruption the runner stops its own adb and relay, asks
+the guest service to shut down, waits for its engine and removes its own
+temporary folder. Successful runs require shutdown acknowledgement, engine
+exit 0 and a clean process check. An unresponsive child may need termination.
+A hard kill or power failure can prevent cleanup.
+
+### Read the footprint report
+
+The only result file is `footprint.json` in the new private results folder.
+It includes the Mac model, installed RAM, macOS version and build, engine
+version and features, guest image details, boot timings and cleanup checks.
+The terminal prints a short table. Each phase contains raw samples and
+a summary with count, median, nearest-rank 95th percentile and maximum
+for each available metric. `return_minus_idle` subtracts the first idle
+summary from the second. A negative footprint difference means lower
+reported memory with the flag on.
+
+- The sampler targets one observation per second using a monotonic clock.
+  Check `missed`, `interval_ms` and `sample_ms` for gaps and observer cost.
+  A slow tool can miss a slot. The runner leaves gaps instead of filling them.
+- Apple's [footprint](https://keith.github.io/xcode-man-pages/footprint.1.html)
+  supplies the current physical footprint in bytes. Darwin proc_pidinfo
+  supplies resident bytes, thread and open descriptor counts and cumulative
+  processor time. CPU percent divides the change in user plus system time
+  by elapsed time. One busy core is 100%. The measurements cover the engine
+  process alone. A headless run omits the Mac app and window readback costs.
+- [The engine's memory notes](../../Tools/Engine/README.md#free-memory)
+  describe double accounting of guest pages on macOS. Footprint and RSS
+  cannot predict the cost of adding another instance. The two fresh boots
+  also share the Mac's file cache. Look for nonzero `memory.reports` before
+  interpreting the comparison. `memory.returned_mib` accumulates returns
+  since boot and can count the same page more than once.
+- The raw `stats` fields come from control.sock. The pinned engine emits GPU
+  resources and mapped MiB separately in its stderr `[gpu]` lines. Its render
+  thread checks at five-second intervals and can stay silent when idle. The
+  runner carries the last observation forward, with `gpu.age_s` measured
+  since the runner first read that line. Before any reading `gpu` is null.
+  These are resource counts and whole MiB of guest mappings. They exclude
+  other Metal allocations and cannot measure total GPU memory or brief peaks.
+
+Replay the Linux stand-ins without a Mac, image or adb installation.
+
+```sh
+python3 -B -m unittest discover -s Tests/Acceptance -p test_lab_footprint.py
+```
+
 ## Run one headless session
 
 Allow **6–12 minutes** after installation and reboot on a responsive guest.
