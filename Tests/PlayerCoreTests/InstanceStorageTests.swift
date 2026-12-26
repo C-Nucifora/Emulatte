@@ -1,0 +1,141 @@
+#if canImport(Darwin)
+  import Darwin
+#else
+  import Glibc
+#endif
+import Foundation
+import Testing
+
+@testable import PlayerCore
+
+@Suite("Space used on this Mac")
+struct InstanceStorageTests {
+  private var pending: InstanceState {
+    get throws {
+      try InstanceState(line: "state=pending current=7 previous=2 attempts=0 boot=orange")
+    }
+  }
+
+  private func withInstance(_ body: (InstanceEntry, URL, URL) throws -> Void) throws {
+    let support = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: support) }
+    let store = InstanceStore(support: support)
+    _ = try store.create(release: nil)
+    let entry = try #require(store.entries().first)
+    let current = entry.folder.appending(path: "disks-7")
+    let previous = entry.folder.appending(path: "disks-2")
+    try PlayerPaths.privateDirectory(current)
+    try PlayerPaths.privateDirectory(previous)
+    try body(entry, current, previous)
+  }
+
+  @Test func measuresSparseDisksAndEverythingBesideThemWhileLocked() throws {
+    try withInstance { entry, current, previous in
+      let lock = try InstanceLock(folder: entry.folder)
+      defer { lock.unlock() }
+      let disk = current.appending(path: "userdata.img")
+      try Data(repeating: 4, count: 1 << 20).write(to: disk)
+      let handle = try FileHandle(forWritingTo: disk)
+      try handle.truncate(atOffset: 64 << 30)
+      try handle.close()
+      let system = current.appending(path: "super.img")
+      try Data(repeating: 2, count: 16384).write(to: system)
+      let old = previous.appending(path: "userdata.img")
+      try Data(repeating: 3, count: 8192).write(to: old)
+      let partial = entry.folder.appending(path: "disks-8.partial")
+      try PlayerPaths.privateDirectory(partial)
+      try Data(repeating: 5, count: 4096).write(to: partial.appending(path: "super.img"))
+      let result = try #require(InstanceStorage.measure(entry, state: try pending))
+      #expect(result.data.apparent == 64 << 30)
+      #expect(result.data.allocated == InstanceStore.allocatedBytes(disk))
+      #expect(result.data.allocated < 8 << 20)
+      #expect(result.disks[7]?.dataDisk == result.data)
+      #expect(result.disks[7]?.total.allocated == InstanceStore.allocatedBytes(current))
+      #expect(result.system.allocated == InstanceStore.allocatedBytes(system))
+      #expect(result.system.apparent == 16384)
+      #expect(result.disks[2]?.dataDisk.apparent == 8192)
+      #expect(result.kept == result.disks[2]?.total)
+      #expect(result.kept.allocated == InstanceStore.allocatedBytes(previous))
+      #expect(result.disks.count == 2)
+      #expect(result.outsideDisks.allocated == InstanceStore.contents(of: entry.folder)
+        .filter { !["disks-7", "disks-2"].contains($0.name) }.reduce(0) { $0 + $1.bytes })
+      #expect(result.total.allocated == result.data.allocated + result.system.allocated
+        + result.kept.allocated + result.other.allocated)
+      #expect(throws: PlayerError.self) { try InstanceLock(folder: entry.folder) }
+    }
+  }
+
+  @Test func countsHardLinksOnceAndDoesNotFollowSymlinks() throws {
+    try withInstance { entry, current, previous in
+      let disk = current.appending(path: "userdata.img")
+      try Data(repeating: 1, count: 16384).write(to: disk)
+      try FileManager.default.linkItem(at: disk, to: previous.appending(path: "userdata.img"))
+      try FileManager.default.createSymbolicLink(
+        at: entry.folder.appending(path: "cycle"), withDestinationURL: entry.folder)
+      let result = try #require(InstanceStorage.measure(entry, state: try pending))
+      #expect(result.countedSharedSpace)
+      #expect(result.disks[2]?.dataDisk == result.data)
+      #expect(result.kept.allocated == InstanceStore.allocatedBytes(previous) - result.data.allocated)
+      #expect(result.kept.apparent == (result.disks[2]?.total.apparent ?? 0) - 16384)
+    }
+  }
+
+  @Test func distinguishesSharedStreamsFromPossiblePartialSharing() throws {
+    try withInstance { entry, current, previous in
+      for folder in [current, previous] {
+        try Data(repeating: 1, count: 65536).write(to: folder.appending(path: "userdata.img"))
+      }
+      func scan(sameStream: Bool, mayShare: Bool) throws -> InstanceStorage {
+        let result = try InstanceStorage.scan(entry, state: pending) { _, name, info in
+          guard name == "userdata.img" else { return .init(mayShare: false) }
+          return .init(cloneID: sameStream ? 31 : UInt64(info.st_ino), mayShare: mayShare)
+        }
+        return try #require(result)
+      }
+      let complete = try scan(sameStream: true, mayShare: true)
+      let partial = try scan(sameStream: false, mayShare: true)
+      let separate = try scan(sameStream: false, mayShare: false)
+      #expect(complete.countedSharedSpace && !complete.mayOverlap)
+      #expect(!partial.countedSharedSpace && partial.mayOverlap)
+      #expect(!separate.countedSharedSpace && !separate.mayOverlap)
+      #expect(partial.total == separate.total)
+      #expect(complete.data == separate.data)
+      #expect(complete.total.apparent == separate.total.apparent)
+      #expect(complete.total.allocated + complete.data.allocated == separate.total.allocated)
+      #expect(complete.kept.allocated + complete.data.allocated == separate.kept.allocated)
+    }
+  }
+
+  @Test func ignoresVanishedFilesAndRejectsAReplacedInstance() throws {
+    try withInstance { entry, current, _ in
+      let file = current.appending(path: "super.img")
+      try Data(repeating: 2, count: 16384).write(to: file)
+      let result = try InstanceStorage.scan(entry, state: nil) { _, name, _ in
+        if name == "super.img" { _ = unlink(file.path) }
+        return .init()
+      }
+      #expect(result != nil)
+      #expect(InstanceStorage.measure(entry, state: nil)?.system.apparent == 0)
+      try FileManager.default.moveItem(at: entry.folder, to: entry.folder.appendingPathExtension("old"))
+      try PlayerPaths.privateDirectory(entry.folder)
+      #expect(InstanceStorage.measure(entry, state: nil) == nil)
+    }
+  }
+
+  #if canImport(Darwin)
+    @Test func countsAnAPFSCloneOnce() throws {
+      try withInstance { entry, current, previous in
+        let disk = current.appending(path: "userdata.img")
+        let copy = previous.appending(path: "userdata.img")
+        try Data(repeating: 4, count: 1 << 20).write(to: disk)
+        guard clonefile(disk.path, copy.path, 0) == 0 else {
+          #expect(errno == ENOTSUP)
+          return
+        }
+        let result = try #require(InstanceStorage.measure(entry, state: try pending))
+        #expect(result.countedSharedSpace)
+        #expect(result.kept.allocated == InstanceStore.allocatedBytes(previous) - result.data.allocated)
+      }
+    }
+  #endif
+}

@@ -28,6 +28,12 @@ While Android is stopped, **Android instance** lists the folders that haven't be
 
 Choosing an installed instance saves its UUID and clears the old image path. The engine still takes a positional `IMAGES` argument, so the app passes the instance folder there. If the disks disappear, the app refuses to initialize new ones. A download that has yet to start needs its matching signed package and a separate confirmation to start empty.
 
+## Space on this Mac
+
+Android Runtime shows how much space the selected instance uses. Expand the total to see Android data, system images, the previous version kept for going back and other files. Data disk capacity is the size Android sees. A new 64 GiB disk can take very little space on the Mac.
+
+[InstanceStorage.swift](../Shared/PlayerCore/InstanceStorage.swift) reads file metadata without taking the instance lock. It records both the file length and the space allocated on disk (`st_blocks` in 512-byte units). It counts hard links once. On the same volume, files with the same nonzero clone ID share a data stream. The total counts that stream once, against the current version first. After a write the versions can still share some blocks. When macOS can't say how much overlaps, the app shows an upper bound. These numbers measure the instance's files. They don't predict how much space removing a folder would free.
+
 ## The app's record
 
 `Instance.json` is the app's own. The engine leaves it alone.
