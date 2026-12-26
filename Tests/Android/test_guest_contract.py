@@ -23,6 +23,7 @@ NAME = "{http://schemas.android.com/apk/res/android}name"
 # Whether each permission's protectionLevel has the privileged flag, from the API 37
 # platform manifest. Only those need a privapp allowlist entry. Look up new permissions there.
 PRIVILEGED = {
+    "android.permission.CAPTURE_VIDEO_OUTPUT": False,
     "android.permission.START_ACTIVITIES_FROM_BACKGROUND": True,
     "android.permission.REBOOT": True,
     "android.permission.MANAGE_TIME_AND_ZONE_DETECTION": True,
@@ -234,10 +235,39 @@ class ProtectedContentTests(unittest.TestCase):
             for word in ("VIRTUAL_DISPLAY_FLAG_SECURE", "LOCK_STATE_ALWAYS_UNLOCKED"):
                 self.assertNotIn(word, text, source.name)
 
-    def test_no_app_asks_to_capture_protected_video(self):
+    def test_mirror_has_no_output_until_the_sensitive_window_check_passes(self):
+        guest = GUEST / "src/org/local/emulatte/guest"
+        mirror = (guest / "CaptureMirror.java").read_text()
+        self.assertEqual(re.findall(r"setFlags\(DisplayManager.VIRTUAL_DISPLAY_FLAG_(\w+)\)", mirror),
+                         ["AUTO_MIRROR"])
+        self.assertIn('getMethod("setSensitiveContentProtectionEnabled", boolean.class)'
+                      '.invoke(mirror, true)', mirror)
+        self.assertIn('getMethod("isSensitiveContentProtectionEnabled")', mirror)
+        self.assertIn('result.getSurface() != null', mirror)
+        self.assertIn('Display.FLAG_SECURE | Display.FLAG_SUPPORTS_PROTECTED_BUFFERS', mirror)
+        self.assertEqual(mirror.count(".setSurface("), 1)
+        self.assertLess(mirror.index("new CaptureProbe("), mirror.index("mirror.setSurface("))
+        probe = (guest / "CaptureProbe.java").read_text()
+        self.assertIn("panel.setContentSensitivity(View.CONTENT_SENSITIVITY_SENSITIVE)", probe)
+        self.assertNotIn("LayoutParams.FLAG_SECURE", probe)
+
+    def test_only_the_guest_can_request_a_nonsecure_mirror(self):
         for manifest in GUEST.rglob("AndroidManifest.xml"):
-            names = {node.get(NAME) for node in ET.parse(manifest).iter("uses-permission")}
-            self.assertEqual([name for name in names if "CAPTURE" in name], [], str(manifest))
+            names = {node.get(NAME) for node in ET.parse(manifest).iter()
+                     if node.tag.startswith("uses-permission")}
+            expected = ({"android.permission.CAPTURE_VIDEO_OUTPUT"}
+                        if manifest == GUEST / "AndroidManifest.xml" else set())
+            self.assertEqual({name for name in names if "CAPTURE" in name}, expected, manifest)
+            self.assertNotIn("android.permission.RECORD_SENSITIVE_CONTENT", names, manifest)
+            self.assertNotIn("android.permission.REQUEST_COMPANION_PROFILE_APP_STREAMING",
+                             names, manifest)
+        # The optional association uses NEARBY_DEVICE_STREAMING. The only reference to
+        # the app streaming role is the runtime refusal if the guest somehow holds it.
+        for source in GUEST.rglob("*.java"):
+            text = source.read_text()
+            self.assertNotIn("DEVICE_PROFILE_APP_STREAMING", text, source)
+            role = "android.app.role.COMPANION_DEVICE_APP_STREAMING"
+            self.assertNotIn("APP_STREAMING", text.replace(f'.isRoleHeld("{role}")', ""), source)
 
 
 if __name__ == "__main__":

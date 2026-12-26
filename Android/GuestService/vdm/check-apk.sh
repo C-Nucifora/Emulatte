@@ -23,13 +23,13 @@ require "targetSdkVersion:'37'"
 require "native-code: 'arm64-v8a'"
 for permission in REQUEST_COMPANION_SELF_MANAGED REQUEST_COMPANION_PROFILE_NEARBY_DEVICE_STREAMING \
     CREATE_VIRTUAL_DEVICE ADD_TRUSTED_DISPLAY SUBSCRIBE_TO_KEYGUARD_LOCKED_STATE \
-    START_ACTIVITIES_FROM_BACKGROUND; do
+    CAPTURE_VIDEO_OUTPUT START_ACTIVITIES_FROM_BACKGROUND; do
     require "uses-permission: name='android.permission.$permission'"
 done
 require "uses-feature-not-required: name='android.software.companion_device_setup'"
 
-if grep -Fq CAPTURE_SECURE_VIDEO_OUTPUT "$out/badging.txt"; then
-    echo 'secure capture must stay out of the lab image' >&2
+if grep -Eq 'CAPTURE_SECURE_VIDEO_OUTPUT|RECORD_SENSITIVE_CONTENT|REQUEST_COMPANION_PROFILE_APP_STREAMING' "$out/badging.txt"; then
+    echo 'capture exemptions must stay out of the guest' >&2
     exit 1
 fi
 
