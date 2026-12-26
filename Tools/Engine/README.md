@@ -855,20 +855,38 @@ The engine's tests punch real holes on APFS. They compare random requests with a
 
 ### When the Mac's disk is full
 
-**The free space that macOS reports doesn't tell you whether a write will succeed.** On 26 December 2026 a hosted Mac with macOS 27.0.1 filled small APFS volumes until a 4 KiB write failed. The volumes still reported free space, and even an empty file couldn't be created on them.
+**The free space that macOS reports doesn't tell you whether a write will succeed.** On 26 December 2026 a test on one hosted virtual Mac with macOS 27.0.1 filled APFS sparse images until extending a file by 4 KiB failed. The volumes still reported free space.
 
 | | 250 MB volume | 4 GB volume |
 | --- | --- | --- |
 | Free space reported when full | 5.5 MB | 33.6 MB |
-| Creating an empty file | `ENOSPC` | `ENOSPC` |
+| Creating, closing and removing an empty file | `ENOSPC` | `ENOSPC` |
 | Writing an existing 4 KiB block again | Works | Works |
-| New space for a waiting write, after the large file was deleted | Within 44 ms | Within 14 ms |
+| Longest wait for new space, after the large file was deleted | 44 ms | 14 ms |
 
-Each result was the same in four rounds. The times are from the two rounds in which the waiting process kept running, and include its pause of 10 ms between tries. These were disk images on a virtual Mac. A real disk can differ.
+The first three rows held in all four rounds. The last row gives the longest wait in the two rounds that kept the writer running. That time includes retry timing and `fsync`. In the other two rounds a new process did the write, which took 110 and 122 ms on the small volume and 78 and 125 ms on the large one. The test didn't record which step of the empty-file check failed. A real disk can differ.
 
-So code can use the number for an estimate or an early warning, and must still handle `ENOSPC` and `EDQUOT` from the write itself. Files that are needed on a full disk have to exist before it fills up.
+So code can use the number for an estimate or an early warning, and must still handle `ENOSPC` and `EDQUOT` from the write itself. Create files you'll need in advance. Even then, writing more data may fail.
 
-The engine does that for Android's disks. A write that finds no room waits, and the engine tries it again after 100 ms, then less often, up to every 2 seconds. It doesn't look at the free space. An [update](#update-an-instance) does look first, to refuse early, and still gives `no-space` if the disk runs full while it copies.
+The engine does that for Android's disks. A write or flush that fails with `ENOSPC` or `EDQUOT` waits. The engine tries the waiting requests again, oldest first, after 100, 200, 400, 800 and 1,600 ms, then every 2 seconds. These retries don't look at the free space. Pausing Android can delay them, and a reset of the disk device ends them. If the engine can't start the thread for the retries, the waiting requests fail. A discard isn't tried again.
+
+An [update](#update-an-instance) does look first. It refuses with `no-space` unless the estimated copy and 2 GiB more are free. If the disk runs full while it copies, it gives `no-space` too. A quota that runs out (`EDQUOT`) gives another error.
+
+These places read the free space. None of them takes the number as proof that a write succeeded.
+
+| Place | What it does with the number |
+| --- | --- |
+| Storage choice at setup (`InstanceStore`, `RuntimeView`) | Shows it |
+| Message after a refused update (`UpdateFlow`) | Shows the numbers from the engine's refusal |
+| Check of the Linux build host (`Android/Image/preflight.sh`) | Warns below 400 GB, or 150 GB for an existing checkout. It doesn't stop the build |
+| Android download (`ImageStore`) | Refuses with `insufficientSpace` |
+| APK inspection (`InspectionBudget`) | Unpacks at most half of it |
+| Receiving a file from Android (`GuestFiles`) | Takes at most the free space less 2 GiB, or half of it if that is more. If the number is unknown, there is no cap |
+| Shared folders (`FolderAccess`) | Refuses to extend a file with `EFBIG` if both of its readings are too small. Appending isn't checked |
+| Engine update (`instance.rs`) | Refuses with `no-space`, as above |
+| `--shared-dir` (`virtio/fs/server.rs`) | Passes the Mac's numbers on to Android |
+
+Game data imports (`GuestObb`) use the free space that Android reports for its own disk.
 
 ### What is on the disk after the engine is killed
 
