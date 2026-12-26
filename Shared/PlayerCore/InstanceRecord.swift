@@ -229,7 +229,7 @@ extension InstanceRecord {
       document = try checkSize(RecordFile.read(file, limit: fileBytes))
     } catch JSONScan.Failure.tooLarge {
       throw PlayerError(
-        "Emulatte can’t open this Android because its settings file is larger than Emulatte reads. Restore Instance.json from a backup.")
+        "Emulatte can’t open this Android because its settings file is larger than Emulatte reads. Restore Instance.json from a backup or move it out of the folder to start with fresh settings. Your apps and data are separate.")
     } catch JSONScan.Failure.malformed {
       throw PlayerError(
         "Emulatte can’t read this Android’s settings file, Instance.json. Restore it from a backup or move it out of the folder to start with fresh settings. Your apps and data are separate.")

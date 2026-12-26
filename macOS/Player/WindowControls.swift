@@ -76,6 +76,8 @@ final class WindowControls {
         self?.startSession(ControlProfile(name: title))
         if error is ProfileFiles.LegacyImportFailure {
           self?.importFailed = true
+          self?.onError?(PlayerError(
+            "Emulatte couldn’t import your previous game controls. Choose Game > Edit Game Controls… to set up new ones."))
         } else {
           self?.onError?(error)
         }
