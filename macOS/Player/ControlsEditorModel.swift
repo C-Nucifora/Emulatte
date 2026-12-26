@@ -81,6 +81,7 @@ final class ControlsEditorModel {
 
   func drag(_ id: String, _ handle: ControlHandle, by translation: CGSize, in picture: CGSize) {
     if dragOrigin?.id != id {
+      window?.makeFirstResponder(nil)
       selection = id
       dragOrigin = draft.controls.first { $0.id == id }
       document.history.endMerge()
