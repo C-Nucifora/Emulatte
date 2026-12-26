@@ -1461,8 +1461,8 @@ def adopt(instance, key, minimum=0):
     release on record, whichever folders those are. Nothing else does that, and this only
     because somebody asked. It checks first what it can: the manifest against the folders
     that are there, every disk, the key, and the images of each release. Then each folder
-    that goes on record loses its ticket, before the record says so: it is used from here
-    on. A folder that the manifest had given up is on no record afterwards, and stays.
+    that the manifest names loses its ticket, before the record says so. A folder that the
+    manifest had given up is on no record afterwards, and stays.
     Returns the state line."""
     with Held(instance) as held:
         with held.inside() as place:
@@ -1489,6 +1489,13 @@ def adopt(instance, key, minimum=0):
                 # Nothing refuses it any more.
                 for folder in folders.values():
                     spend(folder)
+                # Nor does a folder keep a ticket that the manifest had given up.
+                for number in given_up(manifest):
+                    for name in names_of(manifest, number):
+                        try:
+                            spend((place / name).opened())
+                        except (FileNotFoundError, NotADirectoryError):
+                            pass
                 manifest.update(layout=LAYOUT, folder=place.lstat().st_ino,
                                 inodes={number: folder.lstat().st_ino for number, folder in folders.items()})
                 manifest.pop("tickets", None)
