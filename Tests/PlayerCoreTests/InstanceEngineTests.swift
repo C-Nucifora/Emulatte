@@ -98,7 +98,8 @@ struct InstanceEngineTests {
     let (refusing, first) = try engine("exit 1")
     defer { try? FileManager.default.removeItem(at: first) }
     let refused = #expect(throws: PlayerError.self) { try refusing.state(of: first) }
-    #expect(refused?.message.contains("private") == true)
+    #expect(refused?.message ==
+      "Emulatte couldn’t check this Android instance. Its folder must belong to this Mac account. Click Show in Finder and check that only this account can open the folder.")
     let (strange, second) = try engine("echo 'state=confirmed'")
     defer { try? FileManager.default.removeItem(at: second) }
     let unread = #expect(throws: PlayerError.self) { try strange.state(of: second) }
