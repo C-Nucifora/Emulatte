@@ -381,7 +381,7 @@ struct DiagnosticsBundleTests {
         android: AndroidFacts(
           avbKeySha256: hash, fingerprint: "emulatte/player/player_arm64:17/TEST/1:user/release-keys",
           rollbackIndex: 7, securityPatch: .init(system: "2026-12-05", vendor: "2026-12-05", boot: "2026-12-05")))
-      record.set(["private"], for: "other")
+      try record.set(["private"], for: "other")
       try record.write(in: instance)
       let disk = instance.appending(path: "userdata.img")
       try Data("private".utf8).write(to: disk)

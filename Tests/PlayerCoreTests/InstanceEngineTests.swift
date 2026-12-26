@@ -326,7 +326,7 @@ struct InstanceEngineTests {
         #expect(before.state.kind == .none)
         let folder = before.folder
         let file = folder.appending(path: InstanceRecord.fileName)
-        if change == "setting" { store.save(true, as: "camera", of: made.id) }
+        if change == "setting" { try store.save(true, as: "camera", of: made.id) }
         let planned = try tools.willInstall(InstanceRecord.Release(release), in: before)
         made.release = planned.record.release
         switch change {
@@ -565,7 +565,7 @@ struct InstanceEngineTests {
     try withInstance { tools, first, images, release in
       let id = first.id
       let folder = tools.store.directory(id)
-      tools.store.save(true, as: "setting", of: id)
+      try tools.store.save(true, as: "setting", of: id)
       let before = try tools.store.record(of: id).record
       let facts = release.android
       func offered(

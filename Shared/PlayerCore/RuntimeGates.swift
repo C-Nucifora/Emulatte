@@ -20,8 +20,8 @@ public struct InstanceFeatures: Codable, Equatable, Sendable {
     store.setting("features", of: instance, fallback: Self())
   }
 
-  public func save(_ instance: UUID, store: InstanceStore = InstanceStore()) {
-    store.save(self, as: "features", of: instance)
+  public func save(_ instance: UUID, store: InstanceStore = InstanceStore()) throws {
+    try store.save(self, as: "features", of: instance)
   }
 }
 

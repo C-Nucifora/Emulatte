@@ -44,6 +44,7 @@ struct CameraSection: View {
         .font(.callout)
         .foregroundStyle(.secondary)
         .fixedSize(horizontal: false, vertical: true)
+      if let error = camera.saveError { Text(error).foregroundStyle(.red) }
     } header: {
       Text("Camera")
     } footer: {

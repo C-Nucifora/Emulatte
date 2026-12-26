@@ -70,6 +70,23 @@ struct CameraSharingTests {
     camera.setRunning(true)
   }
 
+  @Test func aFailedSaveKeepsTheCameraChoiceAndShowsTheError() async throws {
+    try await withCamera(trustsSavedChoice: false) { camera in
+      camera.setEnabled(true)
+      let file = store.directory(instance).appending(path: InstanceRecord.fileName)
+      let saved = try Data(contentsOf: file)
+      try Data("{".utf8).write(to: file)
+      camera.setEnabled(false)
+      #expect(camera.isOn)
+      #expect(camera.saveError?.contains(InstanceRecord.fileName) == true)
+      #expect(try Data(contentsOf: file) == Data("{".utf8))
+      try saved.write(to: file)
+      camera.setEnabled(false)
+      #expect(!camera.isOn && camera.saveError == nil)
+      #expect(!CameraSettings.load(instance, store: store).enabled)
+    }
+  }
+
   @Test func optInAndFacingBelongToOneInstance() async throws {
     try await withCamera { camera in
       #expect(camera.settings.bootCamera(authorized: true) == nil)
@@ -251,7 +268,7 @@ struct CameraSharingTests {
     try await withCamera(trustsSavedChoice: false) { camera in
       // Any program of this user can edit the instance's record.
       let edited = CameraSettings(enabled: true, deviceID: "built-in", facing: .front)
-      edited.save(instance, store: store)
+      try edited.save(instance, store: store)
       restart(camera)
       camera.streaming(.front, format: format)
       #expect(source.starts.isEmpty)
@@ -265,7 +282,7 @@ struct CameraSharingTests {
 
       // The click applies only to this instance for this run of the app.
       let other = try store.create(release: nil).id
-      edited.save(other, store: store)
+      try edited.save(other, store: store)
       camera.connect(instance: other, controlPath: "other", camera: .front)
       camera.setRunning(true)
       camera.streaming(.front, format: format)
@@ -279,7 +296,7 @@ struct CameraSharingTests {
       camera.disconnect()
 
       // Editing the file cannot undo an explicit choice to stop sharing.
-      edited.save(instance, store: store)
+      try edited.save(instance, store: store)
       restart(camera)
       camera.streaming(.front, format: format)
       #expect(camera.settings == edited)

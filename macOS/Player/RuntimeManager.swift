@@ -739,7 +739,8 @@ final class RuntimeManager: NSObject, ObservableObject {
           guard !Task.isCancelled, record?.id == session.id else { return }
           if let image {
             instanceFeatures.image = image
-            instanceFeatures.save(selection.id)
+            do { try instanceFeatures.save(selection.id) }
+            catch { self.error = error.localizedDescription }
           }
           gates = RuntimeGates(engine: features, image: instanceFeatures.image)
           if gates.camera {
@@ -764,16 +765,25 @@ final class RuntimeManager: NSObject, ObservableObject {
     }
   }
 
+  private func saveFeatures(_ id: UUID, change: (inout InstanceFeatures) -> Void) {
+    var next = instanceFeatures
+    change(&next)
+    do {
+      try next.save(id)
+      instanceFeatures = next
+    } catch {
+      self.error = error.localizedDescription
+    }
+  }
+
   func setReturnFreeMemory(_ enabled: Bool) {
     guard gates.memoryReturn, let selection = plan?.selection else { return }
-    instanceFeatures.returnFreeMemory = enabled
-    instanceFeatures.save(selection.id)
+    saveFeatures(selection.id) { $0.returnFreeMemory = enabled }
   }
 
   func setLocalNetwork(_ allowed: Bool) {
     guard gates.localNetworkGuard, let selection = plan?.selection else { return }
-    instanceFeatures.allowLocalNetwork = allowed
-    instanceFeatures.save(selection.id)
+    saveFeatures(selection.id) { $0.allowLocalNetwork = allowed }
   }
 
   /// A guest can restart while vsock is connecting. Only repeat the

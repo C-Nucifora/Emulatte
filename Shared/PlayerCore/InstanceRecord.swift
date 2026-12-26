@@ -110,11 +110,9 @@ extension InstanceRecord {
     return try? JSONDecoder().decode(type, from: data)
   }
 
-  public mutating func set<Value: Encodable>(_ value: Value, for key: String) {
-    guard let data = try? JSONEncoder().encode(value),
-      let json = try? JSONDecoder().decode(JSONValue.self, from: data)
-    else { return }
-    settings[key] = json
+  public mutating func set<Value: Encodable>(_ value: Value, for key: String) throws {
+    let data = try JSONEncoder().encode(value)
+    settings[key] = try JSONDecoder().decode(JSONValue.self, from: data)
   }
 
   private static let lock = NSLock()
@@ -184,14 +182,14 @@ extension InstanceRecord {
   /// Reads, changes and writes the record in one step. Two parts of the app can
   /// save their settings at the same time.
   @discardableResult
-  public static func update(in folder: URL, _ change: (inout InstanceRecord) -> Void) throws
+  public static func update(in folder: URL, _ change: (inout InstanceRecord) throws -> Void) throws
     -> InstanceRecord?
   {
     lock.lock()
     defer { lock.unlock() }
     guard var record = try read(in: folder) else { return nil }
     let before = record
-    change(&record)
+    try change(&record)
     if record != before { try record.write(in: folder) }
     return record
   }

@@ -25,14 +25,14 @@ struct RuntimeGatesTests {
     #expect(state.image.isEmpty)
     #expect(!state.returnFreeMemory)
     state.image = image
-    state.save(instance, store: store)
+    try state.save(instance, store: store)
     #expect(InstanceFeatures.load(instance, store: store) == state)
     #expect(RuntimeGates.bootOptions(
       for: instance, engine: engine, cameraAuthorized: true, store: store
     ).arguments.isEmpty)
 
     state.returnFreeMemory = true
-    state.save(instance, store: store)
+    try state.save(instance, store: store)
     #expect(InstanceFeatures.load(instance, store: store) == state)
     #expect(InstanceFeatures.load(UUID(), store: store) == InstanceFeatures())
     // The settings are in the instance's own record, beside the engine's files.
@@ -42,7 +42,7 @@ struct RuntimeGatesTests {
     let other = try store.create(release: nil).id
     #expect(InstanceFeatures.load(other, store: store) == InstanceFeatures())
     state.image = []
-    state.save(instance, store: store)
+    try state.save(instance, store: store)
     #expect(InstanceFeatures.load(instance, store: store) == state)
     #expect(RuntimeGates.bootOptions(
       for: instance, engine: engine, cameraAuthorized: true, store: store
@@ -53,7 +53,7 @@ struct RuntimeGatesTests {
     try withInstance { instance, store in
       let old = #"{"image":["virtio-balloon"],"returnFreeMemory":true}"#
       let features = try JSONDecoder().decode(JSONValue.self, from: Data(old.utf8))
-      store.save(features, as: "features", of: instance)
+      try store.save(features, as: "features", of: instance)
       let saved = InstanceFeatures.load(instance, store: store)
       #expect(saved.image == ["virtio-balloon"])
       #expect(saved.returnFreeMemory)
@@ -68,7 +68,7 @@ struct RuntimeGatesTests {
       #expect(!state.allowLocalNetwork)
       for allowed in [false, true, false] {
         state.allowLocalNetwork = allowed
-        state.save(instance, store: store)
+        try state.save(instance, store: store)
         #expect(InstanceFeatures.load(instance, store: store) == state)
         #expect(!InstanceFeatures.load(other, store: store).allowLocalNetwork)
         for supported in [false, true] {
@@ -78,6 +78,24 @@ struct RuntimeGatesTests {
           #expect(options.arguments == (supported && allowed ? ["--allow-local-network"] : []))
         }
       }
+    }
+  }
+
+  @Test func aFailedNetworkRevocationReportsThatTheOldGrantStillApplies() throws {
+    try withInstance { instance, store in
+      var state = InstanceFeatures()
+      state.allowLocalNetwork = true
+      try state.save(instance, store: store)
+      let folder = store.directory(instance)
+      let files = FileManager.default
+      try files.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
+      defer { try? files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path) }
+      guard !files.isWritableFile(atPath: folder.path) else { return }
+      state.allowLocalNetwork = false
+      #expect(throws: PlayerError.self) { try state.save(instance, store: store) }
+      let options = RuntimeGates.bootOptions(
+        for: instance, engine: ["local-network-guard"], cameraAuthorized: false, store: store)
+      #expect(options.arguments == ["--allow-local-network"])
     }
   }
 
@@ -100,7 +118,7 @@ struct RuntimeGatesTests {
   }
 
   private func needsBoth(_ instance: UUID, _ store: InstanceStore) throws {
-    CameraSettings(enabled: true, facing: .back).save(instance, store: store)
+    try CameraSettings(enabled: true, facing: .back).save(instance, store: store)
     var state = InstanceFeatures()
     state.returnFreeMemory = true
     typealias Support = (words: Set<String>, camera: Bool, memory: Bool)
@@ -115,7 +133,7 @@ struct RuntimeGatesTests {
     for binary in engines {
       for guest in images {
         state.image = guest.words
-        state.save(instance, store: store)
+        try state.save(instance, store: store)
         let gates = RuntimeGates(engine: binary.words, image: guest.words)
         let camera = binary.camera && guest.camera
         let memory = binary.memory && guest.memory

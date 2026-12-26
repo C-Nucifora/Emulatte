@@ -53,7 +53,7 @@ struct InstanceStoreTests {
       #expect(!FileManager.default.fileExists(atPath: folder.path))
 
       let changed = try store.create(release: nil)
-      store.save(true, as: "camera", of: changed.id)
+      try store.save(true, as: "camera", of: changed.id)
       store.discardUnstarted(changed)
       #expect(store.setting("camera", of: changed.id, fallback: false))
 
@@ -215,13 +215,13 @@ struct InstanceStoreTests {
     try withStore { store in
       let id = try store.create(release: nil).id
       #expect(store.setting("localNetwork", of: id, fallback: false) == false)
-      store.save(true, as: "localNetwork", of: id)
-      store.save(["a", "b"], as: "words", of: id)
+      try store.save(true, as: "localNetwork", of: id)
+      try store.save(["a", "b"], as: "words", of: id)
       #expect(store.setting("localNetwork", of: id, fallback: false))
       #expect(store.setting("words", of: id, fallback: [String]()) == ["a", "b"])
       // An instance without a record keeps nothing and loses nothing.
       let missing = UUID()
-      store.save(true, as: "localNetwork", of: missing)
+      #expect(throws: PlayerError.self) { try store.save(true, as: "localNetwork", of: missing) }
       #expect(store.setting("localNetwork", of: missing, fallback: false) == false)
       #expect(!FileManager.default.fileExists(atPath: store.directory(missing).path))
     }
