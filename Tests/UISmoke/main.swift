@@ -177,12 +177,19 @@ func openMenu(_ item: AXUIElement, barPID: pid_t? = nil) -> AXUIElement {
   }
   let deadline = Date(timeIntervalSinceNow: 5)
   repeat {
-    let visible = barPID.map { !menuWindows($0).isSubset(of: previous) } ?? true
-    if visible,
-      let menu = children(item).first(where: {
-        attribute($0, kAXRoleAttribute) as? String == kAXMenuRole && !children($0).isEmpty
-      })
-    { return menu }
+    if let menu = children(item).first(where: {
+      attribute($0, kAXRoleAttribute) as? String == kAXMenuRole && !children($0).isEmpty
+    }) {
+      if let barPID {
+        let selected = attribute(item, kAXSelectedAttribute) as? Bool
+        let current = menuWindows(barPID)
+        let line = "Menu opening \(args.dropFirst()) selected=\(String(describing: selected)) before=\(previous) now=\(current)\n"
+        FileHandle.standardError.write(Data(line.utf8))
+        if selected == true || !current.isSubset(of: previous) { return menu }
+      } else {
+        return menu
+      }
+    }
     Thread.sleep(forTimeInterval: 0.1)
   } while Date() < deadline
   fail("The menu did not open for \(args.dropFirst())")
@@ -572,8 +579,10 @@ case "command", "command-state", "baseline-command":
     let root = children(bar as! AXUIElement).first(where: { title($0) == args[3] })
   else { fail("Cannot find \(args[3]) in the active app at pid \(pid)") }
   let started = Date().timeIntervalSince1970
-  let menu = openMenu(root, barPID: args[1] == "baseline-command" ? nil : pid)
-  let displayed = args[3] == "File" ? menuWindows(pid) : []
+  let comparison = args[1] == "command" && args[3] == "File"
+  let menu = openMenu(root, barPID: comparison ? pid : nil)
+  let displayed = menuWindows(pid)
+  let selected = attribute(root, kAXSelectedAttribute) as? Bool
   guard let item = children(menu).first(where: { title($0) == args[4] }),
     let enabled = attribute(item, kAXEnabledAttribute) as? Bool
   else { fail("Cannot select \(args[3]) > \(args[4]) in \(children(menu).map(title))") }
@@ -586,10 +595,8 @@ case "command", "command-state", "baseline-command":
     fail("Cannot select \(args[3]) > \(args[4])")
   }
   let returned = Date().timeIntervalSince1970
-  if args[3] == "File" {
-    let line = "Menu press \(args[1]) \(args[4]) \(started) \(sent) \(returned) at lookup=\(displayed)\n"
-    FileHandle.standardError.write(Data(line.utf8))
-  }
+  let line = "Menu press \(args[1]) \(args[4]) \(started) \(sent) \(returned) at lookup=\(displayed) selected=\(String(describing: selected))\n"
+  FileHandle.standardError.write(Data(line.utf8))
   waitForMenuToClose(pid, root: root)
 case "reopen":
   requireHostedRunner()
@@ -599,7 +606,7 @@ case "reopen":
     let bar = attribute(AXUIElementCreateApplication(pid), kAXMenuBarAttribute),
     let file = children(bar as! AXUIElement).first(where: { title($0) == "File" })
   else { fail("Cannot find the launcher's File menu at pid \(pid)") }
-  let menu = openMenu(file, barPID: pid)
+  let menu = openMenu(file)
   let capture = ["Save Screenshot", "Copy Screenshot", "Start Recording"]
   guard Set(children(menu).map(title)).isDisjoint(with: capture)
   else { fail("Capture requires a source that removes private content") }
