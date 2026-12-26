@@ -1,6 +1,7 @@
 import CryptoKit
 import Darwin
 import Foundation
+import RecordIO
 
 public struct ImageProgress: Sendable {
   public enum Step: Sendable {
@@ -37,9 +38,12 @@ public struct ImageStore: Sendable {
   var checkpoint: @Sendable (Checkpoint) throws -> Void = { _ in }
   var backoff: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
   var freeSpace: @Sendable (URL) throws -> Int = { url in
-    let volume = try url.resourceValues(forKeys: [.volumeAvailableCapacityKey])
-    guard let capacity = volume.volumeAvailableCapacity else { throw ImageStoreError.storage }
-    return capacity
+    let volume = try? url.resourceValues(forKeys: [.volumeAvailableCapacityKey])
+    let reading = volume?.volumeAvailableCapacity.map(Int64.init)
+    guard let free = VolumeSpace.bytes([reading], at: url) else {
+      throw ImageStoreError.freeSpaceUnknown
+    }
+    return Int(clamping: free)
   }
 
   /// `androidKey` is the SHA-256 of the Android public key in the app, or nil
@@ -237,6 +241,7 @@ public struct ImageStore: Sendable {
   private static func failure(_ error: any Error) -> ImageStoreError {
     if case ImageStoreError.publicationUnconfirmed = error { return .publicationUnconfirmed }
     if error is CancellationError || Task.isCancelled { return .cancelled }
-    return error as? ImageStoreError ?? .storage
+    if let failure = error as? ImageStoreError { return failure }
+    return FullDisk.isCause(of: error) ? .diskFull : .storage
   }
 }
