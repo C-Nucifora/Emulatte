@@ -217,12 +217,22 @@ struct InstanceStorageTests {
     #expect(entries.count == 2 && selected.selected == record.id)
     let entry = try #require(entries.first { $0.folder == dated })
     #expect(entry.instance == nil)
-    let row = await reader.usage(entry, state: nil)
-    let question = await reader.usage(entry, state: .init(kind: .oldLayout))
-    #expect(row == question)
-    let size = try #require(row?.total.apparent)
+    let row = try #require(await reader.usage(entry, state: nil))
+    let question = try #require(await reader.usage(entry, state: .init(kind: .oldLayout)))
+    let recordBytes = Int64(try Data(contentsOf: dated.appending(path: InstanceRecord.fileName)).count)
+    // Both scans must describe the dated copy. Its block counts can settle between reads.
+    for usage in [row, question] {
+      #expect(usage.data.apparent == 65536)
+      #expect(usage.other.apparent == recordBytes)
+      #expect(usage.system == .init() && usage.kept == .init())
+      #expect(usage.disks.isEmpty && usage.outsideDisks == usage.total)
+      #expect(usage.total.apparent == 65536 + recordBytes)
+      #expect(usage.total.allocated == usage.data.allocated + usage.other.allocated)
+      #expect(!usage.countedSharedSpace)
+    }
+    #expect(row.mayOverlap == question.mayOverlap)
     let active = try #require(selected.usage?.total.apparent)
-    #expect(size >= 65536 && active < 65536)
+    #expect(active < 65536)
   }
 
   @Test @MainActor func anotherRowsSizeAndActionsBelongToItsOwnFolder() async throws {
@@ -324,14 +334,19 @@ struct InstanceStorageTests {
       let result = try #require(scan)
       try checkAllocation(result, shared: false)
       // This fixture has no hard links. Count each entry, including directories
-      // and Instance.json, without relying on a second reading of st_blocks.
+      // and Instance.json. Some file systems charge no blocks for directories.
       var apparent: Int64 = 0
+      var directoriesUseSpace = false
       for path in try FileManager.default.subpathsOfDirectory(atPath: entry.folder.path) {
         var info = stat()
         try #require(lstat(entry.folder.appending(path: path).path, &info) == 0)
         apparent += Int64(info.st_size)
+        if info.st_mode & S_IFMT == S_IFDIR && info.st_blocks > 0 { directoriesUseSpace = true }
       }
       #expect(result.total.apparent == apparent)
+      if directoriesUseSpace {
+        #expect(result.total.allocated > allocated.values.reduce(0, +))
+      }
       #expect(result.data.apparent == 64 << 30)
       #expect(result.data.allocated == allocated[64 << 30, default: 0])
       #expect(result.data.allocated < 8 << 20)
@@ -442,18 +457,22 @@ struct InstanceStorageTests {
         }
         let usage = try #require(measured)
       #endif
-      // Compare the two totals from the same scan. Allocation can change between reads.
+      // An old layout has no current version. Whichever copy the walk sees
+      // first is charged, and the other saves its own (possibly different) allocation.
       let separate = usage.disks.values.reduce(usage.outsideDisks.allocated) { $0 + $1.total.allocated }
-      let shared = try #require(usage.disks[2]?.dataDisk.allocated)
-      #expect(shared > 0 && usage.countedSharedSpace)
-      #expect(separate == usage.total.allocated + shared)
+      let original = try #require(usage.disks[7]?.dataDisk.allocated)
+      let clone = try #require(usage.disks[2]?.dataDisk.allocated)
+      let saved = separate - usage.total.allocated
+      #expect(saved > 0 && usage.data.allocated > 0 && usage.countedSharedSpace)
+      #expect([usage.data.allocated, saved].sorted() == [original, clone].sorted())
+      #expect(usage.data.apparent == 2 << 20)
       print("Old layout: \(separate) bytes separately, \(usage.total.allocated) bytes together")
       let contents = InstanceStore.summary(of: entry.folder)
       let question = InstanceText.removal(kind: state.kind, usage: usage, contents: contents)
       #expect(question.contains("disks-7 (") && question.contains("disks-2 ("))
       #expect(question.contains("Uses \(usage.total.onDisk) on this Mac"))
-      let inflated = ByteCountFormatter.string(fromByteCount: separate, countStyle: .file)
-      #expect(!question.contains(inflated))
+      // The per-item sizes can contain the same digits as the rounded sum.
+      #expect(!question.contains("It takes "))
     }
   }
 
