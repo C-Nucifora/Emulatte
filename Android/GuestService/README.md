@@ -875,6 +875,7 @@ The code logs no text, description or value from any app. It logs the class name
 | Service disconnection | 5 seconds | The longest wait before another session may start. |
 | Password marks per window | 8,192 | About 512 KiB of keys, more than one full read. After overflow the guest masks all fields and retains earlier marks even on labels. Embedded views share the host window’s allowance. |
 | Numbered views | 100,000 | About 10 MB. Past this, only views in the last snapshot of some display keep their numbers. This does not prune password marks. |
+| Exact password marks across windows | 65,536 | About 4 MiB of keys. The oldest window moves into the filter first. All its fields and previously marked views stay masked. |
 | Discarded password marks | 4 MiB | A shared filter stores only bits for IDs. It holds no text. |
 
 The snapshot field `truncated` is true if any of the first seven cut something. A node can also carry its own `truncated` flag. A cut elsewhere in the tree does not set this flag. Do not write a cut `value` back with `setText`. That would lose the rest. The guest refuses `setText` on a password field if the text has a bullet in it, because that text started from the masked value.
