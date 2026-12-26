@@ -128,8 +128,9 @@ struct InstanceStorageTests {
     }
     let usage = try #require(InstanceStorage.measure(entry, state: nil))
     let request = Task { await reader.usage(entry, state: nil) }
-    let result = try await bounded {
-      let finish = try #require(await scans.first { _ in true })
+    let result = try await bounded { @MainActor in
+      var iterator = scans.makeAsyncIterator()
+      let finish = try #require(await iterator.next(isolation: MainActor.shared))
       let declined = await reader.usage(other, state: nil)
       finish(usage)
       release.finish()
@@ -204,13 +205,13 @@ struct InstanceStorageTests {
     // between scans even when the file's contents stay the same.
     let record = try Data(contentsOf: entry.folder.appending(path: InstanceRecord.fileName))
     let reader = readerForFixtures(store)
-    let measured = try #require(try await bounded { await reader.usage(entry, state: state) })
+    let measured = try #require(try await bounded { @MainActor in await reader.usage(entry, state: state) })
     #expect(measured.total.apparent == Int64(record.count))
     #expect(measured.other == measured.total)
     #expect(measured.outsideDisks == measured.total)
     #expect(measured.disks.isEmpty)
     _ = try store.setAside(entry.folder)
-    let missing = try await bounded { await reader.usage(entry, state: state) }
+    let missing = try await bounded { @MainActor in await reader.usage(entry, state: state) }
     #expect(missing == nil)
     let question = InstanceText.removal(kind: state.kind, usage: missing)
     #expect(question.contains("Emulatte couldn't measure the space"))
@@ -240,8 +241,8 @@ struct InstanceStorageTests {
     #expect(entries.count == 2 && selected.selected == record.id)
     let entry = try #require(entries.first { $0.folder == dated })
     #expect(entry.instance == nil)
-    let row = try #require(try await bounded { await reader.usage(entry, state: nil) })
-    let question = try #require(try await bounded {
+    let row = try #require(try await bounded { @MainActor in await reader.usage(entry, state: nil) })
+    let question = try #require(try await bounded { @MainActor in
       await reader.usage(entry, state: .init(kind: .oldLayout))
     })
     let recordBytes = Int64(try Data(contentsOf: dated.appending(path: InstanceRecord.fileName)).count)
@@ -276,7 +277,7 @@ struct InstanceStorageTests {
     try Data(repeating: 4, count: 65536).write(to: folder.appending(path: "userdata.img"))
     let entry = try #require(store.entries().first { $0.instance == other.id })
     let reader = readerForFixtures(store)
-    let measured = try await bounded { await reader.usage(entry, state: nil) }
+    let measured = try await bounded { @MainActor in await reader.usage(entry, state: nil) }
     let usage = try #require(measured)
     #expect(usage.total.apparent >= 65536)
     let old = PlayerError(InstanceText.oldFolder, offersRemoval: true)

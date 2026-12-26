@@ -119,7 +119,10 @@ struct VirtualDeviceControlTests {
       }, makeSocket: { peer })
     let task = Task { try await first.run { _ in } }
     defer { task.cancel() }
-    try await bounded { try #require(await started.first { _ in true } != nil) }
+    try await bounded { @MainActor in
+      var iterator = started.makeAsyncIterator()
+      try #require(await iterator.next(isolation: MainActor.shared) != nil)
+    }
     let second = client(peer)
     await #expect(throws: VirtualDeviceError.busy) { try await second.run { _ in } }
     let otherPeer = ControlPeer([[locked]])
@@ -127,7 +130,7 @@ struct VirtualDeviceControlTests {
       path: path + "-other", features: { ["vdm"] }, makeSocket: { otherPeer })
     await #expect(throws: VirtualDeviceError.locked) { try await other.run { _ in } }
     first.disconnect()
-    try await bounded { try await task.value }
+    try await bounded { @MainActor in try await task.value }
     #expect(peer.path == nil)
     await #expect(throws: VirtualDeviceError.locked) { try await second.run { _ in } }
     #expect(peer.path == path)
@@ -232,9 +235,12 @@ struct VirtualDeviceControlTests {
       task.cancel()
       peer.cancel()
     }
-    try await bounded { try #require(await waiting.first { _ in true } != nil) }
+    try await bounded { @MainActor in
+      var iterator = waiting.makeAsyncIterator()
+      try #require(await iterator.next(isolation: MainActor.shared) != nil)
+    }
     task.cancel()
-    let result = try await bounded { await task.result }
+    let result = try await bounded { @MainActor in await task.result }
     #expect(throws: CancellationError.self) { try result.get() }
     #expect(peer.isCancelled)
     #expect(events == [.pending, .disconnected])
@@ -269,7 +275,7 @@ struct VirtualDeviceControlTests {
       task.cancel()
       peer.cancel()
     }
-    let result = try await bounded { await task.result }
+    let result = try await bounded { @MainActor in await task.result }
     #expect(throws: CancellationError.self) { try result.get() }
     let replacement = VirtualWindowID(session: session, window: 0, generation: 3)
     #expect(!events.contains(.bind(replacement, geometry: size, display: 5)))

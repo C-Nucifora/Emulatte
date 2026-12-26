@@ -1,6 +1,24 @@
+import Dispatch
 import Synchronization
 import Testing
 import TestSupport
+
+/// An actor whose turns a test can hold back without blocking any thread.
+private final class Held: SerialExecutor {
+  let queue = DispatchQueue(label: "EmulatteTests.held")
+
+  func enqueue(_ job: consuming ExecutorJob) {
+    let job = UnownedJob(job)
+    let executor = asUnownedSerialExecutor()
+    queue.async { job.runSynchronously(on: executor) }
+  }
+}
+
+@globalActor private actor HeldActor {
+  static let shared = HeldActor()
+  static let executor = Held()
+  nonisolated var unownedExecutor: UnownedSerialExecutor { Self.executor.asUnownedSerialExecutor() }
+}
 
 @Suite("Bounded waits", .timeLimit(.minutes(1)))
 struct BoundedTests {
@@ -58,6 +76,20 @@ struct BoundedTests {
     try #require(await entries.next() != nil)
     caller.cancel()
     release()
+    let result = try await bounded { await caller.result }
+    let value = try result.get()
+    #expect(value == 7)
+  }
+
+  // The actor stays held for longer than the limit, which must not count that time. Load can only
+  // lengthen the hold. After it, the work has 2 s to return a number.
+  @Test func theLimitStartsWhenTheWorkGetsItsTurn() async throws {
+    HeldActor.executor.queue.suspend()
+    let caller = Task { try await bounded(.seconds(2)) { @HeldActor in 7 } }
+    let (never, release) = stubborn()
+    defer { release() }
+    await #expect(throws: Unfinished.self) { try await bounded(.seconds(3)) { await never.value } }
+    HeldActor.executor.queue.resume()
     let result = try await bounded { await caller.result }
     let value = try result.get()
     #expect(value == 7)
