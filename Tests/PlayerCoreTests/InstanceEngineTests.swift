@@ -256,18 +256,24 @@ struct InstanceEngineTests {
   @Test func aCancelledTaskEndsTheCommand() async throws {
     let (engine, folder) = try engine("""
       trap '' TERM
-      : > "$0.started"
+      printf '%s' "$$" > "$0.started"
       exec sleep 30
       """)
     defer { try? FileManager.default.removeItem(at: folder) }
+    let marker = engine.binary.appendingPathExtension("started")
     // Measure from cancelling a running command until it returns. Under load
     // the test can wait much longer for its own turn on the executor.
     let task = Task.detached {
       let result = Result { try engine.run(["update"], timeout: nil, grace: .milliseconds(300)) }
-      return (result, ContinuousClock.now)
+      let finished = ContinuousClock.now
+      // exec keeps the shell's PID. Check it here, before the test resumes.
+      let text = try String(contentsOf: marker, encoding: .utf8)
+      let pid = try #require(pid_t(text))
+      let gone = kill(pid, 0) == -1 && errno == ESRCH
+      return (result, finished, gone)
     }
     let cancellation = Task {
-      while !FileManager.default.fileExists(atPath: engine.binary.path + ".started") {
+      while !FileManager.default.fileExists(atPath: marker.path) {
         try await Task.sleep(for: .milliseconds(10))
       }
       let started = ContinuousClock.now
@@ -275,8 +281,9 @@ struct InstanceEngineTests {
       return started
     }
     defer { cancellation.cancel() }
-    let (result, finished) = await task.value
+    let (result, finished, gone) = try await task.value
     try #require(throws: CancellationError.self) { try result.get() }
+    #expect(gone)
     let started = try await cancellation.value
     #expect(finished - started < .seconds(10))
   }

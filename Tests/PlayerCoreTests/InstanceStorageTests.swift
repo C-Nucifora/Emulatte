@@ -272,6 +272,15 @@ struct InstanceStorageTests {
       }
       let result = try #require(scan)
       try checkAllocation(result, shared: false)
+      // This fixture has no hard links. Count each entry, including directories
+      // and Instance.json, without relying on a second reading of st_blocks.
+      var apparent: Int64 = 0
+      for path in try FileManager.default.subpathsOfDirectory(atPath: entry.folder.path) {
+        var info = stat()
+        try #require(lstat(entry.folder.appending(path: path).path, &info) == 0)
+        apparent += Int64(info.st_size)
+      }
+      #expect(result.total.apparent == apparent)
       #expect(result.data.apparent == 64 << 30)
       #expect(result.data.allocated == allocated[64 << 30, default: 0])
       #expect(result.data.allocated < 8 << 20)
