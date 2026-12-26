@@ -104,7 +104,7 @@ struct InstancePicker: View {
       if session.selectingInstance {
         ProgressView("Checking Android instance…").controlSize(.small)
       } else if selected != nil {
-        Button("Set Up Another Android…") { session.chooseImages(nil) }
+        Button(RuntimeLabels.setUpAnother) { session.chooseImages(nil) }
           .disabled(!session.canChangeInstance)
       }
     }

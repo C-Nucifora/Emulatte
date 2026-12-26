@@ -48,6 +48,17 @@ struct UpdateDecisionTests {
     #expect(decide(offered(5), try state(), running: nil) == .upToDate)
   }
 
+  @Test func startingFreshExplainsWhatHappensToAppsAndData() {
+    for refusal in [UpdateDecision.Refusal.unusable, .developer, .otherKey] {
+      #expect(refusal.explanation.contains(RuntimeLabels.startFresh))
+    }
+    for selected in [false, true] {
+      let message = InstanceText.noDisks(hasSelection: selected)
+      #expect(message.contains("Set Up Another Android…") == selected)
+      #expect(message.contains("It starts without your apps and data."))
+    }
+  }
+
   @Test func eachReasonEndsBeforeAnyDownload() throws {
     let confirmed = try state()
     #expect(decide(offered(6), try state(clone: "no")) == .refused(.noClone))
