@@ -4,13 +4,13 @@ Date: Sat, 26 Dec 2026 11:10:05 +0000
 Subject: [PATCH] developer capture accepted speaker buffers as wav
 
 ---
- engine/hvf/vmm/src/virtio/sound.rs     |  28 ++-
- engine/hvf/vmm/src/virtio/sound/wav.rs | 264 +++++++++++++++++++++++++
- 2 files changed, 285 insertions(+), 7 deletions(-)
+ engine/hvf/vmm/src/virtio/sound.rs     |  67 +++++-
+ engine/hvf/vmm/src/virtio/sound/wav.rs | 272 +++++++++++++++++++++++++
+ 2 files changed, 331 insertions(+), 8 deletions(-)
  create mode 100644 engine/hvf/vmm/src/virtio/sound/wav.rs
 
 diff --git a/engine/hvf/vmm/src/virtio/sound.rs b/engine/hvf/vmm/src/virtio/sound.rs
-index 32cf59d0e4df0710d254d3955b45f602e1106fff..74f702427c562e3f2dd621395945ae31ab36afcf 100644
+index 32cf59d0e4df0710d254d3955b45f602e1106fff..f0919e7fc384c4102eae8aefb581f479c7659e73 100644
 --- a/engine/hvf/vmm/src/virtio/sound.rs
 +++ b/engine/hvf/vmm/src/virtio/sound.rs
 @@ -37,6 +37,7 @@
@@ -29,10 +29,12 @@ index 32cf59d0e4df0710d254d3955b45f602e1106fff..74f702427c562e3f2dd621395945ae31
          Self::with_gate(&crate::pause::GATE)
      }
  
-@@ -981,14 +983,15 @@ trait Output {
+@@ -981,14 +983,20 @@ trait Output {
  }
  
  struct CoreOutput {
++    capture: Option<Arc<wav::Tap>>,
++    enqueue: unsafe extern "C" fn(AudioQueueRef, *mut AudioQueueBuffer, u32, *const c_void) -> i32,
 +    params: Params,
      queue: AudioQueueRef,
      stop: unsafe extern "C" fn(AudioQueueRef, u8) -> i32,
@@ -43,27 +45,32 @@ index 32cf59d0e4df0710d254d3955b45f602e1106fff..74f702427c562e3f2dd621395945ae31
 -    fn new(queue: QueueRef) -> Self {
 -        Self { queue: queue.0, stop: AudioQueueStop, dispose: AudioQueueDispose }
 +    fn new(queue: QueueRef, params: Params) -> Self {
-+        Self { params, queue: queue.0, stop: AudioQueueStop, dispose: AudioQueueDispose }
++        Self {
++            params, queue: queue.0, capture: wav::active(), enqueue: AudioQueueEnqueueBuffer,
++            stop: AudioQueueStop, dispose: AudioQueueDispose,
++        }
      }
  }
  
-@@ -1000,13 +1003,23 @@ impl Output for CoreOutput {
+@@ -1000,13 +1008,24 @@ impl Output for CoreOutput {
      }
  
      fn submit(&mut self, buffer: BufferRef, start: Option<f64>) -> i32 {
 +        // Copy while the worker still owns the buffer. Once enqueued it
 +        // can be returned and reused before this call finishes.
-+        let pending = unsafe {
++        let pending = self.capture.as_ref().and_then(|tap| unsafe {
 +            let b = &*buffer.0;
-+            wav::copy(self.params.rate, self.params.channels, std::slice::from_raw_parts(b.data.cast(), b.size as usize))
-+        };
++            let pcm = std::slice::from_raw_parts(b.data.cast(), b.size as usize);
++            tap.reserve(self.params.rate, self.params.channels, pcm)
++        });
          let null = std::ptr::null();
 -        if let Some(sample_time) = start {
 +        let status = if let Some(sample_time) = start {
              let at = AudioTimeStamp { sample_time, flags: SAMPLE_TIME_VALID, ..Default::default() };
              unsafe { AudioQueueEnqueueBufferWithParameters(self.queue, buffer.0, 0, null, 0, 0, 0, null, &at, std::ptr::null_mut()) }
          } else {
-             unsafe { AudioQueueEnqueueBuffer(self.queue, buffer.0, 0, null) }
+-            unsafe { AudioQueueEnqueueBuffer(self.queue, buffer.0, 0, null) }
++            unsafe { (self.enqueue)(self.queue, buffer.0, 0, null) }
 +        };
 +        if status == 0 && let Some(packet) = pending {
 +            packet.accepted();
@@ -72,7 +79,7 @@ index 32cf59d0e4df0710d254d3955b45f602e1106fff..74f702427c562e3f2dd621395945ae31
      }
  
      fn pause(&mut self, paused: bool) {
-@@ -1141,6 +1154,7 @@ fn open_speaker(state: Arc<Mutex<State>>, id: u64, params: Params, tag: Arc<Tag>
+@@ -1141,6 +1160,7 @@ fn open_speaker(state: Arc<Mutex<State>>, id: u64, params: Params, tag: Arc<Tag>
                  unsafe { AudioQueueSetParameter(queue.0, QUEUE_VOLUME, 0.0) };
              }
              let total = buffers.len();
@@ -80,7 +87,7 @@ index 32cf59d0e4df0710d254d3955b45f602e1106fff..74f702427c562e3f2dd621395945ae31
              for _ in 0..params.lead_in_periods() {
                  if !state.lock().unwrap().streams[PLAYBACK].current_output(id) {
                      unsafe { AudioQueueDispose(queue.0, 1) };
-@@ -1151,7 +1165,7 @@ fn open_speaker(state: Arc<Mutex<State>>, id: u64, params: Params, tag: Arc<Tag>
+@@ -1151,7 +1171,7 @@ fn open_speaker(state: Arc<Mutex<State>>, id: u64, params: Params, tag: Arc<Tag>
                      std::ptr::write_bytes((*buffer.0).data as *mut u8, 0, params.period_bytes as usize);
                      (*buffer.0).size = params.period_bytes;
                      (*buffer.0).user_data = LEAD_IN_BUFFER;
@@ -89,7 +96,7 @@ index 32cf59d0e4df0710d254d3955b45f602e1106fff..74f702427c562e3f2dd621395945ae31
                          (*buffer.0).user_data = std::ptr::null_mut();
                          buffers.push(buffer);
                      }
-@@ -1187,7 +1201,7 @@ fn open_speaker(state: Arc<Mutex<State>>, id: u64, params: Params, tag: Arc<Tag>
+@@ -1187,7 +1207,7 @@ fn open_speaker(state: Arc<Mutex<State>>, id: u64, params: Params, tag: Arc<Tag>
              Ok((queue, buffers, total)) => {
                  let receiver = install_output(&state, id, params, opening, buffers, total);
                  drop(state);
@@ -98,16 +105,54 @@ index 32cf59d0e4df0710d254d3955b45f602e1106fff..74f702427c562e3f2dd621395945ae31
              }
              Err(status) => {
                  let mut guard = state.lock().unwrap();
-@@ -2142,7 +2156,7 @@ mod tests {
+@@ -2124,6 +2144,36 @@ mod tests {
+         assert_eq!((fake.submissions, fake.disposals), (0, 1));
+     }
+ 
++    #[test]
++    fn speaker_taps_only_accepted_buffers_before_reuse() {
++        unsafe extern "C" fn enqueue(
++            queue: AudioQueueRef, buffer: *mut AudioQueueBuffer, _: u32, _: *const c_void,
++        ) -> i32 {
++            if queue.is_null() { return -1 }
++            // Core Audio can return the buffer before enqueue returns.
++            unsafe { (*buffer).data.cast::<u8>().write_bytes(0, (*buffer).size as usize) };
++            0
++        }
++
++        let queue = QueueRef(std::ptr::null_mut());
++        let params = Params { buffer_bytes: 16, period_bytes: 4, rate: 48000, channels: 2 };
++        let tap = Arc::new(wav::Tap::new());
++        let mut output = CoreOutput { enqueue, capture: Some(tap.clone()), ..CoreOutput::new(queue, params) };
++        let mut pcm = [9u8; 4];
++        let mut buffer: AudioQueueBuffer = unsafe { std::mem::zeroed() };
++        buffer.data = pcm.as_mut_ptr().cast();
++        buffer.size = 4;
++        buffer.capacity = 4;
++        assert_eq!(output.submit(BufferRef(&mut buffer), None), -1);
++        assert!(tap.captured().is_empty());
++        output.queue = std::ptr::dangling_mut();
++        pcm = [1, 2, 3, 4];
++        buffer.data = pcm.as_mut_ptr().cast();
++        assert_eq!(output.submit(BufferRef(&mut buffer), None), 0);
++        assert_eq!(pcm, [0; 4]);
++        assert_eq!(tap.captured(), [(48000, 2, vec![1, 2, 3, 4])]);
++    }
++
+     #[test]
+     fn an_uninstalled_output_stops_then_disposes_its_queue() {
+         #[derive(Default)]
+@@ -2142,7 +2192,8 @@ mod tests {
          }
  
          let mut fake = FakeQueue::default();
 -        let mut output = CoreOutput { queue: std::ptr::from_mut(&mut fake).cast(), stop, dispose };
-+        let mut output = CoreOutput { params: RECORDING, queue: std::ptr::from_mut(&mut fake).cast(), stop, dispose };
++        let queue = QueueRef(std::ptr::from_mut(&mut fake).cast());
++        let mut output = CoreOutput { stop, dispose, ..CoreOutput::new(queue, RECORDING) };
          let tag = Tag { state: Weak::new(), stream: PLAYBACK, id: 1 };
          drive_output(&tag, None, RECORDING.rate, &mut output);
          assert_eq!(fake.calls, [("stop", 1), ("dispose", 1)]);
-@@ -2427,7 +2441,7 @@ mod tests {
+@@ -2427,7 +2478,7 @@ mod tests {
          // A tone, one period per period, as the clock hands it over.
          let mut phase = 0f64;
          let mut heard = 0f32;
@@ -118,10 +163,10 @@ index 32cf59d0e4df0710d254d3955b45f602e1106fff..74f702427c562e3f2dd621395945ae31
                  let samples = std::slice::from_raw_parts_mut((*buffer.0).data as *mut i16, params.period_bytes as usize / 2);
 diff --git a/engine/hvf/vmm/src/virtio/sound/wav.rs b/engine/hvf/vmm/src/virtio/sound/wav.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..20af5048885421559ef0c8e7d57f4e382779c77c
+index 0000000000000000000000000000000000000000..b1ec08f8dc1fbb9c2639307706dac77b8711614c
 --- /dev/null
 +++ b/engine/hvf/vmm/src/virtio/sound/wav.rs
-@@ -0,0 +1,264 @@
+@@ -0,0 +1,272 @@
 +//! Optional lab trace. Only the writer touches the file. The speaker worker
 +//! copies before enqueue (Core Audio owns the buffer after success) and
 +//! publishes only successful submissions, including silent lead-in buffers.
@@ -146,7 +191,7 @@ index 0000000000000000000000000000000000000000..20af5048885421559ef0c8e7d57f4e38
 +    ns: u64,
 +}
 +
-+struct Tap {
++pub(crate) struct Tap {
 +    slots: Vec<Mutex<Packet>>,
 +    sent: AtomicUsize,
 +    read: AtomicUsize,
@@ -184,8 +229,8 @@ index 0000000000000000000000000000000000000000..20af5048885421559ef0c8e7d57f4e38
 +    index: usize,
 +}
 +
-+pub(crate) fn copy(rate: u32, channels: u8, pcm: &[u8]) -> Option<Pending<'static>> {
-+    TAP.get()?.as_ref()?.reserve(rate, channels, pcm)
++pub(crate) fn active() -> Option<Arc<Tap>> {
++    TAP.get()?.clone()
 +}
 +
 +impl Pending<'_> {
@@ -209,14 +254,22 @@ index 0000000000000000000000000000000000000000..20af5048885421559ef0c8e7d57f4e38
 +}
 +
 +impl Tap {
-+    fn new() -> Self {
++    pub(crate) fn new() -> Self {
 +        let slots = (0..SLOTS).map(|_| Mutex::new(Packet {
 +            pcm: Vec::with_capacity(PERIOD), rate: 0, channels: 0, ns: 0,
 +        })).collect();
 +        Self { slots, sent: 0.into(), read: 0.into(), failed: false.into() }
 +    }
 +
-+    fn reserve(&self, rate: u32, channels: u8, pcm: &[u8]) -> Option<Pending<'_>> {
++    #[cfg(test)]
++    pub(crate) fn captured(&self) -> Vec<(u32, u8, Vec<u8>)> {
++        self.slots.iter().take(self.sent.load(Ordering::Acquire)).map(|slot| {
++            let packet = slot.lock().unwrap();
++            (packet.rate, packet.channels, packet.pcm.clone())
++        }).collect()
++    }
++
++    pub(crate) fn reserve(&self, rate: u32, channels: u8, pcm: &[u8]) -> Option<Pending<'_>> {
 +        if self.failed.load(Ordering::Acquire) { return None }
 +        let index = self.sent.load(Ordering::Acquire);
 +        // A retired worker may overlap its replacement. Never wait for it,
