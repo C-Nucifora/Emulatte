@@ -5,6 +5,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -36,9 +37,9 @@ class RemoveTestRootTests(unittest.TestCase):
             for number, path in enumerate(paths, 4):
                 table.write(f"/dev/disk{number}s1 on {path} (exfat, asynchronous, local, nodev)\n")
 
-    def run_script(self, *paths):
-        return subprocess.run([SCRIPT, *(paths or [self.root])], capture_output=True, text=True,
-                              env={**os.environ, "PATH": f"{self.tools}:{os.environ['PATH']}"})
+    def run_script(self, *paths, **more):
+        return subprocess.run([SCRIPT, *(paths or [self.root])], capture_output=True, text=True, timeout=50,
+                              env={**os.environ, "PATH": f"{self.tools}:{os.environ['PATH']}", **more})
 
     def test_a_folder_without_volumes_goes(self):
         # A neighbour whose name begins the same way is not in it.
@@ -66,6 +67,24 @@ class RemoveTestRootTests(unittest.TestCase):
             self.assertEqual(done.returncode, 1)
             self.assertIn(f"::error::Still mounted, so {self.root} stays: {self.volume}", done.stderr)
             self.assertEqual((self.volume / "data").read_text(), "on the volume")
+
+    def test_a_detach_that_hangs_is_ended_with_all_it_started(self):
+        self.mounted(self.volume)
+        # The one that hangs is a child, and it holds the output of the step open.
+        self.tool("hdiutil", f'(sleep 3; touch "{self.tools}/late"; sleep 100) & wait')
+        began = time.monotonic()
+        done = self.run_script(DETACH_LIMIT="1")
+        self.assertLess(time.monotonic() - began, 30)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn(f"hdiutil did not detach {self.volume} in 1 seconds", done.stderr)
+        self.assertIn("::error::Still mounted", done.stderr)
+        self.assertEqual((self.volume / "data").read_text(), "on the volume")
+        time.sleep(3)
+        self.assertFalse((self.tools / "late").exists(), "what it started went on")
+
+    def test_a_detach_gets_60_seconds(self):
+        self.assertIn("limit=${DETACH_LIMIT:-60}", SCRIPT.read_text())
+        self.assertNotIn("DETACH_LIMIT", (ROOT / ".github/workflows/engine.yml").read_text())
 
     def test_nothing_is_deleted_if_nobody_knows_the_mounts(self):
         self.tool("mount", "exit 1")
