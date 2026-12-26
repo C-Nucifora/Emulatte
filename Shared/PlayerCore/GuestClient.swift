@@ -262,7 +262,7 @@ public struct GuestClient: Sendable {
   func call(_ request: Request, archive: PackageArchive? = nil) async throws -> Reply {
     let body = try await exchange(
       JSONEncoder().encode(request), archive: archive, timeout: archive == nil ? replyTimeout : nil)
-    return try Self.decodeReply(body, launching: request.op == "launch")
+    return try Self.decodeReply(body, reportsLock: request.op == "launch" || request.op.hasPrefix("obb."))
   }
 
   /// Keep blocking I/O off Swift's cooperative pool. Pass no timeout for a request
@@ -330,12 +330,12 @@ public struct GuestClient: Sendable {
     return try socket.read(count)
   }
 
-  private static func decodeReply(_ body: Data, launching: Bool = false) throws -> Reply {
+  private static func decodeReply(_ body: Data, reportsLock: Bool = false) throws -> Reply {
     guard let reply = try? JSONDecoder().decode(Reply.self, from: body), reply.v == 1 else {
       throw GuestError.invalidReply
     }
     guard reply.ok else {
-      if launching && reply.code == "locked" { throw GuestError.locked }
+      if reportsLock && reply.code == "locked" { throw GuestError.locked }
       throw GuestError.rejection(reply.error ?? "Android declined the request.", code: reply.code)
     }
     return reply
