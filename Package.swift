@@ -8,11 +8,11 @@ let package = Package(
   targets: [
     .target(name: "WindowCapture", path: "Runtime/Capture", exclude: ["README.md"]),
     .target(name: "RecordIO", path: "Shared/RecordIO"),
-    .target(name: "APKInspector", path: "Shared/APKInspector"),
+    .target(name: "APKInspector", dependencies: ["RecordIO"], path: "Shared/APKInspector"),
     .target(name: "EngineClient", path: "Runtime/Engine"),
     .target(name: "FileLocks", path: "Runtime/FileLocks"),
     .target(
-      name: "ImageStore", dependencies: ["FileLocks"], path: "Runtime/ImageStore",
+      name: "ImageStore", dependencies: ["FileLocks", "RecordIO"], path: "Runtime/ImageStore",
       exclude: ["README.md"]),
     .target(
       name: "FrameMemory", path: "Runtime/FrameMemory",
@@ -80,7 +80,7 @@ let package = Package(
       "GameControlsTests", "EngineClient", "PlayerInputTests", "LauncherTests":
       break
     case "APKInspector":
-      target.dependencies = ["zlib"]
+      target.dependencies = ["zlib", "RecordIO"]
     case "ImageStore":
       target.dependencies = []
       // The rule for replacing a release needs no Mac. The store itself does.

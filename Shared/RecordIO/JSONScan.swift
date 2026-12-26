@@ -2,7 +2,7 @@ import Foundation
 
 /// Count containers and their contents before Foundation allocates a decoding tree.
 /// The decoder still checks scalar syntax, UTF-8 and the schema.
-package struct JSONScan {
+package struct JSONScan: Sendable {
   package enum Failure: Error { case malformed, tooLarge }
 
   package let bytes: Int

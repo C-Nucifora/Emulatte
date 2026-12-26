@@ -37,8 +37,6 @@ package enum RecordFile {
   }
 
   package static func smallValue<T: Decodable>(_ type: T.Type, data: Data) throws -> T {
-    guard data.count <= small else { throw JSONScan.Failure.tooLarge }
-    try JSONScan.read(data, maxValues: 4_096)
-    return try JSONDecoder().decode(type, from: data)
+    try CheckedJSON(data, bytes: small, values: 4_096).decode(type)
   }
 }
