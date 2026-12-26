@@ -2,7 +2,13 @@
 
 These scripts turn the development build into an app the public can download. They sign with a Developer ID certificate, or ad hoc so the layout can be tested without one.
 
-**Status.** An ad hoc build passed `verify.sh`. Its command-line tools inspected APK sets and queried a running guest. The bundled engine and renderer [booted a test-signed Android image](../Engine/README.md#test-status) twice. The tests started the helper directly. Starting it through the packaged app's windows remains untested. Gatekeeper rejected the ad hoc signature as expected. Nothing has been signed with Developer ID, notarised or downloaded by another Mac.
+**Status.** The Package workflow produces an unsigned build for checking packaging only. Gatekeeper rejects it. Do not install it. In a separate manual test, the ad hoc app passed `verify.sh`. Its command-line tools inspected APK sets and queried a running guest. The bundled engine and renderer [booted a test-signed Android image](../Engine/README.md#test-status) twice. The tests started the helper directly. Starting it through the packaged app's windows remains untested. Nothing has been signed with Developer ID, notarised or downloaded by another Mac.
+
+## Packaging in CI
+
+[Package](../../.github/workflows/package.yml) runs on Sundays, on manual dispatch and on pushes that change `Tools/Release/**` or the workflow itself. It builds the release engine, renderer and app on Apple silicon. A throwaway Android public key and test manifest let it check the image requirements without Android images.
+
+The job verifies the ad hoc app and its licences, then creates an unsigned disk image. The `emulatte-adhoc-<commit>` artifact holds the disk image and the app's dSYM for 14 days. The job uses no Developer ID certificate or notary credentials.
 
 ## What you need
 

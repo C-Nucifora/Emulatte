@@ -1,0 +1,131 @@
+name: Package
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '23 4 * * 0'
+  push:
+    paths:
+      - 'Tools/Release/**'
+      - '.github/workflows/package.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    runs-on: xcode-27
+    timeout-minutes: 45
+    env:
+      GIT_TERMINAL_PROMPT: '0'
+      GIT_ASKPASS: /usr/bin/false
+      SSH_ASKPASS: /usr/bin/false
+      PYTHONDONTWRITEBYTECODE: '1'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Select Xcode and prepare build tools
+        run: |
+          echo 'Unsigned build for checking packaging only. Gatekeeper rejects it. Do not install it.' >> "$GITHUB_STEP_SUMMARY"
+          sudo -n xcode-select -s /Applications/Xcode_27.3.app/Contents/Developer
+          xcodebuild -version
+          rustup component add rust-src
+          if ! command -v cmake; then brew install cmake; fi
+          if ! command -v ninja; then brew install ninja; fi
+
+      - name: Restore Avo archive and Cargo registry
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/avo.tar.gz
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+          key: engine-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Tools/Engine/avo-source.sh', 'Tools/Engine/avo-vmm-crates.txt') }}
+
+      - name: Build release engine
+        run: |
+          archive="$RUNNER_TEMP/avo.tar.gz"
+          if [[ -f "$archive" ]]; then
+            Tools/Engine/build-avo-vmm.sh "$archive"
+          else
+            Tools/Engine/build-avo-vmm.sh
+          fi
+
+      - name: Restore renderer archives
+        id: renderer
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/renderer-archives
+          key: renderer-${{ hashFiles('Tools/Engine/renderer.sources') }}
+
+      - name: Build renderer
+        run: |
+          if [[ '${{ steps.renderer.outputs.cache-hit }}' == true ]]; then
+            export RENDERER_ARCHIVES="$RUNNER_TEMP/renderer-archives"
+          fi
+          Tools/Engine/build-renderer.sh
+
+      - name: Build app and save debug symbols before stripping
+        run: |
+          Tools/build-macos.sh
+          mkdir -p build/release
+          dsymutil build/Emulatte.app/Contents/MacOS/Emulatte -o build/release/Emulatte.dSYM
+          test -s build/release/Emulatte.dSYM/Contents/Resources/DWARF/Emulatte
+
+      - name: Make a throwaway Android key and test manifest
+        run: |
+          python3 - <<'PY'
+          import os
+          import sys
+          from pathlib import Path
+
+          sys.path.insert(0, "Tests/Android")
+          from test_release_scripts import avb_key, image_fixture, write_manifest
+
+          folder = Path(os.environ["RUNNER_TEMP"])
+          key = folder / "test.avbpubkey"
+          key.write_bytes(image_fixture.android_key(seed=os.urandom(32), bits=4096))
+          write_manifest(folder / "manifest.json", key=avb_key.file_digest(key))
+          PY
+
+      - name: Package and verify the ad hoc app
+        run: |
+          exec </dev/null
+          key="$RUNNER_TEMP/test.avbpubkey"
+          digest=$(python3 Tools/Release/avb-key.py "$key")
+          oldest=(--min-image-sequence 12 --min-rollback-index 1796428801 --newest-release "$RUNNER_TEMP/manifest.json")
+          Tools/Release/package.sh --identity - --avb-key "$key" "${oldest[@]}"
+          Tools/Release/verify.sh --avb-digest "$digest" "${oldest[@]}" build/release/Emulatte.app
+          resources=build/release/Emulatte.app/Contents/Resources
+          python3 -I Tools/Release/check-licenses.py --renderer-sources Tools/Engine/renderer.sources \
+            --renderer-properties "$resources/Renderer/source.properties" "$resources/Licenses"
+
+      - name: Create unsigned disk image and list the artifact files
+        run: |
+          exec </dev/null
+          Tools/Release/dmg.sh --adhoc build/release/Emulatte.app
+          find build/release/*.dmg build/release/Emulatte.dSYM -type f -exec stat -f '%z %N' {} +
+          mount="$RUNNER_TEMP/image"
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount" build/release/*.dmg
+          trap 'hdiutil detach "$mount"' EXIT
+          ls -l "$mount" "$mount/Emulatte.app/Contents"
+
+      - name: Save unsigned packaging check
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: emulatte-adhoc-${{ github.sha }}
+          retention-days: 14
+          if-no-files-found: error
+          path: |
+            build/release/*.dmg
+            build/release/Emulatte.dSYM
