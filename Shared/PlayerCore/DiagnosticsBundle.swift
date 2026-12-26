@@ -49,6 +49,11 @@ public struct DiagnosticsBundle: Sendable {
   public var graphics: String?
   public var apps: [GuestApp]?
   public var runtime: URL?
+  /// The app's own way to an engine that has no named sockets.
+  public var passedRoute: EngineRoute?
+  /// Whether Android keeps each app window to its own display. Nil if unknown.
+  public var isolatesWindows: Bool?
+  private var route: EngineRoute? { passedRoute ?? runtime.map { .runtime($0.path) } }
   private let settings: RuntimeConfiguration
   private let dataSize: Int64?
   private let setup = SetupDiagnostics.snapshot
@@ -76,8 +81,8 @@ public struct DiagnosticsBundle: Sendable {
     bundle.requestedAndroidLog = true
     bundle.androidLog = nil
     bundle.androidLogError = nil
-    guard let runtime else { return bundle }
-    let files = GuestFiles(route: .runtime(runtime.path))
+    guard let route else { return bundle }
+    let files = GuestFiles(route: route)
     let reply: Result<String, GuestError>? = await sample(timeout: Self.androidLogTimeout) { output in
       do {
         let text = try await files.diagnosticLog()
@@ -186,6 +191,9 @@ public struct DiagnosticsBundle: Sendable {
       manifest.omitted.append("Control socket unavailable or no events within \(Self.requestTimeout).")
     }
     if bootTime == nil { manifest.omitted.append("Time to app list has not been measured here.") }
+    if isolatesWindows == false {
+      manifest.omitted.append("This Android image can't keep each app window to its own display. A newer image can.")
+    }
     if phase == nil { manifest.omitted.append("Exact phase is only available in the library.") }
     let engine = engineInfo()
     if engine.versionLine == nil { manifest.omitted.append("Engine build notice unavailable.") }
@@ -653,9 +661,9 @@ extension DiagnosticsBundle {
   }
 
   private func engineStats() async -> EngineStats? {
-    guard let runtime else { return nil }
+    guard let route else { return nil }
     return await sample { output in
-      guard let control = try? EngineControl(route: .runtime(runtime.path))
+      guard let control = try? EngineControl(route: route)
       else { return }
       defer { control.close() }
       if let stats = try? await control.stats() { output.yield(stats) }
@@ -663,10 +671,10 @@ extension DiagnosticsBundle {
   }
 
   private func runtimeState() async -> Control? {
-    guard let runtime else { return nil }
+    guard let route else { return nil }
     return await sample { output in
       do {
-        let events = try EngineEvents(route: .runtime(runtime.path))
+        let events = try EngineEvents(route: route)
         defer { events.close() }
         var state = Control()
         for try await event in events {
@@ -692,9 +700,9 @@ extension DiagnosticsBundle {
 
   private func appList() async -> [GuestApp]? {
     if let apps { return apps }
-    guard let runtime else { return nil }
+    guard let route else { return nil }
     return await sample { output in
-      if let list = try? await GuestClient(runtime: runtime).list() { output.yield(list.apps) }
+      if let list = try? await GuestClient(route: route).list() { output.yield(list.apps) }
     }
   }
 }

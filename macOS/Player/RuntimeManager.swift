@@ -144,6 +144,8 @@ final class RuntimeManager: NSObject, ObservableObject {
   var onAcceptedLauncher: ((URL) -> Void)?
 
   private var plan: RuntimePlan?
+  /// Gives launchers their connections. Nil for an engine with named sockets.
+  private var host: LauncherHost?
   private var preparing: Task<RuntimePlan, Error>?
   private var systemRequest = SystemRequest<LauncherOwner>()
   private var sessionLock: SessionLock?
@@ -199,6 +201,9 @@ final class RuntimeManager: NSObject, ObservableObject {
   let hostState = HostStateMatcher()
 
   var runtime: URL? { plan?.runtime }
+  var route: EngineRoute? { plan?.route }
+  /// Whether Android keeps each window's requests to its own display.
+  var isolatesWindows: Bool? { host?.isolatesWindows }
   var runningInstanceID: UUID? { plan?.selection?.id }
   /// Whose launchers to make for the apps that Android lists.
   var launcherOwner: LauncherOwner { runningInstanceID.map(LauncherOwner.instance) ?? .attached }
@@ -323,6 +328,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     // Android may already be booting a new session after a guest reboot.
     guard session == nil || session == record?.id else { return }
     background.handle(.appClosed, session: self, excluding: pid)
+    if let host { return host.exited(pid) }
     guard let record, let control else { return }
     Task { [weak self] in
       let leases = await DisplayLease.abandoned(session: record.id, pid: pid)
@@ -863,7 +869,7 @@ final class RuntimeManager: NSObject, ObservableObject {
           let status = finished.terminationStatus
           Task { @MainActor in self?.engineExited(token: token, status: status) }
         }
-        try process.run()
+        try plan.run()
         plan.recordEngineVersion()
         updates.engineStarted(plan, token: token)
       }
@@ -1026,7 +1032,10 @@ final class RuntimeManager: NSObject, ObservableObject {
   }
 
   private func connect(_ plan: RuntimePlan, token: UUID) async throws {
-    while true {
+    if let channel = plan.channel {
+      control = try await firstControl(over: channel, to: plan)
+    }
+    while control == nil {
       try Task.checkCancellation()
       do {
         control = try EngineControl(route: plan.route)
@@ -1108,9 +1117,15 @@ final class RuntimeManager: NSObject, ObservableObject {
     let isAwaited = waiting.values.contains { owners[$0.request.pid] == owner }
     if !ownsEngine && (isAwaited || systemFor != nil) { togglePause() }
     if systemFor != nil { onShowSystem?() }
+    let id = UUID()
+    if let channel = plan.channel {
+      SessionRecord.setRoute(plan.route, for: id)
+      host = try LauncherHost(
+        session: id, owner: Self.owner(of: plan), channel: channel, control: control)
+    }
     let session = SessionRecord(
-      runtime: plan.runtime, instance: plan.selection?.id,
-      refreshRate: ownsEngine ? settings.refreshRate : nil)
+      id: id, runtime: plan.runtime, instance: plan.selection?.id,
+      refreshRate: ownsEngine ? settings.refreshRate : nil, service: host?.name)
     let listFailure = "Emulatte couldn’t read the app list from Android. It will try again."
     var reportedLibraryFailure = false
     while true {
@@ -1197,6 +1212,22 @@ final class RuntimeManager: NSObject, ObservableObject {
         // The engine can be reachable before the vsock device is ready.
       }
       try await Task.sleep(for: .milliseconds(500))
+    }
+  }
+
+  /// Waits for as long as the engine takes to set up its devices.
+  private func firstControl(
+    over channel: EngineChannel, to plan: RuntimePlan
+  ) async throws -> EngineControl {
+    do {
+      return EngineControl(try await channel.connected(.control))
+    } catch EngineError.disconnected {
+      // An engine that refuses to start closes the channel first. Its exit status
+      // says why, so leave the news to `engineExited` if it comes.
+      for _ in 0..<100 where plan.process?.isRunning == true {
+        try await Task.sleep(for: .milliseconds(100))
+      }
+      throw EngineError.disconnected
     }
   }
 
@@ -1652,7 +1683,10 @@ final class RuntimeManager: NSObject, ObservableObject {
     connection = nil
     record?.withdraw()
     notify(Self.sessionEnded)
+    if let record { SessionRecord.setRoute(nil, for: record.id) }
     record = nil
+    host?.stop()
+    host = nil
     onStop?()
     control = nil
     hasControl = false
