@@ -99,8 +99,11 @@ public final class LauncherCleanup {
     let attempt = Attempt()
     current = attempt
     DispatchQueue.global(qos: .userInitiated).async {
-      // The look comes first, so that one that stalls can't be followed by a move.
-      let isGone: @Sendable (String) -> Bool = { work.isDeleted($0) && attempt.isWanted }
+      // Asked before a look, which would be for nothing, and after it, because one
+      // that stalls must not be followed by a move.
+      let isGone: @Sendable (String) -> Bool = {
+        attempt.isWanted && work.isDeleted($0) && attempt.isWanted
+      }
       var updated = snapshot
       let tried = updated.retryCleanup(where: isGone) { instance, id in
         try work.remove(instance, id) { attempt.isWanted }

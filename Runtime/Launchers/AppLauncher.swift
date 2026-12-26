@@ -146,11 +146,14 @@ public enum AppLauncher {
   /// Run this when the app starts. After an update the old launchers still hold
   /// the old program, which may not understand the new app.
   public static func repairAll(
-    in directory: URL, executable: URL, mac: MacAppNames = .none
+    in directory: URL, executable: URL, mac: MacAppNames = .none,
+    isWanted: () -> Bool = { true }
   ) -> [URL] {
     lazy var program = try? LauncherProgram(contentsOf: executable)
     var changed: [URL] = []
     for url in bundles(in: directory) {
+      // Finishes the launcher at hand. A bundle is never left half written.
+      guard isWanted() else { break }
       guard let program else { return [] }
       let launcher = try? repair(url, in: directory, program: program, mac: mac)
       if let launcher, launcher.changed { changed.append(launcher.url) }
@@ -250,12 +253,14 @@ public enum AppLauncher {
   /// `forget` clears what is kept for a launcher elsewhere. It goes first, so
   /// that after any failure the bundle is still there for the next try.
   public static func trashUnbound(
-    in directory: URL, forget: (_ bundleID: String, _ appID: String) throws -> Void
+    in directory: URL, isWanted: () -> Bool = { true },
+    forget: (_ bundleID: String, _ appID: String) throws -> Void
   ) -> Sweep {
     var removed: [URL] = []
     var left: [URL] = []
     guard (try? FileStatus(directory))?.kind == S_IFDIR else { return Sweep(removed: [], left: []) }
     for name in names(in: directory) where name != ".DS_Store" {
+      guard isWanted() else { break }
       let folder = directory.appending(path: name)
       let apps = bundles(inFolder: folder)
       if apps.contains(where: { (try? LauncherBundle.item(at: $0)) != nil }) { continue }
@@ -266,9 +271,9 @@ public enum AppLauncher {
         else { continue }
         defer { locked.unlock() }
         // Look again under the lock, which also proved that the folder is ours.
-        guard (try? LauncherBundle.unbound(at: app))?.key == identity.key,
+        guard (try? LauncherBundle.unbound(at: app))?.key == identity.key, isWanted(),
           (try? forget(identity.bundleIdentifier, identity.package + "/" + identity.activity))
-            != nil,
+            != nil, isWanted(),
           (try? FileManager.default.trashItem(at: app, resultingItemURL: nil)) != nil
         else { continue }
         removed.append(app)

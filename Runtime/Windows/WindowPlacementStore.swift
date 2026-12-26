@@ -46,18 +46,23 @@ package final class WindowPlacementStore {
 
   /// A missing launcher can still have a snapshot and a fallback in its
   /// preferences. Keep game controls and other unrelated choices.
+  ///
+  /// `isCurrent` is asked after every look at the disk and before every change.
+  /// False ends this with an error.
   package static func forget(
     appID: String, bundleID: String, support: URL, defaults: UserDefaults,
-    trash: (URL) throws -> Void
+    isCurrent: () -> Bool = { true }, trash: (URL) throws -> Void
   ) throws {
     let file = WindowStateKeys.placementFile(for: bundleID, in: support)
     var info = stat()
     if lstat(file.path, &info) == 0 {
       guard info.st_mode & S_IFMT == S_IFREG else { throw CocoaError(.fileReadUnknown) }
+      guard isCurrent() else { throw CancellationError() }
       try trash(file)
     } else if errno != ENOENT {
       throw CocoaError(.fileReadUnknown)
     }
+    guard isCurrent() else { throw CancellationError() }
     defaults.removeObject(forKey: WindowStateKeys.placement(for: appID))
     defaults.removeObject(forKey: "NSWindow Frame " + WindowStateKeys.legacyFrame(for: bundleID))
   }
