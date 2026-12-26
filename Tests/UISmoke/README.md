@@ -361,6 +361,11 @@ to clear, opens the menu and checks that AppKit selected it. After a choice
 or cancellation it waits for the selection to clear and the menu windows
 to disappear.
 
+The driver retries a missing menu read up to five times, 0.1 seconds apart.
+It never repeats a command press. During placement and recording, the first
+readable state decides whether a command is disabled. Checks for a transition,
+such as Undo becoming available after an edit, still wait for the change.
+
 One driver posts the keys, mouse events and scrolls through the same HID
 source across focus changes. It acknowledges each pointer command after
 posting it. The trace must show the middle of the drag before the driver
