@@ -333,6 +333,53 @@ struct InstanceStorageTests {
     }
   }
 
+  @Test func oldLayoutRemovalCountsTheClonedDataDiskOnce() throws {
+    try withInstance { entry, current, previous in
+      let disk = current.appending(path: "userdata.img")
+      let copy = previous.appending(path: "userdata.img")
+      try Data("old layout".utf8).write(to: entry.folder.appending(path: "disks.manifest"))
+      try Data(repeating: 4, count: 1 << 20).write(to: disk)
+      let state = InstanceState(kind: .oldLayout)
+      #if canImport(Darwin)
+        try #require(clonefile(disk.path, copy.path, 0) == 0)
+        let usage = try #require(InstanceStorage.measure(entry, state: state))
+      #else
+        // Separate inodes with the same stream ID, as reported for a fresh APFS clone.
+        try FileManager.default.copyItem(at: disk, to: copy)
+        let measured = try InstanceStorage.scan(entry, state: state) { _, name, _ in
+          name == "userdata.img" ? .init(cloneID: 31) : .init(mayShare: false)
+        }
+        let usage = try #require(measured)
+      #endif
+      // Compare the two totals from the same scan. Allocation can change between reads.
+      let separate = usage.disks.values.reduce(usage.outsideDisks.allocated) { $0 + $1.total.allocated }
+      let shared = try #require(usage.disks[2]?.dataDisk.allocated)
+      #expect(shared > 0 && usage.countedSharedSpace)
+      #expect(separate == usage.total.allocated + shared)
+      print("Old layout: \(separate) bytes separately, \(usage.total.allocated) bytes together")
+      let contents = InstanceStore.summary(of: entry.folder)
+      let question = InstanceText.removal(kind: state.kind, usage: usage, contents: contents)
+      #expect(question.contains("disks-7 (") && question.contains("disks-2 ("))
+      #expect(question.contains("Uses \(usage.total.onDisk) on this Mac"))
+      let inflated = ByteCountFormatter.string(fromByteCount: separate, countStyle: .file)
+      #expect(!question.contains(inflated))
+    }
+  }
+
+  @Test func oldDataDiskAndNumberedCopyMayStillShareBlocks() throws {
+    try withInstance { entry, current, _ in
+      for folder in [entry.folder, current] {
+        try Data(repeating: 4, count: 65536).write(to: folder.appending(path: "userdata.img"))
+      }
+      // Manage Instances measures without state. Removal has the engine's reply.
+      for state in [nil, InstanceState(kind: .oldLayout)] {
+        let measured = try InstanceStorage.scan(entry, state: state) { _, _, _ in .init() }
+        let usage = try #require(measured)
+        #expect(usage.summary == "Uses up to \(usage.total.onDisk) on this Mac")
+      }
+    }
+  }
+
   @Test func ignoresVanishedFilesAndRejectsAReplacedInstance() throws {
     try withInstance { entry, current, _ in
       let file = current.appending(path: "super.img")
