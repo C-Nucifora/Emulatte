@@ -821,6 +821,8 @@ case "press":
   } while Date() < deadline
   let found = appWindows(pid).map { "\(title($0)): \(children($0).map(title))" }
   fail("No button \(args[3]) in \(found)")
+case "frontmost":
+  print(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "")
 case "instance-name":
   guard let field = find(appWindows(pid_t(args[2])!), matching: {
     attribute($0, kAXRoleAttribute) as? String == kAXTextFieldRole

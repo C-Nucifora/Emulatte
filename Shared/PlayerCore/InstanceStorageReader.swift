@@ -10,13 +10,23 @@ public final class InstanceStorageReader {
   // needs its own reply, even if the page closes while it waits.
   private static let removal = InstanceStorageReader()
 
-  package static func usageForRemoval(_ entry: InstanceEntry, state: InstanceState) async -> InstanceStorage? {
-    guard let id = entry.instance, removal.waiting == nil else { return nil }
+  private static let rows = InstanceStorageReader()
+
+  package static func usageForRemoval(_ entry: InstanceEntry, state: InstanceState?) async -> InstanceStorage? {
+    await removal.usage(entry, state: state)
+  }
+
+  package static func usageForRow(_ entry: InstanceEntry) async -> InstanceStorage? {
+    await rows.usage(entry, state: nil)
+  }
+
+  private func usage(_ entry: InstanceEntry, state: InstanceState?) async -> InstanceStorage? {
+    guard let id = entry.instance, waiting == nil else { return nil }
     return await withCheckedContinuation { result in
       let request = Request(selected: id, state: state, list: { _ in }) {
         result.resume(returning: $0.usage)
       }
-      removal.measure(id, entry, request)
+      measure(id, entry, request)
     }
   }
 
