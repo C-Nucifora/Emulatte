@@ -1,0 +1,133 @@
+"""Print the session without opening sockets, creating files or calling adb."""
+
+import shlex
+
+from lab_cases import CASES, PACKAGE, form_cases, launch_command
+from lab_pin import LISTENER, broadcast, pin_command, start_worker
+
+DISPLAY = "<panel>"
+PAGE = ("<browser>", "http://127.0.0.1:<guest-port>/<random-path>")
+
+
+def preview(args):
+    args.adb = args.adb or "<serial>"
+
+    def adb(*command):
+        print(shlex.join(["adb", "-s", args.adb, *command]))
+
+    def shell(*command):
+        adb("shell", *command)
+
+    def launch(*values, **flags):
+        adb(*launch_command(DISPLAY, *values, **flags))
+
+    def trace():
+        adb("logcat", "-d", "-v", "raw", "-s", "EmulatteLab:D")
+
+    def inspect(kind, revealed=False, animated=False):
+        launch(kind, revealed, animated, page=PAGE)
+        print("# Connect and watch. Check first focus and synthetic text exposure.")
+        if not revealed:
+            samples("Hidden, focused then unfocused")
+            print("# Click Reveal.")
+        samples("Revealed, focused then unfocused")
+        if kind == "nested":
+            print("# Disconnect, reconnect and compare the two-level embedded field.")
+            samples("Revealed, focused then unfocused")
+        else:
+            print("# Click Hide and sample again.")
+            shell("dumpsys", "input_method")
+
+    def samples(description):
+        print("#", description)
+        for _ in range(2):
+            shell("dumpsys", "input_method")
+
+    def lock():
+        print("# If listener access is absent, grant it temporarily.")
+        shell("cmd", "notification", "allow_listener", LISTENER)
+        launch("large")
+        shell(*start_worker("<nonce>"))
+        print("# Connect the bridge and notification watch. Verify the first public post.")
+        shell(*broadcast("<nonce>", "post", 1))
+        print("# Attach the synthetic folder. Select lab.bin through display 0 accessibility.")
+        shell(*broadcast("<nonce>", "pick"))
+        print("# Poll every 100 ms until open.")
+        shell(*broadcast("<nonce>", "status"))
+        shell(*broadcast("<nonce>", "write"))
+        print("# Pause the first write and snapshot. Feed one random PIN on stdin to this shell.")
+        print(shlex.join(pin_command(args)))
+        shell("input", "keyevent", "KEYCODE_SLEEP")
+        print("# Wait for lock. Drain pending frames. Check withdrawals and refused operations.")
+        print("# Poll until the write finishes. Retry fresh ranges and poll until blocked.")
+        for op in ("status", "retry", "status"):
+            shell(*broadcast("<nonce>", op))
+        shell(*broadcast("<nonce>", "post", 2))
+        print("# Check the streams stay quiet. Close PIN shell stdin to clear, verify and wake.")
+        print("# Wait for a new snapshot. Verify a fresh public post.")
+        shell(*broadcast("<nonce>", "post", 3))
+        print("# Disconnect. Revoke listener access only if granted by this session.")
+        shell("cmd", "notification", "disallow_listener", LISTENER)
+
+    selected = CASES if args.case == "all" else (args.case,)
+    print("# Offline preview after installation. Angle brackets stand for runtime values.")
+    print("# Check private engine sockets, developer features, image type and adb fingerprint.")
+    for prop in ("ro.debuggable", "ro.build.type", "ro.build.fingerprint"):
+        shell("getprop", prop)
+    shell("pm", "path", PACKAGE)
+    print("# Refuse revoked accessibility consent.")
+    shell("am", "get-current-user")
+    if "lock" in selected:
+        print("# Stop if user 0 already has a credential.")
+        shell("locksettings", "verify", "--user", "0")
+    shell("input", "keyevent", "KEYCODE_WAKEUP")
+    shell("wm", "dismiss-keyguard")
+    print("# Create a free 720x1280 panel at 60 Hz. Save the current trace tag.")
+    shell("getprop", "log.tag.EmulatteLab")
+    shell("setprop", "log.tag.EmulatteLab", "DEBUG")
+    for name in selected:
+        print("# Case", name)
+        if name == "fields":
+            for kind in ("native", "compose", "web"):
+                inspect(kind)
+        elif name == "timing":
+            launch("native")
+            for n in range(50):
+                print("# Focus password, then", "button" if n % 2 else "ordinary field", n + 1)
+                trace()
+                trace()
+            print("# Focus ordinary field and count keyboard restarts.")
+            trace()
+            shell("input", "-d", DISPLAY, "text", "abcdefghij")
+            trace()
+        elif name == "forms":
+            launch("blank")
+            for number, kind, signup in form_cases():
+                launch(kind, signup=signup, form=number)
+                print("# Move focus, count masked ordinary fields after 1 s, reveal, hide and recount.")
+        elif name == "revealed":
+            for kind in ("native", "compose", "web"):
+                for animated in (False, True):
+                    inspect(kind, True, animated)
+            print("# Serve the packaged HTML on loopback. Skip absent or unready browsers.")
+            adb("reverse", "tcp:0", "tcp:<host-port>")
+            shell("cmd", "package", "query-activities", "--brief", "--components",
+                  "-a", "android.intent.action.VIEW", "-d", PAGE[1])
+            inspect("browser")
+            for animated in (False, True):
+                inspect("browser", True, animated)
+            adb("reverse", "--remove", "tcp:<guest-port>")
+        elif name == "lists":
+            for kind in ("compose-list", "web-list"):
+                launch("blank")
+                trace()
+                launch(kind)
+                print("# Check rows 1–5. Click Next rows 199 times through 996–1000. Count new marks.")
+                trace()
+        elif name == "nested":
+            inspect("nested")
+        elif name == "lock":
+            lock()
+    print("# Stop the fixture, restore the trace tag and remove the panel.")
+    shell("am", "force-stop", PACKAGE)
+    shell("setprop", "log.tag.EmulatteLab", "<previous>")

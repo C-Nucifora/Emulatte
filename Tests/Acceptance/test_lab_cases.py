@@ -4,6 +4,7 @@ from contextlib import contextmanager, ExitStack, nullcontext, redirect_stdout
 import io
 import json
 from pathlib import Path
+import shlex
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -29,6 +30,7 @@ class CasesTest(unittest.TestCase):
         self.status = "ready"
         self.picker = False
         self.commands = []
+        self.invocations = []
         for module in ("lab", "lab_cases", "lab_pin", "lab_timing", "lab_watch"):
             stack.enter_context(patch(module + ".adb", self.adb))
         for module in ("lab_cases", "lab_timing"):
@@ -97,7 +99,8 @@ class CasesTest(unittest.TestCase):
         self.sim.refresh_trees()
         return {}
 
-    def adb(self, args, _, *parts):
+    def adb(self, args, command, *parts):
+        self.invocations.append(["adb", "-s", args.adb, command, *parts])
         self.commands.append(parts)
         if parts[:2] == ("am", "get-current-user"):
             return "0"
@@ -143,6 +146,34 @@ class CasesTest(unittest.TestCase):
                 self.status = "blocked"
             return f'Broadcast completed: result=0, data="{self.status}"'
         return ""
+
+    def preview(self, *options):
+        output = io.StringIO()
+        with patch("lab.connect", side_effect=AssertionError), \
+                patch("subprocess.Popen", side_effect=AssertionError), redirect_stdout(output):
+            lab.main(["--adb", "test", "cases", *options, "--dry-run"])
+        self.assertFalse(self.invocations)
+        return output.getvalue()
+
+    def test_preview_needs_no_device_and_includes_pin_cleanup(self):
+        preview = self.preview()
+        for case in lab_cases.CASES:
+            self.assertIn("# Case " + case, preview)
+        for text in ("reverse --remove", "shell -T", "locksettings set-pin", "trap cleanup",
+                     "locksettings clear", "wm dismiss-keyguard", "disallow_listener"):
+            self.assertIn(text, preview)
+        self.assertNotIn("locksettings set-pin", self.preview("fields"))
+
+    def test_preview_matches_simulated_commands(self):
+        for case in ("fields", "nested", "timing", "forms", "lists"):
+            self.invocations.clear()
+            plan = self.preview(case)
+            self.run_cases(case)
+            panel = next(cmd[cmd.index("--display") + 1] for cmd in self.invocations
+                         if "--display" in cmd)
+            plan = plan.replace("<panel>", panel).replace("<previous>", "INFO")
+            self.assertEqual([shlex.split(row) for row in plan.splitlines()
+                              if row.startswith("adb ")], self.invocations)
 
     def test_fields_nested_reconnect_and_typing(self):
         for case in ("fields", "nested", "timing"):

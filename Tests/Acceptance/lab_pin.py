@@ -48,6 +48,17 @@ def temporary_pin(args):
             require(status == 0, "Could not confirm PIN cleanup. Discard this instance.")
 
 
+def broadcast(run, op, number=0):
+    return ("am", "broadcast", "--receiver-foreground", "-p", PACKAGE,
+            "-a", PACKAGE + ".STEP", "--es", "run", run,
+            "--es", "op", op, "--ei", "number", str(number))
+
+
+def start_worker(run):
+    return ("am", "start", "-W", "--display", "0", "-n",
+            PACKAGE + "/.FileActivity", "--es", "run", run)
+
+
 class Worker:
     def __init__(self, guest, args):
         self.guest, self.args = guest, args
@@ -57,9 +68,7 @@ class Worker:
         return adb(self.args, "shell", *command)
 
     def step(self, op, number=0):
-        reply = self.shell("am", "broadcast", "--receiver-foreground", "-p", PACKAGE,
-                           "-a", PACKAGE + ".STEP", "--es", "run", self.run,
-                           "--es", "op", op, "--ei", "number", str(number))
+        reply = self.shell(*broadcast(self.run, op, number))
         match = re.search(r'data="([a-z-]+)"', reply)
         require(match, "No reply from the lab file worker")
         return match[1]
@@ -137,7 +146,6 @@ def pin_case(cases):
             driver.wait(lambda: guest.call("notifications.status")["allowed"],
                         "Android did not grant notification access")
         cases.launch("large")
-        launch = driver.shell("am", "start", "-W", "--display", "0", "-n",
-                              PACKAGE + "/.FileActivity", "--es", "run", driver.run)
+        launch = driver.shell(*start_worker(driver.run))
         require("Status: ok" in launch, "Could not start the file worker")
         check_lock(stack, guest, args, cases.emit, driver)

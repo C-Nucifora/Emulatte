@@ -96,6 +96,26 @@ def browser_page(args):
             adb(args, "reverse", "--remove", "tcp:" + port)
 
 
+def launch_command(display, kind, revealed=False, animated=False, signup=False, form=0, page=None):
+    command = ["shell", "am", "start", "-W", "--display", str(display),
+               "-f", "0x10008000"]
+    if kind == "browser":
+        browser, url = page
+        flags = f"form-{revealed}-{animated}-{signup}-{form}".lower()
+        command += ["-a", "android.intent.action.VIEW", "-p", browser, "-d", url + "#" + flags]
+    else:
+        command += ["-n", PACKAGE + "/.LabActivity", "--es", "case", kind,
+                    "--ez", "revealed", str(revealed).lower(), "--ez", "animated",
+                    str(animated).lower(), "--ez", "signup", str(signup).lower(),
+                    "--ei", "form", str(form)]
+    return command
+
+
+def form_cases():
+    for number in range(1, 51):
+        yield number, ("native", "compose", "web")[(number - 1) % 3], number > 25
+
+
 class Cases:
     def __init__(self, lab, args, emit):
         self.lab, self.args, self.emit = lab, args, emit
@@ -136,18 +156,11 @@ class Cases:
 
     def launch(self, kind, revealed=False, animated=False, signup=False, form=0):
         self.context = dict(fixture=kind, revealed=revealed, animated=animated, form=form)
-        command = ["shell", "am", "start", "-W", "--display", str(self.args.display),
-                   "-f", "0x10008000"]
         if kind == "browser":
-            browser, url, loaded = self.browser
+            loaded = self.browser[2]
             loaded.clear()
-            flags = f"form-{revealed}-{animated}-{signup}-{form}".lower()
-            command += ["-a", "android.intent.action.VIEW", "-p", browser, "-d", url + "#" + flags]
-        else:
-            command += ["-n", PACKAGE + "/.LabActivity", "--es", "case", kind,
-                        "--ez", "revealed", str(revealed).lower(), "--ez", "animated",
-                        str(animated).lower(), "--ez", "signup", str(signup).lower(),
-                        "--ei", "form", str(form)]
+        command = launch_command(self.args.display, kind, revealed, animated, signup, form,
+                                 self.browser[:2] if kind == "browser" else None)
         output = adb(self.args, *command)
         require("Status: ok" in output, f"Could not start {kind} on the test display")
         if kind == "browser" and not loaded.wait(self.args.timeout):
@@ -212,9 +225,7 @@ class Cases:
     def forms(self):
         self.launch("blank")
         with self.live() as watch:
-            for number in range(1, 51):
-                kind = ("native", "compose", "web")[(number - 1) % 3]
-                signup = number > 25
+            for number, kind, signup in form_cases():
                 self.launch(kind, signup=signup, form=number)
                 password, *ordinary = self.form(watch, 3 if signup else 2, f"Lab {kind} {number}")
                 watch.command(dict(measure="form", password=password, next=ordinary[0],

@@ -123,7 +123,7 @@ def accessibility_option(parser):
 
 def parse_args(argv):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--runtime", required=True, type=Path)
+    parser.add_argument("--runtime", type=Path)
     parser.add_argument("--timeout", type=float, default=10)
     parser.add_argument("--adb", metavar="SERIAL")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -150,6 +150,8 @@ def parse_args(argv):
         else:
             watch.set_defaults(once=False, interactive=True)
     cases = commands.add_parser("cases", help="run the installed Emulatte test fixtures")
+    cases.add_argument("--dry-run", action="store_true",
+                       help="print the steps and adb commands without contacting an engine or device")
     cases.add_argument("case", choices=("all", *CASES), nargs="?", default="all")
     accessibility_option(cases)
     cases.add_argument("--allow-temporary-pin", action="store_true",
@@ -163,6 +165,8 @@ def parse_args(argv):
     log = commands.add_parser("log")
     log.add_argument("--check", choices=("completed", "interrupted"))
     args = parser.parse_args(argv)
+    if not args.runtime and not getattr(args, "dry_run", False):
+        parser.error("Specify --runtime for a live session")
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         parser.error("Use a positive finite timeout")
     return args
@@ -170,6 +174,9 @@ def parse_args(argv):
 
 def main(argv=None):
     args = parse_args(argv)
+    if getattr(args, "dry_run", False):
+        from lab_plan import preview
+        return preview(args)
     with ExitStack() as stack:
         lab = Lab(stack, args)
         if args.command == "cases":
