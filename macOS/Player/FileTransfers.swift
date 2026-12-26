@@ -210,6 +210,7 @@ final class FileTransfers: NSObject, ObservableObject, NSOpenSavePanelDelegate {
       return nil
     }
     status = "Saving “\(url.lastPathComponent)”…"
+    PlayerData.current.protect(url)
     chosen = url
     return url
   }
