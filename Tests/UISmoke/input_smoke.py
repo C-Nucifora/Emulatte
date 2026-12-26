@@ -200,6 +200,31 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     finally:
         post("release", 56)
     expect("Shift after Redo", "key 42 0")
+    # Start with keyboard focus in Android. Keep the same input cursor through
+    # placement so any stray key, scroll, touch or text fails the next click.
+    tool("command", plum, "Game", "Place Game Controls…")
+    wait("Editing on Plum", lambda: {"Tap", "Combo step 1"} <= set(json.loads(tool("buttons", plum))))
+    move(center)
+    pointer("scroll", center)
+    pointer("down", center)
+    pointer("up", center)
+    obs.delivered_tap(driver, plum, 0)  # Bound A
+    obs.delivered_tap(driver, plum, 1)  # Unbound S
+    obs.delivered_tap(driver, plum, 48)  # Tab selects the next handle.
+    obs.delivered_tap(driver, plum, 124)  # Right arrow
+    wait("Placement changed the draft",
+         lambda: obs.command_state(tool, plum, "Edit", "Undo") == "enabled off")
+    obs.delivered_tap(driver, plum, 6, "command")
+    wait("Placement undo restored the draft",
+         lambda: obs.command_state(tool, plum, "Edit", "Redo") == "enabled off")
+    obs.delivered_tap(driver, plum, 53)  # Escape
+    wait("Placement closed", lambda: display_focus("Plum")
+         and "Combo step 1" not in json.loads(tool("buttons", plum)))
+    obs.delivered_tap(driver, plum, 0)
+    wait("Placement did not grant typing focus", lambda: prompt in texts("Plum"))
+    click(point(0.27, 0.31))
+    tap(0)
+    expect("Mapping resumed after placement", f"{lift} 2:8192:24575", lift)
     post("press", 1)
     try:
         post("press", 2)

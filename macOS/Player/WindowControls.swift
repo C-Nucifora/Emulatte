@@ -27,6 +27,14 @@ final class WindowControls {
   private var events: ControlsEvents?
   private var editor: ControlsEditorWindow?
   var editorIsFrontmost: Bool { editor != nil && NSApp.keyWindow is ControlsProfileWindow }
+  var placement: ControlsPlacementView? { editor?.placement }
+  var mode: GameInputMode { placement == nil ? .play : .place }
+  var canPlace: Bool {
+    editor?.canPlace ?? (opening == nil && session?.profile.hasPositions == true)
+  }
+  var placementChanged: (() -> Void)?
+  func alignPlacement() { editor?.alignPlacement() }
+
   private var contacts: [Int: TouchContact] = [:]
   /// Gets a problem with the saved profile. The app still opens.
   var onError: ((any Error) -> Void)?
@@ -79,7 +87,8 @@ final class WindowControls {
     // The monitor sees keys before InputView can ask for a click.
     events.isAllowed = { [weak self] in
       // Mouse-look and bound clicks must leave the pointer free for recording.
-      self?.input.isFocusedForTyping == true && self?.editor?.recording == nil
+      guard let self else { return false }
+      return mode.acceptsMapping(focused: input.isFocusedForTyping, recording: editor?.recording != nil)
     }
     // While an Android text editor has input, the keyboard types. See `KeyOrder`.
     events.typing = { [weak input] in
@@ -106,7 +115,7 @@ final class WindowControls {
   }
 
   /// Whether the Game menu's Shake can play.
-  var canShake: Bool { engineHasMotion && session?.isEnabled == true }
+  var canShake: Bool { mode == .play && engineHasMotion && session?.isEnabled == true }
 
   /// One default shake, whether or not the profile has a shake control.
   func shake() {
@@ -141,13 +150,17 @@ final class WindowControls {
   /// Lifts every finger and frees the pointer. The backtick key may have
   /// switched the mapping since the last call, so this also saves that.
   func focusLost() {
+    placement?.endDrag()
     session?.focusLost()
     remember()
   }
 
   /// The editor needs the size of the display, never its pixels.
-  func edit() {
-    if let editor { return editor.show() }
+  func edit(overGame: Bool = false) {
+    if let editor {
+      if overGame { editor.place() } else { editor.show() }
+      return
+    }
     guard let files, opening == nil else { return }
     session?.focusLost()
     let size = input.sourceSize
@@ -161,19 +174,21 @@ final class WindowControls {
       let editor = ControlsEditorWindow(
         document: document, input: self.input,
         displaySize: self.input.sourceSize == .zero ? size : self.input.sourceSize
-      ) { [weak self] profile in self?.saved(profile) }
+      ) { [weak self] profile, placing in self?.saved(profile, placing: placing) }
+      editor.placementChanged = { [weak self] in self?.placementChanged?() }
       editor.onClose = { [weak self] in self?.editor = nil }
       self.editor = editor
-      editor.show()
+      if overGame { editor.place() } else { editor.show() }
     }
   }
 
-  private func saved(_ profile: ControlProfile) {
+  private func saved(_ profile: ControlProfile, placing: Bool) {
     guard let session else { return }
     // The editor validated it before saving.
     try? session.load(profile)
-    // As with the earlier editor, saving controls switches them on.
-    if hasControls { session.setEnabled(true) }
+    // The standalone editor enables the saved profile. Placement keeps
+    // the choice the player made before entering it.
+    if hasControls && !placing { session.setEnabled(true) }
     watchEvents()
     remember()
   }

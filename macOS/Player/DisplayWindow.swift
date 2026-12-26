@@ -2,6 +2,7 @@ import AccessibilityBridge
 import AppKit
 import EngineClient
 import FrameDisplay
+import GameControls
 import OSLog
 import PlayerCore
 import PlayerInput
@@ -53,7 +54,13 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
   var canEditGameControls: Bool {
     launched && !closing && !paused && input.sourceSize != .zero
   }
-  var canToggleGameControls: Bool { canEditGameControls && controls.hasControls }
+  var canPlaceGameControls: Bool {
+    launched && !closing && !paused && !streamFailing && input.pictureSize != .zero
+      && window.attachedSheet == nil && controls.canPlace
+  }
+  var canToggleGameControls: Bool {
+    canEditGameControls && controls.mode == .play && controls.hasControls
+  }
   var canShake: Bool { canEditGameControls && controls.canShake }
   var showsMetrics: Bool { status.showsRates }
   var hasCaptureSource: Bool { frames.captureSource != nil }
@@ -132,6 +139,16 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     window.delegate = self
     window.tabbingMode = .disallowed
     window.center()
+    controls.placementChanged = { [weak self] in
+      guard let self, !closing else { return }
+      accessibilityWatch?.setPaused(paused || controls.mode == .place)
+      updateMessage()
+      focusContent()
+    }
+    input.postsFrameChangedNotifications = true
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(alignControls(_:)), name: NSView.frameDidChangeNotification,
+      object: input)
     controls.onError = { [weak self] in self?.showError($0, title: "Cannot load game controls") }
     frames.frame = input.bounds
     frames.autoresizingMask = [.width, .height]
@@ -193,7 +210,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     accessibilityWatch = AccessibilityWatch(
       guest: guest, session: session, display: display, input: input
     ) { [weak self] in self?.currentDisplay }
-    accessibilityWatch?.setPaused(paused)
+    accessibilityWatch?.setPaused(paused || controls.mode == .place)
   }
 
   func show() {
@@ -277,7 +294,17 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     status.engineHasStats = features.contains(EngineStats.feature)
   }
 
-  private func focusContent() { window.makeFirstResponder(input) }
+  @objc private func alignControls(_ notification: Notification) { controls.alignPlacement() }
+
+  private func focusContent() {
+    if let placement = controls.placement {
+      window.makeFirstResponder(placement)
+    } else {
+      window.makeFirstResponder(input)
+    }
+  }
+
+  func placeGameControls() { if canPlaceGameControls { controls.edit(overGame: true) } }
 
   func editGameControls() { if canEditGameControls { controls.edit() } }
   func toggleGameControls() { if canToggleGameControls { controls.toggle() } }
@@ -393,7 +420,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
               self?.watchAccessibility(guest, display: display.id)
             }
             self?.drops.attach(guest: guest, package: app.package, display: display.id) {
-              [weak self] in self?.canReopen == true
+              [weak self] in self?.canReopen == true && self?.controls.mode == .play
             }
             self?.updateMessage()
             self?.resize()
@@ -544,7 +571,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     paused = value
     captures.setPaused(value)
     status.isPaused = value
-    accessibilityWatch?.setPaused(value)
+    accessibilityWatch?.setPaused(value || controls.mode == .place)
     if value { drops.cancel() }
     updateMessage()
     if !value, currentDisplay != nil { resize() }
@@ -556,7 +583,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     let ready = input.sourceSize != .zero
     // TouchMapping rejects clicks without coordinates. Keep the keyboard,
     // composition and controller active while the next picture arrives.
-    input.isInputEnabled = active
+    input.isInputEnabled = controls.mode.acceptsInput(active: active)
     let previous = inputWait.deadline
     if let gap = inputWait.update(
       visible: visible, active: active, inputReady: ready, cause: cause, key: window.isKeyWindow,
@@ -666,6 +693,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
       input.releaseInput()
       setSourceSize(.zero)
       input.pictureSize = .zero
+      controls.alignPlacement()
       frames.releaseLayout()
       window.guestPixels = .zero
       hasFrame = false
@@ -687,6 +715,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     guard !closing else { return }
     setSourceSize(CGSize(width: width, height: height))
     input.pictureSize = input.sourceSize
+    controls.alignPlacement()
     window.guestPixels = input.sourceSize
     hasFrame = true
     updateMessage()
