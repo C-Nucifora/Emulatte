@@ -190,7 +190,7 @@
     "previous-vbmeta": {"status": "updates", "type": "sha256"},
     "attempts": {"status": "updates", "type": "unsigned"},
     "started": {"status": "guarded", "values": ["yes", "no"]},
-    "leftover": {"status": "locked", "type": "folder"},
+    "leftover": {"status": "locked", "type": "folder", "forms": ["disks-<n>", ".disks-<n>.new"], "optional": true},
     "held": {"status": "locked", "values": ["yes"]}
   }
 }

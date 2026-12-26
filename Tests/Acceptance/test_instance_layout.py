@@ -1368,6 +1368,53 @@ class InstanceLayoutTests(InstanceChanges, unittest.TestCase):
         self.assertEqual(sorted(path.name for path in self.instance.iterdir()),
                          ["disks-1", "disks-4", instances.MANIFEST, "vm.lock"])
 
+    # The storage author's finding on round 5
+    def test_a_leftover_folder_is_named_as_it_is_there(self):
+        self.start(self.images(1001))
+        # An update that was cut off when its folder was on record and empty.
+        with patch.object(instances, "issue", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            instances.update(self.instance, self.images(1002), self.key, "second")
+        hidden, shown = self.instance / ".disks-2.new", self.instance / "disks-2"
+        self.assertTrue(hidden.is_dir() and not shown.exists())
+        self.assertEqual(self.state()["state"], "confirmed", "empty, it is in nobody's way")
+        # With a ticket that is not the manifest's, it is nothing that may go.
+        (hidden / "ticket").write_text("0" * 32 + "\n")
+        named = lambda name: dict(state="damaged", reason="leftover-disks", leftover=name)
+        self.assertEqual(self.state(), named(".disks-2.new"), "only the folder that is there is named")
+        before = self.files(self.instance)
+        self.assertEqual(self.update(self.images(1003))[::2], (81, "error: instance: leftover: simulated"))
+        self.assertEqual(self.files(self.instance), before)
+        # Both are there: the one under the name that a person knows comes first.
+        shown.mkdir(mode=0o700)
+        (shown / "userdata.img").write_bytes(b"somebody's")
+        self.assertEqual(self.state(), named("disks-2"))
+        shown.rename(self.root / "looked-at")
+        self.assertEqual(self.state(), named(".disks-2.new"), "and the other one after it")
+        # Something under the name that is no folder, and a folder that nobody can open.
+        hidden.rename(self.root / "aside")
+        hidden.write_bytes(b"no folder")
+        self.assertEqual(self.state(), named(".disks-2.new"))
+        hidden.unlink()
+        (self.root / "aside").rename(hidden)
+        hidden.chmod(0)
+        try:
+            self.assertEqual(self.state(), named(".disks-2.new"))
+        finally:
+            hidden.chmod(0o700)
+        # It goes between the finding and the answer. Then no name is said.
+        find = instances.leftover
+
+        def then_gone(*arguments):
+            name = find(*arguments)
+            hidden.rename(self.root / "gone")
+            return name
+
+        with patch.object(instances, "leftover", then_gone):
+            self.assertEqual(instances.state_line(self.instance), "state=damaged reason=leftover-disks")
+        self.assertEqual(self.state()["state"], "confirmed")
+        self.assertEqual(self.update(self.images(1002))[0], 0)
+        self.assertEqual(self.state()["current"], "3")
+
     def test_states_that_never_start(self):
         (self.instance / "disks.manifest").write_text("old")
         self.assertEqual(self.state(), dict(state="old-layout"))

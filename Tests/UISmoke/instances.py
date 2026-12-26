@@ -378,8 +378,9 @@ def read(instance, *, confirming=None, taking=False):
 
 
 def look(instance, *, confirming=None, taking=False):
-    """What `read` gives, and what `state` adds to the reason: the number of a folder that
-    is left over, or the numbers of the releases whose folders are not the ones on record."""
+    """What `read` gives, and what `state` adds to the reason: the name of a folder that is
+    left over, if it is there to be seen, or the numbers of the releases whose folders are
+    not the ones on record."""
     instance = opened(instance)
     if (instance / "disks.manifest").exists() or (instance / "userdata.img").exists():
         return "old-layout", None, None, None
@@ -441,7 +442,8 @@ def look(instance, *, confirming=None, taking=False):
     if not taking:
         left = leftover(instance, manifest)
         if left is not None:
-            return "damaged", None, "leftover-disks", left
+            # The name is for a person to look for, so it has to be there now.
+            return "damaged", None, "leftover-disks", left if seen(instance, left) else None
     if current is None:
         return "none", manifest, None, None
     return ("pending" if previous else "confirmed"), manifest, None, None
@@ -451,7 +453,8 @@ def marked(instance, number):
     """Whether Android may have run from `disks-<number>`. Every doubt says yes."""
     try:
         folder = disks(instance, number).opened()
-    except FileNotFoundError:
+    except (FileNotFoundError, PermissionError):
+        # A folder that nobody can open is said to be left over.
         return False
     except OSError:
         return True
@@ -461,6 +464,15 @@ def marked(instance, number):
         return False
     except OSError:
         pass
+    return True
+
+
+def seen(instance, name):
+    """Whether something has `name` in the instance at this moment."""
+    try:
+        (instance / name).lstat()
+    except OSError:
+        return False
     return True
 
 
@@ -552,7 +564,9 @@ def permit(instance, manifest, number, name):
     except FileNotFoundError:
         return "gone", None
     except OSError as error:
-        if error.errno in (errno.ELOOP, errno.ENOTDIR):
+        # Something else has the name, or a folder that nobody can open: whatever is in
+        # it, nothing here shows that it may go.
+        if error.errno in (errno.ELOOP, errno.ENOTDIR, errno.EACCES):
             return "other", None
         raise
     making = number in manifest.get("making", [])
@@ -584,15 +598,17 @@ def names_of(manifest, number):
 
 
 def leftover(instance, manifest):
-    """The number of a folder that the manifest gives up and that is still there with
-    something in it, without the evidence that lets it go."""
+    """A folder that the manifest gives up and that is still there with something in it,
+    without the evidence that lets it go: the name under which it was found. If more than
+    one stands in the way, this is the first, by the order of the manifest's numbers and
+    with `disks-<n>` before the name that a folder has while it is made."""
     for number in given_up(manifest):
         for name in names_of(manifest, number):
             kind, folder = permit(instance, manifest, number, name)
             # An engine that makes the folder at this moment puts its ticket there
             # between the two looks, so the first is not the last word.
             if kind == "other" or kind == "denied" and folder.iterdir() and permit(instance, manifest, number, name)[0] in ("denied", "other"):
-                return number
+                return name
     return None
 
 
@@ -695,9 +711,9 @@ def describe(instance):
         return "state=none clone=" + clone
     if manifest is None:
         line = "state=" + kind + (" reason=" + reason if reason else "")
-        if reason == "leftover-disks":
-            # Which folder it is, so that an app can show the person.
-            line += " leftover=disks-%d" % detail
+        if reason == "leftover-disks" and detail is not None:
+            # Which folder it is, as it is named there, so that an app can show the person.
+            line += " leftover=" + detail
         if reason == "replaced-disks":
             # The releases as the manifest names them: whoever asks twice sees a change.
             line += "".join(" %s=%d" % (name, number) for name, number in zip(("current", "previous"), detail) if number)
@@ -1186,7 +1202,7 @@ def gate(instance, number):
         if kind == "gone":
             continue
         if kind == "other":
-            return "%s is no folder" % name
+            return "%s is no folder that can be opened" % name
         if kind == "denied":
             try:
                 (instance / name).rmdir(stays)

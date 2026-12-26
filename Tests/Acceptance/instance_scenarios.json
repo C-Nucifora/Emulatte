@@ -407,5 +407,26 @@
       ["folders a", "1"],
       ["data a 1", "again"]
     ]
+  },
+  {
+    "name": "a folder that is left under the name it is made with is named as it is there",
+    "steps": [
+      ["start a r1 one", "ok 1"],
+      ["stop", "ok"],
+      [{"cut": "update a r2", "when": [["has a/.disks-2.new/ticket", "yes"], ["lacks a/disks-2", "yes"]]}, "cut"],
+      ["state a", "state=confirmed current=1"],
+      ["copy a b", "ok"],
+      ["move a/.disks-2.new spare", "ok"],
+      ["move b/.disks-2.new a/.disks-2.new", "ok"],
+      ["state a", "state=damaged reason=leftover-disks leftover=.disks-2.new"],
+      ["start a r1 x", "unchanged refused leftover"],
+      ["update a r2", "unchanged refused leftover"],
+      ["has a/.disks-2.new/ticket", "yes"],
+      ["move a/.disks-2.new looked-at", "ok"],
+      ["state a", "state=confirmed current=1"],
+      ["update a r2", "ok"],
+      ["state a", "state=pending attempts=0 started=no current=3 previous=1"],
+      ["folders a", "1 3"]
+    ]
   }
 ]

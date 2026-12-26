@@ -585,8 +585,9 @@ class EngineTests(unittest.TestCase):
                 self.assertEqual(keys, dict(self.entries("state")).keys())
                 values = re.findall(r'state=([a-z-]+)', state)
                 if "locked" in self.stages:
-                    # One line for a word alone, one that names a folder, one with the releases.
-                    self.assertEqual(values.count("damaged"), 3)
+                    # One line for a word alone, two for a folder that is left over, with its
+                    # name and without, and one with the releases.
+                    self.assertEqual(values.count("damaged"), 4)
                     values = [value for at, value in enumerate(values) if value != "damaged" or at == values.index("damaged")]
                 expected = CONTRACT["state"]["state"]["values"]
                 if "updates" in self.stages:
@@ -609,7 +610,14 @@ class EngineTests(unittest.TestCase):
                 if "locked" in self.stages:
                     # These two say more than a word: which folder, and which releases.
                     reasons += re.findall(r'reason=([a-z-]+)', state)
-                    self.assertIn('"state=damaged reason=leftover-disks leftover=disks-{number}{held}"', state)
+                    # The folder is named as the engine saw it there, or not at all.
+                    self.assertIn('"state=damaged reason=leftover-disks leftover={name}{held}"', state)
+                    self.assertIn('Look::Leftover(None) => return Ok(format!("state=damaged reason=leftover-disks{held}"))', state)
+                    self.assertIn("let seen = matches!(instance.found(&name), Ok(Some(_))).then_some(name);", source)
+                    forms = [form.replace("<n>", "{number}") for form in CONTRACT["state"]["leftover"]["forms"]]
+                    for form in forms:
+                        self.assertIn(f'format!("{form}")', source)
+                    self.assertTrue(CONTRACT["state"]["leftover"]["optional"])
                     self.assertIn('String::from("state=damaged reason=replaced-disks")', state)
                     self.assertRegex(state, r'write!\(line, " current=\{current\}"\)[^}]*\}?\s*if let Some\(previous\) = previous '
                                             r'\{\s*write!\(line, " previous=\{previous\}"\)')
