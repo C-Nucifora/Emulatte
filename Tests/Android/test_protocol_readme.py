@@ -115,8 +115,7 @@ class OperationTableTests(unittest.TestCase):
         window = CONTRACT["ports"]["5702"]
         for name, access, site in rows:
             op, = code_spans(name)
-            self.assertEqual(access, "Before and after lease" if op in window["before_lease"]
-                             else "Leased" if op in window["operations"] else "No", op)
+            self.assertEqual(access, "Leased" if op in window["operations"] else "No", op)
             self.assertTrue(site, op)
 
     def test_optional_virtual_windows(self):

@@ -69,6 +69,7 @@ final class VsockServer implements Runnable {
 
     private void accept(FileDescriptor listener) throws ErrnoException, IOException {
         FileDescriptor accepted = Os.accept(listener, (InetSocketAddress) null);
+        long started = SystemClock.elapsedRealtime();
         ParcelFileDescriptor socket;
         try {
             socket = ParcelFileDescriptor.dup(accepted);
@@ -82,37 +83,76 @@ final class VsockServer implements Runnable {
             socket.close();
             return;
         }
-        new Thread(() -> serve(socket), "vsock-connection").start();
+        new Thread(() -> serve(socket, started), "vsock-connection").start();
     }
 
-    private void serve(ParcelFileDescriptor socket) {
+    private void serve(ParcelFileDescriptor socket, long started) {
         try (socket) {
             FileInputStream in = new FileInputStream(socket.getFileDescriptor());
             OutputStream out = new FileOutputStream(socket.getFileDescriptor());
             JSONObject reply = new JSONObject().put("v", RequestHandler.VERSION);
-            boolean ok = false;
+            WindowRequest first = mPort == GuestAccess.WINDOW_PORT
+                    ? new WindowRequest(in, SystemClock::elapsedRealtime,
+                            millis -> timeout(socket, millis), started) : null;
+            boolean responding = false;
             try {
-                GuestAccess access = GuestAccess.read(mPort, in);
-                if (mHandler.handle(access, in, out, reply)) {
+                GuestAccess access = GuestAccess.read(mPort, first == null ? in : first);
+                try (Displays displays = mHandler.displays(access)) {
+                    mHandler.monitor(displays, () -> disconnect(socket));
+                    String frame = Wire.readRequest(first == null ? in : first);
+                    if (first != null) {
+                        first.finish();
+                    }
+                    if (mHandler.handle(access, displays, frame, in, out, reply)) {
+                        return;
+                    }
+                    if (displays.active()) {
+                        responding = true;
+                        Wire.writeReply(out, reply.put("ok", true).toString());
+                    }
                     return;
                 }
-                ok = true;
+            } catch (java.net.SocketTimeoutException e) {
+                // No complete first request. Do not wait again to drain it.
+                return;
             } catch (RequestException e) {
                 reply.put("error", e.getMessage());
                 if (e.getCode() != null) {
                     reply.put("code", e.getCode());
                 }
             } catch (Throwable t) {
+                if (responding) {
+                    return;
+                }
                 // Exceptions can contain paths, clipboard text or notification content.
                 Log.e(TAG, "request failed: " + t.getClass().getSimpleName());
                 reply.put("error", "Android could not complete the request.");
             }
-            Wire.writeReply(out, reply.put("ok", ok).toString());
-            if (!ok) {
-                drain(socket, in);
+            Wire.writeReply(out, reply.put("ok", false).toString());
+            try {
+                drain(socket, first == null ? in : first);
+            } catch (java.net.SocketTimeoutException ignored) {
+                // A window gets only the unspent part of the first request deadline.
             }
         } catch (Throwable t) {
             Log.w(TAG, "connection failed: " + t.getClass().getSimpleName());
+        }
+    }
+
+    private static void timeout(ParcelFileDescriptor socket, long millis) throws IOException {
+        try {
+            Os.setsockoptTimeval(socket.getFileDescriptor(), OsConstants.SOL_SOCKET,
+                    OsConstants.SO_RCVTIMEO, StructTimeval.fromMillis(millis));
+        } catch (ErrnoException e) {
+            throw e.rethrowAsIOException();
+        }
+    }
+
+    private static void disconnect(ParcelFileDescriptor socket) {
+        try {
+            Os.shutdown(socket.getFileDescriptor(), OsConstants.SHUT_RDWR);
+        } catch (ErrnoException | RuntimeException ignored) {
+            // The peer may have closed at the same time.
         }
     }
 
@@ -122,9 +162,8 @@ final class VsockServer implements Runnable {
      * quiet.
      */
     private static void drain(ParcelFileDescriptor socket, InputStream in)
-            throws ErrnoException, IOException {
-        Os.setsockoptTimeval(socket.getFileDescriptor(), OsConstants.SOL_SOCKET,
-                OsConstants.SO_RCVTIMEO, StructTimeval.fromMillis(DRAIN_IDLE_MS));
+            throws IOException {
+        timeout(socket, DRAIN_IDLE_MS);
         byte[] discarded = new byte[1 << 16];
         // FileInputStream returns 0, not an exception, when the receive timeout expires.
         while (in.read(discarded) > 0) {
