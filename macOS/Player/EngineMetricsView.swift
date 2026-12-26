@@ -7,6 +7,7 @@ struct EngineMetricsView: View {
   let pid: pid_t
   let session: RuntimeManager
   @State private var stats: EngineStats?
+  @State private var statsFailure: String?
   @State private var expanded = false
   @State private var windowVisible = false
   @State private var inView = true
@@ -31,6 +32,7 @@ struct EngineMetricsView: View {
             }
             Text("100% CPU equals one Mac core.").font(.caption).foregroundStyle(.secondary)
             if let stats { EngineCounters(stats: stats) }
+            if let statsFailure { Text(statsFailure).foregroundStyle(.secondary) }
           } else {
             Text("Measuring…").foregroundStyle(.secondary)
           }
@@ -44,17 +46,24 @@ struct EngineMetricsView: View {
         }
         .task(id: activePID) {
           stats = nil
+          statsFailure = nil
           guard let activePID else { return }
           while !Task.isCancelled, self.activePID == activePID {
             do {
               let next = try await session.engineStats()
               try Task.checkCancellation()
               stats = next
-              try await Task.sleep(for: .seconds(1))
+              statsFailure = nil
+            } catch EngineError.replyTooLarge {
+              guard !Task.isCancelled else { return }
+              statsFailure = EngineError.replyTooLarge.localizedDescription
+            } catch EngineError.protocolViolation {
+              guard !Task.isCancelled else { return }
+              statsFailure = "Emulatte couldn’t read the latest Android statistics."
             } catch {
-              if !Task.isCancelled { stats = nil }
               return
             }
+            try? await Task.sleep(for: .seconds(1))
           }
         }
       }

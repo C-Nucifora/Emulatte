@@ -24,6 +24,8 @@ final class WindowStatus {
   /// The meter was just started, so its first sample would cover no time.
   private var isMeasuring = false
   private var published = PublishedRate()
+  private var lastRate: Double?
+  private var statsFailure = false
   private var task: Task<Void, Never>?
   private var isStopped = false
 
@@ -92,6 +94,8 @@ final class WindowStatus {
     }
     task?.cancel()
     task = nil
+    lastRate = nil
+    statsFailure = false
     guard schedule.ticks else {
       if window.subtitle != schedule.idleText { window.subtitle = schedule.idleText }
       return
@@ -121,7 +125,7 @@ final class WindowStatus {
     // The answer can arrive after the line was switched off or replaced.
     guard !Task.isCancelled else { return }
     line.recordingSeconds = recordingSince.map { CACurrentMediaTime() - $0 }
-    let text = line.text
+    let text = statsFailure ? line.text + "  " + EngineError.replyTooLarge.localizedDescription : line.text
     if window.subtitle != text { window.subtitle = text }
   }
 
@@ -137,11 +141,17 @@ final class WindowStatus {
       // A previous task can finish after the window has already resumed.
       // Its count must not seed the fresh meter.
       guard !Task.isCancelled, engineHasStats else { return nil }
+      statsFailure = false
       guard let count = stats.displays[display]?.published else {
         published.reset()
         return nil
       }
-      return published.rate(count: count, at: CACurrentMediaTime())
+      lastRate = published.rate(count: count, at: CACurrentMediaTime())
+      return lastRate
+    } catch EngineError.replyTooLarge {
+      guard !Task.isCancelled else { return nil }
+      statsFailure = true
+      return lastRate
     } catch EngineError.rejected {
       guard !Task.isCancelled else { return nil }
       engineHasStats = false

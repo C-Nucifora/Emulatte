@@ -120,6 +120,16 @@ struct EngineQueryTests {
     }
   }
 
+  @Test func statsCountsAndKeyBytes() throws {
+    let required = "disk.flushes=1 disk.flush_us=2 disk.syncs=3 net.tcp=4 net.udp=5"
+    let full = required + (0..<(16_384 - 5)).map { " mmio.x\($0)=1" }.joined()
+    #expect(try EngineStats(body: full).mmio.count == 16_384 - 5)
+    #expect(throws: EngineError.replyTooLarge) { try EngineStats(body: full + " extra=1") }
+    let key = String(repeating: "é", count: 128)
+    #expect(try EngineStats(body: required + " " + key + "=1").tcp == 4)
+    #expect(throws: EngineError.replyTooLarge) { try EngineStats(body: required + " " + key + "x=1") }
+  }
+
   @Test func sparseCountersAndFutureFields() throws {
     let stats = try EngineStats(body: """
       mmio.rtc=1 mmio.console2.notify=17 display15.published=8 display15.read=9 display15.skipped=3 \
