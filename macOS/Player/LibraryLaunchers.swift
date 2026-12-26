@@ -160,9 +160,6 @@ extension LibraryModel {
     var step = ledger.record(
       Set(apps.map(\.id)), instance: session.instance?.path, confirming: previous
     )
-    if ledger.needsInventory, let owners = try? InstanceStore().launcherOwners() {
-      ledger.finishRecovery(managed: owners)
-    }
     let saved = previousLedger.canReplace && saveLedger(ledger)
     if !saved { step = .done }
     let deleted = saved ? ledger.deleted(where: Self.isGone) : []
@@ -185,6 +182,10 @@ extension LibraryModel {
         }
       }
       guard !Task.isCancelled, record.id == session.record?.id, session.ready else { return }
+      if saved && ledger.needsInventory {
+        _ = await finishRecovery(ledger)
+        guard !Task.isCancelled, record.id == session.record?.id else { return }
+      }
       if case .remove(let removed, let instance) = step, installing == nil,
         refreshState != .refreshing
       {
@@ -240,15 +241,28 @@ extension LibraryModel {
   }
 
   private static var launcherLedger: SavedRecord<LauncherLedger> {
-    .launcherLedger(ledgerKey)
+    .launcherLedger(ledgerKey, requiresAttached: RuntimeLabels.current.development)
+  }
+
+  private func finishRecovery(_ ledger: LauncherLedger) async -> LauncherLedger? {
+    guard ledger.needsInventory else { return ledger }
+    let settings = session.settings
+    guard let owners = try? await Self.offPool({
+      try settings.launcherOwners(listed: ledger.listedOwners)
+    }), !Task.isCancelled, Self.launcherLedger.value == ledger else { return nil }
+    var updated = ledger
+    updated.finishRecovery(managed: owners, requiresAttached: RuntimeLabels.current.development)
+    guard !updated.needsInventory, saveLedger(updated) else { return nil }
+    return updated
   }
 
   @discardableResult
   private func saveLedger(_ ledger: LauncherLedger) -> Bool {
     guard Self.launcherLedger.canReplace else { return false }
     guard let data = try? SavedRecord<LauncherLedger>.ledgerData(ledger) else {
-      error = LibraryFailure("Couldn’t save the launcher list",
-                             "The list was too large. Emulatte left your launchers in place.")
+      error = LibraryFailure(
+        "Couldn’t save the launcher list",
+        "The launcher list was too large. Emulatte left your launchers in place. In Finder, choose Go > Go to Folder… and enter ~/Applications/Emulatte to review them.")
       return false
     }
     UserDefaults.standard.set(data, forKey: Self.ledgerKey)
@@ -284,7 +298,14 @@ extension LibraryModel {
   func trashLaunchers(
     of folder: URL, isCurrent: @escaping @Sendable () -> Bool = { true }
   ) async throws {
-    guard let ledger = Self.launcherLedger.value, !ledger.needsInventory else { return }
+    let saved = Self.launcherLedger
+    if case .missing = saved { return }
+    guard let original = saved.value, let ledger = await finishRecovery(original),
+      !original.needsInventory || ledger.listedOwners.contains(folder.path)
+    else {
+      throw PlayerError(
+        "The Android instance is in the Trash. Emulatte couldn’t tell which launchers to remove. Review them in ~/Applications/Emulatte.")
+    }
     let (updated, complete) = try await Self.offPool {
       var updated = ledger
       let complete = updated.forget(instance: folder.path) { id in
