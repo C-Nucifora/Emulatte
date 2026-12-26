@@ -321,7 +321,7 @@ final class LibraryModel: ObservableObject {
   func openSystem() {
     do { try showSystem() } catch {
       self.error = LibraryFailure(
-        "Couldn’t open Android System", error.localizedDescription, recovery: .page(.runtime))
+        "Couldn’t open Android System", session.connectionFailure(error), recovery: .page(.runtime))
       bringForward?()
     }
   }

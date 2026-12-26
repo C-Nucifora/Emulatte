@@ -66,7 +66,7 @@ struct AppInfoSheet: View {
         if case GuestAppError.unsupported = error {
           model.appManagement.supported = false
         }
-        failure = error.localizedDescription
+        failure = session.connectionFailure(error)
       }
     }
   }

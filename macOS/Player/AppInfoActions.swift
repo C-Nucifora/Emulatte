@@ -43,7 +43,7 @@ extension LibraryModel {
     case GuestError.locked: recovery = .system
     default: recovery = nil
     }
-    error = LibraryFailure(title, failure.localizedDescription, recovery: recovery)
+    error = LibraryFailure(title, session.connectionFailure(failure), recovery: recovery)
     bringForward?()
   }
 

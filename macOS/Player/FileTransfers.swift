@@ -126,7 +126,7 @@ final class FileTransfers: NSObject, ObservableObject, NSOpenSavePanelDelegate {
         } else {
           fail(
             "Couldn’t confirm the file transfer",
-            "Could not confirm that “\(name)” was saved. \(error.localizedDescription)\(progress) \(check)",
+            "Could not confirm that “\(name)” was saved. \(model.session.connectionFailure(error))\(progress) \(check)",
             model: model, recovery: .system)
         }
         return
@@ -175,7 +175,7 @@ final class FileTransfers: NSObject, ObservableObject, NSOpenSavePanelDelegate {
           chosen.map { "\(reason) Check whether “\($0.lastPathComponent)” was saved on this Mac." }
           ?? "\(reason) Close the Android file picker if it is still open."
       } else {
-        fail("Couldn’t save the file from Android", error.localizedDescription, model: model)
+        fail("Couldn’t save the file from Android", model.session.connectionFailure(error), model: model)
       }
     }
   }

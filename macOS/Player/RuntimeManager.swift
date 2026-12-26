@@ -106,7 +106,8 @@ final class RuntimeManager: NSObject, ObservableObject {
     source: CameraFeed(), trustsSavedChoice: SystemSignatures().isDevelopmentBuild)
   let microphone = MicrophoneSharing(
     access: RuntimeManager.microphoneAccess,
-    requestAccess: { await AVCaptureDevice.requestAccess(for: .audio) })
+    requestAccess: { await AVCaptureDevice.requestAccess(for: .audio) },
+    development: RuntimeLabels.current.development)
   @Published var error: String?
   let location = LocationFeed()
   var onStop: (() -> Void)?
@@ -311,7 +312,7 @@ final class RuntimeManager: NSObject, ObservableObject {
         Task { @MainActor in
           guard let self, self.record?.id == record.id else { return }
           self.error =
-            "Could not close Android display \(lease.index). \(failure.localizedDescription)"
+            "Could not close Android display \(lease.index). \(self.connectionFailure(failure))"
         }
       }
     }
@@ -727,9 +728,9 @@ final class RuntimeManager: NSObject, ObservableObject {
     if settings == setup { settings = next }
   }
 
-  private func connectionFailure(_ error: any Error) -> String {
+  func connectionFailure(_ error: any Error, stopping: Bool = false) -> String {
     plan?.log?.recordConnectionFailure(error)
-    return BootFailure.connection(error, labels: .current)
+    return BootFailure.connection(error, labels: .current, stopping: stopping)
   }
 
   private func connect(_ plan: RuntimePlan, token: UUID) async throws {
@@ -825,8 +826,11 @@ final class RuntimeManager: NSObject, ObservableObject {
         syncClock()
         hostState.connect(session.guest)
         if ownsEngine {
-          microphone.connect { on, answered in
-            control.post(.microphone(on), completion: answered)
+          microphone.connect { [log = plan.log] on, answered in
+            control.post(.microphone(on)) { result in
+              if case .failure(let error) = result { log?.recordConnectionFailure(error) }
+              answered(result)
+            }
           }
           location.attach(control: control, guest: session.guest, instance: instance)
         }
@@ -885,7 +889,7 @@ final class RuntimeManager: NSObject, ObservableObject {
   private func reportSoundFailure(_ failure: Error) {
     guard !reportedOutputFailure else { return }
     reportedOutputFailure = true
-    error = "Couldn’t update Android sound. \(failure.localizedDescription)"
+    error = "Couldn’t update Android sound. \(connectionFailure(failure))"
     onShowLibrary?()
   }
 
@@ -1245,7 +1249,7 @@ final class RuntimeManager: NSObject, ObservableObject {
       } catch {
         guard identifier == token, process.isRunning, !Task.isCancelled else { return }
         self.error =
-          "Android could not confirm shutdown. \(error.localizedDescription) You can wait or force it to stop."
+          "Android could not confirm shutdown. \(connectionFailure(error, stopping: true)) You can wait or force it to stop."
         replyToQuit(false)
         onShowLibrary?()
       }
