@@ -25,18 +25,16 @@ public struct OpenedBundle: Equatable, Sendable {
   /// False once it was moved away, even if a new bundle is in its place.
   public var isStillThere: Bool { OpenedBundle(url) == self }
 
-  enum Removal: Equatable {
-    case folder
-    case items([String])
-  }
-
-  /// What goes to the Trash with this bundle. `owned` are the names in the folder
-  /// that belong to the same launcher. A second bundle among them was not opened,
-  /// so it stays, and so does everything it needs.
-  func removal(owned: [String], all: [String]) -> Removal? {
-    let name = url.lastPathComponent
-    guard owned.contains(name) else { return nil }
-    if all.contains(where: { $0 != name && $0.hasSuffix(".app") }) { return .items([name]) }
-    return Set(owned) == Set(all) ? .folder : .items(owned)
+  /// Moves only this bundle. A duplicate beside it was not opened, so nobody was
+  /// asked about it. False if something changed, and then nothing has moved.
+  ///
+  /// The Finder knows none of our locks, so the checks that can change come last,
+  /// after `belongs` has read the bundle's files.
+  func move(
+    belongs: () throws -> Bool, isCurrent: () -> Bool, trash: (URL) throws -> Void
+  ) throws -> Bool {
+    guard try belongs(), isCurrent(), isStillThere else { return false }
+    try trash(url)
+    return true
   }
 }
