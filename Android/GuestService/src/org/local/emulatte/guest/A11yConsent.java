@@ -7,10 +7,7 @@ import java.util.function.Consumer;
 record A11yConsent(UUID instance, UUID revision, boolean active, boolean revoked) {
     /** What {@link #close} needs from Android. */
     interface Device {
-        /**
-         * Returns false, and changes nothing, if the entry has already gone. Throws if Android
-         * does not store the new list, so nothing is saved.
-         */
+        /** True only when we can confirm that we alone removed the entry. */
         boolean remove();
 
         void save(A11yConsent consent);
@@ -25,6 +22,11 @@ record A11yConsent(UUID instance, UUID revision, boolean active, boolean revoked
             throw new RequestException("Accessibility sharing needs permission.", "revoked");
         }
         return new A11yConsent(instance, revision, true, false);
+    }
+
+    /** The entry can still be absent between accepting a grant and enabling the service. */
+    A11yConsent status(boolean listed, boolean published) {
+        return published && !listed ? finish(false) : this;
     }
 
     /** A later Settings write can put the entry back before close. Record its absence now. */

@@ -46,6 +46,43 @@ struct LineSocketTests {
     #expect(try readLine(from: peer) == "key 143 0")
   }
 
+  @Test func anUnterminatedOutputReplyCannotGrowWithoutBound() async throws {
+    let listener = try openControlSocket(at: path)
+    defer {
+      close(listener)
+      unlink(path)
+    }
+    let control = try EngineControl(socketPath: path)
+    defer { control.close() }
+    let peer = try acceptPeer(listener)
+    defer { close(peer) }
+
+    // A blocking receive must not occupy the executor that sends the command.
+    @Sendable func answer(_ data: Data) async throws -> String {
+      try await withCheckedThrowingContinuation { continuation in
+        DispatchQueue.global().async {
+          continuation.resume(with: Result {
+            let line = try readLine(from: peer)
+            try writeAll(data, to: peer)
+            return line
+          })
+        }
+      }
+    }
+
+    async let query = answer(Data(repeating: 65, count: OutputLevel.replyBytes + 1))
+    await #expect(throws: EngineError.protocolViolation(line: "Reply too long")) {
+      try await control.outputLevel()
+    }
+    let first = try await query
+    #expect(first == "output-level")
+
+    async let pause = answer(Data("rest of rejected line\nok\n".utf8))
+    try await control.perform(.pause)
+    let second = try await pause
+    #expect(second == "pause")
+  }
+
   @Test func aMalformedFeatureReplyFailsTheQuery() async throws {
     let listener = try openControlSocket(at: path)
     defer {
@@ -58,7 +95,14 @@ struct LineSocketTests {
     defer { close(peer) }
 
     let query = Task.detached { try await control.features() }
-    #expect(try readLine(from: peer) == "features")
+    defer { query.cancel() }
+    // Don't block a worker that the query or the socket's write queue needs.
+    let command: String = try await withCheckedThrowingContinuation { continuation in
+      Thread.detachNewThread {
+        continuation.resume(with: Result { try readLine(from: peer) })
+      }
+    }
+    #expect(command == "features")
     try writeAll(Data("bad reply\n".utf8), to: peer)
     await #expect(throws: EngineError.protocolViolation(line: "bad reply")) {
       try await query.value

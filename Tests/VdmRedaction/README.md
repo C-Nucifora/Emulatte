@@ -3,9 +3,18 @@
 For the ordinary engine displays, see [Mirror a secure engine display](#mirror-a-secure-engine-display).
 The Gate 2 check below uses a different display and needs no mirror helper.
 
-Use a disposable Android 17 [Gate 2 lab image](../../Android/GuestService/vdm/Gate2.md)
+You can run the host tests at the end of this page without Android. They
+check the protocol and synthetic colours. They cannot verify redaction on a device.
+
+A device check needs a disposable Android 17 [Gate 2 lab image](../../Android/GuestService/vdm/Gate2.md)
 with virtual windows enabled, SELinux enforcing and no personal accounts or data.
-Close other gate clients. Only the colour fixture needs to be installed.
+The repacker offers `--vdm`, but the developer engine requests permissive mode.
+The release image audit rejects virtual windows. The repository has no documented
+build that meets both requirements.
+
+Before continuing, check that `adb shell getenforce` prints `Enforcing` on the
+lab guest. Otherwise stop here and leave capture unverified. Close other gate
+clients. Only the colour fixture needs to be installed.
 
 ## Build and run
 

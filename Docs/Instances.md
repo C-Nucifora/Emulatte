@@ -15,21 +15,60 @@ Instances/
     engine.log          what the engine printed
     instance.manifest   the engine's
     vm.lock             the engine's
-    disks-1/            the engine's
+    disks-1/            the first release and its data
+    disks-2/            the next release while the update waits
   6F96… set aside 2026-12-25 10.31.07/   out of use, with everything in it
 ```
 
 The app never reads or changes the engine's files. It runs `avo-vmm state --instance DIR` and reads the one line that comes back. [InstanceState.swift](../Shared/PlayerCore/InstanceState.swift) is the only file that reads what the engine prints: the `state` line, the last `error:` line, the answer to `update-confirm` and the `milestone` events. A change to the contract is a change to that file.
 
-The engine copies eight system images into its own disks at first start and on each update. It ignores the image path once the instance exists. A failed first start or update can consume a disk number. Only `state` tells the app which numbers to use.
+Each `disks-<n>` folder holds eight system images and four writable disks for one release. The engine creates `userdata.img`, `metadata.img`, `misc.img` and `frp.img` at first start. An update clones them and keeps the old folder until confirmation. On later starts the engine ignores the original image path. A failed first start or update can consume a disk number. Only `state` tells the app which numbers to use.
 
 While Android is stopped, **Android instance** lists the folders that haven't been set aside. The app checks the selected folder and record again under its lock, asks the engine for the state and checks the boot key. A missing or replaced folder, an unsupported layout or an incompatible key leaves the selection unchanged.
 
 Choosing an installed instance saves its UUID and clears the old image path. The engine still takes a positional `IMAGES` argument, so the app passes the instance folder there. If the disks disappear, the app refuses to initialize new ones. A download that has yet to start needs its matching signed package and a separate confirmation to start empty.
 
+## Rename or remove an instance
+
+In **Android Runtime**, click **Manage Instances** to see when each folder was created and how much space it uses. **Show in Finder** and **Move to Trash…** work from the row, even when Emulatte can’t open an older or damaged instance. Stop Android before removing a folder. Removing a different instance leaves your selection and its settings alone.
+
+To rename or remove the selected instance, use the buttons below the picker or the **Android** menu.
+
+- **Rename Instance…** changes the display name. Enter a different name. Adding or removing spaces alone doesn't count. A name can have up to 100 characters and 1,024 UTF-8 bytes. Some characters, such as emoji, take more space than others. If the name is too long, Emulatte asks for a shorter one and keeps the original. Older names over the limit are shortened at a character boundary for display and editing. Opening an instance leaves its saved name alone. Emulatte keeps up to 16 combining marks per character so a stack of accents can’t make a label impractically large. Line breaks become spaces. Emulatte keeps the joiners and emoji tags used in names and flags. It removes other formatting characters and control characters. A name needs at least one visible character. The picker and alerts shorten names longer than 40 characters with an ellipsis to leave room for the ID and buttons. Rename shows up to 100 characters within the byte limit. Two instances can share a name. The picker shows the first eight characters of each UUID, or the full UUID if those characters match.
+- **Remove Instance…** shows the name, ID and space used on this Mac. If the app can't measure the space, it says so and still asks. For a damaged instance or a newer disk layout, the question explains how to recover the instance. Return shows the folder in the Finder. Escape cancels. Click **Move to Trash** to move the folder, its apps and its data. If an update is waiting, finish it or go back first. Emulatte selects another compatible instance with disks, or shows setup.
+
+To restore an instance before emptying the Trash, stop Android. In the Finder, open the Trash, select the UUID folder and choose **File > Put Back**. If Put Back isn't available, move the folder back to `~/Library/Application Support/Emulatte/Instances` with its original UUID. Keep any folder already there. Choose the restored instance in **Android Runtime**. Its Mac settings and sharing permissions are gone. Putting back the folder doesn't bring back app launchers or their saved window positions. Emulatte can make launchers again when Android lists its apps.
+
+### Folders set aside earlier
+
+In **Android Runtime**, click **Manage Instances** and look under **Set Aside Earlier**. These folders stay out of the picker. Emulatte never starts Android from them. Check the date and time beside the ID to tell copies apart. Each row shows the space used. **Show in Finder** reveals that folder.
+
+Stop Android before choosing **Move to Trash…**. If an update is waiting in a folder you set aside, both versions go to the Trash together. Cancel keeps both. Emulatte accepts only the original folder name, a full UUID followed by ` set aside ` and the date and time, as in `2026-12-24 10.30.00`. A copy with a number or `copy` added by the Finder offers only **Show in Finder**.
+
+**Put Back** leaves the folder set aside. Removal clears the settings saved inside the folder, including camera and local network access. If another folder has the same UUID, Emulatte keeps the Mac preferences those folders share. Removing the last dated folder clears those preferences if there’s no active instance with that UUID. Removing a dated folder leaves app launchers and their window positions alone.
+
+### When the settings file can’t be read
+
+Emulatte can’t safely clear individual choices in an unreadable or newer `Instance.json`. Before moving the folder to the Trash, it renames that file to `Instance.json.set-aside` without changing its contents. If that name is already taken, removal stops without replacing either file. If the move fails, Emulatte tries to restore the original name and tells you if it can’t. A folder with no settings file needs no rename. If you remove a folder again after putting it back, the set-aside file stays as it is.
+
+A folder with only the set-aside file can also be the result of an interrupted move. **Put Back** alone won’t make this Android usable. Emulatte never reads the set-aside file as settings. Stop Android and put the folder back if it’s in the Trash.
+
+- To use this Android without its old settings, move `Instance.json.set-aside` out of the folder. If the disks are intact and compatible, choose the instance in **Android Runtime**. Emulatte creates a new settings file when it opens the disks. Camera and local network access start off. The old file still contains the old permissions. If the move to the Trash was interrupted, check the other sharing choices too. Emulatte may not have cleared the preferences it keeps outside the folder.
+- To recover the old settings, check that the file belongs to this instance. Keep a backup. If there is no `Instance.json`, rename `Instance.json.set-aside` to `Instance.json` in the Finder. **This also restores the permissions saved in the file, including camera and local network access.** Use a version of Emulatte that understands the file and check these choices before starting Android.
+
+Neither option repairs damaged disks, converts an old layout or changes the key the instance needs. Without a record of the installed release, Emulatte may need the matching download before it can update Android or confirm a pending update.
+
+## Space on this Mac
+
+Android Runtime shows how much space the selected instance uses. Expand the total to see Android data, system images, the previous version kept for going back and other files. Data disk capacity is the size Android sees. A new 64 GiB disk can take very little space on the Mac.
+
+[InstanceStorage.swift](../Shared/PlayerCore/InstanceStorage.swift) reads file metadata without taking the instance lock. It records both the file length and the space allocated on disk (`st_blocks` in 512-byte units). It counts hard links once. On the same volume, files with the same nonzero clone ID share a data stream. The total counts that stream once, against the current version first. After a write the versions can still share some blocks. When disks of the same name in different versions may still share blocks, Emulatte shows an upper bound. Sharing with the download store alone doesn't affect the total. These numbers measure the instance's files. They don't predict how much space removing a folder would free.
+
+While Android runs and the Runtime page is visible, the app checks space once a minute. Opening the breakdown and changes to the disk-full warning also refresh it. The picker lists the instances before the scan starts. After 10 seconds without a result, the app reports that it couldn't measure the space. You can check another instance. Until the timed-out scan finishes, another request for the same instance returns immediately without a result. The app doesn't queue a new scan. Without a current state from the engine it shows only the total. Capacity and space in use both use decimal units like the Finder. The capacity row also shows the value from setup in GiB, for example 68.72 GB (64 GiB).
+
 ## The app's record
 
-`Instance.json` is the app's own. The engine leaves it alone.
+The settings file, `Instance.json`, belongs to Emulatte. The engine leaves it alone. Emulatte checks the file before opening an instance, including at startup. It must be a regular file owned by this Mac account. Emulatte refuses a symbolic link or a file with another hard link, even if an earlier version opened it. It also refuses to move that folder to the Trash.
 
 ```json
 {
@@ -48,7 +87,6 @@ Choosing an installed instance saves its UUID and clears the old image path. The
       "securityPatch": { "system": "2026-12-05", "vendor": "2026-12-05", "boot": "2026-12-05" }
     }
   },
-  "waiting": { },
   "wentBack": { "identity": "<64 hex digits>", "version": "2027.1.1", "date": "2027-01-09T03:12:44Z", "automatic": true },
   "settings": { }
 }
@@ -62,6 +100,8 @@ Choosing an installed instance saves its UUID and clears the old image path. The
 | `created` | When the app made the folder |
 | `release` | The release that the instance runs, from the signed image manifest. Missing for images from a folder someone chose, which have no sequence |
 | `waiting` | The release of an update that has not been confirmed. Same shape as `release` |
+| `returning` | Before going back, the app records which disks belong to each version and whether the return is automatic. If the same update is still pending when you reopen the app, it keeps this record. Only confirmation of the previous disks counts as a return |
+| `returnNotice` | Identifies an automatic return until you dismiss the notice or start another update |
 | `wentBack` | The last update that this instance went back from, and whether the app did that by itself |
 | `settings` | Settings that belong to this instance, one key per part of the app |
 
@@ -74,27 +114,34 @@ The patch levels and the rollback index in `state` count more than the copy in t
 A part of the app that has a setting per instance keeps it under a key of its own in `settings`. The value is any JSON.
 
 ```swift
-try InstanceRecord.update(in: selection.folder) { $0.set(true, for: "localNetwork") }
-let allowed = try InstanceRecord.read(in: selection.folder)?.setting("localNetwork", as: Bool.self)
+var features = InstanceFeatures.load(selection.id)
+features.allowLocalNetwork = true
+try features.save(selection.id)
 ```
 
-`update` reads, changes and writes in one step, so two parts can save at the same time. A setting kept here moves with the instance when someone sets it aside or restores a backup, and goes when the instance is removed.
+`InstanceRecord.update` reads, changes and writes the record in one step. Settings in the record move with the instance when you set it aside or restore a backup. Removing the instance removes those settings.
 
-`InstanceStore.setting(_:of:fallback:)` and `save(_:as:of:)` do the same by the instance's UUID. The image's feature words with "Return unused memory" are under `features`, and the camera under `camera`.
+`InstanceStore.setting(_:of:fallback:)` and `save(_:as:of:)` work by instance UUID. The `features` entry holds the image's feature words, **Return unused memory to this Mac** and the local network choice. The camera uses `camera`.
 
-"Match this Mac", clipboard sharing and location still use app preferences keyed by the instance UUID. These preferences stay behind when an instance is removed.
+Before moving an active instance to the Trash, Emulatte clears the instance's preferences for Match this Mac, clipboard sharing, location, notifications and accessibility. If the move fails, those sharing choices stay off and Match this Mac returns to its defaults. Emulatte tries to restore the settings in `Instance.json` and says if it can't. After the folder moves, Emulatte moves launchers and their saved window positions to the Trash when no other instance or attached engine claims them.
+
+Window positions belong to launchers. Emulatte saves them in preferences and in `Window-<bundle-id>.json` under Application Support/Emulatte. Activities of the same package share a game controls file and draft across instances.
 
 ## Locks
 
 | Lock | Scope | Held |
 | --- | --- | --- |
-| `Manager.lock` in the support folder | The whole Mac account | By the one copy of Emulatte that runs Android, during a download into the shared image store, and in shared mode when moving an instance folder |
-| `Instance.lock` in the instance's folder | One instance | While Android runs from the instance, and during `update`, `update --revert`, setting aside and removal |
-| `vm.lock` | One instance | By the engine. The app never touches it |
+| `Manager.lock` in the support folder | The whole Mac account | By the one copy of Emulatte that runs Android, during a download into the shared image store, and when moving an instance folder. Removal of a dated folder takes an exclusive lock. Other moves take a shared lock |
+| `Instance.lock` in the instance's folder | One instance | While Android runs from the instance, and during `update`, `update --revert`, renaming, setting aside and removal |
+| `vm.lock` | One instance | By the engine. The Mac app checks the lock without taking it |
 
-A managed start takes `Manager.lock` and then `Instance.lock` before it asks which disks to start. It releases both when the engine exits. The app still runs one guest at a time. Updates and reverts on a stopped instance take only its own instance lock. Setting aside or trashing a folder also takes a shared hold on `Manager.lock` because earlier versions run Android without `Instance.lock`. The shared store has a separate folder lock while a package is installed or handed to the engine.
+A managed start takes `Manager.lock` and then `Instance.lock` before it asks which disks to start. It releases both when the engine exits. The app still runs one guest at a time. Updates and reverts on a stopped instance take only its own instance lock. Renaming, setting aside or trashing an active instance takes a shared hold on `Manager.lock` because earlier versions run Android without `Instance.lock`. Removing a dated folder takes an exclusive hold so two copies can’t each leave the other to clear the last shared preferences. The shared store has a separate folder lock while a package is installed or handed to the engine.
 
-State queries name the instance UUID. A passive read can see an update in progress, but only a lock holder may reconcile the record. An install offer names its instance, and a request to go back also names the pending disk number. If the selection changes, an action either finishes on its original target or stops. A late confirmation from a previous boot cannot reach the new one.
+Before removal, the app asks the engine for the state again under both app locks. It refuses to move the folder if the engine reports `held=yes`. Before removal or setting aside, it also checks the lock on `vm.lock`. This catches an engine still shutting down after its manager quit. A missing lock file is fine. A held lock or an error checking it leaves the folder in place.
+
+For removal only, an instance refusal (exit 81) naming an old layout, a new layout or damage also goes through these lock checks. A busy reply, an unknown answer or a failed engine launch stops removal. A waiting update blocks removal of an active instance. For a dated folder, the update must still match the one in the question. If Emulatte can’t check a folder, verify that Android has stopped and no update is running before moving it in the Finder.
+
+State queries use the exact folder path, including the date and time for a folder set aside earlier. A passive read can see an update in progress, but only a lock holder may reconcile the record. An install offer names its instance, and a request to go back also names the pending disk number. If the selection changes, an action either finishes on its original target or stops. A late confirmation from a previous boot cannot reach the new one.
 
 ## What a start does in each state
 
@@ -103,7 +150,7 @@ State queries name the instance UUID. A passive read can see an update in progre
 | `none` | Checks that all eight system images are regular, nonempty files. For a download, checks the selected release and each image's size and hash against the signed manifest. Saves the release and passes its identity as `--label`. Passes `--data-size-gib` |
 | `confirmed` | Starts it |
 | `pending` | Starts the new release and follows [the update](#an-update-that-waits) |
-| `old-layout` | Doesn't start. Offers to set the instance aside or to move it to the Trash, and shows what the folder holds before it moves anything |
+| `old-layout` | Doesn't start. Offers to set the instance aside or to move it to the Trash, and shows what the folder holds before it moves anything. Return chooses **Show in Finder** in the removal alert. Click **Move to Trash** to remove the folder |
 | `new-layout` | Doesn't start. Says to update Emulatte |
 | `damaged` | Doesn't start. Says to restore the whole folder from a backup. Never offers removal as the repair. Setting aside stays on offer, which deletes nothing |
 | Another word | Doesn't start. Says to update Emulatte |
@@ -156,7 +203,7 @@ Each word of exit 80, and exit 78, 79 and 81, has a message in `UpdateText.expla
 
 - The app matches the pending disk label to a saved release. If the note is missing, it checks the signed package in the store. **Check for Updates** can also recover the note from the publisher's signed manifest without downloading images. Both sources must pass the app's release floors and Android key check. A fresh state read verifies the label, key and any reported patch levels before the app saves the note for that instance.
 - The guest service must answer `image.info` with that release's exact fingerprint. Only then does the app send `update-confirm <current>`. On `ok` the update is over. Replies and retries from an earlier boot or another set of disks cannot confirm this one.
-- Each confirmation uses a separate connection to the same engine process. If the reply is lost, the app reads `state` again. If the engine saved the update, the app removes Go Back. If the result is still unknown, restart Android to check again. The app won't repeat an unanswered confirmation during that boot or revert on its own because a reply went missing.
+- Each confirmation uses a separate connection to the same engine process. If the connection fails to open, nothing was sent and the app tries again after 5 seconds. If the reply is lost, the app reads `state` again. If the engine saved the update, the app removes Go Back. If the result is still unknown, restart Android to check again. The app won't repeat an unanswered confirmation during that boot or revert on its own because a reply went missing.
 - `error not saved` is sent again every 5 seconds, and the Runtime page says to free up space.
 - An answer with another fingerprint confirms nothing. The page says that Android doesn't report the new version.
 - Without a matching release, the update stays pending and the engine keeps both copies. A backup of `Instance.json` made before the update cannot identify the new release. Stop Android and check for updates. If no matching release is available, keep both copies or restore the whole instance from a backup.
@@ -181,9 +228,9 @@ A clean shutdown can also leave `attempts=0` after days of use. For an automatic
 
 "Go Back to the Previous Android Version…" is on the Runtime page and in the menu bar menu while the state is `pending`. Android need not answer, boot or unlock. Going back loses everything done in Android since the update.
 
-The default button keeps both versions. If the engine confirms the update while Android is stopping for a requested revert, Emulatte explains why it can no longer go back and restarts the same release.
+When Emulatte offers **Try Again**, press Return to retry or Escape to keep both versions without starting Android. If the only choices are **Go Back** and **Not Now**, Return does nothing and Escape chooses **Not Now**. If **OK** is the only button, Return and Escape both dismiss the alert. If the engine confirms the update while Android is stopping for a requested revert, Emulatte explains why it can no longer go back and restarts the same release.
 
-Choosing **Go Back** turns off accessibility sharing for this instance. An older disk can still hold permission that you withdrew in Android. If the engine refuses and confirms that the same disks are still in place, Emulatte keeps your existing choice. If it cannot confirm the outcome, sharing stays off. To allow it again, open **Emulatte > Settings > Android accessibility**. An automatic return from an update that never started leaves your choice alone.
+Choosing **Go Back** turns off accessibility sharing for this instance. An older disk can still hold permission that you withdrew in Android. If the engine refuses and confirms that the same disks are still in place, Emulatte keeps your existing choice. If it cannot confirm the outcome, sharing stays off. To allow it again, open **Emulatte > Settings… > Android accessibility**. An automatic return from an update that never started leaves your choice alone.
 
 The engine's `rollback` still describes the confirmed release until the update finishes. If that index is below the app's minimum, the app warns before installation and disables the command while the update waits. When the index is unknown, the engine checks the previous release on revert. If it refuses the revert, both versions stay on disk. Try the new version again or restore the whole instance from a backup with a supported version.
 
@@ -198,7 +245,9 @@ The Runtime page also says what the update waits for, from the image's milestone
 | `boot` without `unlock` | Unlock Android to finish the update |
 | `boot` and `unlock` | The update finishes when its apps are ready |
 
-Outside updates the same milestones replace "Waiting for the guest service" while Android starts.
+Outside updates the same milestones replace the following message while Android starts.
+
+> Waiting for the guest service. Check Android System for prompts.
 
 ## Limits
 
@@ -215,4 +264,4 @@ Outside updates the same milestones replace "Waiting for the guest service" whil
 
 ## Development builds
 
-A development build can test a package without a server. Set `EMULATTE_IMAGE_MANIFEST_URL` to a `file:` address of a `manifest.json` and `EMULATTE_IMAGE_PUBLIC_KEY` to the package key. The store checks the signature and every hash as for a download. A signed copy ignores both variables. The [UI smoke test](../Tests/UISmoke/README.md) covers two instances, updates and recovery of a missing release note this way.
+A development build can test a package without a server. Set `EMULATTE_IMAGE_MANIFEST_URL` to a `file:` address of a `manifest.json` and `EMULATTE_IMAGE_PUBLIC_KEY` to the package key. The store checks the signature and every hash as for a download. A copy signed with Developer ID ignores both variables. The [UI smoke test](../Tests/UISmoke/README.md) covers two instances, updates and recovery of a missing release note this way.

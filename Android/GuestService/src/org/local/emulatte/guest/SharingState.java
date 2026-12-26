@@ -1,11 +1,6 @@
 package org.local.emulatte.guest;
 
-/**
- * Whether personal content may be used now. Android is locked while it needs a PIN, pattern,
- * password or SIM PIN before anyone can go on. A keyguard that needs none of these protects
- * nothing, and Android can report one that is not on screen. Only a confirmed lock should ask the
- * Mac to prompt for an unlock.
- */
+/** Whether the foreground user can share personal content with the Mac. */
 enum SharingState {
     ALLOWED, LOCKED, UNAVAILABLE;
 
@@ -16,13 +11,21 @@ enum SharingState {
 
     /** Asks if the keyguard is secure last, so a lock set during the check still counts. */
     static SharingState check(Query userReady, Query deviceLocked, Query keyguardShowing,
-            Query keyguardSecure) {
+            Query swipeDisabled, Query keyguardSecure) {
         try {
             if (!userReady.get()) {
                 return UNAVAILABLE;
             }
-            return deviceLocked.get() || (keyguardShowing.get() && keyguardSecure.get())
-                    ? LOCKED : ALLOWED;
+            if (deviceLocked.get()) {
+                return LOCKED;
+            }
+            if (!keyguardShowing.get()) {
+                return ALLOWED;
+            }
+            // Some first boots report a keyguard until the next sleep and wake, with no
+            // screen to dismiss. TrustManager cannot confirm a nonsecure keyguard. On an
+            // image that disables swipe, even a shell-forced one can look like that stale bit.
+            return swipeDisabled.get() && !keyguardSecure.get() ? ALLOWED : LOCKED;
         } catch (Exception ignored) {
             return UNAVAILABLE;
         }

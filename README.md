@@ -26,16 +26,43 @@ These are the limits we measured.
 
 The guest is 64-bit only, so apps that ship only 32-bit native code do not run.
 
-The release engine also booted two Android 17 images signed with test keys. On the same M3 Pro, five starts with software rendering covered an [update, a manual rollback, confirmation and a restart](Tools/Engine/README.md#test-status). An ad hoc Mac bundle supplied the engine and GPU renderer for two more starts. Android Settings drew on its own display, resized and reopened on a new display. All seven starts reported verified boot. These checks ran from the command line. Starting Android from the packaged app's windows still needs testing.
+The release engine also booted two Android 17 images signed with test keys. On the same M3 Pro, five starts with software rendering covered an [update, a manual rollback, confirmation and a restart](Tools/Engine/README.md#test-status). An ad hoc Mac bundle supplied the engine and GPU renderer for two more starts. Android Settings drew on its own display, resized and reopened on a new display. All seven starts reported verified boot. These checks ran from the command line. Starting the release engine from the packaged app's windows still needs testing.
 
-These checks still need a Mac running a real Android guest.
+On 26 December 2026 we ran a development image headless from the command line with `avo-vmm-dev` on the same M3 Pro. An Android app could reach the Mac's LAN address over TCP only with `--allow-local-network`. The Mac's `127.0.0.1` stayed closed and public internet addresses answered either way. Without `--return-free-space`, Android reported about 11 MiB of free blocks and about 0.5 GiB after `sm fstrim`. The Mac got none back. In an earlier run with the flag, the data disk's allocation on the Mac fell from about 700 MiB to 184 MiB. The data we kept was intact. The Mac app passes `--return-free-space` only when the engine lists `return-free-space` and the instance has `returnFreeSpace` turned on. The setting is off by default. The app has no switch for it. A PIN lock blocked clipboard reads and log collection until unlock. Status queries still worked. The guest refused a second log request during the cooldown. We didn't test the full one-minute and six-minute waits.
 
-- The block on local network access, and the switch that lifts it
-- Mouse and typing from the Mac into Android. The hosted Mac [window tests](Tests/UISmoke/README.md) use a simulated guest.
-- Resizing a real window, as opposed to a display
+### 26 December 2026 on a Mac
+
+For the first time, Android started through the packaged app's windows. The [run on an M3 Pro](Docs/FirstRun.md#results-from-26-december-2026) used the developer engine and a development image. It installed a calculator and a notes app from APKs. Both opened in their own windows with their own Dock icons and took touch input. Typing and scrolling worked in the notes app. Resizing and rotating a window changed the app's layout.
+
+We found five faults in this session.
+
+1. On both starts before we installed any apps, **Applications** grew taller than its window when the list arrived. The sidebar and list were off screen. The window looked blank. This stopped after we installed both apps.
+2. An instance in an older disk layout showed "No readable record". We couldn't select, rename or remove it.
+3. With Android's confirmation behind another window, the Mac said only "Installing app…" and "Waiting for Android display 0…".
+4. On the first install Android asked "Allow Emulatte Guest Service to install apps?" even though the image should grant this on first boot.
+5. At the default window size the two help paragraphs under **Runtime** in **Android Runtime** sat side by side. The left paragraph was right-aligned.
+
+The same day, the [hosted window tests](Tests/UISmoke/README.md) and a review of the code revealed a separate fault. When a window is uncovered, for example when the game controls editor closes, the old picture stays visible until the first new frame appears. The app drops clicks in that gap. In one hosted run the window was ready 2.25 seconds after it became the key window. Nobody has timed the gap on a real Mac yet.
+
+The hosted tests use a simulated guest. These checks still need a Mac running a real Android guest.
+
 - VoiceOver
 - Downloading the Android image on first run
 - Game controls
+
+### Lab runs on 26 December 2026
+
+Two lab sessions used the developer engine and an Android guest on an M3 Pro with 36 GB of memory and macOS 27.0.1. With the engine built from `f4ca07f8`, the [device suite](Tests/Acceptance/README.md#run-the-device-suite) ran twice. Each run passed 103 checks, skipped 72 and failed none.
+
+All eight apps installed, started, drew a picture and stayed alive for 30 seconds. They were Fossify Calculator, Markor, Binary Eye, Open Camera, Puzzles, App Manager, Cromite and SuperTuxKart. Open Camera stopped at the camera permission prompt. App Manager used a split install. Cromite showed `about:blank` after setup. SuperTuxKart reached the control selector. Its picture changed 93 times in the first 20 seconds. We didn't measure the frame rate.
+
+We saw no crashes, "app not responding" messages, renderer errors or audio errors. Nobody listened to the sound.
+
+Two engines ran side by side with separate runtime folders, adb servers and GPU caches. We saw no interference. We didn't try three.
+
+The [disk test](Tools/Engine/README.md#free-disk-space) failed its baseline check on a quota file before it could measure disk space returned to the Mac. The capture diagnostic failed before its first frame.
+
+In a separate [memory test](Tests/Lab/README.md#memory-results-on-26-december-2026), the engine's median idle footprint was 5,262 MiB with memory return off and 5,201 MiB with it on. Both boots shared the Mac's file cache. One run on one Mac can't tell us what a second guest would cost.
 
 ## What you need
 
@@ -50,7 +77,13 @@ To run the Mac side you need an Apple silicon Mac with macOS 15 or later.
 
 ## How the pieces fit
 
-The Mac app starts the engine. The first time, the engine copies eight system images from the image folder into a new instance and makes a blank data disk. Later starts use the instance's own disks. A guest service inside Android answers the app over virtio-vsock. Each Android app you open goes to its own virtual display, which the Mac shows as a window. Android's own screen uses one more display. Up to 15 apps can have a window at once.
+The Mac app starts the engine. The first time, the engine copies eight system images from the image folder into a new instance and makes a blank data disk. Each release has a `disks-<n>` folder inside the instance. Later starts use those disks.
+
+A compatible signed download can update Android in place. You can go back until the app confirms the update. Going back discards any changes you made in Android since the update.
+
+A guest service inside Android answers the app over virtio-vsock. Each Android app you open goes to its own virtual display, which the Mac shows as a window. Android's own screen uses one more display. Up to 15 apps can have a window at once.
+
+In an app window, choose **Window > Always on Top** to keep it above ordinary windows. Choose **Window > Rotate** to switch between portrait and landscape. Android can turn the window back if the app requires one orientation.
 
 | Piece | Source | What it does |
 | --- | --- | --- |
@@ -71,7 +104,7 @@ There are three ways to make the Android image.
 
 ## Build and run from source
 
-Use a repacked image only for development. Keep it on an isolated network, put no personal data in it and never distribute it.
+Use a repacked image only for development. Keep it on an isolated network, put no personal data in it and never distribute it. It saves Android system and app messages on the Mac even when you don't collect diagnostics. Release images leave out that log stream.
 
 1. On the Mac, from the checkout, build the developer engine, the renderer and the app. The repacked image is a `userdebug` build, and the [engine guide](Tools/Engine/README.md#build-the-developer-engine) says to use the developer engine for those.
 
@@ -106,17 +139,19 @@ Use a repacked image only for development. Keep it on an isolated network, put n
 
 5. In **Android Runtime**, keep **Local engine**. Set **Engine** to `build/Engine/avo-vmm-dev` and leave **Android public key** empty. Set **Android images** to the copied folder and **GPU renderer** to `build/Renderer`. Keep the suggested 64 GiB for **New data disk** and click **Start Android**.
 
-[First run](Docs/FirstRun.md) goes through unlocking, installing apps and sharing.
+[First run](Docs/FirstRun.md) goes through unlocking, installing apps and sharing. If you use VoiceOver or Switch Control, Emulatte asks before sharing Android text and controls. It remembers your answer for each instance.
 
 Android can use the internet. By default the engine refuses its connections to your local network and to the Mac. To allow the local network for one instance, turn on **Allow Android apps to reach your local network** in **Sharing** while Android runs, then stop and start Android. Apps can then also reach services that listen on the Mac's network addresses. The Mac's `127.0.0.1` stays closed.
 
-To try the release engine, use an image that you [signed with your own keys](Android/Image/release/README.md). Set **Engine** to `build/Engine/avo-vmm` and **Android public key** to the `.avbpubkey` file that the signing tool wrote beside the image folder. Choosing the image folder makes a new instance. Neither engine can start an instance that the other one made.
+To try the release engine, use an image that you [signed with your own keys](Android/Image/release/README.md). Set **Engine** to `build/Engine/avo-vmm` and **Android public key** to the `.avbpubkey` file that the signing tool wrote beside the image folder. Choosing a different folder asks you to set up a new instance. To start fresh from the same folder, choose **Set Up Another Android…** first. Neither engine can start an instance that the other one made.
 
 The app can also inspect a package without starting a VM.
 
 ```sh
 build/Emulatte.app/Contents/MacOS/Emulatte --inspect /path/to/app.apk
 ```
+
+Use `--probe <socket-folder>` to list apps and displays on a running guest. Use `--diagnostics <output.zip>` to save [diagnostics](Docs/Privacy.md#diagnostics). Review the archive before sharing it.
 
 ## Read more
 

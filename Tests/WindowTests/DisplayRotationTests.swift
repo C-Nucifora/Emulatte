@@ -15,6 +15,71 @@ struct DisplayRotationTests {
     DisplayMode(points: pixels, scale: 1, rate: 60)
   }
 
+  @Test func manualTurnWaitsForTheSettledModeAndItsPicture() {
+    var resize = DisplayResize()
+    #expect(!resize.canRotate(mode(portrait), drawn: portrait))
+    _ = resize.request(mode(portrait))
+    #expect(resize.canRotate(mode(portrait), drawn: portrait))
+    resize.live = true
+    #expect(!resize.canRotate(mode(portrait), drawn: portrait))
+    resize.live = false
+    let token = resize.beginStep()
+    #expect(!resize.canRotate(mode(portrait), drawn: portrait))
+    #expect(resize.settle(token) == true)
+    #expect(!resize.canRotate(mode(landscape), drawn: landscape))
+    _ = resize.request(mode(landscape))
+    #expect(!resize.canRotate(mode(landscape), drawn: portrait))
+    #expect(resize.canRotate(mode(landscape), drawn: landscape))
+    for phase in [DisplayResize.Phase.entering, .fullScreen, .exiting] {
+      resize.phase = phase
+      #expect(!resize.canRotate(mode(landscape), drawn: landscape))
+    }
+  }
+
+  @Test func twoTurnsRestoreTheCentreEvenWithAnOddDifference() throws {
+    let visible = CGRect(x: -1600, y: 20, width: 1600, height: 900)
+    let frame = CGRect(x: -948, y: 125, width: 401, height: 490)
+    let turned = try #require(
+      WindowGeometry.turnedFrame(frame, in: visible, titleHeight: 28, lockedAspect: nil))
+    #expect(turned.size == CGSize(width: 462, height: 429))
+    #expect(abs(turned.midX - frame.midX) <= 0.5 && abs(turned.midY - frame.midY) <= 0.5)
+    #expect(
+      WindowGeometry.turnedFrame(turned, in: visible, titleHeight: 28, lockedAspect: nil) == frame)
+  }
+
+  @Test func turnHonoursFrameLimitsAndKeepsTheWindowOnItsScreen() throws {
+    let visible = CGRect(x: -1000, y: 20, width: 1000, height: 900)
+    let frame = CGRect(x: -400, y: 20, width: 400, height: 750)
+    let minimum = CGSize(width: 400, height: 480)
+    let maximum = CGSize(width: 540, height: 800)
+    let larger = try #require(
+      WindowGeometry.turnedFrame(
+        frame, in: visible, titleHeight: 30, lockedAspect: portrait, minimum: minimum))
+    #expect(larger.size == CGSize(width: 810, height: 480))
+    #expect(larger.maxX == visible.maxX && visible.contains(larger))
+    let smaller = try #require(
+      WindowGeometry.turnedFrame(
+        frame, in: visible, titleHeight: 30, lockedAspect: nil, maximum: maximum))
+    #expect(smaller.size == CGSize(width: 540, height: 330))
+    #expect(visible.contains(smaller))
+    let constrained = WindowGeometry.turnedFrame(
+      frame, in: visible, titleHeight: 30, lockedAspect: nil, minimum: minimum, maximum: maximum)
+    #expect(constrained?.size == CGSize(width: 540, height: 480))
+    #expect(
+      WindowGeometry.turnedFrame(
+        frame, in: visible, titleHeight: 30, lockedAspect: portrait, minimum: minimum,
+        maximum: maximum) == nil)
+  }
+
+  @Test func squareContentHasNoOtherOrientation() {
+    let frame = CGRect(x: 40, y: 70, width: 400, height: 428)
+    #expect(WindowGeometry.turnedFrame(frame, in: frame, titleHeight: 28, lockedAspect: nil) == nil)
+    var resize = DisplayResize()
+    let square = CGSize(width: 400, height: 400)
+    _ = resize.request(mode(square))
+    #expect(!resize.canRotate(mode(square), drawn: square))
+  }
+
   @Test func aTurnNeedsBothDimensionsToMatchAtReportAndAtUse() {
     for changed in [CGSize(width: 401, height: 720), CGSize(width: 400, height: 721)] {
       var rotation = DisplayRotation()

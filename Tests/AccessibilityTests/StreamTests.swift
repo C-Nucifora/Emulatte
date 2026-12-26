@@ -138,7 +138,7 @@ struct StreamTests {
     let afterFocus = await iterator.next()
     #expect(afterFocus == false)
     #expect(presses == 0)
-    element.accessibilityPerformAction(.press)
+    #expect(element.accessibilityPerformPress())
     #expect(presses == 1)
     #expect(!typing)
     element.setAccessibilitySelectedTextRange(NSRange(location: 1, length: 0))

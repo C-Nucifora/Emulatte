@@ -163,7 +163,7 @@ class RunnerTests(unittest.TestCase):
         except run.Unavailable as error:
             self.skipTest(str(error))
 
-    def add(self, name, behaviour="static", parts=None):
+    def add(self, name, behaviour="static", parts=None, obb=None):
         package = "org.example." + name
         self.sim.behaviours[package] = behaviour
         fmt = "apks" if parts else "apk"
@@ -175,8 +175,16 @@ class RunnerTests(unittest.TestCase):
         else:
             path.write_bytes(name.encode())
         size, digest = run.fetch.compute_size_and_sha256(path)
-        self.apps.append(dict(id=name, package_name=package, version="1", format=fmt,
-                              size=size, sha256=digest, smoke_test=dict(activity=package + ".Main")))
+        entry = dict(id=name, package_name=package, version="1", format=fmt,
+                     size=size, sha256=digest, smoke_test=dict(activity=package + ".Main"))
+        if obb is not None:
+            obb_name, obb_data = obb
+            obb_path = self.root / obb_name
+            obb_path.write_bytes(obb_data)
+            obb_size, obb_digest = run.fetch.compute_size_and_sha256(obb_path)
+            entry["obb"] = dict(name=obb_name, url="https://example.invalid/" + obb_name,
+                                size=obb_size, sha256=obb_digest)
+        self.apps.append(entry)
         return path
 
     def invoke(self, *options, expected=0):
@@ -634,3 +642,59 @@ class RunnerTests(unittest.TestCase):
         with patch.object(run, "displays", return_value={p: p for p in range(16)}):
             self.assertIn("found 0", self.invoke("--all", expected=1))
         self.assertEqual(self.sim.installed, {})
+
+    def test_installs_companion_obb_after_apk(self):
+        self.need_ring()
+        obb_name = "main.9.org.example.withobb.obb"
+        obb_data = b"OBB-data-" * 1024
+        self.add("withobb", obb=(obb_name, obb_data))
+        row = self.invoke("--apps", "withobb")["withobb"]
+        self.assertEqual(row["outcome"], "stable")
+        self.assertTrue(row["install"])
+        self.assertEqual(self.sim.obb.get("org.example.withobb"), {obb_name: obb_data})
+
+    def test_missing_or_corrupt_obb_fails_in_cache_stage(self):
+        obb_name = "main.9.org.example.missingobb.obb"
+        self.add("missingobb", obb=(obb_name, b"expected-obb"))
+        (self.root / obb_name).unlink()
+
+        bad_name = "main.9.org.example.corruptobb.obb"
+        self.add("corruptobb", obb=(bad_name, b"expected-obb"))
+        (self.root / bad_name).write_bytes(b"tampered-obb")
+
+        rows = self.invoke("--all")
+        for app_id in ("missingobb", "corruptobb"):
+            self.assertEqual(rows[app_id]["outcome"], "cache_failed")
+            self.assertIsNone(rows[app_id]["install"])
+        self.assertEqual(self.sim.installed, {})
+        self.assertEqual(self.sim.obb, {})
+
+    def test_obb_insufficient_free_space_fails_install_and_cleans_up_apk(self):
+        obb_name = "main.9.org.example.tightobb.obb"
+        obb_data = b"Z" * 2048
+        self.add("tightobb", obb=(obb_name, obb_data))
+
+        orig_call = run.RunGuest.call
+
+        def low_space(guest, op, **fields):
+            reply = orig_call(guest, op, **fields)
+            if op == "obb.list":
+                reply["free"] = 512
+            return reply
+
+        commands = []
+
+        def device(command, **kwargs):
+            args = command[3:]
+            commands.append(args)
+            output = "1234567890.123456789" if args[:2] == ["shell", "date"] else "Success"
+            return subprocess.CompletedProcess(command, 0, output, "")
+
+        with patch.object(run.RunGuest, "call", low_space), patch.object(subprocess, "run", side_effect=device):
+            row = self.invoke("--apps", "tightobb", "--adb", "test")["tightobb"]
+        self.assertEqual(row["outcome"], "install_failed")
+        self.assertFalse(row["install"])
+        self.assertIn("Not enough space", row["errors"][0])
+        self.assertEqual(row["removal"], "removed")
+        self.assertIn(["uninstall", "org.example.tightobb"], commands)
+        self.assertEqual(self.sim.obb.get("org.example.tightobb"), {})

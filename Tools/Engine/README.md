@@ -421,7 +421,7 @@ The `harden` patches make these changes. The developer engine doesn't have them.
 | `--properties` | Rejected | Added to the ramdisk as `adb_debug.prop` with `force_debuggable` |
 | EGL and shader cache settings with a GPU renderer | From the image | Added to the ramdisk the same way |
 
-Both engines write the kernel log to `kernel.log`.
+Both engines write the kernel log to `kernel.log`. They open `logcat.log` for console 2. Development images send Android logs there. Release images remove `seriallogging`, so the file can stay empty. The image builder's `--lab-only-keep-log-stream` keeps the stream for lab tests.
 
 The vsock shutdown request depends on the guest service running, which starts after the first user unlocks. During startup the Mac retries the first app list request, allowing ten seconds per attempt. There is no overall boot deadline.
 
@@ -540,6 +540,8 @@ The virtual link has no IPv6. The rules cover IPv6 addresses all the same, inclu
 | `--avb-min-rollback INDEX` | 0 | The lowest rollback index that may run, for all images |
 | `--allow-local-network` | Off | Lets Android reach local devices and the Mac's network addresses. See [Access to the Mac's own servers](#access-to-the-macs-own-servers) |
 | `--allow-host-loopback` | Off | Lets Android reach the Mac's `127.0.0.1` at `10.0.2.2` |
+| `--output-gain N` | 1 | Sets linear [speaker gain](#speaker-gain-and-mute) from 0 to 1 before the first sample |
+| `--output-muted` | Off | Starts with the speakers muted. Screen recordings still include Android audio |
 | `--return-free-memory` | Off | Gives memory that Android has free back to the Mac. See [Free memory](#free-memory) |
 | `--return-free-space` | Off | Gives disk space that Android has freed back to the Mac. See [Free disk space](#free-disk-space) |
 | `--support-dir DIR` | `~/Library/Application Support/Emulatte` | The folder whose `Displays` holds the windows' lease files. See [Frames in IOSurfaces](#frames-in-iosurfaces) |
@@ -553,6 +555,9 @@ The virtual link has no IPv6. The rules cover IPv6 addresses all the same, inclu
 | `subscribe 3 5` | Turns the connection into an event stream with frames from displays 3 and 5 only |
 | `subscribe none` | The same without any frames. All other events still arrive |
 | `subscribe` | Frames from every display, as before |
+| `output-gain <gain>` | Sets linear speaker gain from 0 to 1, including both endpoints |
+| `output-mute on` or `output-mute off` | Silences or restores this instance without changing its gain |
+| `output-level` | Returns the requested level, for example `ok gain=0.5 mute=on` |
 | `stats` | Answers `ok` and one line of counters |
 | `update-confirm <number>` | The release in `disks-<number>` works. See [Update an instance](#update-an-instance) |
 | `features` | Answers `ok` and what the engine supports, as words on one line |
@@ -588,7 +593,9 @@ When the engine checks who is watching a display, it drops disconnected streams 
 | `disk.syncs` | Partitions those flushes synced |
 | `disk.discards`, `disk.discard_bytes` | Requests that name free parts of the data disk, and the bytes they named, also in parts that the engine refused |
 | `disk.discard_rejected`, `disk.discard_errors` | Parts outside the data disk, empty or with unknown flags, and requests that got an error |
-| `disk.punched_bytes`, `disk.punch_errors` | Bytes the engine took out of the file, and tries that failed. Both stay 0 without `--return-free-space` |
+| `disk.punched_bytes`, `disk.punch_errors` | Bytes the engine took out of the file, and tries that failed. These and the next three stay 0 without `--return-free-space` |
+| `disk.punch_unsupported` | 1 once the volume has said that it can't punch holes. Nothing comes back on this volume. An engine without this key doesn't tell you |
+| `disk.punch_us`, `disk.punch_max_us` | The total time those requests took in microseconds, and the longest single request. Android's other disk requests wait meanwhile |
 | `net.tcp`, `net.udp` | Network flows open now |
 | `net.udp_unsent` | UDP datagrams from Android that the Mac did not take, such as one that is too large or for an address without a route. The log gives each reason at most once a minute, and never the address |
 | `memory.reports` | Times the guest named free memory, up to 32 blocks each. Stays 0 without `--return-free-memory`, or if the guest has not loaded its balloon driver |
@@ -614,6 +621,7 @@ Turn an app feature on because the engine lists its word, not because of a versi
 | `milestones` | The `milestone` events, if the image sends them. See [Milestones](#milestones) |
 | `min-rollback` | `--avb-min-rollback`. Only in `avo-vmm` |
 | `motion` | The `motion` command |
+| `output-gain` | [Speaker gain and mute](#speaker-gain-and-mute) at launch and on the control socket |
 | `private-folders` | `--instance` and `--runtime` must be yours with mode 0700, or the engine refuses to start |
 | `return-free-memory` | `--return-free-memory` |
 | `return-free-space` | `--return-free-space` |
@@ -639,16 +647,20 @@ Version 2 lists the patch series in `engineStages`. Each series includes the ear
 | `updates` | Verified boot, rollback protection and in-place updates at `c3f421d` |
 | `extended` | Local network guard and disk discard at `6a543ab` |
 | `guarded` | Automatic rollback under the instance lock at `6d3e0ba` |
+| `measured` | Punch times and volumes that can't punch holes at `e31ae01` |
+| `audio` | Per-instance speaker gain and mute |
 
-The default check uses `activeEngine`, now `guarded`. Change it in the same commit that promotes a patch series. An unexpected feature or missing module fails the check. To check an older series, use its own checkout script and patches and name the stage explicitly, for example `python3 -B Tests/Acceptance/check_engine.py "$engine_dir" --engine updates`.
+`measuredDiskCounters` lists the counters that came with `measured`. No feature word came with them, and earlier engines advertise `stats` and `return-free-space` without them. A client has to look for each key and accept that it is missing.
 
-`app` groups the words Swift uses by client code. The base client uses `main`, instance updates use `held`, the local network switch uses `network` and automatic rollback uses `guarded`. `sim` marks the acceptance simulator's subset. `smoke` records what the UI fixture advertises, including the optional surface test.
+The default check uses `activeEngine`, now `audio`. Change it in the same commit that promotes a patch series. An unexpected feature or missing module fails the check. To check an older series, use its own checkout script and patches and name the stage explicitly, for example `python3 -B Tests/Acceptance/check_engine.py "$engine_dir" --engine updates`.
 
-`releaseRequired` marks the two words packaging requires, `verified-boot` and `min-rollback`. Only the release binary advertises these words, `updates-in-place` and `guarded-revert`. Both binaries parse the update verb. The developer binary refuses changes with exit 80 and the word `developer`.
+`app` groups the words Swift uses by client code. The base client uses `main`, instance updates use `held`, the local network switch uses `network`, disk space return uses `space` and automatic rollback uses `guarded`. `sim` marks the acceptance simulator's subset. `smoke` records what the UI fixture advertises, including the optional surface test.
+
+`releaseRequired` marks the three words packaging requires. Both binaries advertise `local-network-guard`. Only the release binary advertises `verified-boot` and `min-rollback`, along with `updates-in-place` and `guarded-revert`. Both binaries parse the update verb. The developer binary refuses changes with exit 80 and the word `developer`.
 
 The boot `args` give the app's fixed arguments. `options` lists optional groups and `engineOnly` lists other flags the parser accepts. With a rollback floor the app passes `--avb-min-rollback` on boot, update and revert. The minimum image sequence applies to downloads and new instances. It never goes to the engine. `updateWords` and `updateValues` extend exit 81 and the state reply from the updates series onward.
 
-Both variants keep local network access and disk space reclamation off by default. The network switch passes `--allow-local-network` only with user consent and `local-network-guard`. Host loopback has a separate flag. The engine reports the discard counters in `diskCounters` even without `--return-free-space`. That flag enables hole punching. The app does not pass it.
+Both variants keep local network access and disk space reclamation off by default. The network switch passes `--allow-local-network` only with user consent and `local-network-guard`. Host loopback has a separate flag. The engine reports the discard counters in `diskCounters` even without `--return-free-space`. The app passes the flag only if the engine lists `return-free-space` and the instance has `returnFreeSpace` turned on. The setting defaults to off and has no switch in the app.
 
 Each string in `args` is one form after the command, event or verb. An empty string means no arguments. Angle brackets name fields with examples in `samples`. A vertical bar separates alternatives. The suffixes `?`, `*` and `+` mean optional, zero or more and one or more. For example, `display` takes `<display> <width> <height> <hz>?` or `<display> off`. An exit can lack a stable word. Exit 78 adds a partition before the word.
 
@@ -741,21 +753,56 @@ The `\n` has to come after the closing quote, because init knows no escapes insi
 
 The engine takes a line only if this is all of its text after the kernel's time and thread. So a message that quotes one doesn't count. It passes over a word it doesn't know and a line that comes twice.
 
+### Speaker gain and mute
+
+Check for `output-gain` in `--features` before passing `--output-gain 0.5` or `--output-muted` to `cuttlefish`. The default is full volume, unmuted. Both flags take effect on the first sample. Gain multiplies the amplitude of each channel. A gain of 1 leaves samples unchanged, 0.5 is about −6 dB and 0 is silent. The engine refuses nonfinite values and numbers outside 0 through 1.
+
+The engine stores negative zero and gains below 1/65,536 as zero. Even the largest 16-bit sample rounds to silence below that threshold. At exactly 1/65,536, −32,768 rounds to −1. The gain in an `output-level` reply takes at most 23 characters, including the decimal point.
+
+Use `output-gain 0.5` and `output-mute on` on the control socket. Changing gain while muted stays silent. `output-mute off` restores the latest gain. Query `output-level` to read both settings, including during a fade. They survive a disconnect, device reset or guest reboot in the same engine process. A new process needs the flags again.
+
+For these commands, clients check only the `error ` prefix, including the space. The text after it can change. The contract lists the current replies in `errorExamples`.
+
+| Request | Current reply |
+| --- | --- |
+| `output-gain 2` or `output-gain loud` | `error output gain must be between 0 and 1` |
+| `output-gain` with a missing or extra argument | `error output-gain 0..1` |
+| `output-mute yes` | `error output-mute on\|off` |
+| `output-level extra` | `error unknown command: output-level extra` |
+
+Live changes fade over 5 ms, starting with the next period sent to the output worker. At 48 kHz stereo with 1,024 frames per period, up to six queued periods (128 ms) can still play before mute begins. Larger periods can take longer. The output device can add further delay.
+
+Android's mixer and clock keep running. Screen recordings keep Android's original audio even while the speakers are muted. The engine retains the original samples of attenuated buffers until their playback callbacks, reusing storage per buffer. This takes up to one extra copy of the output pool. The microphone is independent.
+
 ### Sound timing
 
-Set `AVO_VMM_SOUND_TIMING=1` in the engine's environment to find out where the time goes when Android starts to play. It is off by default and changes nothing about the sound. The engine then logs one line for each start, once the Mac has played the first period from Android, or when the playback ends before that.
+Set `AVO_VMM_SOUND_TIMING=1` in the engine's environment to find out where the time goes when Android starts to play. It is off by default and changes nothing about the sound. The engine logs a startup line after the first data callback and the transfer of the opening audio to Core Audio. If playback ends sooner, the line shows how far it got.
 
 ```text
-[vmm] sound: playback startup period-ms 21 ms-from-start prepare -12 tx -3 first-period 21 worker 0 ...
+[vmm] sound: playback startup period-ms 21 ms-from-start prepare -12 tx -3 first-period 121 worker -11 ...
 ```
 
 The numbers are whole milliseconds from Android's start command, and `-` means that it didn't happen. `prepare` and `tx` can come before it. `callback` is the first buffer that Core Audio gave back, and `data-callback` the first one with sound from Android. A buffer comes back when it is free again, which is not exactly when somebody hears it. `drops` counts the periods lost until then, by reason. The line holds no sound and no names.
+
+PREPARE starts a worker that owns the output queue. Only the worker calls Core Audio for playback. START starts the guest clock. If START never comes, the watchdog retires the unused output after one second, checking every 100 ms. A later START opens another output. An open already inside Core Audio may take longer to return. Its worker closes the stale queue when it returns.
+
+If the output is still opening, the engine saves up to 600 ms of whole periods in memory and keeps returning messages to Android. At 48 kHz stereo with 1,024 frames per period, 28 periods fit (112 KiB). When full, it drops the newest arrival. STOP and RELEASE discard the saved audio and close the output, even without START.
+
+`backlog-periods` counts periods saved while opening. `drained` gives the time in milliseconds from START when the last of those periods entered Core Audio. A dash means there was nothing to drain or the transfer did not complete successfully. Later periods can still be waiting behind them. `waiting-bytes` gives the number of bytes still waiting outside Core Audio at the last pump. The engine samples `latency_bytes` when it completes the guest descriptor, including a held one. It counts waiting audio and guest PCM in buffers reserved for the output worker or still with Core Audio. It excludes lead-in silence and hardware delay.
+
+For a delayed start, look for a second line, `playback caught up`. It gives milliseconds from installation, periods skipped, bytes waiting and device queue depth before the next live period. A gap lets the backlog drain without losing sound and restarts the grace period. After 1.2 seconds of consecutive live ticks, the engine lets the submitted buffers drain to the usual lead-in depth while saving arrivals. Once the newest period fits, it discards only older waiting audio and submits that period. Installation does not count as a tick. Only one cut is allowed per guest stream, even across an output replacement. A second delay on the same stream has to drain naturally. At 48 kHz with 1,024-frame periods that depth is two periods. The cut can sound like a jump in music or speech. This count is separate from startup drops.
+
+For the listening test, use a short clip with a distinct first click and a separate continuous clip with timed flashes and clicks. Check the first click on ten cold starts. For a start with a backlog, check the recording and the recovery line together. With regular callbacks the extra delay should be gone within two seconds of installation. A returned buffer alone cannot confirm this.
+
+For a local development build, quit the app and run `env -u AVO_VMM_MUTE AVO_VMM_SOUND_TIMING=1 build/Emulatte.app/Contents/MacOS/Emulatte`. Select the rebuilt local engine and check the instance's `engine.log`. The release app filters these variables out.
+
+To run the portable backlog tests from the engine checkout on Linux or macOS, use `rustc --edition=2024 --test engine/hvf/vmm/src/virtio/sound/playback.rs -o "$TMPDIR/playback-tests" && "$TMPDIR/playback-tests"` with TMPDIR set to a private scratch directory.
 
 ### Free memory
 
 Without `--return-free-memory` the engine keeps every page Android has ever used, also after Android frees it. With it, Linux names its free blocks of 2 MiB and more a few seconds after they become free. The engine gives those to the Mac. Android can use them again at any time and finds zeros in them.
 
-The guest has to load `virtio_balloon.ko`. The module is on the Android 17 image, in `/system_dlkm`, but nothing there loads it, so the flag has no effect until the image does. `memory.reports` in `stats` shows whether it works.
+Cuttlefish's stock module list skips `virtio_balloon.ko`. Emulatte [loads it during early init](../../Android/Image/init/init.emulatte.rc). When the image reports `virtio-balloon` and the engine reports `return-free-memory`, the app offers **Return unused memory to this Mac**. Restart Android after changing it. Check `memory.reports` in `stats` to see whether Android has returned any blocks.
 
 The engine unmaps a block from the VM, puts new memory in its place and maps that, all before it answers Linux. The new memory matters. If the engine only unmaps and maps a block again, or replaces a part of a larger piece of memory, the process's footprint falls but the Mac gets nothing. With the flag, guest memory is therefore made of separate 2 MiB pieces.
 
@@ -769,28 +816,39 @@ This is a 2 GiB test guest with the Android 17 kernel on an M3 Pro. It uses 1,20
 | 30 seconds after freeing it | 1,489 MiB | 307 MiB |
 | Time to use 1,200 MiB again | 0.12 s | 0.67 to 0.74 s |
 
-The last row is the price. Memory that went back has to come from the Mac again, and this Mac was short of memory at the time. Memory that Android holds as file cache is not free, and stays. Android 17 has not run with the flag yet.
+The last row is the price. Memory that went back has to come from the Mac again, and this Mac was short of memory at the time. Memory that Android holds as file cache is not free, and stays.
+
+On 26 December 2026 a separate [Android 17 lab run](../../Tests/Lab/README.md#memory-results-on-26-december-2026) on an M3 Pro recorded a median idle footprint of 5,262 MiB with the flag off and 5,201 MiB with it on. The two boots shared the Mac's file cache. This single run can't predict the cost of a second guest.
 
 The footprint of the engine, which Activity Monitor shows as its memory, can be larger than what it uses. macOS counts a page twice when both the guest and the engine have touched it, as with data read from the disk. In a test, 512 MiB of guest memory that the process then read counted as 1,026 MiB.
 
 ### Free disk space
 
-`userdata.img` starts as a sparse file and grows as Android writes. Without `--return-free-space` it never shrinks, also after Android deletes something. Android can still tell the engine which parts are free. The engine counts them in `stats` and leaves the file alone. So you can measure what the flag would give back. The app doesn't pass the flag.
+`userdata.img` starts as a sparse file and grows as Android writes. Without `--return-free-space` it never shrinks, also after Android deletes something. Android can still tell the engine which parts are free. The engine counts them in `stats` and leaves the file alone. So you can measure what the flag would give back. The app leaves this off by default.
 
 With the flag, the engine punches holes in `userdata.img` where Android says that nothing is left. Android reads zeros from a hole until it writes there again. These are the rules.
 
 - Only the data disk takes part. The engine checks every range of a request first, and changes nothing if one is wrong. Android then gets an error, also without the flag.
 - It gives back whole blocks of the Mac's file system, which are 4 KiB on APFS, and leaves smaller ends alone.
-- If the Mac can't punch a hole, Android gets an error for that request. The engine doesn't try again.
+- If a punch fails, Android gets an error for that request. The engine doesn't try again.
+- If the volume can't punch holes at all, the engine finds out at the first try. It logs that once, sets `disk.punch_unsupported` to 1 and stops trying until Android starts again. Android gets no error, because nothing is lost. The errors that mean this are `ENOTSUP`, `EOPNOTSUPP`, `ENOTTY` and `ENODEV`.
+- Failed punches have a log limit of their own, one line a minute. Other disk errors have the same limit apart from it, so neither hides the other. The line gives the offset in `userdata.img` and the length.
+- Android's disk requests stay in order. While a write waits for room on a full Mac disk, a discard after it waits too, even if it would make room.
 - Space comes back only when nothing else shares it. While an [update](#update-an-instance) is pending, the disks from before it still use theirs and stay as they are. APFS snapshots and other clones of the file do the same.
 
-This is not a way to erase data safely. No Android image has run with it yet.
+This is not a way to erase data safely.
+
+In an earlier Android run on one Mac, the engine punched about 522 MiB with the flag on. The allocation for `userdata.img` went from 701 to 184 MiB, and the files that were checked were intact.
+
+The disk test on 26 December 2026 failed at the baseline. The file system checker hit an assertion on a quota file. The test gave no measurement of space returned to the Mac. Nobody has cut the power, run it for long or checked the file system after a successful test. The flag stays off by default until that is done.
+
+The engine's tests punch real holes on APFS. They compare random requests with a model, also on a clone. They kill the process at random moments and check that every request that had its answer is there, flushed or not. That shows what a crash of the engine leaves behind. macOS keeps it in memory, so it doesn't show that a flush reaches the drive or what a power cut leaves. The tests need `TMPDIR` on APFS and fail elsewhere. One mounts a small exFAT disk image and gives each `hdiutil` call at most 60 seconds.
 
 ### Instance storage
 
 Before the first start, choose **New data disk** in GiB. The app suggests 64 GiB and passes the choice as `--data-size-gib N`. The new file is sparse. Android formats it on first boot. A direct engine invocation without this option uses the original `userdata.img` template instead.
 
-Emulatte keeps one folder for each instance, named by a UUID that stays the same through every update. Beside the engine's files it keeps `Instance.json`, its own record of the instance's name, its release and its settings. It keeps no copy of the images. It passes the image folder to the engine, which reads it at the first start only, so the folder can move or go afterwards. Choosing an image folder in Runtime makes a new instance. The app never reads the engine's files. It asks `avo-vmm state`. [Instances and updates in the app](../../Docs/Instances.md) has the details.
+Emulatte keeps one folder for each instance, named by a UUID that stays the same through every update. Beside the engine's files it keeps `Instance.json`, its own record of the instance's name, its release and its settings. It keeps no copy of the images. It passes the image folder to the engine, which reads it at the first start only, so the folder can move or go afterwards. Choosing a different image folder asks you to set up a new instance. Choosing the same folder keeps the current instance. To test a rebuilt image at the same path, choose **Set Up Another Android…** first. The app never reads the engine's files. It asks `avo-vmm state`. [Instances and updates in the app](../../Docs/Instances.md) has the details.
 
 At first start the engine copies the eight system images into the instance. It creates a blank data disk for a requested size or uses the ninth image, `userdata.img`, as a template. Later starts use the instance folder.
 
@@ -883,6 +941,8 @@ While an update is pending, the engine works like this.
 
 `--revert` works at any time while the state is `pending`, with a stopped engine. It checks the old system, makes the old folder current again and **deletes the new disks**. If Android has run from them, everything the person did since the update is lost. So it needs the person's yes. An app should offer it for as long as the update is pending.
 
+Going back by hand in the app turns off accessibility sharing for that instance. An automatic return from unused disks keeps the existing choice.
+
 `--revert --if-unstarted N` is the only command an app may use to go back without asking. Use it only with an engine that lists `guarded-revert`. Pass the `current` number from the pending `state`. Under the instance lock, the engine checks the disk number, every required file, the absence of the `started` marker and a zero attempt count. A clean shutdown resets the count for that start but leaves the marker. Keep the whole instance together when restoring a backup. Deleting the marker can make used disks look unused.
 
 If the disks changed, may have been used or cannot be checked, the engine returns 80 with `not-unused` and keeps both copies. A completed update gives `not-pending`. A busy instance or unsupported layout still gives 81. The key, rollback floor and verification of the previous release apply to both forms of `--revert`.
@@ -933,7 +993,7 @@ These signatures are for local use. They are not a release or distribution clear
 
 Two clean `--offline` engine builds produced byte-identical output. So did two clean crates.io engine builds and two clean renderer builds. Each pair used the same toolchain. An `--offline` engine differs from a crates.io engine. Other toolchains and other Macs were not compared. The scripts pin sources but not Rust, Xcode, CMake or Ninja.
 
-To keep local paths out of the binaries, the engine script remaps the Cargo home and temporary directory. It skips this if you set `RUSTC_WRAPPER`. The renderer script remaps its work directory for gfxstream only and sets no remap flags for the loader or MoltenVK.
+To keep local paths out of the binaries, the engine script remaps the user's home directory, Cargo home and temporary directory. It skips this if you set `RUSTC_WRAPPER`. The renderer script remaps its work directory for gfxstream only and sets no remap flags for the loader or MoltenVK.
 
 ## Test status
 
@@ -953,11 +1013,11 @@ The [ad hoc Mac bundle](../Release/README.md) built from `236018a7` supplied the
 
 On the first run the [acceptance runner](../../Tests/Acceptance/README.md#choose-checks) waited for a picture on an empty display before launching the app again. That wait timed out. On restart, the corrected runner checked removal and reattachment first, then required new app content after launch. Settings drew on display 2, resized to 960 × 720 and reopened at 720 × 1280 on display 3. These checks read the shared frame ring. They do not cover native windows, IOSurface presentation, local network filtering, microphone or discard behaviour.
 
-The engine's own tests pass for both engines, with 324 passed and 5 ignored for `avo-vmm`, and 303 passed and 4 ignored for `avo-vmm-dev`. That leaves out the six [that need the hypervisor](#tests-that-need-the-hypervisor). Four ignored tests need the Mac's audio output, a Bluetooth controller, a [renderer](#frames-in-iosurfaces) and a volume that can't clone files. The last two pass too. The fifth takes a folder with a stock, remixed or release image set in `EMULATTE_STOCK_IMAGES`. It accepts the images with their key and finds their Android version, and refuses another key, a flipped bit in each image and a lower rollback index. It passes for a remix and for a signed release.
+The engine's own tests pass for both engines, with 335 passed and 5 ignored for `avo-vmm`, and 314 passed and 4 ignored for `avo-vmm-dev`. That leaves out the six [that need the hypervisor](#tests-that-need-the-hypervisor). Four ignored tests need the Mac's audio output, a Bluetooth controller, a [renderer](#frames-in-iosurfaces) and a volume that can't clone files. The last two pass too. The fifth takes a folder with a stock, remixed or release image set in `EMULATTE_STOCK_IMAGES`. It accepts the images with their key and finds their Android version, and refuses another key, a flipped bit in each image and a lower rollback index. It passes for a remix and for a signed release.
 
 Before verified boot, both engines booted stock and remixed Android 17 images on an M3 Pro. The release engine now refuses those images. Device tests covered the features of patches 0001 to 0018. Patches 0027 and 0028 ran on a guest as separate changes. A second start of a remixed instance opened its data without an image folder. Current [Android images](../../Android/Image/README.md#boot-milestones) include the four init actions. Older images can boot without sending milestones.
 
-An ARM64 Linux diagnostic booted the Android 17 r2 4 KiB kernel, version 6.18.32, with a test init program. On an M3 Pro it exchanged requests over virtio-vsock and registered keyboard, touch and controller events. Three KMS displays produced distinct red, green and blue pixels in the host frame rings with gfxstream. The surviving displays retained the expected colours after a resize and unplug. This exercises the display transport. Games still need testing.
+An ARM64 Linux diagnostic booted the Android 17 r2 4 KiB kernel, version 6.18.32, with a test init program. On an M3 Pro it exchanged requests over virtio-vsock and registered keyboard, touch and controller events. Three KMS displays produced distinct red, green and blue pixels in the host frame rings with gfxstream. The surviving displays retained the expected colours after a resize and unplug. This exercises the display transport. In a separate [Android run](../../README.md#lab-runs-on-26-december-2026), SuperTuxKart reached its control selector. That run did not measure frame rate.
 
 The same kernel ran patches 0015 and 0017 with its own `virtio-media` and `virtio_balloon` drivers. The test program made the camera provider's calls and found the right direction on both cameras. For memory, three threads took and freed up to 300 MiB each for a minute while 9.9 GiB went back to the Mac. All pages held what was written, and all new ones were zero. [check.py](../../Tests/KernelGuest/README.md#check-the-engine) repeats both checks. It also starts, reopens, damages and repairs an instance, and checks the milestones.
 

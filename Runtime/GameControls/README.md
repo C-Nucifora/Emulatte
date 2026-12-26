@@ -68,7 +68,7 @@ The guest names an editor only when it takes text. An editor of input type `TYPE
 
 `DisplayWindow` owns one `WindowControls`. It calls `start(package:title:)` when it opens an app, `displaySizeChanged()` after each change of `InputView.sourceSize`, `focusLost()` when the view releases its input and `close()` when the window closes. The Android System window never calls `start`, so it has no controls.
 
-`start` reads `Controls/<package>.json` in the app's Application Support folder and makes a `ControlsSession`. A package without a file gets an empty profile. A file that cannot be read shows an alert and also leaves the profile empty. Saving in the editor replaces such a file.
+`start` reads `Controls/<package>.json` in the app's Application Support folder and makes a `ControlsSession`. Instances with the same package share its profile and draft. Each launcher remembers whether the controls are on. A package without a file gets an empty profile. A file that cannot be read shows an alert and also leaves the profile empty. Saving in the editor replaces such a file.
 
 `ControlsEvents` reads the window's events through a local monitor, ahead of `InputView`. The monitor runs only while the profile has controls. With an empty profile every event reaches `InputView` as it would without this library.
 
@@ -142,9 +142,21 @@ The mapping's on or off state is saved under `usesGameControls` in the launcher'
 
 The editor opens in its own window with a blank canvas the same shape as the display. The panel can include protected content, so the editor receives only its dimensions. Use the game window beside it to line up the controls. Quitting the app or pressing the window's close button asks about unsaved changes.
 
+Use Edit > Undo (Cmd-Z) and Edit > Redo (Shift-Cmd-Z) to step through changes. Edit > Delete (Cmd-Delete) removes the selected control. In a text field, these shortcuts edit the text. With no text selected, Cmd-Delete deletes back to the start of the line. File > Save (Cmd-S) writes the profile.
+
 When Android stops, the window keeps unsaved changes in `Controls/Drafts/<package>.json` without asking. Reopening the editor restores the changes and leaves the draft on disk. Save removes it after writing the profile. Revert and Discard remove it without changing the saved profile.
 
 Activities of one package share one draft. The editor checks the open file and its contents under the folder lock before removing or replacing it. If another launcher has written a newer draft, that file stays. An unreadable draft stays too, and the editor reports the problem. File operations run off the main thread. A close or quit during a save waits for the result.
+
+### Recording a macro
+
+Select a macro or choose Add > Macro, then click Record. The editor warns, "Recordings store where you tap. Do not record passwords or PINs." [MacroRecording](../../macOS/Player/MacroRecording.swift) brings the Android window forward. A red dot and the word Recording appear above the game once the display is ready. Mapped keys and mouse controls are off during recording. Click Stop in the Android window or press Escape in the editor.
+
+[MacroRecorder](MacroRecorder.swift) gets the press and release positions and times from `InputView` as you play. If the two points are less than 4 Android display pixels apart, it records a tap at the press position. Otherwise the recorder draws a straight swipe between the two points. It drops unfinished gestures.
+
+The recorder rounds times to hundredths of a second. It keeps each hold between 0.01 and 60 seconds. It splits longer pauses into waits of at most 60 seconds. If the waits and the next gesture together would exceed 1,000 steps, it drops both and stops. It also stops when the macro fills up.
+
+A nonempty recording replaces the macro's steps in one edit. Undo restores the previous steps. An empty recording leaves the macro alone.
 
 ## Layouts from the earlier editor
 

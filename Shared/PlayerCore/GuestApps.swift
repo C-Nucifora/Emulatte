@@ -27,6 +27,7 @@ public struct GuestAppInfo: Decodable, Sendable {
   public let minSdk: Int
   public let system: Bool
   public let enabled: Bool
+  public let languageSettings: Bool?
   public let activities: [Activity]
   public let permissions: [Permission]
   public let storage: Storage?
@@ -84,13 +85,18 @@ extension GuestClient {
     _ = try await appRequest(AppRequest(op: "app.settings", package: package, display: display))
   }
 
+  public func openAppLanguage(package: String, display: Int) async throws {
+    _ = try await appRequest(
+      AppRequest(op: "app.settings", package: package, display: display, page: "language"))
+  }
+
   /// Opens the storage page. Only the user can clear data there.
   public func requestClearData(package: String, display: Int) async throws {
     _ = try await appRequest(AppRequest(op: "app.clear.request", package: package, display: display))
   }
 
   public func openSettings(_ page: GuestSettingsPage, display: Int) async throws {
-    _ = try await appRequest(AppRequest(op: "settings.open", display: display, page: page))
+    _ = try await appRequest(AppRequest(op: "settings.open", display: display, page: page.rawValue))
   }
 
   private func appRequest(_ request: AppRequest, asksUser: Bool = false) async throws -> Data {
@@ -120,7 +126,7 @@ private struct AppRequest: Encodable {
   let op: String
   var package: String?
   var display: Int?
-  var page: GuestSettingsPage?
+  var page: String?
 }
 
 private struct AppReply: Decodable {

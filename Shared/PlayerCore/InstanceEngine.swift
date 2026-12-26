@@ -8,6 +8,14 @@ import Foundation
 /// Runs the engine's commands that don't start Android: `state`, `update` and
 /// `update --revert`. Call it off the main thread.
 public struct InstanceEngine: Sendable {
+  /// The temporary directory can be redirected, including through a link.
+  static func checkRuntime(_ runtime: URL, outside instance: URL) throws {
+    let folder = instance.resolvingSymlinksInPath().standardizedFileURL.pathComponents
+    guard !runtime.resolvingSymlinksInPath().standardizedFileURL.pathComponents.starts(with: folder) else {
+      throw PlayerError("The temporary folder is inside this Android instance. Choose a temporary folder outside the instance and try again.")
+    }
+  }
+
   /// The system disks copied together at first start and on each update.
   static let systemImages = [
     "boot.img", "init_boot.img", "vendor_boot.img", "super.img", "vbmeta.img",
@@ -66,6 +74,16 @@ public struct InstanceEngine: Sendable {
       throw PlayerError(
         "This version of Emulatte doesn't understand what the engine says about the Android instance. Update Emulatte, or use its built-in engine.")
     }
+  }
+
+  func removalState(of instance: URL, features: Set<String>) throws -> InstanceState {
+    let result: Output
+    do {
+      result = try run(["state", "--instance", instance.path], timeout: Self.stateTimeout)
+    } catch {
+      throw PlayerError(InstanceText.cannotCheckRemoval)
+    }
+    return try InstanceState.forRemoval(result, features: features)
   }
 
   /// Makes the update. Nil means that it waits now. Whatever comes back, and
@@ -134,7 +152,7 @@ public struct InstanceEngine: Sendable {
     do {
       try launchProcess(process)
     } catch {
-      throw PlayerError("Emulatte couldn't run the engine. Check the engine in Runtime.")
+      throw PlayerError("Emulatte couldn’t run the software that starts Android. Quit Emulatte and open it again.")
     }
     let deadline = timeout.map { ContinuousClock.now + $0 }
     var cancelled = false

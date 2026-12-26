@@ -41,6 +41,183 @@ struct InstanceStoreTests {
     }
   }
 
+  @Test func renamingChangesOnlyTheNameOfTheLockedInstance() throws {
+    try withStore { store in
+      var record = try store.create(release: TestRelease.make(1))
+      let entry = try #require(store.entries().first)
+      let other = try store.create(release: nil)
+      let lock = try InstanceLock(folder: entry.folder)
+      #expect(throws: PlayerError.self) { try store.rename(entry, to: "Games") }
+      lock.unlock()
+      for name in ["", "   ", "\t\n", " Android ", "A n d r o i d"] {
+        #expect(throws: PlayerError.self) { try store.rename(entry, to: name) }
+      }
+      #expect(try InstanceRecord.read(in: entry.folder) == record)
+      try store.save(true, as: "camera", of: record.id)
+      try store.rename(entry, to: "  " + other.name + "  ")
+      try record.set(true, for: "camera")
+      record.name = other.name
+      #expect(try InstanceRecord.read(in: entry.folder) == record)
+      #expect(throws: PlayerError.self) { try store.rename(entry, to: "Stale") }
+      let entries = store.entries()
+      #expect(Set(entries.map { $0.identifier(in: entries) }).count == 2)
+      let changed = try #require(entries.first { $0.instance == record.id })
+      _ = try store.setAside(entry.folder)
+      try PlayerPaths.privateDirectory(entry.folder)
+      try record.write(in: entry.folder)
+      #expect(throws: PlayerError.self) { try store.rename(changed, to: "Replacement") }
+    }
+  }
+
+  @Test func unreadableNamesNeverReachThePickerOrAlerts() throws {
+    try withStore { store in
+      let record = try store.create(release: nil)
+      let entry = try #require(store.entries().first)
+      for proposal in [
+        "\u{00}\t\u{07}", "\u{200B}\u{200D}\u{FEFF}", "\u{202E}", "\u{FE0F}\u{034F}",
+        " \r\n \u{2028}", String(repeating: "a", count: 100_000),
+      ] {
+        #expect(throws: PlayerError.self) { try store.rename(entry, to: proposal) }
+      }
+      #expect(try InstanceRecord.read(in: entry.folder) == record)
+      try store.rename(entry, to: "  R\u{202E}e\u{07}ad\r\nand\u{2029}wr\u{200B}ite  ")
+      let renamed = try #require(store.entries().first)
+      #expect(renamed.name == "Read and write")
+      #expect(renamed.record?.name == renamed.name)
+      #expect(renamed.record?.displayName == "\u{2068}Read and write\u{2069} · \(record.id.uuidString.prefix(8))")
+    }
+  }
+
+  @Test func writingSystemsAndEmojiSurviveRenameAndReload() throws {
+    try withStore { store in
+      _ = try store.create(release: nil)
+      let england = "\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}"
+      let examples = [
+        "👨‍👩‍👧", "🏳️‍🌈", england, "می\u{200C}خواهم", "ශ්\u{200D}රී",
+        "العربية", "עברית", "हिन्दी", "ภาษาไทย", "📚", "Cafe\u{301}",
+      ]
+      for name in examples {
+        let entry = try #require(store.entries().first)
+        try store.rename(entry, to: name)
+        let saved = try #require(store.entries().first)
+        let record = try #require(saved.record)
+        #expect(record.name.unicodeScalars.elementsEqual(name.unicodeScalars))
+        #expect(saved.name.unicodeScalars.elementsEqual(name.unicodeScalars))
+        #expect(saved.editableName.unicodeScalars.elementsEqual(name.unicodeScalars))
+      }
+      let entry = try #require(store.entries().first)
+      for invisible in ["\u{200C}", "\u{200D}", "\u{E0020}\u{E007F}", " \u{200C}\u{E0067}\u{200D} "] {
+        #expect(throws: PlayerError.self) { try store.rename(entry, to: invisible) }
+      }
+    }
+  }
+
+  @Test func combiningMarksAreBoundedPerCharacterInNewAndExistingNames() throws {
+    try withStore { store in
+      let record = try store.create(release: nil)
+      let folder = store.directory(record.id)
+      let accent = "\u{301}"
+      let oversized = "a" + String(repeating: accent, count: 100_000) + "b" + accent
+      let expected = "a" + String(repeating: accent, count: 16) + "b" + accent
+      let entry = try #require(store.entries().first)
+      try store.rename(entry, to: oversized)
+      let saved = try #require(try InstanceRecord.read(in: folder))
+      #expect(saved.name == expected)
+      try InstanceRecord.update(in: folder) { $0.name = oversized }
+      let legacy = try #require(store.entries().first)
+      #expect(legacy.name == expected)
+      #expect(legacy.editableName == expected)
+      #expect(legacy.record?.displayName == saved.displayName)
+    }
+  }
+
+  @Test func theByteLimitNeverSplitsACharacterOrRewritesAnOldRecord() throws {
+    try withStore { store in
+      let record = try store.create(release: nil)
+      let folder = store.directory(record.id)
+      let entry = try #require(store.entries().first)
+      let full = "🏴" + String(repeating: "\u{E0067}", count: 255)
+      #expect(full.utf8.count == 1024 && full.count == 1)
+      let family = String(repeating: "👨‍👩‍👧", count: 90)
+      #expect(family.count == 90 && family.utf8.count > 1024)
+      for name in [family, full + "x"] {
+        let error = #expect(throws: PlayerError.self) { try store.rename(entry, to: name) }
+        #expect(error?.message.contains("1,024 bytes") == true)
+        #expect(try InstanceRecord.read(in: folder) == record)
+      }
+      try store.rename(entry, to: full)
+      let saved = try #require(store.entries().first)
+      #expect(saved.record?.name == full && saved.name == full)
+      let huge = "a" + String(repeating: "\u{200D}", count: 100_000)
+      #expect(throws: PlayerError.self) { try store.rename(saved, to: huge) }
+      let old = "Books" + huge
+      try InstanceRecord.update(in: folder) { $0.name = old }
+      let legacy = try #require(store.entries().first)
+      #expect(legacy.editableName == "Books" && legacy.name == "Books")
+      #expect(legacy.record?.displayName == "\u{2068}Books\u{2069} · \(record.id.uuidString.prefix(8))")
+      #expect(try InstanceRecord.read(in: folder)?.name == old)
+      // Even the ellipsis must fit when the first 39 characters nearly fill the byte limit.
+      let long = "漢" + String(repeating: "\u{200D}", count: 327) + String(repeating: "b", count: 40)
+      #expect(long.count == 41 && long.utf8.count == 1024)
+      #expect(InstanceText.shortName(long).utf8.count <= 1024)
+    }
+  }
+
+  @Test func theNameLimitCountsCharactersAndLabelsLeaveRoomForTheID() throws {
+    try withStore { store in
+      let record = try store.create(release: nil)
+      let entry = try #require(store.entries().first)
+      let full = String(repeating: "e\u{301}🇦🇺", count: 50)
+      #expect(full.count == 100)
+      #expect(throws: PlayerError.self) { try store.rename(entry, to: full + "x") }
+      try store.rename(entry, to: full)
+      let changed = try #require(store.entries().first)
+      #expect(changed.editableName == full && changed.record?.name == full)
+      #expect(changed.name == String(full.prefix(39)) + "…")
+      #expect(changed.record?.displayName == "\u{2068}\(changed.name)\u{2069} · \(record.id.uuidString.prefix(8))")
+      try store.rename(changed, to: "Short")
+      try InstanceRecord.update(in: entry.folder) { $0.name = "\u{202E}\n\u{200B}" }
+      #expect(InstanceText.name(of: entry.folder) == "\u{2068}Android\u{2069} · \(record.id.uuidString.prefix(8))")
+      try InstanceRecord.update(in: entry.folder) { $0.name = String(repeating: "x", count: 100_000) }
+      let legacy = try #require(store.entries().first)
+      #expect(legacy.name.count == 40)
+      #expect(legacy.editableName.count == 100)
+    }
+  }
+
+  @Test func onlyTheNameInTheLabelControlsItsDirection() throws {
+    try withStore { store in
+      let record = try store.create(release: nil)
+      for name in ["مكتبة", "עבודה", "Books 123"] {
+        let entry = try #require(store.entries().first)
+        // Ignore direction controls supplied by the person or an older record.
+        try store.rename(entry, to: "\u{202E}\u{2069}\(name)\u{2068}")
+        let saved = try #require(store.entries().first)
+        #expect(saved.record?.name == name && saved.editableName == name)
+        let isolated = "\u{2068}\(name)\u{2069}"
+        #expect(saved.isolatedName == isolated)
+        let label = "\(isolated) · \(record.id.uuidString.prefix(8))"
+        #expect(saved.record?.displayName == label)
+        #expect(InstanceText.name(of: saved.folder) == label)
+      }
+    }
+  }
+
+  @Test func identicalShortIDsExpandInThePicker() throws {
+    try withStore { store in
+      for suffix in ["1", "2"] {
+        let id = try #require(UUID(uuidString: "12345678-0000-0000-0000-00000000000" + suffix))
+        try PlayerPaths.privateDirectory(store.directory(id))
+        try InstanceRecord(id: id, name: "Work").write(in: store.directory(id))
+      }
+      let entries = store.entries()
+      #expect(entries.count == 2)
+      for entry in entries {
+        #expect(entry.identifier(in: entries) == entry.instance?.uuidString)
+      }
+    }
+  }
+
   @Test func failedPreparationDiscardsOnlyItsOwnUnusedFolder() throws {
     try withStore { store in
       let empty = try store.create(release: nil)
@@ -53,7 +230,7 @@ struct InstanceStoreTests {
       #expect(!FileManager.default.fileExists(atPath: folder.path))
 
       let changed = try store.create(release: nil)
-      store.save(true, as: "camera", of: changed.id)
+      try store.save(true, as: "camera", of: changed.id)
       store.discardUnstarted(changed)
       #expect(store.setting("camera", of: changed.id, fallback: false))
 
@@ -124,7 +301,10 @@ struct InstanceStoreTests {
         defer { withExtendedLifetime(older) {} }
         let busy = #expect(throws: PlayerError.self) { try store.setAside(folder) }
         #expect(busy?.message == "Another copy of Emulatte is managing this session.")
-        let trash = #expect(throws: PlayerError.self) { try store.remove(folder) }
+        let entry = try #require(store.entries().first)
+        let trash = #expect(throws: PlayerError.self) {
+          try store.remove(entry, state: { InstanceState(kind: .none) })
+        }
         #expect(trash?.message == busy?.message)
         #expect(!FileManager.default.fileExists(atPath: folder.appending(path: "Instance.lock").path))
       }
@@ -179,7 +359,10 @@ struct InstanceStoreTests {
       var lock: InstanceLock? = try InstanceLock(folder: first)
       let busy = #expect(throws: PlayerError.self) { try store.setAside(first) }
       #expect(busy?.message.contains("in use") == true)
-      #expect(throws: PlayerError.self) { try store.remove(first) }
+      let entry = try #require(store.entries().first { $0.folder.path == first.path })
+      #expect(throws: PlayerError.self) {
+        try store.remove(entry, state: { InstanceState(kind: .none) })
+      }
       #expect(throws: PlayerError.self) { try InstanceLock(folder: first) }
       #expect(FileManager.default.fileExists(atPath: first.path))
       // Each instance has its own lock, so the other one is free.
@@ -188,6 +371,75 @@ struct InstanceStoreTests {
       lock = nil
       #expect(try store.setAside(first) != nil)
       #expect(store.entries().allSatisfy { $0.instance == nil })
+    }
+  }
+
+  @Test(arguments: [false, true])
+  func anEngineThatOutlivesTheAppStillProtectsItsFolder(setAside: Bool) throws {
+    try withStore { store in
+      let record = try store.create(release: nil)
+      if setAside { _ = try store.setAside(store.directory(record.id)) }
+      let entry = try #require(store.entries().first)
+      let file = entry.folder.appending(path: "vm.lock")
+      let engine = Process()
+      let ready = Pipe(), stop = Pipe()
+      engine.executableURL = URL(filePath: "/usr/bin/env")
+      engine.arguments = ["python3", "-B", "-c", """
+        import fcntl, sys
+        with open(sys.argv[1], "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            print("1", flush=True)
+            sys.stdin.read()
+        """, file.path]
+      engine.standardOutput = ready
+      engine.standardInput = stop
+      try launchProcess(engine)
+      do {
+        defer {
+          stop.fileHandleForWriting.closeFile()
+          engine.waitUntilExit()
+        }
+        try #require(ready.fileHandleForReading.readData(ofLength: 1) == Data("1".utf8))
+        let old = try InstanceState.forRemoval(.init(
+          status: 81, output: "", errors: "error: instance: old-layout: cannot open"), features: [EngineWord.instanceState])
+        for state in [old, InstanceState(kind: .confirmed), InstanceState(kind: .confirmed, held: false)] {
+          let error = #expect(throws: PlayerError.self) {
+            try store.remove(entry, state: { state }) { _ in
+              Issue.record("Moved the engine’s open disks")
+              return nil
+            }
+          }
+          #expect(error?.message == InstanceStore.engineBusy.message)
+        }
+        #expect(throws: PlayerError.self) { try store.setAside(entry.folder) }
+        #expect(entry.stillPresent())
+      }
+      #expect(engine.terminationStatus == 0)
+      if !setAside { #expect(try store.setAside(entry.folder) != nil) }
+    }
+  }
+
+  @Test func aLockThatCannotBeCheckedBlocksBothMoves() throws {
+    try withStore { store in
+      _ = try store.create(release: nil)
+      let entry = try #require(store.entries().first)
+      let file = entry.folder.appending(path: "vm.lock")
+      let files = FileManager.default
+      for directory in [false, true] {
+        if directory {
+          try files.createDirectory(at: file, withIntermediateDirectories: false)
+        } else {
+          try files.createSymbolicLink(at: file, withDestinationURL: store.support.appending(path: "gone"))
+        }
+        #expect(throws: PlayerError.self) {
+          try store.remove(entry, state: { InstanceState(kind: .none) }) { _ in
+            Issue.record("Ignored an invalid lock")
+            return nil
+          }
+        }
+        #expect(throws: PlayerError.self) { try store.setAside(entry.folder) }
+        try files.removeItem(at: file)
+      }
     }
   }
 
@@ -211,17 +463,28 @@ struct InstanceStoreTests {
     }
   }
 
+  @Test func questionsNameTheFolderEvenIfItsRecordIsUnreadable() throws {
+    try withStore { store in
+      let id = try store.create(release: nil).id
+      let folder = store.directory(id)
+      try InstanceRecord.update(in: folder) { $0.name = "Work" }
+      #expect(InstanceText.name(of: folder) == "\u{2068}Work\u{2069} · \(id.uuidString.prefix(8))")
+      try Data("{".utf8).write(to: folder.appending(path: InstanceRecord.fileName))
+      #expect(InstanceText.name(of: folder) == "\u{2068}Android\u{2069} · \(id.uuidString.prefix(8))")
+    }
+  }
+
   @Test func settingsOfAnInstanceLiveInItsRecord() throws {
     try withStore { store in
       let id = try store.create(release: nil).id
       #expect(store.setting("localNetwork", of: id, fallback: false) == false)
-      store.save(true, as: "localNetwork", of: id)
-      store.save(["a", "b"], as: "words", of: id)
+      try store.save(true, as: "localNetwork", of: id)
+      try store.save(["a", "b"], as: "words", of: id)
       #expect(store.setting("localNetwork", of: id, fallback: false))
       #expect(store.setting("words", of: id, fallback: [String]()) == ["a", "b"])
       // An instance without a record keeps nothing and loses nothing.
       let missing = UUID()
-      store.save(true, as: "localNetwork", of: missing)
+      #expect(throws: PlayerError.self) { try store.save(true, as: "localNetwork", of: missing) }
       #expect(store.setting("localNetwork", of: missing, fallback: false) == false)
       #expect(!FileManager.default.fileExists(atPath: store.directory(missing).path))
     }
@@ -233,10 +496,10 @@ struct InstanceStoreTests {
       let outside = store.support.appending(path: record.id.uuidString, directoryHint: .isDirectory)
       try PlayerPaths.privateDirectory(outside)
       #expect(throws: PlayerError.self) { try store.setAside(outside) }
-      #expect(throws: PlayerError.self) { try store.remove(outside) }
-      #expect(throws: PlayerError.self) { try store.remove(store.root.appending(path: "Notes")) }
+      let entry = try #require(store.entries().first)
+      let other = InstanceStore(support: outside)
       #expect(throws: PlayerError.self) {
-        try store.remove(store.root.appending(path: "../\(record.id.uuidString)"))
+        try other.remove(entry, state: { InstanceState(kind: .none) })
       }
       #expect(FileManager.default.fileExists(atPath: outside.path))
       // Other things in the folder are not instances.
@@ -246,12 +509,299 @@ struct InstanceStoreTests {
     }
   }
 
+  @Test func removalRechecksTheRecordAndFolderAfterConfirmation() throws {
+    try withStore { store in
+      let original = try store.create(release: nil)
+      let entry = try #require(store.entries().first)
+      let idle = InstanceState(kind: .none)
+      try store.checkRemoval(entry, state: idle)
+      try store.rename(entry, to: "Work")
+      #expect(throws: PlayerError.self) {
+        try store.remove(entry, state: { idle }) { _ in
+          Issue.record("Moved an instance whose name changed")
+          return nil
+        }
+      }
+      _ = try store.setAside(entry.folder)
+      try PlayerPaths.privateDirectory(entry.folder)
+      try original.write(in: entry.folder)
+      #expect(throws: PlayerError.self) {
+        try store.remove(entry, state: { idle }) { _ in
+          Issue.record("Moved a replacement folder")
+          return nil
+        }
+      }
+    }
+  }
+
+  @Test func aFailedUndoReportsClearedSettingsAndDefaultsToOff() throws {
+    try withStore { store in
+      let id = try store.create(release: nil).id
+      var camera = CameraSettings()
+      camera.enabled = true
+      try camera.save(id, store: store)
+      var features = InstanceFeatures()
+      features.allowLocalNetwork = true
+      try features.save(id, store: store)
+      let entry = try #require(store.entries().first)
+      let failure = #expect(throws: PlayerError.self) {
+        try store.remove(entry, state: { InstanceState(kind: .none) }) { folder in
+          let cleared = try #require(try InstanceRecord.read(in: folder))
+          #expect(cleared.settings.isEmpty)
+          // Keep the folder but make replacing the record impossible even as root.
+          let record = folder.appending(path: InstanceRecord.fileName)
+          try FileManager.default.moveItem(at: record, to: folder.appending(path: "cleared"))
+          try FileManager.default.createDirectory(at: record, withIntermediateDirectories: false)
+          throw CocoaError(.fileWriteNoPermission)
+        }
+      }
+      #expect(failure?.message.contains("settings were cleared") == true)
+      #expect(entry.stillPresent())
+      #expect(!CameraSettings.load(id, store: store).enabled)
+      #expect(!InstanceFeatures.load(id, store: store).allowLocalNetwork)
+    }
+  }
+
+  @Test(arguments: ["damaged", "newer", "newer fields", "wrong instance", "missing", "empty"])
+  func removeWithoutAReadableRecord(kind: String) throws {
+    try withStore { store in
+      let selected = try store.create(release: nil)
+      let id = UUID(), folder = store.directory(id)
+      try PlayerPaths.privateDirectory(folder)
+      let file = folder.appending(path: InstanceRecord.fileName)
+      let saved = folder.appending(path: InstanceRecord.setAsideName)
+      var record = InstanceRecord(id: id, name: "Old")
+      try record.set(true, for: "camera")
+      switch kind {
+      case "damaged": try Data("broken".utf8).write(to: file)
+      case "newer":
+        record.format += 1
+        try record.write(in: folder)
+      case "newer fields": try Data(#"{"format":2,"renamed":true}"#.utf8).write(to: file)
+      case "wrong instance": try selected.write(in: folder)
+      case "missing": try Data([1]).write(to: folder.appending(path: "userdata.img"))
+      default: break
+      }
+      let bytes = try? Data(contentsOf: file)
+      let entry = try #require(store.entries().first { $0.instance == id })
+      #expect(entry.record == nil)
+      let attributes = try FileManager.default.attributesOfItem(atPath: folder.path)
+      #expect(entry.folderCreated == attributes[.creationDate] as? Date)
+      #if canImport(Darwin)
+        #expect(entry.folderCreated != nil)
+      #endif
+      let text = InstanceText.removal(kind: .confirmed, usage: nil, entry: entry)
+      if kind.hasPrefix("newer") {
+        #expect(entry.detail == "Needs a newer Emulatte")
+        #expect(text.contains("Update Emulatte to use it.") && !text.contains("damaged"))
+        let failure = #expect(throws: PlayerError.self) { try store.record(of: id) }
+        #expect(failure?.message == InstanceText.newerRecord)
+      } else {
+        #expect(entry.detail == "Details unavailable")
+        #expect(!text.contains("Update Emulatte"))
+      }
+      if bytes != nil { #expect(text.contains("settings file, Instance.json")) }
+      let state = InstanceState(kind: kind == "empty" ? .none : .oldLayout)
+      try store.checkRemoval(entry, state: state)
+      let suite = UUID().uuidString
+      let defaults = try #require(UserDefaults(suiteName: suite))
+      defer { defaults.removePersistentDomain(forName: suite) }
+      let key = InstancePreferences.clipboard
+      defaults.set([id.uuidString, selected.id.uuidString], forKey: key)
+      let permission = "accessibilitySharing.\(id).\(UUID())"
+      defaults.set(UUID().uuidString, forKey: permission)
+      let trash = store.support.appending(path: "Trash")
+      try store.remove(entry, state: {
+        #expect(throws: PlayerError.self) { try SessionLock(support: store.support) }
+        #expect(throws: PlayerError.self) { try InstanceLock(folder: folder) }
+        return state
+      }, defaults: defaults) { target in
+        #expect(target == folder)
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+        #expect((try? Data(contentsOf: saved)) == bytes)
+        #expect(defaults.stringArray(forKey: key) == [selected.id.uuidString])
+        #expect(defaults.string(forKey: permission) == nil)
+        try FileManager.default.moveItem(at: target, to: trash)
+        return trash
+      }
+      #expect(try store.record(of: selected.id).record == selected)
+      try FileManager.default.moveItem(at: trash, to: folder)
+      if bytes != nil {
+        #expect(throws: PlayerError.self) { try store.record(of: id) }
+        #expect(try Data(contentsOf: saved) == bytes)
+      }
+      #expect(store.entries().first { $0.instance == id }?.record == nil)
+    }
+  }
+
+  @Test func evenAReadableSetAsideRecordIsNeverUsed() throws {
+    try withStore { store in
+      let id = try store.create(release: nil).id
+      try store.save(true, as: "localNetwork", of: id)
+      let folder = store.directory(id)
+      try FileManager.default.moveItem(
+        at: folder.appending(path: InstanceRecord.fileName),
+        to: folder.appending(path: InstanceRecord.setAsideName))
+      let entry = try #require(store.entries().first)
+      #expect(entry.record == nil && entry.instance == id)
+      #expect(entry.detail == "Settings set aside")
+      #expect(entry.recoveryAdvice == InstanceText.recordSetAside)
+      #expect(!store.setting("localNetwork", of: id, fallback: false))
+      #expect(throws: PlayerError.self) { try store.record(of: id) }
+      #expect(!FileManager.default.fileExists(atPath: folder.appending(path: InstanceRecord.fileName).path))
+      let saved = folder.appending(path: InstanceRecord.setAsideName)
+      let bytes = try Data(contentsOf: saved)
+      var before = stat()
+      try #require(lstat(saved.path, &before) == 0)
+      let destination = store.support.appending(path: "Trash")
+      try store.remove(entry, state: { InstanceState(kind: .oldLayout) }) { target in
+        try FileManager.default.moveItem(at: target, to: destination)
+        return destination
+      }
+      let kept = destination.appending(path: InstanceRecord.setAsideName)
+      var after = stat()
+      try #require(lstat(kept.path, &after) == 0)
+      #expect(before.st_ino == after.st_ino && before.st_dev == after.st_dev)
+      #expect(try Data(contentsOf: kept) == bytes)
+      #expect(try Set(FileManager.default.contentsOfDirectory(atPath: destination.path)) == [
+        InstanceRecord.setAsideName, InstanceLock.fileName,
+      ])
+    }
+  }
+
+  @Test(arguments: [true, false])
+  func linkedSettingsCannotBeOpenedOrRemoved(symbolic: Bool) throws {
+    try withStore { store in
+      let record = try store.create(release: nil)
+      let folder = store.directory(record.id)
+      let file = folder.appending(path: InstanceRecord.fileName)
+      let outside = store.support.appending(path: "original")
+      let manager = FileManager.default
+      try manager.moveItem(at: file, to: outside)
+      if symbolic {
+        try manager.createSymbolicLink(at: file, withDestinationURL: outside)
+      } else {
+        try manager.linkItem(at: outside, to: file)
+      }
+      let entry = try #require(store.entries().first)
+      #expect(entry.record == nil)
+      let failure = #expect(throws: PlayerError.self) { try store.record(of: record.id) }
+      #expect(failure?.message == InstanceText.unsafeRecord)
+      #expect(throws: PlayerError.self) {
+        try store.remove(entry, state: { InstanceState(kind: .confirmed) }) { _ in
+          Issue.record("Moved a linked settings file")
+          return nil
+        }
+      }
+      #expect(try Data(contentsOf: outside) == Data(contentsOf: file))
+    }
+  }
+
+  @Test func unreadableRecordChangesAndConflictsStopRemoval() throws {
+    try withStore { store in
+      let id = try store.create(release: nil).id
+      let folder = store.directory(id)
+      let file = folder.appending(path: InstanceRecord.fileName)
+      let saved = folder.appending(path: InstanceRecord.setAsideName)
+      try Data("first".utf8).write(to: file)
+      let stale = try #require(store.entries().first)
+      try Data("second".utf8).write(to: file, options: .atomic)
+      let state = InstanceState(kind: .oldLayout)
+      #expect(throws: PlayerError.self) {
+        try store.remove(stale, state: { state }) { _ in Issue.record("Moved a replacement"); return nil }
+      }
+      let entry = try #require(store.entries().first)
+      try Data("existing".utf8).write(to: saved)
+      let error = #expect(throws: PlayerError.self) {
+        try store.remove(entry, state: { state }) { _ in Issue.record("Overwrote a file"); return nil }
+      }
+      #expect(error?.message == InstanceText.recordConflict)
+      #expect(try String(contentsOf: saved, encoding: .utf8) == "existing")
+      #expect(try String(contentsOf: file, encoding: .utf8) == "second")
+    }
+  }
+
+  @Test(arguments: [true, false])
+  func failedRemovalRestoresTheRecordWithoutOverwritingANewFile(conflict: Bool) throws {
+    try withStore { store in
+      let id = try store.create(release: nil).id
+      let folder = store.directory(id)
+      let file = folder.appending(path: InstanceRecord.fileName)
+      let saved = folder.appending(path: InstanceRecord.setAsideName)
+      try Data("original".utf8).write(to: file)
+      let entry = try #require(store.entries().first)
+      let error = #expect(throws: PlayerError.self) {
+        try store.remove(entry, state: { InstanceState(kind: .oldLayout) }) { _ in
+          #expect(try String(contentsOf: saved, encoding: .utf8) == "original")
+          if conflict { try Data("replacement".utf8).write(to: file) }
+          throw CocoaError(.fileWriteNoPermission)
+        }
+      }
+      #expect(entry.stillPresent())
+      #expect(try String(contentsOf: file, encoding: .utf8) == (conflict ? "replacement" : "original"))
+      if conflict {
+        #expect(error?.message == InstanceText.cannotRestoreRecord)
+        #expect(try String(contentsOf: saved, encoding: .utf8) == "original")
+      } else {
+        #expect(!FileManager.default.fileExists(atPath: saved.path))
+      }
+    }
+  }
+
+  @Test func onlyAnIdleInstanceCanGoToTheTrash() throws {
+    try withStore { store in
+      let record = try store.create(release: nil)
+      try store.save(true, as: "camera", of: record.id)
+      let entry = try #require(store.entries().first)
+      for line in ["state=none held=yes", "state=old-layout held=yes",
+                   InstanceStateTests.pending(attempts: 0), "state=future"] {
+        let state = try InstanceState(line: line)
+        #expect(throws: PlayerError.self) {
+          try store.remove(entry, state: { state }) { _ in
+            Issue.record("Moved a busy or unknown instance")
+            return nil
+          }
+        }
+      }
+      let suite = UUID().uuidString
+      let defaults = try #require(UserDefaults(suiteName: suite))
+      defer { defaults.removePersistentDomain(forName: suite) }
+      let keys = [InstancePreferences.clipboard, InstancePreferences.notifications]
+      for key in keys { defaults.set([record.id.uuidString], forKey: key) }
+      let failure = #expect(throws: PlayerError.self) {
+        try store.remove(entry, state: { try InstanceState(line: "state=none held=no") }, defaults: defaults) { _ in
+          // Simulate an exit immediately after the folder moves. Nothing
+          // after this callback should be needed to turn off sharing.
+          let saved = try #require(UserDefaults(suiteName: suite))
+          for key in keys { #expect(saved.stringArray(forKey: key) == []) }
+          throw CocoaError(.fileWriteNoPermission)
+        }
+      }
+      #expect(failure?.message.contains("sharing are off") == true)
+      #expect(failure?.message.contains("full volume and unmuted") == true)
+      for key in keys { #expect(defaults.stringArray(forKey: key) == []) }
+      #expect(try InstanceRecord.read(in: entry.folder) == entry.record)
+      let destination = store.support.appending(path: "Trash").appending(path: record.id.uuidString)
+      try PlayerPaths.privateDirectory(destination.deletingLastPathComponent())
+      try store.remove(entry, state: {
+        #expect(throws: PlayerError.self) { try InstanceLock(folder: entry.folder) }
+        return try InstanceState(line: "state=none")
+      }) { folder in
+        try FileManager.default.moveItem(at: folder, to: destination)
+        return destination
+      }
+      #expect(try InstanceRecord.read(in: destination) == record)
+      #expect(store.entries().isEmpty)
+    }
+  }
+
   #if canImport(Darwin)
     @Test func removingMovesTheFolderToTheTrash() throws {
       try withStore { store in
         let record = try store.create(release: nil)
         let folder = store.directory(record.id)
-        guard let place = try store.remove(folder) else { return }
+        let entry = try #require(store.entries().first)
+        guard let place = try store.remove(entry, state: { InstanceState(kind: .none) }) else { return }
         defer { try? FileManager.default.removeItem(at: place) }
         #expect(!FileManager.default.fileExists(atPath: folder.path))
         #expect(FileManager.default.fileExists(atPath: place.appending(path: "Instance.json").path))

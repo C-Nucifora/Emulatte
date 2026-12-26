@@ -12,6 +12,7 @@ public enum GuestError: LocalizedError, Sendable {
   case gameDataRefused
   /// The guest service is allowed, but started before it was.
   case gameDataNeedsRestart
+  case logCooldown
   case rejected(String)
 
   public var errorDescription: String? {
@@ -24,15 +25,18 @@ public enum GuestError: LocalizedError, Sendable {
     case .gameDataRefused:
       "Allow Emulatte Guest Service to install unknown apps, then restart Android."
     case .gameDataNeedsRestart: "Restart Android so that it can copy game data."
+    case .logCooldown:
+      "If the last Android log request finished, wait one minute before trying again. If it was interrupted, wait six minutes."
     case .rejected(let reason): AndroidMessage.quoted(reason)
     }
   }
 
-  /// Of the requests that use this, only those for game data send a code.
+  /// Use the code for known refusals. The guest's wording can change.
   static func rejection(_ reason: String, code: String?) -> GuestError {
     switch code {
     case "refused": .gameDataRefused
     case "unavailable": .gameDataNeedsRestart
+    case "log_cooldown": .logCooldown
     default: .rejected(reason)
     }
   }
@@ -258,7 +262,7 @@ public struct GuestClient: Sendable {
   func call(_ request: Request, archive: PackageArchive? = nil) async throws -> Reply {
     let body = try await exchange(
       JSONEncoder().encode(request), archive: archive, timeout: archive == nil ? replyTimeout : nil)
-    return try Self.decodeReply(body, launching: request.op == "launch")
+    return try Self.decodeReply(body, reportsLock: request.op == "launch" || request.op.hasPrefix("obb."))
   }
 
   /// Keep blocking I/O off Swift's cooperative pool. Pass no timeout for a request
@@ -326,12 +330,12 @@ public struct GuestClient: Sendable {
     return try socket.read(count)
   }
 
-  private static func decodeReply(_ body: Data, launching: Bool = false) throws -> Reply {
+  private static func decodeReply(_ body: Data, reportsLock: Bool = false) throws -> Reply {
     guard let reply = try? JSONDecoder().decode(Reply.self, from: body), reply.v == 1 else {
       throw GuestError.invalidReply
     }
     guard reply.ok else {
-      if launching && reply.code == "locked" { throw GuestError.locked }
+      if reportsLock && reply.code == "locked" { throw GuestError.locked }
       throw GuestError.rejection(reply.error ?? "Android declined the request.", code: reply.code)
     }
     return reply

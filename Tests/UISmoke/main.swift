@@ -16,14 +16,43 @@ func press(_ element: AXUIElement) -> AXError {
   return result
 }
 
+// Only a read can return EX_TEMPFAIL. Never replay an action on an AX error.
+func isObservation() -> Bool {
+  let args = CommandLine.arguments
+  switch args[1] {
+  case "state", "inspect", "app-grid", "buttons", "texts", "enabled-button", "bar", "status",
+    "instance-state", "toggle-state", "sheets", "row-state": return true
+  case "instance": return args.count == 3
+  case "hid":
+    return ["focused", "focus-info", "button-point", "text-point", "selected-app",
+            "label-ready", "label-text", "label-range"].contains(args[2])
+  default: return false
+  }
+}
+
+func unavailable() -> Never { exit(75) }
+
 func attribute(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
   var result: CFTypeRef?
-  AXUIElementCopyAttributeValue(element, key as CFString, &result)
+  let status = AXUIElementCopyAttributeValue(element, key as CFString, &result)
+  if isObservation() {
+    switch status {
+    case .success: break
+    case .attributeUnsupported, .noValue:
+      // Optional labels and the children of leaves can be absent.
+      if key == kAXRoleAttribute || key == kAXWindowsAttribute { unavailable() }
+    default: unavailable()
+    }
+  }
   return result
 }
 
 func appWindows(_ pid: pid_t) -> [AXUIElement] {
-  attribute(AXUIElementCreateApplication(pid), kAXWindowsAttribute) as? [AXUIElement] ?? []
+  if let windows = attribute(AXUIElementCreateApplication(pid), kAXWindowsAttribute) as? [AXUIElement] {
+    return windows
+  }
+  if isObservation() { unavailable() }
+  return []
 }
 
 func title(_ window: AXUIElement) -> String {
@@ -32,7 +61,10 @@ func title(_ window: AXUIElement) -> String {
 
 func appWindow(_ pid: pid_t, title wanted: String? = nil) -> AXUIElement {
   let windows = appWindows(pid).filter { wanted == nil || title($0) == wanted }
-  guard windows.count == 1 else { fail("Expected one accessible window for \(pid)") }
+  guard windows.count == 1 else {
+    if isObservation() { unavailable() }
+    fail("Expected one accessible window for \(pid)")
+  }
   return windows[0]
 }
 
@@ -62,7 +94,7 @@ func buttonNames(_ element: AXUIElement) -> [String] {
 
 /// AppKit can dismiss the alert before replying to AXPress. Only a fresh
 /// reading of the windows can confirm that the press reached the right alert.
-func dismissAlert(_ pid: pid_t, message: String) {
+func dismissAlert(_ pid: pid_t, message: String, dismiss: String) {
   let app = AXUIElementCreateApplication(pid)
   let deadline = Date(timeIntervalSinceNow: 10)
   var pressed = false
@@ -81,11 +113,11 @@ func dismissAlert(_ pid: pid_t, message: String) {
     let windows = read(app, kAXWindowsAttribute) as? [AXUIElement] ?? []
     var hasContent = false
     var hasMessage = false
-    var hasOK = false
+    var hasDismiss = false
     var button: AXUIElement?
     for window in windows {
       var found = false
-      var ok: AXUIElement?
+      var candidate: AXUIElement?
       func visit(_ element: AXUIElement) {
         guard let role = read(element, kAXRoleAttribute) as? String else {
           complete = false
@@ -94,10 +126,10 @@ func dismissAlert(_ pid: pid_t, message: String) {
         if role == kAXStaticTextRole, read(element, kAXValueAttribute) as? String == message {
           found = true
         } else if role == kAXButtonRole,
-          read(element, kAXTitleAttribute) as? String == "OK"
-            || read(element, kAXDescriptionAttribute) as? String == "OK"
+          read(element, kAXTitleAttribute) as? String == dismiss
+            || read(element, kAXDescriptionAttribute) as? String == dismiss
         {
-          ok = element
+          candidate = element
         }
         for child in read(element, kAXChildrenAttribute) as? [AXUIElement] ?? [] { visit(child) }
       }
@@ -105,24 +137,27 @@ func dismissAlert(_ pid: pid_t, message: String) {
       if !contents.isEmpty { hasContent = true }
       contents.forEach(visit)
       hasMessage = hasMessage || found
-      hasOK = hasOK || ok != nil
-      if found, let ok, read(window, kAXMinimizedAttribute) as? Bool != true { button = ok }
+      hasDismiss = hasDismiss || candidate != nil
+      if found, let candidate, read(window, kAXMinimizedAttribute) as? Bool != true {
+        button = candidate
+      }
     }
     guard Date() < deadline else { break }
     if pressed {
-      if complete, hasContent, !hasMessage, !hasOK { return }
+      if complete, hasContent, !hasMessage, !hasDismiss { return }
     } else if complete {
       guard let button else {
-        fail("Alert missing before AXPress. Expected ‘\(message)’. Message \(hasMessage), OK \(hasOK)")
+        fail("Expected ‘\(message)’ before AXPress. Message \(hasMessage), \(dismiss) \(hasDismiss)")
       }
       if read(button, kAXEnabledAttribute) as? Bool == true, Date() < deadline {
         let result = press(button)
-        // AppKit can return attributeUnsupported (-25205) as OK dismisses this
+        // AppKit can return attributeUnsupported (-25205) while dismissing an
         // alert. Check the windows again before accepting either result.
         if result == .cannotComplete || result == .attributeUnsupported {
           var value: CFTypeRef?
           let query = AXUIElementCopyAttributeValue(button, kAXEnabledAttribute as CFString, &value)
-          let detail = "OK after AXPress returned \(query.rawValue), enabled \(String(describing: value))\n"
+          let detail =
+            "\(dismiss) after AXPress returned \(query.rawValue), enabled \(String(describing: value))\n"
           FileHandle.standardError.write(Data(detail.utf8))
         } else if result != .success {
           fail("Could not dismiss ‘\(message)’")
@@ -133,7 +168,8 @@ func dismissAlert(_ pid: pid_t, message: String) {
     }
     Thread.sleep(forTimeInterval: 0.1)
   } while Date() < deadline
-  fail(pressed ? "Alert or OK still present after AXPress" : "No enabled OK for ‘\(message)’")
+  fail(pressed
+    ? "Alert or \(dismiss) still present after AXPress" : "No enabled \(dismiss) for ‘\(message)’")
 }
 
 /// One look, without waiting, for callers that poll.
@@ -160,39 +196,80 @@ func openStatusMenu(_ pid: pid_t) -> AXUIElement {
   openMenu(statusItem(pid))
 }
 
-func openMenu(_ item: AXUIElement) -> AXUIElement {
+func menuChild(_ item: AXUIElement) -> AXUIElement? {
+  children(item).first(where: {
+    attribute($0, kAXRoleAttribute) as? String == kAXMenuRole && !children($0).isEmpty
+  })
+}
+
+func requestMenu(_ item: AXUIElement) {
   // AppKit can keep the first press pending while it tracks the menu.
   AXUIElementSetMessagingTimeout(item, 0.5)
   let result = press(item)
   guard result == .success || result == .cannotComplete else {
     fail("Opening the menu failed with \(result.rawValue)")
   }
+}
+
+func openMenu(_ item: AXUIElement) -> AXUIElement {
+  requestMenu(item)
   let deadline = Date(timeIntervalSinceNow: 5)
   repeat {
-    if let menu = children(item).first(where: {
-      attribute($0, kAXRoleAttribute) as? String == kAXMenuRole && !children($0).isEmpty
-    }) { return menu }
+    if let menu = menuChild(item) { return menu }
     Thread.sleep(forTimeInterval: 0.1)
   } while Date() < deadline
   fail("The menu did not open")
 }
 
+/// A shortcut can leave Edit highlighted when we ask for File. AppKit can
+/// then open Edit, even though File exposes its AX children (see "bar").
+/// Pressing Open there dispatches it without ending menu tracking.
+func openMainMenu(_ item: AXUIElement, bar: AXUIElement, pid: pid_t) -> AXUIElement {
+  let roots = children(bar)
+  let deadline = Date(timeIntervalSinceNow: 5)
+  var requested = false
+  repeat {
+    if let selected = roots.first(where: { attribute($0, kAXSelectedAttribute) as? Bool == true }) {
+      if requested, let menu = menuChild(selected) {
+        if CFEqual(selected, item) { return menu }
+        // Cancel only a different menu opened by this request. Wait for it
+        // to close before asking for the intended one. No command has run.
+        AXUIElementPerformAction(menu, kAXCancelAction as CFString)
+        requested = false
+      }
+    } else if !hasMenuWindow(pid) {
+      // AppKit can also dismiss a menu during a window transition.
+      requestMenu(item)
+      requested = true
+      if let menu = menuChild(item), attribute(item, kAXSelectedAttribute) as? Bool == true {
+        return menu
+      }
+    }
+    Thread.sleep(forTimeInterval: 0.1)
+  } while Date() < deadline
+  fail("The menu did not open for \(args.dropFirst())")
+}
+
+func hasMenuWindow(_ pid: pid_t) -> Bool {
+  let level = Int(CGWindowLevelForKey(.popUpMenuWindow))
+  guard let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID)
+    as? [[String: Any]]
+  else { fail("Cannot read the on-screen windows") }
+  return windows.contains {
+    $0["kCGWindowOwnerPID"] as? pid_t == pid && $0["kCGWindowLayer"] as? Int == level
+  }
+}
+
 /// AppKit runs the chosen action once its menu has closed. Another press before
 /// then can replace that choice.
-func waitForMenuToClose(_ pid: pid_t) {
-  let level = Int(CGWindowLevelForKey(.popUpMenuWindow))
+func waitForMenuToClose(_ pid: pid_t, root: AXUIElement? = nil) {
   let deadline = Date(timeIntervalSinceNow: 5)
   repeat {
-    let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID)
-    let windows = info as? [[String: Any]] ?? []
-    if !windows.contains(where: {
-      $0["kCGWindowOwnerPID"] as? pid_t == pid && $0["kCGWindowLayer"] as? Int == level
-    }) {
-      return
-    }
+    let deselected = root.map { attribute($0, kAXSelectedAttribute) as? Bool == false } ?? true
+    if deselected && !hasMenuWindow(pid) { return }
     Thread.sleep(forTimeInterval: 0.05)
   } while Date() < deadline
-  fail("The menu did not close")
+  fail("The menu did not close for \(args.dropFirst())")
 }
 
 func selectStatusItem(_ pid: pid_t, title: String) {
@@ -225,6 +302,51 @@ func requireHostedRunner() {
   else { fail("This smoke test requires a GitHub-hosted runner") }
 }
 
+// Only acknowledge this driver's tagged key pair on the intended process's
+// event stream. Posting to the HID tap alone says nothing about its destination.
+final class Delivery {
+  let tag = Int64.random(in: 1...Int64.max)
+  var down = false
+  var up = false
+}
+
+func deliver(_ code: CGKeyCode, flags: CGEventFlags, to pid: pid_t, source: CGEventSource) {
+  let delivery = Delivery()
+  let mask = (CGEventMask(1) << CGEventType.keyDown.rawValue)
+    | (CGEventMask(1) << CGEventType.keyUp.rawValue)
+  guard let tap = CGEvent.tapCreateForPid(
+    pid: pid, place: .tailAppendEventTap, options: .listenOnly, eventsOfInterest: mask,
+    callback: { _, type, event, context in
+      let receipt = Unmanaged<Delivery>.fromOpaque(context!).takeUnretainedValue()
+      if event.getIntegerValueField(.eventSourceUserData) == receipt.tag {
+        if type == .keyDown { receipt.down = true }
+        if type == .keyUp && receipt.down { receipt.up = true }
+      }
+      return Unmanaged.passUnretained(event)
+    }, userInfo: Unmanaged.passUnretained(delivery).toOpaque())
+  else { fail("Cannot observe key delivery to \(pid)") }
+  let listener = CFMachPortCreateRunLoopSource(nil, tap, 0)!
+  CFRunLoopAddSource(CFRunLoopGetCurrent(), listener, .defaultMode)
+  defer {
+    CFRunLoopRemoveSource(CFRunLoopGetCurrent(), listener, .defaultMode)
+    CFMachPortInvalidate(tap)
+  }
+  CGEvent.tapEnable(tap: tap, enable: true)
+  for down in [true, false] {
+    guard let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down)
+    else { fail("Cannot create key event") }
+    event.flags = flags
+    event.setIntegerValueField(.eventSourceUserData, value: delivery.tag)
+    event.post(tap: .cghidEventTap)
+  }
+  let deadline = Date(timeIntervalSinceNow: 30)
+  while !delivery.up {
+    let remaining = deadline.timeIntervalSinceNow
+    guard remaining > 0 else { fail("Key \(code) did not reach \(pid)") }
+    CFRunLoopRunInMode(.defaultMode, remaining, true)
+  }
+}
+
 let args = CommandLine.arguments
 switch args[1] {
 case "hid":
@@ -233,6 +355,91 @@ case "hid":
     fail("Core Graphics denied PostEvent access. Accessibility trusted: \(AXIsProcessTrusted())")
   }
   switch args[2] {
+  case "keyboard-navigation":
+    print(NSApplication.shared.isFullKeyboardAccessEnabled ? "on" : "off")
+  case "focus-info":
+    let pid = pid_t(args[3])!
+    guard NSRunningApplication(processIdentifier: pid)?.isActive == true,
+      let focused = attribute(AXUIElementCreateApplication(pid), kAXFocusedUIElementAttribute)
+    else { exit(0) }
+    let element = focused as! AXUIElement
+    let keys = [kAXRoleAttribute, kAXSubroleAttribute, kAXIdentifierAttribute, kAXTitleAttribute,
+                kAXDescriptionAttribute]
+    let info = keys.map { attribute(element, $0) as? String ?? "" }
+    print(String(decoding: try JSONEncoder().encode(info), as: UTF8.self))
+  case "label-ready", "label-focus", "label-caret", "label-selection", "label-range", "label-text":
+    let pid = pid_t(args[3])!
+    guard NSRunningApplication(processIdentifier: pid)?.isActive == true,
+      let field = find(appWindows(pid), matching: { element in
+        attribute(element, kAXRoleAttribute) as? String == kAXTextFieldRole
+          && attribute(element, kAXIdentifierAttribute) as? String == "control-label"
+      }), attribute(field, kAXEnabledAttribute) as? Bool == true
+    else {
+      if isObservation() { unavailable() }
+      fail("No enabled control label")
+    }
+    if args[2] == "label-ready" {
+      print("ready")
+      exit(0)
+    }
+    if args[2] == "label-focus" {
+      let result = AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+      guard result == .success || result == .cannotComplete else {
+        fail("Cannot focus the control label")
+      }
+      exit(0)
+    }
+    guard attribute(field, kAXFocusedAttribute) as? Bool == true else {
+      if isObservation() { unavailable() }
+      fail("The control label lost focus")
+    }
+    if args[2] == "label-caret" || args[2] == "label-selection" {
+      var range = args[2] == "label-selection"
+        ? CFRange(location: 1, length: 1) : CFRange(location: 2, length: 0)
+      let result = AXUIElementSetAttributeValue(
+        field, kAXSelectedTextRangeAttribute as CFString, AXValueCreate(.cfRange, &range)!)
+      guard result == .success || result == .cannotComplete else {
+        fail("Cannot set the selection in the control label")
+      }
+      exit(0)
+    }
+    guard let value = attribute(field, kAXValueAttribute) as? String else { unavailable() }
+    if args[2] == "label-range" {
+      var range = CFRange(location: 0, length: 0)
+      guard value == "Tap", let selection = attribute(field, kAXSelectedTextRangeAttribute),
+        AXValueGetValue(selection as! AXValue, .cfRange, &range)
+      else { unavailable() }
+      if range.length == 1, attribute(field, kAXSelectedTextAttribute) as? String != "a" {
+        unavailable()
+      }
+      print(range.location, range.length)
+    } else {
+      print(value)
+    }
+  case "selected-app", "button-point", "text-point":
+    let pid = pid_t(args[3])!
+    guard NSRunningApplication(processIdentifier: pid)?.isActive == true,
+      let target = find(appWindows(pid), matching: { element in
+        if args[2] == "text-point" {
+          return attribute(element, kAXRoleAttribute) as? String == kAXStaticTextRole
+            && attribute(element, kAXValueAttribute) as? String == args[4]
+        }
+        return buttonLabels(element)?.contains(args[4]) == true
+      })
+    else { exit(0) }
+    if args[2] == "selected-app" {
+      if attribute(target, kAXIdentifierAttribute) as? String == "selected-app" { print(args[4]) }
+      exit(0)
+    }
+    guard let origin = attribute(target, kAXPositionAttribute),
+      let size = attribute(target, kAXSizeAttribute)
+    else { exit(0) }
+    var point = CGPoint.zero
+    var bounds = CGSize.zero
+    guard AXValueGetValue(origin as! AXValue, .cgPoint, &point),
+      AXValueGetValue(size as! AXValue, .cgSize, &bounds)
+    else { fail("Cannot locate \(args[4])") }
+    print(Int(point.x + bounds.width / 2), Int(point.y + bounds.height / 2))
   case "pointer":
     guard let point = CGEvent(source: nil)?.location else { fail("Cannot read the pointer") }
     print(Int(point.x), Int(point.y))
@@ -242,8 +449,12 @@ case "hid":
       == .success else { fail("Cannot bring the launcher forward") }
   case "focused":
     let pid = pid_t(args[3])!
-    if NSRunningApplication(processIdentifier: pid)?.isActive == true,
-      attribute(appWindow(pid), kAXMainAttribute) as? Bool == true
+    let app = AXUIElementCreateApplication(pid)
+    guard NSRunningApplication(processIdentifier: pid)?.isActive == true,
+      let focused = attribute(app, kAXFocusedWindowAttribute) else { exit(0) }
+    let window = appWindow(pid)
+    if CFEqual(focused, window), attribute(window, kAXMainAttribute) as? Bool == true,
+      attribute(window, kAXMinimizedAttribute) as? Bool == false
     { print("yes") }
   case "input-state":
     print("Focus at timeout", NSWorkspace.shared.frontmostApplication?.localizedName ?? "none")
@@ -265,7 +476,16 @@ case "hid":
     while let line = readLine() {
       let fields = line.split(separator: " ")
       guard let action = fields.first else { fail("Empty HID action") }
-      if action != "press" && action != "release" {
+      if action == "tap" {
+        guard fields.count >= 3, let pid = pid_t(fields[1]), let code = CGKeyCode(fields[2])
+        else { fail("Invalid tap") }
+        var flags: CGEventFlags = shift ? .maskShift : []
+        if fields.contains("command") { flags.insert(.maskCommand) }
+        deliver(code, flags: flags, to: pid, source: source)
+        FileHandle.standardOutput.write(Data((line + "\n").utf8))
+        continue
+      }
+      if action != "press" && action != "release" && action != "release-ack" {
         guard fields.count == 3, let x = Int(fields[1]), let y = Int(fields[2])
         else { fail("Invalid pointer action") }
         let point = CGPoint(x: x, y: y)
@@ -298,18 +518,52 @@ case "hid":
         event.type = .flagsChanged
       }
       event.flags = shift ? .maskShift : []
+      if fields.contains("command") { event.flags.insert(.maskCommand) }
       if fields.last == "substitute" {
         // The text system sees q. The password path reads the physical A key instead.
         var unit: UniChar = 0x71
         event.keyboardSetUnicodeString(stringLength: 1, unicodeString: &unit)
       }
       event.post(tap: .cghidEventTap)
+      if action == "release-ack" {
+        FileHandle.standardOutput.write(Data((line + "\n").utf8))
+      }
     }
   default:
     fail("Unknown HID action")
   }
 case "image-key":
   print(P256.Signing.PrivateKey().publicKey.pemRepresentation)
+case "app-grid":
+  // Read one layout through Accessibility. Measuring a window needs no HID focus.
+  let apps = Set(args.dropFirst(3))
+  var points: [[Int]] = []
+  func visit(_ element: AXUIElement) {
+    let id = attribute(element, kAXIdentifierAttribute) as? String
+    if id == "app" || id == "selected-app" || buttonLabels(element)?.contains(where: apps.contains) == true,
+      let origin = attribute(element, kAXPositionAttribute),
+      let size = attribute(element, kAXSizeAttribute)
+    {
+      var point = CGPoint.zero
+      var bounds = CGSize.zero
+      if AXValueGetValue(origin as! AXValue, .cgPoint, &point),
+        AXValueGetValue(size as! AXValue, .cgSize, &bounds)
+      {
+        points.append([Int(point.x + bounds.width / 2), Int(point.y + bounds.height / 2)])
+      }
+      return
+    }
+    children(element).forEach(visit)
+  }
+  appWindows(pid_t(args[2])!).forEach(visit)
+  print(String(decoding: try JSONEncoder().encode(points), as: UTF8.self))
+case "sheets":
+  let windows = appWindows(pid_t(args[2])!)
+  guard !windows.isEmpty else { unavailable() }
+  let sheets = windows.compactMap { window in
+    find([window]) { attribute($0, kAXRoleAttribute) as? String == kAXSheetRole }
+  }
+  print(String(decoding: try JSONEncoder().encode(sheets.map(buttonNames)), as: UTF8.self))
 case "buttons":
   let names = appWindows(pid_t(args[2])!).flatMap(buttonNames)
   print(String(decoding: try JSONEncoder().encode(names), as: UTF8.self))
@@ -318,11 +572,11 @@ case "enabled-button":
     appWindows(pid_t(args[2])!),
     matching: {
       buttonLabels($0)?.contains(args[3]) == true
-    }), attribute(button, kAXEnabledAttribute) as? Bool == true
-  {
-    print("enabled")
+    }) {
+    guard let enabled = attribute(button, kAXEnabledAttribute) as? Bool else { unavailable() }
+    if enabled { print("enabled") }
   }
-case "select-row":
+case "row-state", "select-row":
   let windows = appWindows(pid_t(args[2])!)
   if let row = find(windows, matching: { element in
     guard attribute(element, kAXRoleAttribute) as? String == kAXRowRole else { return false }
@@ -331,9 +585,21 @@ case "select-row":
         || attribute(item, kAXValueAttribute) as? String == args[3]
     } != nil
   }) {
+    if args[1] == "row-state" {
+      guard let selected = attribute(row, kAXSelectedAttribute) as? Bool else { unavailable() }
+      print(selected ? "selected" : "available")
+      exit(0)
+    }
     let result = AXUIElementSetAttributeValue(row, kAXSelectedAttribute as CFString, kCFBooleanTrue)
     guard result == .success else { fail("Selecting \(args[3]) failed with \(result.rawValue)") }
     print("selected")
+  }
+case "toggle-state":
+  if let control = find(appWindows(pid_t(args[2])!), matching: {
+    attribute($0, kAXIdentifierAttribute) as? String == args[3]
+  }) {
+    guard let value = attribute(control, kAXValueAttribute) as? Int else { unavailable() }
+    print(value)
   }
 case "toggle":
   let windows = appWindows(pid_t(args[2])!)
@@ -353,24 +619,32 @@ case "make":
   print(launcher.url.path)
 case "inspect":
   let pids = args.dropFirst(2).compactMap { pid_t($0) }
-  let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
-                                        kCGNullWindowID) as? [[String: Any]] ?? []
+  guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                                               kCGNullWindowID) as? [[String: Any]]
+  else { unavailable() }
   let screen = NSScreen.main!
   var result: [[String: Any]] = []
   for pid in pids {
     guard let app = NSRunningApplication(processIdentifier: pid), app.isFinishedLaunching,
-      let bundle = app.bundleIdentifier else { continue }
-    let windows = info.filter {
-      $0["kCGWindowOwnerPID"] as? pid_t == pid && $0["kCGWindowLayer"] as? Int == 0
+      let bundle = app.bundleIdentifier else { unavailable() }
+    let windows = info.filter { window in
+      guard window["kCGWindowOwnerPID"] as? pid_t == pid,
+        let layer = window["kCGWindowLayer"] as? Int
+      else { return false }
+      return layer == NSWindow.Level.normal.rawValue || layer == NSWindow.Level.floating.rawValue
     }
     var row: [String: Any] = ["pid": pid, "bundle": bundle, "count": windows.count]
     row["copies"] =
       NSRunningApplication.runningApplications(withBundleIdentifier: bundle)
       .filter { !$0.isTerminated }.count
-    if let window = windows.first, let bounds = window["kCGWindowBounds"] as? [String: CGFloat] {
-      let frame = NSRect(x: 0, y: 0, width: bounds["Width"]!, height: bounds["Height"]!)
+    if let window = windows.first {
+      guard let bounds = window["kCGWindowBounds"] as? [String: CGFloat],
+        let width = bounds["Width"], let height = bounds["Height"],
+        let x = bounds["X"], let y = bounds["Y"] else { unavailable() }
+      let frame = NSRect(x: 0, y: 0, width: width, height: height)
       row["window"] = window["kCGWindowNumber"]
-      row["corner"] = [bounds["X"]!, bounds["Y"]!].map(Int.init)
+      row["floating"] = window["kCGWindowLayer"] as? Int == NSWindow.Level.floating.rawValue
+      row["corner"] = [x, y].map(Int.init)
       if let title = window["kCGWindowName"] as? String, !title.isEmpty {
         row["title"] = title
       } else {
@@ -384,6 +658,21 @@ case "inspect":
     result.append(row)
   }
   print(String(decoding: try JSONSerialization.data(withJSONObject: result), as: UTF8.self))
+case "placement":
+  // Read the launcher's defaults before WindowHost.prepare can overwrite them.
+  struct Placement: Decodable {
+    let frame: CGRect
+  }
+  let key = "Display." + args[3] + "/" + args[4]
+  if let data = UserDefaults(suiteName: args[2])?.data(forKey: key) {
+    if let placement = try? JSONDecoder().decode(Placement.self, from: data) {
+      print(String(decoding: try JSONEncoder().encode(placement.frame), as: UTF8.self))
+    } else {
+      print("invalid frame")
+    }
+  } else {
+    print("missing")
+  }
 case "place":
   let window = appWindow(pid_t(args[2])!)
   var point = CGPoint(x: Int(args[3])!, y: args.count > 4 ? Int(args[4])! : 70)
@@ -395,12 +684,24 @@ case "minimize", "restore":
   let result = AXUIElementSetAttributeValue(
     window, kAXMinimizedAttribute as CFString, NSNumber(value: args[1] == "minimize"))
   guard result == .success else { fail("Changing minimization failed with \(result.rawValue)") }
+case "hide", "unhide":
+  requireHostedRunner()
+  let app = AXUIElementCreateApplication(pid_t(args[2])!)
+  let result = AXUIElementSetAttributeValue(
+    app, kAXHiddenAttribute as CFString, NSNumber(value: args[1] == "hide"))
+  guard result == .success else { fail("Changing visibility failed with \(result.rawValue)") }
+case "full-screen":
+  requireHostedRunner()
+  let result = AXUIElementSetAttributeValue(
+    appWindow(pid_t(args[2])!), "AXFullScreen" as CFString, NSNumber(value: args[3] == "on"))
+  guard result == .success else { fail("Changing full screen failed with \(result.rawValue)") }
 case "state":
   let pid = pid_t(args[2])!
+  guard let application = NSRunningApplication(processIdentifier: pid) else { unavailable() }
   let state: [String: Any] = [
     "titles": appWindows(pid).map(title),
     // A regular app has a Dock icon and a menu bar. An accessory has neither.
-    "regular": NSRunningApplication(processIdentifier: pid)?.activationPolicy == .regular,
+    "regular": application.activationPolicy == .regular,
   ]
   print(String(decoding: try JSONSerialization.data(withJSONObject: state), as: UTF8.self))
 case "close":
@@ -425,6 +726,25 @@ case "status":
 case "menu":
   guard AXIsProcessTrusted() else { fail("Window smoke test requires Accessibility") }
   selectStatusItem(pid_t(args[2])!, title: args[3])
+case "command", "command-state":
+  requireHostedRunner()
+  let pid = pid_t(args[2])!
+  guard NSRunningApplication(processIdentifier: pid)?.isActive == true,
+    let bar = attribute(AXUIElementCreateApplication(pid), kAXMenuBarAttribute),
+    let root = children(bar as! AXUIElement).first(where: { title($0) == args[3] })
+  else { fail("Cannot find \(args[3]) in the active app at pid \(pid)") }
+  let menu = openMainMenu(root, bar: bar as! AXUIElement, pid: pid)
+  guard let item = children(menu).first(where: { title($0) == args[4] }),
+    let enabled = attribute(item, kAXEnabledAttribute) as? Bool
+  else { fail("Cannot select \(args[3]) > \(args[4]) in \(children(menu).map(title))") }
+  if args[1] == "command-state" {
+    let mark = attribute(item, "AXMenuItemMarkChar") as? String ?? ""
+    print(enabled ? "enabled" : "disabled", mark.isEmpty ? "off" : "on")
+    AXUIElementPerformAction(menu, kAXCancelAction as CFString)
+  } else if !enabled || press(item) != .success {
+    fail("Cannot select \(args[3]) > \(args[4])")
+  }
+  waitForMenuToClose(pid, root: root)
 case "reopen":
   requireHostedRunner()
   guard AXIsProcessTrusted() else { fail("Window smoke test requires Accessibility") }
@@ -433,14 +753,17 @@ case "reopen":
     let bar = attribute(AXUIElementCreateApplication(pid), kAXMenuBarAttribute),
     let file = children(bar as! AXUIElement).first(where: { title($0) == "File" })
   else { fail("Cannot find the launcher's File menu at pid \(pid)") }
-  let menu = openMenu(file)
+  let menu = openMainMenu(file, bar: bar as! AXUIElement, pid: pid)
+  let capture = ["Save Screenshot", "Copy Screenshot", "Start Recording"]
+  guard Set(children(menu).map(title)).isDisjoint(with: capture)
+  else { fail("Capture requires a source that removes private content") }
   guard let item = children(menu).first(where: { title($0) == "Reopen App" }),
     attribute(item, kAXEnabledAttribute) as? Bool == true,
     let trace = FileHandle(forReadingAtPath: args[4]), let offset = try? trace.seekToEnd(),
     press(item) == .success
   else { fail("Cannot select File > Reopen App") }
   print(offset)
-  waitForMenuToClose(pid)
+  waitForMenuToClose(pid, root: file)
 case "items":
   guard AXIsProcessTrusted() else { fail("Window smoke test requires Accessibility") }
   let items = readStatusMenu(pid_t(args[2])!)
@@ -498,7 +821,17 @@ case "press":
   } while Date() < deadline
   let found = appWindows(pid).map { "\(title($0)): \(children($0).map(title))" }
   fail("No button \(args[3]) in \(found)")
-case "instance":
+case "frontmost":
+  print(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "")
+case "instance-name":
+  guard let field = find(appWindows(pid_t(args[2])!), matching: {
+    attribute($0, kAXRoleAttribute) as? String == kAXTextFieldRole
+      && attribute($0, kAXIdentifierAttribute) as? String == "android-instance-name"
+  }) else { fail("No Android instance name field") }
+  guard AXUIElementSetAttributeValue(field, kAXValueAttribute as CFString, args[3] as CFString) == .success,
+    attribute(field, kAXValueAttribute) as? String == args[3]
+  else { fail("Could not change the Android instance name") }
+case "instance", "instance-state":
   let pid = pid_t(args[2])!
   func picker(_ element: AXUIElement, named: Bool = false) -> AXUIElement? {
     let role = attribute(element, kAXRoleAttribute) as? String
@@ -512,10 +845,20 @@ case "instance":
     return nil
   }
   guard let control = appWindows(pid).compactMap({ picker($0) }).first else {
+    if args[1] == "instance-state" { unavailable() }
     if args.count == 3 { print("missing"); exit(0) }
     fail("No Android instance picker")
   }
-  let enabled = attribute(control, kAXEnabledAttribute) as? Bool != false
+  guard let enabled = attribute(control, kAXEnabledAttribute) as? Bool else {
+    if args.count == 3 { unavailable() }
+    fail("Cannot read Android instance picker")
+  }
+  if args[1] == "instance-state" {
+    guard let value = attribute(control, kAXValueAttribute) as? String else { unavailable() }
+    let state: [String: Any] = ["enabled": enabled, "value": value]
+    print(String(decoding: try JSONSerialization.data(withJSONObject: state), as: UTF8.self))
+    exit(0)
+  }
   if args.count == 3 {
     print(enabled ? "enabled" : "disabled")
     exit(0)
@@ -533,7 +876,7 @@ case "instance":
   }
   waitForMenuToClose(pid)
 case "dismiss-alert":
-  dismissAlert(pid_t(args[2])!, message: args[3])
+  dismissAlert(pid_t(args[2])!, message: args[3], dismiss: args[4])
 case "click", "open-dialog":
   // A button anywhere in a window, such as one in a form. It has to be enabled.
   let pid = pid_t(args[2])!
@@ -580,18 +923,23 @@ case "texts":
   }
   let found = appWindows(pid_t(args[2])!).flatMap(texts)
   print(String(decoding: try JSONEncoder().encode(found), as: UTF8.self))
-case "bar", "disabled":
+case "bar":
   // The titles in one menu of an app's menu bar. Empty until the app has built it.
   guard AXIsProcessTrusted() else { fail("Window smoke test requires Accessibility") }
   let app = AXUIElementCreateApplication(pid_t(args[2])!)
   var titles: [String] = []
   if let bar = attribute(app, kAXMenuBarAttribute),
-    let menu = children(bar as! AXUIElement).first(where: { title($0) == args[3] }),
+    let menu = children(bar as! AXUIElement).first(where: { item in
+      if args[3] == "application" {
+        // The name of this menu depends on the launcher's bundle.
+        guard let list = children(item).first else { return false }
+        return children(list).contains { title($0).hasPrefix("Quit ") }
+      }
+      return title(item) == args[3]
+    }),
     let list = children(menu).first
   {
-    titles = children(list).filter {
-      args[1] == "bar" || attribute($0, kAXEnabledAttribute) as? Bool == false
-    }.map(title)
+    titles = children(list).map(title)
   }
   print(String(decoding: try JSONEncoder().encode(titles), as: UTF8.self))
 case "quit":

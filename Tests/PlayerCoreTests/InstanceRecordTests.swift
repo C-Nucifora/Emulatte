@@ -16,11 +16,17 @@ struct InstanceRecordTests {
     try? FileManager.default.removeItem(at: folder.deletingLastPathComponent())
   }
 
+  @Test func fileNamesKeepTheirSuffixAndCannotReorderTheQuestion() {
+    let stem = String(repeating: "a", count: 60)
+    let shown = InstanceText.isolatedFileName("\(stem)\r\n\u{202e}data\u{2069}.obb")
+    #expect(shown == "\u{2068}\(stem) data.obb\u{2069}")
+  }
+
   @Test func readsBackWhatItWrote() throws {
     var record = InstanceRecord(name: "Android", release: TestRelease.make(3))
     record.waiting = TestRelease.make(4)
     record.wentBack = .init(identity: "images-9", version: "9", date: Date(timeIntervalSince1970: 1_800_000_000), automatic: true)
-    record.set(["external-camera", "keyboard"], for: "features")
+    try record.set(["external-camera", "keyboard"], for: "features")
     let folder = try folder(record.id)
     defer { remove(folder) }
     #expect(try InstanceRecord.read(in: folder) == nil)
@@ -62,8 +68,8 @@ struct InstanceRecordTests {
     let folder = try folder(record.id)
     defer { remove(folder) }
     try record.write(in: folder)
-    try InstanceRecord.update(in: folder) { $0.set(Camera(), for: "camera") }
-    try InstanceRecord.update(in: folder) { $0.set(["virtio-balloon"], for: "features") }
+    try InstanceRecord.update(in: folder) { try $0.set(Camera(), for: "camera") }
+    try InstanceRecord.update(in: folder) { try $0.set(["virtio-balloon"], for: "features") }
     let saved = try #require(try InstanceRecord.read(in: folder))
     #expect(saved.setting("camera", as: Camera.self) == Camera())
     #expect(saved.setting("features", as: [String].self) == ["virtio-balloon"])

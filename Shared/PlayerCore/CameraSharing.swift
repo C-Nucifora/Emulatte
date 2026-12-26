@@ -13,8 +13,8 @@ public struct CameraSettings: Codable, Equatable, Sendable {
     store.setting("camera", of: instance, fallback: Self())
   }
 
-  func save(_ instance: UUID, store: InstanceStore) {
-    store.save(self, as: "camera", of: instance)
+  func save(_ instance: UUID, store: InstanceStore) throws {
+    try store.save(self, as: "camera", of: instance)
   }
 
   func bootCamera(authorized: Bool) -> EngineCamera? {
@@ -70,6 +70,11 @@ public final class CameraSharing {
   #if canImport(Combine)
     @Published
   #endif
+  public private(set) var saveError: String?
+  public private(set) var needsDisableSave = false
+  #if canImport(Combine)
+    @Published
+  #endif
   public private(set) var requesting = false
 
   private let source: any CameraCaptureSource
@@ -111,6 +116,8 @@ public final class CameraSharing {
   public var isOn: Bool { settings.enabled && isChosen }
   private var isChosen: Bool { trustsSavedChoice || instance.map(chosen.contains) == true }
 
+  package func forget(_ id: UUID) { chosen.remove(id) }
+
   public func connect(instance: UUID, controlPath: String, camera: EngineCamera?) {
     // A permission prompt or stream from the previous boot can still be open.
     if self.instance != nil { disconnect() }
@@ -135,6 +142,8 @@ public final class CameraSharing {
     instance = nil
     bootCamera = nil
     stream = nil
+    needsDisableSave = false
+    saveError = nil
     settings = CameraSettings()
     devices = []
     update()
@@ -155,16 +164,14 @@ public final class CameraSharing {
 
   public func select(deviceID: String) {
     guard devices.contains(where: { $0.id == deviceID }) else { return }
-    settings.deviceID = deviceID
+    guard save({ $0.deviceID = deviceID }) else { return }
     halted = false
-    save()
     update()
   }
 
   public func select(facing: EngineCamera) {
-    settings.facing = facing
+    guard save({ $0.facing = facing }) else { return }
     halted = false
-    save()
     update()
   }
 
@@ -173,7 +180,6 @@ public final class CameraSharing {
     halted = false
     guard enabled else {
       rememberChoice(false)
-      update()
       return
     }
     guard running, let instance else { return }
@@ -196,9 +202,17 @@ public final class CameraSharing {
 
   private func rememberChoice(_ enabled: Bool) {
     guard let instance else { return }
-    if enabled { chosen.insert(instance) } else { chosen.remove(instance) }
-    settings.enabled = enabled
-    save()
+    if enabled {
+      if save({ $0.enabled = true }) { chosen.insert(instance) }
+    } else {
+      // Stop capture before touching the file. A refresh or resume must not
+      // restore the old grant, even when the record is unreadable.
+      needsDisableSave = needsDisableSave || settings.enabled
+      chosen.remove(instance)
+      settings.enabled = false
+      update()
+      _ = save { $0.enabled = false }
+    }
   }
 
   private func cancelPermission() {
@@ -208,21 +222,39 @@ public final class CameraSharing {
   }
 
   public func refresh() {
-    guard let instance, !requesting else { return }
+    guard instance != nil, !requesting else { return }
     devices = authorized ? source.devices : []
     if settings.enabled && !authorized {
       rememberChoice(false)
     }
     // Keep a disconnected camera's ID. Never silently switch to another lens.
     if settings.deviceID == nil, let first = devices.first {
-      settings.deviceID = first.id
-      settings.save(instance, store: store)
+      _ = save { $0.deviceID = first.id }
     }
     update()
   }
 
-  private func save() {
-    if let instance { settings.save(instance, store: store) }
+  private func save(_ change: (inout CameraSettings) -> Void) -> Bool {
+    guard let instance else { return false }
+    var next = settings
+    change(&next)
+    do {
+      try next.save(instance, store: store)
+      settings = next
+      needsDisableSave = false
+      saveError = nil
+      return true
+    } catch {
+      if needsDisableSave {
+        let restart = trustsSavedChoice
+          ? "Unless you save this change, sharing will turn back on when Android starts with the old setting."
+          : "Even if Android starts with the old setting, you need to turn sharing on again."
+        saveError = "Camera sharing is off now. Emulatte couldn't save this change. \(restart) \(error.localizedDescription)"
+      } else {
+        saveError = error.localizedDescription
+      }
+      return false
+    }
   }
 
   private func update() {

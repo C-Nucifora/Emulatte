@@ -17,6 +17,7 @@ import time
 from uuid import UUID, uuid4
 
 import instances
+import observations
 
 HERE = Path(__file__).resolve().parent
 PACKER = HERE.parents[1] / "Tools/Release/image-package.py"
@@ -92,6 +93,23 @@ def sharing_instances(home, releases):
     return first, second
 
 
+def set_aside_instances(root, identifier, releases):
+    """Two dated folders share a live instance's ID. The first has a pending update."""
+    folders = []
+    for date in ("2026-12-24 10.30.00", "2026-12-25 10.30.00"):
+        folder = root / f"{identifier} set aside {date}"
+        folder.mkdir(mode=0o700)
+        record = dict(format=1, id=identifier, name="Games", created="2026-01-01T00:00:00Z",
+                      settings={"features": {"image": [], "returnFreeMemory": False, "allowLocalNetwork": True}})
+        (folder / "Instance.json").write_text(json.dumps(record))
+        folders.append(folder)
+    held, _, _ = instances.start(folders[0], releases.folder / "images-1", releases.android,
+                                 label=None, size_gib=64)
+    held.close()
+    instances.update(folders[0], releases.folder / "images-2", releases.android, label=None)
+    return folders
+
+
 def sharing_manager(program, home, env, stack, choices):
     """Give the disposable manager its own writable UserDefaults domain."""
     # CFFIXED_USER_HOME moves the instance folders. A plist written there
@@ -135,8 +153,7 @@ def walk(driver, program, output, home, stack):
     log = stack.enter_context((output / "updates-player.log").open("w"))
 
     def tool(*args):
-        return subprocess.check_output([driver, *map(str, args)], env=env, text=True,
-                                       timeout=30).strip()
+        return observations.invoke(driver, env, *args)
 
     # A test image source keeps settings of its own. These name the engine and the key.
     settings = dict(mode="managed", executable=ENGINE.as_uri(), avbKey=releases.android.as_uri(),
@@ -182,7 +199,11 @@ def walk(driver, program, output, home, stack):
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
             check(process.poll() is None, f"The manager exited early with {process.returncode}")
-            if result := test():
+            try:
+                result = test()
+            except observations.Unavailable:
+                result = None
+            if result:
                 print(description, result if isinstance(result, (str, int, bool)) else "")
                 return result
             time.sleep(0.2)
@@ -316,6 +337,8 @@ def walk(driver, program, output, home, stack):
     check(state(second)["label"] == releases.identities[5], state(second))
     check(state(instance)["label"] == releases.identities[2], state(instance))
     wait("Picker disabled while running", lambda: tool("instance", manager) == "disabled")
+    check("Remove Instance…" in buttons() and not tool("enabled-button", manager, "Remove Instance…"),
+          "The running Android can be removed")
     stop(second)
 
     wait("Picker enabled after stopping", lambda: tool("instance", manager) == "enabled")
@@ -342,9 +365,10 @@ def walk(driver, program, output, home, stack):
         check("waiting" not in record(instance), record(instance))
         tool("menu", manager, "Start Android")
         message = "Another copy of Emulatte is managing this session."
-        wait("The other manager blocked startup", lambda: message in texts() and "OK" in buttons())
+        wait("The other manager blocked startup",
+             lambda: {message, "Android Runtime needs attention"} <= set(texts()) and "OK" in buttons())
         try:
-            tool("dismiss-alert", manager, message)
+            tool("dismiss-alert", manager, message, "OK")
         except subprocess.CalledProcessError:
             print("Buttons after the failed dismissal", buttons())
             print("Texts after the failed dismissal", texts())
@@ -386,6 +410,10 @@ def walk(driver, program, output, home, stack):
 
     quit_manager()
     starts = [event for event in events() if "pid" in event]
+    for event in starts:
+        runtime = Path(event["runtime"]).resolve()
+        check(not runtime.is_relative_to(Path(event["instance"]).resolve()),
+              f"The app passed --runtime inside --instance: {event}")
     # Only the automatic revert names a disk. The simulator checked its number under vm.lock.
     guards = [event["ifUnstarted"] for event in events() if "ifUnstarted" in event]
     check(len(guards) == 2 and guards[0] is not None and guards[1] is None, guards)
@@ -486,3 +514,117 @@ def walk(driver, program, output, home, stack):
     choices = saved()
     check(choices.get(attached) == "revoked" and choices.get(permission) == "denied"
           and choices.get(revoked) == "revoked", "The manager lost the separate sharing decisions")
+
+    # A third, old-layout instance has no Instance.json and cannot be selected.
+    legacy = sharing_session.parent / "Instances" / str(uuid4()).upper()
+    legacy.mkdir(mode=0o700)
+    marker = legacy / "userdata.img"
+    marker.write_bytes(b"old disk")
+    dated, sibling = set_aside_instances(legacy.parent, first, releases)
+    dated_record = record(dated)
+    sibling_record = record(sibling)
+    process = launch(executable)
+    manager = process.pid
+    wait("Status item", lambda: tool("status", manager))
+    tool("menu", manager, "Open Library")
+    wait("Android Runtime page", lambda: tool("select-row", manager, "Android Runtime"))
+    wait("Rename is available", lambda: tool("enabled-button", manager, "Rename Instance…"))
+    folder = sharing_session.parent / "Instances" / first
+    before = record(folder)
+
+    def still_selected():
+        return (tool("instance", manager) == "enabled"
+                and json.loads(saved()["testRuntimeConfiguration"]).get("selection") == {"id": first})
+
+    click("Manage Instances")
+    name = f"\u2068Android\u2069 · {legacy.name[:8]}"
+    reveal = f"Show {name} in Finder"
+    remove = f"Move {name} to Trash…"
+    observations.observe(wait, "Both commands belong to the older folder", buttons,
+                         lambda labels: {reveal, remove} <= set(labels))
+    click(reveal)
+    observations.observe(wait, "The row opened the Finder", lambda: tool("frontmost"),
+                         lambda app: app == "com.apple.finder")
+    tool("menu", manager, "Open Library")
+    wait("The original instance is still selected after Show in Finder",
+         lambda: still_selected() and tool("enabled-button", manager, remove))
+    question = f"Move {name} to the Trash?"
+    for choice in ("Cancel", "Move to Trash"):
+        tool("open-dialog", manager, remove)
+        observations.observe(wait, "The question names the older folder and its size", texts,
+                             lambda labels: question in labels and any(
+                                 "older layout" in text and "on this Mac." in text for text in labels))
+        tool("dismiss-alert", manager, question, choice)
+        if choice == "Cancel":
+            wait("Cancel kept both the old disk and the selection",
+                 lambda: question not in texts() and still_selected()
+                 and tool("enabled-button", manager, remove) and marker.read_bytes() == b"old disk")
+    wait("Only the unselected older folder left the list",
+         lambda: not legacy.exists() and still_selected() and remove not in buttons()
+         and record(folder) == before and saved().get(permission) == "denied")
+    dated_name = f"\u2068Games\u2069 · {first[:8]} · Set aside 2026-12-24 10:30:00"
+    sibling_name = dated_name.replace("12-24", "12-25")
+    move_dated = f"Move {dated_name} to Trash…"
+    move_sibling = f"Move {sibling_name} to Trash…"
+    observations.observe(wait, "Dates distinguish both copies from the selected instance", buttons,
+                         lambda labels: {f"Show {dated_name} in Finder", move_dated, move_sibling} <= set(labels))
+    question = f"Move {dated_name} to the Trash?"
+    for choice in ("Cancel", "Move to Trash"):
+        wait("The dated folder is available", lambda: tool("enabled-button", manager, move_dated))
+        tool("open-dialog", manager, move_dated)
+        observations.observe(wait, "The date, size and both versions appear in the question", texts,
+                             lambda labels: question in labels and any(
+                                 "Both Android versions" in text and "on this Mac." in text for text in labels))
+        tool("dismiss-alert", manager, question, choice)
+        if choice == "Cancel":
+            wait("Cancel kept the dated folder and its waiting update",
+                 lambda: question not in texts() and still_selected() and record(dated) == dated_record
+                 and state(dated)["state"] == "pending")
+    wait("Only the named dated folder moved to the Trash",
+         lambda: not dated.exists() and still_selected() and move_dated not in buttons()
+         and move_sibling in buttons() and record(sibling) == sibling_record
+         and record(folder) == before and saved().get(permission) == "denied")
+    click("Hide Instance List")
+    wait("Back to selected instance actions",
+         lambda: "Manage Instances" in buttons() and tool("enabled-button", manager, "Rename Instance…"))
+    tool("open-dialog", manager, "Rename Instance…")
+    rename = f"Rename \u2068{before['name']}\u2069 · {first[:8]}?"
+    wait("Rename names the selected instance", lambda: rename in texts())
+    reading = "کتاب\u200cها"
+    tool("instance-name", manager, "👨‍👩‍👧" * 90)
+    tool("dismiss-alert", manager, rename, "Rename")
+    message = "Choose a shorter name. This name takes more than 1,024 bytes."
+    wait("Rename explains the byte limit", lambda: message in texts())
+    tool("dismiss-alert", manager, message, "OK")
+    check(record(folder) == before, "Rename saved only part of the name")
+    tool("open-dialog", manager, "Rename Instance…")
+    wait("Rename kept the original name", lambda: rename in texts())
+    tool("instance-name", manager, reading)
+    tool("dismiss-alert", manager, rename, "Rename")
+    renamed = dict(before, name=reading)
+    wait("Only the name changed", lambda: record(folder) == renamed)
+
+    def remove_question(name, identifier):
+        title = f"Move \u2068{name}\u2069 · {identifier[:8]} to the Trash?"
+        wait("Remove is available", lambda: tool("enabled-button", manager, "Remove Instance…"))
+        tool("open-dialog", manager, "Remove Instance…")
+        wait("Removal names the instance and shows space",
+             lambda: title in texts() and any("on this Mac." in text for text in texts()))
+        return title
+
+    question = remove_question(reading, first)
+    tool("dismiss-alert", manager, question, "Cancel")
+    wait("Cancelled removal", lambda: tool("instance", manager) == "enabled")
+    check(record(folder) == renamed and saved().get(permission) == "denied",
+          "Cancel changed the instance or its consent")
+    tool("dismiss-alert", manager, remove_question(reading, first), "Move to Trash")
+    wait("Removed only the first instance and selected the other",
+         lambda: not folder.exists() and permission not in saved() and saved().get(revoked) == "revoked"
+         and json.loads(saved()["testRuntimeConfiguration"]).get("selection") == {"id": other})
+    remaining = folder.parent / other
+    tool("dismiss-alert", manager, remove_question(record(remaining)["name"], other), "Move to Trash")
+    wait("Removing the last instance returns to setup",
+         lambda: not remaining.exists() and revoked not in saved()
+         and not json.loads(saved()["testRuntimeConfiguration"]).get("selection")
+         and "Remove Instance…" not in buttons())
+    quit_manager()

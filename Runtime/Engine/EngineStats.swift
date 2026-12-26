@@ -29,6 +29,22 @@ public struct EngineStats: Encodable, Sendable {
   public let tcp: UInt64
   public let udp: UInt64
 
+  // A missing counter means this engine doesn't report it.
+  public let punchUnsupported: UInt64?
+  private let punchMicroseconds: UInt64?
+  private let maxPunchMicroseconds: UInt64?
+  private let punchedBytes: UInt64?
+  private let punchErrors: UInt64?
+
+  private enum CodingKeys: String, CodingKey {
+    case exits, mmio, displays, flushes, flushMicroseconds, syncs, tcp, udp
+    case punchedBytes = "disk.punched_bytes"
+    case punchErrors = "disk.punch_errors"
+    case punchUnsupported = "disk.punch_unsupported"
+    case punchMicroseconds = "disk.punch_us"
+    case maxPunchMicroseconds = "disk.punch_max_us"
+  }
+
   init(body: String) throws(EngineError) {
     let invalid = EngineError.protocolViolation(line: "ok \(body)")
     var counters: [Substring: UInt64] = [:]
@@ -46,6 +62,11 @@ public struct EngineStats: Encodable, Sendable {
     self.syncs = syncs
     self.tcp = tcp
     self.udp = udp
+    punchedBytes = counters["disk.punched_bytes"]
+    punchErrors = counters["disk.punch_errors"]
+    punchUnsupported = counters["disk.punch_unsupported"]
+    punchMicroseconds = counters["disk.punch_us"]
+    maxPunchMicroseconds = counters["disk.punch_max_us"]
     for (key, count) in counters {
       if let field = key.wholeMatch(of: /cpu([0-9]+)\.([a-z0-9_]+)/) {
         guard let index = Int(field.1) else { throw invalid }

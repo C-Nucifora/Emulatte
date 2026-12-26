@@ -9,12 +9,13 @@ public struct UpdateFlow: Equatable, Sendable {
   /// How long Android may take from `milestone start` to `milestone boot` before
   /// the app suggests going back. A first boot took 30 seconds on an M3 Pro.
   public static let bootPatience = Duration.seconds(300)
-  /// The wait before the app sends a confirm again that the engine could not save.
+  /// The wait before retrying a confirm that could not be sent or saved.
   public static let confirmRetry = Duration.seconds(5)
 
   /// An update that waits.
   public struct Waiting: Equatable, Sendable {
     fileprivate let disks: InstanceState.Disks
+    fileprivate let previous: InstanceState.Disks?
     /// The number of the `disks-<n>` folder that holds the new release.
     public var current: Int { disks.number }
     public var attempts: Int
@@ -38,6 +39,7 @@ public struct UpdateFlow: Equatable, Sendable {
 
   public enum Confirm: Equatable, Sendable {
     case notSent
+    case cannotConnect
     case sent
     /// The request may have succeeded. Only a state read can resolve it this boot.
     case unanswered
@@ -71,13 +73,14 @@ public struct UpdateFlow: Equatable, Sendable {
     /// Exit 79, 81, or 78 with `no-key`. The app passed something wrong.
     case ownMistake(EngineRefusal)
     case startedAgain
+    case connectionFailed(String)
     case confirmNotSaved(reason: String)
   }
 
   public enum Action: Equatable, Sendable {
     /// Start the engine on the instance.
     case start
-    /// End the engine. `exited` with `asked` follows.
+    /// End the engine to go back.
     case stop
     /// Run `update --revert`, read `state`, then send `reverted`. `automatic`
     /// says that the app decided it, because the new release failed its check.
@@ -91,6 +94,11 @@ public struct UpdateFlow: Equatable, Sendable {
     case tell(Notice)
   }
 
+  public enum Stop: Equatable, Sendable {
+    case requested, quit, goBack
+    case failure(String)
+  }
+
   public enum Event: Equatable, Sendable {
     case read(InstanceSnapshot)
     /// The engine process runs.
@@ -99,9 +107,9 @@ public struct UpdateFlow: Equatable, Sendable {
     /// The guest service answered `image.info`.
     case answered(fingerprint: String, attempt: Attempt)
     case confirm(ConfirmAnswer, attempt: Attempt)
-    /// The engine ended. `asked` says that the person or the app stopped it.
+    /// A nil stop means the engine ended on its own.
     /// `state` is what the engine says afterwards.
-    case exited(EngineRefusal, asked: Bool, androidRan: Bool, state: InstanceState?)
+    case exited(EngineRefusal, stop: Stop?, androidRan: Bool, state: InstanceState?)
     /// The person chose "Go Back to the Previous Version" and agreed to the loss.
     case goBack
     case chose(Choice)
@@ -161,8 +169,8 @@ public struct UpdateFlow: Equatable, Sendable {
     case .answered(let fingerprint, let request):
       guard request == attempt, let update = waiting else { return [] }
       switch update.confirm {
-      case .sent, .notSaved, .unanswered: return []
-      case .notSent, .refused: break
+      case .sent, .notSaved, .unanswered, .cannotConnect, .refused: return []
+      case .notSent: break
       }
       guard request.expected == fingerprint else {
         waiting?.otherAnswer = fingerprint
@@ -175,7 +183,7 @@ public struct UpdateFlow: Equatable, Sendable {
     case .confirm(let answer, let request):
       guard request == attempt, let update = waiting else { return [] }
       switch update.confirm {
-      case .sent, .notSaved: break
+      case .sent, .notSaved, .cannotConnect: break
       case .notSent, .refused, .unanswered: return []
       }
       switch answer {
@@ -189,6 +197,9 @@ public struct UpdateFlow: Equatable, Sendable {
         waiting?.confirm = .notSaved(reason: reason, tries: tries)
         let again = Action.confirmAgain(request)
         return tries == 1 ? [.tell(.confirmNotSaved(reason: reason)), again] : [again]
+      case .cannotConnect:
+        waiting?.confirm = .cannotConnect
+        return [.confirmAgain(request)]
       case .noReply:
         waiting?.confirm = .unanswered
         return [.readState]
@@ -200,7 +211,7 @@ public struct UpdateFlow: Equatable, Sendable {
         return []
       }
 
-    case .exited(let refusal, let asked, let androidRan, let state):
+    case .exited(let refusal, let stop, let androidRan, let state):
       boot = nil
       if case .byHand(restart: true) = goingBack, let state, state.kind == .confirmed,
         let update = waiting, state.current == update.disks
@@ -219,14 +230,16 @@ public struct UpdateFlow: Equatable, Sendable {
         goingBack = nil
         return []
       }
-      if asked {
-        // A stop that somebody asked for is not a failure. The update goes on waiting.
-        if case .byHand = goingBack { return [.revert(automatic: false)] }
-        return []
+      // Go Back can be chosen while a connection failure is already stopping Android.
+      if case .byHand = goingBack { return [.revert(automatic: false)] }
+      switch stop {
+      case .requested, .quit, .goBack: return []
+      case .failure, nil: break
       }
+      // A lost connection may be the first sign of an engine refusal.
       switch refusal.status {
-      case 0:
-        // Android powered itself off.
+      case 75 where !androidRan:
+        // The renderer failed before Android could use the update.
         return []
       case 78 where refusal.word(of: "verified boot") != "no-key":
         guard let word = refusal.imageFailure else { return [.tell(.unknownFailure)] }
@@ -241,20 +254,15 @@ public struct UpdateFlow: Equatable, Sendable {
         return [.revert(automatic: true)]
       case 78, 79, 81:
         return [.tell(.ownMistake(refusal))]
-      case 75 where !androidRan:
-        // The renderer failed before Android ran, and `attempts` did not go up.
-        return []
       case 82:
         question = .erase
         return [.ask(.erase)]
       default:
-        if update.attempts <= 1, !restarted {
-          restarted = true
-          return [.tell(.startedAgain), .start]
-        }
-        let question = Question.failed(attempts: max(update.attempts, 2))
-        self.question = question
-        return [.ask(question)]
+        // The engine can exit cleanly in response to our shutdown request.
+        if case .failure(let message) = stop { return failedStart(update, message: message) }
+        // Android powered itself off.
+        if refusal.status == 0 { return [] }
+        return failedStart(update)
       }
 
     case .goBack:
@@ -278,13 +286,16 @@ public struct UpdateFlow: Equatable, Sendable {
     case .reverted(let refusal, let state):
       let reason = goingBack
       goingBack = nil
+      // The engine may have switched disks before it died during cleanup.
+      let restored = state?.kind == .confirmed && state?.current != nil
+        && state?.current == waiting?.previous
       let sameRelease = waiting != nil && state?.current == waiting?.disks
       if let state, state.kind == .pending, !sameRelease {
         self = UpdateFlow()
         return [.readState]
       }
       if let state { follow(state, expected: state.current == waiting?.disks ? waiting?.expected : nil) }
-      guard let refusal else {
+      guard let refusal, !restored else {
         waiting = nil
         restarted = false
         switch reason {
@@ -317,6 +328,17 @@ public struct UpdateFlow: Equatable, Sendable {
     }
   }
 
+  private mutating func failedStart(_ update: Waiting, message: String? = nil) -> [Action] {
+    let failure = message.map { Action.tell(.connectionFailed($0)) }
+    if update.attempts <= 1, !restarted {
+      restarted = true
+      return [failure ?? .tell(.startedAgain), .start]
+    }
+    let question = Question.failed(attempts: max(update.attempts, 2))
+    self.question = question
+    return [failure, .ask(question)].compactMap { $0 }
+  }
+
   private mutating func follow(_ state: InstanceState, expected: String?) {
     guard state.kind == .pending, let current = state.current else {
       waiting = nil
@@ -332,7 +354,7 @@ public struct UpdateFlow: Equatable, Sendable {
         if waiting?.confirm != .unanswered { waiting?.confirm = .notSent }
       }
     } else {
-      waiting = Waiting(disks: current, attempts: state.attempts, expected: expected)
+      waiting = Waiting(disks: current, previous: state.previous, attempts: state.attempts, expected: expected)
       question = nil
       restarted = false
     }
@@ -372,9 +394,9 @@ extension UpdateFlow {
     guard running else { return .stopped }
     switch update.confirm {
     case .sent: return .confirming
-    case .unanswered: return .unanswered
+    case .unanswered, .cannotConnect, .refused: return .unanswered
     case .notSaved(let reason, _): return .notSaved(reason: reason)
-    case .notSent, .refused: break
+    case .notSent: break
     }
     if let other = update.otherAnswer { return .otherRelease(other) }
     let seen = update.milestones
@@ -429,26 +451,26 @@ public enum UpdateText {
     }
   }
 
-  public static func question(_ question: UpdateFlow.Question, previousTooOld: Bool = false)
-    -> (title: String, detail: String)
-  {
+  public static func question(
+    _ question: UpdateFlow.Question, instance: InstanceRecord, previousTooOld: Bool = false
+  ) -> (title: String, detail: String) {
     switch question {
     case .verification:
       (
-        "The new Android version failed verification",
+        "\(instance.displayName)\nThe new Android version failed verification",
         previousTooOld ? self.previousTooOld
           : "Emulatte kept both versions. The update may contain changes. \(goBackWarning)"
       )
     case .erase:
       (
-        "Android asked to erase its data after the update",
+        "\(instance.displayName)\nAndroid asked to erase its data after the update",
         previousTooOld
           ? "Emulatte stopped Android before anything was erased. The previous version is too old for this copy of Emulatte. Restore the whole instance from a backup with a supported Android version."
           : "Emulatte stopped Android before anything was erased. \(goBackWarning)"
       )
     case .failed(let attempts):
       (
-        "The new Android version stopped \(attempts) times",
+        "\(instance.displayName)\nThe new Android version stopped \(attempts) times",
         previousTooOld ? self.previousTooOld
           : "It may not work on this Mac. Try starting the new version again, or try going back to the previous version. Going back loses what you did in Android since the update."
       )
@@ -473,6 +495,7 @@ public enum UpdateText {
       return "The update had already finished, so the previous version is gone. Android stays on the new version."
     case .ownMistake:
       return "Emulatte didn't go back, because the new version is not at fault. The update is still waiting."
+    case .connectionFailed(let message): return message
     case .startedAgain:
       return "The new Android version stopped by itself. Emulatte is starting it once more."
     case .confirmNotSaved(let reason):

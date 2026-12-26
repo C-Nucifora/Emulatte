@@ -76,6 +76,16 @@ package final class AccessibilityConsent {
     }
   }
 
+  /// A guest may also have been opened through Running Engine. Leave an
+  /// attached choice alone if another managed disk shares that guest identity.
+  nonisolated static func forget(managedInstance id: UUID, defaults: UserDefaults) {
+    let others = Set(Choice.saved(in: defaults).filter { $0.managed != nil && $0.managed != id }.map(\.guest))
+    for choice in Choice.related(to: id, in: defaults)
+    where choice.managed == id || !others.contains(choice.guest) {
+      defaults.removeObject(forKey: choice.key)
+    }
+  }
+
   /// Withdraw stored allowances for one managed instance. Stop any live session separately.
   package static func withdraw(managedInstance: UUID, defaults: UserDefaults = .standard) {
     for choice in Choice.related(to: managedInstance, in: defaults) {

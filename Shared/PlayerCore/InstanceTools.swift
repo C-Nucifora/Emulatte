@@ -49,8 +49,7 @@ public struct InstanceTools: Sendable {
       throw changed
     }
     if state.kind == .oldLayout {
-      throw PlayerError(
-        "This folder uses an older layout or contains files the engine can't open. Choose another instance. The folder and its data are still in place.")
+      throw PlayerError(InstanceText.oldFolder, offersRemoval: true)
     }
     if let message = InstanceText.cannotStart(state.kind) { throw PlayerError(message) }
     if state.kind == .none {
@@ -66,6 +65,19 @@ public struct InstanceTools: Sendable {
     return state
   }
 
+  public func checkRemoval(_ entry: InstanceEntry) throws -> InstanceState {
+    guard features.contains(EngineWord.instanceState) else { throw PlayerError(InstanceText.cannotCheckRemoval) }
+    let state = try engine.removalState(of: entry.folder, features: features)
+    try store.checkRemoval(entry, state: state)
+    return state
+  }
+
+  public func remove(_ entry: InstanceEntry, confirmed: InstanceState? = nil) throws {
+    guard features.contains(EngineWord.instanceState) else { throw PlayerError(InstanceText.cannotCheckRemoval) }
+    try store.remove(
+      entry, state: { try engine.removalState(of: entry.folder, features: features) }, confirmed: confirmed)
+  }
+
   /// Asks the engine and brings the app's record in line with its answer.
   /// A record is only written for an instance that the engine can use.
   public func snapshot(of id: UUID, known: [InstanceRecord.Release] = []) throws -> InstanceSnapshot {
@@ -74,7 +86,7 @@ public struct InstanceTools: Sendable {
 
   func snapshot(
     of id: UUID, known: [InstanceRecord.Release] = [], holding lock: InstanceLock?,
-    requiresDisks: Bool = false
+    requiresDisks: Bool = false, revertFinished: Bool = false
   ) throws -> InstanceSnapshot {
     guard features.contains(EngineWord.instanceState) else {
       throw PlayerError(InstanceText.engineTooOld)
@@ -87,20 +99,25 @@ public struct InstanceTools: Sendable {
       throw PlayerError(InstanceText.noDisks, damagedInstance: folder)
     }
     if InstanceText.cannotStart(state.kind) == nil {
-      record.follow(state, known: known)
+      func reconcile(_ record: inout InstanceRecord) {
+        record.follow(state, known: known)
+        if revertFinished && state.kind == .pending { record.returning = nil }
+      }
+      reconcile(&record)
       if !opened.saved || record != opened.record {
         // A passive read can see the old state after an updater has recorded
         // the new release. Recheck under the lock before saving any change.
         if let lock {
           try lock.whileHeld {
             if opened.saved {
-              record = try InstanceRecord.update(in: folder) { $0.follow(state, known: known) } ?? record
+              record = try InstanceRecord.update(in: folder, reconcile) ?? record
             } else {
               try record.write(in: folder)
             }
           }
         } else if let writer = try? InstanceLock(folder: folder) {
-          return try snapshot(of: id, known: known, holding: writer, requiresDisks: requiresDisks)
+          return try snapshot(
+            of: id, known: known, holding: writer, requiresDisks: requiresDisks, revertFinished: revertFinished)
         }
       }
     }
@@ -207,7 +224,9 @@ public struct InstanceTools: Sendable {
         before.state.attempts == 0, !before.confirmedBelowMinimum
       else { return (EngineRefusal(status: 80, subject: "update", word: "not-unused"), before) }
     }
-    let left = before.record.waiting
+    guard let previous = before.state.previous else {
+      throw PlayerError(UpdateDecision.Refusal.unusable.explanation)
+    }
     let refusal: EngineRefusal?
     var restoreSharing: (() -> Void)?
     do {
@@ -215,22 +234,24 @@ public struct InstanceTools: Sendable {
         // An unused disk cannot contain a later revocation. The engine proves that
         // under its own lock only for an automatic revert.
         try Task.checkCancellation()
+        guard try InstanceRecord.update(in: folder, { record in
+          record.returning = .init(
+            current: before.state.current, previous: previous, identity: before.state.current?.label,
+            automatic: automatic,
+            date: .now, id: UUID())
+        }) != nil else {
+          throw PlayerError("Emulatte couldn't find this Android instance. Check its folder and try again.")
+        }
         if !automatic { restoreSharing = AccessibilityConsent.suspendForRevert(id) }
         return try engine.revert(
           instance: folder, key: key, minimumRollback: boot.minimumRollback,
           ifUnstarted: automatic ? current : nil)
       }
     } catch {
-      _ = try? snapshot(of: id, holding: lock)
+      _ = try? snapshot(of: id, holding: lock, revertFinished: true)
       throw error
     }
-    if refusal == nil, let left {
-      _ = try? InstanceRecord.update(in: folder) {
-        $0.wentBack = .init(
-          identity: left.identity, version: left.version, date: .now, automatic: automatic)
-      }
-    }
-    let after = try snapshot(of: id, holding: lock)
+    let after = try snapshot(of: id, holding: lock, revertFinished: true)
     if refusal?.confirmsRevertRefusal == true, after.state.kind == .pending,
       after.state.current == before.state.current,
       after.state.previous == before.state.previous
@@ -252,6 +273,16 @@ extension InstanceTools {
 }
 
 extension RuntimeConfiguration {
+  /// Check the configured engine even when no instance or image is selected.
+  /// The caller passes the row's actual path to the engine.
+  package func removalTools() throws -> InstanceTools? {
+    var checking = self
+    checking.images = nil
+    return try checking.checkedFiles(
+      bundled: BundledRuntime.current, signing: SystemSignatures(), forRemoval: true
+    ).map { try InstanceTools(files: $0) }
+  }
+
   /// Nil in attach mode, where the app manages no instance.
   public func instanceTools(
     bundled: BundledRuntime? = BundledRuntime.current,

@@ -33,6 +33,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
   private var densityTask: Task<Void, Never>?
   private var displayGuest: GuestClient?
   private var currentDisplay: GuestDisplayState?
+  private var pendingResizes = 0
   private var pendingDensity: Int?
   private var clipboardTask: Task<Void, Never>?
   /// Game controls: the profile, its session and the editor. See WindowControls.swift.
@@ -54,6 +55,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
   var canToggleGameControls: Bool { canEditGameControls && controls.hasControls }
   var canShake: Bool { canEditGameControls && controls.canShake }
   var showsMetrics: Bool { status.showsRates }
+  var hasCaptureSource: Bool { frames.captureSource != nil }
   var canCapture: Bool {
     !closing && hasFrame && input.sourceSize != .zero && frames.captureSource != nil
   }
@@ -72,6 +74,18 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
   var canReopen: Bool {
     lease != nil && launched && !closing && !paused && !showingError
       && launchTask == nil && window.attachedSheet == nil
+  }
+
+  private var canRotate: Bool {
+    guard canReopen, !streamFailing, pendingResizes == 0 else { return false }
+    let current = mode()
+    guard window.resizeState.canRotate(current, drawn: input.sourceSize) else { return false }
+    // Older guests have no display watch. Otherwise wait for Android to catch up
+    // and let its own pending quarter turn take precedence.
+    guard displayGuest != nil else { return true }
+    guard let display = currentDisplay else { return false }
+    return display.width == current.width && display.height == current.height
+      && (display.rotation == 0 || display.rotation == 180)
   }
 
   /// A nil lease shows the existing primary display. Never unplug or resize it.
@@ -268,6 +282,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
   func open(_ app: GuestApp, guest: GuestClient) {
     guard lease != nil, !requestedDisplay else { return }
     ClipboardSyncMonitor.shared.attachLauncher()
+    window.canRotateDisplay = { [weak self] in self?.canRotate == true }
     window.prepare(for: app.id)
     show()
     controls.start(package: app.package, title: window.title)
@@ -639,9 +654,13 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     guard launched, !window.inLiveResize, let next = window.resizeState.request(mode()) else {
       return
     }
+    pendingResizes += 1
     control.post(next.command(index)) { [weak self] result in
-      guard case .failure(let error) = result else { return }
-      Task { @MainActor in self?.present(error) }
+      Task { @MainActor in
+        guard let self else { return }
+        self.pendingResizes -= 1
+        if case .failure(let error) = result { self.present(error) }
+      }
     }
   }
 
@@ -675,6 +694,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
   func windowWillEnterFullScreen(_ notification: Notification) {
     window.rememberFrame()
     window.resizeState.phase = .entering
+    window.applyWindowLevel()
     window.applyAspect()
   }
 
@@ -685,6 +705,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
   private func finishTransition(_ phase: DisplayResize.Phase) {
     window.resizeState.phase = phase
     if phase == .windowed { window.rotation.exitFullScreen() }
+    window.applyWindowLevel()
     window.applyAspect()
     resize()
   }
@@ -741,7 +762,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
 
   func windowWillClose(_ notification: Notification) {
     guard !closing else { return }
-    window.rememberFrame()
+    let savePlacement = window.finishPlacement()
     closing = true
     accessibilityWatch?.stop()
     accessibilityWatch = nil
@@ -777,6 +798,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
       control.close()
       lease = nil
       deadline.cancel()
+      await savePlacement?.value
       await saveDraft?.value
       onClose?()
     }

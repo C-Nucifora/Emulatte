@@ -8,8 +8,12 @@ struct LibraryView: View {
   @ObservedObject var session: RuntimeManager
   @State private var dropping = false
   @State private var search = ""
+  @FocusState private var searchFocused: Bool
+  @FocusState private var focusedApp: String?
+  @Environment(\.layoutDirection) private var layoutDirection
+  @State private var columns = 1
   @AppStorage("groupLibraryByCategory") private var grouped = true
-  @State private var shownError: String?
+  @State private var shownError: LibraryFailure?
   @State private var showingError = false
 
   var body: some View {
@@ -52,7 +56,9 @@ struct LibraryView: View {
         case .runtime: RuntimeView(model: model, session: session, updates: session.updates)
         }
       }
-      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      // The split view probes the detail at zero width. Wrapped text at that
+      // width must not set the minimum height of both panes.
+      .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
       .navigationTitle((model.page ?? .apps).rawValue)
       .toolbar {
         if model.page == .apps, session.ready {
@@ -105,19 +111,45 @@ struct LibraryView: View {
     .sheet(item: $model.appManagement.sheet) { selection in
       AppInfoSheet(selection: selection, model: model, session: session)
     }
-    .onChange(of: [session.error, model.error], initial: true) { updateAlert() }
+    .onChange(of: errors, initial: true) { updateAlert() }
     .onChange(of: showingError) { if !showingError { alertClosed() } }
-    .alert("Emulatte", isPresented: $showingError) {
-      Button("OK") {}
-    } message: {
-      Text(shownError ?? "")
+    .alert(shownError?.title ?? "", isPresented: $showingError, presenting: shownError) { failure in
+      if let recovery = recoveryButton(for: failure) {
+        recovery
+        Button("Not Now", role: .cancel) {}
+      } else {
+        Button("OK", role: .cancel) {}
+      }
+    } message: { failure in
+      Text(failure.message)
     }
+  }
+
+  private func recoveryButton(for failure: LibraryFailure) -> Button<Text>? {
+    switch failure.recovery {
+    case .page(let page) where model.page != page:
+      Button("Show \(page.rawValue)") { model.page = page }
+    case .system where session.hasControl:
+      Button("Show Android System", action: model.openSystem)
+    case .refresh where session.ready:
+      Button("Refresh Applications", action: model.refresh)
+    default: nil
+    }
+  }
+
+  private var runtimeFailure: LibraryFailure? {
+    session.error.map {
+      LibraryFailure("Android Runtime needs attention", $0, recovery: .page(.runtime))
+    }
+  }
+
+  private var errors: [LibraryFailure] {
+    [runtimeFailure, model.error].compactMap { $0 }
   }
 
   /// Shows one error at a time. The session's comes first, because a stopped engine
   /// is often the reason that an install or refresh failed too.
   private func updateAlert() {
-    let errors = [session.error, model.error].compactMap { $0 }
     if showingError {
       // The cause can go away by itself, such as a full disk that has room again.
       if let shownError, !errors.contains(shownError) { showingError = false }
@@ -128,7 +160,7 @@ struct LibraryView: View {
   }
 
   private func alertClosed() {
-    if session.error == shownError {
+    if runtimeFailure == shownError {
       session.error = nil
     } else if model.error == shownError {
       model.error = nil
@@ -229,35 +261,93 @@ struct LibraryView: View {
     let results = results
     let shared = sharedLabels
     let groups = grouped ? AndroidCategory.group(results, by: \.category) : []
-    return ScrollView {
-      LazyVGrid(
-        columns: [GridItem(.adaptive(minimum: 112, maximum: 152), spacing: 16)],
-        alignment: .leading, spacing: 18
-      ) {
-        // One heading over everything would only say "Other" on most images.
-        if groups.count > 1 {
-          ForEach(groups, id: \.category) { group in
-            Section {
-              ForEach(group.items) { tile($0, showsPackage: shared.contains($0.label)) }
-            } header: {
-              Text(group.category.title).font(.headline).foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityAddTraits(.isHeader)
+    let gap: CGFloat = 16
+    let minimum: CGFloat = 112
+    let column = GridItem(.flexible(minimum: minimum, maximum: 152), spacing: gap)
+    return ScrollViewReader { scroll in
+      ScrollView {
+        LazyVGrid(
+          columns: Array(repeating: column, count: columns),
+          alignment: .leading, spacing: 18
+        ) {
+          // One heading over everything would only say "Other" on most images.
+          if groups.count > 1 {
+            ForEach(groups, id: \.category) { group in
+              Section {
+                ForEach(group.items) { tile($0, showsPackage: shared.contains($0.label)) }
+              } header: {
+                Text(group.category.title).font(.headline).foregroundStyle(.secondary)
+                  .frame(maxWidth: .infinity, alignment: .leading)
+                  .accessibilityAddTraits(.isHeader)
+              }
             }
+          } else {
+            ForEach(results) { tile($0, showsPackage: shared.contains($0.label)) }
           }
-        } else {
-          ForEach(results) { tile($0, showsPackage: shared.contains($0.label)) }
+        }
+        // Measure the available width even when the old columns no longer fit.
+        .frame(minWidth: 0, maxWidth: .infinity)
+        .onGeometryChange(for: Int.self) { geometry in
+          max(1, Int((geometry.size.width + gap) / (minimum + gap)))
+        } action: { columns = $0 }
+        .padding(24)
+        .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow]) { key in
+          guard let id = model.appManagement.selectedID else { return .ignored }
+          let step: AppGridNavigation.Direction
+          switch key.key {
+          case .leftArrow: step = layoutDirection == .leftToRight ? .left : .right
+          case .rightArrow: step = layoutDirection == .leftToRight ? .right : .left
+          case .upArrow: step = .up
+          case .downArrow: step = .down
+          default: return .ignored
+          }
+          let sections = groups.isEmpty ? [results.map(\.id)] : groups.map { $0.items.map(\.id) }
+          let grid = AppGridNavigation(sections: sections, columns: columns)
+          if let next = grid.neighbor(of: id, toward: step) {
+            scroll.scrollTo(next)
+            selectApp(next)
+          }
+          return .handled
+        }
+        .onKeyPress(.return) {
+          guard let app = results.first(where: { $0.id == model.appManagement.selectedID })
+          else { return .ignored }
+          model.launch(app)
+          return .handled
         }
       }
-      .padding(24)
+    }
+    .onChange(of: results.map(\.id)) {
+      if let id = model.appManagement.selectedID, !results.contains(where: { $0.id == id }) {
+        model.appManagement.selectedID = nil
+      }
+    }
+    .onChange(of: focusedApp) {
+      if let focusedApp, focusedApp != model.appManagement.selectedID {
+        model.appManagement.selectedID = focusedApp
+      }
     }
     .overlay { if results.isEmpty { ContentUnavailableView.search(text: search) } }
     .searchable(text: $search, prompt: "Search apps")
+    .searchFocused($searchFocused)
+    .onChange(of: model.focusSearch, initial: true) {
+      if model.focusSearch {
+        searchFocused = true
+        model.focusSearch = false
+      }
+    }
+  }
+
+  // The next key can arrive before SwiftUI has moved focus to the new tile.
+  private func selectApp(_ id: String) {
+    model.appManagement.selectedID = id
+    focusedApp = id
   }
 
   private func tile(_ app: GuestApp, showsPackage: Bool) -> some View {
-    Button {
-      model.launch(app)
+    let selected = model.appManagement.selectedID == app.id
+    return Button {
+      selectApp(app.id)
     } label: {
       VStack(spacing: 4) {
         ZStack {
@@ -279,6 +369,18 @@ struct LibraryView: View {
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
+    .background {
+      if selected {
+        RoundedRectangle(cornerRadius: 8).fill(Color.accentColor.opacity(0.16))
+          .strokeBorder(Color.accentColor, lineWidth: 2).padding(-5)
+      }
+    }
+    .focusable(true, interactions: .edit)
+    .focused($focusedApp, equals: app.id)
+    .simultaneousGesture(TapGesture(count: 2).onEnded { model.launch(app) })
+    .accessibilityIdentifier(selected ? "selected-app" : "app")
+    .accessibilityAddTraits(selected ? .isSelected : [])
+    .accessibilityAction(.default) { model.launch(app) }
     .help(details(app))
     .contextMenu { AppContextMenu(model: model, app: app) }
     .disabled(model.opening.contains(app.id))

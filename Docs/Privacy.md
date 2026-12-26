@@ -6,6 +6,8 @@ Emulatte runs Android on your Mac. Android and its apps can send data over the i
 
 To switch instances, stop Android and choose **Android Runtime > Android instance**. Start that instance and open **Sharing**. Turning sharing off won't erase data an app already received.
 
+Android checks that the main Android user is active and unlocked before sharing clipboard text, files, folder contents, notifications, accessibility content or logs. On images that allow a swipe lock, dismiss it first. Emulatte's image disables swipe. If Android cannot check the lock, it blocks sharing.
+
 | Feature | What it shares |
 | --- | --- |
 | Clipboard | Use **Edit** to copy plain text once. With sync on, switching to Emulatte can send text copied elsewhere, including unmarked passwords. Text copied before starting Android or turning on sync stays on the Mac. Android can replace your Mac clipboard while an Android window is in front and for one second after you switch away. |
@@ -30,11 +32,13 @@ Android can still use your Mac's DNS server. Access to the Mac's `127.0.0.1` nee
 
 When you use VoiceOver or Switch Control, Emulatte asks once per instance for permission to let macOS read text and use controls while Android is unlocked. This includes windows that block screenshots and private notifications in the open notification shade, even with mirroring off. Emulatte masks recognised password fields.
 
-Turning both Mac features off pauses sharing. To withdraw permission, choose **Emulatte > Settings > Android accessibility > Stop Sharing Android Text and Controls**. You can do this while a local instance is stopped. Select it in **Android Runtime** first. If another program runs Android, connect to that instance first.
+Android can mark a field as a password, and Emulatte Keyboard can identify one from the input type of the focused field. If a web page or a custom control shows a password before either recognises it, the text can reach the Mac.
 
-You can also turn off Emulatte Guest Service in **Android Settings > Accessibility**. Once Emulatte detects the change, sharing stays off until you choose **Share Android Text and Controls…** in Emulatte Settings and give permission again. Android can miss a change made just as a session closes. To be sure sharing stays off, stop it in Emulatte Settings.
+Turning both Mac features off pauses sharing. To withdraw permission, choose **Emulatte > Settings… > Android accessibility > Stop Sharing Android Text and Controls**. You can do this while a local instance is stopped. Select it in **Android Runtime** first. If another program runs Android, connect to that instance first.
 
-[Going back to an earlier Android version](Instances.md) turns off sharing for that instance. If Android gets a new identity or you switch connection modes, Emulatte won’t repeat the prompt or carry over an approval. Use Settings to share again.
+You can also turn off Emulatte Guest Service in **Android Settings > Accessibility**. Once Emulatte detects the change, sharing stays off until you choose **Share Android Text and Controls…** in Emulatte Settings and give permission again. If you switch another accessibility service on or off as the session closes, Emulatte may ask for permission again even if you left the service on.
+
+If you [go back to an earlier Android version](Instances.md), Emulatte turns off accessibility sharing. It restores your choice if the engine refuses and confirms that the disks have not changed. An automatic return from an update that never started keeps your choice. If Android gets a new identity or you switch connection modes, Emulatte won’t repeat the prompt or carry over an approval. Use Settings to share again.
 
 Before restoring a backup outside Emulatte, stop sharing in Settings. An old disk can still contain a permission you withdrew later.
 
@@ -52,7 +56,7 @@ Place searches go to Apple Maps. Enter a valid latitude and longitude in decimal
 
 ## Local data and logs
 
-**Android Runtime > Show in Finder** selects the instance folder under `~/Library/Application Support/Emulatte/Instances`. Switching instances or setting one aside keeps its disks, settings and logs. Mac preferences can include paths and saved places. Spotlight may show app names and icons before you open the apps.
+**Android Runtime > Show in Finder** selects the instance folder under `~/Library/Application Support/Emulatte/Instances`. Switching instances or setting one aside keeps its disks, settings and logs. Mac preferences can include paths and saved places. Emulatte saves window positions in launcher preferences and in `Window-<bundle-id>.json` files under Application Support/Emulatte. Spotlight may show app names and icons before you open the apps.
 
 Release images do not continuously copy Android system and app messages to the Mac. The engine can still create an empty `logcat.log`.
 
@@ -62,17 +66,23 @@ The folder can also contain `kernel.log`, `console.log`, `engine.log`, older cop
 
 ## Diagnostics
 
-**Help > Collect Diagnostics** saves a ZIP where you choose. Emulatte doesn't upload it. It can contain Mac and display details, runtime settings, engine and session status, performance counters, Android release and rollback history, and up to 512 KiB from the end of each kernel, console and engine log, including older copies.
+**Help > Collect Diagnostics…** saves a ZIP where you choose. Emulatte doesn't upload it. It can contain Mac and display details, runtime settings, engine and session status, performance counters, Android release and rollback history, and up to 512 KiB from the end of each kernel, console and engine log, including older copies.
 
-The ZIP skips both logcat files. **Include Android logs** starts off. It requests up to five minutes of app, system and crash messages while Android is running and unlocked. Android may ask permission and remembers your answer for one minute. Emulatte shows up to 512 KiB of filtered text for `android.log`. You can cancel before saving.
+The ZIP skips both logcat files. **Include Android logs with app names, account names and anything apps print** starts off. Select it and click **Collect** to request up to five minutes of app, system and crash messages while Android is running and unlocked. Check Android System for a permission prompt. Android remembers your answer for one minute.
+
+Android accepts one log request at a time. Emulatte waits up to 60 seconds. If the reader reported its final size, even for no messages, wait 60 seconds after the request ends. If the reader stops before reporting the size, wait 360 seconds. If the guest service dies during collection, the six minutes start when it restarts. Sleep doesn't count.
+
+Review up to 512 KiB of filtered text for `android.log` before choosing **Save…**. If the log is unavailable, you can still choose **Save Without Log…**. You can cancel before saving.
 
 Crash summaries and Android package names are separate options. Including package names keeps more lines about apps, websites and files. Filters can miss messages and secrets. Review every file before sharing.
 
+The command-line option `--diagnostics <output.zip>` accepts `--include-apps` and `--include-crashes`. It never requests Android logs.
+
 ## Removing data
 
-Save what you need first. To remove one instance, locate it with **Show in Finder**, stop Android, quit Emulatte and move only that folder to the Trash. This removes its apps, accounts and files from Emulatte. Mac preferences, launchers and exported files can remain.
+Save what you need first. Stop Android, choose the instance in **Android Runtime**, then click **Remove Instance…**. Check the name and ID before clicking **Move to Trash**. The Trash still holds the Android apps, accounts and files until you empty it. You can [put the folder back](Instances.md#rename-or-remove-an-instance). This won't restore the instance's Mac settings, sharing permissions or launchers. Other instances keep their launchers and window positions. Exported files and shared game controls stay where they are.
 
-For a full removal, turn off **Open at login**, stop Android and quit Emulatte. Trash the app and use Finder's **Go > Go to Folder** to check these locations.
+For a full removal, turn off **Android > Open at Login** in the library. The same switch appears as **Open at login** under **Background activity** in **Android Runtime**. Stop Android and quit Emulatte. Trash the app and use Finder's **Go > Go to Folder** to check these locations.
 
 | Location | What to remove |
 | --- | --- |

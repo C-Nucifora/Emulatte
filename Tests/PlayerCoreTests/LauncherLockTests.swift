@@ -69,6 +69,10 @@
       }
     }
 
+    @Test func aFailedLockQueryDoesNotReportAFreeFile() {
+      #expect(LockFile.exclusiveLockStatus(-1) == nil)
+    }
+
     @Test func seesAnotherCopyManagingAndroid() async throws {
       try await withTemporaryFolder { support in
         #expect(!SessionLock.isTaken(support: support))

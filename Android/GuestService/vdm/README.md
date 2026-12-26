@@ -1,15 +1,16 @@
 # Android virtual windows
 
-The optional guest service creates one virtual device per host session. Each window gets a trusted display, touchscreen, keyboard and image reader. Physical displays still work. Android System stays on display 0 for unlock and consent. Nothing starts a virtual device at boot.
+The optional guest service creates one virtual device per host session. Each window gets a private trusted display, touchscreen, keyboard and image reader. Physical displays still work. Android System stays on display 0 for unlock and consent. Nothing starts a virtual device at boot.
 
-Build a [lab image](../../Image/remix/README.md#virtual-windows) with `--vdm` or set `EMULATTE_VDM=true` for the [source build](../../Image/README.md#virtual-windows). Both options default to off. Run [Gate 2](Gate2.md) with `--image`. The [host contract](Host.md) describes control, events, replay, input and frame ownership. This integration still needs a device run.
+Build a [lab image](../../Image/remix/README.md#virtual-windows) with `--vdm` or set `EMULATTE_VDM=true` for the [source build](../../Image/README.md#virtual-windows). Both options default to off. The release audit rejects the `vdm` feature. It also checks for the extra permissions and GPU policy even if the image omits the feature word. Run [Gate 2](Gate2.md) with `--image`. The [host contract](Host.md) describes control, events, replay, input and frame ownership. This integration still needs a device run.
 
 ## Permissions
 
-The [supplement](AndroidManifest.xml) adds five permissions and declares the optional feature `android.software.companion_device_setup`. CDM checks the declaration even for self-managed associations. The Cuttlefish phone declares the feature in handheld_core_hardware.xml. Android combines the [extra grants](privapp-permissions-org.local.emulatte.guest-vdm.xml) with the existing system_ext allowlist.
+The [supplement](AndroidManifest.xml) adds six permissions and declares the optional feature `android.software.companion_device_setup`. CDM checks the declaration even for self-managed associations. The Cuttlefish phone declares the feature in handheld_core_hardware.xml. Android combines the [extra grants](privapp-permissions-org.local.emulatte.guest-vdm.xml) with the existing system_ext allowlist.
 
 | Permission | Source and use on Android 17 |
 | --- | --- |
+| `CAPTURE_VIDEO_OUTPUT` | [Platform signature permission](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/res/AndroidManifest.xml#7871) for the non-secure mirror used by `capture.frames`. |
 | `REQUEST_COMPANION_SELF_MANAGED` | Signature or privileged. Create an association without device discovery. |
 | `REQUEST_COMPANION_PROFILE_NEARBY_DEVICE_STREAMING` | Signature or privileged. Ask Android for the nearby streaming role. |
 | `CREATE_VIRTUAL_DEVICE` | Internal or role. Create a virtual device for an association. |
@@ -42,7 +43,7 @@ The guest reports full pressure and a one pixel contact with every touch down an
 
 ### Lock detection
 
-The guest applies [SharingState](../README.md#lock-state) on entry, before commands and before each write. A device lock or a secure keyguard that is showing means `locked`. A phantom nonsecure keyguard alone allows access. A failed query or unavailable user gives `unavailable`.
+The guest applies [SharingState](../README.md#lock-state) on entry, before commands and before each write. A device lock or a showing keyguard means `locked`. The only exception is a nonsecure keyguard on images that disable swipe. A failed query or unavailable user gives `unavailable`.
 
 Display 0 must also be on. Its own listener ends the session on sleep, doze or removal, even when a separate virtual display group keeps the rest of Android awake. A keyguard listener checks sharing again on every change. Screen-off and user-background broadcasts also stop streams. The callbacks shut down the sockets directly so an idle read, a blocked write or an outstanding frame release cannot hold the session open. The control thread removes the listeners on exit.
 

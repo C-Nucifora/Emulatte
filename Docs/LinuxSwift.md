@@ -19,12 +19,14 @@ If a proxy blocks swift.org, unset `HTTPS_PROXY`, `https_proxy`, `ALL_PROXY` and
 Linux runs 353 Swift tests as of 25 December 2026, and the number moves with
 most changes. The macOS job runs all of them. Linux checks APK parsing, engine messages and
 sockets, controls, text composition, window geometry, lifecycle, camera and
-location rules, feature checks, launcher labels and capture names.
+location rules, feature checks, launcher labels and capture names. Linux also
+checks instance storage, update and rollback decisions, engine commands against
+a simulator and the rules for accessibility consent.
 
 ## What still needs a Mac
 
 The macOS job builds the full package and runs every suite. Use it for the
 player and surface probe, Metal and IOSurface, capture and icon decoding,
-accessibility, keyboard and pointer events, profile storage, launcher bundles
+the accessibility bridge, keyboard and pointer events, profile storage, launcher bundles
 and signing, socket peer identity, guest requests, image downloads, runtime
-setup, instance storage and diagnostics.
+setup, alert buttons and diagnostics.

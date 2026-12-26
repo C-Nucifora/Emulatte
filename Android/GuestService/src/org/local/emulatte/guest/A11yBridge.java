@@ -34,7 +34,7 @@ public final class A11yBridge extends AccessibilityService {
     /** The connected service, or null. Guarded by {@link #LOCK}. */
     private static A11yBridge sBridge;
 
-    final A11yIds ids = new A11yIds();
+    final A11yIds ids = A11yIds.forSession();
     final Set<A11yWatch> watches = new CopyOnWriteArraySet<>();
     /** By display, the nodes of the last snapshot sent, by ID. */
     final Map<Integer, Map<Integer, A11yNode>> nodes = new ConcurrentHashMap<>();
@@ -119,6 +119,22 @@ public final class A11yBridge extends AccessibilityService {
         nodes.clear();
         for (A11yWatch watch : watches) {
             watch.schedule.wake();
+        }
+    }
+
+    /** A keyboard change need not produce an accessibility event. */
+    static void editorChanged(A11yEditor previous) {
+        A11yBridge bridge;
+        synchronized (LOCK) {
+            bridge = sBridge;
+        }
+        if (bridge != null) {
+            long now = SystemClock.elapsedRealtime();
+            for (A11yWatch watch : bridge.watches) {
+                if (previous.on(watch.display) != A11yEditor.current().on(watch.display)) {
+                    watch.schedule.editorChanged(now);
+                }
+            }
         }
     }
 

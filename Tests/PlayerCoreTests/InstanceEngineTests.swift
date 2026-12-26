@@ -31,6 +31,62 @@ struct InstanceEngineTests {
       .split(separator: "\n").map(String.init)
   }
 
+  @Test func runtimeMustBeOutsideTheInstanceEvenThroughALink() throws {
+    let (_, folder) = try engine("exit 0")
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let instance = folder.appending(path: "instance")
+    let runtime = instance.appending(path: "runtime")
+    try FileManager.default.createDirectory(at: runtime, withIntermediateDirectories: true)
+    let link = folder.appending(path: "temporary")
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: runtime)
+    for path in [instance, runtime, link] {
+      #expect(throws: PlayerError.self) { try InstanceEngine.checkRuntime(path, outside: instance) }
+    }
+    try InstanceEngine.checkRuntime(folder.appending(path: "instance-2"), outside: instance)
+  }
+
+  @Test func removalRequiresARecognisedEngineReply() throws {
+    let features: Set<String> = [EngineWord.instanceState]
+    let damage = InstanceEngine.Output(status: 0, output: "state=damaged reason=disks", errors: "")
+    #expect(throws: PlayerError.self) { try InstanceState.forRemoval(damage, features: []) }
+    #expect(try InstanceState.forRemoval(damage, features: features).kind == .damaged(reason: "disks"))
+    for (word, kind) in [("old-layout", InstanceState.Kind.oldLayout),
+                         ("new-layout", .newLayout), ("damaged", .damaged(reason: nil))] {
+      let (engine, folder) = try engine("echo 'error: instance: \(word): cannot open' >&2; exit 81")
+      defer { try? FileManager.default.removeItem(at: folder) }
+      #expect(throws: PlayerError.self) { try engine.state(of: folder) }
+      #expect(try engine.removalState(of: folder, features: features).kind == kind)
+      let line = InstanceEngine.Output(status: 0, output: "state=\(word)", errors: "")
+      #expect(try InstanceState.forRemoval(line, features: features).kind == kind)
+    }
+    let busy = #expect(throws: PlayerError.self) {
+      try InstanceState.forRemoval(
+        .init(status: 81, output: "", errors: "error: instance: busy: locked"), features: features)
+    }
+    #expect(busy?.message == InstanceStore.engineBusy.message)
+    let bad: [InstanceEngine.Output] = [
+      .init(status: 1, output: "", errors: "error: instance: old-layout: failed"),
+      .init(status: 81, output: "", errors: "error: instance: unknown: failed"),
+      .init(status: 81, output: "", errors: "error: update: damaged: failed"),
+      .init(status: 81, output: "state=none held=yes", errors: "error: instance: old-layout"),
+      .init(status: 81, output: "", errors: "error: instance: busy\nerror: instance: damaged"),
+      .init(status: 0, output: "state=confirmed", errors: "error: unrelated"),
+      .init(status: 0, output: "state=unknown", errors: ""),
+      .init(status: 0, output: "state=damaged reason=future", errors: ""),
+      .init(status: 0, output: "state=none held=maybe", errors: ""),
+      .init(status: 0, output: "state=none held=yes\nstate=none", errors: ""),
+    ]
+    for reply in bad {
+      let error = #expect(throws: PlayerError.self) { try InstanceState.forRemoval(reply, features: features) }
+      #expect(error?.message == InstanceText.cannotCheckRemoval)
+    }
+    let missing = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    let failure = #expect(throws: PlayerError.self) {
+      try InstanceEngine(binary: missing).removalState(of: missing, features: features)
+    }
+    #expect(failure?.message == InstanceText.cannotCheckRemoval)
+  }
+
   @Test func asksForTheStateAndReadsTheLastLine() throws {
     let (engine, folder) = try engine("echo 'state=none clone=yes'")
     defer { try? FileManager.default.removeItem(at: folder) }
@@ -122,10 +178,67 @@ struct InstanceEngineTests {
       let result = try tools.revert(record.id, automatic: true, current: 2)
       #expect(result.refusal?.word(of: "update") == "not-unused")
       #expect(result.after.state.kind == .pending && result.after.record.wentBack == nil)
+      #expect(result.after.record.returning == nil && result.after.record.returnNotice == nil)
       let reverts = try calls(folder).filter { $0.hasPrefix("update ") }
       #expect(reverts.count == commands)
       #expect(reverts.allSatisfy { $0.hasSuffix("--avb-min-rollback 1002 --if-unstarted 2") })
     }
+  }
+
+  @Test func aReturnSurvivesLosingTheAppBeforeItReadsTheResult() throws {
+    let (engine, folder) = try engine(
+      """
+      case "$1" in
+        --features) echo 'instance-state verified-boot updates-in-place guarded-revert' ;;
+        state)
+          if [ -f "$folder/done" ]; then
+            echo '\(InstanceStateTests.confirmed())'
+          elif [ -f "$folder/interrupted" ]; then
+            exit 1
+          else
+            echo '\(InstanceStateTests.pending(attempts: 0)) started=no'
+          fi ;;
+        update)
+          grep -q '"returning"' "$4/Instance.json" || exit 80
+          touch "$folder/interrupted"
+          kill -9 $$ ;;
+      esac
+      """)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = InstanceStore(support: folder.appending(path: "Support"))
+    let id = try store.create(release: nil).id
+    let tools = try InstanceTools(binary: engine.binary, boot: .release(Data([1])), store: store)
+    #expect(throws: PlayerError.self) { try tools.revert(id, automatic: true, current: 2) }
+    let instance = store.directory(id)
+    let interrupted = try #require(try InstanceRecord.read(in: instance))
+    #expect(interrupted.returning != nil && interrupted.wentBack == nil)
+    #expect(interrupted.returnNotice == nil)
+
+    var other = interrupted
+    other.follow(try InstanceState(line: InstanceStateTests.confirmed(2, label: InstanceStateTests.other)))
+    #expect(other.returning == nil && other.wentBack == nil && other.returnNotice == nil)
+
+    // A new app can read the old state before the engine has switched disks.
+    try FileManager.default.removeItem(at: folder.appending(path: "interrupted"))
+    let pending = try tools.snapshot(of: id)
+    #expect(pending.record.returning == interrupted.returning)
+    #expect(pending.record.wentBack == nil && pending.record.returnNotice == nil)
+    var replaced = interrupted
+    replaced.follow(try InstanceState(line: InstanceStateTests.pending(attempts: 0, label: "different")))
+    #expect(replaced.returning == nil)
+
+    try Data().write(to: folder.appending(path: "done"))
+    let recovered = try tools.snapshot(of: id)
+    let notice = try #require(recovered.record.returnNotice)
+    #expect(recovered.record.returning == nil)
+    #expect(recovered.record.wentBack?.identity == InstanceStateTests.other)
+    #expect(recovered.record.wentBack?.automatic == true)
+    #expect(try tools.snapshot(of: id).record.returnNotice == notice)
+    try InstanceRecord.update(in: instance) { $0.dismissReturnNotice(UUID()) }
+    #expect(try tools.snapshot(of: id).record.returnNotice == notice)
+    try InstanceRecord.update(in: instance) { $0.dismissReturnNotice(notice) }
+    let read = try tools.snapshot(of: id)
+    #expect(read.record.returnNotice == nil && read.record.wentBack == recovered.record.wentBack)
   }
 
   @Test func anEngineThatHangsDoesNotHoldUpTheApp() throws {
@@ -253,6 +366,87 @@ struct InstanceEngineTests {
     return (tools, record, root.appending(path: "1002"), release)
   }
 
+  @Test func storageFollowsTheSimulatedEnginesPendingUpdate() throws {
+    try withInstance { tools, first, images, release in
+      let entry = try #require(tools.store.entries().first)
+      let disk = entry.folder.appending(path: "disks-1/userdata.img")
+      let handle = try FileHandle(forWritingTo: disk)
+      try handle.write(contentsOf: Data(repeating: 4, count: 1 << 20))
+      try handle.close()
+      let pending = try tools.update(first.id, images: images, release: release).after
+      let usage = try #require(InstanceStorage.measure(entry, state: pending.state))
+      #expect(usage.disks.count == 2)
+      #expect(usage.data.apparent == pending.state.dataSize)
+      #expect(usage.total.allocated < usage.data.apparent)
+      #expect(usage.kept.apparent == usage.disks[1]?.total.apparent)
+      #expect(usage.kept.allocated > 0)
+      print("Simulated update", usage.summary, "· Android data", usage.data.onDisk,
+        "· System images", usage.system.onDisk, "· Kept for going back", usage.kept.onDisk,
+        "· Other files", usage.other.onDisk)
+    }
+  }
+
+  @Test(arguments: ["readable", "damaged", "newer", "wrong instance"])
+  func movingSetAsideSettingsOutLetsGoodDisksOpenWithDefaults(kind: String) throws {
+    try withInstance { tools, first, _, release in
+      let store = tools.store
+      let folder = store.directory(first.id)
+      let active = folder.appending(path: InstanceRecord.fileName)
+      let saved = folder.appending(path: InstanceRecord.setAsideName)
+      var camera = CameraSettings()
+      camera.enabled = true
+      try camera.save(first.id, store: store)
+      var features = InstanceFeatures()
+      features.allowLocalNetwork = true
+      try features.save(first.id, store: store)
+      #expect(CameraSettings.load(first.id, store: store).enabled)
+      #expect(InstanceFeatures.load(first.id, store: store).allowLocalNetwork)
+      switch kind {
+      case "damaged": try Data("{".utf8).write(to: active)
+      case "newer": try InstanceRecord.update(in: folder) { $0.format += 1 }
+      case "wrong instance": try InstanceRecord(name: "Another").write(in: folder)
+      default: break
+      }
+      try FileManager.default.moveItem(at: active, to: saved)
+      func select() throws -> InstanceState {
+        let entry = try #require(store.entries().first)
+        return try tools.validateSelection(
+          entry, boot: .green(key: release.android.avbKeySha256), canChooseKey: true, downloaded: nil)
+      }
+      let blocked = #expect(throws: PlayerError.self) { try select() }
+      #expect(blocked?.message.contains("move Instance.json.set-aside out of the folder") == true)
+      #expect(blocked?.message.contains("Trash") == false)
+      try FileManager.default.moveItem(at: saved, to: store.support.appending(path: "saved"))
+      #expect(try select().kind == .confirmed)
+      let reopened = try tools.snapshot(of: first.id, holding: nil, requiresDisks: true)
+      #expect(reopened.record.settings.isEmpty)
+      #expect(try InstanceRecord.read(in: folder) == reopened.record)
+      #expect(!CameraSettings.load(first.id, store: store).enabled)
+      #expect(!InstanceFeatures.load(first.id, store: store).allowLocalNetwork)
+    }
+  }
+
+  @Test func movingSettingsOutDoesNotBypassDiskChecks() throws {
+    try withInstance { tools, first, images, release in
+      let store = tools.store
+      let folder = store.directory(first.id)
+      let saved = folder.appending(path: InstanceRecord.setAsideName)
+      try FileManager.default.moveItem(at: folder.appending(path: InstanceRecord.fileName), to: saved)
+      try FileManager.default.moveItem(at: saved, to: store.support.appending(path: "saved"))
+      let entry = try #require(store.entries().first)
+      #expect(throws: PlayerError.self) {
+        try tools.validateSelection(entry, boot: .orange, canChooseKey: true, downloaded: nil)
+      }
+      try first.write(in: folder)
+      let update = try tools.update(first.id, images: images, release: release)
+      #expect(update.after.state.kind == .pending)
+      try FileManager.default.moveItem(at: folder.appending(path: InstanceRecord.fileName), to: saved)
+      try FileManager.default.moveItem(at: saved, to: store.support.appending(path: "pending"))
+      let reopened = try tools.snapshot(of: first.id)
+      #expect(reopened.state.kind == .pending && reopened.record.waiting == nil)
+    }
+  }
+
   @Test func pickingAnInstanceChecksTheOriginalFolderRecordAndBootKey() throws {
     try withInstance { tools, first, images, release in
       let store = tools.store
@@ -263,7 +457,10 @@ struct InstanceEngineTests {
       }
       #expect(try check(entry).kind == .confirmed)
       #expect(throws: PlayerError.self) { try check(entry, boot: .orange) }
-      #expect(throws: PlayerError.self) { try check(entry, boot: .green(key: "another")) }
+      let wrongKey = try #require(#expect(throws: PlayerError.self) { try check(entry, boot: .green(key: "another")) })
+      let advice = InstanceText.selectionFailure(wrongKey, usage: nil)
+      #expect(advice.contains("original key") && advice.contains("Show in Finder"))
+      #expect(!advice.contains("Trash"))
       let busy = try InstanceLock(folder: entry.folder)
       #expect(throws: PlayerError.self) { try check(entry) }
       busy.unlock()
@@ -312,6 +509,7 @@ struct InstanceEngineTests {
       try Data("preserved".utf8).write(to: disk)
       let oldLayout = #expect(throws: PlayerError.self) { try check(old, next) }
       #expect(oldLayout?.message.contains("older layout") == true)
+      #expect(oldLayout?.offersRemoval == true)
       #expect(try String(contentsOf: disk, encoding: .utf8) == "preserved")
       #expect(try InstanceRecord.read(in: legacy) == nil)
     }
@@ -326,7 +524,7 @@ struct InstanceEngineTests {
         #expect(before.state.kind == .none)
         let folder = before.folder
         let file = folder.appending(path: InstanceRecord.fileName)
-        if change == "setting" { store.save(true, as: "camera", of: made.id) }
+        if change == "setting" { try store.save(true, as: "camera", of: made.id) }
         let planned = try tools.willInstall(InstanceRecord.Release(release), in: before)
         made.release = planned.record.release
         switch change {
@@ -377,7 +575,7 @@ struct InstanceEngineTests {
       #expect(flow.waiting?.previousTooOld == true)
       #expect(flow.handle(.goBack).isEmpty && flow.running)
       let failure = EngineRefusal(status: 78, subject: "verified boot", word: "rollback")
-      let exit = UpdateFlow.Event.exited(failure, asked: false, androidRan: false, state: installed.after.state)
+      let exit = UpdateFlow.Event.exited(failure, stop: nil, androidRan: false, state: installed.after.state)
       #expect(flow.handle(exit) == [.ask(.verification)])
       #expect(flow.handle(.chose(.goBack)).isEmpty)
       let current = try #require(installed.after.state.current?.number)
@@ -565,7 +763,7 @@ struct InstanceEngineTests {
     try withInstance { tools, first, images, release in
       let id = first.id
       let folder = tools.store.directory(id)
-      tools.store.save(true, as: "setting", of: id)
+      try tools.store.save(true, as: "setting", of: id)
       let before = try tools.store.record(of: id).record
       let facts = release.android
       func offered(

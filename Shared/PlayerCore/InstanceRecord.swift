@@ -1,3 +1,8 @@
+#if canImport(Darwin)
+  import Darwin
+#else
+  import Glibc
+#endif
 import Foundation
 import ImageStore
 
@@ -8,6 +13,7 @@ import ImageStore
 /// update, unlike the digest of the images.
 public struct InstanceRecord: Codable, Equatable, Sendable {
   public static let fileName = "Instance.json"
+  static let setAsideName = "Instance.json.set-aside"
   public static let currentFormat = 1
 
   /// What the app needs to remember about a release once its package is gone.
@@ -45,15 +51,34 @@ public struct InstanceRecord: Codable, Equatable, Sendable {
   /// The last update that this instance went back from.
   public struct WentBack: Codable, Equatable, Sendable {
     public let identity: String
-    public let version: String
+    public let version: String?
     public let date: Date
     /// The app went back by itself because the release failed its check.
     public let automatic: Bool
   }
 
+  /// Saved before launching the engine. Only confirmation of these exact
+  /// previous disks proves that the return finished.
+  struct ReturnIntent: Codable, Equatable, Sendable {
+    let current: InstanceState.Disks?
+    let previous: InstanceState.Disks
+    let identity: String?
+    let automatic: Bool
+    let date: Date
+    let id: UUID
+  }
+
+  var returning: ReturnIntent?
+  public private(set) var returnNotice: UUID?
+
+  public mutating func dismissReturnNotice(_ id: UUID) {
+    if returnNotice == id { returnNotice = nil }
+  }
+
   public var format = InstanceRecord.currentFormat
   public let id: UUID
   public var name: String
+  public var displayName: String { "\(InstanceText.isolatedName(name)) · \(id.uuidString.prefix(8))" }
   public let created: Date
   /// The release that the instance runs. Nil for images from a folder someone
   /// chose, which have no sequence and no signed facts.
@@ -90,12 +115,28 @@ public struct InstanceRecord: Codable, Equatable, Sendable {
     }
     switch state.kind {
     case .confirmed:
+      if let returning, state.current == returning.previous {
+        if let identity = returning.identity {
+          wentBack = WentBack(
+            identity: identity, version: waiting?.identity == identity ? waiting?.version : nil,
+            date: returning.date, automatic: returning.automatic)
+        }
+        returnNotice = returning.automatic ? returning.id : nil
+      }
+      returning = nil
       release = find(state.current)
       waiting = nil
     case .pending:
+      // The engine may still be switching disks after the app relaunched.
+      if returning?.current != state.current || returning?.previous != state.previous {
+        returning = nil
+      }
+      returnNotice = nil
       release = find(state.previous)
       waiting = find(state.current, pending: true)
     case .none:
+      returning = nil
+      returnNotice = nil
       // Nothing is installed yet. `release` says what the first start will install.
       waiting = nil
     case .oldLayout, .newLayout, .damaged, .other:
@@ -110,11 +151,9 @@ extension InstanceRecord {
     return try? JSONDecoder().decode(type, from: data)
   }
 
-  public mutating func set<Value: Encodable>(_ value: Value, for key: String) {
-    guard let data = try? JSONEncoder().encode(value),
-      let json = try? JSONDecoder().decode(JSONValue.self, from: data)
-    else { return }
-    settings[key] = json
+  public mutating func set<Value: Encodable>(_ value: Value, for key: String) throws {
+    let data = try JSONEncoder().encode(value)
+    settings[key] = try JSONDecoder().decode(JSONValue.self, from: data)
   }
 
   private static let lock = NSLock()
@@ -132,30 +171,76 @@ extension InstanceRecord {
     return decoder
   }
 
+  // A failed decode alone can't distinguish two different unreadable files,
+  // or a file that appeared while the question was open.
+  enum FileState: Sendable, Equatable {
+    case missing, setAside, unsafe
+    case present(device: dev_t, inode: ino_t, seconds: Int, nanoseconds: Int)
+
+    static func inspect(_ folder: URL) -> Self {
+      var info = stat()
+      guard lstat(folder.appending(path: fileName).path, &info) == 0 else {
+        guard errno == ENOENT else { return .unsafe }
+        if lstat(folder.appending(path: setAsideName).path, &info) == 0 { return .setAside }
+        return errno == ENOENT ? .missing : .unsafe
+      }
+      guard info.st_mode & S_IFMT == S_IFREG, info.st_uid == getuid(), info.st_nlink == 1 else {
+        return .unsafe
+      }
+      #if canImport(Darwin)
+        let changed = info.st_ctimespec
+      #else
+        let changed = info.st_ctim
+      #endif
+      return .present(
+        device: info.st_dev, inode: info.st_ino, seconds: changed.tv_sec, nanoseconds: changed.tv_nsec)
+    }
+  }
+
+  enum Contents: Equatable, Sendable {
+    case record(InstanceRecord)
+    case newer
+  }
+
   /// Nil if the folder has no record. Throws for one that this app can't read,
   /// so nobody writes a new one over it.
   public static func read(in folder: URL) throws -> InstanceRecord? {
+    switch try contents(in: folder, state: .inspect(folder)) {
+    case .record(let record): return record
+    case .newer: throw PlayerError(InstanceText.newerRecord)
+    case nil: return nil
+    }
+  }
+
+  // Only a managed folder listing or removal supplies the original ID.
+  // Ordinary reads still require the folder name to match the record.
+  static func contents(in folder: URL, state: FileState, expectedID: UUID? = nil) throws -> Contents? {
     let file = folder.appending(path: fileName)
+    switch state {
+    case .missing: return nil
+    case .setAside: throw PlayerError(InstanceText.recordSetAside)
+    case .unsafe: throw PlayerError(InstanceText.unsafeRecord)
+    case .present: break
+    }
     guard let data = FileManager.default.contents(atPath: file.path) else {
-      if FileManager.default.fileExists(atPath: file.path) {
-        throw PlayerError(
-          "This Mac account may not read \(fileName) in this Android instance's folder. Show the folder in the Finder and check the file's permissions.")
-      }
-      return nil
+      throw PlayerError(
+        "Emulatte can’t read this Android’s settings file, \(fileName). Check the file’s permissions in the Finder.")
     }
     guard let record = try? decoder.decode(InstanceRecord.self, from: data) else {
+      // A future format may also change fields required by this version.
+      struct Header: Decodable { let format: Int }
+      if let header = try? decoder.decode(Header.self, from: data), header.format > currentFormat {
+        return .newer
+      }
       throw PlayerError(
-        "\(fileName) in this Android instance's folder is not what Emulatte wrote. Restore the file from a backup, or move it away to let Emulatte write a new one. Your apps and data are not in that file.")
+        "Emulatte can’t read this Android’s settings file, \(fileName). Restore it from a backup or move it out of the folder to start with fresh settings. Your apps and data are separate.")
     }
-    guard record.format <= currentFormat else {
+    guard record.format <= currentFormat else { return .newer }
+    guard record.id.uuidString == (expectedID?.uuidString ?? folder.lastPathComponent) else {
       throw PlayerError(
-        "A newer version of Emulatte wrote \(fileName) in this Android instance's folder. Update Emulatte to use this instance.")
+        "This Android’s settings file, \(fileName), belongs to another instance. Restore the whole folder from a backup.")
     }
-    guard record.id.uuidString == folder.lastPathComponent else {
-      throw PlayerError(
-        "\(fileName) in this Android instance's folder belongs to another instance. Restore the whole folder from a backup.")
-    }
-    return record
+    return .record(record)
   }
 
   public func write(in folder: URL) throws {
@@ -165,7 +250,7 @@ extension InstanceRecord {
       try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
     } catch {
       throw PlayerError(
-        "Emulatte couldn't save \(Self.fileName) in this Android instance's folder. Check free space and the folder's permissions.")
+        "Emulatte couldn’t save this Android’s settings file, \(Self.fileName). Check free space and the folder's permissions.")
     }
   }
 
@@ -181,17 +266,81 @@ extension InstanceRecord {
     return unlink(file.path) == 0
   }
 
+  /// A folder put back from the Trash must not re-enable sharing. Exclude
+  /// settings writes through the move and undo our edit if the move fails.
+  static func moveWithoutSettings(in entry: InstanceEntry, move: (URL) throws -> URL?) throws -> URL? {
+    let folder = entry.folder
+    lock.lock()
+    defer { lock.unlock() }
+    try entry.checkRemovalRecord()
+    if entry.needsRecordSetAside { return try moveWithRecordSetAside(entry, move: move) }
+    guard let original = entry.record, !original.settings.isEmpty else {
+      return try move(folder)
+    }
+    var cleared = original
+    cleared.settings = [:]
+    try cleared.write(in: folder)
+    do {
+      return try move(folder)
+    } catch {
+      // Never put the original permissions in a replacement folder.
+      guard entry.stillPresent() else { throw error }
+      do {
+        try original.write(in: folder)
+      } catch {
+        if entry.setAside != nil {
+          throw PlayerError(
+            "Emulatte couldn’t move this folder to the Trash or restore its settings. The settings were cleared. Camera sharing and local network access are off for this folder.")
+        }
+        throw PlayerError(
+          "Emulatte couldn’t move this instance to the Trash or restore its settings. The settings were cleared. Camera sharing, local network access, clipboard sharing, notifications, location and accessibility sharing are off. Android sound is back at full volume and unmuted.")
+      }
+      throw error
+    }
+  }
+
+  private static func moveWithRecordSetAside(
+    _ entry: InstanceEntry, move: (URL) throws -> URL?
+  ) throws -> URL? {
+    let folder = entry.folder
+    let file = folder.appending(path: fileName)
+    let saved = folder.appending(path: setAsideName)
+    func renameExclusively(_ from: URL, _ to: URL) -> Bool {
+      #if canImport(Darwin)
+        return renamex_np(from.path, to.path, UInt32(RENAME_EXCL)) == 0
+      #else
+        // Linux tests use a hard link for exclusive creation on the same volume.
+        guard link(from.path, to.path) == 0 else { return false }
+        return unlink(from.path) == 0
+      #endif
+    }
+    guard renameExclusively(file, saved) else {
+      throw PlayerError(errno == EEXIST ? InstanceText.recordConflict : InstanceText.cannotSetAsideRecord)
+    }
+    do {
+      return try move(folder)
+    } catch {
+      // Never restore over a new record or into a replacement folder.
+      var info = stat()
+      guard entry.stillPresent(), case .present(let device, let inode, _, _) = entry.recordFile,
+        lstat(saved.path, &info) == 0, info.st_dev == device, info.st_ino == inode,
+        renameExclusively(saved, file)
+      else { throw PlayerError(InstanceText.cannotRestoreRecord) }
+      throw error
+    }
+  }
+
   /// Reads, changes and writes the record in one step. Two parts of the app can
   /// save their settings at the same time.
   @discardableResult
-  public static func update(in folder: URL, _ change: (inout InstanceRecord) -> Void) throws
+  public static func update(in folder: URL, _ change: (inout InstanceRecord) throws -> Void) throws
     -> InstanceRecord?
   {
     lock.lock()
     defer { lock.unlock() }
     guard var record = try read(in: folder) else { return nil }
     let before = record
-    change(&record)
+    try change(&record)
     if record != before { try record.write(in: folder) }
     return record
   }

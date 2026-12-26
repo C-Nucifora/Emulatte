@@ -15,6 +15,34 @@ struct AccessibilityConsentTests {
 
   private let first = GuestAccessibilityStatus(instance: UUID(), revision: UUID(), revoked: false)
 
+  @Test func forgettingOneInstanceLeavesTheOtherOwnersChoices() throws {
+    try withDefaults { defaults in
+      let id = UUID(), other = UUID(), shared = UUID(), local = UUID()
+      let retained = ["accessibilitySharing.\(other).\(shared)", "accessibilitySharing.attached.\(shared)"]
+      let removed = [
+        "accessibilitySharing.\(id).\(shared)", "accessibilitySharing.\(id).\(local)",
+        "accessibilitySharing.attached.\(local)",
+      ]
+      let arrays = [InstancePreferences.clipboard, InstancePreferences.notifications]
+      for key in arrays { defaults.set([id.uuidString, other.uuidString], forKey: key) }
+      for key in retained + removed { defaults.set(first.revision.uuidString, forKey: key) }
+      let stores = [LocationChoiceStore.key, HostStateStore.key]
+      for key in stores {
+        let saved = [id.uuidString: ["old": true], other.uuidString: ["future": true]]
+        defaults.set(try JSONEncoder().encode(saved), forKey: key)
+      }
+      try InstancePreferences.forget(id, defaults: defaults)
+      for key in arrays { #expect(defaults.stringArray(forKey: key) == [other.uuidString]) }
+      for key in removed { #expect(defaults.object(forKey: key) == nil) }
+      for key in retained { #expect(defaults.string(forKey: key) == first.revision.uuidString) }
+      for key in stores {
+        let data = try #require(defaults.data(forKey: key))
+        let result = try JSONDecoder().decode([String: [String: Bool]].self, from: data)
+        #expect(result == [other.uuidString: ["future": true]])
+      }
+    }
+  }
+
   @Test func refusalAndInterruptedPromptsSurviveRelaunch() throws {
     try withDefaults { defaults in
       for interrupted in [false, true] {

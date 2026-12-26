@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 
 /** One window or view as Android reported it, before pruning. Has no Android types. */
 final class A11yNode {
@@ -13,11 +14,29 @@ final class A11yNode {
     static final int UNKNOWN = -1;
 
     /** Android's own identity for a view, or for a virtual view inside one. */
-    record Key(int window, long view) {}
+    record Key(int window, int realWindow, long view) {
+        Key(int window, long view) {
+            this(window, window, view);
+        }
+
+        /** Only a reciprocal leash can cross from a host view into an embedded hierarchy. */
+        boolean accepts(Key child, boolean leashed, boolean hasParent, long parentView) {
+            if (child.window != window || child.realWindow < 0 || child.view == WINDOW) {
+                return false;
+            }
+            if (leashed) {
+                return view != WINDOW && hasParent && parentView == view
+                        && child.realWindow != realWindow && child.realWindow != window;
+            }
+            return child.realWindow == realWindow;
+        }
+    }
 
     record Range(float min, float max, float current) {}
 
     record CustomAction(int id, String label) {}
+
+    record InlineLink(int start, int end, BooleanSupplier click) {}
 
     final Key key;
     /** Whatever the reader needs to act on this node later. Never inspected or sent. */
@@ -28,14 +47,18 @@ final class A11yNode {
     /** Chromium's role name on WebView nodes, for example {@code rootWebArea}. */
     String webRole = "";
     String roleDescription = "";
+    boolean compose;
 
     String text;
     String description;
     /** A window title or a pane title. */
     String title;
+    String containerTitle;
     String hint;
     String state;
     String tooltip;
+    String error;
+    Key labeledBy;
 
     boolean visible = true;
     boolean enabled = true;
@@ -45,6 +68,7 @@ final class A11yNode {
     boolean editable;
     boolean multiLine;
     boolean password;
+    boolean editorMasked;
     boolean showingHint;
     boolean link;
     boolean heading;
@@ -80,6 +104,8 @@ final class A11yNode {
     /** Names from {@link A11yActions}, including the ones that are not sent. */
     final Set<String> actions = new LinkedHashSet<>();
     final List<CustomAction> customActions = new ArrayList<>();
+    final List<InlineLink> links = new ArrayList<>();
+    int offeredLinks;
 
     /** This node comes directly before {@code before}, or directly after {@code after}. */
     Key before;
@@ -88,6 +114,18 @@ final class A11yNode {
     A11yNode(Key key, Object handle) {
         this.key = key;
         this.handle = handle;
+    }
+
+    /** A whole link keeps its role. Shorter spans become actions on the paragraph. */
+    void addLink(int start, int end, BooleanSupplier click) {
+        if (start < 0 || start >= end || end > text.length()) {
+            return;
+        }
+        if (start == 0 && end == text.length()) {
+            link = true;
+        } else {
+            links.add(new InlineLink(start, end, click));
+        }
     }
 
     boolean isWindow() {
@@ -111,6 +149,10 @@ final class A11yNode {
      * counts too. The values are those of {@code android.text.InputType}.
      */
     boolean isSecret() {
+        return editorMasked || hasPasswordSignal();
+    }
+
+    boolean hasPasswordSignal() {
         return password || switch (inputType & 0xfff) {
             case 0x81, 0x91, 0xe1, 0x12 -> true; // Text, visible, web and number passwords.
             default -> false;

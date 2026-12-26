@@ -1,0 +1,76 @@
+package org.local.emulatte.guest;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/** The keyboard publishes only the display and password classification, never editor text. */
+final class A11yEditor {
+    enum State { NONE, PASSWORD, WEB_VISIBLE }
+
+    private static volatile A11yEditor sCurrent = new A11yEditor(-1, 0);
+    private final int mDisplay;
+    private final State mState;
+
+    private A11yEditor(int display, int inputType) {
+        mDisplay = display;
+        mState = TextInputRules.isPasswordVariation(inputType) ? State.PASSWORD
+                : TextInputRules.isPassword(inputType) ? State.WEB_VISIBLE : State.NONE;
+    }
+
+    static A11yEditor start(int display, int inputType) {
+        A11yEditor editor = new A11yEditor(display, inputType);
+        sCurrent = editor;
+        return editor;
+    }
+
+    static A11yEditor current() {
+        return sCurrent;
+    }
+
+    boolean finish() {
+        // A delayed finish belongs only to that start, even after a same-type restart.
+        if (sCurrent != this) {
+            return false;
+        }
+        sCurrent = new A11yEditor(-1, 0);
+        return true;
+    }
+
+    State on(int display) {
+        return mDisplay == display || mDisplay < 0 ? mState : State.NONE;
+    }
+
+    /** Mask this read. Only a unique focused field can be confirmed by a later read. */
+    A11yNode.Key mark(int display, List<A11yNode> windows) {
+        State state = on(display);
+        if (state == State.NONE) {
+            return null;
+        }
+        long focused = windows.stream().filter(window -> window.focused).count();
+        List<A11yNode> fields = new ArrayList<>();
+        for (A11yNode window : windows) {
+            if (focused == 0 || window.focused) {
+                collect(window, fields);
+            }
+        }
+        List<A11yNode> inputs = fields.stream().filter(field -> field.focused).toList();
+        // A WebView or button may have focus before the input connection catches up.
+        boolean exact = mDisplay == display && focused == 1 && inputs.size() == 1;
+        for (A11yNode field : exact ? inputs : fields) {
+            if (state == State.PASSWORD
+                    || (!field.webRole.isEmpty() && (inputs.isEmpty() || field.focused))) {
+                field.editorMasked = true;
+            }
+        }
+        return exact && inputs.get(0).editorMasked ? inputs.get(0).key : null;
+    }
+
+    private static void collect(A11yNode node, List<A11yNode> fields) {
+        if (A11yRole.isField(A11yRole.of(node))) {
+            fields.add(node);
+        }
+        for (A11yNode child : node.children) {
+            collect(child, fields);
+        }
+    }
+}

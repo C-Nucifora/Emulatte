@@ -6,11 +6,12 @@
 
   @Suite("Guest app management", .timeLimit(.minutes(1)))
   struct GuestAppTests {
-    @Test(arguments: [true, false])
-    func appInfoDecodesOptionalStorage(hasStorage: Bool) async throws {
+    @Test(arguments: [true, false], [true, false, nil] as [Bool?])
+    func appInfoDecodesOptionalFields(hasStorage: Bool, languages: Bool?) async throws {
       try await withGuest(
         script: { guest in
           try guest.expectRequest(["v": 1, "op": "app.info", "package": "com.example.notes"])
+          let language = languages.map { ",\"languageSettings\":\($0)" } ?? ""
           let storage = hasStorage
             ? #","storage":{"appBytes":4294967297,"dataBytes":100,"cacheBytes":40}"# : ""
           try guest.reply(
@@ -19,7 +20,7 @@
              "installed":1700000000500,"updated":1800000000000,"targetSdk":37,"minSdk":26,
              "system":false,"enabled":true,"activities":[{"activity":".Main","label":"Write"}],
              "permissions":[{"name":"camera","granted":true},{"name":"audio","granted":false}]
-             \(storage)}
+             \(language)\(storage)}
             """)
         },
         test: { client in
@@ -33,6 +34,7 @@
           #expect(info.minSdk == 26)
           #expect(!info.system)
           #expect(info.enabled)
+          #expect(info.languageSettings == languages)
           #expect(info.activities.first?.activity == ".Main")
           #expect(info.activities.first?.label == "Write")
           #expect(info.permissions.map(\.name) == ["camera", "audio"])
@@ -78,6 +80,18 @@
           try guest.reply(#"{"v":1,"ok":true}"#)
         },
         test: { try await $0.requestClearData(package: package, display: 0) })
+    }
+
+    @Test func opensOnlyThisAppsLanguageSettingsOnDisplayZero() async throws {
+      try await withGuest(
+        script: { guest in
+          try guest.expectRequest([
+            "v": 1, "op": "app.settings", "package": "com.example.notes", "display": 0,
+            "page": "language",
+          ])
+          try guest.reply(#"{"v":1,"ok":true}"#)
+        },
+        test: { try await $0.openAppLanguage(package: "com.example.notes", display: 0) })
     }
 
     @Test func opensEachSettingsPage() async throws {

@@ -88,6 +88,8 @@ final class AccessibilityTree: InputAccessibility {
   }
   private var elements: [Int: AndroidElement] = [:]
   private var rootElements: [AndroidElement] = []
+  private(set) var navigation: [Int: GuestAccessibilityNavigation] = [:]
+
   private var sequence: Int?
   private(set) var truncated = false
   var roots: [NSAccessibilityElement] { rootElements }
@@ -97,6 +99,8 @@ final class AccessibilityTree: InputAccessibility {
     self.host = host
     self.geometry = geometry
   }
+
+  func element(id: Int) -> AndroidElement? { elements[id] }
 
   func inputFocusLost() { onInputFocusLost() }
 
@@ -131,12 +135,13 @@ final class AccessibilityTree: InputAccessibility {
     var layoutChanged = truncated != snapshot.truncated
     truncated = snapshot.truncated
     var next: [Int: AndroidElement] = [:]
+    var nextNavigation: [Int: GuestAccessibilityNavigation] = [:]
     let nodes = Dictionary(snapshot.nodes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     rootElements = []
     // A truncated tree can reference omitted children. Visit each id once,
     // even if the guest sent a cycle, repeated root or multiple parents.
-    var pending = snapshot.roots.reversed().map { (id: $0, parent: nil as AndroidElement?) }
-    while let (id, parent) = pending.popLast() {
+    var pending = snapshot.roots.reversed().map { (id: $0, parent: nil as AndroidElement?, depth: 0) }
+    while let (id, parent, depth) = pending.popLast() {
       guard id > 0, next[id] == nil, let node = nodes[id] else { continue }
       let element = elements.removeValue(forKey: id) ?? AndroidElement(id: id, tree: self)
       next[id] = element
@@ -145,13 +150,18 @@ final class AccessibilityTree: InputAccessibility {
           || old.rows != node.rows || old.columns != node.columns || old.row != node.row
           || old.column != node.column || old.rowSpan != node.rowSpan || old.columnSpan != node.columnSpan
           || old.actions != node.actions || old.password != node.password
+          || old.truncated != node.truncated
           || element.state.parent !== parent
         {
           layoutChanged = true
         }
-        if old.label != node.label { changes.append((element, .titleChanged)) }
-        if old.value != node.value || old.range != node.range || old.checked != node.checked
-          || old.state != node.state || old.expanded != node.expanded || old.isEnabled != node.isEnabled
+        let titleChanged = node.role == .heading
+          ? (old.value ?? old.label) != (node.value ?? node.label) : old.displayLabel != node.displayLabel
+        if titleChanged { changes.append((element, .titleChanged)) }
+        if (node.role != .heading && old.value != node.value)
+          || old.range != node.range || old.checked != node.checked
+          || old.truncated != node.truncated || old.state != node.state
+          || old.expanded != node.expanded || old.isEnabled != node.isEnabled
           || (node.role == .text && old.label != node.label)
           || (node.role == .tab && old.selected != node.selected)
         {
@@ -169,9 +179,17 @@ final class AccessibilityTree: InputAccessibility {
       element.state.children = []
       element.state.parent = parent
       if let parent { parent.state.children.append(element) } else { rootElements.append(element) }
-      for child in node.children.reversed() { pending.append((child, element)) }
+      // The stack finishes each Android window before beginning the next.
+      if let root = rootElements.last {
+        nextNavigation[root.state.id, default: GuestAccessibilityNavigation()].append(node, depth: depth)
+      }
+      for child in node.children.reversed() { pending.append((child, element, depth + 1)) }
     }
 
+    nextNavigation = nextNavigation.filter { $0.value.hasHeadings || $0.value.hasLandmarks }
+    if nextNavigation != navigation { layoutChanged = true }
+    navigation = nextNavigation
+    for element in next.values { element.state.updateTable() }
     let removed = elements.values
     elements = next
     // Inactive Android windows can remember their own focused descendants.
@@ -195,6 +213,7 @@ final class AccessibilityTree: InputAccessibility {
     truncated = false
     let removed = elements.values
     elements = [:]
+    navigation = [:]
     rootElements = []
     let hadFocus = focusedElement != nil
     focusedElement = nil

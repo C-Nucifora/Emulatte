@@ -3,6 +3,7 @@ package org.local.emulatte.guest;
 import android.app.Application;
 import android.app.trust.ITrustManager;
 import android.content.Context;
+import android.content.res.Resources;
 import android.os.ServiceManager;
 import android.os.UserManager;
 import android.view.WindowManagerGlobal;
@@ -55,6 +56,12 @@ public final class GuestApplication extends Application {
                 ServiceManager.getServiceOrThrow(Context.TRUST_SERVICE))
                 .isDeviceLocked(context.getUserId(), context.getDeviceId()),
                 () -> WindowManagerGlobal.getWindowManagerService().isKeyguardLocked(),
+                () -> {
+                    Resources resources = context.getResources();
+                    int id = resources.getIdentifier("config_disableLockscreenByDefault",
+                            "bool", "android");
+                    return resources.getBoolean(id); // A missing resource throws and denies access.
+                },
                 () -> WindowManagerGlobal.getWindowManagerService()
                         .isKeyguardSecure(context.getUserId()));
     }

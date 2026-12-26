@@ -1,9 +1,13 @@
 """Post system events on the hosted Mac and check what reached the two sockets."""
 
+from contextlib import contextmanager
 import json
 from pathlib import Path
 import select
 import sys
+import time
+
+import observations as obs
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Acceptance"))
 from protocol import Guest
@@ -13,11 +17,13 @@ def install_profile(folder, package):
     folder.mkdir()
     file = folder / f"{package}.json"
     tap = dict(id="tap", label="Tap", type="tap", at=dict(x=0.25, y=0.75), bindings=[dict(key=0)])
-    file.write_text(json.dumps(dict(version=1, name="Smoke", controls=[tap])))
+    macro = dict(id="combo", label="Combo", type="macro", bindings=[dict(key=15)],
+                 steps=[dict(type="tap", at=dict(x=0.5, y=0.5), duration=0.05)])
+    file.write_text(json.dumps(dict(version=1, name="Smoke", controls=[tap, macro])))
     return file
 
 
-def exercise_input(tool, wait, events, texts, running, guest, launch, window, width, height):
+def exercise_input(tool, wait, events, texts, running, guest, launch, window, width, height, profile):
     port = launch["port"]
     lift = f"touch {port}"
     driver = running["input"]
@@ -25,10 +31,41 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     def hid(*args):
         return tool("hid", *args)
 
+    elapsed = {}
+
+    @contextmanager
+    def measure(name):
+        start = time.monotonic()
+        yield
+        elapsed[name] = round(time.monotonic() - start, 3)
+
+    with measure("keyboard navigation setting"):
+        navigation = hid("keyboard-navigation")
+        print("AppKit keyboard navigation", navigation)
+
+    last_focus = {}
+
+    def responder(target):
+        item = obs.focus(tool, target)
+        if target not in last_focus or last_focus[target] != item:
+            print("Keyboard focus", target, item)
+            last_focus[target] = item
+        return item
+
+    def display_focus(label):
+        target = running[label].pid
+        if hid("focused", target) != "yes":
+            return None
+        # With guest accessibility off, the input view can be represented
+        # by its containing window. Never accept a field, toolbar or sheet.
+        item = responder(target)
+        if item and (item[0] == "AXGroup" or (item[0] == "AXWindow" and item[3] == label)):
+            return item
+        return None
+
     def focus(label):
-        pid = running[label].pid
-        hid("focus", pid)
-        wait(f"{label} is key", lambda: hid("focused", pid) == "yes")
+        hid("focus", running[label].pid)
+        wait(f"{label} has keyboard focus", lambda: display_focus(label))
 
     def post(*fields):
         line = (" ".join(map(str, fields)) + "\n").encode()
@@ -36,14 +73,16 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
         driver.stdin.flush()
         return line
 
-    def pointer(action, point):
-        line = post(action, *point)
+    def acknowledged(action, *fields):
+        line = post(action, *fields)
         if not select.select([driver.stdout], [], [], 30)[0]:
             raise TimeoutError(f"Posting {action} at {point}")
-        # The driver writes one acknowledgement per pointer command in a single write.
         reply = driver.stdout.read1()
         if reply != line:
-            raise RuntimeError(f"Expected pointer acknowledgement {line!r}, got {reply!r}")
+            raise RuntimeError(f"Expected HID acknowledgement {line!r}, got {reply!r}")
+
+    def pointer(action, point):
+        acknowledged(action, *point)
         print(f"Posted HID {action} at {point}")
 
     def tap(code, *flags):
@@ -51,6 +90,8 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
         post("release", code, *flags)
 
     def move(point):
+        # A move can target the current point. The acknowledgement proves
+        # posting, and each subsequent click or drag has its own receipt.
         pointer("move", point)
         x, y = point
         wait(f"HID pointer at {x} {y}", lambda: hid("pointer") == f"{x} {y}")
@@ -113,18 +154,22 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
 
     focus("Lime")
     focus("Plum")
+    plum = running["Plum"].pid
+    wait("Saved game controls are active",
+         lambda: obs.command_state(tool, plum, "Game", "Enable Game Controls") == "enabled on")
+    wait("Plum ready after the Game menu", lambda: display_focus("Plum"))
     cursor = len(inputs())
     center = point(0.5, 0.5)
     move(center)
     pointer("scroll", center)
-    tap(0)  # Bound A
-    tap(1)  # Unbound S
-    wait("Plum asks for a click", lambda: "Click inside this window to type" in texts("Plum"))
+    obs.delivered_tap(driver, plum, 0)  # Bound A
+    obs.delivered_tap(driver, plum, 1)  # Unbound S
+    prompt = "Click inside this window to type"
+    wait("Plum asks for a click", lambda: display_focus("Plum") and prompt in texts("Plum"))
     # If the wheel or either key sent input, it will appear before this click.
     click(point(0.27, 0.31))
     wait("Plum kept focus after the click",
-         lambda: hid("focused", running["Plum"].pid) == "yes" and
-         "Click inside this window to type" not in texts("Plum"))
+         lambda: display_focus("Plum") and prompt not in texts("Plum"))
     tap(0)
     expect("A tapped the profile target", f"{lift} 2:8192:24575", lift)
     tap(1)
@@ -136,6 +181,24 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
         post("release", 56)
     tap(3)
     expect("Shift released before F", "key 42 0", "key 33 1", "key 33 0")
+
+    def shortcut(mac, android, modifier=29):
+        tap(mac, "command")
+        expect(f"Android shortcut {mac}", f"key {modifier} 1", f"key {android} 1",
+               f"key {android} 0", f"key {modifier} 0")
+
+    shortcut(1, 31)  # Command-S
+    shortcut(51, 14, 56)  # Command-Delete becomes Alt-Backspace
+    shortcut(34, 23)  # Command-I
+    shortcut(3, 33)  # Command-F
+    shortcut(6, 44)  # Command-Z
+    post("press", 56)
+    try:
+        expect("Shift before Redo", "key 42 1")
+        shortcut(6, 44)  # Shift-Command-Z
+    finally:
+        post("release", 56)
+    expect("Shift after Redo", "key 42 0")
     post("press", 1)
     try:
         post("press", 2)
@@ -145,18 +208,139 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
         if sorted(released) != ["key 31 0", "key 32 0"]:
             raise RuntimeError(f"Wrong releases on focus loss {released}")
     finally:
-        post("release", 2)
-        post("release", 1)
+        acknowledged("release-ack", 2)
+        acknowledged("release-ack", 1)
 
     focus("Plum")
-    tap(0)
-    wait("Plum needs another click", lambda: "Click inside this window to type" in texts("Plum"))
+    wait("Prompt cleared on focus loss", lambda: prompt not in texts("Plum"))
+    obs.delivered_tap(driver, plum, 0)
+    wait("Plum needs another click", lambda: display_focus("Plum") and prompt in texts("Plum"))
     click(point(0.6, 0.36))
 
+    # Record before the guest opens its text editor, while R can play a macro.
+    pid = running["Plum"].pid
+
+    def buttons():
+        return json.loads(tool("buttons", pid))
+
+    # This editor covers Plum on the hosted desktop. See the stream go away
+    # before each handoff so neither read can accept the preceding layout.
+    def covered(offset):
+        return obs.since(events, offset, lambda e: e.get("unsubscribed") == [port])
+
+    def uncovered(offset):
+        return obs.since(events, offset, lambda e: e.get("command") == f"subscribe {port}")
+
+    opening = len(events())
+    tool("command", pid, "Game", "Edit Game Controls…")
+    wait("Macro on the canvas", lambda: "Combo step 1" in buttons())
+    tool("click", pid, "Combo step 1")
+    wait("Macro inspector", lambda: "Record macro" in buttons())
+    wait("Editor covered Plum", lambda: covered(opening))
+    recording = len(events())
+    tool("click", pid, "Record macro")
+    wait("Recording in Plum", lambda: "Stop recording" in buttons())
+    wait("Plum subscribed for recording", lambda: uncovered(recording))
+    # Recording replaces Waiting for Android only when the input size is back.
+    location = wait("Recording ready for touches", lambda: hid("text-point", pid, "Recording"))
+    target = tuple(map(int, location.split()))
+    # Move two backing pixels before releasing. Android sees the drift, but
+    # the macro should store a single tap at the original press.
+    drift = target[0] + round(2 / scale), target[1]
+    start, middle, end = point(0.7, 0.3), point(0.5, 0.5), point(0.3, 0.7)
+    move(target)
+    pointer("down", target)
+    try:
+        expect("Click through the recording label", contact(target))
+        pointer("drag", drift)
+        expect("Small movement reached Android", contact(drift))
+    finally:
+        pointer("up", drift)
+    expect("Click through the label ended", contact(drift), lift)
+    move(start)
+    pointer("down", start)
+    try:
+        expect("Recorded drag began", contact(start))
+        pointer("drag", middle)
+        expect("Recorded drag moved", contact(middle))
+    finally:
+        pointer("up", end)
+    expect("Recorded drag ended", contact(end), lift)
+    stopping = len(events())
+    tool("click", pid, "Stop recording")
+    wait("Swipe in the editor", lambda: "End of Combo step 3" in buttons())
+    wait("Editor covered Plum after recording", lambda: covered(stopping))
+    tool("click", pid, "Save")
+
+    def saved_steps():
+        controls = json.loads(profile.read_text())["controls"]
+        steps = next(c["steps"] for c in controls if c["id"] == "combo")
+        return steps if len(steps) == 3 else None
+
+    steps = wait("Saved macro", saved_steps)
+    if [s["type"] for s in steps] != ["tap", "wait", "swipe"] or any(
+            s["duration"] <= 0 for s in steps):
+        raise RuntimeError(f"Unexpected recorded steps {steps}")
+    for position, expected in [(steps[0]["at"], target), (steps[2]["from"], start),
+                               (steps[2]["to"], end)]:
+        if point(position["x"], position["y"]) != expected:
+            raise RuntimeError(f"Recorded {position} instead of {expected}")
+    closing = len(events())
+    obs.delivered_tap(driver, pid, 13, "command")
+    wait("Closed the macro editor", lambda: json.loads(tool("state", pid))["titles"] == ["Plum"])
+    wait("Plum subscribed after closing the editor", lambda: uncovered(closing))
+    wait("Plum is key after closing the editor", lambda: hid("focused", pid) == "yes")
+    # The subscription precedes layout delivery. The command needs a nonzero
+    # input size, which the window restores on the first presented frame.
+    wait("Plum ready for playback",
+         lambda: obs.command_state(tool, pid, "Game", "Edit Game Controls…") == "enabled off")
+    # Check that menu tracking has ended and the input view itself handles a
+    # fresh key. It must ask for a click without sending anything to Android.
+    prompt = "Click inside this window to type"
+    wait("No click prompt before the key", lambda: prompt not in texts("Plum"))
+    obs.delivered_tap(driver, pid, 0)
+    wait("Plum asks for the playback click",
+         lambda: hid("focused", pid) == "yes" and prompt in texts("Plum"))
+    click(point(0.6, 0.36))  # Clear of the prompt in the middle of the picture.
+    tap(15)
+
+    def playback():
+        sent = inputs()[cursor:]
+        return sent if sent.count(lift) >= 2 else None
+
+    # The pointer uses finger 1. The first game control finger is 2.
+    def finger(at):
+        return contact(at).replace(" 1:", " 2:")
+
+    sent = wait("Played both recorded gestures", playback)
+    if (sent[:3] != [finger(target), lift, finger(start)] or sent[-2:] != [finger(end), lift]
+            or any(not event.startswith(f"{lift} 2:") for event in sent[3:-2])):
+        raise RuntimeError(f"Wrong macro playback {sent}")
+    cursor += len(sent)
+
+    def text_connection():
+        session = guest.call("test.text-session", port=port)
+        if session["display"] == launch["id"]:
+            return session["connection"]
+
+    connection = wait("Plum has a current text session", text_connection)
+
     def editor(password):
-        guest.call("test.editor", port=port, password=password)
         state = "yes" if password else "no"
-        wait(f"Secure event input {state}", lambda: hid("secure") == state)
+        previous = "no" if password else "yes"
+        wait("Plum owns the keyboard before changing editors",
+             lambda: display_focus("Plum") and hid("secure") == previous)
+        start = len(events())
+        guest.call("test.editor", port=port, display=launch["id"],
+                   connection=connection, password=password)
+
+        def changed():
+            sent = obs.since(events, start, lambda e: e.get("editor") == launch["id"]
+                             and e["connection"] == connection and e["password"] is password)
+            return (sent and text_connection() == connection and display_focus("Plum")
+                    and hid("secure") == state)
+
+        wait(f"Secure event input {state} in Plum", changed)
 
     def commit(sequence, text):
         return port, dict(v=1, op="commit", seq=sequence, text=text)
@@ -178,7 +362,6 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
             raise RuntimeError(f"{description} expected {commits} then {commands} and "
                                f"{questions}, got {actual}")
 
-    wait("Plum has a text session", lambda: any(e.get("attached") == port for e in events()))
     editor(True)
     tap(0, "substitute")
     expect("Password used the layout", commit(1, "a"))
@@ -215,13 +398,14 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     # The editor stays open. Neither activation nor the left margin selects it.
     focus("Lime")
     focus("Plum")
+    wait("No stale prompt on returning to Plum", lambda: prompt not in texts("Plum"))
     margin = round((window["corner"][0] + left) / 2), center[1]
     move(margin)
     pointer("down", margin)
     pointer("up", margin)
     tap(0, "substitute")
     wait("Plum still needs a picture click",
-         lambda: "Click inside this window to type" in texts("Plum"))
+         lambda: display_focus("Plum") and prompt in texts("Plum"))
 
     # The first click must both activate Plum and reach Android.
     focus("Lime")
@@ -232,5 +416,231 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     finally:
         pointer("up", center)
     expect_settled("Activating click ended", [], [contact(center), lift], [settle(10)])
+    wait("Activating click focused Plum", lambda: display_focus("Plum") and prompt not in texts("Plum"))
     tap(1)
     expect("Only S reached the editor", commit(11, "s"))
+
+    # Removing the selected control leaves no inspector field to take Undo.
+    # Exercise AppKit's real target lookup, then leave the saved profile intact.
+    tool("command", pid, "Game", "Edit Game Controls…")
+
+    def canvas():
+        names = set(buttons())
+        if {"Save", "Combo step 1", "End of Combo step 3"} <= names:
+            return "Tap" in names
+        return None
+
+    def check_history(description, present):
+        obs.observe(wait, description, canvas, lambda found: found == present, before=not present)
+        command = "Redo" if present else "Undo"
+        wait(f"{command} is available for the control",
+             lambda: obs.command_state(tool, pid, "Edit", command) == "enabled off")
+
+    obs.observe(wait, "Editor shows the saved control", canvas, bool)
+    tool("click", pid, "Tap")
+    wait("Label is enabled", lambda: hid("label-ready", pid) == "ready")
+    hid("label-focus", pid)
+    wait("Label has focus", lambda: hid("label-text", pid) == "Tap")
+    hid("label-caret", pid)
+    wait("Caret after Ta", lambda: hid("label-range", pid) == "2 0")
+    obs.delivered_tap(driver, pid, 51, "command")
+    wait("Command-Delete kept the suffix", lambda: hid("label-text", pid) == "p")
+    obs.delivered_tap(driver, pid, 6, "command")
+    wait("Field Undo restored Tap", lambda: hid("label-text", pid) == "Tap")
+    with measure("delete selection and undo"):
+        hid("label-selection", pid)
+        wait("Selected the a in Tap", lambda: hid("label-range", pid) == "1 1")
+        obs.delivered_tap(driver, pid, 51, "command")
+        wait("Command-Delete kept both sides", lambda: hid("label-text", pid) == "Tp")
+        obs.delivered_tap(driver, pid, 6, "command")
+        wait("Field Undo restored the selection text", lambda: hid("label-text", pid) == "Tap")
+    tool("click", pid, "Delete")
+    check_history("Deleted the control", False)
+    tool("command", pid, "Edit", "Undo")
+    check_history("Edit > Undo restored the control", True)
+    tool("command", pid, "Edit", "Redo")
+    check_history("Edit > Redo removed the control", False)
+    obs.delivered_tap(driver, pid, 6, "command")
+    check_history("Command-Z restored the control", True)
+    post("press", 56)
+    try:
+        obs.delivered_tap(driver, pid, 6, "command")
+    finally:
+        post("release", 56)
+    check_history("Shift-Command-Z removed the control", False)
+    obs.delivered_tap(driver, pid, 6, "command")
+    check_history("Restored the saved profile", True)
+    obs.delivered_tap(driver, pid, 13, "command")
+    wait("Closed the editor", lambda: json.loads(tool("state", pid))["titles"] == ["Plum"])
+
+    # Both launchers are already open. Return should bring the selected one
+    # forward without starting another activity on its display.
+    manager = running["manager"].pid
+    apps = {"Apple", "Berry", "Lime", "Plum"}
+
+    def library():
+        return (hid("focused", manager) == "yes" and
+                json.loads(tool("state", manager))["titles"] == ["Applications"])
+
+    def selected(label):
+        return hid("selected-app", manager, label) == label
+
+    def focused_item():
+        return responder(manager)
+
+    def tile(item):
+        return item[2] in ("app", "selected-app")
+
+    def focused_tile(label):
+        item = focused_item()
+        if item and tile(item) and label in item and selected(label):
+            return item
+
+    def visible_apps():
+        return set(json.loads(tool("buttons", manager))) & apps
+
+    tool("menu", manager, "Open Library")
+    wait("Applications row", lambda: tool("row-state", manager, "Applications"))
+    tool("select-row", manager, "Applications")
+
+    def grouped_rows():
+        if not library() or visible_apps() != apps:
+            return None
+        points = json.loads(tool("app-grid", manager, *sorted(apps)))
+        if (len(points) == len({tuple(point) for point in points}) == 4
+                and len({x for x, _ in points}) == len({y for _, y in points}) == 2):
+            return points
+
+    points = wait("Games and Other each have two tiles", grouped_rows)
+    lime = min(x for x, _ in points), max(y for _, y in points)
+    wait("Lime at the start of Other",
+         lambda: hid("button-point", manager, "Lime") == f"{lime[0]} {lime[1]}")
+    move(lime)
+    pointer("down", lime)
+    pointer("up", lime)
+    wait("Click selected Lime", lambda: focused_tile("Lime"))
+
+    def library_key(code, *flags):
+        obs.delivered_tap(driver, manager, code, *flags)
+
+    with measure("category arrows"):
+        library_key(126)
+        wait("Up crossed into Games", lambda: focused_tile("Apple"))
+        library_key(125)
+        wait("Down crossed into Other", lambda: focused_tile("Lime"))
+    library_key(124)
+    plum_tile = wait("Right arrow selected Plum", lambda: focused_tile("Plum"))
+    with measure("tab traversal"):
+        # One Tab per confirmed change. A stale AX read cannot post another.
+        def tab_stop():
+            item = focused_item()
+            if not item or item[0] in ("AXWindow", "AXApplication"):
+                return None
+            if tile(item):
+                return item if item[2] == "selected-app" else None
+            if any(item[1:]) and selected("Plum"):
+                return item
+
+        library_key(48)
+        current = obs.observe(wait, "Tab left the grid", tab_stop, lambda item: not tile(item),
+                              before=plum_tile)
+        visited = set()
+        deadline = time.monotonic() + 30
+
+        def next_stop():
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Tab did not return to the grid")
+            return tab_stop()
+
+        while not tile(current):
+            if tuple(current) in visited:
+                raise RuntimeError(f"Tab cycled outside the grid: {current}")
+            visited.add(tuple(current))
+            library_key(48)
+            current = obs.observe(wait, "Tab moved focus", next_stop, bool, before=current)
+        if "Apple" not in current:
+            raise RuntimeError(f"Tab missed the first tile: {current}")
+        wait("Tab entered the grid at Apple", lambda: focused_tile("Apple"))
+        library_key(124)
+        wait("Right confirmed keyboard focus on Berry", lambda: focused_tile("Berry"))
+        library_key(125)
+        wait("Down reached the last app in Other", lambda: focused_tile("Plum"))
+    tap(36)  # Return on the last tile of the row.
+    wait("Return opened Plum from the grid", lambda: display_focus("Plum"))
+    # Leaving the pointer over Lime can show a help tag when the library
+    # reopens. AppKit includes that window in the later window count.
+    move(center)
+    tool("menu", manager, "Open Library")
+    wait("Library still selects Plum", lambda: library() and selected("Plum"))
+    with measure("search"):
+        def search_focused():
+            item = focused_item()
+            if item and "AXSearchField" in item and library() and selected("Plum"):
+                return item
+
+        library_key(3, "command")
+        wait("Command-F focused Search apps", search_focused)
+        for code in (123, 126, 124, 125):
+            library_key(code)
+            wait(f"Arrow {code} stayed in Search apps", search_focused)
+        library_key(37)  # l
+        library_key(32)  # u
+        wait("Typing lu left only Plum", lambda: visible_apps() == {"Plum"})
+        library_key(36)
+        # A pending launch disables Open even before Plum takes focus.
+        wait("Return left the library ready to open Plum",
+             lambda: library() and selected("Plum") and visible_apps() == {"Plum"} and
+             obs.command_state(tool, manager, "File", "Open") == "enabled off")
+        # If Return left the field focused, move away so the next Find has
+        # to bring focus back. Only Plum is in the grid.
+        current = wait("Focus after Return", focused_item)
+        if "AXSearchField" in current:
+            library_key(48)
+            obs.observe(wait, "Left Search apps", focused_item,
+                        lambda item: "AXSearchField" not in item, before=current)
+        library_key(3, "command")
+        wait("Find returned to Search apps", search_focused)
+        library_key(0, "command")
+        library_key(51)
+        wait("Clearing search restored the grid", lambda: visible_apps() == apps and selected("Plum"))
+
+    with measure("File > Open"):
+        tool("command", manager, "File", "Open")
+        wait("File > Open activated Plum", lambda: display_focus("Plum"))
+        hid("focus", manager)
+        wait("Plum remains selected in the library", lambda: library() and selected("Plum"))
+
+    def check_cancel(action):
+        tool("command", manager, "File", action + "…")
+
+        def confirmation_focus():
+            sheets = json.loads(tool("sheets", manager))
+            if not any({"Cancel", action} <= set(buttons) for buttons in sheets):
+                return None
+            item = focused_item()
+            if not item:
+                return None
+            if action in item:
+                raise RuntimeError(f"Destructive button has focus: {item}")
+            if (item[0] == "AXButton" and "Cancel" in item
+                    or navigation == "off" and item[0] == "AXSheet"):
+                return item
+
+        item = wait(f"{action} confirmation focus", confirmation_focus)
+        library_key(49)  # Space presses the focused button.
+        if item[0] == "AXSheet":
+            library_key(53)  # A sheet without keyboard focus still needs Escape.
+
+        def dismissed():
+            return (library() and json.loads(tool("sheets", manager)) == []
+                    and {"Cancel", action}.isdisjoint(json.loads(tool("buttons", manager))))
+
+        wait(f"Dismissed {action} without opening Android System", dismissed)
+
+    check_cancel("Uninstall")
+    with measure("force stop"):
+        check_cancel("Force Stop")
+    tool("close", manager, "Applications")
+    wait("Closed Applications", lambda: json.loads(tool("state", manager))["titles"] == [])
+    focus("Plum")
+    print("Additional keyboard checks in seconds", elapsed, "total", round(sum(elapsed.values()), 3))

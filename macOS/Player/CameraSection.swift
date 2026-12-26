@@ -44,6 +44,12 @@ struct CameraSection: View {
         .font(.callout)
         .foregroundStyle(.secondary)
         .fixedSize(horizontal: false, vertical: true)
+      if let error = camera.saveError {
+        Text(error).foregroundStyle(.red)
+        if camera.needsDisableSave {
+          Button("Retry Save") { camera.setEnabled(false) }
+        }
+      }
     } header: {
       Text("Camera")
     } footer: {

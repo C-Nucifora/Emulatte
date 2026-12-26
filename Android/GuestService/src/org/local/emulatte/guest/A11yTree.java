@@ -2,7 +2,9 @@ package org.local.emulatte.guest;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Turns what Android reported for one display into the tree the Mac gets. Prunes, applies the
@@ -27,11 +29,17 @@ final class A11yTree {
         final A11yNode node;
         final List<Item> children = new ArrayList<>();
         String role;
+        boolean truncated;
         String label;
+        String paneTitle;
+        String containerTitle;
         String value;
         String hint;
         String state;
         String help;
+        String error;
+        String roleDescription;
+        int labeledBy = A11yNode.UNKNOWN;
         int left;
         int top;
         int right;
@@ -65,10 +73,79 @@ final class A11yTree {
         A11yOrder.apply(windows);
         A11yTree tree = new A11yTree(ids, cut);
         List<Item> roots = new ArrayList<>();
+        // A late mark can change masking even in an earlier window.
+        windows.forEach(tree::rememberPasswords);
         for (A11yNode window : windows) {
             tree.add(window, roots, 1);
         }
+        tree.resolveLabels();
+        tree.describeDetails();
         return new Snapshot(roots, tree.mItems, focus(roots), tree.mTruncated);
+    }
+
+    private void rememberPasswords(A11yNode node) {
+        if (node.hasPasswordSignal()) {
+            mIds.markSecret(node.key);
+        }
+        for (A11yNode child : node.children) {
+            rememberPasswords(child);
+        }
+    }
+
+    /** Resolve only against views that survived visibility checks and password pruning. */
+    private void resolveLabels() {
+        Map<A11yNode.Key, Item> visible = new HashMap<>();
+        for (Item item : mItems) {
+            if (!item.node.isSecret() && !item.node.isWindow()) {
+                visible.put(item.node.key, item);
+            }
+        }
+        for (Item item : mItems) {
+            A11yNode node = item.node;
+            Item source = visible.get(node.labeledBy);
+            if (node.isSecret() || source == null || source == item
+                    || source.node.key.window() != node.key.window()
+                    || source.node.key.realWindow() != node.key.realWindow()) {
+                continue;
+            }
+            item.labeledBy = source.id;
+            if (item.label == null && A11yRole.isField(item.role)) {
+                if (mTextBytes >= MAX_TEXT_BYTES) {
+                    mTruncated = item.truncated = true;
+                    continue;
+                }
+                item.label = nonBlank(item, isBlank(source.node.description)
+                        ? source.node.text : source.node.description);
+            }
+        }
+    }
+
+    /** Spend only the remaining text budget so older readers keep their labels and actions. */
+    private void describeDetails() {
+        for (Item item : mItems) {
+            if (!item.node.isSecret()) {
+                item.error = detail(item, item.node.error);
+                if (item.node.compose) {
+                    item.roleDescription = detail(item, item.node.roleDescription);
+                }
+            }
+        }
+    }
+
+    private String detail(Item item, String value) {
+        if (isBlank(value)) {
+            return null;
+        }
+        String kept = prefix(value);
+        int bytes = kept.getBytes(StandardCharsets.UTF_8).length;
+        if (kept.length() < value.length() || mTextBytes + bytes > MAX_TEXT_BYTES) {
+            mTruncated = item.truncated = true;
+        }
+        if (mTextBytes + bytes > MAX_TEXT_BYTES) {
+            return null;
+        }
+        mTextBytes += bytes;
+        return kept;
     }
 
     private void add(A11yNode node, List<Item> siblings, int depth) {
@@ -90,6 +167,7 @@ final class A11yTree {
         }
         Item item = new Item(mIds.of(node.key), node);
         item.role = role;
+        node.offeredLinks = 0;
         mItems.add(item);
         siblings.add(item);
         describe(item);
@@ -114,13 +192,15 @@ final class A11yTree {
             case "group", "unknown", "image", "text" -> true;
             default -> false;
         };
-        return plain && !node.focusable && !node.checkable && !node.item && node.range == null
+        return plain && !node.heading && isBlank(node.containerTitle)
+                && !node.focusable && !node.checkable && !node.item && node.range == null
                 && node.live == 0 && node.expanded == A11yNode.UNKNOWN
                 && node.customActions.isEmpty()
                 // Android offers this one on every view.
                 && node.actions.stream().allMatch(A11yActions.A11Y_FOCUS::equals)
                 && isBlank(node.text) && isBlank(node.description) && isBlank(node.title)
-                && isBlank(node.hint) && isBlank(node.state) && isBlank(node.tooltip);
+                && isBlank(node.hint) && isBlank(node.state) && isBlank(node.tooltip)
+                && isBlank(node.error);
     }
 
     private void describe(Item item) {
@@ -130,7 +210,7 @@ final class A11yTree {
         if (node.isSecret()) {
             // Any app-supplied string can contain part of the password, even an action label.
             if (text != null && !text.isEmpty()) {
-                item.value = cut("\u2022".repeat(text.length()));
+                item.value = cut(item, "\u2022".repeat(text.length()));
             }
         } else {
             describeNonSecret(item, text);
@@ -152,37 +232,60 @@ final class A11yTree {
 
     private void describeNonSecret(Item item, String text) {
         A11yNode node = item.node;
-        text = text == null || text.isEmpty() ? null : cut(text);
-        item.label = nonBlank(node.description);
+        item.label = nonBlank(item, node.description);
         if (A11yRole.isText(item.role)) {
-            item.value = text;
-        } else if (item.label == null && !isBlank(text)) {
-            item.label = text;
+            item.value = text == null || text.isEmpty() ? null : cut(item, text);
+        } else if (item.label == null) {
+            item.label = nonBlank(item, text);
         }
         if (item.label == null) {
-            item.label = nonBlank(node.title);
+            item.label = nonBlank(item, node.title);
         }
-        item.hint = nonBlank(isBlank(node.hint) && node.showingHint ? node.text : node.hint);
-        item.state = nonBlank(node.state);
-        item.help = nonBlank(node.tooltip);
+        if (!node.isWindow()) {
+            item.paneTitle = nonBlank(item, node.title);
+        }
+        item.containerTitle = nonBlank(item, node.containerTitle);
+        item.hint = nonBlank(item, isBlank(node.hint) && node.showingHint ? node.text : node.hint);
+        item.state = nonBlank(item, node.state);
+        if (isBlank(node.error)) {
+            item.help = nonBlank(item, node.tooltip);
+        } else {
+            item.help = cut(item, isBlank(node.tooltip) || node.error.equals(node.tooltip)
+                    ? node.error : node.error + ". " + node.tooltip);
+        }
 
         for (A11yNode.CustomAction action : node.customActions) {
             if (mTextBytes >= MAX_TEXT_BYTES) {
-                mTruncated = true;
+                mTruncated = item.truncated = true;
                 break;
             }
             mTextBytes += CUSTOM_ACTION_BYTES;
-            item.customActions.add(new A11yNode.CustomAction(action.id(), cut(action.label())));
+            item.customActions.add(new A11yNode.CustomAction(
+                    action.id(), cut(item, action.label())));
+        }
+        // App custom IDs start at 0x02000000. The snapshot budget keeps link IDs below that.
+        for (A11yNode.InlineLink link : node.links) {
+            if (mTextBytes >= MAX_TEXT_BYTES) {
+                mTruncated = item.truncated = true;
+                break;
+            }
+            String label = node.text.substring(link.start(), link.end());
+            mTextBytes += CUSTOM_ACTION_BYTES;
+            item.customActions.add(new A11yNode.CustomAction(
+                    ++node.offeredLinks, cut(item, label)));
         }
     }
 
-    private String nonBlank(String value) {
-        return isBlank(value) ? null : cut(value);
+    private String nonBlank(Item item, String value) {
+        return isBlank(value) ? null : cut(item, value);
     }
 
-    private String cut(String value) {
+    private String cut(Item item, String value) {
         String kept = prefix(value);
-        mTruncated |= kept.length() < value.length();
+        if (kept.length() < value.length()) {
+            item.truncated = true;
+            mTruncated = true;
+        }
         mTextBytes += kept.getBytes(StandardCharsets.UTF_8).length;
         return kept;
     }

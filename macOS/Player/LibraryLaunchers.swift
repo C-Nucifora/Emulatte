@@ -1,6 +1,7 @@
 import AppKit
 import AppLaunchers
 import PlayerCore
+import PlayerWindows
 
 /// Keeps the launchers and icons in step with the apps Android lists.
 extension LibraryModel {
@@ -88,6 +89,22 @@ extension LibraryModel {
     }
   }
 
+  func resumeLauncherRecheck() {
+    launcherRecheck?.resume(
+      runningSession: { [weak self] in
+        guard let self, self.session.ready else { return nil }
+        return self.session.record?.id
+      },
+      confirm: { [weak self] absent in
+        guard let self else { return }
+        guard self.installing == nil, self.refreshState != .refreshing else {
+          self.launcherRecheck = nil
+          return
+        }
+        self.refresh(reportsFailure: false, confirming: absent)
+      })
+  }
+
   /// Makes launchers for Spotlight within the automatic allowance and removes
   /// the launchers of uninstalled apps.
   /// The first list of a session checks them all, and later ones only changes.
@@ -100,10 +117,21 @@ extension LibraryModel {
       Set(apps.map(\.id)), instance: session.instance?.path, confirming: previous
     ) { !FileManager.default.fileExists(atPath: $0) }
     Self.launcherLedger = ledger
+    if case .remove(let removed, _) = step {
+      pendingLauncherRemoval = removed
+    } else {
+      pendingLauncherRemoval = nil
+    }
+    launcherRecheck = nil
     syncTask = launcherWork.run { [self, ledger] in
       defer {
         if !Task.isCancelled {
           syncTask = nil
+          pendingLauncherRemoval = nil
+          if case .recheck(let absent) = step, record.id == session.record?.id {
+            launcherRecheck = LauncherRecheck(session: record.id, missing: absent)
+            resumeLauncherRecheck()
+          }
           session.pauseIfIdle()
         }
       }
@@ -114,6 +142,7 @@ extension LibraryModel {
         await removeUninstalled(removed, instance: instance, ledger: ledger, record: record)
         guard !Task.isCancelled, record.id == session.record?.id else { return }
       }
+      pendingLauncherRemoval = nil
       // A Mac app may have arrived since the last list.
       await findMacNames()
       guard !Task.isCancelled, record.id == session.record?.id else { return }
@@ -147,13 +176,6 @@ extension LibraryModel {
       icons = icons.filter { packages.contains($0.key) }
       iconResults.keep(packages)
       await iconCache.keep(packages)
-      guard case .recheck(let absent) = step else { return }
-      // Give Android time to finish an update, then refresh the grid and Spotlight together.
-      do { try await Task.sleep(for: .seconds(15)) } catch { return }
-      guard !Task.isCancelled, record.id == session.record?.id, session.ready,
-        installing == nil, refreshState != .refreshing
-      else { return }
-      refresh(reportsFailure: false, confirming: absent)
     }
   }
 
@@ -164,6 +186,33 @@ extension LibraryModel {
       } ?? LauncherLedger()
     }
     set { UserDefaults.standard.set(try? JSONEncoder().encode(newValue), forKey: ledgerKey) }
+  }
+
+  /// The manager holds Launchers.lock and prevents starts until the ledger
+  /// and window placements are settled. Shared launchers keep both copies.
+  func trashLaunchers(of folder: URL) async throws {
+    let ledger = Self.launcherLedger
+    let (updated, complete) = try await Self.offPool {
+      var updated = ledger
+      let complete = updated.forget(instance: folder.path) { id in
+        let parts = id.split(separator: "/", maxSplits: 1).map(String.init)
+        guard parts.count == 2 else { return }
+        let launcher = try AppLauncher.trash(
+          package: parts[0], activity: parts[1], in: PlayerPaths.launchers)
+        guard let defaults = UserDefaults(suiteName: launcher.bundleID) else {
+          throw CocoaError(.fileReadUnknown)
+        }
+        try WindowPlacementStore.forget(
+          appID: launcher.appID, bundleID: launcher.bundleID, support: PlayerPaths.support,
+          defaults: defaults
+        ) { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
+      }
+      return (updated, complete)
+    }
+    Self.launcherLedger = updated
+    if !complete {
+      throw PlayerError("The Android instance is in the Trash. Emulatte couldn’t move all its app launchers or window positions to the Trash.")
+    }
   }
 
   private func removeUninstalled(
@@ -209,12 +258,13 @@ extension LibraryModel {
         }
         guard isFirst, process.isTerminated, let fresh else {
           throw PlayerError(
-            "Emulatte refused a launcher that does not match its own. Open the app from here.")
+            "Emulatte refused a launcher that does not match its own. Open the app from Applications in Emulatte.")
         }
         _ = try await NSWorkspace.shared.openApplication(
           at: fresh.url, configuration: NSWorkspace.OpenConfiguration())
       } catch {
-        self.error = error.localizedDescription
+        self.error = LibraryFailure(
+          "Couldn’t reopen the app launcher", error.localizedDescription, recovery: .page(.apps))
         bringForward?()
       }
     }

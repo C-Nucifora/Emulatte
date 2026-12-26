@@ -67,6 +67,23 @@ final class A11yTreeTest {
                 n.clickable = true;
             }));
         });
+        test("role: Compose switches and tabs in another language", () -> {
+            A11yNode node = view(1);
+            node.compose = true;
+            node.checkable = true;
+            equal("checkbox", A11yRole.of(node));
+            node.roleDescription = "Schalter";
+            equal("switch", A11yRole.of(node));
+            node.roleDescription = "Onglet";
+            node.checkable = false;
+            node.selected = true;
+            equal("tab", A11yRole.of(node));
+            node.selected = false;
+            node.clickable = true;
+            equal("tab", A11yRole.of(node));
+            node.compose = false;
+            equal("unknown", A11yRole.of(node));
+        });
         test("role: a specific control keeps its role as a heading or an item", () -> {
             equal("button", role(n -> {
                 n.className = "android.widget.Button";
@@ -202,6 +219,156 @@ final class A11yTreeTest {
             equal(5, ids.of(keys[2]));
         });
 
+        test("ids: only reciprocal embedded children may change window", () -> {
+            A11yNode.Key root = new A11yNode.Key(1, A11yNode.WINDOW);
+            A11yNode.Key parent = new A11yNode.Key(1, 12);
+            A11yNode.Key embedded = new A11yNode.Key(1, 2, 13);
+            A11yNode.Key foreign = new A11yNode.Key(2, 13);
+            check(root.accepts(parent, false, false, 0));
+            check(!root.accepts(foreign, false, false, 0));
+            check(!root.accepts(embedded, true, true, A11yNode.WINDOW));
+            check(!parent.accepts(foreign, true, true, 12));
+            check(!parent.accepts(embedded, false, true, 12));
+            check(!parent.accepts(embedded, true, false, 12));
+            check(!parent.accepts(embedded, true, true, 99));
+            check(parent.accepts(embedded, true, true, 12));
+            check(embedded.accepts(new A11yNode.Key(1, 2, 14), false, false, 0));
+            check(!embedded.accepts(parent, false, false, 0));
+            check(!parent.accepts(root, false, false, 0));
+            A11yIds ids = new A11yIds();
+            ids.markSecret(embedded);
+            check(!ids.isSecret(new A11yNode(foreign, null)));
+            check(ids.of(embedded) != ids.of(foreign));
+        });
+        test("ids: a full page cannot exhaust the browser window", () -> {
+            A11yIds ids = new A11yIds();
+            for (int i = 1; i <= 6000; i++) {
+                ids.markSecret(new A11yNode.Key(1, i));
+            }
+            A11yNode address = view(9000);
+            address.editable = true;
+            check(!ids.isSecret(address));
+        });
+        test("ids: overflow covers even earlier fields but only in one window", () -> {
+            A11yIds ids = new A11yIds();
+            for (int i = 1; i <= A11yIds.MAX_SECRETS; i++) {
+                ids.markSecret(new A11yNode.Key(1, i));
+            }
+            ids.markSecret(new A11yNode.Key(1, 1));
+            A11yNode field = text(9000, "secret");
+            field.editable = true;
+            check(!ids.isSecret(field));
+            A11yNode last = view(9001);
+            last.password = true;
+            A11yNode button = text(9002, "Sign in");
+            button.className = "android.widget.Button";
+            String body = A11yJson.body(A11yTree.build(List.of(window(field, last, button)), ids, false));
+            check(!body.contains("secret") && body.contains("Sign in"));
+            A11yNode later = view(9003);
+            later.editable = true;
+            check(ids.isSecret(later));
+            A11yNode other = new A11yNode(new A11yNode.Key(2, 9003), null);
+            other.editable = true;
+            check(!ids.isSecret(other));
+        });
+        test("ids: per-window overflow preserves earlier passwords even as labels", () -> {
+            A11yIds ids = new A11yIds();
+            for (int i = 1; i <= A11yIds.MAX_SECRETS + 1; i++) {
+                ids.markSecret(new A11yNode.Key(1, i));
+            }
+            A11yNode first = text(1, "first password");
+            A11yNode last = text(A11yIds.MAX_SECRETS, "last password");
+            A11yNode extra = text(A11yIds.MAX_SECRETS + 1, "ordinary label");
+            String body = A11yJson.body(A11yTree.build(
+                    List.of(window(first, last, extra)), ids, false));
+            check(!body.contains("first password") && !body.contains("last password"));
+            check(body.contains("ordinary label"));
+            extra.password = true;
+            check(ids.isSecret(extra));
+            // The full set is still eligible for collapse under global pressure.
+            for (int i = 1; i <= A11yIds.MAX_TOTAL_SECRETS - A11yIds.MAX_SECRETS + 1; i++) {
+                ids.markSecret(new A11yNode.Key(i + 1, 1));
+            }
+            check(!ids.isSecret(view(1)));
+            A11yNode field = view(1);
+            field.editable = true;
+            check(ids.isSecret(field));
+        });
+        test("ids: the largest window collapses even when it is newer", () -> {
+            A11yIds ids = new A11yIds();
+            // Keep 20,000 ordinary login windows exact. Fill the rest with one larger window.
+            for (int w = 1; w <= 20_000; w++) {
+                for (int i = 1; i <= 3; i++) {
+                    ids.markSecret(new A11yNode.Key(w, i));
+                }
+            }
+            int large = 20_001;
+            for (int i = 1; i <= A11yIds.MAX_TOTAL_SECRETS - 60_000; i++) {
+                check(!ids.markSecret(new A11yNode.Key(large, i)));
+            }
+            A11yNode first = new A11yNode(new A11yNode.Key(large, 9000), null);
+            first.text = "private";
+            first.editable = true;
+            A11yNode root = new A11yNode(new A11yNode.Key(large, A11yNode.WINDOW), null);
+            root.children.add(first);
+            A11yNode last = view(4);
+            last.password = true;
+            check(!ids.isSecret(first));
+            String body = A11yJson.body(A11yTree.build(List.of(root, window(last)), ids, false));
+            check(!body.contains("private"));
+            equal(large, ids.markedWindows());
+            for (int w = 1; w <= 20_000; w++) {
+                A11yNode ordinary = new A11yNode(new A11yNode.Key(w, 5), null);
+                ordinary.editable = true;
+                check(!ids.isSecret(ordinary));
+                check(ids.isSecret(new A11yNode(new A11yNode.Key(w, 2), null)));
+            }
+        });
+        test("ids: collapsed windows count towards the total", () -> {
+            A11yIds ids = new A11yIds();
+            for (int w = 1; w <= A11yIds.MAX_TOTAL_SECRETS; w++) {
+                ids.markSecret(new A11yNode.Key(w, 1));
+                ids.markSecret(new A11yNode.Key(w, 2));
+            }
+            int extra = A11yIds.MAX_TOTAL_SECRETS + 1;
+            check(ids.markSecret(new A11yNode.Key(extra, 1)));
+            equal(A11yIds.MAX_TOTAL_SECRETS, ids.markedWindows());
+            A11yNode field = new A11yNode(new A11yNode.Key(extra, 2), null);
+            check(!ids.isSecret(field));
+            field.editable = true;
+            check(ids.isSecret(field));
+            check(!ids.markSecret(field.key));
+        });
+        test("ids: keyboard overflow discards the already encoded snapshot", () -> {
+            A11yIds ids = new A11yIds();
+            for (int i = 1; i <= A11yIds.MAX_SECRETS; i++) {
+                ids.markSecret(new A11yNode.Key(1, i));
+            }
+            A11yNode.Key key = new A11yNode.Key(1, 9000);
+            A11ySchedule schedule = new A11ySchedule(0);
+            A11yEditor.State state = A11yEditor.State.PASSWORD;
+            check(schedule.confirm(key, state, schedule.take(0), ids, 0));
+            check(!schedule.confirm(key, state, schedule.take(500), ids, 500));
+            check(schedule.confirm(key, state, A11ySchedule.Work.REREAD, ids, 1000));
+        });
+        test("ids: pruning a number never drops a password mark", () -> {
+            A11yIds ids = A11yIds.forSession();
+            A11yNode field = text(7001, BULLETS);
+            field.password = true;
+            check(ids.isSecret(field));
+            int old = ids.of(field.key);
+            for (int i = 0; i < A11yIds.MAX_KEPT; i++) {
+                ids.of(new A11yNode.Key(2, i));
+            }
+            ids.shown(0, List.of());
+            check(ids.of(field.key) != old);
+            for (A11yIds session : List.of(ids, A11yIds.forSession())) {
+                A11yNode revealed = text(7001, "hidden");
+                String body = A11yJson.body(A11yTree.build(List.of(window(revealed)), session, false));
+                check(!body.contains("hidden") && body.contains("••••••"));
+            }
+        });
+
         test("limit: nodes, depth, strings and total text are cut and reported", () -> {
             A11yNode[] many = new A11yNode[A11yTree.MAX_NODES];
             for (int i = 0; i < many.length; i++) {
@@ -242,6 +409,25 @@ final class A11yTreeTest {
             check(!build(text(1, "😀".repeat(1024))).truncated());
         });
 
+        test("limit: only the node with shortened text reports truncation", () -> {
+            String exact = "😀".repeat(A11yTree.MAX_STRING_BYTES / 4);
+            A11yNode field = text(1, exact + "!");
+            field.editable = true;
+            A11yNode button = view(2);
+            button.className = "android.widget.Button";
+            button.description = exact + "!";
+            A11yTree.Snapshot tree = build(field, button, text(3, exact));
+            check(tree.truncated());
+            String body = A11yJson.body(tree);
+            equal(3, body.split("\"truncated\":true", -1).length - 1);
+            equal(exact, tree.nodes().get(1).value);
+            equal(exact, tree.nodes().get(2).label);
+            check(!body.substring(body.indexOf("\"id\":4")).contains("truncated"));
+            field.password = true;
+            field.text = "code";
+            field.description = exact + "!";
+            check(!A11yJson.body(build(field)).contains("\"truncated\":true"));
+        });
         test("password: only bullets leave, however the field is marked", () -> {
             List<Consumer<A11yNode>> marks = List.of(n -> n.password = true,
                     n -> n.inputType = 0x81, n -> n.inputType = 0x91, n -> n.inputType = 0xe1,
@@ -257,6 +443,8 @@ final class A11yTreeTest {
                 field.description = "Entered hunt";
                 field.state = "Ends in nt";
                 field.tooltip = "hunt";
+                field.error = "hunt";
+                field.addLink(0, 3, () -> { throw new AssertionError(); });
                 field.hint = "Starts with hu";
                 field.customActions.add(new A11yNode.CustomAction(0x7f000001, "Show hunt"));
                 field.actions.addAll(List.of("focus", "click", "setText", "setSelection"));
@@ -277,6 +465,228 @@ final class A11yTreeTest {
                 check(body.contains("\"password\":true"));
             }
         });
+        test("keyboard: only an agreeing settled read remembers a field", () -> {
+            for (int type : new int[] {0x81, 0x800e1, 0x12, 0x80091}) {
+                A11yIds ids = new A11yIds();
+                A11ySchedule schedule = new A11ySchedule(0);
+                A11yEditor.start(7, type);
+                for (int now : new int[] {0, 500}) {
+                    A11ySchedule.Work work = schedule.take(now);
+                    equal(now == 0 ? A11ySchedule.Work.READ : A11ySchedule.Work.REREAD, work);
+                    A11yRead read = new A11yRead(7);
+                    A11yNode web = text(1, "page");
+                    web.className = "android.webkit.WebView";
+                    web.focused = true;
+                    A11yNode field = text(2, "hunt");
+                    field.focused = field.editable = true;
+                    field.webRole = "textField";
+                    field.error = field.description = "hunt";
+                    field.children.add(text(3, "hunt"));
+                    web.children.add(field);
+                    A11yNode email = text(5, "email");
+                    email.editable = true;
+                    email.webRole = "textField";
+                    web.children.add(email);
+                    A11yNode front = window(web, text(4, "Continue"));
+                    front.focused = true;
+                    A11yNode back = new A11yNode(new A11yNode.Key(2, A11yNode.WINDOW), null);
+                    A11yNode other = new A11yNode(new A11yNode.Key(2, 2), null);
+                    other.focused = other.editable = true;
+                    other.text = "notes";
+                    back.children.add(other);
+                    A11yEditor.start(7, type); // A same-state restart while reading.
+                    String body = A11yJson.body(read.build(List.of(front, back), ids, false));
+                    check(!body.contains("hunt") && body.contains(BULLETS));
+                    check(body.contains("notes") && body.contains("Continue") && !web.isSecret());
+                    check(body.contains("email") && !email.isSecret() && !ids.isSecret(view(5)));
+                    check(read.accept(schedule, work, ids, now));
+                    equal(now != 0, ids.isSecret(view(2)));
+                }
+                A11yEditor.current().finish();
+            }
+        });
+        test("keyboard: changes during reading or encoding discard the match", () -> {
+            A11yIds ids = new A11yIds();
+            A11ySchedule schedule = new A11ySchedule(0);
+            A11yNode field = text(1, "email");
+            field.focused = field.editable = true;
+            A11yNode root = window(field);
+            root.focused = true;
+            A11yEditor old = A11yEditor.start(7, 0xe1);
+            A11yRead read = new A11yRead(7);
+            A11yRead other = new A11yRead(8);
+            A11yEditor.start(7, 1);
+            check(!old.finish() && other.current());
+            check(read.build(List.of(root), ids, false) == null && !field.isSecret());
+            check(!read.accept(schedule, A11ySchedule.Work.READ, ids, 0));
+            A11yEditor.start(7, 0x81);
+            read = new A11yRead(7);
+            check(read.build(List.of(root), ids, false) != null);
+            check(read.accept(schedule, schedule.take(0), ids, 0));
+            read = new A11yRead(7);
+            A11ySchedule.Work work = schedule.take(500);
+            check(read.build(List.of(root), ids, false) != null);
+            A11yEditor.start(8, 0x81);
+            check(!read.accept(schedule, work, ids, 500));
+            check(!ids.isSecret(view(1)));
+            A11yEditor.current().finish();
+        });
+        test("keyboard: a single rejection after idle leaves the next field readable", () -> {
+            A11yIds ids = new A11yIds();
+            A11ySchedule schedule = new A11ySchedule(0);
+            A11yEditor.start(7, 0x81);
+            A11yRead read = schedule.begin(7, 4500);
+            A11yEditor.start(7, 1);
+            check(!read.accept(schedule, A11ySchedule.Work.READ, ids, 4500));
+            A11yNode email = text(2, "email");
+            email.editable = email.focused = true;
+            A11yRead retry = schedule.begin(7, 4600);
+            String body = A11yJson.body(retry.build(List.of(window(email)), ids, false));
+            check(body.contains("email") && !email.isSecret());
+            check(retry.accept(schedule, A11ySchedule.Work.READ, ids, 4600));
+            A11yEditor.current().finish();
+        });
+        test("keyboard: a changing editor cannot starve other controls", () -> {
+            A11yIds ids = new A11yIds();
+            A11ySchedule schedule = new A11ySchedule(0);
+            int accepted = 0;
+            for (int now = 100; now <= 5000; now += 100) {
+                A11ySchedule.Work work = schedule.take(now);
+                check(work != A11ySchedule.Work.NONE);
+                A11yRead read = schedule.begin(7, now);
+                A11yEditor.start(7, now % 200 == 0 ? 1 : 0x81);
+                A11yNode field = text(1, "secret");
+                field.editable = true;
+                A11yTree.Snapshot snapshot = read.build(
+                        List.of(window(field, text(2, "Continue"))), ids, false);
+                if (snapshot == null) {
+                    schedule.rejected(now);
+                } else {
+                    check(read.accept(schedule, work, ids, now));
+                    String body = A11yJson.body(snapshot);
+                    check(!body.contains("secret") && body.contains("Continue"));
+                    check(!ids.isSecret(view(1)));
+                    equal((accepted + 1) * 1100, now);
+                    accepted++;
+                }
+                schedule.finished(now);
+            }
+            equal(4, accepted);
+            A11yEditor.current().finish();
+            check(schedule.begin(7, 5100).current());
+        });
+        test("keyboard: uncertain fields are masked once and controls stay readable", () -> {
+            for (String focus : List.of("page", "button", "both", "no window", "unknown display")) {
+                A11yIds ids = new A11yIds();
+                A11ySchedule schedule = new A11ySchedule(0);
+                A11yEditor.start(focus.equals("unknown display") ? -1 : 7, 0xe1);
+                for (int now : new int[] {0, 500}) {
+                    A11yNode a = text(1, "secret");
+                    A11yNode b = text(2, "secret");
+                    a.editable = b.editable = true;
+                    a.focused = !focus.equals("page") && !focus.equals("button");
+                    b.focused = focus.equals("both");
+                    A11yNode button = text(3, "Sign in");
+                    button.className = "android.widget.Button";
+                    button.focused = focus.equals("button");
+                    A11yNode page = text(4, "page");
+                    page.className = "android.webkit.WebView";
+                    page.focused = focus.equals("page");
+                    page.children.addAll(List.of(a, b, button));
+                    A11yNode root = window(page);
+                    root.focused = !focus.equals("no window");
+                    A11yRead read = new A11yRead(7);
+                    String body = A11yJson.body(read.build(List.of(root), ids, false));
+                    check(!body.contains("secret") && body.contains("Sign in") && body.contains("page"));
+                    check(read.accept(schedule, schedule.take(now), ids, now));
+                    for (int id = 1; id <= 4; id++) {
+                        check(!ids.isSecret(view(id)));
+                    }
+                }
+                A11yEditor.current().finish();
+            }
+        });
+        test("keyboard: focus moving before a reread starts a new wait", () -> {
+            A11yIds ids = new A11yIds();
+            A11ySchedule schedule = new A11ySchedule(0);
+            A11yEditor.start(7, 0x81);
+            for (int now : new int[] {0, 500, 1000}) {
+                A11yNode field = text(now == 0 ? 1 : 2, "secret");
+                field.editable = field.focused = true;
+                A11yNode root = window(field);
+                root.focused = true;
+                A11yRead read = new A11yRead(7);
+                A11ySchedule.Work work = schedule.take(now);
+                read.build(List.of(root), ids, false);
+                if (now == 1000) {
+                    schedule.changed(now); // An event during the settled read.
+                }
+                check(read.accept(schedule, work, ids, now));
+                check(!ids.isSecret(view(1)));
+                equal(now == 1000, ids.isSecret(view(2)));
+            }
+            A11yEditor.current().finish();
+        });
+        test("keyboard: animation cannot postpone an agreeing read", () -> {
+            A11yIds ids = new A11yIds();
+            A11ySchedule schedule = new A11ySchedule(0);
+            A11yEditor.start(7, 0x81);
+            for (int now = 0; now <= 30_000; now += 100) {
+                if (now % 300 == 0) {
+                    schedule.changed(now);
+                }
+                A11ySchedule.Work work = schedule.take(now);
+                if (work == A11ySchedule.Work.NONE) {
+                    continue;
+                }
+                A11yNode field = text(1, "private");
+                field.editable = field.focused = true;
+                A11yNode root = window(field);
+                root.focused = true;
+                A11yRead read = new A11yRead(7);
+                read.build(List.of(root), ids, false);
+                check(read.accept(schedule, work, ids, now));
+                equal(now >= 500, ids.isSecret(view(1)));
+                schedule.finished(now);
+            }
+            A11yEditor.current().finish();
+            check(!A11yJson.body(A11yTree.build(
+                    List.of(window(text(1, "private"))), ids, false)).contains("private"));
+        });
+        test("keyboard: a focused page masks web inputs only until input focus arrives", () -> {
+            A11yEditor.start(7, 0x91);
+            A11yIds ids = new A11yIds();
+            A11yNode a = text(2, "secret");
+            A11yNode b = text(3, "secret");
+            a.webRole = b.webRole = "textField";
+            a.editable = b.editable = true;
+            A11yNode page = text(1, "page");
+            page.focused = true;
+            page.webRole = "rootWebArea";
+            page.children.addAll(List.of(a, b));
+            A11yNode nativeField = text(4, "native");
+            nativeField.editable = true;
+            A11yNode root = window(page, nativeField);
+            root.focused = true;
+            A11yRead read = new A11yRead(7);
+            String body = A11yJson.body(read.build(List.of(root), ids, false));
+            check(!body.contains("secret") && body.contains("page") && body.contains("native"));
+            check(!ids.isSecret(view(2)) && !ids.isSecret(view(3)));
+            A11yEditor.current().finish();
+        });
+        test("keyboard: visible password requires a focused web input", () -> {
+            A11yEditor.start(1, 0x80091);
+            A11yNode nativeField = text(1, "search");
+            nativeField.focused = nativeField.editable = true;
+            A11yNode web = text(2, "other");
+            web.editable = true;
+            web.webRole = "textField";
+            A11yNode root = window(nativeField, web);
+            root.focused = true;
+            new A11yRead(1).build(List.of(root), new A11yIds(), false);
+            check(!nativeField.isSecret() && !web.isSecret());
+            A11yEditor.current().finish();
+        });
         test("password: a revealed password in a plain role is hidden too", () -> {
             A11yNode button = view(1);
             button.className = "android.widget.Button";
@@ -285,7 +695,7 @@ final class A11yTreeTest {
             check(!A11yJson.body(build(button)).contains("hunt"));
         });
         test("password: a field stays one after an app reveals it without a trace", () -> {
-            A11yIds ids = new A11yIds();
+            A11yIds ids = A11yIds.forSession();
             A11yNode masked = text(1, BULLETS);
             masked.password = true;
             A11yTree.build(List.of(window(masked)), ids, false);
@@ -300,10 +710,15 @@ final class A11yTreeTest {
             check(!body.contains("\"label\""));
             check(body.contains("\"value\":\"•••••••\""));
             check(body.contains("\"password\":true"));
-            // Another field, and the same one in a new session, are read as they are.
+            // A reconnect gets fresh node numbers but remembers the secret field.
+            A11yIds next = A11yIds.forSession();
+            revealed.password = false;  // A fresh snapshot has no password flag.
+            String again = A11yJson.body(A11yTree.build(List.of(window(revealed)), next, false));
+            check(!again.contains("hunter2") && again.contains("\"password\":true"));
+            // Another field and a field first seen revealed are still ordinary text.
             check(A11yJson.body(A11yTree.build(List.of(window(text(3, "plain"))), ids, false))
                     .contains("plain"));
-            check(A11yJson.body(build(text(1, "plain"))).contains("plain"));
+            check(A11yJson.body(build(text(1, "hunter2"))).contains("hunter2"));
         });
         test("password: neither source of an empty field's hint leaves Android", () -> {
             A11yNode field = text(1, "Last entry hunt");
@@ -353,6 +768,180 @@ final class A11yTreeTest {
             equal("Total price", only(label).label);
             equal("Total", only(label).value);
         });
+        test("field: error precedes the tooltip and a related label is a fallback", () -> {
+            A11yNode field = text(1, "123");
+            field.editable = true;
+            field.error = "Too short";
+            field.tooltip = "Enter four digits";
+            A11yNode label = text(2, "Code");
+            field.labeledBy = label.key;
+            A11yTree.Item item = build(field, label).nodes().get(1);
+            equal("Code", item.label);
+            equal("123", item.value);
+            equal("Too short. Enter four digits", item.help);
+            label.description = "Postal code";
+            equal("Postal code", build(field, label).nodes().get(1).label);
+            field.description = "ZIP";
+            field.tooltip = field.error;
+            item = build(field, label).nodes().get(1);
+            equal("ZIP", item.label);
+            equal("Too short", item.help);
+        });
+        test("field: password labels and their descendants cannot label other fields", () -> {
+            A11yNode secret = text(1, "hunt");
+            secret.password = true;
+            secret.error = "hunt";
+            secret.children.add(text(2, "hunt"));
+            A11yNode field = view(3);
+            field.editable = true;
+            for (A11yNode source : List.of(secret, secret.children.get(0))) {
+                field.labeledBy = source.key;
+                A11yTree.Snapshot snapshot = build(field, secret);
+                equal(null, snapshot.nodes().get(1).label);
+                check(!A11yJson.body(snapshot).contains("hunt"));
+            }
+            field.password = true;
+            field.labeledBy = secret.key;
+            secret.password = false;
+            equal(null, build(field, secret).nodes().get(1).label);
+        });
+        test("links: two actions keep the paragraph and the app's own action", () -> {
+            A11yNode node = text(1, "Read one or two");
+            List<String> clicked = new ArrayList<>();
+            node.addLink(5, 8, () -> { throw new AssertionError("stale click"); });
+            node.addLink(12, 15, () -> { throw new AssertionError("stale click"); });
+            node.addLink(-1, 4, () -> { throw new AssertionError(); });
+            node.addLink(4, 4, () -> { throw new AssertionError(); });
+            node.addLink(7, 17, () -> { throw new AssertionError(); });
+            A11yNode.CustomAction copy = new A11yNode.CustomAction(0x7f000001, "Copy");
+            node.customActions.add(copy);
+            A11yTree.Item item = only(node);
+            equal("text", item.role);
+            equal(node.text, item.value);
+            equal(List.of(copy, new A11yNode.CustomAction(1, "one"),
+                    new A11yNode.CustomAction(2, "two")), item.customActions);
+            A11yNode current = text(1, node.text);
+            current.addLink(5, 8, () -> {
+                clicked.add("first");
+                return false;
+            });
+            current.addLink(12, 15, () -> clicked.add("second"));
+            check(A11yActions.clickLink(node, current, 2));
+            check(!A11yActions.clickLink(node, current, 1));
+            current.visible = false;
+            check(!A11yActions.clickLink(node, current, 1));
+            current.visible = true;
+            check(!A11yActions.clickLink(node, current, 3));
+            check(!A11yActions.clickLink(node, current, 0x100000001L));
+            current.password = true;
+            check(!A11yActions.clickLink(node, current, 1));
+            current.password = false;
+            current.text = "Read xxx or two";
+            check(!A11yActions.clickLink(node, current, 1));
+            current.text = node.text;
+            current.links.remove(0);
+            check(!A11yActions.clickLink(node, current, 1));
+            node.password = true;
+            check(only(node).customActions.isEmpty());
+            check(!A11yActions.clickLink(node, current, 1));
+            equal(List.of("second", "first"), clicked);
+        });
+        test("metadata: preserve the label relation even when the field has a name", () -> {
+            A11yNode label = text(2, "Number");
+            A11yNode field = text(1, "123");
+            field.editable = true;
+            field.description = "Code";
+            field.labeledBy = label.key;
+            field.error = "Too short";
+            field.tooltip = "Enter four digits";
+            A11yTree.Snapshot tree = build(field, label);
+            String body = A11yJson.body(tree);
+            check(body.contains("\"labeledBy\":" + tree.nodes().get(2).id));
+            check(body.contains("\"error\":\"Too short\""));
+            check(body.contains("\"help\":\"Too short. Enter four digits\""));
+            equal("Code", tree.nodes().get(1).label);
+            check(!A11yJson.body(build(field)).contains("labeledBy"));
+            label.visible = false;
+            check(!A11yJson.body(build(field, label)).contains("labeledBy"));
+            label.visible = true;
+            label.password = true;
+            check(!A11yJson.body(build(field, label)).contains("labeledBy"));
+            for (A11yNode.Key key : List.of(new A11yNode.Key(2, 2), new A11yNode.Key(1, 2, 2))) {
+                A11yNode other = new A11yNode(key, null);
+                other.text = "Other";
+                field.labeledBy = key;
+                field.description = null;
+                tree = build(field, other);
+                equal(null, tree.nodes().get(1).label);
+                check(!A11yJson.body(tree).contains("labeledBy"));
+            }
+        });
+        test("metadata: omit ranges outside the transmitted UTF-16 value but keep actions", () -> {
+            A11yNode node = text(1, "😀 " + "x".repeat(4095));
+            node.addLink(4096, 4098, () -> true);
+            node.addLink(3, 5, () -> true);
+            node.addLink(4094, 4096, () -> true);
+            String body = A11yJson.body(build(node));
+            check(body.contains("\"links\":[{\"start\":3,\"end\":5,\"action\":2}]"));
+            equal(3, node.offeredLinks);
+            node.editable = node.showingHint = true;
+            check(!A11yJson.body(build(node)).contains("\"links\""));
+        });
+        test("links: omit either split surrogate boundary without changing action IDs", () -> {
+            A11yNode node = text(1, "a😀b");
+            node.addLink(2, 4, () -> true);
+            node.addLink(0, 2, () -> true);
+            node.addLink(1, 3, () -> true);
+            A11yTree.Snapshot tree = build(node);
+            check(A11yJson.body(tree).contains("\"links\":[{\"start\":1,\"end\":3,\"action\":3}]"));
+            equal(3, tree.nodes().get(1).customActions.size());
+            for (int id = 1; id <= 3; id++) {
+                check(A11yActions.clickLink(node, node, id));
+            }
+        });
+        test("metadata: limit Compose descriptions and errors and mask every new field", () -> {
+            A11yNode node = text(1, "secret");
+            node.compose = node.checkable = true;
+            node.roleDescription = "Schalter";
+            String body = A11yJson.body(build(node));
+            check(body.contains("\"role\":\"switch\"") && body.contains("\"roleDescription\":\"Schalter\""));
+            node.compose = false;
+            check(!A11yJson.body(build(node)).contains("roleDescription"));
+            node.compose = true;
+            node.error = node.roleDescription = "😀".repeat(1025);
+            body = A11yJson.body(build(node));
+            check(body.contains("\"error\":\"" + "😀".repeat(1024) + "\""));
+            check(body.contains("\"roleDescription\":\"" + "😀".repeat(1024) + "\""));
+            check(body.contains("\"truncated\":true"));
+            node.error = node.roleDescription = node.text;
+            node.addLink(0, 2, () -> true);
+            A11yNode label = text(2, "Label");
+            node.labeledBy = label.key;
+            node.password = true;
+            body = A11yJson.body(build(node, label));
+            check(body.contains("••••••"));
+            for (String omitted : List.of("secret", "roleDescription", "labeledBy", "links", "error")) {
+                check(!body.contains(omitted));
+            }
+        });
+        test("metadata: new text uses only the remaining snapshot budget", () -> {
+            A11yNode[] nodes = new A11yNode[A11yTree.MAX_TEXT_BYTES / A11yTree.MAX_STRING_BYTES];
+            for (int i = 0; i < nodes.length; i++) {
+                nodes[i] = text(i + 1, "x".repeat(A11yTree.MAX_STRING_BYTES));
+                nodes[i].compose = true;
+                nodes[i].roleDescription = "Onglet";
+            }
+            A11yTree.Snapshot snapshot = build(nodes);
+            equal(nodes.length + 1, snapshot.nodes().size());
+            check(snapshot.truncated() && snapshot.nodes().get(1).truncated);
+            check(!A11yJson.body(snapshot).contains("roleDescription"));
+        });
+        test("links: a whole link keeps its role without a duplicate action", () -> {
+            A11yNode node = text(1, "Help");
+            node.addLink(0, 4, () -> true);
+            equal("link", only(node).role);
+            check(only(node).customActions.isEmpty());
+        });
         test("selection: sorted, and inside the value that is sent", () -> {
             A11yNode field = text(1, "abc");
             field.editable = true;
@@ -400,10 +989,17 @@ final class A11yTreeTest {
             equal(100f, A11yActions.step(0, 100, 98, true, true));
             equal(0f, A11yActions.step(0, 100, 2, true, false));
         });
+        test("actions: refreshed text has to fit in a snapshot", () -> {
+            String full = "é".repeat(A11yTree.MAX_STRING_BYTES / 2);
+            check(A11yActions.canWrite("new", false, full));
+            check(!A11yActions.canWrite("new", false, full + "x"));
+            check(!A11yActions.canWrite("new", true, "x".repeat(4097)));
+            check(A11yActions.canWrite("new", false, null));
+        });
         test("actions: bullets never go back into a password field", () -> {
-            check(!A11yActions.canWrite(BULLETS + "x", true));
-            check(A11yActions.canWrite("hunter2", true));
-            check(A11yActions.canWrite(BULLETS, false));
+            check(!A11yActions.canWrite(BULLETS + "x", true, null));
+            check(A11yActions.canWrite("hunter2", true, BULLETS));
+            check(A11yActions.canWrite(BULLETS, false, "text"));
         });
         test("actions: only labelled actions from apps are custom", () -> {
             check(A11yActions.isCustom(0x7f0a0001, "Archive"));
@@ -421,6 +1017,37 @@ final class A11yTreeTest {
                     + "{\"id\":1,\"role\":\"window\",\"bounds\":[0,0,100,200],\"children\":[2]},"
                     + "{\"id\":2,\"role\":\"button\",\"bounds\":[0,0,100,200],\"children\":[]}]",
                     A11yJson.body(build(node)));
+        });
+        test("landmarks: keep the control role and separate both titles from its label", () -> {
+            A11yNode button = text(1, "Details");
+            button.className = "android.widget.Button";
+            button.heading = true;
+            button.title = "Account";
+            button.containerTitle = "Preferences";
+            String body = A11yJson.body(build(button));
+            check(body.contains("\"role\":\"button\"") && body.contains("\"heading\":true"));
+            check(body.contains("\"label\":\"Details\""));
+            check(body.contains("\"paneTitle\":\"Account\""));
+            check(body.contains("\"containerTitle\":\"Preferences\""));
+            button.password = true;
+            body = A11yJson.body(build(button));
+            check(!body.contains("Details") && !body.contains("Account"));
+            check(!body.contains("Preferences") && !body.contains("heading"));
+        });
+        test("landmarks: an empty container keeps its title and a window has no pane", () -> {
+            A11yNode container = view(1);
+            container.containerTitle = "x".repeat(A11yTree.MAX_STRING_BYTES + 1);
+            A11yNode root = window(container);
+            root.title = "Android System";
+            A11yTree.Snapshot snapshot = A11yTree.build(List.of(root), new A11yIds(), false);
+            String body = A11yJson.body(snapshot);
+            equal(2, snapshot.nodes().size());
+            check(body.contains("Android System") && !body.contains("paneTitle"));
+            check(snapshot.nodes().get(1).truncated && snapshot.truncated());
+            equal(A11yTree.MAX_STRING_BYTES, snapshot.nodes().get(1).containerTitle.length());
+            A11yNode heading = view(2);
+            heading.heading = true;
+            check(A11yJson.body(build(heading)).contains("\"heading\":true"));
         });
         test("json: every optional field", () -> {
             A11yNode node = text(1, "ab");

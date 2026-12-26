@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from zipfile import ZIP_DEFLATED, ZipFile
 
 ROOT = Path(__file__).resolve().parents[2]
 IMAGE = ROOT / "Android/Image"
@@ -400,6 +401,17 @@ class Plan(Scratch):
             target.register(path, manifest)
 
 
+class LabPackages(Scratch):
+    def test_renamed_lab_apk_is_refused_even_with_a_release_key(self):
+        self.write("fs/system/app/Renamed.apk")
+        self.write("keys/release.x509.pem")
+        with patch.object(audit, "der", return_value=b"cert"), \
+                patch.object(audit.packages, "certificate", return_value=hashlib.sha256(b"cert").hexdigest()), \
+                patch.object(audit, "check_output", return_value="org.local.emulatte.lab\n"):
+            with self.assertRaisesRegex(ValueError, "lab fixture"):
+                audit.signers(self.work / "fs", self.work / "keys")
+
+
 class LabFeatures(Scratch):
     def setUp(self):
         super().setUp()
@@ -412,6 +424,9 @@ class LabFeatures(Scratch):
         self.write("fs/system_ext/etc/permissions/guest.xml",
                    (IMAGE.parent / "GuestService/privapp-permissions-org.local.emulatte.guest.xml").read_text())
         apk = self.write("fs/system_ext/priv-app/EmulatteGuestService/EmulatteGuestService.apk")
+        self.apk = apk
+        with ZipFile(apk, "w") as guest:
+            guest.writestr("classes.dex", b"Lorg/local/emulatte/guest/GuestApplication;")
         self.badging = "uses-permission: name='android.permission.REBOOT'\n"
 
         def dump(command, text):
@@ -489,6 +504,26 @@ class LabFeatures(Scratch):
                 self.badging = f"uses-permission: name='android.permission.{name}'\n"
                 with self.assertRaisesRegex(ValueError, "vdm permissions.*" + name):
                     self.check()
+
+    def test_swipe_lock_in_secondary_dex_without_lab_permissions(self):
+        with ZipFile(self.apk, "a", ZIP_DEFLATED) as guest:
+            guest.writestr("classes2.dex", b"\x00Lorg/local/emulatte/guest/SwipeLock;\x00")
+        with self.assertRaisesRegex(ValueError, "SwipeLock"):
+            self.check()
+
+    def test_capture_permission_without_vdm_marker(self):
+        for tag in ("uses-permission", "uses-permission-sdk-23"):
+            with self.subTest(tag=tag):
+                self.badging = f"{tag}: name='android.permission.CAPTURE_VIDEO_OUTPUT'\n"
+                with self.assertRaisesRegex(ValueError, "CAPTURE_VIDEO_OUTPUT"):
+                    self.check()
+        self.badging = "uses-permission: name='android.permission.REBOOT'\n"
+        self.write("fs/product/etc/permissions/capture.xml", """
+            <permissions><privapp-permissions package="org.local.emulatte.guest">
+                <permission name="android.permission.CAPTURE_VIDEO_OUTPUT"/>
+            </privapp-permissions></permissions>""")
+        with self.assertRaisesRegex(ValueError, "CAPTURE_VIDEO_OUTPUT"):
+            self.check()
 
     def test_vdm_gpu_rule_without_feature(self):
         self.policy.write_text("(allow player_guest_app gpu_device (chr_file (open read write ioctl)))\n")

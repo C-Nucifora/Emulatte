@@ -25,6 +25,7 @@ struct ControlsEditorInspector: View {
                 next.label = $0
                 model.update(next, merging: "label \(control.id)")
               }))
+          .accessibilityIdentifier("control-label")
           settings(of: control)
           ForEach(control.bindingRoles, id: \.self) { role in
             ControlsEditorBindings(model: model, control: control, role: role)

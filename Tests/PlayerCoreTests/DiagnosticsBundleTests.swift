@@ -171,7 +171,7 @@ struct DiagnosticsBundleTests {
     }
   }
 
-  @Test(arguments: ["old", "locked", "unfinished", "oversized", "excess", "refused"])
+  @Test(arguments: ["old", "locked", "unfinished", "oversized", "excess", "refused", "log_cooldown", "unknown"])
   func unavailableLogDoesNotPreventCollection(_ failure: String) async throws {
     try await withTemporaryFolder { root in
       try await withGuest(
@@ -180,6 +180,10 @@ struct DiagnosticsBundleTests {
           try guest.expectRequest(["v": 1, "op": "diagnostics.log"])
           if failure == "old" {
             try guest.reply(#"{"v":1,"ok":false,"error":"unknown operation"}"#)
+          } else if failure == "log_cooldown" || failure == "unknown" {
+            try guest.reply("""
+              {"v":1,"ok":false,"code":"\(failure)","error":"Wait one minute after a completed Android log request or six minutes after an interrupted one."}
+              """)
           } else if failure == "locked" {
             try guest.reply(#"{"v":1,"ok":false,"code":"locked","error":"Unlock Android"}"#)
           } else {
@@ -203,6 +207,11 @@ struct DiagnosticsBundleTests {
           bundle.runtime = root
           let snapshot = await bundle.collectingAndroidLog()
           #expect(snapshot.androidLog == nil)
+          let advice = snapshot.androidLogUnavailable
+          #expect(advice.contains("You can still save the other diagnostics."))
+          #expect(advice.contains("one minute") == (failure == "log_cooldown"))
+          #expect(advice.contains("six minutes") == (failure == "log_cooldown"))
+          #expect(!advice.contains("Wait one minute after a completed"))
           let folder = root.appending(path: "without-log")
           try await snapshot.collect(in: folder)
           #expect(try contents(folder, "manifest.json").contains("Android log unavailable"))
@@ -374,14 +383,19 @@ struct DiagnosticsBundleTests {
       try files.createDirectory(at: notices, withIntermediateDirectories: true)
       let pin = String(repeating: "b", count: 40)
       try Data("[nizwar/avo at \(pin)]".utf8).write(to: notices.appending(path: "README.md"))
-      // The app's own record. Its name and settings are the person's and stay out.
+      // Only the space return setting goes into runtime.json.
       var record = InstanceRecord(id: selection.id, name: "private name")
       record.release = InstanceRecord.Release(
         version: "2026.12.1", sequence: 42, identity: hash,
         android: AndroidFacts(
           avbKeySha256: hash, fingerprint: "emulatte/player/player_arm64:17/TEST/1:user/release-keys",
           rollbackIndex: 7, securityPatch: .init(system: "2026-12-05", vendor: "2026-12-05", boot: "2026-12-05")))
-      record.set(["private"], for: "other")
+      record.wentBack = .init(identity: "previous-update", version: "43", date: .now, automatic: true)
+      var features = InstanceFeatures()
+      features.returnFreeSpace = true
+      features.allowLocalNetwork = true
+      try record.set(features, for: "features")
+      try record.set(["private"], for: "other")
       try record.write(in: instance)
       let disk = instance.appending(path: "userdata.img")
       try Data("private".utf8).write(to: disk)
@@ -401,6 +415,12 @@ struct DiagnosticsBundleTests {
       try await bundle.save(to: archive)
       let optIn = root.appending(path: "opt-in")
       try extract(archive, to: optIn)
+      // A new file needs a matching explanation on the diagnostics sheet.
+      let described: Set<String> = [
+        "host.json", "runtime.json", "engine.json", "session.json", "manifest.json",
+        "kernel.log", "release.json",
+      ]
+      #expect(try Set(files.contentsOfDirectory(atPath: optIn.path)) == described.union(["packages.json"]))
       #expect(try contents(optIn, "packages.json").contains("net.example.reader"))
 
       bundle.includeApps = false
@@ -410,7 +430,13 @@ struct DiagnosticsBundleTests {
       let manifest = try JSONDecoder().decode(
         Manifest.self, from: Data(contentsOf: folder.appending(path: "manifest.json")))
       let names = try files.contentsOfDirectory(atPath: folder.path)
+      #expect(Set(names) == described)
       #expect(Set(names) == Set(manifest.files.keys))
+      #expect(manifest.omitted.contains(DiagnosticsBundle.releaseNotice))
+      for phrase in ["release IDs", "sequence numbers", "build fingerprints", "signing key hashes",
+        "security patch dates", "rollback indexes", "went back"] {
+        #expect(DiagnosticsBundle.releaseNotice.contains(phrase))
+      }
       #expect(manifest.logTailBytes == size)
       let omissions = manifest.omitted.joined(separator: "\n")
       #expect(omissions.contains("Android log not requested"))
@@ -437,9 +463,15 @@ struct DiagnosticsBundleTests {
       #expect(try contents(folder, "engine.json").contains("developer"))
       #expect(try contents(folder, "engine.json").contains(pin))
       #expect(try contents(folder, "engine.json").contains("--data-size-gib"))
+      let runtime = try contents(folder, "runtime.json")
+      let configuration = try #require(JSONSerialization.jsonObject(with: Data(runtime.utf8)) as? [String: Any])
+      #expect(configuration["returnFreeSpace"] as? Bool == true)
+      #expect(!runtime.contains("allowLocalNetwork"))
+      #expect(!runtime.contains("private"))
       let release = try contents(folder, "release.json")
       #expect(release.contains(hash))
       #expect(release.contains("42"))
+      #expect(release.contains("previous-update"))
       #expect(release.contains("2026-12-05"))
       #expect(!release.contains("private"))
     }

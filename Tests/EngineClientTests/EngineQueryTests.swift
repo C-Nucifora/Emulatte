@@ -1,3 +1,4 @@
+import Foundation
 import Synchronization
 import Testing
 
@@ -73,6 +74,50 @@ struct EngineQueryTests {
     #expect(stats.syncs == 0)
     #expect(stats.tcp == 0)
     #expect(stats.udp == 1)
+  }
+
+  @Test func olderEnginesCanReportPunchesWithoutSupportOrTimingKeys() throws {
+    let stats = try EngineStats(body: body + """
+       disk.discards=2 disk.discard_bytes=8192 disk.discard_rejected=0 disk.discard_errors=0 \
+      disk.punched_bytes=8192 disk.punch_errors=0
+      """)
+    #expect(stats.punchUnsupported == nil)
+    let data = try JSONEncoder().encode(stats)
+    let saved = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    #expect(saved["disk.punched_bytes"] as? Int == 8192)
+    #expect(saved["disk.punch_unsupported"] == nil)
+    #expect(saved["disk.punch_us"] == nil)
+    #expect(saved["disk.punch_max_us"] == nil)
+  }
+
+  @Test func diagnosticsIncludeOnlyReportedPunchCounters() throws {
+    func encoded(_ reply: String) throws -> [String: Any] {
+      let data = try JSONEncoder().encode(EngineStats(body: reply))
+      return try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
+    let old = try encoded(body)
+    #expect(old["disk.punched_bytes"] == nil)
+    #expect(old["disk.punch_errors"] == nil)
+    #expect(try EngineStats(body: body).punchUnsupported == nil)
+    let first = body + """
+       disk.discards=3 disk.discard_bytes=8192 disk.discard_rejected=1 disk.discard_errors=0 \
+      disk.punched_bytes=4096 disk.punch_errors=0 disk.future=1024
+      """
+    let original = try encoded(first)
+    #expect(Set(original.keys).subtracting(old.keys) == ["disk.punched_bytes", "disk.punch_errors"])
+    #expect(original["disk.punched_bytes"] as? Int == 4096)
+    #expect(original["disk.punch_errors"] as? Int == 0)
+    for value in [0, 1] {
+      let reply = first + " disk.punch_unsupported=\(value) disk.punch_us=91 disk.punch_max_us=73"
+      let new = try encoded(reply)
+      #expect(Set(new.keys).subtracting(original.keys) == [
+        "disk.punch_unsupported", "disk.punch_us", "disk.punch_max_us",
+      ])
+      #expect(try EngineStats(body: reply).punchUnsupported == UInt64(value))
+      #expect(new["disk.punch_unsupported"] as? Int == value)
+      #expect(new["disk.punch_us"] as? Int == 91)
+      #expect(new["disk.punch_max_us"] as? Int == 73)
+    }
   }
 
   @Test func sparseCountersAndFutureFields() throws {

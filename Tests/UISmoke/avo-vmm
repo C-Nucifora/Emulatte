@@ -2,6 +2,7 @@
 """Serve the acceptance fixture in the runtime directory owned by the manager."""
 
 import argparse
+from decimal import Decimal
 import json
 import os
 from pathlib import Path
@@ -17,11 +18,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Acceptance"))
 import sim
 from sim import Simulator
 
-FEATURES = "min-rollback stats subscribe-displays verified-boot instance-state updates-in-place milestones guarded-revert local-network-guard"
+FEATURES = "min-rollback stats subscribe-displays verified-boot instance-state updates-in-place milestones guarded-revert local-network-guard return-free-space output-gain"
 
 # A real engine exits while clients are still connected. The manager keeps its event
 # subscription until then, so shutdown must not wait for that connection to close.
 socketserver.ThreadingUnixStreamServer.daemon_threads = True
+
+
+def speaker_gain(value):
+    gain = float(value)
+    if not 0 <= gain <= 1:
+        raise ValueError("Expected a gain from 0 to 1")
+    return 0.0 if gain < 0.5 / 32768 else gain
 
 
 class Watching(Exception):
@@ -39,6 +47,10 @@ class WindowService(sim.Service):
 
     def read(self):
         request = super().read()
+        # Record attempts even if the guest rejects a protected app before request().
+        if request["op"] in ("app.stop", "uninstall"):
+            with self.server.sim.lock:
+                self.server.sim.log(attempt=request["op"], package=request.get("package"))
         if request["op"] == "displays.watch":
             self.watch(self.server.sim)
         return request
@@ -69,14 +81,17 @@ class WindowSimulator(Simulator):
     dropped = False
 
     def __init__(self, runtime):
-        super().__init__(runtime)
+        super().__init__(runtime, primary=True)
+        self.obb[self.app["package"]] = {"main.obb": b"game data"}
         # The simulator keeps its own guest watchers by operation. These are this engine's.
         self.window_watchers = set()
         self.densities = {}
+        self.portrait_port = None
         self.hold_port = None
         self.pending_mode = None
         self.milestones = []
         self.asked = False
+        self.text_connection = 0
 
     def reach(self, *milestones):
         """Android got this far. Every stream hears it, also one that opens later."""
@@ -100,7 +115,8 @@ class WindowSimulator(Simulator):
 
     def describe(self, screen):
         # A current guest reports both. The player then watches for changes.
-        return dict(screen.describe(), rotation=0,
+        portrait = screen.port == self.portrait_port and screen.width > screen.height
+        return dict(screen.describe(), rotation=90 if portrait else 0,
                     density=self.densities.get(screen.display, 320))
 
     def displays_event(self):
@@ -152,6 +168,39 @@ class WindowSimulator(Simulator):
             offers = Path(self.trace.name).with_name("offer-surfaces").exists()
             words = " surfaces surface-subscriptions" if offers else ""
             return FEATURES + words
+        if line == "output-level":
+            # Like the engine, print the shortest decimal without an exponent.
+            gain = format(Decimal(str(self.gain)).normalize(), "f")
+            return f"gain={gain} mute={'on' if self.muted else 'off'}"
+        if line.startswith("output-gain ") or line in ("output-mute on", "output-mute off"):
+            refuse = Path(self.trace.name + ".refuse-output")
+            if refuse.exists():
+                refuse.unlink()
+                self.log(refusedOutput=line)
+                raise ValueError("speaker command refused")
+            if line.startswith("output-gain "):
+                self.gain = speaker_gain(line.split(" ", 1)[1])
+            else:
+                self.muted = line == "output-mute on"
+            self.log(outputGain=self.gain, outputMuted=self.muted)
+            drop = Path(self.trace.name + ".drop-output")
+            if drop.exists():
+                drop.unlink()
+                self.log(droppedOutput=line)
+                raise sim.DropReply
+            hold = Path(self.trace.name + ".hold-output")
+            if hold.exists():
+                hold.unlink()
+                self.log(heldOutput=line)
+                # Control holds this lock. Let the guest receive shutdown
+                # while the reply is still outstanding.
+                self.lock.release()
+                try:
+                    self.stop.wait()
+                finally:
+                    self.lock.acquire()
+                raise sim.DropReply
+            return
         if line.startswith("surface-enable 1 "):
             return
         if line.startswith("update-confirm "):
@@ -173,6 +222,9 @@ class WindowSimulator(Simulator):
                       f"display{s.port}.skipped=0 display{s.port}.unchanged=0"
                       for s in self.screens.values()]
             fields.append("disk.flushes=0 disk.flush_us=0 disk.syncs=0 net.tcp=0 net.udp=0")
+            fields.append("disk.discards=0 disk.discard_bytes=0 disk.discard_rejected=0 "
+                          "disk.discard_errors=0 disk.punched_bytes=0 disk.punch_errors=0 "
+                          "disk.punch_unsupported=0 disk.punch_us=0 disk.punch_max_us=0")
             return " ".join(fields)
         # A launcher releases any stale touches before plugging in its display.
         if line.startswith("touch ") and len(line.split()) == 2:
@@ -188,7 +240,9 @@ class WindowSimulator(Simulator):
     def watch(self, req, peer):
         result = super().watch(req, peer)
         if req["op"] == "text.attach" and not result:
-            self.log(attached=peer.port)
+            self.text_connection += 1
+            peer.connection_id = self.text_connection
+            self.log(attached=peer.port, connection=peer.connection_id)
         return result
 
     def type_operation(self, peer, req):
@@ -197,6 +251,10 @@ class WindowSimulator(Simulator):
 
     def request(self, op, req):
         self.log(request=op)
+        if op == "test.portrait":
+            self.portrait_port = req.get("port")
+            self.displays_changed()
+            return {}
         if op == "test.hold":
             self.hold_port = req["port"]
             return {}
@@ -206,15 +264,24 @@ class WindowSimulator(Simulator):
             self.pending_mode = None
             self.displays_changed()
             return {}
-        if op == "test.editor":
+        if op in ("test.text-session", "test.editor"):
             screen = self.screens[req["port"]]
-            peer, = (p for p in self.watchers["text.attach"] if p.port == screen.port)
+            peers = [p for p in self.watchers.get("text.attach", ()) if p.port == screen.port]
+            if op == "test.text-session":
+                return dict(display=screen.display,
+                            connection=peers[0].connection_id if len(peers) == 1 else None)
+            peer, = peers
+            if (screen.display, peer.connection_id) != (req["display"], req["connection"]):
+                raise ValueError("The text connection changed before opening the editor")
             screen.editor = True
             password = req["password"]
             peer.reply(dict(event="editor", display=screen.display, package=screen.package,
                             inputType=129 if password else 1, imeOptions=0, password=password))
+            self.log(editor=screen.display, connection=peer.connection_id, password=password)
             return {}
         if op == "list":
+            if Path(self.trace.name + ".refuse-list").exists():
+                return dict(ok=False, error="Could not list applications")
             self.log(apps=self.apps)
             return dict(sdk=37, apps=self.apps)
         if op == "displays":
@@ -241,9 +308,16 @@ class WindowSimulator(Simulator):
             self.app = match
             reply = super().request(op, req)
             screen = next(s for s in self.screens.values() if s.display == req["display"])
-            self.log(launched=self.app["label"], **screen.describe())
+            self.log(launched=self.app["label"], paused=self.paused is not None, **screen.describe())
             return reply
-        return super().request(op, req)
+        reply = super().request(op, req)
+        if op == "obb.list":
+            self.log(expansions=reply["files"], package=req["package"])
+        elif op == "obb.remove":
+            self.log(removed=req["name"], package=req["package"])
+        elif op == "app.settings":
+            self.log(settings=req.get("page"), package=req["package"], display=req["display"])
+        return reply
 
 
 def fail(refusal):
@@ -317,7 +391,10 @@ def main():
     parser.add_argument("--avb-min-rollback", type=int, default=0)
     parser.add_argument("--label", type=instances.disk_label)
     parser.add_argument("--data-size-gib", type=int, default=1)
+    parser.add_argument("--output-gain", type=speaker_gain, default=1.0)
+    parser.add_argument("--output-muted", action="store_true")
     parser.add_argument("--allow-local-network", action="store_true")
+    parser.add_argument("--return-free-space", action="store_true")
     args, _ = parser.parse_known_args()
     check_smoke_settings(parser, args)
     instances.check_folder(args.instance)
@@ -331,9 +408,20 @@ def main():
     with held, open(os.environ.get("SMOKE_TRACE", os.devnull), "a") as trace:
         engine = WindowSimulator(args.runtime)
         engine.trace = trace
+        engine.gain = args.output_gain
+        engine.muted = args.output_muted
+        grid = Path(trace.name + ".grid")
+        if grid.exists():
+            engine.apps = engine.apps.copy()
+            for label, category in json.loads(grid.read_text()).items():
+                package = f"local.emulatte.{label.lower()}"
+                engine.apps.append(dict(package=package, activity=f"{package}.Main",
+                                        label=label, category=category))
         engine.instance = args.instance
         engine.release = release
         engine.log(pid=os.getpid(), runtime=str(args.runtime), instance=str(args.instance),
+                   outputGain=engine.gain, outputMuted=engine.muted,
+                   returnFreeSpace=args.return_free_space,
                    images=str(args.images), allowLocalNetwork=args.allow_local_network, pending=pending,
                    state=instances.state_line(args.instance), behaviour=release["behaviour"])
 

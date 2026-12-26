@@ -1,0 +1,189 @@
+package org.local.emulatte.guest;
+
+import android.os.SystemClock;
+import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
+
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
+
+/** Exercise the actual Android-facing reader, watch, bridge and actor using host test doubles. */
+final class A11yPlatformTest {
+    private static final A11yBridge BRIDGE = new A11yBridge();
+    private static final JSONObject REQUEST = new JSONObject(Map.of("grant", "test", "display", 7,
+            "node", 1, "action", "setText", "text", "replacement"));
+
+    public static void main(String[] args) throws Exception {
+        BRIDGE.onServiceConnected();
+        try {
+            metadata();
+            windows();
+            refresh();
+            watch();
+            announcements();
+        } finally {
+            BRIDGE.onDestroy();
+        }
+        System.out.println("pass: window boundaries, refresh, keyboard changes and delivery");
+    }
+
+    private static void check(boolean condition) {
+        if (!condition) {
+            throw new AssertionError();
+        }
+    }
+
+    private static void show(AccessibilityNodeInfo root) {
+        BRIDGE.windows.put(7, List.of(new AccessibilityWindowInfo(42, 7, root)));
+    }
+
+    private static String read() {
+        return A11yJson.body(new A11yReader(BRIDGE).read(7, new A11yRead(7)));
+    }
+
+    private static void metadata() {
+        AccessibilityNodeInfo label = new AccessibilityNodeInfo(42, 32, "Town");
+        AccessibilityNodeInfo field = new AccessibilityNodeInfo(42, 33, "x") {
+            @Override public AccessibilityNodeInfo getLabeledBy() { return label; }
+            @Override public String getError() { return "Invalid"; }
+            @Override public String getContentDescription() { return "City"; }
+        };
+        field.editable = true;
+        field.children.add(label);
+        show(field);
+        String body = read();
+        check(body.contains("\"labeledBy\":") && body.contains("\"label\":\"City\""));
+        check(body.contains("\"error\":\"Invalid\""));
+        label.host = 43;
+        check(!read().contains("labeledBy"));
+    }
+
+    private static void windows() {
+        AccessibilityNodeInfo foreign = new AccessibilityNodeInfo(43, 9, "foreign");
+        show(foreign);
+        check(!read().contains("foreign"));
+        AccessibilityNodeInfo root = new AccessibilityNodeInfo(42, 1, "host");
+        root.children.add(foreign);
+        show(root);
+        check(!read().contains("foreign"));
+        foreign.host = 42;
+        check(!read().contains("foreign"));
+        foreign.parent = 1;
+        AccessibilityNodeInfo nested = new AccessibilityNodeInfo(44, 10, "nested");
+        nested.host = 42;
+        nested.parent = 9;
+        foreign.children.add(nested);
+        check(read().contains("nested"));
+        nested.password = true;
+        check(!read().contains("nested") && BRIDGE.ids.markedWindows() == 1);
+        BRIDGE.onAccessibilityEvent(new AccessibilityEvent(7, 42,
+                AccessibilityEvent.TYPE_WINDOWS_CHANGED, AccessibilityEvent.WINDOWS_CHANGE_REMOVED));
+        // Flood a different app while this one is covered. The returning window must
+        // keep its exact mark without hiding other controls or ordinary text fields.
+        for (int i = 1; i <= 20_000_000; i++) {
+            BRIDGE.ids.markSecret(new A11yNode.Key(99, i));
+        }
+        for (int i = 100; i < 20_100; i++) {
+            A11yNode other = new A11yNode(new A11yNode.Key(42, i), null);
+            other.editable = i % 2 == 0;
+            check(!BRIDGE.ids.isSecret(other));
+        }
+        check(BRIDGE.ids.markedWindows() == 2);
+        nested.password = false;
+        check(!read().contains("nested"));
+    }
+
+    private static void refresh() throws Exception {
+        AccessibilityNodeInfo info = new AccessibilityNodeInfo(42, 11, "short");
+        BRIDGE.nodes.put(7, Map.of(1, A11yReader.copy(info)));
+        info.refreshed = new AccessibilityNodeInfo(43, 11, "another window");
+        refused("stale");
+        info.refreshed = new AccessibilityNodeInfo(42, 12, "another view");
+        refused("stale");
+        info.refreshed = new AccessibilityNodeInfo(42, 11, "é".repeat(2049));
+        refused("refused");
+        check(AccessibilityNodeInfo.performed == 0);
+        info.refreshed.text = "é".repeat(2048);
+        A11yActor.act(BRIDGE, REQUEST);
+        check(AccessibilityNodeInfo.performed == 1);
+    }
+
+    private static void refused(String code) throws Exception {
+        try {
+            A11yActor.act(BRIDGE, REQUEST);
+            throw new AssertionError("applied a stale or incomplete edit");
+        } catch (RequestException expected) {
+            check(code.equals(expected.getCode()));
+        }
+    }
+
+    private static String once() throws Exception {
+        int[] reads = {0};
+        A11ySession.stop = () -> reads[0]++ > 0;
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        A11yWatch.stream(BRIDGE, new Displays(), REQUEST, null, out);
+        return out.toString(StandardCharsets.UTF_8);
+    }
+
+    private static void watch() throws Exception {
+        AccessibilityNodeInfo input = new AccessibilityNodeInfo(42, 13, "private");
+        input.editable = input.focused = true;
+        show(input);
+        A11yEditor.start(7, 0x81);
+        String masked = once();
+        check(masked.contains("snapshot") && !masked.contains("private"));
+        input.onRead = () -> A11yEditor.start(7, 1);
+        check(!once().contains("snapshot"));
+        input.onRead = () -> {};
+        int[] checks = {0};
+        GuestApplication.onCheck = () -> {
+            if (++checks[0] == 2) {
+                A11yEditor.start(7, 0x81);
+            }
+        };
+        check(!once().contains("snapshot"));
+        GuestApplication.onCheck = () -> {};
+        A11yEditor.current().finish();
+    }
+
+    private static void announcements() throws Exception {
+        AccessibilityNodeInfo region = new AccessibilityNodeInfo(42, 14, "before");
+        region.live = 1;
+        show(region);
+        int[] reads = {0};
+        A11ySession.stop = () -> {
+            int turn = ++reads[0];
+            if (turn == 2) {
+                A11yWatch watch = BRIDGE.watches.iterator().next();
+                A11yEditor previous = A11yEditor.current();
+                A11yEditor.start(8, 0x81);
+                A11yBridge.editorChanged(previous);
+                check(watch.schedule.next() == Long.MAX_VALUE);
+                region.text = "after";
+                watch.schedule.changed(100);
+            }
+            SystemClock.now = (turn - 1) * 100L;
+            return turn > 3;
+        };
+        ByteArrayOutputStream out = new ByteArrayOutputStream() {
+            @Override
+            public void write(byte[] frame) {
+                check(!new String(frame, StandardCharsets.UTF_8).contains("announce")
+                        || reads[0] == 3);
+                writeBytes(frame);
+                if (new String(frame, StandardCharsets.UTF_8).contains("after")) {
+                    A11yEditor.start(7, 0x81);
+                }
+            }
+        };
+        A11yWatch.stream(BRIDGE, new Displays(), REQUEST, null, out);
+        // The second snapshot changed the editor. Only the third read may announce.
+        check(reads[0] == 4 && out.toString(StandardCharsets.UTF_8).contains("announce"));
+        A11yEditor.current().finish();
+    }
+}

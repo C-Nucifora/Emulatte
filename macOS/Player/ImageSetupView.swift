@@ -59,7 +59,7 @@ struct ImageSetupView: View {
                 .buttonStyle(.borderedProminent).controlSize(.large)
                 .disabled(
                   currentOffer?.canInstall != true || setup.checking || !session.canChangeInstance
-                    || session.invalidNumbers["New data disk"] != nil)
+                    || session.invalidNumbers[.newDisk] != nil)
             }
             if updates.problem != nil {
               Button("Check Again", action: updates.refresh)
@@ -69,7 +69,7 @@ struct ImageSetupView: View {
               Button("Check for Updates") { retry = UUID() }
             }
             if firstRun {
-              Button("Choose Image Folder…", action: chooseFolder)
+              Button("Choose Android Folder…", action: chooseFolder)
                 .disabled(!session.canChangeInstance)
             }
           }
@@ -102,7 +102,7 @@ struct ImageSetupView: View {
       Text("Android \(offer.version) (\(String(offer.sequence))) can't update this Android").font(.headline)
       if updates.stage == .unidentified {
         Text(
-          "The published release doesn't match the waiting update. Starting a new Android leaves both versions here and creates a separate, empty data disk."
+          "The available download doesn’t match the waiting update. If you set up another copy of Android, it starts without your apps and data. Both versions stay on this Mac."
         )
       } else {
         Text(refusal)
@@ -121,11 +121,11 @@ struct ImageSetupView: View {
     } else {
       Text("Android \(offer.version)")
       sizes(offer)
-      Text("The data disk grows as you use Android.")
+      Text("Android uses space on this Mac as you add apps and data.")
         .font(.callout).foregroundStyle(.secondary)
       if offer.leavesInstance {
         Text(
-          "This download starts a new Android with an empty data disk. To open your existing apps and data, choose an Android instance from the list above."
+          "This download sets up a new copy of Android. To open your existing apps and data, choose your previous instance from the list above."
         )
         .font(.callout).foregroundStyle(.secondary)
       }

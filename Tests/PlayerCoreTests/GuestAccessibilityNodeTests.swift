@@ -1,0 +1,185 @@
+import Foundation
+import Testing
+
+@testable import PlayerCore
+
+@Suite("Guest accessibility nodes")
+struct GuestAccessibilityNodeTests {
+  private func node(_ fields: String) throws -> GuestAccessibilityNode {
+    let json = """
+      {"id":1,"bounds":[0,0,80,20],"children":[],\(fields)}
+      """
+    return try JSONDecoder().decode(GuestAccessibilityNode.self, from: Data(json.utf8))
+  }
+
+  @Test func readsOptionalMetadataIndependentlyOfSnapshotTruncation() throws {
+    let json = """
+      {"seq":3,"roots":[1,2],"truncated":true,"nodes":[
+        {"id":1,"role":"button","bounds":[0,0,80,20],"children":[],"label":"Open",
+         "heading":true,"paneTitle":"Inbox","containerTitle":"Messages","truncated":true},
+        {"id":2,"role":"text","bounds":[0,20,80,40],"children":[],"value":"Complete"}]}
+      """
+    let snapshot = try JSONDecoder().decode(GuestAccessibilitySnapshot.self, from: Data(json.utf8))
+    #expect(snapshot.truncated)
+    let button = try #require(snapshot.nodes.first)
+    #expect(button.heading == true)
+    #expect(button.role == .button)
+    #expect(button.paneTitle == "Inbox")
+    #expect(button.containerTitle == "Messages")
+    #expect(button.truncated == true)
+    #expect(snapshot.nodes.last?.truncated == nil)
+  }
+
+  @Test func decodesFieldDetailsAndInlineLinkActions() throws {
+    let field = try node(#""role":"textField","error":"Too short","labeledBy":7"#)
+    #expect(field.error == "Too short")
+    #expect(field.labeledBy == 7)
+    let control = try node(#""role":"switch","roleDescription":"Schalter""#)
+    #expect(control.roleDescription == "Schalter")
+    let text = try node(
+      #""role":"text","value":"😀 Help","links":[{"start":3,"end":7,"action":2}]"#)
+    #expect(text.links == [.init(start: 3, end: 7, action: 2)])
+  }
+
+  @Test func acceptsOlderGuestsWithoutNodeMetadata() throws {
+    let old = try node(#""role":"heading","value":"Inbox""#)
+    #expect(old.role == .heading)
+    #expect(old.error == nil)
+    #expect(old.roleDescription == nil)
+    #expect(old.labeledBy == nil)
+    #expect(old.links == nil)
+    #expect(old.heading == nil)
+    #expect(old.paneTitle == nil)
+    #expect(old.containerTitle == nil)
+    #expect(old.truncated == nil)
+    var navigation = GuestAccessibilityNavigation()
+    navigation.append(old)
+    #expect(!navigation.hasHeadings)
+    #expect(!navigation.hasLandmarks)
+  }
+
+  @Test func keepsTruncationOutOfTheValueAndBlocksBothEdits() throws {
+    let partial = try node(
+      #""role":"textArea","value":"Prefix","help":"Notes","truncated":true"#)
+    #expect(partial.value == "Prefix")
+    #expect(partial.accessibilityHelp == "Some content was omitted. Notes")
+    for cut in [false, true] {
+      #expect(!partial.permits(.named("setText"), snapshotTruncated: cut))
+      #expect(!partial.permits(.named("setSelection"), snapshotTruncated: cut))
+      #expect(partial.permits(.named("focus"), snapshotTruncated: cut))
+    }
+    let old = try node(#""role":"textField","hint":"Name""#)
+    #expect(old.accessibilityHelp == nil)
+    #expect(!old.permits(.named("setText"), snapshotTruncated: true))
+    #expect(old.permits(.named("setSelection"), snapshotTruncated: true))
+    #expect(old.permits(.named("setText"), snapshotTruncated: false))
+    let text = try node(#""role":"text","value":"Prefix","truncated":true"#)
+    #expect(text.accessibilityHelp == "Some content was omitted.")
+    #expect(!text.permits(.named("setSelection"), snapshotTruncated: false))
+  }
+
+  @Test func headingSearchKeepsReadingOrderAndStopsAtTheEnds() throws {
+    let json = """
+      {"seq":1,"roots":[1,2,3,4,5],"truncated":false,"nodes":[
+        {"id":1,"role":"heading","bounds":[0,0,80,20],"children":[],"value":"Inbox"},
+        {"id":2,"role":"group","bounds":[0,20,80,40],"children":[]},
+        {"id":3,"role":"button","bounds":[0,40,80,60],"children":[],"heading":true,"label":"Café"},
+        {"id":4,"role":"textField","bounds":[0,60,80,80],"children":[],"heading":true,"value":"Edit"},
+        {"id":5,"role":"textField","bounds":[0,80,80,100],"children":[],"heading":true,
+         "password":true,"label":"Secret","value":"••"}]}
+      """
+    let snapshot = try JSONDecoder().decode(GuestAccessibilitySnapshot.self, from: Data(json.utf8))
+    var navigation = GuestAccessibilityNavigation()
+    for node in snapshot.nodes { navigation.append(node) }
+    #expect(navigation.hasHeadings)
+    #expect(navigation.search(.heading, from: nil, backwards: false, filter: "")?.label == "Inbox")
+    #expect(navigation.search(.heading, from: 2, backwards: false, filter: "")?.id == 3)
+    let unnamed = try #require(navigation.search(.heading, from: nil, backwards: true, filter: ""))
+    #expect(unnamed.id == 4)
+    #expect(unnamed.label == nil)
+    #expect(navigation.search(.heading, from: 4, backwards: true, filter: "")?.label == "Café")
+    #expect(navigation.search(.heading, from: 3, backwards: true, filter: "")?.id == 1)
+    #expect(navigation.search(.heading, from: nil, backwards: false, filter: "CAF")?.id == 3)
+    #expect(navigation.search(.heading, from: 4, backwards: false, filter: "") == nil)
+    #expect(navigation.search(.heading, from: 100, backwards: false, filter: "") == nil)
+  }
+
+  @Test func landmarksUseDistinctTitlesAndExcludePasswords() throws {
+    let titled = try node(
+      #""role":"group","label":"Other","paneTitle":"Mail","containerTitle":"Inbox""#)
+    var navigation = GuestAccessibilityNavigation()
+    navigation.append(titled)
+    #expect(navigation.hasLandmarks)
+    #expect(!navigation.hasHeadings)
+    #expect(navigation.search(.landmark, from: nil, backwards: false, filter: "in")?.label
+      == "Mail, Inbox")
+    #expect(navigation.search(.landmark, from: nil, backwards: false, filter: "Other") == nil)
+    #expect(navigation.search(.landmark, from: 1, backwards: false, filter: "") == nil)
+    #expect(titled.label == "Other")
+    for fields in [
+      #""role":"group","paneTitle":"Mail""#,
+      #""role":"group","containerTitle":"Mail""#,
+      #""role":"group","paneTitle":"Mail","containerTitle":"Mail""#,
+    ] {
+      var single = GuestAccessibilityNavigation()
+      single.append(try node(fields))
+      #expect(single.search(.landmark, from: nil, backwards: true, filter: "")?.label == "Mail")
+    }
+    var hidden = GuestAccessibilityNavigation()
+    hidden.append(try node(
+      #""role":"textField","password":true,"paneTitle":"Private","containerTitle":"Hidden""#))
+    #expect(!hidden.hasLandmarks)
+  }
+
+  @Test func warnsInBothRotorsWithoutChangingTheSourceStrings() throws {
+    let button = try node(
+      #""role":"button","heading":true,"label":"Open","paneTitle":"Mail","truncated":true"#)
+    var navigation = GuestAccessibilityNavigation()
+    navigation.append(button)
+    let heading = navigation.search(.heading, from: nil, backwards: false, filter: "")
+    let landmark = navigation.search(.landmark, from: nil, backwards: false, filter: "")
+    #expect(heading?.label == "Open. Some content was omitted.")
+    #expect(landmark?.label == "Mail. Some content was omitted.")
+    #expect(button.label == "Open")
+    #expect(button.paneTitle == "Mail")
+  }
+
+  @Test func onlyUnnamedGroupsBorrowTheirContainerTitle() throws {
+    let group = try node(#""role":"group","containerTitle":"Inbox""#)
+    #expect(group.displayLabel == "Inbox")
+    let named = try node(#""role":"group","label":"Mail","containerTitle":"Inbox""#)
+    #expect(named.displayLabel == "Mail")
+    let secure = try node(#""role":"group","password":true,"containerTitle":"Hidden""#)
+    #expect(secure.displayLabel == nil)
+    let button = try node(#""role":"button","containerTitle":"Inbox""#)
+    #expect(button.displayLabel == nil)
+  }
+
+  @Test func headingNamesStayWithinTheirOwnSubtree() throws {
+    let json = """
+      {"seq":1,"roots":[1,7,8],"truncated":false,"nodes":[
+        {"id":1,"role":"group","bounds":[0,0,80,80],"children":[2,3,4,6],"heading":true},
+        {"id":2,"role":"textField","bounds":[0,0,80,20],"children":[],"value":"Draft"},
+        {"id":3,"role":"text","bounds":[0,20,80,40],"children":[],"password":true,"value":"••"},
+        {"id":4,"role":"group","bounds":[0,40,80,60],"children":[5],"heading":true},
+        {"id":5,"role":"text","bounds":[0,40,80,60],"children":[],"value":"Inbox","truncated":true},
+        {"id":6,"role":"text","bounds":[0,60,80,80],"children":[],"value":"Later"},
+        {"id":7,"role":"group","bounds":[0,80,80,100],"children":[99],"heading":true},
+        {"id":8,"role":"text","bounds":[0,100,80,120],"children":[],"value":"Outside"}]}
+      """
+    let snapshot = try JSONDecoder().decode(GuestAccessibilitySnapshot.self, from: Data(json.utf8))
+    var navigation = GuestAccessibilityNavigation()
+    for (node, depth) in zip(snapshot.nodes, [0, 1, 1, 1, 2, 1, 0, 0]) {
+      navigation.append(node, depth: depth)
+    }
+    let first = try #require(navigation.search(.heading, from: nil, backwards: false, filter: "inbox"))
+    #expect(first.id == 1)
+    #expect(first.label == "Inbox. Some content was omitted.")
+    let nested = try #require(navigation.search(.heading, from: 7, backwards: true, filter: ""))
+    #expect(nested.id == 4)
+    #expect(nested.label == first.label)
+    let empty = try #require(navigation.search(.heading, from: 4, backwards: false, filter: ""))
+    #expect(empty.id == 7)
+    #expect(empty.label == nil)
+  }
+}

@@ -1,0 +1,663 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Sat, 26 Dec 2026 08:50:14 +0000
+Subject: [PATCH] control speaker gain and mute per instance
+
+---
+ engine/hvf/vmm/src/control.rs                 |  38 +++-
+ engine/hvf/vmm/src/cuttlefish.rs              |   4 +-
+ engine/hvf/vmm/src/features.rs                |   4 +-
+ engine/hvf/vmm/src/main.rs                    |  19 +-
+ .../hvf/vmm/src/virtio/gpu/surfaces/real.rs   |   1 +
+ engine/hvf/vmm/src/virtio/sound.rs            |  87 ++++++++-
+ engine/hvf/vmm/src/virtio/sound/gain.rs       | 173 ++++++++++++++++++
+ engine/hvf/vmm/src/virtio/sound/tap.rs        |  32 +++-
+ 8 files changed, 344 insertions(+), 14 deletions(-)
+ create mode 100644 engine/hvf/vmm/src/virtio/sound/gain.rs
+
+diff --git a/engine/hvf/vmm/src/control.rs b/engine/hvf/vmm/src/control.rs
+index 02ae2c59ee2f8f9ad7c8c7e3728687e18ff58914..6a32b87a30d84da2d73a2e926713a45fde3a661d 100644
+--- a/engine/hvf/vmm/src/control.rs
++++ b/engine/hvf/vmm/src/control.rs
+@@ -50,6 +50,9 @@
+ //! update-confirm <number>            the new release in disks-<number> works, so
+ //!                                     the one before it goes (instance.rs).
+ //!                                     Fine to send again
++//! output-gain 0..1                   linear speaker gain
++//! output-mute on|off                 silence the speaker without stopping playback
++//! output-level                       requested gain and mute state
+ //! stats                              `ok` and the engine's counters on one line
+ //!                                     (stats.rs)
+ //! features                           `ok` and a word for each thing this engine
+@@ -105,6 +108,7 @@ use crate::gnss::{Fix, Gnss};
+ use crate::sensors::{Motion, Sensors};
+ use crate::frames::FrameHandle;
+ use crate::virtio::gpu::surfaces::{Connection, ffi::Peer};
++use crate::virtio::sound::gain;
+ use crate::virtio::gpu::{DisplayControl, MAX_SCANOUTS, edid};
+ use crate::virtio::input::{self, Event, GamepadReport, InputSender};
+ use std::collections::{HashMap, VecDeque};
+@@ -412,6 +416,7 @@ impl Drop for Subscriber {
+ }
+ 
+ pub struct Controls {
++    output: gain::Control,
+     pub touchscreens: Vec<InputSender>,
+     pub keyboard: InputSender,
+     pub gamepad: InputSender,
+@@ -433,14 +438,14 @@ pub struct Controls {
+ 
+ impl Controls {
+     pub fn new(touchscreens: Vec<InputSender>, keyboard: InputSender, gamepad: InputSender, displays: DisplayControl,
+-               frames: FrameHandle, primary: (u32, u32), gnss: Arc<Gnss>, sensors: Arc<Sensors>, snapshot_dir: PathBuf) -> Arc<Controls> {
++               frames: FrameHandle, primary: (u32, u32), gnss: Arc<Gnss>, sensors: Arc<Sensors>, snapshot_dir: PathBuf, output: gain::Control) -> Arc<Controls> {
+         // The process's streams: a subscription goes on across guest reboots.
+-        Controls::with_subscribers(touchscreens, keyboard, gamepad, displays, frames, primary, gnss, sensors, snapshot_dir, SUBSCRIBERS.clone())
++        Controls::with_subscribers(touchscreens, keyboard, gamepad, displays, frames, primary, gnss, sensors, snapshot_dir, output, SUBSCRIBERS.clone())
+     }
+ 
+     fn with_subscribers(touchscreens: Vec<InputSender>, keyboard: InputSender, gamepad: InputSender, displays: DisplayControl,
+                         frames: FrameHandle, primary: (u32, u32), gnss: Arc<Gnss>, sensors: Arc<Sensors>, snapshot_dir: PathBuf,
+-                        subscribers: Arc<Mutex<Vec<Subscriber>>>) -> Arc<Controls> {
++                        output: gain::Control, subscribers: Arc<Mutex<Vec<Subscriber>>>) -> Arc<Controls> {
+         let snapshot_dir = snapshot_dir.canonicalize().unwrap_or(snapshot_dir);
+         let touch = Mutex::new((0..touchscreens.len()).map(|_| TouchState::default()).collect());
+         let fanout = subscribers.clone();
+@@ -464,7 +469,7 @@ impl Controls {
+         let watchers = subscribers.clone();
+         frames.set_watched(Arc::new(move |index| watched(&mut watchers.lock().unwrap(), None, index)));
+         let pad = Mutex::new(PadState::default());
+-        Arc::new(Controls { touchscreens, keyboard, gamepad, displays, frames, primary, gnss, sensors, snapshot_dir, touch, pad, held: Mutex::default(), subscribers })
++        Arc::new(Controls { output, touchscreens, keyboard, gamepad, displays, frames, primary, gnss, sensors, snapshot_dir, touch, pad, held: Mutex::default(), subscribers })
+     }
+ 
+     /// Turns a connection into an event stream with the frames of `displays`.
+@@ -619,6 +624,16 @@ impl Controls {
+             Some("gamepad") => self.gamepad(by, parse_gamepad(&words[1..])?),
+             Some("network") => crate::link::LINK.set(crate::link::Conditions::parse(&words[1..])?),
+             Some("cellular") => crate::modem::CELLULAR.set(crate::modem::Service::parse(&words[1..])?),
++            Some("output-gain") => match &words[1..] {
++                [value] => self.output.set_gain(value)?,
++                _ => return Err("output-gain 0..1".into()),
++            },
++            Some("output-mute") => self.output.mute(match &words[1..] {
++                ["on"] => true,
++                ["off"] => false,
++                _ => return Err("output-mute on|off".into()),
++            }),
++            Some("output-level") if words.len() == 1 => {}
+             Some("microphone") => crate::virtio::sound::MICROPHONE.set(match words.get(1).copied() {
+                 Some("on") => true,
+                 Some("off") => false,
+@@ -770,6 +785,7 @@ pub fn serve(path: &Path, controls: Arc<Controls>) -> Result<(), String> {
+                             _ => controls.run(hand.0, line),
+                         };
+                         let reply = match result {
++                            Ok(()) if words == ["output-level"] => format!("ok {}\n", controls.output.line()),
+                             Ok(()) if words == ["stats"] => format!("ok {}\n", crate::stats::STATS.line()),
+                             Ok(()) if words == ["features"] => format!("ok {}\n", crate::features::line()),
+                             Ok(()) => "ok\n".to_string(),
+@@ -991,7 +1007,7 @@ mod tests {
+         let displays = crate::virtio::gpu::Gpu::new(&[(64, 64)], Box::new(frames)).control();
+         let sender = || input::Input::new(input::Description::keyboard("Test Keyboard")).sender();
+         let controls = Controls::with_subscribers(vec![sender()], sender(), sender(), displays, handle, (64, 64), Gnss::new(),
+-                                                  Sensors::new(), dir.clone(), subscribers);
++                                                  Sensors::new(), dir.clone(), gain::Control::default(), subscribers);
+         (controls, dir)
+     }
+ 
+@@ -1047,6 +1063,18 @@ mod tests {
+         commands.write_all(b"update-confirm 2\nupdate-confirm -2\n").unwrap();
+         assert_eq!(line(&mut answers), "error there is no instance\n");
+         assert_eq!(line(&mut answers), "error bad argument 1\n");
++        commands.write_all(b"output-mute on\noutput-gain 0.5\noutput-level\n").unwrap();
++        assert_eq!(line(&mut answers), "ok\n");
++        assert_eq!(line(&mut answers), "ok\n");
++        assert_eq!(line(&mut answers), "ok gain=0.5 mute=on\n");
++        for bad in ["output-gain -1", "output-gain 1.1", "output-gain NaN", "output-gain", "output-gain 0 extra",
++                    "output-mute yes", "output-mute off extra", "output-level extra"] {
++            writeln!(commands, "{bad}").unwrap();
++            assert!(line(&mut answers).starts_with("error "), "{bad}");
++        }
++        commands.write_all(b"output-mute off\noutput-level\n").unwrap();
++        assert_eq!(line(&mut answers), "ok\n");
++        assert_eq!(line(&mut answers), "ok gain=0.5 mute=off\n");
+         commands.write_all(b"stats\nsubscribe 16\n").unwrap();
+         let stats = line(&mut answers);
+         assert!(stats.starts_with("ok ") && stats.contains(" disk.flushes="), "{stats}");
+diff --git a/engine/hvf/vmm/src/cuttlefish.rs b/engine/hvf/vmm/src/cuttlefish.rs
+index 1b869156b9c1d0f5ecb4259cf4cb2eb88bff21ef..fc7a450c7d183a0f2ec6192ddf99a2b3c1a830e6 100644
+--- a/engine/hvf/vmm/src/cuttlefish.rs
++++ b/engine/hvf/vmm/src/cuttlefish.rs
+@@ -86,6 +86,7 @@ pub struct Options {
+     /// Android may use the Mac's microphone (`--no-microphone`: not until
+     /// the control socket allows it; virtio/sound.rs).
+     pub microphone: bool,
++    pub output: crate::virtio::sound::gain::Control,
+     /// Whether Android reaches the Mac's 127.0.0.1 at 10.0.2.2 (net.rs).
+     pub host_loopback: bool,
+     /// Whether Android can reach the Mac's networks (net.rs).
+@@ -989,7 +990,7 @@ fn boot(options: &Options, instance: &Instance, renderer: Option<&RenderHost>, b
+     // Mobile accept only controllers whose name they know.
+     let gamepad = Input::new(Description::gamepad("Xbox Wireless Controller"));
+     let controls = Controls::new(touchscreens, keyboard.sender(), gamepad.sender(), displays, frame_handle,
+-                                 options.display, gnss, sensors.clone(), options.instance.clone());
++                                 options.display, gnss, sensors.clone(), options.instance.clone(), options.output.clone());
+     machine.add_virtio(Box::new(keyboard));
+     control::serve(&options.runtime.join("control.sock"), controls)?;
+ 
+@@ -1017,6 +1018,7 @@ fn boot(options: &Options, instance: &Instance, renderer: Option<&RenderHost>, b
+         sound_events.emit_sticky(event);
+     }
+     let mut sound = Sound::new();
++    sound.set_output(options.output.clone());
+     sound.on_recording(move || microphone_events.emit("microphone".into()));
+     // Whether Android plays or records: the daemon does not pause it then.
+     sound.on_stream(move |kind, on| sound_events.emit_sticky(format!("sound {kind} {}", if on { "on" } else { "off" })));
+diff --git a/engine/hvf/vmm/src/features.rs b/engine/hvf/vmm/src/features.rs
+index 3f52bf22bb3ffa6a60afed33d61152bfa09a4338..5455bf5d2550e3448338eba3f92afaa2b1e0897e 100644
+--- a/engine/hvf/vmm/src/features.rs
++++ b/engine/hvf/vmm/src/features.rs
+@@ -5,7 +5,7 @@
+ //! from before `features` answers with an error, and has none of them.
+ 
+ /// Every word, in alphabetical order.
+-pub const FEATURES: [&str; 17] = [
++pub const FEATURES: [&str; 18] = [
+     // Cameras of `--cameras` tell Android which way they look (virtio/media.rs).
+     "camera-facing",
+     // A frame event means new pixels, so an idle display sends none (frames.rs).
+@@ -26,6 +26,8 @@ pub const FEATURES: [&str; 17] = [
+     "milestones",
+     // `motion` (sensors.rs).
+     "motion",
++    // Speaker gain and mute at launch and on the control socket.
++    "output-gain",
+     // `--instance` and `--runtime` have to be this user's with mode 0700.
+     "private-folders",
+     // `--return-free-memory` (virtio/balloon.rs).
+diff --git a/engine/hvf/vmm/src/main.rs b/engine/hvf/vmm/src/main.rs
+index d3b19a4b07f27ce73789eb32b3d7dfd25428622d..57b25901315443eab6b3a97bbe898005305201ad 100644
+--- a/engine/hvf/vmm/src/main.rs
++++ b/engine/hvf/vmm/src/main.rs
+@@ -78,6 +78,7 @@
+ //! (`androidboot.hardware.egl`, `.gralloc`, `.vulkan`, ...) and its vendor
+ //! init script is loaded from /vendor/etc/init whatever the name.
+ //!
++//! --output-gain sets linear speaker gain (0 to 1). --output-muted starts silent.
+ //! --no-microphone keeps the Mac's microphone from Android from the start:
+ //! it records silence, and macOS never asks for the microphone, until the
+ //! control socket's `microphone on` (virtio/sound.rs).
+@@ -178,7 +179,7 @@ fn version() -> String {
+ const USAGE: &str = "usage: avo-vmm cuttlefish <image dir> [--instance DIR] [--runtime DIR] [--data-size-gib N] [--label TEXT] [--cpus N] [--mem MiB] \
+ [--display WxH] [--density DPI] [--timeout S] [--properties FILE] [--verbose] [--gpu 2d|gfxstream] [--gfxstream-dir DIR] [--bluetooth CONTROLLER] [--init-boot FILE] \
+ [--hwc client|host] [--shared-dir DIR] [--refresh-rate HZ] [--cellular TYPE:BARS] [--cameras LIST] [--no-microphone] [--cpu-clusters LIST] \
+-[--hardware NAME] [--exit-on-reboot] [--allow-host-loopback] [--allow-local-network] [--return-free-memory] [--return-free-space] [--support-dir DIR]
++[--output-gain GAIN] [--output-muted] [--hardware NAME] [--exit-on-reboot] [--allow-host-loopback] [--allow-local-network] [--return-free-memory] [--return-free-space] [--support-dir DIR]
+        avo-vmm state --instance DIR
+        avo-vmm update <image dir> | --revert [--if-unstarted N] --instance DIR --avb-key FILE [--label TEXT] [--avb-min-rollback INDEX]";
+ 
+@@ -221,6 +222,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
+     let mut cameras = None;
+     let mut cpu = None;
+     let mut hardware = None;
++    let output = virtio::sound::gain::Control::default();
+     let mut microphone = true;
+     let mut exit_on_reboot = false;
+     let mut host_loopback = false;
+@@ -314,6 +316,12 @@ fn parse(args: &[String]) -> Result<Options, String> {
+                 i += 1;
+                 continue;
+             }
++            "--output-gain" => output.set_gain(&value(i)?)?,
++            "--output-muted" => {
++                output.mute(true);
++                i += 1;
++                continue;
++            }
+             "--no-microphone" => {
+                 microphone = false;
+                 i += 1;
+@@ -345,7 +353,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
+     let disks = disks.unwrap_or_else(|| instance.clone());
+     Ok(Options {
+         images, instance, disks, runtime, userdata, data_size_bytes, label: label.unwrap_or("-".into()), cpus, memory_mib, display, density, timeout, verbose,
+-        properties, gpu, shared_dir,
++        properties, gpu, shared_dir, output,
+         bluetooth, init_boot, cellular, cameras, cpu, hardware, microphone, host_loopback, local_network, return_free_memory, return_free_space, support, exit_on_reboot, refresh_rate,
+     })
+ }
+@@ -508,6 +516,13 @@ mod tests {
+         assert!(parse(&args(&["--cellular", "lte"])).is_err());
+         assert!(parse(&args(&["--cellular", "lte:9"])).is_err());
+         // The Mac's microphone and cameras only when asked for.
++        assert_eq!(options.output.line(), "gain=1 mute=off");
++        let muted = parse(&args(&["--output-muted", "--output-gain", "0.4"])).unwrap();
++        assert_eq!(muted.output.line(), "gain=0.4 mute=on");
++        for bad in ["-1", "1.01", "NaN", "inf", "loud"] {
++            assert!(parse(&args(&["--output-gain", bad])).is_err());
++        }
++        assert!(parse(&args(&["--output-gain"])).is_err());
+         assert!(options.microphone);
+         assert!(!parse(&args(&["--no-microphone"])).unwrap().microphone);
+         // Nor the servers on the Mac's loopback.
+diff --git a/engine/hvf/vmm/src/virtio/gpu/surfaces/real.rs b/engine/hvf/vmm/src/virtio/gpu/surfaces/real.rs
+index 66bdc01e1f23bcbf9eb8d2ba2cb54b2871586001..600d25b5499f466e01a86bfe9f50ace7c35ff960 100644
+--- a/engine/hvf/vmm/src/virtio/gpu/surfaces/real.rs
++++ b/engine/hvf/vmm/src/virtio/gpu/surfaces/real.rs
+@@ -394,6 +394,7 @@ impl Desk {
+             Gnss::new(),
+             Sensors::new(),
+             dir.clone(),
++            Default::default(),
+         );
+         let ring = Arc::new(AtomicBool::new(true));
+         let socket = dir.join("control.sock");
+diff --git a/engine/hvf/vmm/src/virtio/sound.rs b/engine/hvf/vmm/src/virtio/sound.rs
+index 4f61b326b7eaee999f94eaf3bfe0996f5a8b48ea..32cf59d0e4df0710d254d3955b45f602e1106fff 100644
+--- a/engine/hvf/vmm/src/virtio/sound.rs
++++ b/engine/hvf/vmm/src/virtio/sound.rs
+@@ -35,6 +35,7 @@
+ //! output device its audio is consumed in real time and dropped. What was
+ //! played also goes to screen recordings (`tap`).
+ 
++pub mod gain;
+ mod playback;
+ pub mod tap;
+ 
+@@ -318,6 +319,10 @@ struct Audio {
+     // Only capture publishes a queue pointer. Playback stays on its owner thread.
+     queue: Option<QueueRef>,
+     output: Option<mpsc::Sender<OutputJob>>,
++    level: gain::Control,
++    ramp: gain::Ramp,
++    // Original PCM for the recording tap, only for attenuated buffers.
++    originals: std::collections::HashMap<usize, Vec<u8>>,
+     created: Instant,
+     installed: Instant,
+     failed: bool,
+@@ -344,7 +349,8 @@ impl Audio {
+ 
+     fn new(id: u64, tag: Option<Arc<Tag>>) -> Audio {
+         Audio {
+-            id, queue: None, output: None, created: Instant::now(), installed: Instant::now(),
++            id, queue: None, output: None, level: Default::default(), ramp: Default::default(), originals: Default::default(),
++            created: Instant::now(), installed: Instant::now(),
+             failed: false, in_flight: 0,
+             idle: Vec::new(), total: 0, heard: Instant::now(), _tag: tag,
+         }
+@@ -353,6 +359,7 @@ impl Audio {
+ 
+ #[derive(Default)]
+ struct State {
++    output: gain::Control,
+     // The last gate notification, serialized with worker installation.
+     paused: bool,
+     active: Option<Active>,
+@@ -448,6 +455,10 @@ impl Sound {
+         Self::with_gate(&crate::pause::GATE)
+     }
+ 
++    pub fn set_output(&mut self, output: gain::Control) {
++        self.state.lock().unwrap().output = output;
++    }
++
+     fn with_gate(gate: &crate::pause::Gate) -> Sound {
+         let state = Arc::new(Mutex::new(State::default()));
+         // While Android is paused (pause.rs) the Mac's queues pause too.
+@@ -935,12 +946,20 @@ impl Audio {
+                 self.idle.push(buffer);
+                 return Submission::Error;
+             }
+-            std::ptr::copy_nonoverlapping(pcm.as_ptr(), (*buffer.0).data as *mut u8, pcm.len());
++            let data = (*buffer.0).data.cast::<u8>();
++            std::ptr::copy_nonoverlapping(pcm.as_ptr(), data, pcm.len());
++            let samples = std::slice::from_raw_parts_mut(data, pcm.len());
++            if self.ramp.apply(&self.level, params.rate, params.channels, samples) {
++                let original = self.originals.entry(buffer.0 as usize).or_default();
++                original.clear();
++                original.extend_from_slice(pcm);
++            }
+             (*buffer.0).size = pcm.len() as u32;
+         }
+         // Buffer ownership passes to the worker, then to Core Audio until
+         // the callback. At most the allocated buffer pool can be outstanding.
+         if output.send(OutputJob::Play(buffer, dry)).is_err() {
++            self.originals.remove(&(buffer.0 as usize));
+             self.idle.push(buffer);
+             return Submission::Error;
+         }
+@@ -1199,6 +1218,7 @@ fn install_output(
+ ) -> Option<mpsc::Receiver<OutputJob>> {
+     let mut guard = state.lock().unwrap();
+     let paused = guard.paused;
++    let level = guard.output.clone();
+     let entry = &mut guard.streams[PLAYBACK];
+     if !entry.current_output(id) || entry.expire_prepare(Instant::now()) {
+         return None;
+@@ -1208,6 +1228,7 @@ fn install_output(
+     if paused {
+         let _ = sender.send(OutputJob::Pause(true));
+     }
++    audio.level = level;
+     audio.output = Some(sender);
+     entry.recovery.installed(&entry.backlog);
+     audio.total = total;
+@@ -1259,6 +1280,7 @@ fn drive_output(tag: &Tag, receiver: Option<mpsc::Receiver<OutputJob>>, rate: u3
+         match job {
+             OutputJob::Play(buffer, _) if status != 0 => {
+                 failed = true;
++                audio.originals.remove(&(buffer.0 as usize));
+                 audio.in_flight = audio.in_flight.saturating_sub(unsafe { (*buffer.0).size });
+                 audio.idle.push(buffer);
+                 entry.stats.dropped += 1;
+@@ -1506,7 +1528,7 @@ impl VirtioDevice for Sound {
+         }
+         {
+             let mut state = self.state.lock().unwrap();
+-            *state = State { paused: state.paused, ..State::default() };
++            *state = State { output: state.output.clone(), paused: state.paused, ..State::default() };
+         }
+         self.report();
+     }
+@@ -1696,7 +1718,13 @@ extern "C" fn played(user: *mut c_void, _queue: AudioQueueRef, buffer: *mut Audi
+         audio.in_flight = audio.in_flight.saturating_sub(unsafe { (*buffer).size });
+         if let Some(params) = stream.params {
+             let pcm = unsafe { std::slice::from_raw_parts((*buffer).data as *const u8, (*buffer).size as usize) };
+-            tap::played(tag.id, params.rate, params.channels, pcm);
++            let original = audio.originals.get_mut(&(buffer as usize)).filter(|data| !data.is_empty());
++            if let Some(data) = original {
++                tap::played(tag.id, params.rate, params.channels, data);
++                data.clear();
++            } else {
++                tap::played(tag.id, params.rate, params.channels, pcm);
++            }
+         }
+         stream.stats.played += 1;
+     }
+@@ -1848,6 +1876,57 @@ mod tests {
+         assert_eq!(stream.stats.held, 2);
+     }
+ 
++    #[test]
++    fn muted_playback_returns_guest_periods_and_keeps_recording_samples() {
++        let level = gain::Control::default();
++        level.mute(true);
++        let mut sound = Sound::new();
++        sound.set_output(level.clone());
++        sound.reset();
++        let params = Params { buffer_bytes: 64, period_bytes: 16, channels: 2, rate: 48000 };
++        let (mut active, chains) = transmit();
++        let tag = {
++            let mut state = sound.state.lock().unwrap();
++            let stream = &mut state.streams[PLAYBACK];
++            stream.params = Some(params);
++            stream.started = true;
++            stream.pending.extend(chains);
++            new_output(&sound.state, stream)
++        };
++        let mut samples = [0u8; 16];
++        let mut buffer: AudioQueueBuffer = unsafe { std::mem::zeroed() };
++        buffer.capacity = 16;
++        buffer.data = samples.as_mut_ptr().cast();
++        let slot = BufferRef(&mut buffer);
++        let receiver = install_output(&sound.state, tag.id, params, None, vec![slot], 1).unwrap();
++        let recording = tap::test_recording();
++        for tick in 0..6 {
++            if tick == 4 { level.mute(false) }
++            let sample = if tick < 4 { 16000 + tick as i16 } else { 24000 };
++            let pcm = [sample.to_le_bytes(); 8].concat();
++            assert!(active.memory.write(RAM + 0x2004 + tick * 0x100, &pcm));
++            {
++                let mut state = sound.state.lock().unwrap();
++                let stream = &mut state.streams[PLAYBACK];
++                play_period(&mut active, stream, params);
++                assert_eq!(returned(&active), (0..=tick as u16).collect::<Vec<_>>());
++                assert_eq!(stream.stats.dropped, 0);
++            }
++            let OutputJob::Play(sent, _) = receiver.try_recv().unwrap() else { panic!("missing period") };
++            assert_eq!(sent.0, slot.0);
++            if tick < 4 {
++                assert_eq!(samples, [0; 16]);
++            } else {
++                let first = i16::from_le_bytes([samples[0], samples[1]]);
++                assert_eq!(first, if tick == 4 { 100 } else { 500 });
++            }
++            played(Arc::as_ptr(&tag) as *mut c_void, std::ptr::null_mut(), sent.0);
++            assert_eq!(recording(tick + 1), pcm);
++        }
++        assert_eq!(sound.state.lock().unwrap().streams[PLAYBACK].stats.played, 6);
++        sound.reset();
++    }
++
+     /// The clock does one period per tick whatever the Mac's queue does:
+     /// while opening the sound is saved, and the last one waits for the
+     /// guest's next.
+diff --git a/engine/hvf/vmm/src/virtio/sound/gain.rs b/engine/hvf/vmm/src/virtio/sound/gain.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..c4867fe7a2bab75812e75d07820c2241abc8a960
+--- /dev/null
++++ b/engine/hvf/vmm/src/virtio/sound/gain.rs
+@@ -0,0 +1,173 @@
++//! Speaker level shared by an instance's control socket and playback queues.
++//! The guest and the recording tap keep the original S16LE samples.
++
++use std::sync::{Arc, Mutex};
++
++#[derive(Clone, Default)]
++pub struct Control(Arc<Mutex<Level>>);
++
++struct Level {
++    gain: f64,
++    muted: bool,
++}
++
++impl Default for Level {
++    fn default() -> Self {
++        Self { gain: 1.0, muted: false }
++    }
++}
++
++impl Control {
++    pub fn set_gain(&self, value: &str) -> Result<(), String> {
++        let gain = value.parse::<f64>().ok().filter(|n| (0.0..=1.0).contains(n))
++            .ok_or("output gain must be between 0 and 1")?;
++        // Below half a step even -32768 rounds to silence. Keep the tie
++        // (it rounds to -1), and normalize negative zero after validation.
++        const MIN_GAIN: f64 = 0.5 / 32768.0;
++        self.0.lock().unwrap().gain = if gain < MIN_GAIN { 0.0 } else { gain };
++        Ok(())
++    }
++
++    pub fn mute(&self, muted: bool) {
++        self.0.lock().unwrap().muted = muted;
++    }
++
++    pub fn line(&self) -> String {
++        let level = self.0.lock().unwrap();
++        // Shortest round-trip decimal: at most 17 significant digits,
++        // four leading fractional zeroes and "0." for gains >= MIN_GAIN.
++        format!("gain={} mute={}", level.gain, if level.muted { "on" } else { "off" })
++    }
++
++    fn target(&self) -> f64 {
++        let level = self.0.lock().unwrap();
++        if level.muted { 0.0 } else { level.gain }
++    }
++}
++
++#[derive(Default)]
++pub(super) struct Ramp {
++    current: Option<f64>,
++    target: f64,
++    remaining: u32,
++}
++
++impl Ramp {
++    /// A fresh queue starts at the requested level. Retarget a live fade
++    /// from the last frame, even when a period is shorter than five ms.
++    pub(super) fn apply(&mut self, control: &Control, rate: u32, channels: u8, pcm: &mut [u8]) -> bool {
++        let target = control.target();
++        let current = self.current.get_or_insert(target);
++        if target != self.target {
++            self.target = target;
++            self.remaining = if *current == target { 0 } else { (rate * 5).div_ceil(1000) };
++        }
++        if self.remaining == 0 {
++            if target == 1.0 { return false }
++            if target == 0.0 {
++                pcm.fill(0);
++                return true;
++            }
++        }
++        for frame in pcm.chunks_mut(2 * channels as usize) {
++            if self.remaining != 0 {
++                *current += (target - *current) / self.remaining as f64;
++                self.remaining -= 1;
++            }
++            for sample in frame.chunks_exact_mut(2) {
++                let value = i16::from_le_bytes([sample[0], sample[1]]);
++                sample.copy_from_slice(&((value as f64 * *current).round() as i16).to_le_bytes());
++            }
++        }
++        true
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn render(ramp: &mut Ramp, control: &Control, frames: usize) -> Vec<i16> {
++        let mut pcm = [24000i16.to_le_bytes(), (-24000i16).to_le_bytes()].concat().repeat(frames);
++        ramp.apply(control, 48000, 2, &mut pcm);
++        pcm.chunks_exact(4).map(|f| {
++            let left = i16::from_le_bytes([f[0], f[1]]);
++            assert_eq!(left, -i16::from_le_bytes([f[2], f[3]]));
++            left
++        }).collect()
++    }
++
++    #[test]
++    fn mute_and_unmute_keep_the_selected_gain() {
++        let control = Control::default();
++        let mut ramp = Ramp::default();
++        control.set_gain("0.5").unwrap();
++        assert_eq!(render(&mut ramp, &control, 1), [12000]);
++        control.mute(true);
++        assert_eq!(render(&mut ramp, &control, 120), (120..240).rev().map(|n| n * 50).collect::<Vec<_>>());
++        assert_eq!(render(&mut ramp, &control, 120), (0..120).rev().map(|n| n * 50).collect::<Vec<_>>());
++        control.set_gain("0.25").unwrap();
++        assert_eq!(render(&mut ramp, &control, 4), [0; 4]);
++        control.mute(false);
++        assert_eq!(render(&mut ramp, &control, 240), (1..=240).map(|n| n * 25).collect::<Vec<_>>());
++    }
++
++    #[test]
++    fn gain_reverses_mid_fade_and_a_new_queue_starts_at_target() {
++        let control = Control::default();
++        let mut ramp = Ramp::default();
++        assert_eq!(render(&mut ramp, &control, 1), [24000]);
++        control.set_gain("0").unwrap();
++        assert_eq!(render(&mut ramp, &control, 120)[119], 12000);
++        control.set_gain("1").unwrap();
++        assert_eq!(render(&mut ramp, &control, 2), [12050, 12100]);
++        control.mute(true);
++        assert_eq!(render(&mut Ramp::default(), &control, 8), [0; 8]);
++        assert_eq!(Control::default().line(), "gain=1 mute=off");
++    }
++
++    #[test]
++    fn mono_fade_uses_the_stream_rate() {
++        let control = Control::default();
++        let mut ramp = Ramp::default();
++        let mut pcm = i16::MIN.to_le_bytes().repeat(41);
++        assert!(!ramp.apply(&control, 8000, 1, &mut pcm));
++        control.mute(true);
++        assert!(ramp.apply(&control, 8000, 1, &mut pcm));
++        let samples: Vec<_> = pcm.chunks_exact(2).map(|s| i16::from_le_bytes([s[0], s[1]])).collect();
++        assert_eq!(samples[19], -16384);
++        assert!(samples[38] < 0);
++        assert_eq!(&samples[39..], &[0, 0]);
++    }
++
++    #[test]
++    fn inaudible_gains_report_zero_and_the_smallest_audible_gain_round_trips() {
++        let control = Control::default();
++        for tiny in ["-0", "1e-320", "0.000015258789062499"] {
++            control.set_gain(tiny).unwrap();
++            assert_eq!(control.target().to_bits(), 0.0f64.to_bits());
++            assert_eq!(control.line(), "gain=0 mute=off");
++        }
++        for value in ["0.0000152587890625", "0.000015258789062500003", "0.1", "1"] {
++            control.set_gain(value).unwrap();
++            let line = control.line();
++            let gain = line.strip_prefix("gain=").unwrap().strip_suffix(" mute=off").unwrap();
++            assert!(gain.len() <= 23, "{gain}");
++            assert_eq!(gain.parse::<f64>().unwrap(), value.parse::<f64>().unwrap());
++        }
++        control.set_gain("0.0000152587890625").unwrap();
++        let mut sample = i16::MIN.to_le_bytes();
++        Ramp::default().apply(&control, 48000, 1, &mut sample);
++        assert_eq!(i16::from_le_bytes(sample), -1);
++    }
++
++    #[test]
++    fn invalid_values_leave_the_level_alone() {
++        let control = Control::default();
++        control.set_gain("0.75").unwrap();
++        for bad in ["-0.1", "-1e-320", "1.01", "inf", "-inf", "NaN", "", "loud"] {
++            assert!(control.set_gain(bad).is_err());
++            assert_eq!(control.line(), "gain=0.75 mute=off");
++        }
++    }
++}
+diff --git a/engine/hvf/vmm/src/virtio/sound/tap.rs b/engine/hvf/vmm/src/virtio/sound/tap.rs
+index 6bca74f54f67f5f6570c4a3e7ee2f396f67d8641..3078d6cd38edefbef75d8d06cb15ced063cd9ffd 100644
+--- a/engine/hvf/vmm/src/virtio/sound/tap.rs
++++ b/engine/hvf/vmm/src/virtio/sound/tap.rs
+@@ -179,9 +179,16 @@ pub fn open(directory: &Path) -> Option<String> {
+ /// Audio of stream run `run` (S16, interleaved) that has just been played:
+ /// its last frame ended now.
+ pub fn played(run: u64, rate: u32, channels: u8, pcm: &[u8]) {
+-    if let Some(Some(ring)) = RING.get() {
++    let publish = |ring: &Mutex<Ring>| {
+         let now = unsafe { mach_absolute_time() };
+         ring.lock().unwrap().write(run, rate, channels, pcm, now);
++    };
++    #[cfg(test)]
++    if TEST_RING.with(|ring| ring.get().map(publish)).is_some() {
++        return;
++    }
++    if let Some(Some(ring)) = RING.get() {
++        publish(ring);
+     }
+ }
+ 
+@@ -255,3 +262,26 @@ mod tests {
+         drop(new);
+     }
+ }
++
++// This test drives the callback synchronously. Other tests can play
++// concurrently without writing into its recording or keeping the ring alive.
++#[cfg(test)]
++thread_local! {
++    static TEST_RING: std::cell::OnceCell<Mutex<Ring>> = const { std::cell::OnceCell::new() };
++}
++
++#[cfg(test)]
++pub(super) fn test_recording() -> impl Fn(u64) -> Vec<u8> {
++    let name = crate::shm::name("test.mute");
++    let ring = Ring::create(&name, 2, 128).unwrap();
++    TEST_RING.with(|cell| assert!(cell.set(Mutex::new(ring)).is_ok()));
++    move |sequence| {
++        let data = crate::shm::read(&name).unwrap();
++        assert_eq!(&data[32..40], &sequence.to_le_bytes());
++        let slot = &data[HEADER + (sequence as usize % 2) * 128..];
++        assert_eq!(&slot[..8], &sequence.to_le_bytes());
++        let frames = u32::from_le_bytes(slot[24..28].try_into().unwrap()) as usize;
++        let channels = u16::from_le_bytes(slot[20..22].try_into().unwrap()) as usize;
++        slot[SLOT_HEADER..SLOT_HEADER + frames * channels * 2].to_vec()
++    }
++}

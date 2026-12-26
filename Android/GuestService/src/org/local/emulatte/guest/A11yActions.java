@@ -43,7 +43,12 @@ final class A11yActions {
      * False for text with a bullet in it on its way into a password field. The Mac only ever saw
      * bullets there, so a Mac app that edits what it read would replace the password with them.
      */
-    static boolean canWrite(String text, boolean secret) {
+    static boolean canWrite(String text, boolean secret, CharSequence current) {
+        // A queued edit may race an appending writer. Never replace a value we could not send.
+        if (current != null && (current.length() > A11yTree.MAX_STRING_BYTES
+                || A11yTree.prefix(current.toString()).length() != current.length())) {
+            return false;
+        }
         return !secret || text.indexOf('\u2022') < 0;
     }
 
@@ -54,6 +59,21 @@ final class A11yActions {
             step = Math.max(1, Math.round(step));
         }
         return Math.min(max, Math.max(min, current + (up ? step : -step)));
+    }
+
+    /** Match against the refreshed paragraph without letting an edit redirect an old action. */
+    static boolean clickLink(A11yNode shown, A11yNode current, long id) {
+        if (id < 1 || id > shown.offeredLinks || id > current.links.size()
+                || shown.isSecret() || current.isSecret() || !current.enabled || !current.visible
+                || !shown.text.equals(current.text)) {
+            return false;
+        }
+        A11yNode.InlineLink old = shown.links.get((int) id - 1);
+        A11yNode.InlineLink fresh = current.links.get((int) id - 1);
+        if (old.start() != fresh.start() || old.end() != fresh.end()) {
+            return false;
+        }
+        return fresh.click().getAsBoolean();
     }
 
     /** Android's standard actions have IDs below 0x02000000. All others are custom. */

@@ -55,6 +55,7 @@ let package = Package(
     .testTarget(name: "LauncherTests", dependencies: ["AppLaunchers"]),
     .testTarget(name: "LifecycleTests", dependencies: ["Lifecycle"]),
     .testTarget(name: "WindowTests", dependencies: ["PlayerWindows"]),
+    .testTarget(name: "PlayerAlertTests", dependencies: ["Emulatte", "PlayerCore"]),
     .testTarget(name: "PlayerInputTests", dependencies: ["PlayerInput", "EngineClient"]),
     .testTarget(
       name: "AccessibilityTests", dependencies: ["AccessibilityBridge", "PlayerCore"]),

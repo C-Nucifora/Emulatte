@@ -8,6 +8,9 @@ public struct DiagnosticsBundle: Sendable {
   public static let logBytes = 512 * 1024
   public static let requestTimeout: Duration = .seconds(1)
   static let androidLogTimeout: Duration = .seconds(60)
+  public static let releaseNotice = """
+    When available, the zip lists the current and pending Android versions, release IDs and sequence numbers, build fingerprints, signing key hashes, security patch dates and rollback indexes. It also records the last release you or Emulatte went back from and when.
+    """
   public static let androidLogNotice = """
     The zip skips the continuous logs in the instance folder (logcat.log and logcat.1.log) because they can contain private app data. It includes up to five minutes of Android logs only if you tick the box and approve Android's prompt. Android remembers your answer for one minute.
     """
@@ -30,6 +33,14 @@ public struct DiagnosticsBundle: Sendable {
 
   public private(set) var androidLog: Data?
   private var requestedAndroidLog = false
+  private var androidLogError: GuestError?
+
+  public var androidLogUnavailable: String {
+    let reason = androidLogError?.errorDescription
+      ?? "Check that Android is running and unlocked, and allow access if asked. Older images cannot share logs."
+    return reason + " You can still save the other diagnostics."
+  }
+
   public var includeApps = false
   public var includeCrashes = false
   public var displays: [Display] = []
@@ -59,12 +70,23 @@ public struct DiagnosticsBundle: Sendable {
     var bundle = self
     bundle.requestedAndroidLog = true
     bundle.androidLog = nil
+    bundle.androidLogError = nil
     guard let runtime else { return bundle }
     let files = GuestFiles(socketPath: GuestClient(runtime: runtime).socketPath)
-    let text: String? = await sample(timeout: Self.androidLogTimeout) { output in
-      if let text = try? await files.diagnosticLog() { output.yield(text) }
+    let reply: Result<String, GuestError>? = await sample(timeout: Self.androidLogTimeout) { output in
+      do {
+        let text = try await files.diagnosticLog()
+        output.yield(.success(text))
+      } catch GuestError.logCooldown {
+        output.yield(.failure(.logCooldown))
+      } catch {
+        // Other failures use the general advice. Never display arbitrary guest text.
+      }
     }
-    if let text {
+    switch reply {
+    case .failure(let error): bundle.androidLogError = error
+    case nil: break
+    case .success(let text):
       let safe = Self.redact(text, includeApps: includeApps, excludePaths: true, android: true)
       let bytes = Self.completeLines(Data(safe.utf8), limit: Self.logBytes)
       if !bytes.isEmpty { bundle.androidLog = bytes }
@@ -133,7 +155,8 @@ public struct DiagnosticsBundle: Sendable {
     let maximumCrashBytes = DiagnosticsBundle.crashBytes
     var files: [String: Int] = [:]
     var omitted = [
-      "Images, disks and Android user data stay private. The zip includes Android release metadata and rollback history when available.",
+      "Images, disks and Android user data stay private.",
+      DiagnosticsBundle.releaseNotice,
       "Clipboard, notifications and shared folders are private.",
       "Emulatte does not keep a log of the Mac app.",
       DiagnosticsBundle.androidLogNotice,
@@ -174,7 +197,8 @@ public struct DiagnosticsBundle: Sendable {
       attachedDisplays: control?.displays, diskFull: control?.diskFull)
     try write("session.json", encoder.encode(state))
     try write("host.json", encoder.encode(hostInfo()))
-    try write("runtime.json", encoder.encode(configuration()))
+    let record = instanceRecord()
+    try write("runtime.json", encoder.encode(configuration(record)))
     try write("engine.json", encoder.encode(engine))
     if let stats = await counters {
       try write("stats.json", encoder.encode(stats))
@@ -182,7 +206,9 @@ public struct DiagnosticsBundle: Sendable {
       manifest.omitted.append("Engine counters unavailable.")
     }
 
-    if let release = releaseNotes() {
+    if let record {
+      let release = ReleaseNotes(
+        release: record.release, waiting: record.waiting, wentBack: record.wentBack)
       encoder.dateEncodingStrategy = .iso8601
       try write("release.json", encoder.encode(release))
     } else {
@@ -428,12 +454,13 @@ extension DiagnosticsBundle {
     let cpus: Int
     let memoryMiB: Int
     let dataSizeGiB: Int
+    let returnFreeSpace: Bool?
     let displayWidth: Int
     let displayHeight: Int
     let refreshRate: Int
   }
 
-  private func configuration() -> Configuration {
+  private func configuration(_ record: InstanceRecord?) -> Configuration {
     Configuration(
       mode: settings.mode.rawValue,
       executable: settings.engine(with: bundled).map {
@@ -444,6 +471,7 @@ extension DiagnosticsBundle {
       renderer: settings.rendererFolder(with: bundled).map { _ in "<renderer>" },
       runtime: runtime.map { _ in "<runtime>" },
       cpus: settings.cpus, memoryMiB: settings.memoryMiB, dataSizeGiB: settings.dataSizeGiB,
+      returnFreeSpace: record?.setting("features", as: InstanceFeatures.self)?.returnFreeSpace,
       displayWidth: settings.displayWidth, displayHeight: settings.displayHeight,
       refreshRate: settings.refreshRate)
   }
@@ -550,12 +578,12 @@ extension DiagnosticsBundle {
     let wentBack: InstanceRecord.WentBack?
   }
 
-  private func releaseNotes() -> ReleaseNotes? {
+  private func instanceRecord() -> InstanceRecord? {
     guard settings.mode == .managed, let instance,
       let data = Self.read(instance.appending(path: InstanceRecord.fileName))?.data,
       let record = InstanceRecord.decode(data), record.id == settings.selection?.id
     else { return nil }
-    return ReleaseNotes(release: record.release, waiting: record.waiting, wentBack: record.wentBack)
+    return record
   }
 }
 

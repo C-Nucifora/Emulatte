@@ -142,6 +142,10 @@ def signers(fs, keys):
             plan[path.name] = (None, key)
             members += [(f"{rel}!{p.relative_to(out)}", p) for p in sorted(out.rglob("*.apk"))]
         for label, file in members:
+            if file.suffix == ".apk":
+                package = check_output(["aapt2", "dump", "packagename", file], text=True).strip()
+                if package == "org.local.emulatte.lab":
+                    raise ValueError(f"{label} contains the standalone lab fixture")
             signer = packages.certificate(file)
             if signer not in ours:
                 raise ValueError(f"{label} is signed by {signer}, which is not ours")
@@ -214,15 +218,22 @@ def check_lab_features(fs, apex, *, lab_log_stream=False):
             if package == "org.local.emulatte.transitions":
                 raise ValueError(f"lab transition fixture in release image: {apk}")
 
-    check_vdm_permissions(fs)
+    apk = fs / "system_ext/priv-app" / packages.GUEST / f"{packages.GUEST}.apk"
+    with ZipFile(apk) as guest:
+        for entry in guest.infolist():
+            if entry.filename.endswith(".dex") and b"Lorg/local/emulatte/guest/SwipeLock;" in guest.read(entry):
+                raise ValueError(f"{apk} contains the lab-only SwipeLock helper in {entry.filename}")
+
+    check_vdm_permissions(fs, apk)
 
 
-def check_vdm_permissions(fs):
+def check_vdm_permissions(fs, apk):
     """Look for the lab grants even if the image does not advertise vdm."""
     supplement = Path(__file__).resolve().parents[2] / "GuestService/vdm/AndroidManifest.xml"
     denied = {item.attrib["{http://schemas.android.com/apk/res/android}name"]
               for item in ET.parse(supplement).findall("uses-permission")}
-    apk = fs / "system_ext/priv-app" / packages.GUEST / f"{packages.GUEST}.apk"
+    # Keep capture forbidden even if it moves out of the development supplement.
+    denied.add("android.permission.CAPTURE_VIDEO_OUTPUT")
     report = check_output(["aapt2", "dump", "badging", apk], text=True)
     requested = set(re.findall(r"uses-permission(?:-sdk-\d+)?: name='([^']+)'", report))
     if not requested:

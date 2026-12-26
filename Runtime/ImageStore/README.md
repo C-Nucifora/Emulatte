@@ -44,9 +44,9 @@ install. It checks the stored manifest against the pinned keys each time. A
 damaged or edited record, or one signed by a key the app no longer has, throws
 `untrustedRecord`. Installing repairs it and keeps the image files that still
 match. Until then the client has no installed sequence to compare with. The app
-treats such a record as missing. An Android that already runs needs nothing from
-the store, so nothing is offered. An instance that has yet to start gets the
-ordinary download, which keeps the files that still match. The minimum sequence
+treats such a record as missing. An existing instance starts from its own disks.
+A signed manifest can still offer an update or identify a pending release.
+An instance that has yet to start may need another download. The minimum sequence
 and rollback index in the signed app still apply.
 
 The default check reads only the signed record. Before a first start the app
@@ -104,6 +104,9 @@ case .newInstance(let reason): break  // Say why Android would start empty.
 can be older than `installed()`. The app checks the
 [replacement rules](../../Tools/Release/image-package.md#updates-in-place)
 when it [decides whether to offer an update](../../Shared/PlayerCore/UpdateDecision.swift).
+It also checks the instance state, boot key, Android version and whether the
+volume can clone files. It cannot update a developer instance or one whose
+release it cannot identify.
 
 ## Files and recovery
 

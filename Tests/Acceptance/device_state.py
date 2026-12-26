@@ -347,6 +347,7 @@ class StateChecks:
             "app.stop": dict(package=test), "uninstall": dict(package=test),
             "clipboard.set": dict(text="locked"), "clipboard.get": {},
             "file.import": dict(name=self.token, size=0), "file.export": {}, "diagnostics.log": {},
+            "capture.frames": dict(display=display, uniqueID="locked-test", durationMs=1000),
             "obb.list": dict(package=package),
             "obb.import": dict(package=package, name=name, size=0),
             "obb.remove": dict(package=package, name=name), "folder.attach": dict(root=ROOT),
@@ -393,6 +394,7 @@ class StateChecks:
             "notifications.watch": lambda: self.notifications(True), "text.attach": lambda: self.text(True),
             "clipboard.watch": clipboard, "host.state": self.following, "location.set": self.location,
             "clock.set": self.clock,
+            "capture.stop": lambda: self.call("capture.stop", display=display, session=self.token),
         }.items():
             self.check("locked." + op, group, "available without personal events", available, fn)
 

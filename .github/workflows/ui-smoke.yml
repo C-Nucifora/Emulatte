@@ -2,9 +2,12 @@ name: UI smoke
 
 on:
   push:
+    # Hosted Macs take about five jobs at a time. Author branches start this
+    # run by hand on their final tip: gh workflow run "UI smoke" --ref <branch>
     branches:
       - main
-      - 'work/**'
+      - 'work/train-*'
+      - 'work/batch-*'
     paths: &ui-smoke-paths
       - 'macOS/**'
       - 'Runtime/**'

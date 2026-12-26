@@ -1,0 +1,120 @@
+import Foundation
+import Testing
+
+@testable import PlayerWindows
+
+// On Linux, concurrent UserDefaults suites can return nil just after a write,
+// even when each case uses a different suite name.
+@Suite("Launcher window persistence", .serialized)
+struct WindowPlacementStoreTests {
+  private let app = "local.emulatte.plum/local.emulatte.plum.DisplayActivity"
+  private let screen = WindowScreen(
+    id: "main", visible: CGRect(x: 0, y: 0, width: 1080, height: 674))
+
+  @Test(arguments: [true, false])
+  func alwaysOnTopSurvivesTheSnapshotAndDefaultsFallback(_ enabled: Bool) async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let bundle = "org.launcher.plum"
+    func launcher() -> WindowPlacementStore {
+      WindowPlacementStore(appID: app, bundleID: bundle, support: folder, defaults: defaults)
+    }
+
+    let file = WindowStateKeys.placementFile(for: bundle, in: folder)
+    let first = launcher()
+    #expect(first.load() == nil)
+    let frame = CGRect(x: 490, y: 117, width: 399, height: 487)
+    let original = WindowPlacement(frame: frame, screen: screen, lockedAspect: nil)
+    #expect(!original.alwaysOnTop)
+    // A snapshot written before the launcher offered Always on Top.
+    let old = """
+      {"frame":[[490,117],[399,487]],"screen":{"id":"main","visible":[[0,0],[1080,674]]}}
+      """
+    try Data(old.utf8).write(to: file)
+    #expect(first.load() == original)
+
+    let changed = WindowPlacement(
+      frame: frame, screen: screen, lockedAspect: nil, alwaysOnTop: enabled)
+    first.save(changed)
+    await first.finish().value
+    let snapshot = try Data(contentsOf: file)
+    #expect(try JSONDecoder().decode(WindowPlacement.self, from: snapshot) == changed)
+    try FileManager.default.removeItem(at: file)
+    #expect(launcher().load() == changed)
+  }
+
+  @Test func removingAPlacementTrashesOnlyItsSnapshotAndClearsBothFallbacks() throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let file = WindowStateKeys.placementFile(for: suite, in: folder)
+    let other = WindowStateKeys.placementFile(for: "other", in: folder)
+    let trash = folder.appending(path: "Trash")
+    try Data("mine".utf8).write(to: file)
+    try Data("other".utf8).write(to: other)
+    let current = WindowStateKeys.placement(for: app)
+    let legacy = "NSWindow Frame " + WindowStateKeys.legacyFrame(for: suite)
+    defaults.set("frame", forKey: current)
+    defaults.set("frame", forKey: legacy)
+    defaults.set(true, forKey: WindowStateKeys.usesGameControls)
+    try WindowPlacementStore.forget(appID: app, bundleID: suite, support: folder, defaults: defaults) {
+      try FileManager.default.moveItem(at: $0, to: trash)
+    }
+    #expect(try Data(contentsOf: trash) == Data("mine".utf8))
+    #expect(try Data(contentsOf: other) == Data("other".utf8))
+    #expect(defaults.object(forKey: current) == nil && defaults.object(forKey: legacy) == nil)
+    #expect(defaults.bool(forKey: WindowStateKeys.usesGameControls))
+  }
+
+  @Test func nextLauncherSeesFinalFrameEvenWithStaleOrMissingDefaults() async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    func launcher(_ bundle: String = "org.launcher.plum") -> WindowPlacementStore {
+      WindowPlacementStore(appID: app, bundleID: bundle, support: folder, defaults: defaults)
+    }
+
+    let first = WindowPlacement(
+      frame: CGRect(x: 388, y: 21, width: 303, height: 567), screen: screen, lockedAspect: nil)
+    let resized = WindowPlacement(
+      frame: CGRect(x: 490, y: 117, width: 399, height: 487), screen: screen,
+      lockedAspect: CGSize(width: 399, height: 459), interfaceSize: .larger)
+    let key = WindowStateKeys.placement(for: app)
+    let old = try JSONEncoder().encode(first)
+    defaults.set(old, forKey: key)
+    let original = launcher()
+    #expect(original.load() == first)
+    original.save(first)
+    original.save(resized)
+    await original.finish().value
+
+    let file = WindowStateKeys.placementFile(for: "org.launcher.plum", in: folder)
+    let snapshot = try Data(contentsOf: file)
+    #expect(try JSONDecoder().decode(WindowPlacement.self, from: snapshot) == resized)
+
+    defaults.set(old, forKey: key)
+    #expect(launcher().load() == resized)
+    defaults.removeObject(forKey: key)
+    #expect(launcher("org.launcher.lime").load() == nil)
+    let saved = try #require(launcher().load())
+    #expect(saved == resized)
+    let frame = try #require(saved.restoredFrame(screens: [screen], main: screen, titleHeight: 28))
+    let mode = DisplayMode(
+      points: CGSize(width: frame.width, height: frame.height - 28), scale: 1, rate: 60)
+    #expect(mode.width == 399 && mode.height == 459)
+
+    try Data("incomplete".utf8).write(to: file)
+    defaults.set(old, forKey: key)
+    #expect(launcher().load() == first)
+  }
+}

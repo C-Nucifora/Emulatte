@@ -1,0 +1,459 @@
+"""Drive the automatic fixture runner over simulator sockets with synthetic Android callbacks."""
+
+from contextlib import contextmanager, ExitStack, nullcontext, redirect_stdout
+import io
+import json
+from pathlib import Path
+import shlex
+import socket
+import tempfile
+import unittest
+import uuid
+from unittest.mock import Mock, patch
+from urllib.request import build_opener, ProxyHandler
+
+import lab
+import lab_cases
+import lab_install
+import lab_sharing
+import lab_tree
+from sim import Simulator, Service
+
+
+class CasesTest(unittest.TestCase):
+    def setUp(self):
+        stack = self.stack = ExitStack()
+        self.addCleanup(stack.close)
+        self.root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        self.sim = stack.enter_context(Simulator(self.root, primary=True))
+        self.kind = "blank"
+        self.trace = []
+        self.props = {"ro.debuggable": "1", "ro.build.type": "userdebug",
+                      "ro.build.fingerprint": "lab", "log.tag.EmulatteLab": "INFO"}
+        self.props[lab_tree.LABEL_MODE] = "INFO"
+        self.start = 1
+        self.original = self.sim.operation
+        self.status = "ready"
+        self.picker = False
+        self.swipe = False
+        self.swipe_disabled = True
+        self.other_service = False
+        self.commands = []
+        self.invocations = []
+        for module in ("lab", "lab_cases", "lab_pin", "lab_sharing", "lab_timing", "lab_tree", "lab_watch"):
+            stack.enter_context(patch(module + ".adb", self.adb))
+        for module in ("lab_cases", "lab_timing"):
+            stack.enter_context(patch(module + ".time"))
+        stack.enter_context(patch.object(self.sim, "operation", self.operation))
+        stack.enter_context(patch.object(self.sim, "tree", self.tree))
+
+    def run_cases(self, *args):
+        output = io.StringIO()
+        with redirect_stdout(output):
+            lab.main(["--runtime", str(self.root), "--adb", "test", "cases",
+                      *args, "--allow-accessibility", "--allow-notifications", "--allow-temporary-pin"])
+        return [json.loads(line) for line in output.getvalue().splitlines()]
+
+    def tree(self, peer):
+        if self.sim.locked:
+            peer.reply(dict(event="locked"))
+            return
+        nodes = []
+
+        def add(role, label, **fields):
+            idx = len(nodes) + 2
+            nodes.append(dict(id=idx, role=role, bounds=[0, idx, 200, idx + 1], children=[],
+                              label=label, **fields))
+
+        if peer.display == 0:
+            add("button", "lab.bin" if self.picker else "Worker", actions=["click"])
+        elif self.kind in ("blank", "large"):
+            add("text", "Lab ready")
+        elif self.kind == "tree":
+            add("heading", "", value="Address", heading=True, paneTitle="Checkout",
+                containerTitle="Contact details")
+            add("text", "", value="Postal code")
+            add("textField", "Postal code", value="123", labeledBy=3, error="Too short",
+                help="Too short. Enter four digits")
+            mode = self.props[lab_tree.LABEL_MODE]
+            if mode == "without":
+                nodes[-1].pop("labeledBy")
+                nodes[-1].pop("label")
+            if mode in ("with", "without") and peer.sequence == 0:
+                ns = 13000 if mode == "with" else 12000
+                self.trace.append(f"{peer.display} {mode}Labels {ns}")
+            add("textField", "", password=True, value="••••")
+            add("text", "", value="📖 Read help or terms",
+                actions=[dict(id=1, label="terms"), dict(id=2, label="help")],
+                links=[dict(start=16, end=21, action=1), dict(start=8, end=12, action=2)])
+            add("text", "", value=self.status)
+            add("text", "", value="x" * 4096, truncated=True)
+            add("switch", "Alerts", roleDescription="Changer")
+            add("tab", "Delivery", roleDescription="Onglet")
+        elif self.kind.endswith("-list"):
+            add("text", f"Lab rows {self.start}")
+            add("button", "Next rows", actions=["click"])
+            for _ in range(5):
+                add("textField", "", password=True)
+        else:
+            add("text", f"Lab {self.kind} {self.number}")
+            add("textField", "", password=True)
+            add("button", "Hide" if self.revealed else "Reveal", actions=["click"])
+            add("textField", "email")
+            if self.signup:
+                add("textField", "name")
+            add("button", "Continue")
+        for n in nodes:
+            n["focused"] = n["id"] == self.focus
+        root = dict(id=1, role="window", bounds=[0, 0, 720, 1280], children=[n["id"] for n in nodes])
+        peer.sequence += 1
+        focus = self.focus if any(n["focused"] for n in nodes) else None
+        peer.reply(dict(event="snapshot", seq=peer.sequence, roots=[1], focus=focus,
+                        truncated=False, nodes=[root, *nodes]))
+
+    def operation(self, op, request):
+        if op != "a11y.action" or self.sim.locked or request["node"] == 0:
+            return self.original(op, request)
+        if request["display"] == 0:
+            self.status = "open"
+        elif self.kind == "tree":
+            if request["node"] == 6 and request["action"] == {"id": 1}:
+                self.status = "Opened terms"
+        elif request["action"] == "focus":
+            self.focus = request["node"]
+            self.trace.append(f"{request['display']} focus {len(self.trace)}")
+            if self.focus != 6:
+                self.trace.append(f"{request['display']} start {len(self.trace)}")
+        elif self.kind.endswith("-list"):
+            self.start += 5
+            self.trace.append(f"{request['display']} marks {self.start + 4}")
+        else:
+            self.revealed = not self.revealed
+        self.sim.refresh_trees()
+        return {}
+
+    def adb(self, args, command, *parts):
+        self.invocations.append(["adb", "-s", args.adb, command, *parts])
+        self.commands.append(parts)
+        if parts[:2] == ("settings", "get"):
+            if self.other_service:
+                return "example/.Other"
+            return lab_sharing.BRIDGE if self.sim.watchers.get("a11y.connect") else "null"
+        if parts[:2] == ("settings", "delete"):
+            with self.sim.lock:
+                self.sim.accessibility_revision = str(uuid.uuid4())
+                self.sim.faults.add("revoked")
+                self.sim.emit("a11y.connect", event="revoked")
+                self.sim.watchers["a11y.connect"].clear()
+            return "Deleted 1 rows"
+        if parts[:2] == ("wm", "dismiss-keyguard"):
+            self.swipe = self.sim.locked = False
+            return ""
+        if parts[0].startswith("CLASSPATH="):
+            if parts[-1] == "show":
+                self.swipe = True
+                self.sim.locked = not self.swipe_disabled
+            return "swipe" if self.swipe else "hidden"
+        if parts[:2] == ("am", "get-current-user"):
+            return "0"
+        if parts[:2] == ("locksettings", "verify"):
+            return "Lock credential verified successfully"
+        if parts[:2] == ("setprop", lab_tree.LABEL_MODE):
+            self.props[lab_tree.LABEL_MODE] = parts[2]
+            return ""
+        if parts[0] == "getprop":
+            return self.props[parts[1]]
+        if parts[:2] == ("pm", "path"):
+            return "package:/data/app/fixture/base.apk"
+        if parts[:2] == ("am", "start"):
+            if "case" in parts:
+                self.kind = parts[parts.index("case") + 1]
+                self.revealed = parts[parts.index("revealed") + 1] == "true"
+                self.signup = parts[parts.index("signup") + 1] == "true"
+                self.number = int(parts[parts.index("form") + 1])
+                self.focus = 3 if self.kind not in ("blank", "large") else None
+                self.start = 1
+                if self.kind == "blank":
+                    self.trace = [f"{args.display} marks 0"]
+                self.sim.refresh_trees()
+            return "Status: ok"
+        if parts[0] == "dumpsys":
+            return "mInputStarted=true\nmInputEditorInfo:\n  inputType=0x81"
+        if parts[0] == "-d":
+            return "\n".join(self.trace)
+        if parts[:2] == ("input", "keyevent"):
+            self.sim.locked = parts[-1] == "KEYCODE_SLEEP"
+        if parts[:2] == ("am", "broadcast"):
+            op = parts[parts.index("op") + 1]
+            if op == "post":
+                n = int(parts[-1])
+                if not self.sim.locked:
+                    self.sim.emit("notifications.watch", event="posted", id=str(n),
+                                  package=lab_cases.PACKAGE, text=f"Synthetic notification {n}")
+                    peer, = self.sim.watchers["notifications.watch"]
+                    peer.posts[str(n)] = False
+            if op == "pick":
+                self.picker = True
+                self.sim.refresh_trees()
+            if op == "write":
+                self.status = "written"
+            if op == "retry":
+                self.status = "blocked"
+            return f'Broadcast completed: result=0, data="{self.status}"'
+        return ""
+
+    def preview(self, *options):
+        output = io.StringIO()
+        with patch("lab.connect", side_effect=AssertionError), \
+                patch("subprocess.Popen", side_effect=AssertionError), redirect_stdout(output):
+            lab.main(["--adb", "test", "cases", *options, "--dry-run"])
+        self.assertFalse(self.invocations)
+        return output.getvalue()
+
+    def test_preview_needs_no_device_and_includes_pin_cleanup(self):
+        preview = self.preview()
+        for case in lab_cases.CASES:
+            self.assertIn("# Case " + case, preview)
+        for text in ("reverse --remove", "shell -T", "locksettings set-pin", "trap cleanup",
+                     "locksettings clear", "wm dismiss-keyguard", "disallow_listener"):
+            self.assertIn(text, preview)
+        self.assertNotIn("locksettings set-pin", self.preview("fields"))
+        setup = Path(__file__).resolve().parents[1] / "Lab/install.md"
+        instructions = setup.read_text().split("All seven cases")[0].replace('"$SERIAL"', "test")
+        for row in preview.splitlines():
+            if row.startswith("# adb ") and " getprop ro." not in row:
+                self.assertIn(row[2:], instructions)
+
+    def test_preview_matches_simulated_commands(self):
+        for case in ("fields", "nested", "timing", "forms", "lists"):
+            self.invocations.clear()
+            plan = self.preview(case)
+            self.run_cases(case)
+            panel = next(cmd[cmd.index("--display") + 1] for cmd in self.invocations
+                         if "--display" in cmd)
+            plan = plan.replace("<panel>", panel).replace("<previous>", "INFO")
+            self.assertEqual([shlex.split(row) for row in plan.splitlines()
+                              if row.startswith("adb ")], self.invocations)
+
+    def test_fields_nested_reconnect_and_typing(self):
+        for case in ("fields", "nested", "timing"):
+            rows = self.run_cases(case)
+            self.assertIn(dict(case=case, event="complete"),
+                          [dict(case=r.get("case"), event=r.get("event")) for r in rows])
+            self.assertFalse(self.sim.screens)
+            self.assertIn(("setprop", "log.tag.EmulatteLab", "INFO"), self.commands)
+            if case == "timing":
+                self.assertEqual(sum(r.get("event") == "move" for r in rows), 50)
+            if case == "nested":
+                self.assertTrue(any(r.get("event") == "reconnect" for r in rows))
+
+    def test_revealed_matrix_and_missing_browser_are_reported_separately(self):
+        with patch.object(lab_cases, "browser_page", return_value=nullcontext((None, None, None))):
+            rows = self.run_cases("revealed")
+        observed = [(r["fixture"], r["animated"]) for r in rows if r.get("event") == "initial"]
+        self.assertEqual(observed, [(kind, animated) for kind in ("native", "compose", "web")
+                                    for animated in (False, True)])
+        self.assertEqual([r["fixture"] for r in rows if r.get("event") == "unavailable"], ["browser"])
+
+    def test_fifty_forms_and_both_thousand_entry_lists(self):
+        rows = self.run_cases("forms")
+        self.assertEqual([r["fields"] for r in rows if r.get("event") == "forms"], [75, 75])
+        rows = self.run_cases("lists")
+        self.assertEqual([r["new"] for r in rows if r.get("event") == "marks"], [0, 1000] * 2)
+
+    def test_android_switch_revokes_until_explicit_approval(self):
+        self.assertIn("settings delete secure enabled_accessibility_services", self.preview("service-off"))
+        rows = self.run_cases("service-off")
+        result, = [r for r in rows if r.get("event") == "service-off"]
+        self.assertFalse(result["enabled"])
+        self.assertTrue(result["revoked"] and result["stale_refused"])
+        with self.assertRaisesRegex(ValueError, "Sharing was revoked"):
+            self.run_cases("fields")
+
+    def test_android_switch_never_removes_another_service(self):
+        self.other_service = True
+        with self.assertRaisesRegex(ValueError, "Start with no Android"):
+            self.run_cases("service-off")
+        self.assertFalse(any(parts[:2] == ("settings", "delete") for parts in self.commands))
+
+    def test_swipe_reports_the_stock_exception_and_the_swipe_policy(self):
+        self.assertIn("SwipeLock show", self.preview("swipe"))
+        for self.swipe_disabled, expected in ((True, "allowed"), (False, "paused")):
+            rows = self.run_cases("swipe")
+            self.assertEqual([r["sharing"] for r in rows if r.get("event") == "swipe"], [expected])
+            self.assertFalse(self.swipe or self.sim.locked)
+
+    def test_swipe_dismisses_on_failure(self):
+        with patch("lab_sharing.watch", side_effect=ValueError("lost watch")):
+            with self.assertRaisesRegex(ValueError, "lost watch"):
+                self.run_cases("swipe")
+        self.assertFalse(self.swipe or self.sim.locked)
+
+    def test_tree_checks_every_detail_and_activates_the_matching_action(self):
+        self.assertIn("French Compose roles", self.preview("tree"))
+        rows = self.run_cases("tree")
+        report, = [r for r in rows if r.get("event") == "tree"]
+        self.assertEqual(report["links"], 2)
+        self.assertEqual(self.sim.operations.count("a11y.connect"), 1)
+        self.assertEqual(self.sim.operations.count("a11y.watch"), 3)
+        self.assertEqual(report["snapshot_with_labels_ns"], 13000)
+        self.assertEqual(report["snapshot_without_labels_ns"], 12000)
+        self.assertEqual(self.props[lab_tree.LABEL_MODE], "INFO")
+        self.assertTrue(report["activated"] and report["masked"])
+        self.assertNotIn("Postal code", json.dumps(rows))
+
+    def test_tree_rejects_missing_timing_and_restores_the_mode(self):
+        with patch.object(lab_tree, "since", return_value=[]):
+            with self.assertRaisesRegex(ValueError, "fresh guest snapshot timing"):
+                self.run_cases("tree")
+        self.assertEqual(self.props[lab_tree.LABEL_MODE], "INFO")
+
+    def test_tree_rejects_wrong_ranges_and_password_details(self):
+        original = lab_tree.check_tree
+        for node, changes, message in (
+                (10, {"roleDescription": "Tab"}, "roleDescription"),
+                (4, {"labeledBy": 42}, "labeledBy"),
+                (6, {"links": []}, "inline links"),
+                (5, {"error": "private"}, "Password metadata")):
+            def corrupt(nodes):
+                nodes[node].update(changes)
+                return original(nodes)
+
+            with self.subTest(message=message), patch.object(lab_tree, "check_tree", corrupt):
+                with self.assertRaisesRegex(ValueError, message):
+                    self.run_cases("tree")
+
+    def test_install_waits_for_confirmation_and_abandons_before_pin_cleanup(self):
+        self.assertIn("dumpsys package installs", self.preview("install-locked"))
+        apk = self.root / "EmulatteProbe.apk"
+        apk.write_bytes(b"probe")
+        original = lab.Guest.request
+        active = prompt = installed = False
+
+        @contextmanager
+        def pin(args):
+            try:
+                yield
+            finally:
+                self.assertFalse(active or prompt or installed)
+                self.sim.locked = False
+
+        @contextmanager
+        def request(guest, op, **fields):
+            nonlocal active, prompt, installed
+            if op != "install":
+                with original(guest, op, **fields) as pair:
+                    yield pair
+                return
+            self.assertTrue(self.sim.locked)
+            self.assertEqual(fields, dict(package=lab_install.PROBE, parts=[dict(name="base.apk", size=5)]))
+            active = prompt = True
+            installed = broken
+            host, peer = socket.socketpair()
+            try:
+                with host, peer, host.makefile("rb") as stream:
+                    yield host, stream
+                    self.assertEqual(peer.recv(5), b"probe")
+            finally:
+                self.assertTrue(self.sim.locked)
+                active = False
+
+        def shell(args, command, *parts):
+            nonlocal prompt, installed
+            if parts[:3] == ("pm", "list", "packages"):
+                return "package:" + lab_cases.PACKAGE + ("\npackage:" + lab_install.PROBE if installed else "")
+            if parts == ("dumpsys", "package", "installs"):
+                session = "appPackageName=" + lab_install.PROBE if active else ""
+                return f"Active install sessions:\n{session}\nFinalized install sessions:"
+            if parts == ("dumpsys", "activity", "activities"):
+                return "Display #0\n  " + ("* Hist #0: com.android.packageinstaller/.Install" if prompt else "home")
+            if parts == ("input", "keyevent", "KEYCODE_WAKEUP") and self.sim.locked:
+                return ""
+            if parts[:2] == ("am", "force-stop") and parts[-1] == lab_install.INSTALLER:
+                prompt = False
+                return ""
+            if parts == ("pm", "uninstall", lab_install.PROBE):
+                installed = False
+                return "Success"
+            return self.adb(args, command, *parts)
+
+        with patch("lab_install.temporary_pin", pin), patch("lab_pin.adb", shell), \
+                patch.object(lab.Guest, "request", request):
+            broken = False
+            rows = self.run_cases("install-locked", "--probe", str(apk))
+            self.assertTrue(any(r.get("abandoned") for r in rows))
+            broken = True
+            with self.assertRaisesRegex(ValueError, "installed under the PIN"):
+                self.run_cases("install-locked", "--probe", str(apk))
+        self.assertFalse(self.sim.locked)
+
+    def test_pin_and_picker(self):
+        original = Service.stream
+
+        def file(peer, req):
+            if req["op"] != "folder.attach":
+                return original(peer, req)
+            if self.sim.watchers.get("folder.attach"):
+                return peer.reply(dict(ok=False, error="busy"))
+            self.sim.watchers["folder.attach"] = {peer}
+            peer.reply({})
+            peer.send(b'{"op":"open","id":"data","mode":"rw","v":1}')
+            handle = peer.read()["handle"]
+            peer.send(json.dumps(dict(v=1, op="write", handle=handle, size=4096)).encode())
+            peer.wfile.write(bytes(4096))
+            peer.read()
+            peer.rfile.read(1)
+
+        @contextmanager
+        def pin(args):
+            try:
+                yield
+            finally:
+                self.sim.locked = False
+
+        with patch.object(Service, "stream", file), patch("lab_pin.temporary_pin", pin), \
+                patch("builtins.input", side_effect=AssertionError):
+            rows = self.run_cases("lock")
+        self.assertIn("credential-cleared", [r.get("event") for r in rows])
+        self.assertIn("resumed", [r.get("event") for r in rows])
+        self.assertFalse(self.sim.screens)
+
+    def test_browser_onboarding_does_not_abort_remaining_cases(self):
+        loaded = Mock()
+        loaded.wait.return_value = False
+        browser = ("com.android.chrome", "http://127.0.0.1:1234/", loaded)
+        with patch.object(lab_cases, "browser_page", return_value=nullcontext(browser)):
+            rows = self.run_cases("revealed")
+        self.assertEqual([r["fixture"] for r in rows if r.get("event") == "unavailable"], ["browser"])
+        self.assertEqual([r["case"] for r in rows if r.get("event") == "complete"], ["revealed"])
+
+    def test_browser_listener_is_loopback_only_and_removes_forward(self):
+        calls = []
+
+        def adb(args, *command):
+            calls.append(command)
+            if command[:2] == ("reverse", "tcp:0"):
+                return command[2].split(":")[1]
+            return "com.android.chrome/.Main"
+
+        with patch.object(lab_cases, "adb", adb), lab_cases.browser_page(None) as (package, url, loaded):
+            self.assertEqual(package, "com.android.chrome")
+            self.assertTrue(url.startswith("http://127.0.0.1:"))
+            with build_opener(ProxyHandler({})).open(url) as response:
+                self.assertIn(b"LabOnly729", response.read())
+            self.assertTrue(loaded.wait(2))
+        self.assertEqual(calls[-1][:2], ("reverse", "--remove"))
+
+    def test_cleanup_after_failure_and_explicit_consent(self):
+        with self.assertRaisesRegex(ValueError, "allow-notifications"):
+            lab.main(["--runtime", str(self.root), "--adb", "test", "cases", "--allow-accessibility"])
+        self.assertNotIn("a11y.connect", self.sim.operations)
+        with self.assertRaisesRegex(ValueError, "allow-temporary-pin"):
+            lab.main(["--runtime", str(self.root), "--adb", "test", "cases", "lock",
+                      "--allow-accessibility", "--allow-notifications"])
+        self.assertNotIn(("input", "keyevent", "KEYCODE_WAKEUP"), self.commands)
+        with patch.object(lab_cases.Cases, "run", side_effect=ValueError("case failed")):
+            with self.assertRaisesRegex(ValueError, "case failed"):
+                self.run_cases("fields")
+        self.assertFalse(self.sim.screens)
+        self.assertIn(("setprop", "log.tag.EmulatteLab", "INFO"), self.commands)

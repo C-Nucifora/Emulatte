@@ -12,6 +12,11 @@ final class RuntimeManager: NSObject, ObservableObject {
 
   private static let pauseKey = "pauseAfterLastApp"
   static let requestWake = Notification.Name("org.local.emulatte.wake")
+  static let requestGetApps = Notification.Name("org.local.emulatte.getApps")
+  static let requestSettings = Notification.Name("org.local.emulatte.showSettings")
+  static let requestMute = Notification.Name("org.local.emulatte.mute")
+  static let requestUnmute = Notification.Name("org.local.emulatte.unmute")
+  static let speakerKey = "androidSpeakerSession"
   static let requestSystem = Notification.Name("org.local.emulatte.showSystem")
   static let wakeReady = Notification.Name("org.local.emulatte.wakeReady")
   static let startFailed = Notification.Name("org.local.emulatte.startFailed")
@@ -50,7 +55,7 @@ final class RuntimeManager: NSObject, ObservableObject {
   }
 
   // Keep unfinished edits out of defaults. Menu and Dock starts must see them too.
-  @Published var invalidNumbers: [String: String] = [:]
+  @Published var invalidNumbers: [RuntimeLabels.Field: String] = [:]
   let imageSetup = ImageSourceModel.configured()
   @Published var settings: RuntimeConfiguration {
     didSet {
@@ -66,6 +71,8 @@ final class RuntimeManager: NSObject, ObservableObject {
         phase == .stopped
       {
         updates.refresh()
+      } else if settings.executable != oldValue.executable, phase == .stopped {
+        updates.checkSoundSupport()
       }
     }
   }
@@ -86,6 +93,7 @@ final class RuntimeManager: NSObject, ObservableObject {
   @Published private(set) var record: SessionRecord?
   @Published private(set) var hasControl = false
   @Published private(set) var diskWarning: String?
+  @Published private(set) var spaceReturnNotice: String?
   /// The instance that stopped the last start. Cleared by the next one.
   @Published private(set) var damagedInstance: URL?
   /// Removing that instance is a sensible way out, as for one in the old layout.
@@ -103,6 +111,7 @@ final class RuntimeManager: NSObject, ObservableObject {
   let location = LocationFeed()
   var onStop: (() -> Void)?
   var onReady: ((SessionRecord) -> Void)?
+  var onGetApps: (() -> Void)?
   var onShowLibrary: (() -> Void)?
   var onShowSystem: (() -> Void)?
   var hasSystemWindow: (() -> Bool)?
@@ -123,8 +132,14 @@ final class RuntimeManager: NSObject, ObservableObject {
   private var frameNames = Set<String>()
   private var attachedPrimaryGeneration: UInt32?
   private var control: EngineControl?
+  @Published private(set) var output: AndroidOutput?
+  private var outputWorker: Task<Void, Never>?
+  private var readOutput = false
+  private var outputControl: EngineControl?
+  private var reportedOutputFailure = false
   private var connection: Task<Void, Never>?
   private var subscription: Task<Void, Never>?
+  private var stopReason: UpdateFlow.Stop?
   private var stopping: Task<Void, Never>?
   @Published private var pauseTarget: AndroidLifecycle.PauseTransition?
   private var pauseRequested: Bool { pauseTarget != nil }
@@ -167,7 +182,18 @@ final class RuntimeManager: NSObject, ObservableObject {
   }
   var ownsEngine: Bool { plan?.process != nil }
   var engineIdentity: EngineIdentity? { plan?.identity }
-  func engineStats() async throws -> EngineStats? { try await control?.stats() }
+  func engineStats() async throws -> EngineStats? {
+    guard let control else { return nil }
+    let stats = try await control.stats()
+    // The engine stops trying on this volume for the rest of this run.
+    if control === self.control, spaceReturnNotice == nil,
+      let message = gates.spaceReturnMessage(
+        enabled: instanceFeatures.returnFreeSpace, unsupported: stats.punchUnsupported)
+    {
+      spaceReturnNotice = message
+    }
+    return stats
+  }
   var enginePID: pid_t? {
     guard let process = plan?.process, process.isRunning else { return nil }
     return process.processIdentifier
@@ -188,10 +214,11 @@ final class RuntimeManager: NSObject, ObservableObject {
     selectHostState()
     // A quit or a crash can have left an update waiting. The engine says so.
     updates.refresh()
-    DistributedNotificationCenter.default().addObserver(
-      self, selector: #selector(wake(_:)), name: Self.requestWake, object: nil)
-    DistributedNotificationCenter.default().addObserver(
-      self, selector: #selector(wake(_:)), name: Self.requestSystem, object: nil)
+    for name in [Self.requestWake, Self.requestSystem, Self.requestSettings, Self.requestGetApps,
+                 Self.requestMute, Self.requestUnmute] {
+      DistributedNotificationCenter.default().addObserver(
+        self, selector: #selector(wake(_:)), name: name, object: nil)
+    }
     NSWorkspace.shared.notificationCenter.addObserver(
       self, selector: #selector(launcherExited(_:)),
       name: NSWorkspace.didTerminateApplicationNotification,
@@ -311,7 +338,8 @@ final class RuntimeManager: NSObject, ObservableObject {
       hasSystemWindow: hasSystemWindow?() == true, hasLibraryWindow: hasLibraryWindow?() == true,
       busy: pauseRequested || canPauseWhenIdle?() != true,
       mirrorsNotifications: mirrorsNotifications?() == true, installing: installing?(),
-      transferring: transferring?() == true, engineRunning: plan?.process?.isRunning == true)
+      transferring: transferring?() == true, engineRunning: plan?.process?.isRunning == true,
+      installingImage: imageSetup?.installing == true, downloadingFDroid: GetApps.shared.downloadID != nil)
   }
 
   func pauseIfIdle() { background.handle(.activityChanged, session: self) }
@@ -370,6 +398,19 @@ final class RuntimeManager: NSObject, ObservableObject {
     launchers[request.pid] = source
     if let expected = request.session ?? launcherSessions[request.pid], record?.id != expected {
       answer(request, success: false)
+      return
+    }
+    if held.name == Self.requestMute || held.name == Self.requestUnmute {
+      guard request.session != nil, launcherSessions[request.pid] == request.session else { return }
+      changeOutput(.mute(held.name == Self.requestMute))
+      return
+    }
+    if held.name == Self.requestGetApps {
+      onGetApps?()
+      return
+    }
+    if held.name == Self.requestSettings {
+      onShowLibrary?()
       return
     }
     if held.name == Self.requestSystem {
@@ -438,18 +479,21 @@ final class RuntimeManager: NSObject, ObservableObject {
       let result = await Task.detached(priority: .userInitiated) {
         Result { try requested.selecting(entry, source: source) }
       }.value
-      selectingInstance = false
-      guard canChangeInstance, settings == requested else { return }
-      do {
-        let chosen = try result.get()
+      switch result {
+      case .failure(let failure):
+        let usage = await InstanceStorageReader.usageForRemoval(entry, state: nil)
+        selectingInstance = false
+        guard settings == requested else { return }
+        error = InstanceText.selectionFailure(failure, usage: usage)
+      case .success(let chosen):
+        selectingInstance = false
+        guard canChangeInstance, settings == requested else { return }
         if chosen.images != nil {
           // There is a downloaded package but the engine found no disks.
           guard confirmNewInstance(), canChangeInstance, settings == requested else { return }
         }
-        invalidNumbers["New data disk"] = nil
+        invalidNumbers[.newDisk] = nil
         settings = chosen
-      } catch {
-        self.error = error.localizedDescription
       }
     }
   }
@@ -473,9 +517,8 @@ final class RuntimeManager: NSObject, ObservableObject {
     alert.messageText = "Set up Android with an empty data disk?"
     alert.informativeText =
       "Your existing Android instances keep their apps and data. To return to one, stop Android and choose it under Android instance."
-    alert.addButton(withTitle: "Cancel")
-    alert.addButton(withTitle: "Set Up Android")
-    return alert.runModal() == .alertSecondButtonReturn
+    alert.addActions(primary: "Set Up Android")
+    return alert.runModal() == .alertFirstButtonReturn
   }
 
   func start() {
@@ -489,6 +532,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     identifier = token
     started = .now
     phase = .starting
+    stopReason = nil
     error = nil
     damagedInstance = nil
     damagedInstanceIsRemovable = false
@@ -497,8 +541,10 @@ final class RuntimeManager: NSObject, ObservableObject {
     gpuHasFrame = false
     gpuStallMilliseconds = nil
     do {
-      if settings.mode == .managed, let field = invalidNumbers.keys.sorted().first {
-        throw PlayerError("Enter a positive whole number for \(field).")
+      if settings.mode == .managed,
+        let field = RuntimeLabels.Field.allCases.first(where: { invalidNumbers[$0] != nil })
+      {
+        throw PlayerError(RuntimeLabels.current.invalidNumber(field))
       }
       sessionLock = try SessionLock()
     } catch {
@@ -555,8 +601,7 @@ final class RuntimeManager: NSObject, ObservableObject {
           guard let self, self.identifier == token, !Task.isCancelled else { return }
           // Let the termination handler report the engine's exit status.
           if let process = plan.process, !process.isRunning { return }
-          self.error = error.localizedDescription
-          self.stop()
+          self.stop(.failure(error.localizedDescription))
         }
       }
     } catch {
@@ -583,17 +628,16 @@ final class RuntimeManager: NSObject, ObservableObject {
     else { return }
     // The new instance comes from this folder, not from the damaged snapshot.
     guard let images = settings.images, FileManager.default.fileExists(atPath: images.path) else {
-      error = "Choose the Android image folder first. Emulatte needs it to start fresh."
+      error = RuntimeLabels.current.missingFolder
       return
     }
     let alert = NSAlert()
     alert.alertStyle = .warning
-    alert.messageText = "Set this Android instance aside?"
+    alert.messageText = "Set \(InstanceText.name(of: folder)) aside?"
     alert.informativeText =
       "Emulatte renames its folder and starts a new Android with an empty data disk. Your apps and data stay in the renamed folder. Nothing is deleted, so both take up space."
-    alert.addButton(withTitle: "Cancel")
-    alert.addButton(withTitle: "Set Aside and Start Fresh")
-    guard alert.runModal() == .alertSecondButtonReturn, canChangeInstance,
+    alert.addActions(primary: "Set Aside and Start Fresh")
+    guard alert.runModal() == .alertFirstButtonReturn, canChangeInstance,
       damagedInstance == folder, settings.selection?.folder == folder, settings.images == images
     else { return }
     do {
@@ -605,33 +649,82 @@ final class RuntimeManager: NSObject, ObservableObject {
     }
   }
 
-  /// For an instance that this version can never open, such as one from before
-  /// the current layout. Nothing is deleted without this question.
-  func removeDamagedInstance() {
-    guard canChangeInstance, damagedInstanceIsRemovable, let folder = damagedInstance else { return }
-    let alert = NSAlert()
-    alert.alertStyle = .warning
-    alert.messageText = "Move this Android instance to the Trash?"
-    // The engine calls leftovers the old layout too, so say what is there.
-    alert.informativeText =
-      "\(InstanceStore.summary(of: folder)) This version of Emulatte can't open an Android in it. The folder stays in the Trash until you empty it, and its space is freed then. Start Android afterwards to set up a new one."
-    alert.addButton(withTitle: "Cancel")
-    alert.addButton(withTitle: "Move to Trash").hasDestructiveAction = true
-    alert.addButton(withTitle: "Show in Finder")
-    let choice = alert.runModal()
-    if choice == .alertThirdButtonReturn { NSWorkspace.shared.activateFileViewerSelecting([folder]) }
-    guard choice == .alertSecondButtonReturn, canChangeInstance, damagedInstance == folder,
-      settings.selection?.folder == folder
-    else { return }
-    do {
-      _ = try InstanceSelection.remove(folder)
-      damagedInstance = nil
-      damagedInstanceIsRemovable = false
-      error = nil
-      settings.selection = nil
-    } catch {
-      self.error = error.localizedDescription
+  var canManageInstance: Bool {
+    canChangeInstance && settings.mode == .managed && settings.selection != nil
+  }
+
+  /// A row names its own folder. Menu commands use the current selection.
+  /// Recheck either target and keep starts out until the change finishes.
+  func manageInstance(
+    row: InstanceEntry? = nil, _ change: @escaping @MainActor (InstanceEntry, String) async throws -> Void
+  ) {
+    let requested = settings
+    guard canChangeInstance, settings.mode == .managed,
+      let path = row?.id ?? settings.selection?.folder.path else { return }
+    selectingInstance = true
+    Task {
+      defer { selectingInstance = false }
+      let entries = await Task.detached(priority: .userInitiated) {
+        InstanceStore().entries()
+      }.value
+      guard settings == requested, let entry = entries.first(where: { $0.id == path }),
+        entry.canRemove, row == nil || row == entry else {
+        error = InstanceText.changedInstance
+        return
+      }
+      do {
+        try await change(entry, entry.managementName(in: entries))
+      } catch {
+        self.error = error.localizedDescription
+      }
     }
+  }
+
+  private(set) var removingInstance = false
+
+  func removeInstance(
+    _ entry: InstanceEntry, tools: InstanceTools, confirmed: InstanceState, library: LibraryModel
+  ) async throws {
+    guard phase == .stopped, selectingInstance,
+      settings.mode == .managed, imageSetup?.installing != true,
+      !updates.busy, !updates.flow.isGoingBack
+    else { return }
+    removingInstance = true
+    // Keep the Match this Mac switches from writing the old choices back.
+    let selected = entry.instance != nil && settings.selection?.id == entry.instance
+    if selected { hostState.select(nil) }
+    defer {
+      if selected { selectHostState() }
+      removingInstance = false
+      replyToQuit(true)
+    }
+    try await Task.detached(priority: .userInitiated) { try tools.remove(entry, confirmed: confirmed) }.value
+    // From here on the instance is in the Trash, even if a launcher can't move.
+    error = nil
+    // Launchers and in-memory sharing choices belong to the live path.
+    guard let id = entry.instance else { return }
+    camera.forget(id)
+    location.forget(id)
+    if settings.selection?.id == id { await selectAfterRemoval(of: id) }
+    try await library.trashLaunchers(of: entry.folder)
+  }
+
+  private func selectAfterRemoval(of id: UUID) async {
+    var setup = settings
+    setup.images = nil
+    setup.selection = nil
+    settings = setup
+    let source = imageSetup?.source
+    let next = await Task.detached(priority: .userInitiated) { [setup] in
+      for candidate in InstanceStore().entries() where candidate.instance != nil && candidate.instance != id {
+        // A download without disks still needs the person's agreement to start fresh.
+        if let chosen = try? setup.selecting(candidate, source: source), chosen.images == nil {
+          return chosen
+        }
+      }
+      return setup
+    }.value
+    if settings == setup { settings = next }
   }
 
   private func connect(_ plan: RuntimePlan, token: UUID) async throws {
@@ -657,6 +750,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     if let selection = plan.selection { instanceFeatures = InstanceFeatures.load(selection.id) }
     gates = RuntimeGates(engine: features, image: [])
     hasControl = true
+    if features.contains(OutputLevel.feature) { updateOutput(read: true) }
     // Keep any stream request that arrives before the guest service is ready.
     if plan.camera != nil, features.contains("camera-facing"), let selection = plan.selection {
       camera.connect(instance: selection.id, controlPath: plan.controlPath, camera: plan.camera)
@@ -684,6 +778,7 @@ final class RuntimeManager: NSObject, ObservableObject {
                 events = try EngineEvents(socketPath: plan.controlPath, frames: frames)
                 // A replay of the same primary layout is not a guest reboot.
                 self?.attachedPrimaryGeneration = nil
+                if features.contains(OutputLevel.feature) { self?.updateOutput(read: true) }
                 break
               } catch EngineError.cannotConnect { continue }
             }
@@ -692,8 +787,7 @@ final class RuntimeManager: NSObject, ObservableObject {
       } catch {
         guard let self, self.identifier == token, !Task.isCancelled else { return }
         if let process = plan.process, !process.isRunning || self.phase == .stopping { return }
-        self.error = error.localizedDescription
-        self.stop()
+        self.stop(.failure(error.localizedDescription))
       }
     }
     phase = .waitingForAndroid
@@ -712,6 +806,7 @@ final class RuntimeManager: NSObject, ObservableObject {
         guard identifier == token, plan.process?.isRunning != false else { return }
         try session.publish()
         record = session
+        publishMute()
         replaceLibrary(result)
         bootTime = started.duration(to: .now)
         phase = .running
@@ -739,7 +834,8 @@ final class RuntimeManager: NSObject, ObservableObject {
           guard !Task.isCancelled, record?.id == session.id else { return }
           if let image {
             instanceFeatures.image = image
-            instanceFeatures.save(selection.id)
+            do { try instanceFeatures.save(selection.id) }
+            catch { self.error = error.localizedDescription }
           }
           gates = RuntimeGates(engine: features, image: instanceFeatures.image)
           if gates.camera {
@@ -764,16 +860,103 @@ final class RuntimeManager: NSObject, ObservableObject {
     }
   }
 
+  // Launchers observe the manager's defaults. A new session never inherits
+  // a menu title from a previous session, even after a crash.
+  private func publishMute() {
+    guard let id = record?.id, let output else { return }
+    UserDefaults.standard.set([id.uuidString: output.acknowledged.muted], forKey: Self.speakerKey)
+  }
+
+  func toggleMute() {
+    if let output { changeOutput(.mute(!output.wanted.muted)) }
+  }
+
+  func changeOutput(_ change: OutputLevel.Change) {
+    guard output != nil, phase != .stopping else { return }
+    output?.select(change, for: runningInstanceID)
+    updateOutput()
+  }
+
+  private func reportSoundFailure(_ failure: Error) {
+    guard !reportedOutputFailure else { return }
+    reportedOutputFailure = true
+    error = "Couldn’t update Android sound. \(failure.localizedDescription)"
+    onShowLibrary?()
+  }
+
+  // A timeout can leave an unanswered command at the head of the reply queue.
+  // Keep sound on its own connection so we can ask again on a fresh socket.
+  private func updateOutput(read: Bool = false) {
+    guard let plan, phase != .stopping else { return }
+    if read { readOutput = true }
+    guard outputWorker == nil else { return }
+    outputWorker = Task {
+      var recovering: AndroidOutput?
+      defer { if !Task.isCancelled { outputWorker = nil } }
+      while !Task.isCancelled {
+        if readOutput {
+          readOutput = false
+          do {
+            let sound = try EngineControl(socketPath: plan.controlPath)
+            let level = try await sound.outputLevel()
+            try Task.checkCancellation()
+            outputControl = sound
+            var current = recovering ?? output ?? AndroidOutput(level)
+            current.refresh(level)
+            output = current
+            recovering = nil
+            publishMute()
+          } catch {
+            guard !Task.isCancelled else { return }
+            reportSoundFailure(error)
+            return
+          }
+        }
+        guard let sound = outputControl, let change = output?.next else { return }
+        do {
+          try await sound.changeOutput(change)
+          try Task.checkCancellation()
+          output?.finish(.accepted)
+          if case .mute = change { publishMute() }
+        } catch {
+          guard !Task.isCancelled else { return }
+          if case EngineError.rejected = error {
+            output?.finish(.refused, for: runningInstanceID)
+          } else {
+            // The engine may have applied the change. Hide stale controls
+            // until it tells us what it did. Keep later choices in order.
+            recovering = output
+            recovering?.finish(.unknown)
+            output = nil
+            outputControl = nil
+            UserDefaults.standard.removeObject(forKey: Self.speakerKey)
+            readOutput = true
+          }
+          reportSoundFailure(error)
+        }
+      }
+    }
+  }
+
+  private func saveFeatures(_ id: UUID, change: (inout InstanceFeatures) -> Void) {
+    var next = instanceFeatures
+    change(&next)
+    do {
+      try next.save(id)
+      instanceFeatures = next
+    } catch {
+      self.error = error.localizedDescription
+    }
+  }
+
   func setReturnFreeMemory(_ enabled: Bool) {
     guard gates.memoryReturn, let selection = plan?.selection else { return }
-    instanceFeatures.returnFreeMemory = enabled
-    instanceFeatures.save(selection.id)
+    saveFeatures(selection.id) { $0.returnFreeMemory = enabled }
   }
 
   func setLocalNetwork(_ allowed: Bool) {
     guard gates.localNetworkGuard, let selection = plan?.selection else { return }
-    instanceFeatures.allowLocalNetwork = allowed
-    instanceFeatures.save(selection.id)
+    saveFeatures(selection.id) { $0.allowLocalNetwork = allowed }
   }
 
   /// A guest can restart while vsock is connecting. Only repeat the
@@ -824,8 +1007,7 @@ final class RuntimeManager: NSObject, ObservableObject {
       // The first primary layout then starts the generation counter over.
       if !ownsEngine, layout.display == 0 {
         if let previous = attachedPrimaryGeneration, layout.generation <= previous, record != nil {
-          error = "The external Android guest restarted. Connect again to open its new session."
-          stop()
+          stop(.failure("The external Android guest restarted. Connect again to open its new session."))
           return
         }
         attachedPrimaryGeneration = layout.generation
@@ -852,8 +1034,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     case .other(let line) where BootMilestones(event: line) != nil:
       if let milestone = BootMilestones(event: line) { updates.milestone(milestone) }
     case .other("disk full on") where diskWarning == nil:
-      let message =
-        "Android is waiting to write to disk. Free space on the Mac volume that holds this instance."
+      let message = InstanceStorage.diskFullMessage(stopping: phase == .stopping)
       diskWarning = message
       // While Android stops, the runtime page shows this. An alert could block a quit.
       if error == nil, phase != .stopping { error = message }
@@ -983,28 +1164,27 @@ final class RuntimeManager: NSObject, ObservableObject {
     alert.alertStyle = .warning
     alert.messageText = warning.title
     alert.informativeText = warning.detail
-    alert.addButton(withTitle: warning.cancel)
-    alert.addButton(withTitle: warning.proceed).hasDestructiveAction = true
+    alert.addActions(destructive: warning.proceed, cancel: warning.cancel)
     // The request can come from the menu bar while another app is in front.
     NSApp.activate()
-    guard alert.runModal() == .alertSecondButtonReturn else { return false }
+    guard alert.runModal() == .alertFirstButtonReturn else { return false }
     // Android can end or restart under the question. A quit covers the new session too.
     return ending == .quit || identifier == token
   }
 
   /// For a quit that `confirm` has allowed.
-  func stopToQuit() { stop() }
+  func stopToQuit() { stop(.quit) }
 
   /// For every Stop, Disconnect and Cancel in the app and its menus.
   func requestStop() {
     let boot = phase == .starting || phase == .waitingForAndroid ? plan?.process : nil
     guard confirm(.stop) else { return }
-    stop(confirmedBoot: boot)
+    stop(.requested, confirmedBoot: boot)
   }
 
   /// Ends Android so that the app can go back from an update. The person has
   /// already agreed to lose what the new version wrote.
-  func endForUpdate() { stop() }
+  func endForUpdate() { stop(.goBack) }
 
   /// Shows a message about the last exit once the update flow has let it pass.
   func report(_ message: String) {
@@ -1013,8 +1193,10 @@ final class RuntimeManager: NSObject, ObservableObject {
     onShowLibrary?()
   }
 
-  private func stop(confirmedBoot: Process? = nil) {
+  private func stop(_ reason: UpdateFlow.Stop, confirmedBoot: Process? = nil) {
     guard phase != .stopped, phase != .stopping else { return }
+    stopReason = reason
+    if case .failure(let message) = reason { error = message }
     phase = .stopping
     failWaitingLaunchers()
     if diskWarning != nil, ownsEngine {
@@ -1072,11 +1254,11 @@ final class RuntimeManager: NSObject, ObservableObject {
     alert.messageText = "Force Android to stop?"
     alert.informativeText =
       "Android may still be saving data. Forcing it to stop can lose changes or damage the Android disk."
-    alert.addButton(withTitle: "Keep Waiting")
-    alert.addButton(withTitle: "Force Stop").hasDestructiveAction = true
+    alert.addActions(destructive: "Force Stop", cancel: "Keep Waiting")
     let result = alert.runModal()
     guard phase == .stopping, plan?.process === process, process.isRunning else { return }
-    if result == .alertSecondButtonReturn {
+    if result == .alertFirstButtonReturn {
+      stopReason = .requested
       stopping?.cancel()
       EngineExit.request(process)
     } else {
@@ -1093,8 +1275,16 @@ final class RuntimeManager: NSObject, ObservableObject {
   /// Leaves the event subscription running. Android can still fill the disk while it
   /// shuts down, so `finish` ends that once the engine has gone.
   private func disconnect() {
+    outputWorker?.cancel()
+    outputControl = nil
+    reportedOutputFailure = false
+    outputWorker = nil
+    readOutput = false
+    if output != nil { UserDefaults.standard.removeObject(forKey: Self.speakerKey) }
+    output = nil
     gates = RuntimeGates(engine: [], image: [])
     instanceFeatures = InstanceFeatures()
+    spaceReturnNotice = nil
     camera.disconnect()
     connection?.cancel()
     cancelClockSync()
@@ -1123,8 +1313,10 @@ final class RuntimeManager: NSObject, ObservableObject {
     // An update that waits decides what follows a failed start. See UpdateFlow.
     let ownedEngine = ownsEngine
     let updating = updates.isWaiting && ownedEngine
-    let asked = phase == .stopping || onTermination != nil
+    let stop = onTermination == nil ? stopReason : .quit
     let androidRan = record != nil || updates.milestones.contains(.start)
+    // The connection can close before the renderer reports why startup failed.
+    let rendererFailedBeforeBoot = updating && status == 75 && !androidRan
     let restart =
       status == 77 && record != nil && phase != .stopping && onTermination == nil && !updating
     if let failure = BootFailure.message(refusal, wasRunning: record != nil) {
@@ -1133,7 +1325,7 @@ final class RuntimeManager: NSObject, ObservableObject {
       if status == 79 { damagedInstance = plan?.instance }
     } else if let refused = InstanceText.refusedStart(refusal) {
       error = refused
-    } else if !restart, phase != .stopping, status != 0 || record == nil {
+    } else if !restart, phase != .stopping || rendererFailedBeforeBoot, status != 0 || record == nil {
       switch status {
       case 0:
         error = "The engine stopped before Android was ready. Check the engine logs."
@@ -1142,7 +1334,7 @@ final class RuntimeManager: NSObject, ObservableObject {
       case 75:
         error =
           settings.renderer == nil
-          ? "The GPU renderer failed. Choose Use Software next to GPU renderer to try without it."
+          ? RuntimeLabels.current.graphicsFailure
           : "The GPU renderer failed. Check the renderer folder or clear it to try software rendering."
       case 76:
         error =
@@ -1167,10 +1359,15 @@ final class RuntimeManager: NSObject, ObservableObject {
       return
     }
     // Hold the message back. The flow may go back or start again without it.
-    let usual = asked ? nil : error
+    let usual: String?
+    switch stop {
+    case .failure(let message): usual = error ?? message
+    case nil: usual = error
+    default: usual = nil
+    }
     error = nil
     finish()
-    updates.engineExited(refusal, asked: asked, androidRan: androidRan, usual: usual)
+    updates.engineExited(refusal, stop: stop, androidRan: androidRan, usual: usual)
   }
 
   private func failWaitingLaunchers() {
@@ -1279,3 +1476,12 @@ final class RuntimeManager: NSObject, ObservableObject {
     microphone.refresh()
   }
 }
+
+#if DEBUG
+  extension RuntimeManager {
+    func setLibraryForLayoutTest(phase: Phase, apps: [GuestApp]) {
+      self.phase = phase
+      library = apps
+    }
+  }
+#endif

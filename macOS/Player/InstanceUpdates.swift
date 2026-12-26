@@ -57,6 +57,25 @@ final class InstanceUpdates: ObservableObject {
     return await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
   }
 
+  @Published private(set) var supportsSound = false
+  private var soundProbe: Task<Void, Never>?
+
+  // A different engine can add or remove sound controls. Leave the instance
+  // and its update notices alone when only the executable changes.
+  func checkSoundSupport() {
+    soundProbe?.cancel()
+    supportsSound = false
+    let settings = session.settings
+    guard settings.mode == .managed, settings.selection != nil else { return }
+    soundProbe = Task {
+      let supported = await Task.detached {
+        (try? settings.instanceTools()?.features.contains(OutputLevel.feature)) == true
+      }.value
+      guard !Task.isCancelled else { return }
+      supportsSound = supported
+    }
+  }
+
   /// Asks the engine about the instance. Call it when the app opens, when the
   /// settings name another instance, and after anything that can change the state.
   func refresh() {
@@ -74,6 +93,10 @@ final class InstanceUpdates: ObservableObject {
     reading = Task { [weak self, source = session.imageSetup?.source, plan = boot?.plan] in
       let result = await Self.read(id, settings, source, running: plan)
       guard let self, !Task.isCancelled, self.target == id else { return }
+      if self.session.settings.executable == settings.executable, case .success(let found) = result {
+        self.soundProbe?.cancel()
+        self.supportsSound = found?.engine.contains(OutputLevel.feature) == true
+      }
       self.take(result)
     }
   }
@@ -94,6 +117,11 @@ final class InstanceUpdates: ObservableObject {
       flow = UpdateFlow()
       notice = nil
     }
+    if let id = found.record.returnNotice, id != snapshot?.record.returnNotice,
+      found.state.kind == .confirmed
+    {
+      perform([.tell(.wentBack(automatic: true, word: nil))])
+    }
     problem = nil
     snapshot = found
     let before = flow.attempt
@@ -106,7 +134,11 @@ final class InstanceUpdates: ObservableObject {
     boot = (plan, session.settings)
     milestones = []
     bootStarted = nil
-    if let found = plan.snapshot { take(found) }
+    if let found = plan.snapshot {
+      soundProbe?.cancel()
+      supportsSound = found.engine.contains(OutputLevel.feature)
+      take(found)
+    }
     perform(flow.handle(.started(token)))
   }
 
@@ -158,11 +190,11 @@ final class InstanceUpdates: ObservableObject {
 
   /// The engine ended. `usual` is what the app would say about that exit code
   /// without an update. It stays unsaid if the flow goes back, starts again or asks.
-  func engineExited(_ refusal: EngineRefusal, asked: Bool, androidRan: Bool, usual: String?) {
+  func engineExited(_ refusal: EngineRefusal, stop: UpdateFlow.Stop?, androidRan: Bool, usual: String?) {
     let ended = boot
     engineStopped()
     guard let ended, let id = ended.plan.selection?.id else {
-      if let usual, !asked { session.report(usual) }
+      if let usual { session.report(usual) }
       return
     }
     busy = true
@@ -181,7 +213,7 @@ final class InstanceUpdates: ObservableObject {
         state = found.state
       }
       let actions = self.flow.handle(
-        .exited(refusal, asked: asked, androidRan: androidRan, state: state))
+        .exited(refusal, stop: stop, androidRan: androidRan, state: state))
       let takesOver = actions.contains { action in
         switch action {
         case .start, .revert, .ask: true
@@ -194,20 +226,30 @@ final class InstanceUpdates: ObservableObject {
   }
 
   /// The person has read how the last update ended.
-  func dismissNotice() { notice = nil }
+  func dismissNotice() {
+    if let snapshot, let id = snapshot.record.returnNotice {
+      do {
+        try InstanceRecord.update(in: snapshot.folder) { $0.dismissReturnNotice(id) }
+      } catch {
+        session.error = error.localizedDescription
+        return
+      }
+    }
+    notice = nil
+  }
 
   /// The command that is on offer for as long as an update waits.
   func goBack() {
-    guard let id = snapshot?.id, id == target, let current = flow.waiting?.current,
-      !previousTooOld, !flow.isGoingBack, !busy else { return }
+    guard let record = snapshot?.record, record.id == target, let current = flow.waiting?.current,
+      !session.selectingInstance, !previousTooOld, !flow.isGoingBack, !busy else { return }
+    let id = record.id
     let alert = NSAlert()
     alert.alertStyle = .warning
-    alert.messageText = "Go back to the previous Android version?"
+    alert.messageText = "Go back to the previous Android version for \(record.displayName)?"
     alert.informativeText = UpdateText.goBackWarning
-    alert.addButton(withTitle: "Cancel")
-    alert.addButton(withTitle: "Go Back").hasDestructiveAction = true
+    alert.addActions(destructive: "Go Back")
     NSApp.activate()
-    guard alert.runModal() == .alertSecondButtonReturn, !busy, target == id,
+    guard alert.runModal() == .alertFirstButtonReturn, !busy, target == id,
       snapshot?.id == id, flow.waiting?.current == current else { return }
     perform(flow.handle(.goBack))
   }
@@ -224,8 +266,11 @@ final class InstanceUpdates: ObservableObject {
       case .confirmAgain(let attempt):
         Task { [weak self] in
           try? await Task.sleep(for: UpdateFlow.confirmRetry)
-          guard let self, case .notSaved? = self.flow.waiting?.confirm else { return }
-          self.confirm(attempt)
+          guard let self, let status = self.flow.waiting?.confirm else { return }
+          switch status {
+          case .notSaved, .cannotConnect: self.confirm(attempt)
+          default: break
+          }
         }
       case .readState: refresh()
       case .ask(let question): ask(question)
@@ -308,26 +353,17 @@ final class InstanceUpdates: ObservableObject {
   }
 
   private func ask(_ question: UpdateFlow.Question) {
-    guard let id = snapshot?.id, id == target, let current = flow.waiting?.current else { return }
-    let text = UpdateText.question(question, previousTooOld: previousTooOld)
+    guard let record = snapshot?.record, record.id == target, let current = flow.waiting?.current else { return }
+    let id = record.id
+    let text = UpdateText.question(question, instance: record, previousTooOld: previousTooOld)
     let alert = NSAlert()
     alert.alertStyle = .warning
     alert.messageText = text.title
     alert.informativeText = text.detail
-    var choices: [UpdateFlow.Choice] = [.later]
-    let canRetry = question != .erase
-    alert.addButton(withTitle: previousTooOld && !canRetry ? "OK" : "Not Now")
-    if canRetry {
-      alert.addButton(withTitle: "Try Again")
-      choices.append(.tryAgain)
-    }
-    if !previousTooOld {
-      alert.addButton(withTitle: "Go Back").hasDestructiveAction = true
-      choices.append(.goBack)
-    }
+    let choices = alert.addUpdateActions(for: question, previousTooOld: previousTooOld)
     session.onShowLibrary?()
     NSApp.activate()
-    let index = alert.runModal().rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+    let index = alert.runUpdateModal().rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
     guard !busy, target == id, snapshot?.id == id, flow.waiting?.current == current,
       flow.question == question else { return }
     let choice = choices.indices.contains(index) ? choices[index] : .later

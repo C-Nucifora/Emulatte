@@ -13,7 +13,7 @@ the logical Android id on its leased port. That id can change on reconnect.
 
 ## Permission and privacy
 
-With Android running, open **Emulatte > Settings > Android accessibility**.
+With Android running, open **Emulatte > Settings… > Android accessibility**.
 Turn on VoiceOver or Switch Control. The manager asks once for each Android
 instance. Choose **Don’t Allow** to keep sharing off. To change your mind,
 use **Share Android Text and Controls…** or **Stop Sharing Android Text and
@@ -29,7 +29,8 @@ While Android is unlocked, macOS can read text and use controls, including
 in windows that block screenshots. Opening the notification shade on Android
 System can expose private notifications, even when notification mirroring
 is off. Screenshots and recording stay disabled. The prompt, Settings and
-logs contain no window text.
+logs contain no window text. On images that allow a swipe lock, dismiss it before sharing.
+If Android cannot check the lock, the guest withholds the tree.
 
 The manager first asks for `a11y.status`. This returns only a guest instance
 UUID, a permission revision and a revocation flag. The Mac stores the
@@ -127,46 +128,83 @@ or keyboard cancels permission. A mouse click still works independently.
 | Android | AppKit |
 | --- | --- |
 | window, group, unknown | AXGroup inside the real Mac window. Window nodes have no actions. |
-| dialog | AXGroup with AXApplicationDialog |
-| button, popup | AXButton, AXPopUpButton |
+| dialog | AXGroup with AXApplicationDialog. Android does not report modality. |
+| button, popup | AXButton, AXPopUpButton with the guest label as its title |
 | checkbox, switch | AXCheckBox, with AXSwitch for a switch |
-| radio, tab, tabs | AXRadioButton, AXRadioButton with AXTabButton, AXTabGroup |
-| text, heading | AXStaticText with text in AXValue, AXHeading |
+| radio, tab, tabs | AXRadioButton, AXRadioButton with AXTabButton, AXTabGroup with its tab children in AXTabs |
+| text, heading | AXStaticText with text in AXValue, AXHeading with text in AXTitle and no level |
 | textField, textArea | AXTextField, AXTextArea with AXSecureTextField for passwords |
 | image, link, web | AXImage, AXLink, AXWebArea |
 | slider, progress | AXSlider, AXProgressIndicator with min, max and current value |
-| list, grid, cell | AXList, AXTable, AXCell with counts, index ranges and cell lookup |
-| scroll, toolbar | AXScrollArea, AXToolbar |
+| list, grid, cell | AXList, AXTable, AXCell with rows, columns, index ranges and cell lookup |
+| scroll, toolbar | AXScrollArea with its children in AXContents, AXToolbar |
 | menu, menuItem | AXMenu, AXMenuItem |
 | label | AXTitle on named controls, AXDescription on containers |
-| hint, help, state | Placeholder, help and value description |
+| hint, help, state | Placeholder, help and value description. Help gives the field error first, then the tooltip if it differs |
 | checked, expanded, selected, enabled | Numeric value 0, 1 or 2, expansion, selection and enabled state |
 | selection | UTF-16 offsets converted to a location and length |
-| click, longClick, increment, decrement | AXPress first, AXShowMenu, AXIncrement, AXDecrement |
+| text navigation | Lines end at explicit newlines. Android sends the control frame but no visible character range or character bounds, so the bridge omits both text geometry attributes. |
+| click, longClick, increment, decrement | AXPress, AXShowMenu, AXIncrement, AXDecrement |
 | focus, a11yFocus | Keyboard focus and AXScrollToVisible respectively. Neither cursor action grants typing. |
 | scroll actions | Page actions and named custom actions for VoiceOver |
 | setText, setSelection | AXValue and AXSelectedTextRange setters on fields |
 | expand, collapse, dismiss, custom | Expansion setter and named actions. Custom requests carry only the id. |
 
-See Chromium's [Mac accessibility implementation](https://github.com/chromium/chromium/blob/main/ui/accessibility/platform/ax_platform_node_cocoa.mm)
-for the press order, table role and naming conventions.
+AppKit [gives method-based actions precedence](https://developer.apple.com/library/archive/documentation/Accessibility/Conceptual/AccessibilityMacOSX/index.html).
+Use the action methods and selector checks for standard actions. Only reveal
+and page scrolling need the older action names because AppKit has no matching
+methods.
+
+Android sends visible items with their positions, but no table header flags.
+Include all positions covered by a span and skip gaps. An item with only a
+row has no column or two-dimensional lookup. Counts use the greater of the
+guest total and the end of the last supplied range. Keep the original child
+order for ordinary navigation and leave table headers unset.
+
+The guest can send one cell spanning billions of positions. If a table covers
+more than 1,500 distinct rows or columns, omit that array to avoid allocating
+an object per position. The threshold matches the guest snapshot node limit.
+Counts and direct cell lookup still work. A high index alone costs one entry.
+
+Each Android window with a heading flag offers AppKit’s
+[Heading rotor](https://developer.apple.com/documentation/appkit/nsaccessibilitycustomrotor/rotortype/heading).
+It targets the original controls in reading order. A heading button remains
+a button. For an unnamed heading container, use the first nonblank static
+text or heading in its subtree as the rotor label. Leave the target in place
+and let AppKit describe it if no text is available. Android sends no heading
+level. Include plain AXHeading nodes in the same search and leave older
+snapshots without flags unchanged.
+
+The [Landmark rotor](https://developer.apple.com/documentation/appkit/nsaccessibilitycustomrotor/rotortype/landmark)
+lists each named pane or container once. If a node has two different titles,
+read the pane title first, then the container title. Neither rotor changes
+an existing label. An unnamed group uses its container title as its label
+during ordinary navigation. Both rotors skip password nodes and mark
+incomplete results.
 
 ## Guest behavior
 
-- A truncated snapshot can contain a shortened value. The guest gives no
-  per-field flag. Disable `setText` on all fields in that snapshot and check
-  again before sending queued edits. A complete snapshot restores the setter
-  where Android offers it. Selection within the visible prefix and ordinary
-  keyboard input still work. A per-value flag from Android would let complete
-  fields stay writable when a different node caused truncation.
-- Android masks even revealed passwords, including ordinary fields that use
-  `textVisiblePassword`. Keep the secure subrole and the supplied bullets.
+- When a node reports truncation, prefix AppKit’s role description with
+  “incomplete” so the warning is available even with hints off. AXHelp starts
+  with “Some content was omitted.” The guest might have cut a value, a label
+  or an action. Keep the label and AXValue unchanged and refuse both
+  replacement and selection on that node.
+  Older guests mark only the snapshot, so a truncated snapshot still disables
+  replacement on every field. Other fields allow selection within the
+  supplied text. Recheck queued edits before sending. Ordinary keyboard
+  input still works.
+- The guest masks recognised passwords and fields that use `textVisiblePassword`.
+  It remembers password fields across reconnects while the guest process lives.
+  A field first seen revealed can reach the Mac as plain text.
+  Keep the secure subrole and the supplied bullets.
   Selection offsets are sorted UTF-16 positions within the supplied text.
   An absent range leaves the current value and endpoints unknown.
-- Compose can report a switch or tab through a localized description. The
-  guest recognizes English and otherwise picks a fallback role. Keep that
-  role. Leave a separate label view in traversal order. Only the guest can
-  reliably supply localized roles or link a label to its field.
+- For Compose views with a role description, the guest recognises a switch
+  by its checkable state and a tab by selection, a click or a collection item.
+  This works with localised descriptions. Other views, including older Compose
+  versions, are matched by the English role names.
+  An unnamed field can take its visible label's description or text. Keep the
+  separate label view in traversal order.
 - Only `announce` events trigger speech about live regions. The window must
   have the keyboard both when the event arrives and when it speaks. Losing
   the keyboard cancels pending speech and its priority.
@@ -227,7 +265,7 @@ The test suites allow one minute per test to catch stalled reads.
 3. Move the VoiceOver cursor onto a field in another window. Check that the
    window stays in the background. In the key window, verify that focus alone
    leaves typing off. Press a field, type and switch windows. Confirm that
-   the next window waits for a click or press and passwords show only bullets.
+   the next window waits for a click or press and recognised passwords show only bullets.
 4. Move between screens, resize, enter full screen and check the pointer
    against both edges of the video. Letterbox bars must miss Android nodes.
    Check the corners at each quarter turn and after the first frame of a
@@ -249,6 +287,26 @@ The test suites allow one minute per test to catch stalled reads.
    Control. Start Android and withdraw permission from Settings. Turn on
    VoiceOver. Check sharing stays off, with no prompt or new Android service.
    Repeat with an attached guest and confirm other instances keep their choices.
-9. Open a field longer than 4 KiB. Verify that AXValue is read-only and
-   keyboard edits preserve the unseen suffix. Try a revealed password,
-   a localized Compose switch and a field with a separate label.
+9. Try a revealed password, a localized Compose switch and a field with a
+   separate label.
+
+## To verify with VoiceOver
+
+1. Move the VoiceOver cursor to a deeply nested control in an Android window
+   with headings and named panes. Press VO-U. Do Headings and Landmarks both
+   appear? Compare with the rotor at the window root, where the bridge
+   provides both lists. Jump to a named pane and a named container.
+2. Press VO-Command-H. Check which headings it finds and record any level
+   VoiceOver speaks. Android supplies no level. Use Headings to jump to a
+   heading button and press it.
+3. Turn hints off. Read a field, static text and a button whose strings each
+   exceed 4 KiB. Record whether VoiceOver says “incomplete” for each role.
+   Check help for the omission notice. Verify accessibility cannot replace
+   or select the field’s text and keyboard edits preserve the unseen suffix.
+4. In Headings, find a group whose only text is in its children. Check that
+   the first text names the entry and the jump lands on the group. Outside
+   the rotor, visit an unlabelled group with a container title and listen
+   for that title.
+5. Open a dialog over the app. Check which window’s headings and landmarks
+   appear, where jumps land and where focus returns on dismissal. Lock
+   Android and check that both lists clear.

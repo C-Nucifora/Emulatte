@@ -23,6 +23,24 @@ enum LibraryPage: String, CaseIterable, Identifiable {
   }
 }
 
+struct LibraryFailure: Equatable {
+  enum Recovery: Equatable {
+    case page(LibraryPage)
+    case system
+    case refresh
+  }
+
+  let title: String
+  let message: String
+  let recovery: Recovery?
+
+  init(_ title: String, _ message: String, recovery: Recovery? = nil) {
+    self.title = title
+    self.message = message
+    self.recovery = recovery
+  }
+}
+
 @MainActor
 final class LibraryModel: ObservableObject {
   enum RefreshState { case idle, refreshing, failed }
@@ -32,6 +50,7 @@ final class LibraryModel: ObservableObject {
   let transfers = FileTransfers()
   let sharedFolder = SharedFolder()
   @Published var appManagement = AppManagement()
+  @Published var focusSearch = false
   @Published var page: LibraryPage? = .apps
   @Published var packages: [PackageItem] = []
   @Published var selectedPackage: UUID?
@@ -41,7 +60,8 @@ final class LibraryModel: ObservableObject {
   private var installPresentation: UUID?
   @Published private(set) var opening: Set<String> = []
   @Published var icons: [String: CGImage] = [:]
-  @Published var error: String?
+  @Published private(set) var changingLogin = false
+  @Published var error: LibraryFailure?
   var bringForward: (() -> Void)?
   private var notificationWatch: AnyCancellable?
   weak var libraryWindow: NSWindow?
@@ -54,6 +74,8 @@ final class LibraryModel: ObservableObject {
   private var launchTasks: [GuestApp: Task<Void, Never>] = [:]
   // LibraryLaunchers.swift looks after these.
   var syncTask: Task<Void, Never>?
+  var launcherRecheck: LauncherRecheck?
+  var pendingLauncherRemoval: Set<String>?
   let launcherWork = LatestTask()
   let iconResults = NewestResults<String, LauncherIconCache.Rendered>()
   /// Launchers rebuilt after a failed check, until one there passes.
@@ -92,9 +114,29 @@ final class LibraryModel: ObservableObject {
       self?.systemDisplay?.setPaused(paused)
       self?.notifications.setPaused(paused)
       self?.accessibilitySession?.setPaused(paused)
-      if !paused, let self, self.appManagement.refreshOnResume {
+      guard let self else { return }
+      if paused {
+        // A manual pause can interrupt the second list even after the timer fired.
+        if self.launcherRecheck?.confirming == true {
+          self.refreshTask?.cancel()
+          self.refreshTask = nil
+          self.refreshState = .idle
+        }
+        if let task = self.syncTask, let removed = self.pendingLauncherRemoval,
+          let id = self.session.record?.id
+        {
+          self.launcherRecheck = LauncherRecheck.interruptRemoval(
+            task, session: id, missing: removed)
+          self.syncTask = nil
+          self.pendingLauncherRemoval = nil
+        } else {
+          self.launcherRecheck?.pause()
+        }
+      } else if self.appManagement.refreshOnResume {
         self.appManagement.refreshOnResume = false
         self.refresh()
+      } else {
+        self.resumeLauncherRecheck()
       }
     }
     session.onReady = { [weak self] record in
@@ -116,6 +158,8 @@ final class LibraryModel: ObservableObject {
       self.notifications.connect(record, instance: self.session.instance)
     }
     session.onStop = { [weak self] in
+      self?.launcherRecheck = nil
+      self?.pendingLauncherRemoval = nil
       self?.appManagement.disconnect()
       self?.notifications.disconnect()
       self?.accessibilitySession?.stop()
@@ -157,6 +201,28 @@ final class LibraryModel: ObservableObject {
       self?.rebuilt.remove(launcher.path)
     }
     claimLaunchers()
+  }
+
+  var canChangeKeepReady: Bool {
+    session.settings.mode == .managed || session.background.keepReady
+  }
+
+  func setKeepReady(_ enabled: Bool) {
+    let background = session.background
+    guard canChangeKeepReady, background.keepReady != enabled else { return }
+    objectWillChange.send()
+    background.keepReady = enabled
+    if enabled && !session.settings.isConfigured { configure() }
+    background.handle(enabled ? .prepare : .activityChanged, session: session)
+  }
+
+  func setLogin(_ enabled: Bool) {
+    guard !changingLogin else { return }
+    changingLogin = true
+    Task {
+      await BackgroundLogin.setEnabled(enabled)
+      changingLogin = false
+    }
   }
 
   func configure() {
@@ -253,7 +319,11 @@ final class LibraryModel: ObservableObject {
   }
 
   func openSystem() {
-    do { try showSystem() } catch { self.error = error.localizedDescription }
+    do { try showSystem() } catch {
+      self.error = LibraryFailure(
+        "Couldn’t open Android System", error.localizedDescription, recovery: .page(.runtime))
+      bringForward?()
+    }
   }
 
   func install(_ id: UUID, reviewed archive: PackageArchive) {
@@ -336,11 +406,18 @@ final class LibraryModel: ObservableObject {
 
   func refresh(reportsFailure: Bool, confirming missing: Set<String>? = nil) {
     refreshTask?.cancel()
+    if missing == nil, launcherRecheck?.confirming == true { launcherRecheck = nil }
     refreshState = .refreshing
     refreshTask = Task {
       defer {
         if !Task.isCancelled {
           refreshTask = nil
+          if launcherRecheck?.confirming == true {
+            launcherRecheck = nil
+          } else if refreshState == .failed {
+            // A failed refresh on resume didn't supersede the pending check.
+            resumeLauncherRecheck()
+          }
           if refreshState == .refreshing { refreshState = .idle }
           session.pauseIfIdle()
         }
@@ -364,7 +441,8 @@ final class LibraryModel: ObservableObject {
         if !Task.isCancelled {
           refreshState = .failed
           if reportsFailure {
-            self.error = "Emulatte couldn't refresh Applications. Check Android System and try again."
+            self.error = LibraryFailure(
+              "Couldn’t refresh Applications", "Check Android System and try again.", recovery: .system)
           }
         }
       }
@@ -407,6 +485,8 @@ final class LibraryModel: ObservableObject {
   /// The old list can no longer supply an icon or a label. Don't wait for a
   /// successful refresh to stop a publish that's still waiting on the lock.
   func cancelLauncherWork(for package: String) {
+    launcherRecheck = nil
+    pendingLauncherRemoval = nil
     syncTask?.cancel()
     syncTask = nil
     cancelLaunches { $0.package == package }
@@ -449,7 +529,11 @@ final class LibraryModel: ObservableObject {
         // when the user stops Android. Bind this launch to the original VM.
         launch.arguments = ["--session", record.id.uuidString]
         _ = try await NSWorkspace.shared.openApplication(at: url, configuration: launch)
-      } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+      } catch {
+        if !Task.isCancelled {
+          self.error = LibraryFailure("Couldn’t open \(app.label)", error.localizedDescription)
+        }
+      }
     }
   }
 }

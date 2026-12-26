@@ -83,6 +83,7 @@ struct EngineContractTests {
     lines += try [FrameSubscription.all, .displays([]), .displays([2])].map { try $0.encoded() }
     lines += [
       EngineQuery.features.rawValue, EngineQuery.stats.rawValue,
+      OutputLevel.query, OutputLevel.Change.volume(0.5).command, OutputLevel.Change.mute(true).command,
       String(decoding: EngineCommand.cameraFeed, as: UTF8.self).trimmingCharacters(in: .newlines),
     ]
     #expect(lines.sorted() == contract.examples(contract.commands).sorted())

@@ -23,7 +23,8 @@ from launch import LaunchLog, app_picture, baseline, check_pause, oriented_size
 from protocol import (Engine, Guest, Rejected, Unsupported, command, connect, read_exact, receive,
                       require)
 from device_state import StateChecks
-from device_common import HUMAN, RESTORE, ROOT, SAFE, SERVICE, STOP, checked_reply, fields, need, refused
+from device_common import (HUMAN, OPERATIONS, RESTORE, ROOT, SAFE, SERVICE, STOP, check_shape,
+                           checked_reply, fields, need, refused)
 
 PAGES = "wifi apps notifications display languages datetime storage accessibility about".split()
 
@@ -383,9 +384,12 @@ class Suite(StateChecks, AccessibilityChecks):
                 self.check("settings.open." + page, RESTORE, "page accepted", self.on_display,
                            "settings.open", page=page)
             self.file_checks()
-            # Only the diagnostics sheet should ask a real guest for logs.
+            # Exercise bulk transfers without requesting real logs or display contents.
             if self.sim:
                 self.check("diagnostics.log", SAFE, "complete log stream", self.simulated_log)
+                self.check("capture.frames", SAFE, "raw frame and stop", self.simulated_capture)
+                self.check("capture.stop", SAFE, "late stop acknowledged", self.call,
+                           "capture.stop", display=self.display["id"] if self.display else 0, session=self.token)
             try:
                 self.check("install", HUMAN, "new test package", self.install)
                 self.lock_checks()
@@ -605,20 +609,32 @@ class Suite(StateChecks, AccessibilityChecks):
         finally:
             self.check("obb.remove", RESTORE, "original listing", remove)
 
+    def simulated_capture(self):
+        need(self.display, "no test display")
+        display = self.read_displays()[self.port]
+        args = dict(display=display["id"], uniqueID=display["uniqueID"], durationMs=5000)
+        events = OPERATIONS["capture.frames"]["events"]
+        with self.guest.request("capture.frames", **args) as (_, stream):
+            ready = receive(stream)
+            check_shape(ready, events["ready"], "ready")
+            require(ready["event"] == "ready" and ready["display"] == args["display"]
+                    and ready["session"], str(ready))
+            frame = receive(stream)
+            check_shape(frame, events["FRAME"], "FRAME")
+            require(frame["event"] == "FRAME" and frame["sequence"] == 1
+                    and frame["format"] == "RGBX8888" and frame["timestampNs"] > 0
+                    and frame["width"] == display["width"] and frame["height"] == display["height"]
+                    and frame["bytes"] == display["width"] * display["height"] * 4, str(frame))
+            require(read_exact(stream, frame["bytes"]) == b"\x00\xff\x00\xff" * (frame["bytes"] // 4),
+                    "Expected a packed green frame")
+            self.call("capture.stop", display=args["display"], session=self.token)
+            self.reject("capture.frames", "busy", **args)
+            self.call("capture.stop", display=args["display"], session=ready["session"])
+            require(stream.read(1) == b"", "Expected EOF on stop")
+            return frame
+
     def simulated_log(self):
-        with self.guest.request("diagnostics.log") as (_, stream):
-            receive(stream)
-            total = 0
-            while True:
-                size, = struct.unpack(">I", read_exact(stream, 4))
-                if not size:
-                    break
-                total += size
-                require(size <= 32 * 1024 and total <= 512 * 1024, "Log too large")
-                read_exact(stream, size)
-            receive(stream)
-            require(total > 0, "Empty log")
-            return total
+        return self.guest.drain_log()
 
     def file_checks(self):
         names = []

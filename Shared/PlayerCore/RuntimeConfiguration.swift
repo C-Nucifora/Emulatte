@@ -126,7 +126,9 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
 
   /// Validates the settings and returns what a start uses. Nil in attach mode,
   /// where the app starts nothing.
-  func checkedFiles(bundled: BundledRuntime?, signing: any SignatureChecking) throws -> Files? {
+  func checkedFiles(
+    bundled: BundledRuntime?, signing: any SignatureChecking, forRemoval: Bool = false
+  ) throws -> Files? {
     let isRelease = try signing.appTeam() != nil
     if mode == .attach {
       guard !isRelease else {
@@ -151,7 +153,7 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
     }
     if isRelease, let bundled { try refuseReplacements(of: bundled) }
     try RuntimeChecks.engine(engine, bundled: bundled)
-    guard images != nil || selection != nil else {
+    guard forRemoval || images != nil || selection != nil else {
       throw PlayerError("Choose the folder containing the Android images.")
     }
     if let images, !images.isFileURL { throw PlayerError("Choose an image folder on this Mac.") }
@@ -340,6 +342,7 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
     }
     let log: EngineLog
     do {
+      try InstanceEngine.checkRuntime(runtime, outside: instance)
       arguments += try files.boot.arguments(in: runtime)
       log = try EngineLog(folder: instance)
       let output = try log.handle()

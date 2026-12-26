@@ -1,10 +1,12 @@
 package org.local.emulatte.guest;
 
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 
 /**
  * Numbers nodes for one session. A number is never reused, so an old one is stale and cannot reach
@@ -17,18 +19,105 @@ final class A11yIds {
      */
     static final int MAX_KEPT = 100_000;
 
+    /** About 512 KiB of keys per host window. Embedded views share the host's budget. */
+    static final int MAX_SECRETS = 8_192;
+    static final int MAX_TOTAL_SECRETS = 65_536;
+
     private final int mMaxKept;
     private final Map<A11yNode.Key, Integer> mIds = new HashMap<>();
     private final Map<Integer, Set<A11yNode.Key>> mShown = new HashMap<>();
-    private final Set<A11yNode.Key> mSecret = new HashSet<>();
+
+    // Only keys survive a reconnect. All sessions synchronize on the same store.
+    private static final Secrets SECRET_FIELDS = new Secrets();
+    private final Secrets mSecret;
+
+    private static final class Secrets {
+        private record Size(int count, int window) {}
+
+        // A covered window can return with the same ID. Keep its marks, even after a removal
+        // event. An empty set stands for a collapsed window and costs one record.
+        private final Map<Integer, Set<A11yNode.Key>> mWindows = new HashMap<>();
+        // At most eight full sets fit. Keep their keys for views that turn into labels.
+        private final Set<Integer> mOverflow = new HashSet<>();
+        // Only sets of at least two can free space. Avoid scanning thousands of windows on
+        // every insertion when many windows have just one or two passwords.
+        private final TreeSet<Size> mSizes = new TreeSet<>(
+                Comparator.comparingInt(Size::count).thenComparingInt(Size::window));
+        private int mCount;
+        private boolean mMaskUnknown;
+
+        synchronized int windowCount() {
+            return mWindows.size();
+        }
+
+        synchronized boolean add(A11yNode.Key key) {
+            int id = key.window();
+            Set<A11yNode.Key> keys = mWindows.get(id);
+            if (keys == null) {
+                if (mWindows.size() == MAX_TOTAL_SECRETS) {
+                    // Every record already belongs to a different window.
+                    boolean changed = !mMaskUnknown;
+                    mMaskUnknown = true;
+                    return changed;
+                }
+                keys = new HashSet<>();
+                mWindows.put(id, keys);
+            } else if (keys.isEmpty() || keys.contains(key)) {
+                return false;
+            }
+            if (keys.size() == MAX_SECRETS) {
+                return mOverflow.add(id);
+            }
+            if (keys.size() >= 2) {
+                mSizes.remove(new Size(keys.size(), id));
+            }
+            keys.add(key);
+            if (keys.size() >= 2) {
+                mSizes.add(new Size(keys.size(), id));
+            }
+            if (++mCount <= MAX_TOTAL_SECRETS) {
+                return false;
+            }
+            collapse(mSizes.pollLast().window());
+            return true;
+        }
+
+        private void collapse(int id) {
+            mOverflow.remove(id);
+            mCount -= mWindows.put(id, Set.of()).size() - 1;
+        }
+
+        synchronized boolean contains(A11yNode node) {
+            if (node.isWindow()) {
+                return false;
+            }
+            int id = node.key.window();
+            Set<A11yNode.Key> keys = mWindows.get(id);
+            if (keys != null && keys.contains(node.key)) {
+                return true;
+            }
+            boolean allFields = keys == null ? mMaskUnknown : keys.isEmpty() || mOverflow.contains(id);
+            return allFields && A11yRole.isField(A11yRole.of(node));
+        }
+    }
+
     private int mLast;
+
+    static A11yIds forSession() {
+        return new A11yIds(MAX_KEPT, SECRET_FIELDS);
+    }
 
     A11yIds() {
         this(MAX_KEPT);
     }
 
     A11yIds(int maxKept) {
+        this(maxKept, new Secrets());
+    }
+
+    private A11yIds(int maxKept, Secrets secret) {
         mMaxKept = maxKept;
+        mSecret = secret;
     }
 
     synchronized int of(A11yNode.Key key) {
@@ -36,14 +125,24 @@ final class A11yIds {
     }
 
     /**
-     * Compose and web pages drop every sign of a password field when they reveal the password. So
-     * a view that was one stays one until the session ends. Returns whether this is such a view.
+     * The node and the keyboard can both lose their password signals after a reveal. Remember
+     * the key while the window still has an exact record.
      */
-    synchronized boolean isSecret(A11yNode node) {
-        if (node.isSecret()) {
+    boolean isSecret(A11yNode node) {
+        if (node.hasPasswordSignal()) {
             mSecret.add(node.key);
+            return true;
         }
-        return mSecret.contains(node.key);
+        return mSecret.contains(node);
+    }
+
+    /** True when this mark changes the policy for the rest of the window. */
+    boolean markSecret(A11yNode.Key key) {
+        return mSecret.add(key);
+    }
+
+    int markedWindows() {
+        return mSecret.windowCount();
     }
 
     /** Records what a display shows now, and forgets old views once there are too many. */
@@ -53,7 +152,6 @@ final class A11yIds {
             Set<A11yNode.Key> kept = new HashSet<>();
             mShown.values().forEach(kept::addAll);
             mIds.keySet().retainAll(kept);
-            mSecret.retainAll(kept);
         }
     }
 }

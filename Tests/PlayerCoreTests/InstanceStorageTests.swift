@@ -1,0 +1,380 @@
+#if canImport(Darwin)
+  import Darwin
+#else
+  import Glibc
+#endif
+import Foundation
+import Testing
+
+@testable import PlayerCore
+
+@Suite("Space used on this Mac")
+struct InstanceStorageTests {
+  private var pending: InstanceState {
+    get throws {
+      try InstanceState(line: "state=pending current=7 previous=2 attempts=0 boot=orange")
+    }
+  }
+
+  private func withInstance(_ body: (InstanceEntry, URL, URL) throws -> Void) throws {
+    let support = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: support) }
+    let store = InstanceStore(support: support)
+    _ = try store.create(release: nil)
+    let entry = try #require(store.entries().first)
+    let current = entry.folder.appending(path: "disks-7")
+    let previous = entry.folder.appending(path: "disks-2")
+    try PlayerPaths.privateDirectory(current)
+    try PlayerPaths.privateDirectory(previous)
+    try body(entry, current, previous)
+  }
+
+  @Test @MainActor func refreshesOnlyWhileVisibleAndRunning() {
+    for running in [true, false] {
+      for visible in [true, false] {
+        let interval = InstanceStorageReader.refreshInterval(running: running, visible: visible)
+        #expect(interval == (running && visible ? .seconds(60) : nil))
+      }
+    }
+  }
+
+  @Test @MainActor func aScanThatNeverReturnsLeavesThePickerAndOtherInstancesUsable() async throws {
+    let support = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: support) }
+    let store = InstanceStore(support: support)
+    let stuck = try store.create(release: nil).id
+    let other = try store.create(release: nil).id
+    var listed: Set<UUID> = []
+    var attempts = 0
+    let reader = InstanceStorageReader(store: store) { entry, state, done in
+      #expect(listed == [stuck, other])
+      if entry.instance == stuck {
+        attempts += 1
+        // Simulate a blocked file system call without leaking a test thread.
+        return
+      }
+      DispatchQueue.global().async { done(InstanceStorage.measure(entry, state: state)) }
+    }
+    func read(_ id: UUID) async -> InstanceStorageReader.Snapshot {
+      await withCheckedContinuation { continuation in
+        reader.refresh(selected: id, state: nil, list: { listed = Set($0.compactMap(\.instance)) }) {
+          continuation.resume(returning: $0)
+        }
+      }
+    }
+    let failed = await read(stuck)
+    #expect(failed.selected == stuck && failed.usage == nil)
+    let measured = await read(other)
+    #expect(measured.selected == other && measured.usage != nil)
+    let again = await read(stuck)
+    #expect(again.usage == nil)
+    #expect(attempts == 1)
+  }
+
+  @Test @MainActor func refreshSkipsOverlappingScansAndFollowsTheLastSelection() async throws {
+    let support = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: support) }
+    let store = InstanceStore(support: support)
+    let first = try store.create(release: nil).id
+    let second = try store.create(release: nil).id
+    let folder = store.directory(second)
+    let current = folder.appending(path: "disks-7")
+    let previous = folder.appending(path: "disks-2")
+    try PlayerPaths.privateDirectory(current)
+    try PlayerPaths.privateDirectory(previous)
+    let disk = current.appending(path: "userdata.img")
+    try Data(repeating: 4, count: 4096).write(to: disk)
+    let reader = InstanceStorageReader(store: store)
+    let state = try pending
+    let result = await withCheckedContinuation { continuation in
+      let started = reader.refresh(selected: first, state: nil) { _ in Issue.record("Stale selection") }
+      let repeated = reader.refresh(selected: first, state: nil) { _ in Issue.record("Duplicate scan") }
+      let switched = reader.refresh(selected: second, state: state) { continuation.resume(returning: $0) }
+      #expect(started && !repeated && !switched)
+    }
+    #expect(result.selected == second)
+    #expect(result.canShowBreakdown)
+    #expect(result.usage?.data.apparent == 4096)
+    try FileManager.default.removeItem(at: previous)
+    try Data(repeating: 5, count: 8192).write(to: disk)
+    let unknown = await withCheckedContinuation { continuation in
+      reader.refresh(selected: second, state: nil) { continuation.resume(returning: $0) }
+    }
+    #expect(unknown.usage != nil)
+    #expect(!unknown.canShowBreakdown)
+    let confirmed = try InstanceState(line: "state=confirmed current=7 boot=orange")
+    let latest = await withCheckedContinuation { continuation in
+      reader.refresh(selected: second, state: confirmed) { continuation.resume(returning: $0) }
+    }
+    #expect(latest.canShowBreakdown)
+    #expect(latest.usage?.data.apparent == 8192)
+    #expect(latest.usage?.kept.allocated == 0)
+  }
+
+  @Test @MainActor func removalMeasuresTheFolderFromTheQuestion() async throws {
+    let support = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: support) }
+    let store = InstanceStore(support: support)
+    _ = try store.create(release: nil)
+    let entry = try #require(store.entries().first)
+    let state = InstanceState(kind: .none)
+    // Only Instance.json exists before first boot. Its allocated blocks can change
+    // between scans even when the file's contents stay the same.
+    let record = try Data(contentsOf: entry.folder.appending(path: InstanceRecord.fileName))
+    let measured = try #require(await InstanceStorageReader.usageForRemoval(entry, state: state))
+    #expect(measured.total.apparent == Int64(record.count))
+    #expect(measured.other == measured.total)
+    #expect(measured.outsideDisks == measured.total)
+    #expect(measured.disks.isEmpty)
+    _ = try store.setAside(entry.folder)
+    let missing = await InstanceStorageReader.usageForRemoval(entry, state: state)
+    #expect(missing == nil)
+    let question = InstanceText.removal(kind: state.kind, usage: missing)
+    #expect(question.contains("Emulatte couldn't measure the space"))
+    #expect(question.contains("Trash"))
+    #expect(!question.contains("Uses "))
+  }
+
+  @Test @MainActor func aDatedCopyHasItsOwnSizeWithoutBecomingTheSelection() async throws {
+    let support = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: support) }
+    let store = InstanceStore(support: support)
+    let record = try store.create(release: nil)
+    let live = store.directory(record.id)
+    try Data(repeating: 1, count: 65536).write(to: live.appending(path: "userdata.img"))
+    let dated = try #require(try store.setAside(live))
+    try PlayerPaths.privateDirectory(live)
+    try record.write(in: live)
+    var entries: [InstanceEntry] = []
+    let reader = InstanceStorageReader(store: store)
+    let selected = await withCheckedContinuation { continuation in
+      reader.refresh(selected: record.id, state: nil, list: { entries = $0 }) {
+        continuation.resume(returning: $0)
+      }
+    }
+    #expect(entries.count == 2 && selected.selected == record.id)
+    let entry = try #require(entries.first { $0.folder == dated })
+    #expect(entry.instance == nil)
+    let row = await reader.usage(entry, state: nil)
+    let question = await reader.usage(entry, state: .init(kind: .oldLayout))
+    #expect(row == question)
+    let size = try #require(row?.total.apparent)
+    let active = try #require(selected.usage?.total.apparent)
+    #expect(size >= 65536 && active < 65536)
+  }
+
+  @Test @MainActor func anotherRowsSizeAndActionsBelongToItsOwnFolder() async throws {
+    let support = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: support) }
+    let store = InstanceStore(support: support)
+    let selected = try store.create(release: nil)
+    let other = try store.create(release: nil)
+    let folder = store.directory(other.id)
+    try Data("damaged".utf8).write(to: folder.appending(path: InstanceRecord.fileName))
+    try Data(repeating: 4, count: 65536).write(to: folder.appending(path: "userdata.img"))
+    let entry = try #require(store.entries().first { $0.instance == other.id })
+    let measured = await InstanceStorageReader.usageForRow(entry)
+    let usage = try #require(measured)
+    #expect(usage.total.apparent >= 65536)
+    let old = PlayerError(InstanceText.oldFolder, offersRemoval: true)
+    let explanation = InstanceText.selectionFailure(old, usage: usage)
+    #expect(explanation.contains(usage.summary) && explanation.contains("Manage Instances"))
+    #expect(explanation.contains("Finder") && explanation.contains("Trash"))
+    for reason in [InstanceText.engineTooOld, InstanceText.cannotStart(.newLayout),
+                   InstanceText.cannotStart(.damaged(reason: "disks")), "The engine is not configured."] {
+      let message = try #require(reason)
+      let text = InstanceText.selectionFailure(PlayerError(message), usage: usage)
+      #expect(text.contains(message) && text.contains("Show in Finder"))
+      #expect(!text.contains("Trash"))
+    }
+    let question = InstanceText.removal(kind: .oldLayout, usage: usage, entry: entry)
+    #expect(question.contains(usage.summary) && question.contains("older layout"))
+    #expect(question.contains(InstanceRecord.setAsideName))
+    #expect(try store.record(of: selected.id).record == selected)
+  }
+
+  @Test func theRemovalQuestionExplainsHowToRecoverAnInstance() throws {
+    try withInstance { entry, _, _ in
+      let usage = try #require(InstanceStorage.measure(entry, state: nil))
+      for kind in [InstanceState.Kind.damaged(reason: "disks"), .newLayout] {
+        let advice = try #require(InstanceText.cannotStart(kind))
+        let measured = InstanceText.removal(kind: kind, usage: usage)
+        #expect(measured.contains(advice) && measured.contains(usage.summary))
+        let unknown = InstanceText.removal(kind: kind, usage: nil)
+        #expect(unknown.contains(advice) && unknown.contains("couldn't measure"))
+      }
+    }
+  }
+
+  @Test func capacityAlsoShowsTheSetupValueInGiB() {
+    let bytes: Int64 = 64 << 30
+    #expect(InstanceStorage.capacity(bytes) == "\(InstanceStorage.formatted(bytes)) (64 GiB)")
+  }
+
+  @Test func capacityAndUsageUseTheSameDecimalUnits() {
+    let bytes: Int64 = 64 << 30
+    let size = InstanceStorage.Size(allocated: bytes, apparent: bytes)
+    #expect(size.onDisk == InstanceStorage.formatted(size.apparent))
+    #expect(size.onDisk == bytes.formatted(.byteCount(style: .file)))
+    #expect(size.onDisk != bytes.formatted(.byteCount(style: .binary)))
+  }
+
+  @Test func aFullDiskWhileStoppingHasItsOwnMessage() {
+    let running = InstanceStorage.diskFullMessage(stopping: false)
+    #expect(running.contains("continue on its own"))
+    #expect(running.contains("Don't force quit"))
+    #expect(running.contains("You could lose"))
+    #expect(InstanceStorage.diskFullMessage(stopping: true)
+      == "Free up space on the Mac disk that holds this Android instance so Android can finish stopping.")
+  }
+
+  @Test func measuresSparseDisksAndEverythingBesideThemWhileLocked() throws {
+    try withInstance { entry, current, previous in
+      let lock = try InstanceLock(folder: entry.folder)
+      defer { lock.unlock() }
+      let disk = current.appending(path: "userdata.img")
+      try Data(repeating: 4, count: 1 << 20).write(to: disk)
+      let handle = try FileHandle(forWritingTo: disk)
+      try handle.truncate(atOffset: 64 << 30)
+      try handle.close()
+      let system = current.appending(path: "super.img")
+      try Data(repeating: 2, count: 16384).write(to: system)
+      let old = previous.appending(path: "userdata.img")
+      try Data(repeating: 3, count: 8192).write(to: old)
+      let partial = entry.folder.appending(path: "disks-8.partial")
+      try PlayerPaths.privateDirectory(partial)
+      try Data(repeating: 5, count: 4096).write(to: partial.appending(path: "super.img"))
+      let result = try #require(InstanceStorage.measure(entry, state: try pending))
+      #expect(result.data.apparent == 64 << 30)
+      #expect(result.data.allocated == InstanceStore.allocatedBytes(disk))
+      #expect(result.data.allocated < 8 << 20)
+      #expect(result.disks[7]?.dataDisk == result.data)
+      #expect(result.disks[7]?.total.allocated == InstanceStore.allocatedBytes(current))
+      #expect(result.system.allocated == InstanceStore.allocatedBytes(system))
+      #expect(result.system.apparent == 16384)
+      #expect(result.disks[2]?.dataDisk.apparent == 8192)
+      #expect(result.kept == result.disks[2]?.total)
+      #expect(result.kept.allocated == InstanceStore.allocatedBytes(previous))
+      #expect(result.disks.count == 2)
+      #expect(result.outsideDisks.allocated == InstanceStore.contents(of: entry.folder)
+        .filter { !["disks-7", "disks-2"].contains($0.name) }.reduce(0) { $0 + $1.bytes })
+      #expect(result.total.allocated == result.data.allocated + result.system.allocated
+        + result.kept.allocated + result.other.allocated)
+      #expect(throws: PlayerError.self) { try InstanceLock(folder: entry.folder) }
+    }
+  }
+
+  @Test func countsHardLinksOnceAndDoesNotFollowSymlinks() throws {
+    try withInstance { entry, current, previous in
+      let disk = current.appending(path: "userdata.img")
+      try Data(repeating: 1, count: 16384).write(to: disk)
+      try FileManager.default.linkItem(at: disk, to: previous.appending(path: "userdata.img"))
+      try FileManager.default.createSymbolicLink(
+        at: entry.folder.appending(path: "cycle"), withDestinationURL: entry.folder)
+      let result = try #require(InstanceStorage.measure(entry, state: try pending))
+      #expect(result.countedSharedSpace)
+      #expect(result.disks[2]?.dataDisk == result.data)
+      #expect(result.kept.allocated == InstanceStore.allocatedBytes(previous) - result.data.allocated)
+      #expect(result.kept.apparent == (result.disks[2]?.total.apparent ?? 0) - 16384)
+    }
+  }
+
+  @Test func imagesClonedFromTheStoreDoNotOverlapEachOther() throws {
+    try withInstance { entry, current, previous in
+      try FileManager.default.removeItem(at: previous)
+      for name in InstanceEngine.systemImages {
+        try Data(repeating: 4, count: 8192).write(to: current.appending(path: name))
+      }
+      let state = try InstanceState(line: "state=confirmed current=7 boot=orange")
+      let result = try InstanceStorage.scan(entry, state: state) { _, _, info in
+        .init(cloneID: UInt64(info.st_ino), mayShare: true)
+      }
+      let usage = try #require(result)
+      #expect(usage.summary == "Uses \(usage.total.onDisk) on this Mac")
+      #expect(usage.sharingNote == nil)
+    }
+  }
+
+  @Test func noCloneVolumeNeedsNoSharingEstimate() throws {
+    try withInstance { entry, current, previous in
+      for folder in [current, previous] {
+        try Data(repeating: 1, count: 65536).write(to: folder.appending(path: "userdata.img"))
+      }
+      let state = try InstanceState(line: "state=pending current=7 previous=2 attempts=0 boot=orange clone=no")
+      let usage = try #require(InstanceStorage.measure(entry, state: state))
+      #expect(!usage.mayOverlap && !usage.countedSharedSpace)
+      #expect(usage.kept == usage.disks[2]?.total)
+    }
+  }
+
+  @Test func distinguishesSharedStreamsFromPossiblePartialSharing() throws {
+    try withInstance { entry, current, previous in
+      for folder in [current, previous] {
+        try Data(repeating: 1, count: 65536).write(to: folder.appending(path: "userdata.img"))
+      }
+      func scan(sameStream: Bool, mayShare: Bool) throws -> InstanceStorage {
+        let result = try InstanceStorage.scan(entry, state: pending) { _, name, info in
+          guard name == "userdata.img" else { return .init(mayShare: false) }
+          return .init(cloneID: sameStream ? 31 : UInt64(info.st_ino), mayShare: mayShare)
+        }
+        return try #require(result)
+      }
+      let complete = try scan(sameStream: true, mayShare: true)
+      let partial = try scan(sameStream: false, mayShare: true)
+      let separate = try scan(sameStream: false, mayShare: false)
+      #expect(complete.countedSharedSpace && !complete.mayOverlap)
+      #expect(!partial.countedSharedSpace && partial.mayOverlap)
+      #expect(!separate.countedSharedSpace && !separate.mayOverlap)
+      #expect(partial.total == separate.total)
+      #expect(partial.summary == "Uses up to \(partial.total.onDisk) on this Mac")
+      #expect(partial.sharingNote?.contains("may be lower") == true)
+      #expect(complete.summary == "Uses \(complete.total.onDisk) on this Mac")
+      #expect(complete.sharingNote?.contains("once") == true)
+      #expect(separate.sharingNote == nil)
+      #expect(complete.data == separate.data)
+      #expect(complete.total.apparent == separate.total.apparent)
+      #expect(complete.total.allocated + complete.data.allocated == separate.total.allocated)
+      #expect(complete.kept.allocated + complete.data.allocated == separate.kept.allocated)
+    }
+  }
+
+  @Test func ignoresVanishedFilesAndRejectsAReplacedInstance() throws {
+    try withInstance { entry, current, _ in
+      let file = current.appending(path: "super.img")
+      try Data(repeating: 2, count: 16384).write(to: file)
+      let result = try InstanceStorage.scan(entry, state: nil) { _, name, _ in
+        if name == "super.img" { _ = unlink(file.path) }
+        return .init()
+      }
+      #expect(result != nil)
+      #expect(InstanceStorage.measure(entry, state: nil)?.system.apparent == 0)
+      try FileManager.default.moveItem(at: entry.folder, to: entry.folder.appendingPathExtension("old"))
+      try PlayerPaths.privateDirectory(entry.folder)
+      #expect(InstanceStorage.measure(entry, state: nil) == nil)
+    }
+  }
+
+  #if canImport(Darwin)
+    @Test func countsAnAPFSCloneOnce() throws {
+      try withInstance { entry, current, previous in
+        let disk = current.appending(path: "userdata.img")
+        let copy = previous.appending(path: "userdata.img")
+        try Data(repeating: 4, count: 1 << 20).write(to: disk)
+        try #require(clonefile(disk.path, copy.path, 0) == 0)
+        print("APFS cloned userdata.img")
+        let result = try #require(InstanceStorage.measure(entry, state: try pending))
+        #expect(result.countedSharedSpace)
+        #expect(result.kept.allocated == InstanceStore.allocatedBytes(previous) - result.data.allocated)
+
+        let handle = try FileHandle(forWritingTo: disk)
+        try handle.write(contentsOf: Data(repeating: 7, count: 4096))
+        try handle.synchronize()
+        try handle.close()
+        let changed = try #require(InstanceStorage.measure(entry, state: try pending))
+        #expect(changed.mayOverlap)
+        #expect(changed.summary.hasPrefix("Uses up to "))
+        #expect(changed.sharingNote?.contains("Emulatte can’t tell") == true)
+      }
+    }
+  #endif
+}

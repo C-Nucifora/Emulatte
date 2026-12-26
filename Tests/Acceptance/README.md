@@ -3,6 +3,345 @@
 Run these checks from the repository root with Python 3.9 or later. They use
 the standard library. Neither runner boots Android.
 
+## Development lab
+
+For a reproducible session, use the [prebuilt test fixtures](../Lab/README.md).
+The `cases` command creates its own panel, drives the seven cases below and
+removes the panel. It runs headlessly with no Mac windows, assistive features,
+screen capture or desktop input. Preview it with
+`python3 -B Tests/Acceptance/lab.py cases --dry-run`. The individual commands
+below describe separate, manual exercises and also work with other apps.
+
+Use a disposable, unlocked `userdebug` or `eng` image with a current developer
+engine. Only manual exercises with prompts need Android System open.
+Close other display managers and accessibility sessions and disable automatic
+pause. Use a test account with
+synthetic text. Set `RUNTIME` to the private socket directory of the running
+engine and `SERIAL` to that same guest's adb serial. Every live command checks
+the engine's features and Android's build type before acting. With `--adb` it
+also checks debuggability and compares build type and fingerprint. Two VMs
+from the same build can match, so check the serial yourself.
+
+Use a free app port from 1 to 15. The example adds a 720 by 1280 panel at
+60 Hz without creating a Mac window. Keep the logical Android ID returned
+by `create` for the other commands. Port and ID are different.
+
+```sh
+lab() { python3 -B Tests/Acceptance/lab.py --runtime "$RUNTIME" "$@"; }
+lab displays
+DISPLAY_ID=$(lab create 1 720 1280 60 | python3 -c 'import json,sys; print(json.load(sys.stdin)["display"]["id"])')
+lab displays
+lab launch "$DISPLAY_ID" com.android.settings
+lab launch "$DISPLAY_ID" com.android.settings com.android.settings.Settings
+```
+
+The guest accepts only launcher activities. Omit the activity for packages
+with one launcher. Use the package and full launcher class of your test app
+for the form checks. Normal RPCs use the device suite's 10 second timeout,
+adjustable with `--timeout` before the command. A display stays attached
+until you remove it. If creation times out, run `lab displays` to check.
+
+### Accessibility stream and field samples
+
+Confirm permission only for this disposable instance. The lab opens the
+guest bridge directly, independent of VoiceOver and Switch Control. A watch
+can include protected windows. The guest must show an unrevoked revision.
+Use a private directory, restrict the files to your
+account and delete the captures when done. A snapshot can include a revealed
+password the bridge failed to recognise.
+
+```sh
+umask 077
+LAB_DIR=$(mktemp -d)
+lab watch "$DISPLAY_ID" --allow-accessibility --once
+lab watch "$DISPLAY_ID" --allow-accessibility --interactive | tee "$LAB_DIR/watch.jsonl"
+```
+
+The second command accepts one JSON object per input line until EOF. Use
+IDs from that live watch. For example, `{"node":12,"action":"focus"}` focuses
+node 12 and `{"node":18,"action":"click"}` clicks node 18. Use the guest's
+[action names and arguments](../../Android/GuestService/README.md#accessibility).
+The client supplies the current grant and display. Omit `--interactive` to
+stream without commands until interrupted. Each snapshot has the host's
+Unix receipt timestamp in nanoseconds in `received_ns`. A lock clears the
+action targets. A disconnect ends the watch.
+
+#### Case 1. Reveal and hide
+
+Open the synthetic form, then run the command below once each for a native
+field, a Compose field and a Chromium field. Repeat with the password already
+revealed and focused before opening the watch. Inspect the first snapshot's
+`focus` and every node that reports `focused`. The page and its input can both
+claim focus.
+
+```sh
+lab --adb "$SERIAL" field "$DISPLAY_ID" --allow-accessibility | tee "$LAB_DIR/field.jsonl"
+```
+
+Field mode prints ID, role, bounds and flags for the tree. Only an explicit
+sample prints the complete selected node. Replace 12, 14 and 18 below with the
+password, next field and reveal control in this watch. Wait for the expected
+snapshot or visible state after each action. A reveal can leave the wire
+snapshot unchanged. If the app recreates the field, use its new ID.
+
+```jsonl
+{"node":12,"action":"focus"}
+{"node":12,"phase":"hidden-focused"}
+{"node":14,"action":"focus"}
+{"node":12,"phase":"hidden-unfocused"}
+{"node":18,"action":"click"}
+{"node":12,"phase":"revealed-unfocused"}
+{"node":12,"action":"focus"}
+{"node":12,"phase":"revealed-focused"}
+{"node":18,"action":"click"}
+{"node":12,"phase":"hidden-again"}
+```
+
+`same_id` compares with the first sample in this session. `inputType` is the
+current **keyboard** editor from `dumpsys input_method`, possibly the next
+field, or null when idle. The dump and its history are never saved. Check
+the entire sampled node for the synthetic value and compare its masked value
+and password flag through reveal, focus loss and hide. End with Ctrl-D.
+
+#### Development trace for timing and mark counts
+
+The stock guest lacks input callback timestamps and a mark counter. For those
+two measurements only, use a clean developer checkout with the
+[remix build inputs](../../Android/Image/remix/README.md#update-the-guest-service)
+in `$work`. Set `PATCHES` to the absolute path of **this** Tests/Acceptance
+directory. The focus trace applies to the tree at `b95b6160` and the password
+changes at `ab6e49e1`. The additional mark counter requires the latter.
+On Linux, run this in the guest source checkout at `ab6e49e1`:
+
+```sh
+labgit() { env -u HTTPS_PROXY -u https_proxy -u HTTP_PROXY -u http_proxy -u ALL_PROXY -u all_proxy git "$@"; }
+(
+  set -e
+  labgit apply "$PATCHES/lab-trace.patch"
+  trap 'labgit apply -R "$PATCHES/lab-trace.patch"' EXIT
+  labgit apply "$PATCHES/lab-marks.patch"
+  trap 'labgit apply -R "$PATCHES/lab-marks.patch" && labgit apply -R "$PATCHES/lab-trace.patch"' EXIT
+  Android/Image/remix/guest.sh "$work"
+)
+```
+
+Copy the APK to the adb host if necessary. Install it only on the matching
+disposable development image. After reboot, unlock user 0 and create your
+panel again. These commands assume the APK is in `$work` on the adb host.
+
+```sh
+adb -s "$SERIAL" install -r --allow-persistent "$work/EmulatteGuestService.apk" && adb -s "$SERIAL" reboot
+# After unlocking
+previous=$(adb -s "$SERIAL" shell getprop log.tag.EmulatteLab)
+adb -s "$SERIAL" shell setprop log.tag.EmulatteLab DEBUG
+```
+
+The optional patches log only while an authorised watch is live on the
+unlocked display and debug logging is enabled. Each line carries the display,
+event kind and either guest uptime in milliseconds or the process-wide count
+of additions to the exact password sets. No node text, key, input type or
+address is logged. Keep a single watch open. Close unrelated editors and
+disable other keyboard services. Restart a measurement if logcat rotates,
+the guest restarts, focus is ambiguous or logging was off. When done, restore
+the tag and discard the instance or reinstall the unmodified guest and reboot.
+
+```sh
+adb -s "$SERIAL" shell "setprop log.tag.EmulatteLab '${previous}'"
+```
+
+#### Case 2. Focus and keyboard timing
+
+Use a form with two focusable fields and a focusable button. Run field mode
+with the trace enabled. Send the first line and wait for 50 `move` rows.
+Refocus a field, send the next line and wait for `typing`. Type ten synthetic
+characters through the keyboard before sending the last line.
+
+```jsonl
+{"measure":"focus","password":12,"next":14,"button":16,"moves":50}
+{"measure":"begin"}
+{"measure":"end","keys":10}
+```
+
+Each move returns to the password first, then alternates between the next
+field and the button. Allow at least 50 seconds for the 500 ms settling
+interval after each focus plus adb and action time. The signed `start_ms`
+and `finish_ms` compare the first input start or restart and finish with
+the Android focus event time. A negative value means the callback preceded
+the event. Null means no callback was observed during the interval, common
+for buttons. `typing-end` reports starts, restarts and restarts per key.
+Use the actual number of characters typed.
+
+#### Case 3. Ordinary fields on 50 forms
+
+Use 25 separate sign-in and 25 sign-up forms with synthetic credentials.
+Start a fresh field session per form, changing `N` from 1 through 50. Keep all
+ordinary fields in the tree until the final sample. No trace is needed.
+
+```sh
+N=1
+lab --adb "$SERIAL" field "$DISPLAY_ID" --allow-accessibility | tee "$LAB_DIR/form-$N.jsonl"
+```
+
+List **all** ordinary field IDs, including the next field. The first line
+focuses the password, moves focus and counts ordinary nodes flagged as
+passwords one second after observing the move. Wait for the `one-second` row.
+Complete the form with synthetic data. Send the last line before navigating
+away. End with Ctrl-D. Repeat if an ID disappeared or was reused.
+
+```jsonl
+{"measure":"form","password":12,"next":14,"ordinary":[14,15]}
+{"measure":"form-end"}
+```
+
+```sh
+python3 - "$LAB_DIR" <<'PY'
+import json, pathlib, sys
+totals = {"one-second": [0, 0], "end": [0, 0]}
+for n in range(1, 51):
+    with (pathlib.Path(sys.argv[1]) / f"form-{n}.jsonl").open() as stream:
+        rows = [r for r in map(json.loads, stream) if r["event"] == "form"]
+    if [r["phase"] for r in rows] != list(totals):
+        sys.exit(f"Repeat form {n}")
+    for row in rows:
+        total = totals[row["phase"]]
+        total[0] += row["masked"]
+        total[1] += row["fields"]
+for phase, (masked, fields) in totals.items():
+    print(phase, masked, "masked out of", fields)
+PY
+```
+
+#### Case 4. Sharing starts after reveal
+
+Repeat case 1 in Chrome and Compose, first on a still form and then with a
+continuous animation. Use a fresh app window for each case. Reveal and focus
+the password before starting sharing. Sample immediately and again after
+moving to the next field. Check for clear text and for an ordinary field
+remaining masked. In Chrome, look for `page-focus` rows. Each measures the
+observed interval from a snapshot with a focused web page and no focused
+input to a focused field. Check IDs and bounds against the form. This is a
+host observation. It misses time before the first snapshot and transitions
+coalesced by Android or the guest. A missing row does not mean zero delay.
+
+#### Case 5. Scrolling password lists
+
+With both patches enabled, open a blank screen in a fresh fixture window.
+Start field mode and wait for its snapshot. Send the first line for the
+baseline. Open a 1,000-entry list of synthetic password fields. Use its
+scrollable node instead of 22 below. Repeat the scroll action after each
+snapshot until the fixture shows row 1,000. Let the tree settle, then send
+the last line. Repeat in a Compose list and a web app, using fresh sessions.
+
+```jsonl
+{"measure":"marks"}
+{"node":22,"action":"scrollForward"}
+{"measure":"marks"}
+```
+
+Report `new` from the final row. Recycled views can reuse identities, so
+the count need not equal 1,000. This counts exact insertions, excluding
+temporary masks, duplicate marks and fields in already collapsed windows.
+
+#### Case 6. Nested content and reconnect
+
+Use a fixture with a SurfaceControlViewHost embedding a second one, with a
+synthetic password field and an ordinary sibling in the deepest view. Run
+case 1 there. Focus the deepest field, reveal it and leave it revealed.
+Close the watch with Ctrl-D and open field mode again in the same guest
+process. Identify the field again by bounds. Repeat these lines with the
+current IDs before and after reconnect.
+
+```jsonl
+{"node":12,"action":"focus"}
+{"node":12,"phase":"revealed-focused"}
+{"node":14,"action":"focus"}
+{"node":12,"phase":"revealed-unfocused"}
+```
+
+Verify actions reach the inner view, only the password stays masked and
+the outer controls remain usable. IDs are local to a session. Never replay
+an ID from the previous watch.
+
+Repeat once with Emulatte as the only accessibility service and once with
+another service already enabled. If the reconnect restarts accessibility,
+Android can assign new window IDs. Record whether a previously revealed
+password becomes visible when neither the app nor the keyboard signals it.
+
+#### Case 7. PIN lock during a snapshot and a shared file write
+
+Use a PIN and grant notification access on the disposable guest. Disconnect
+any existing Mac folder and notification mirror. Use a static fixture with a
+large accessibility tree on the test panel. On Android System, use a test
+app that can post public notifications, open an existing document in `rw`
+mode and perform unbuffered reads and writes on a worker thread while locked.
+Keep its descriptor open until the check finishes. In the manual mode below the operator
+provides the fixture app. The automatic session includes a worker.
+
+```sh
+lab lock "$DISPLAY_ID" --bytes 16777216 --allow-accessibility | tee "$LAB_DIR/lock.jsonl"
+```
+
+1. At the prompt, post one public notification and press Return. The lab
+   attaches a synthetic folder with a zero-filled file. The example gives it
+   a logical size of 16 MiB. It neither opens a Mac path nor saves writes.
+2. In the Android file picker, open **Mac → lab.bin**. Read from the file,
+   then start a large sequential write with multiple chunks. The lab waits
+   without a deadline for the first write header. It pauses before draining
+   the payload and the first snapshot. Check `write_bytes` and
+   `snapshot_bytes` in the `paused` row. Android can split a large write into
+   smaller requests. Each folder chunk is at most 1 MiB.
+3. Lock Android when prompted. Keep the PIN screen visible and press Return.
+   The lab confirms the lock, drains the two frames already in flight and
+   acknowledges the first write. It expects a `locked` tree event, withdrawal
+   of the test notification and `locked` refusals for a new valid folder
+   attachment and an accessibility action.
+4. Keep Android locked. Have the worker retry a read at a fresh offset and
+   another write on the same descriptor. Expect file errors. Post another
+   public test notification. Press Return after both attempts. The lab
+   checks for queued bytes and requires 250 ms of silence on each stream.
+   A new request, snapshot, announcement or notification fails the check.
+5. Unlock, post a fresh public notification and press Return. Check for
+   `resumed` with a higher sequence and close the test descriptor. The lab
+   disconnects the folder and both watches on exit.
+
+The tool records lengths and sequence numbers only. A frame can already be
+in the transport buffers before lock. This case measures what reaches a
+paused reader. Establishing whether a guest write actually blocked requires
+guest-side I/O tracing. Repeat with a larger tree if the first one was small.
+
+### Log request and retry checks
+
+Keep both machines awake and unlocked. Start each case outside the previous
+cooldown. Every successful collection, including the last probe in a check,
+starts another 60 second cooldown.
+
+```sh
+lab log
+# After at least 60 seconds of guest uptime
+lab log --check completed
+# After at least another 60 seconds of guest uptime
+lab log --check interrupted
+```
+
+Approve in Android System when asked. For the interrupted case leave its
+first prompt alone until the guest times out. On development images the
+dialog and guest both allow a minute. If the dialog returns an empty result
+first, Android counts that as completed. The 359 second check will then fail.
+Repeat with a fresh interruption. A locked device or an existing cooldown
+cannot start this test.
+
+The tool drains each chunk, checks the final reply and prints only byte counts.
+It requires `log_cooldown` immediately and one second before expiry, then a
+complete fresh read one second after expiry. Allow 60 seconds for Android
+plus the normal RPC timeout for each read. The one-second margin accommodates
+delivery of the final reply. A suspended VM invalidates the timing.
+
+At the end, remove only the panel you created. Both port and ID must match.
+
+```sh
+lab remove 1 "$DISPLAY_ID"
+```
+
 ## Run the device suite
 
 Use a disposable, running guest. Unlock user 0. Disable automatic pause, close
@@ -17,8 +356,13 @@ python3 -B Tests/Acceptance/device_suite.py --runtime "$RUNTIME" --adb "$SERIAL"
 ```
 
 Budget one to three minutes for the default run on a responsive guest.
-An earlier 162-row run took 13 seconds. These revisions still need a
-device run. A simulator run takes about 2 to 3 seconds on Linux. Each missing
+An earlier 162-row run took 13 seconds. On 26 December 2026 the suite ran
+twice against Android on an M3 Pro with 36 GB of memory and macOS 27.0.1.
+The developer engine came from `f4ca07f8`. The runs took 7.9 and 5.7 seconds.
+Each produced 175 rows. Of those, 103 passed and 72 were skipped. None
+failed. The skips covered interactive checks, optional fixtures and shutdown.
+
+A simulator run takes about 2 to 3 seconds on Linux. Each missing
 event can add a full timeout. Human prompts have no deadline.
 
 The default runs safe checks and checks that restore their changes. It sends

@@ -110,21 +110,24 @@ While a `clipboard.watch` connection is open, the guest sends newly copied plain
 
 | Requirement | Operations |
 | --- | --- |
-| Service running, with no further lock check | `image.info`, `list`, `displays`, `displays.watch`, `display.density`, `icon`, `app.info`, `install`, `notifications.status`, `notifications.request`, `a11y.status`, `a11y.connect`, `clock.set`, `host.state`, `location.set`, `shutdown`, connecting with `text.attach` |
-| User 0 in the foreground and unlocked | `launch`, `uninstall`, `app.stop`, `app.settings`, `app.clear.request`, `settings.open`, `clipboard.get`, `clipboard.set`, `clipboard.watch` events, `file.import`, `file.export`, `diagnostics.log`, `obb.list`, `obb.import`, `obb.remove`, `content.offer`, Mac folder access, `notifications.open`, `notifications.dismiss`, `a11y.action`, the content of notifications and accessibility snapshots, and typing or hearing about an editor through `text.attach` |
+| Service running, with no further lock check | `capture.stop`, `image.info`, `list`, `displays`, `displays.watch`, `display.density`, `icon`, `app.info`, `install`, `notifications.status`, `notifications.request`, `a11y.status`, `a11y.connect`, `clock.set`, `host.state`, `location.set`, `shutdown`, connecting with `text.attach` |
+| User 0 in the foreground and unlocked | `capture.frames`, `launch`, `uninstall`, `app.stop`, `app.settings`, `app.clear.request`, `settings.open`, `clipboard.get`, `clipboard.set`, `clipboard.watch` events, `file.import`, `file.export`, `diagnostics.log`, `obb.list`, `obb.import`, `obb.remove`, `content.offer`, Mac folder access, `notifications.open`, `notifications.dismiss`, `a11y.action`, the content of notifications and accessibility snapshots, and typing or hearing about an editor through `text.attach` |
 
-Android counts as locked if either of these is true:
+The service blocks sharing in three cases.
 
 - `ITrustManager.isDeviceLocked()`. [TrustManager](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/services/core/java/com/android/server/trust/TrustManagerService.java#1136) reports this when user 0 has a PIN, pattern or password, the keyguard is showing and nothing else has unlocked the device. It [starts as true](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/services/core/java/com/android/server/trust/TrustManagerService.java#1054) until TrustManager has checked.
-- `IWindowManager.isKeyguardLocked()` and `isKeyguardSecure()` together. The second is true for [a credential or a SIM PIN](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/services/core/java/com/android/server/policy/keyguard/KeyguardServiceDelegate.java#418). This covers a SIM PIN, a keyguard still up on a device that a trust agent has unlocked, and the moment before TrustManager hears that the keyguard is up. If SystemUI dies, [Android assumes both](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/services/core/java/com/android/server/policy/keyguard/KeyguardServiceDelegate.java#300) until it is back.
+- `IWindowManager.isKeyguardLocked()` and `isKeyguardSecure()` are both true. The second is true for [a credential or a SIM PIN](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/services/core/java/com/android/server/policy/keyguard/KeyguardServiceDelegate.java#418). This covers a SIM PIN, a keyguard still up on a device that a trust agent has unlocked, and the moment before TrustManager hears that the keyguard is up. If SystemUI dies, [Android assumes both](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/services/core/java/com/android/server/policy/keyguard/KeyguardServiceDelegate.java#300) until it is back.
+- A nonsecure keyguard is showing and the image allows a swipe lock screen. The service checks the framework resource `config_disableLockscreenByDefault`. If it is false, the person must dismiss the keyguard before sharing resumes.
 
-`isKeyguardLocked()` alone does not count. It [only says that a keyguard is showing](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/core/java/android/app/KeyguardManager.java#692), even one that a swipe dismisses. Android can also report one when the lock screen is off and nothing is on screen. That happened on 2 of 14 first boots and lasted until the display slept and woke. It fits a race in SystemUI. With no lock screen, SystemUI can finish unlocking before the system server registers for updates. One of the [two callbacks](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/packages/SystemUI/src/com/android/systemui/keyguard/KeyguardService.java#406) it then registers [always starts as showing](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/packages/SystemUI/src/com/android/systemui/keyguard/domain/interactor/KeyguardStateCallbackInteractor.kt#134), and nothing corrects it until the next sleep and wake. Without a credential there is nothing to protect, so a swipe-only lock screen blocks no operation. The [Emulatte image](../Image/README.md) never shows one, because choosing **Swipe** has no effect there. Android still [hides apps behind it](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/services/core/java/com/android/server/wm/KeyguardController.java#429). An app launched then appears after someone swipes it away in **Android System**.
+Android reported a keyguard with nothing on screen on 2 of 14 first boots. The report lasted until the display slept and woke. The [Emulatte image](../Image/README.md) disables swipe, so a nonsecure keyguard report alone can be ignored there. Even choosing **Swipe** in Settings cannot override the [framework rule](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/core/java/com/android/internal/widget/LockPatternUtils.java#742). A PIN, pattern or password still works.
+
+The guest cannot distinguish a forced nonsecure keyguard from that false report. [Window policy](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/services/core/java/com/android/server/policy/PhoneWindowManager.java#3303) combines keyguard and restricted-input state. TrustManager requires a secure lock. The guest keeps sharing available on this image so that a false first-boot report does not silently break clipboard and file transfers. A shell that forces a nonsecure screen can therefore leave sharing active. When Android requires a SIM, a [missing or permanently disabled SIM](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/packages/SystemUI/src/com/android/systemui/keyguard/KeyguardViewMediator.java#2696) can also show a nonsecure lock screen with sharing still active. The [headless swipe check](../../Tests/Lab/README.md#sharing-checks) measures that case.
 
 The service does not dismiss the keyguard or put the display to sleep. The first needs `CONTROL_KEYGUARD` and did not clear the false report. The second needs `DEVICE_POWER`. With this rule, neither is worth a new permission.
 
 The guest asks these services directly, because the public wrappers report an unlocked device on some Binder failures. A failed query denies access. An operation that the lock refuses replies with `"code":"locked"`. A failed query or another user in the foreground gives an error without that code, except in `a11y.action`. Android's own prompts and pickers still need interaction in the guest.
 
-**Guest apps.** Apps cannot call the vsock protocol through any Android component. They can affect the Mac in two ways. An app can post a public notification, whose label and text are untrusted. Both sides strip and cut them, and the Mac puts "Android:" in front of the label. An app that the user grants a Mac file or folder through the picker can read it, and write it if it is writable. The Mac issues new random document IDs for each share, so a saved grant does not carry over to the next one.
+**Guest apps.** Apps cannot call the vsock protocol through any Android component. Apps can send text to the Mac through clipboard sync and the accessibility bridge when the user enables them. An app can post a public notification, whose label and text are untrusted. Both sides strip and cut them, and the Mac puts "Android:" in front of the label. An app that the user grants a Mac file or folder through the picker can read it, and write it if it is writable. The Mac issues new random document IDs for each share, so a saved grant does not carry over to the next one.
 
 **Android to Mac.** The guest never opens a connection. For a folder share, the Mac opens one and then serves requests on it, limited to the folder the user picked. The Mac does the path checks. It skips hidden files, links, aliases, packages, executables, hard-linked files and other volumes. It quarantines files that Android creates or changes, and exported files.
 
@@ -146,6 +149,8 @@ Do not half-close a connection during an operation. The guest treats it as a dis
 | `image.info` | none | `image` with the fields under [Image identity](#image-identity) |
 | `displays` | none | `displays` as `{id, uniqueID, width, height, port, rotation, density}` |
 | `displays.watch` | none | event stream |
+| `capture.frames` | `display`, `uniqueID`, `durationMs` | event stream with raw bytes |
+| `capture.stop` | `display`, `session` | none |
 | `display.density` | `display`, `port`, `density` | none |
 | `launch` | `package`, `activity`, `display` | none |
 | `icon` | `package`, optional `size` | `png`, a square PNG in Base64, and `adaptive` |
@@ -153,7 +158,7 @@ Do not half-close a connection during an operation. The guest treats it as a dis
 | `uninstall` | `package` | none |
 | `app.info` | `package` | see [App details](#app-details) |
 | `app.stop` | `package` | none |
-| `app.settings` | `package`, `display` | none |
+| `app.settings` | `package`, `display`, optional `page` | none |
 | `app.clear.request` | `package`, `display` | none. A person finishes it in Android. |
 | `settings.open` | `page`, `display` | none |
 | `obb.list` | `package` | `files` as `{name, size}`, `free` |
@@ -173,7 +178,7 @@ Do not half-close a connection during an operation. The guest treats it as a dis
 | `notifications.dismiss` | `id` | none |
 | `folder.attach` | `root` | reverse RPC stream |
 | `text.attach` | `port` | event stream, with operations from the Mac |
-| `a11y.status` | none | `instance`, `revision`, `revoked` |
+| `a11y.status` | none | `instance`, `revision`, `revoked`, optional `enabled` |
 | `a11y.connect` | `revision`, `grant` | event stream |
 | `a11y.watch` | `grant`, `display` | event stream |
 | `a11y.action` | `grant`, `display`, `node`, `action`, with `text` for `setText` and `selection` for `setSelection` | none |
@@ -242,6 +247,196 @@ On Android 17, [WindowManagerService.java](https://android.googlesource.com/plat
 
 The [ranchu composer](https://android.googlesource.com/device/generic/goldfish/+/refs/tags/android-17.0.0_r2/hals/hwc3/Display.cpp#310) marks each panel internal. [LocalDisplayAdapter.java](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/display/LocalDisplayAdapter.java#889) sets `FLAG_ROTATES_WITH_CONTENT`. [DisplayRotation.java](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/wm/DisplayRotation.java#1158) ignores the sensor on secondary displays but still checks the app's orientation. [DisplayContent.java](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/wm/DisplayContent.java#3599) reconfigures the [natural orientation](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/wm/DisplayRotation.java#395) after a mode change. Touches stay in panel coordinates. [TouchInputMapper.cpp](https://android.googlesource.com/platform/frameworks/native/+/refs/tags/android-17.0.0_r2/services/inputflinger/reader/mapper/TouchInputMapper.cpp#811) accounts for viewport rotation.
 
+### Protected display capture
+
+**Guest draft. Keep capture off in every build.** Before enabling it, the Mac app must
+hand out connections itself and prompt the person for permission to capture the chosen display.
+Neither exists here. Today any program running as the same Mac user can reach the socket.
+This permission gives no Android recording prompt. It covers the whole display, including
+other windows that open there. Permission approval and device tests are still outstanding.
+
+Only the [development manifest](vdm/AndroidManifest.xml) requests `CAPTURE_VIDEO_OUTPUT`.
+The release audit rejects this permission. On an isolated, disposable userdebug VM
+with that development APK, use
+`adb shell settings put global emulatte_lab_capture 1` to exercise this draft.
+Run `adb shell settings delete global emulatte_lab_capture` immediately afterwards.
+This persistent lab switch defaults off and has no effect on a non-debuggable image.
+
+Display 0 is refused. SystemUI [updates the shade asynchronously](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/packages/SystemUI/src/com/android/systemui/statusbar/policy/SensitiveNotificationProtectionControllerImpl.java#414).
+The first frames could show private notifications. Even when capturing an app display,
+SystemUI replaces private notifications in the live shade during capture. Android may
+show a sensitive content toast at each start.
+
+Send `capture.frames` on a dedicated [host connection](vdm/Host.md#transport-and-identity).
+Take `display` and `uniqueID` from the same
+`displays` entry. The source must be an awake, secure physical display with positive ID and port.
+The integer `durationMs` from 1 to 3,600,000 counts from acceptance, including startup, on Android's elapsed clock.
+
+```json
+{"v":1,"op":"capture.frames","display":3,"uniqueID":"local:123","durationMs":60000}
+```
+
+| `event` | Other fields |
+| --- | --- |
+| `ready` | `display`, `session` once the first post-check image is available |
+| `FRAME` | `sequence`, `timestampNs`, `width`, `height`, `format`, `bytes` followed immediately by that many raw bytes |
+
+Each event is a normal length-prefixed success reply. Sequence starts at 1 and counts sent images.
+Use differences between Android image timestamps in nanoseconds for pacing. Validate the dimensions,
+format and byte count before allocating. `RGBX8888` has four bytes per pixel in R, G, B, ignored order.
+Treat every pixel as opaque. Rows run from the top left with no padding, in the current logical orientation.
+Read exactly `width * height * 4` bytes with checked arithmetic. There is no second length or release request.
+At 720 × 1280 this takes 3,686,400 bytes per frame, about 111 MB/s at 30 fps before framing.
+The guest writes packed images directly and reuses a direct buffer for padded rows. Benchmark on the VM
+before relying on that rate. Static scenes can produce no new images.
+
+Before the first event, `capture.frames` can return these errors.
+
+| `code` | Meaning |
+| --- | --- |
+| `locked` | Android requires an unlock. |
+| `busy` | A capture already owns the global session. |
+| `refused` | Invalid duration, wrong or unavailable display, disallowed grants, role or settings. |
+| `unavailable` | A lock query failed, the protected mirror or its check failed, or no usable image arrived in time. |
+
+Close the connection to stop at any point. Alternatively send `capture.stop` on a new connection
+with the display ID and the opaque session string from `ready`. Its empty success reply acknowledges
+the request even if the session has ended. A late stop cannot cancel a new session. Send nothing
+else on the stream. Lock, user change, disconnect, source loss, rotation, density or size change,
+timeout or a failed check ends the stream. After streaming starts the guest closes without a final
+reply, possibly mid-frame. Discard incomplete images and any queued output on cancellation. The Mac
+must stop on failure and never substitute live window pixels. For a screenshot close after one complete
+image. For recording, stop before reusing the display for another app.
+
+For [WindowCapture](../../Runtime/Capture/README.md#frames), swap red and blue and set alpha to
+255 before handing off BGRA8. Check both edges against `CaptureFrame.maximumEdge` (16,384).
+A pixel buffer handed to the recorder must stay immutable. Convert timestamp differences to
+seconds relative to a Mac `CACurrentMediaTime()` sample at the first frame. Do this off the main thread.
+
+| Setting | Value | Reason | What a person would notice |
+| --- | --- | --- | --- |
+| Captures | One across all displays | Another mirror can activate the global block | A second request gets `busy`. |
+| Lifetime | Up to 3,600,000 ms including startup | Bound unattended use even if the client stays connected | Requests over an hour get `refused`. |
+| Startup | 5 seconds | Bound the wait for proof and the first frame | Failure leaves capture off. |
+| Socket stall | 5 seconds without write progress | Release a mirror if the Mac stops reading | A stuck recording ends. |
+| Idle and blocked checks | Once per frame and every 100 ms while idle or writing | Avoid repeated Binder calls on partial writes | Lock detection during a write can lag by 100 ms plus scheduling time. |
+| Reader | Two acquired images per reader | Let Android discard stale images | Slow readers skip frames. No fixed frame-rate cap. |
+
+One session holds at most one packed scratch frame, `4 × width × height` bytes
+(3,686,400 bytes at 720 × 1280, 256 MiB at the engine's 8192 × 8192 maximum
+at native scale). A padded probe can also allocate 65,536 bytes before streaming.
+There is no queue of packed frames. Two acquired images plus one copy represent
+11,059,200 pixel bytes at 720 × 1280. Row padding, gralloc queues, socket buffers
+and runtime overhead are additional. This is not a process memory ceiling.
+
+During startup the guest needs two virtual displays, then one while streaming. Android
+[checks the owner UID and system total](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/display/VirtualDisplayAdapter.java#178).
+The [stock limits](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/res/res/values/config.xml#7764)
+are 50 per UID and 100 total. Other virtual windows count too. Exhaustion returns `unavailable`.
+
+#### Diagnose startup on a development guest
+
+The development dispatch supplies the `EmulatteCapture` logcat sink only on a
+debuggable image. The default dispatch supplies no sink. Each startup step carries
+guest `System.nanoTime()` in `ns`. A `sample` records the image timestamp and the
+left, marker, centre and right regions of the private test panel only. Expect green,
+blue, yellow and green, then a yellow marker and finally a black centre. A region
+with unequal pixels is `mixed`. A failure reports the last completed step, reason,
+sample count, exception type, first guest frame in `at` and the exception message.
+Newlines in messages are escaped. A missing message reads `message=null`.
+Keep the filtered log private because framework messages can include paths
+or identifiers. The probe never samples app pixels. Output ends with `first_frame_sent`.
+
+In session 8, `ClassNotFoundException` after `source_checked` came from using the
+[source name](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/hardware/display/VirtualDisplayConfig.java#19)
+of the generated flags class. Android [relocates framework classes](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/Android.bp#599).
+In the stock build 17174557 framework.jar, VirtualDisplayConfig.Builder calls
+`com.android.internal.hidden_from_bootclasspath.android.companion.virtualdevice.flags.Flags.supportSingleAppMirroring()`.
+That method returns true in this build. It is a non-SDK API accessible to the
+[platform-signed guest](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/content/pm/ApplicationInfo.java#2629).
+Look for `mirroring_flag_checked` and `config_checked` before the private probe.
+If the flag is inaccessible or false, startup still fails before creating a mirror.
+
+An empty client trace means no complete frame arrived. It says nothing about how
+many private images the guest acquired. Check `adb logcat -d -b main -v raw -s EmulatteCapture:I`
+or use the transition runner's `--cases diagnose` command. Keep the output surface
+detached until `panel_black`. A timeout after `mirror_checked` alone cannot tell
+whether the window was registered or Android needed a surface.
+
+After `panel_black`, expect `probe_released` before `surface_attached`.
+On success or failure, cancel the image listener, pending popup and periodic
+check, then dismiss the popup and presentation on their own Looper.
+Android [removes each window's pending traversal barrier](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/view/ViewRootImpl.java#3614)
+on [detach](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/view/ViewRootImpl.java#7518).
+Quitting first [clears the queue](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/os/CombinedDeliMessageQueue/MessageQueue.java#590)
+and can leave the window trying to [remove a missing barrier](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/os/CombinedDeliMessageQueue/MessageQueue.java#1344).
+
+Other engines can run on the Mac. Point the runner at the lab engine's
+private runtime directory and set `ADB_SERVER_SOCKET` and `--adb` to its
+private server and serial. The runner cannot tell if the two endpoints
+belong to different guests. Keep the lab guest's test display free and
+avoid concurrent capture runs in that guest.
+
+#### What the guest can verify
+
+1. Reject capture unless the guest holds only the intended video grant, lacks
+   `CAPTURE_SECURE_VIDEO_OUTPUT`, `RECORD_SENSITIVE_CONTENT` and the app streaming role,
+   and both [screen share](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/SensitiveContentProtectionManagerService.java#408)
+   and [secure window](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/wm/WindowState.java#2051)
+   protections remain enabled. Recheck these and source identity for every frame.
+   [Android can fall back to display 0](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/wm/DisplayContent.java#7605) when a source disappears.
+2. Create an auto-mirror **without an output surface**. The build jar predates the
+   [nested builder](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/hardware/display/VirtualDisplayConfig.java#1078).
+   Resolve it on the guest, check the [feature flag](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/display/DisplayManagerService.java#2504),
+   read back the requested source and protection bit and reject output that supports secure or protected content.
+   [SurfaceFlinger](https://android.googlesource.com/platform/frameworks/native/+/refs/tags/android-17.0.0_r2/services/surfaceflinger/LayerFE.cpp#234)
+   draws black for secure layers and protected buffers on this output.
+3. Android [applies blocks asynchronously](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/SensitiveContentProtectionManagerService.java#244).
+   The [WindowManager query](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/wm/WindowManagerService.java#4935)
+   reports configuration and requires `STATUS_BAR_SERVICE`. There is no first-frame acknowledgement.
+   Before creating the mirror in step 2, show a yellow panel with a blue edge over green
+   on a private 128 × 128 non-secure display. Mark only the panel [sensitive](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/view/View.java#10924).
+   Remove the blue edge and require a new, still yellow draw. Refuse an already black panel.
+   Only now create the mirror. Require every sampled centre pixel to turn black while both
+   side strips stay green. The probe
+   never sets a secure window flag. Destroy that display, then attach a fresh reader to the mirror.
+   The probe and stream never share a buffer. The guest has no fallback capture path.
+
+The probe demonstrates Android's [global sensitive-window block](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/SensitiveContentProtectionManagerService.java#637)
+at that instant. Android [submits known sensitive windows together](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/SensitiveContentProtectionManagerService.java#260).
+WindowManager [refreshes every window](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/wm/RootWindowContainer.java#646)
+and [merges display transactions](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/wm/WindowAnimator.java#188).
+A black panel should therefore cover password windows already registered on the source.
+Another projection starting between observations can still race this test.
+Android queues window changes asynchronously. A newly sensitive window might be visible
+for one or more frames. The probe cannot certify per-display registration, every future composition or whether Android [classified a code notification](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/SensitiveContentProtectionManagerService.java#531).
+
+**One-time codes can remain visible.** Android blacks out secure windows, protected video buffers
+and windows with recognised password fields. A code in an ordinary app or notification gets no
+general protection. Both [current](https://android.googlesource.com/platform/packages/modules/ExtServices/+/refs/tags/android-17.0.0_r2/java/src/android/ext/services/notification/Assistant.java#199)
+and [legacy](https://android.googlesource.com/platform/packages/modules/ExtServices/+/refs/tags/android-17.0.0_r2/java/src/android/ext/services/notification/Assistant.java#237)
+ExtServices classifiers check only the [cached default SMS package](https://android.googlesource.com/platform/packages/modules/ExtServices/+/refs/tags/android-17.0.0_r2/java/src/android/ext/services/notification/SmsHelper.java#46).
+Without a resolved default, no sender matches. Even a matching notification can escape detection.
+A phone without service can still have an SMS role. [Android checks both capability and role
+availability](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/telephony/common/com/android/internal/telephony/SmsApplication.java#487)
+and applies [additional checks to a self-query](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/telephony/common/com/android/internal/telephony/SmsApplication.java#512).
+
+Separately, [SystemUI tracks protected displays](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/packages/SystemUI/src/com/android/systemui/statusbar/policy/SensitiveNotificationProtectionControllerImpl.java#414)
+and can [replace private notifications](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/packages/SystemUI/src/com/android/systemui/statusbar/policy/SensitiveNotificationProtectionControllerImpl.java#499)
+in the live shade with [their public versions](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/app/Notification.java#8089).
+This asynchronous change neither detects codes nor guarantees their removal from public text.
+The guest operation excludes display 0.
+
+The separate lab mirror hid secure windows and secure surfaces from the first delivered frame.
+On display 0 it delivered one yellow password frame before black. That helper attached its
+surface at creation, so composition could beat the display listener on any source. This draft
+waits for the private panel to turn black before attaching the reader. The lab also saw an
+unclassified SMS notification and a visible code panel. Protected decoder buffers still
+need a device test. Before enabling capture, repeat the lab checks on this stream.
+Test overlapping sessions, stopping one while the other runs and
+disabling screen-share protections. A failed probe must return an error before `ready`. Test lock,
+hot unplug, a stalled reader and a stale stop token as well.
+
 ### Image identity
 
 `image.info` takes no arguments. The Mac calls `GuestClient.imageInfo()`. The reply's `image` object contains only build metadata, so the service can return it while locked. `features` lists the space-separated words in `ro.emulatte.features` as a JSON array. A missing property gives `[]`. Older guests omit the field. Ignore unknown words.
@@ -300,6 +495,7 @@ These checks cannot rule out a race. The connection can close just after a check
 | `targetSdk`, `minSdk` | Integers. |
 | `system` | True if the app came with Android, updated or not. `uninstall` refuses these. |
 | `enabled` | False if the whole app is disabled. |
+| `languageSettings` | Whether the app offers a language choice. Optional. Older guests omit it. |
 | `activities` | Launcher activities as `{activity, label}`, the same set that `list` reports. It can be empty. |
 | `permissions` | Requested permissions as `{name, granted}`. `granted` is Android's permission grant. It does not show the separate on or off switches that some special access has. |
 | `storage` | `{appBytes, dataBytes, cacheBytes}`. `dataBytes` includes `cacheBytes`. Android keeps these figures with some delay. Optional. |
@@ -344,6 +540,10 @@ Android finishes foreground activities and stops the app's processes. The packag
 
 `display` takes the same IDs as `launch`. Each request opens a new task, so an earlier page stays where it is. The reply comes once Android accepts `startActivity()`. The guest does not learn what the user does on the page. Opening it needs no permission beyond the one for background starts.
 
+With `"page":"language"`, `app.settings` opens [Android's language picker](https://android.googlesource.com/platform/packages/apps/Settings/+/refs/tags/android-17.0.0_r2/AndroidManifest.xml) for the app. It sends `android.settings.APP_LOCALE_SETTINGS` with a `package:` URI. The guest refuses other page names.
+
+App Info shows Language only when `languageSettings` is true. The guest follows [Android 17's checks](https://android.googlesource.com/platform/packages/apps/Settings/+/refs/tags/android-17.0.0_r2/src/com/android/settings/applications/AppLocaleUtil.java) for launcher entries, the platform signature and supported locales. The stock image has an empty exclusion list. If Android denies access to a runtime locale override, the guest checks the app's packaged configuration instead.
+
 `settings.open` does the same for one of these general pages. Any other `page` is refused.
 
 ```json
@@ -380,7 +580,7 @@ All three OBB operations use the primary shared volume and require an installed 
 
 [Shared storage ignores case](https://android.googlesource.com/platform/build/+/android-17.0.0_r2/target/product/emulated_storage.mk), but package names do not. After each install, [Android gives](https://android.googlesource.com/platform/frameworks/base/+/android-17.0.0_r2/services/core/java/com/android/server/StorageManagerService.java#5015) the package's OBB directory and the files in it to the new app. Installing `com.example.Game` would hand over the files of `com.example.game`. `install` and all three OBB operations refuse a package whose name differs only by case from another installed one. The guest compares the packages that Android shows it, and then the directory names in the OBB root. Those also cover apps that Android hides from the service. Android [hands over a directory only if it exists](https://android.googlesource.com/platform/system/vold/+/android-17.0.0_r2/VolumeManager.cpp#1134) and [deletes it when the app is uninstalled](https://android.googlesource.com/platform/frameworks/native/+/android-17.0.0_r2/cmds/installd/InstalldNativeService.cpp#1470), so a directory in another case is one that the install would take over. If the service has no access to the OBB root, it can compare only the packages it sees.
 
-When user 0's storage becomes available on each boot, [obb-access.sh](../Image/init/obb-access.sh) changes the guest service's `REQUEST_INSTALL_PACKAGES` app-op from `default` to `allow`. This trusts the service as an install source. [Installer](src/org/local/emulatte/guest/Installer.java) still requires confirmation for each APK install. If the first boot stops before unlock, the next boot applies the default. The script preserves an explicit denial. [Reset app preferences](https://android.googlesource.com/platform/packages/apps/Settings/+/refs/tags/android-17.0.0_r2/src/com/android/settings/applications/manageapplications/ResetAppsHelper.java#157) returns the op to [default even when Android keeps access times](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/appop/AppOpsService.java#2750), so the next boot restores access.
+When user 0's storage becomes available on each boot, [obb-access.sh](../Image/init/obb-access.sh) changes the guest service's `REQUEST_INSTALL_PACKAGES` app-op from `default` to `allow`. This should make the service a trusted install source. On 26 December 2026, the first install on a fresh development instance still prompted "Allow Emulatte Guest Service to install apps?" [Installer](src/org/local/emulatte/guest/Installer.java) still requires confirmation for each APK install. If the first boot stops before unlock, the next boot applies the default. The script preserves an explicit denial. [Reset app preferences](https://android.googlesource.com/platform/packages/apps/Settings/+/refs/tags/android-17.0.0_r2/src/com/android/settings/applications/manageapplications/ResetAppsHelper.java#157) returns the op to [default even when Android keeps access times](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/appop/AppOpsService.java#2750), so the next boot restores access.
 
 The platform signature grants the manifest permission. [The app-op](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/app/AppOpsManager.java#3580) keeps its [default mode](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/app/AppOpInfo.java#162) separately. Build 17174557 omits the [flagged app-op branch](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/pm/permission/DefaultPermissionGrantPolicy.java#1572) in the default-permissions XML reader. Both images use the shell command that [sets the package mode](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/appop/AppOpsService.java#5980). The guest app gets no permission to change app-ops.
 
@@ -446,9 +646,9 @@ The inspector reads names and sizes only. It does not unpack game data. Loose `.
 2. It sends each file with `obb.import`, streamed from the archive. It holds back the last chunk until the size and checksum match, so a damaged file never replaces a good one.
 3. If a transfer fails or is cancelled, the APKs and the files already copied stay in Android. The Installer page says which file failed and why.
 
-Click **Install** again to retry. The retry skips a file only if an earlier try in the same Installer entry copied it and Android still lists it with the same size. A new install replaces every file, because a file from another archive can have the same name and size.
+Click **Install Again…** to retry. The retry skips a file only if an earlier try in the same Installer entry copied it and Android still lists it with the same size. A new install replaces every file, because a file from another archive can have the same name and size.
 
-Android checks the signatures of APKs. Nothing signs game data, so a changed archive can carry a genuine APK with altered data. The Installer page says so above the **Install** button.
+Android checks the signatures of APKs. Nothing signs game data, so a changed archive can carry a genuine APK with altered data. The Installer page says so above **Install…** or **Install Again…**.
 
 Quitting Emulatte during an install asks first and says what is lost. If the user quits anyway, the Mac closes the connection before it asks Android to shut down, and the guest deletes the unfinished file. If Android is forced to stop instead, the next `obb.list` or `obb.import` for that app deletes it.
 
@@ -494,7 +694,11 @@ The file stays pending under a random name until it is complete. Import and expo
 
 ### Android log
 
-The Mac sends `{"v":1,"op":"diagnostics.log"}` only when someone selects Android logs in Collect Diagnostics. This option starts off. The guest checks [lock state](#lock-state) before opening the reader, while waiting and before each write. A lock, failed check, disconnect or timeout ends the request. Both sides allow 60 seconds, including time for consent.
+The Mac sends `{"v":1,"op":"diagnostics.log"}` only when someone chooses **Help > Collect Diagnostics…** and selects **Include Android logs with app names, account names and anything apps print**. This option starts off. The guest checks [lock state](#lock-state) before opening the reader, while waiting and before each write. A lock, failed check, disconnect or timeout ends the request. Both sides allow 60 seconds, including time for consent.
+
+Android [remembers a log decision for one minute](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/logcat/LogcatManagerService.java#84). The [prompt can stay open for five minutes](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/packages/SystemUI/src/com/android/systemui/logcat/LogAccessDialogActivity.java#57) on a user build. To prevent reuse of a late approval, the guest returns `log_cooldown` while a request runs and for 60 seconds after it ends if the reader confirmed its final size, or 360 seconds if it did not. A retry during that time opens no reader and the bundle omits Android logs. Sleep does not count. The guest stores the boot count and the earliest allowed uptime, marking a request in progress before opening the reader. If the process dies during collection, the six minutes start at restart.
+
+The reader handles light and dark mode changes without restarting. If the read fails or Android destroys the activity before the final callback, the reader sends `-1` as the size to the guest service. The guest discards any chunks and applies the six-minute wait. A completed read of zero bytes still counts as a response.
 
 The first reply is a normal success or error frame. After success, read big-endian `uint32` lengths followed by that many bytes, up to 32 KiB per chunk. A zero length ends the bytes. Require a final success frame before using any of them. An older image returns an unknown operation error. The Mac records the omission and can still save the zip.
 
@@ -502,7 +706,7 @@ The reader asks [logd](https://android.googlesource.com/platform/system/logging/
 
 Only the separate, platform-signed `EmulatteLogReader` app requests [READ_LOGS](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/res/AndroidManifest.xml#6012). Its [privileged permission list](LogReader/privapp-permissions-org.local.emulatte.logreader.xml) ships beside the app on `system_ext`. Android adds the [log group](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/data/etc/platform.xml#63). The security buffer [requires a system UID or GID](https://android.googlesource.com/platform/system/logging/+/refs/tags/android-17.0.0_r2/logd/LogReader.cpp#48).
 
-[Logd](https://android.googlesource.com/platform/system/logging/+/refs/tags/android-17.0.0_r2/logd/LogReader.cpp#254) exempts [UIDs below the app range](https://android.googlesource.com/platform/system/logging/+/refs/tags/android-17.0.0_r2/logd/LogPermissions.cpp#186), readers of only their own logs and events-only reads. System apps with ordinary app UIDs still need consent. [Android 17](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/logcat/LogcatManagerService.java#426) approves instrumented tests, asks the top app and declines other apps. It remembers decisions for one minute. The persistent service runs in the background. It opens the reader on display 0 with a callback for this connection only. The reader checks the launching package and signature. The service checks the reader's signature and callback UID.
+[Logd](https://android.googlesource.com/platform/system/logging/+/refs/tags/android-17.0.0_r2/logd/LogReader.cpp#254) exempts [UIDs below the app range](https://android.googlesource.com/platform/system/logging/+/refs/tags/android-17.0.0_r2/logd/LogPermissions.cpp#186), readers of only their own logs and events-only reads. System apps with ordinary app UIDs still need consent. [Android 17](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/logcat/LogcatManagerService.java#426) approves instrumented tests, asks the top app and declines other apps. The persistent service runs in the background. It opens the reader on display 0 with a callback for this connection only. The reader checks the launching package and signature. The service checks the reader's signature and callback UID.
 
 The Mac filters the log before preview and writes those same bytes to `android.log`. It skips old continuous logcat files. Along with the usual path, address and secret checks, it drops lines with common account, credential, phone, location and intent fields. It filters package names unless the person also selects them. Unlabelled names, private messages, unusual encodings and secrets split across entries can survive. Review the log before sharing.
 
@@ -736,7 +940,9 @@ Limits:
 
 #### Checks that need a running guest
 
-None of this has run on Android. Use a development build, a Mac layout other than US English, and [Markor, Cromite and SuperTuxKart](../../Docs/FirstRun.md#check-two-windows).
+On 26 December 2026, text typed on the Mac reached Android's search field and a notes app on a [development image](../../Docs/FirstRun.md#results-from-26-december-2026). Hardware keys in apps without a text field were not checked.
+
+For the checks below, use a development build, a Mac layout other than US English, and [Markor, Cromite and SuperTuxKart](../../Docs/FirstRun.md#check-two-windows).
 
 1. **Selection.** `adb shell settings get secure default_input_method` and `adb shell ime list -s` name only `org.local.emulatte.guest/.TextInputService`.
 2. **Display.** With a text field focused in an app window, `adb shell dumpsys input_method | grep -E 'mCurDisplayId|mSelectedDisplayId'` shows that app's display ID, not 0. Typing in a second app window moves it.
@@ -756,7 +962,9 @@ None of this has run on Android. Use a development build, a Mac layout other tha
 
 VoiceOver and Switch Control use these operations to read Android windows and act on controls. Some banking apps and games refuse to run while an accessibility service is on.
 
-**`a11y.status`** reads no window data and leaves the service off. It returns an Android data disk's `instance` UUID, a permission `revision` UUID and a `revoked` flag. The manager asks once for this instance while VoiceOver or Switch Control is running. It remembers a refusal or the revision the user allowed. Only an explicit choice in Emulatte Settings can replace a refusal or an outdated revision.
+**`a11y.status`** reads no window data and never turns on the service. It returns an Android data disk's `instance` UUID, a permission `revision` UUID, a `revoked` flag and an optional boolean `enabled`. Older guests omit `enabled`. A successful reply means the guest could read the status. `enabled` says whether Android lists this component in `ENABLED_ACCESSIBILITY_SERVICES`. Other services can keep the global accessibility flag on.
+
+An idle bridge normally has `enabled: false` and `revoked: false`. Only the Mac knows whether it has asked yet. If the entry disappears during a live grant, a status read saves the revocation and changes the revision before replying. `revoked: true` blocks automatic reconnection even if a later write puts the entry back. A provider or storage failure gives `unavailable`. The manager asks once for this instance while VoiceOver or Switch Control is running. It remembers a refusal or the revision the user allowed. Only an explicit choice in Emulatte Settings can replace a refusal or an outdated revision.
 
 **`a11y.connect`** requires that revision and a fresh `grant` UUID for this connection. It sends `ready` and can end with `disconnected` or `revoked`. The old session operation is gone. An older guest does not know these operations, so the Mac leaves sharing off. A stale revision fails with code `revoked`. A second session gets `busy`. A request during cleanup waits for it to finish. A storage failure or failure to connect within 10 seconds gives `unavailable`.
 
@@ -768,7 +976,7 @@ On a normal close the guest removes its own entry, then clears the active flag. 
 
 Android cannot change the list and the guest's own record in one step. An active flag without an entry can mean that someone turned the service off, or that the guest stopped partway through opening or closing a session. The guest cannot tell these apart, so it treats both as a revocation. The same rule applies if an attempt to enable the service fails and the entry is missing during cleanup. After such an interruption the Mac leaves sharing off until the user allows it again in Emulatte Settings, even if nobody changed anything in Android.
 
-Android also has no way to check and write the list in one step. If someone turns the service off after the guest reads the list to remove its own entry and before it writes the new one, the guest does not notice. The service is off, but the revision stays valid and the Mac can open another session. The same gap can undo a change to another service.
+Android accepts [only the setting name](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/packages/SettingsProvider/src/com/android/providers/settings/SettingsProvider.java#3232) as an update condition. The guest checks the list's [change counter](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/packages/SettingsProvider/src/com/android/providers/settings/GenerationRegistry.java#120) before reading and after writing. It keeps the revision only if its update changed the list, the result matches and the counter advanced once. A concurrent edit or missing counter requires approval again, even if both writers removed the same entry. A simultaneous edit to another service can still be overwritten.
 
 **`a11y.watch`** streams one display. `display` takes the same IDs as `launch`. Without a session it fails with `code` `disabled`. If Android does not have that display now, `code` is `unavailable`, and the Mac tries again.
 
@@ -786,13 +994,20 @@ Only `id`, `role`, `bounds` and `children` are always there. Flags are left out 
 
 | Field | Meaning |
 | --- | --- |
-| `id` | Integer from 1. One Android view keeps its number for the whole session, on every watch. Numbers are not reused. |
+| `id` | Integer from 1. A view keeps its number across watches until its ID is pruned. Numbers are never reused in a session. |
 | `role` | `window`, `group`, `button`, `checkbox`, `switch`, `radio`, `text`, `heading`, `textField`, `textArea`, `image`, `link`, `slider`, `progress`, `popup`, `tab`, `tabs`, `list`, `grid`, `cell`, `scroll`, `dialog`, `menu`, `menuItem`, `toolbar`, `web` or `unknown` |
 | `bounds` | `[left, top, right, bottom]` in the display's current orientation. `width` and `height` in `displays` do not rotate. |
 | `children` | IDs in traversal order |
-| `label` | The content description, else the text of anything but a text role, else the window or pane title |
+| `label` | The content description, else the text of anything but a text role, else the window or pane title. An unnamed field can also take the description or text of its visible label. |
 | `value` | The text of a `text`, `heading`, `textField` or `textArea` |
-| `hint`, `state`, `help` | Hint, state description and tooltip |
+| `hint`, `state`, `help` | Hint, state description and help. Help gives the error first, then the tooltip if different. |
+| `error` | The field error from `getError()`, without the tooltip. Omitted if blank. Older readers still get the error in `help`. |
+| `labeledBy` | Snapshot ID of the single label returned by `getLabeledBy()`. A direct label still takes precedence. No ID if the label is missing, hidden, pruned, the node itself, in another window or in another embedded hierarchy. |
+| `links` | Inline links as `{start, end, action}`. Offsets in `value` count UTF-16 units from zero and exclude `end`. The integer `action` is the matching custom action ID. Ignore any range outside the received value. |
+| `roleDescription` | Nonblank localised `AccessibilityNodeInfo.roleDescription` extra on a node advertising `androidx.compose.ui.semantics.id`. Use `role` for the control type. |
+| `heading` | Android marks this node as a heading, even if its role is a button or another control. |
+| `paneTitle`, `containerTitle` | Android's names for the pane and container, independent of the label. A window title remains a window label. |
+| `truncated` | True if the guest shortened a string on this node or omitted a label or action for lack of space. Absent on older guests. |
 | `enabled`, `focused`, `selected`, `password`, `expanded` | Booleans. `expanded` is absent if the node does not expand. |
 | `checked` | 0, 1 or 2 for mixed. Absent if not checkable. |
 | `range` | `min`, `max` and `current`. Absent if Android reports an open or indeterminate range. |
@@ -802,7 +1017,11 @@ Only `id`, `role`, `bounds` and `children` are always there. Flags are left out 
 | `live` | `polite` or `assertive` |
 | `actions` | Names for `a11y.action`, and custom actions as `{id, label}` |
 
-The guest drops invisible views. It folds away layouts with no text, description, action, focus or other meaning, and moves their children up. The role tables follow Chromium's [Android mapping](https://chromium.googlesource.com/chromium/src/+/ed69ee4fb4099344f5a97223e402094946600fd2/services/accessibility/android/accessibility_node_info_data_wrapper.cc) for ChromeOS. Compose reports switches and tabs only through a localised description, so the guest recognises those two in English and otherwise falls back to `checkbox` or the node's other properties.
+The guest drops invisible views. It folds away layouts with no text, description, action, focus or other meaning, and moves their children up. The role tables follow Chromium's [Android mapping](https://chromium.googlesource.com/chromium/src/+/ed69ee4fb4099344f5a97223e402094946600fd2/services/accessibility/android/accessibility_node_info_data_wrapper.cc) for ChromeOS. [Compose](https://android.googlesource.com/platform/frameworks/support/+/81a15b38f0c76e5c8f3c242ba72e4bcda1daaa32/compose/ui/ui/src/androidMain/kotlin/androidx/compose/ui/platform/AndroidComposeViewAccessibilityDelegateCompat.android.kt#757) uses localised role descriptions for switches and tabs. The guest checks for the Compose semantics key and a role description. A switch is checkable. A tab reports selection, a click or its position in a collection. Older views can still use the English descriptions.
+
+The four additional fields `error`, `labeledBy`, `links` and `roleDescription` are optional. The guest leaves all four off password nodes and never uses a password node as a label source. The two strings each count against the 4 KiB string and 1 MiB snapshot budgets after existing labels, help and actions. If a shortened string would still exceed the remaining budget, the guest omits it and marks the node and snapshot truncated. The label ID refers to one of the existing 1,500 nodes. Each link range refers to one action already charged 40 bytes plus its label. The numeric metadata also counts toward the 16 MiB frame limit.
+
+A link that covers all the text keeps the `link` role. Links inside a paragraph appear as custom actions named after the linked words. When a range extends beyond the transmitted `value` or either end splits a UTF-16 surrogate pair, the guest omits the range and keeps the action. If no complete ranges remain it omits `links`. The guest checks the text and span range again, then asks [Android to click the refreshed span](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/view/AccessibilityInteractionController.java#1431). If Android cannot find the link, the request fails.
 
 An announcement comes from comparing snapshots. The guest sends one when the text of a live region changes, or when a new region appears in a window that was already there. It does not pass on `View.announceForAccessibility()` calls. Those can come from anywhere, including a keyboard that speaks the keys of a password.
 
@@ -831,13 +1050,23 @@ Apps can see that a service is on, and its name. Touch exploration, key filterin
 
 #### Passwords and logs
 
-The guest sends one bullet for each UTF-16 unit of a password and never the text. It treats a field as a password if Android marks it as one, or if its input type is a password type. The second rule covers a revealed password, because [TextView](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/widget/TextView.java#14272) clears its own flag then. It also covers `textVisiblePassword`, which some apps use to turn off suggestions in ordinary fields. Those fields show bullets too.
+For a recognised password, the guest sends one bullet for each UTF-16 unit and leaves out the text. It treats a field as a password if Android marks it as one, or if its input type is a password type. The second rule covers a revealed password, because [TextView](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/widget/TextView.java#14272) clears its own flag then. It also covers `textVisiblePassword`, which some apps use to turn off suggestions in ordinary fields. Those fields show bullets too.
 
-Compose and web pages leave neither sign when they reveal a password. [Compose](https://android.googlesource.com/platform/frameworks/support/+/refs/heads/androidx-main/compose/foundation/foundation/src/commonMain/kotlin/androidx/compose/foundation/text/CoreTextField.kt) drops its password flag and sends no input type. So a view that was a password field once stays one until the session ends. The guest cannot tell if the password was already revealed when the session began, or if the app makes a new view for the revealed text.
+Emulatte Keyboard can also identify a password from the [current editor](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/view/inputmethod/EditorInfo.java#1170). Text, web and number password types count. A keyboard report of `textVisiblePassword` counts only for a focused field with a Chromium role. While no field has focus the guest temporarily masks every Chromium field in the candidate windows. The bridge discards a read if the password type changes on that display. Restarts with the same type leave the read alone.
+
+A keyboard match masks the focused field immediately. The guest saves its ID only if the same field has input focus in the same focused window on the keyboard's display on every read for 500 ms, including an uncached reread. Animation events do not restart this wait. Uncertain focus can hide ordinary fields for that snapshot. It never marks a button or the surrounding web page.
+
+The guest remembers recognised fields by window and view ID while the guest process runs and those IDs stay the same. [Android reports a covered window as removed](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/accessibility/java/com/android/server/accessibility/AccessibilityWindowManager.java#1033). The guest keeps its marks in case the window returns. A reused ID pair can mask an unrelated field.
+
+A reconnect can change window IDs. If Emulatte was the only accessibility service, closing the session can turn accessibility off. Android then [drops the window connections](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/view/ViewRootImpl.java#13703) and [assigns new IDs](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/accessibility/java/com/android/server/accessibility/AccessibilityWindowManager.java#1543) when sharing restarts. **A password revealed before the disconnect can reach the Mac after reconnecting** if the app and keyboard no longer identify it as a password.
+
+After 8,192 distinct marks in one window, the guest hides every field there and keeps the first 8,192 IDs. If the total would exceed 65,536 records, the guest replaces the largest set of IDs with one rule to hide all fields in that window. **An old password can reach the Mac if it becomes a plain label without a password signal and its ID was never saved or was dropped at the total limit.**
+
+**A password first seen revealed can still reach the Mac**, especially if the field lacks focus, the app replaces the view, another keyboard is active or the keyboard has yet to report the editor. [Compose](https://android.googlesource.com/platform/frameworks/support/+/81a15b38f0c76e5c8f3c242ba72e4bcda1daaa32/compose/ui/ui/src/androidMain/kotlin/androidx/compose/ui/text/input/TextInputServiceAndroid.android.kt#614) can retain a password keyboard type even after it stops obscuring text. [Chromium](https://chromium.googlesource.com/chromium/src/+/ed69ee4fb4099344f5a97223e402094946600fd2/content/public/android/java/src/org/chromium/content/browser/input/ImeUtils.java#158) can instead report a revealed text password as `textVisiblePassword`.
 
 The guest leaves out the windows of an on-screen keyboard and their popups, because key previews and suggestions show what is typed. Emulatte Keyboard has no window. If someone picks another keyboard in Android, VoiceOver cannot reach its keys, and the Mac's keyboard still types.
 
-For a recognised password field, the Mac gets the secure field role, masked value, selection and standard actions such as focus and set text. The guest omits the field's children, description, pane title, hint, state description, tooltip and custom actions. Any of these can repeat part of the password. This includes hints that Android puts in an empty field's text. Live regions skip the field and its children.
+For a recognised password field, the Mac gets the secure field role, masked value, selection and standard actions such as focus and set text. The guest omits the field's children, description, related label, heading flag, pane and container titles, hint, state description, error, tooltip and custom actions, including links. Any of these can repeat part of the password, including hints that Android puts in an empty field's text. A password or its child cannot label another field. Live regions skip the field and its children.
 
 Other controls keep their labels and actions. The guest cannot recognise a password that an app copies into a separate, ordinary label.
 
@@ -855,13 +1084,16 @@ The code logs no text, description or value from any app. It logs the class name
 | Depth read | 100 | The later steps recurse to this depth. |
 | Unanswered call | 5 seconds, once per window | Android's own limit for one call to an app. The guest then stops asking for that window's views, sends what it has and tries again. |
 | Snapshot interval | 100 ms | Counted from the end of one to the start of the next. |
+| Repeated keyboard changes | 1 second | If reads keep failing for this long after the first rejection, the next retry temporarily masks every field. Other controls remain usable. A slow app or socket can still delay delivery. |
 | Settling time | 500 ms | Android sends no event when an animation moves a view. Once events stop for this long, the guest reads the screen again without Android's cache. |
 | Idle check | 1 second | The longest time before a watch sees a closed connection, a lock or a removed display. Sharing is also checked just before each snapshot is sent. |
 | Service connection | 10 seconds | Then `unavailable`. |
 | Service disconnection | 5 seconds | The longest wait before another session may start. |
-| Numbered views | 100,000 | About 10 MB. Past this, only views in the last snapshot of some display keep their numbers. |
+| Password marks per window | 8,192 | About 512 KiB of keys, more than one full read. After overflow the guest masks every field in the window and keeps the first 8,192 marks. Embedded views share the host window’s allowance. |
+| Numbered views | 100,000 | About 10 MB. Past this, only views in the last snapshot of some display keep their numbers. This does not prune password marks. |
+| Password records across windows | 65,536 | Each exact mark or whole-window rule costs one record. If every record already belongs to a different window, the next untracked password makes the guest mask fields in all untracked windows. Buttons and other controls remain readable. |
 
-`truncated` is true if any of the first seven cut something. Do not write a cut `value` back with `setText`. That would lose the rest. The guest refuses `setText` on a password field if the text has a bullet in it, because that text started from the masked value.
+The snapshot field `truncated` is true if any of the first seven cut something. A node can also carry its own `truncated` flag. A cut elsewhere in the tree does not set this flag. Do not write a cut `value` back with `setText`. That would lose the rest. The guest also refuses `setText` if the refreshed text exceeds 4 KiB in UTF-8, even if it fit in the last snapshot. It refuses `setText` on a password field if the text has a bullet in it, because that text started from the masked value.
 
 #### Android 17 sources
 
@@ -997,12 +1229,13 @@ The reply does not wait for provider updates. When a provider [observes the chan
 | `code` | Meaning |
 | --- | --- |
 | `locked` | Android is locked. |
+| `log_cooldown` | Wait one minute after a completed Android log request or six minutes after an interrupted one. |
 | `not_installed` | The package is not installed, or Android hides it from the service. It mainly hides apps without a launcher activity that the service did not install. |
 | `refused` | The guest or Android refused the operation. |
 | `cancelled` | The user cancelled the uninstall in Android. |
-| `busy` | Another `clipboard.watch` or accessibility session is already open. |
+| `busy` | Another clipboard watch or accessibility session is open, or a capture is active on any display. |
 | `unsupported` | No activity in the app accepts the offered content. |
-| `unavailable` | Android did not start the accessibility bridge, or must restart before the service can reach expansion files. |
+| `unavailable` | Android could not verify protected capture, did not start the accessibility bridge or must restart before the service can reach expansion files. |
 | `disabled` | No accessibility session is open with that grant. |
 | `revoked` | Android denied notification access, removed the accessibility bridge or changed the permission revision. |
 | `stale` | The notification has expired, or the accessibility element or its view is gone. |
@@ -1034,7 +1267,7 @@ Run this from the repository root with JDK 17 or newer on `PATH`.
 sh Tests/GuestService/run.sh
 ```
 
-It compiles the classes that use no Android types and their tests into a temporary directory, runs the tests and removes the directory. They cover the wire format, the checks on icon sizes, clock times, time zones, package names and `host.state` fields, the notification and follow rules, the refusals and the list of settings pages, the folder limits per app, how an export is cut off or cancelled, clipboard watch filtering and state, and content offer MIME and intent planning. They also cover the roles, pruning, order, IDs, limits, passwords, timing and encoding of accessibility snapshots. The OBB file tests cover names, replacement, free space, cleanup and removal on the host filesystem. They need no Android device or VM. Check the installer mount, ownership, game access, lock changes and image properties on a running guest.
+It compiles the host tests into a temporary directory, runs them and removes the directory. Small test doubles under `Tests/GuestService/platform` run the Android-facing accessibility code on a host JVM. They cover the wire format, the checks on icon sizes, clock times, time zones, package names and `host.state` fields, the notification and follow rules, the refusals and the list of settings pages, the folder limits per app, how an export is cut off or cancelled, clipboard watch filtering and state, and content offer MIME and intent planning. They also cover the roles, pruning, order, IDs, limits, passwords, timing and encoding of accessibility snapshots. The OBB file tests cover names, replacement, free space, cleanup and removal on the host filesystem. They need no Android device or VM. Check the installer mount, ownership, game access, lock changes and image properties on a running guest.
 
 ### Protocol contract
 
@@ -1050,7 +1283,7 @@ To add an operation, add its entry to `protocol.json`, add rows to the operation
 },
 ```
 
-A type is `string`, `integer`, `number`, `boolean`, `any` for a value with more than one type, a one item array or an object. `?` after a field name makes it optional. `lock` is `any`, `unlocked`, or `content` for a stream that connects at any time and sends personal data only while unlocked. The other keys are `reply`, `events`, `bytes` and `reply_bytes` for raw bytes, `one_of`, `followups` for later messages from the Mac, `guest_ops` for requests from the guest and `matched_text` for error text that a client matches on.
+A type is `string`, `integer`, `number`, `boolean`, `any` for a value with more than one type, a one item array or an object. `?` after a field name makes it optional. `lock` is `any`, `unlocked`, or `content` for a stream that connects at any time and sends personal data only while unlocked. The `node_rules` on `a11y.watch` describe how to interpret node references and ranges. The other keys are `reply`, `events`, `bytes` and `reply_bytes` for raw bytes, `one_of`, `followups` for later messages from the Mac, `guest_ops` for requests from the guest and `matched_text` for error text that a client matches on.
 
 A known mismatch is an expected failure in the tests. Once it is fixed, the run fails with an unexpected success until you delete that finding.
 

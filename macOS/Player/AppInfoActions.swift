@@ -12,6 +12,7 @@ struct AppManagement {
     let id = UUID()
   }
 
+  var selectedID: String?
   var sheet: Selection?
   var supported = true
   var refreshOnResume = false
@@ -30,22 +31,33 @@ extension LibraryModel {
     appManagement.sheet = .init(app: app, action: action, record: record)
   }
 
-  func reportAppError(_ failure: any Error) {
-    if case GuestAppError.unsupported = failure { appManagement.supported = false }
-    error = failure.localizedDescription
+  func reportAppError(_ failure: any Error, title: String) {
+    let recovery: LibraryFailure.Recovery?
+    switch failure {
+    case GuestAppError.unsupported:
+      appManagement.supported = false
+      recovery = .page(.runtime)
+    case GuestAppError.uninstallUnconfirmed, GuestError.transport, GuestError.unavailable:
+      recovery = .page(.runtime)
+    case GuestAppError.notInstalled: recovery = .refresh
+    case GuestError.locked: recovery = .system
+    default: recovery = nil
+    }
+    error = LibraryFailure(title, failure.localizedDescription, recovery: recovery)
     bringForward?()
   }
 
   enum AndroidPage {
     case settings(GuestSettingsPage)
     case app(String)
+    case language(String)
     case storage(String)
   }
 
   func showAndroidPage(_ page: AndroidPage) {
     guard session.ready, let record = session.record, appManagement.supported else { return }
     do { try showSystem() } catch {
-      reportAppError(error)
+      reportAppError(error, title: "Couldn’t open Android System")
       return
     }
     let id = UUID()
@@ -61,11 +73,20 @@ extension LibraryModel {
           try await record.guest.openSettings(page, display: 0)
         case .app(let package):
           try await record.guest.openAppSettings(package: package, display: 0)
+        case .language(let package):
+          try await record.guest.openAppLanguage(package: package, display: 0)
         case .storage(let package):
           try await record.guest.requestClearData(package: package, display: 0)
         }
       } catch {
-        if !Task.isCancelled, session.record?.id == record.id { reportAppError(error) }
+        guard !Task.isCancelled, session.record?.id == record.id else { return }
+        let title = switch page {
+        case .settings: "Couldn’t open Android Settings"
+        case .app: "Couldn’t open app settings"
+        case .language: "Couldn’t open language settings"
+        case .storage: "Couldn’t open storage settings"
+        }
+        reportAppError(error, title: title)
       }
     }
   }
@@ -79,7 +100,7 @@ extension LibraryModel {
     if uninstall {
       do { try showSystem() } catch {
         appManagement.sheet = nil
-        reportAppError(error)
+        reportAppError(error, title: "Couldn’t open Android System")
         return
       }
     }
@@ -118,7 +139,11 @@ extension LibraryModel {
         // A confirmation may have won the race with Cancel. Refresh in a fresh task.
         if session.ready { refresh() } else { appManagement.refreshOnResume = true }
       }
-      if let failure { reportAppError(failure) }
+      if let failure {
+        let label = selection.app.label
+        reportAppError(
+          failure, title: uninstall ? "Couldn’t uninstall \(label)" : "Couldn’t force stop \(label)")
+      }
       session.pauseIfIdle()
     }
   }
@@ -161,6 +186,50 @@ struct AndroidSettingsMenu: View {
 }
 
 extension LibraryDelegate {
+  private var selectedApp: GuestApp? {
+    guard let window = model.libraryWindow, window.isKeyWindow, window.attachedSheet == nil,
+      model.page == .apps, model.session.ready,
+      let id = model.appManagement.selectedID, !model.opening.contains(id)
+    else { return nil }
+    return model.session.library.first { $0.id == id }
+  }
+
+  func addAppCommands(to menu: NSMenu) {
+    for (title, action, key) in [
+      ("Open", #selector(openSelectedApp), ""),
+      ("Get Info", #selector(getInfo), "i"),
+      ("Show in Android Settings", #selector(showAppSettings), ""),
+      ("Force Stop…", #selector(forceStopApp), ""),
+      ("Uninstall…", #selector(uninstallApp), ""),
+    ] {
+      menu.addItem(withTitle: title, action: action, keyEquivalent: key).target = self
+    }
+  }
+
+  var canOpenApp: Bool { selectedApp != nil }
+  var canManageApp: Bool { model.appManagement.supported && canOpenApp }
+  var canUninstallApp: Bool { canManageApp && selectedApp?.system != true }
+
+  @objc func openSelectedApp() {
+    if let app = selectedApp { model.launch(app) }
+  }
+
+  @objc func getInfo() {
+    if let app = selectedApp { model.present(.info, for: app) }
+  }
+
+  @objc func showAppSettings() {
+    if let app = selectedApp { model.showAndroidPage(.app(app.package)) }
+  }
+
+  @objc func forceStopApp() {
+    if let app = selectedApp { model.present(.forceStop, for: app) }
+  }
+
+  @objc func uninstallApp() {
+    if let app = selectedApp, app.system != true { model.present(.uninstall, for: app) }
+  }
+
   func androidSettingsMenu() -> NSMenuItem {
     let pages = NSMenu(title: "Android Settings")
     let item = NSMenuItem(title: pages.title, action: nil, keyEquivalent: "")
@@ -174,7 +243,7 @@ extension LibraryDelegate {
     return item
   }
 
-  @objc private func openAndroidSettings(_ sender: NSMenuItem) {
+  @objc func openAndroidSettings(_ sender: NSMenuItem) {
     guard let name = sender.representedObject as? String, let page = GuestSettingsPage(rawValue: name)
     else { return }
     model.showAndroidPage(.settings(page))

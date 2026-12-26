@@ -1,0 +1,32 @@
+import Foundation
+
+/// The preferences kept outside an instance folder. Forget only the removed
+/// UUID, including when another instance has the same display name.
+package enum InstancePreferences {
+  package static let clipboard = "clipboardSyncInstances"
+  package static let notifications = "notificationInstances"
+
+  static func forget(_ id: UUID, defaults: UserDefaults) throws {
+    for key in [clipboard, notifications] {
+      guard let saved = defaults.stringArray(forKey: key), saved.contains(id.uuidString) else { continue }
+      defaults.set(saved.filter { $0 != id.uuidString }, forKey: key)
+    }
+    // Leave other instances' choices intact, including keys from newer builds.
+    for key in [LocationChoiceStore.key, HostStateStore.key] {
+      guard let data = defaults.data(forKey: key),
+        var saved = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        saved.removeValue(forKey: id.uuidString) != nil,
+        let remaining = try? JSONSerialization.data(withJSONObject: saved)
+      else { continue }
+      defaults.set(remaining, forKey: key)
+    }
+    defaults.removeObject(forKey: AndroidOutput.key(id))
+    AccessibilityConsent.forget(managedInstance: id, defaults: defaults)
+    // Finish writing the choices before the folder can be put back from the
+    // Trash, even if the manager exits immediately after the move.
+    guard defaults.synchronize() else {
+      throw PlayerError(
+        "Emulatte couldn’t save the changes to sound and sharing. The instance is still in place. Check its sound and sharing settings before starting Android.")
+    }
+  }
+}

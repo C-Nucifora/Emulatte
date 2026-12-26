@@ -26,6 +26,13 @@ struct InstanceStateTests {
       + "boot=green key=\(key) data-size=68719476736 clone=yes"
   }
 
+  @Test func aHeldFlagIsOptionalButMustBeClear() throws {
+    #expect(try InstanceState(line: "state=none").held == nil)
+    #expect(try InstanceState(line: "state=none held=yes").held == true)
+    #expect(try InstanceState(line: "state=none held=no").held == false)
+    #expect(throws: InstanceState.Unreadable.self) { try InstanceState(line: "state=none held=maybe") }
+  }
+
   @Test func readsEveryStateOfTheContract() throws {
     let none = try InstanceState(line: "state=none clone=yes\n")
     #expect(none == InstanceState(kind: .none))

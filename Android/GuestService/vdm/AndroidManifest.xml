@@ -13,4 +13,6 @@
     <uses-permission android:name="android.permission.ADD_TRUSTED_DISPLAY" />
     <!-- Close active streams on a secure lock even when no frames are moving. -->
     <uses-permission android:name="android.permission.SUBSCRIBE_TO_KEYGUARD_LOCKED_STATE" />
+    <!-- Platform signature permission for a non-secure display mirror in capture.frames. -->
+    <uses-permission android:name="android.permission.CAPTURE_VIDEO_OUTPUT" />
 </manifest>

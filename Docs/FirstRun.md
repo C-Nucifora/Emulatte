@@ -6,14 +6,18 @@ Use the [repacked development image](../Android/Image/remix/README.md) on an iso
 
 ## Start or connect
 
-Open `build/Emulatte.app` and choose a connection in **Android Runtime**.
+In a packaged release, open **Android Runtime**. Check **Storage for apps and data** before you click **Download Android**. If this build can’t download Android yet, click **Choose Android Folder…** and select the folder containing the Android system files. The **Developer guide** explains how to prepare them.
+
+Under **Android setup**, the release includes **Android support**, **Android verification** and **Graphics**. Once Android is set up, **Android system files** shows the folder in use or **Saved with this instance**. If you see a saved **Running engine** selection, choose **Local engine**. Only a development build lets you choose a socket folder.
+
+For the development steps below, open `build/Emulatte.app` and choose a connection under **Android Runtime > Runtime for development builds**.
 
 ### Local engine
 
 1. Choose **Local engine**. For a repacked development image, set **Engine** to `build/Engine/avo-vmm-dev`. Check that **Development setup** appears. Leave **Android public key** empty.
-2. Set **Android images** to the [checked image folder](../Android/Image/verify-images.md). If the download page appears, click **Choose Image Folder…**. Select `build/Renderer` for **GPU renderer** or leave it empty for software rendering.
-3. In **New data disk**, keep the suggested 64 GiB or enter another positive whole number of GiB. The sparse disk takes up space on the Mac as Android writes to it.
-4. Click **Start Android**. Once the app list appears, check that **Data disk** shows the capacity as read-only. Continue with [unlocking Android](#unlock-android).
+2. Set **Android images** to the [checked image folder](../Android/Image/verify-images.md). If the download page appears, click **Choose Android Folder…**. Select `build/Renderer` for **GPU renderer** or leave it empty for software rendering.
+3. In **New data disk**, keep the suggested 64 GiB or enter another positive whole number of GiB that fits a 64-bit file size. The sparse disk takes up space on the Mac as Android writes to it.
+4. Click **Start Android**. Once the app list appears, check that **Storage for apps and data** is read-only. Continue with [unlocking Android](#unlock-android).
 
 If Emulatte asks for a public key for a development image, check the engine filename. Build `avo-vmm-dev` with `Tools/Engine/build-avo-vmm.sh --dev`. A Developer ID build of the app accepts only verified images. Use the local development app for this check.
 
@@ -23,10 +27,10 @@ If the engine is already running, choose **Running engine** and select the priva
 
 ### Test a signed download
 
-This optional check needs your own HTTPS host. There is no public download yet.
-You can test the download separately from starting Android. For a packaged app,
-follow the [release guide](../Tools/Release/README.md) to configure the manifest
-URL, public keys and oldest supported release.
+To test a download over HTTPS, use your own host. There is no public download yet.
+For a packaged app, set `EmulatteImageManifestURL` and `EmulatteImagePublicKeys`
+before building. The [release guide](../Tools/Release/README.md) explains how to set
+the address, keys and oldest supported release.
 
 To test a [signed package](../Tools/Release/image-package.md) without editing the bundle,
 quit the development app. Replace the example URL with your manifest URL and use the
@@ -49,6 +53,8 @@ images. It also shows the full download size in case those files fail verificati
 The space estimate covers a fresh install on a volume that supports sparse files.
 Allow extra space for both versions during an update and for data you save in Android.
 
+Try quitting during the download or installation. Check that Emulatte warns you and click **Cancel** to continue.
+
 To test resuming, cancel partway through, relaunch and choose **Download Android**
 again. Emulatte can resume a partial file if the server supports range requests.
 
@@ -63,38 +69,77 @@ boot state and signing key.
 
 At first start the engine copies the eight system images and creates the data
 disks. To test an in-place update, use a newer signed package and an engine
-that reports `updates-in-place`. Stop Android and choose **Install Update**.
+that reports `updates-in-place`. The instance's volume must support file cloning.
+Stop Android and choose **Install Update**.
 Unlock Android to finish. Before confirmation you can
 [go back to the previous release](Instances.md#the-way-back) if it still
 meets the app's minimum rollback index and passes verification.
+Going back discards changes since the update and turns off accessibility sharing.
 
 ### Unlock Android
 
 **Running** means the guest service returned the app list. Android may still show its lock screen. If you launch an app while Android is locked, Emulatte opens **Android System** and keeps the app window waiting. Unlock Android to continue or close the waiting window to cancel. This also works when you start an app from the Dock.
 
-To unlock Android, choose **Window > Show Android System** from an app window, or **Show Android System** in **Android Runtime**. Use the same command to check for prompts if **Waiting for Android** persists.
+To unlock Android, choose **Android > Show Android System** in the library or **Window > Show Android System** in an app window. You can also click **Show Android System** in **Android Runtime**. Use the same command to check for prompts if **Waiting for Android** persists.
 
 ## Install an app
 
-1. Drop a trusted APK, APKS, APKM or XAPK into **Installer**. Check the package ID, version, **Requested permissions** and **Selected APKs**. Android verifies signatures. An XAPK's OBB files show as **Game data**, and Emulatte copies them into Android after Android confirms the install. A loose OBB file beside an APK is refused, so choose the XAPK that includes it.
+Choose **Help > Get Apps** in the library or an app window for installation instructions. If you click **Get F-Droid** and try to quit during the download, Emulatte warns you. Choose **Cancel** to keep downloading. If you choose **Quit Emulatte**, you’ll need to download F-Droid again.
+
+1. In the library, choose **File > Open Package…** (Cmd-O) or drop a trusted APK, APKS, APKM or XAPK into **Installer**. Check the package ID, version, **Requested permissions** and **Selected APKs**. Android verifies signatures. An XAPK's OBB files show as **Game data**, and Emulatte copies them into Android after Android confirms the install. A loose OBB file beside an APK is refused, so choose the XAPK that includes it.
 2. Click **Install…**. Emulatte opens **Android System** and transfers the selected APKs. If you close the window, click **Show Android System** in **Installer**. If another app covers the prompt, right-click inside Android System to go back.
 3. After the transfer, Android 17 may ask you to approve Emulatte Guest Service as the source. Choose the one-time option if offered. Confirm each installation in **Android System**.
-4. When **Installed** appears, click **Show Applications** and find the app.
+4. When **Installed** appears, wait for the app list to refresh. Click **Show Applications** if the package has a launcher. If the refresh fails, click **Refresh Applications**.
 
 An XAPK can bring game data. No signature covers it, so Android cannot tell if someone changed it, even when the app itself is genuine. Get games with data only from a source you trust. If the archive holds other files that look like app data, **Installer** names the ones it does not install. Quitting during an install asks first and says what you would lose.
 
-Start installing another new app. Click **Cancel** in **Installer** while Android awaits confirmation. Emulatte refreshes **Applications** after cancellation. Check that the app is absent and retry with **Install…** to check for a fresh prompt. If you already confirmed the install, Android may finish it after that refresh. Click **Refresh** again before retrying.
+Start installing another new app. Click **Cancel** in **Installer** while Android awaits confirmation. Emulatte refreshes **Applications** after cancellation. Check that the app is absent. Click **Install Again…** and look for a fresh prompt. If you already confirmed the install, Android may finish it after that refresh. Click **Refresh** again before retrying.
+
+Select an app in **Applications**. Choose **File > Get Info** (Cmd-I) to check its permissions or **File > Show in Android Settings** to open its settings. You can also right-click the app for these commands. In **Get Info**, **Clear Data…** opens Android's storage settings. **Force Stop…** can lose unsaved work. **Uninstall…** asks you to confirm in Android System.
+
+If the app offers a choice of languages, **Language…** opens its language settings in Android System. The language of other apps stays the same.
+
+If the app has expansion files, **Game Data** lists their names and sizes. Close the game on your Mac and in Android System before using **Remove…** next to a file. Removal cannot be undone. The game may download the data again or stop working until you reinstall it.
+
+If a refresh fails and Emulatte offers **Show Android System**, choose **Not Now** to dismiss the alert without opening the window.
 
 ## Check two windows
 
-1. Launch [Markor](https://github.com/gsantner/markor/releases) (`net.gsantner.markor`) and [Cromite](https://github.com/uazo/cromite/releases) (`org.cromite.cromite`) from **Applications**. Expect separate Dock icons and windows. Resize one and check click accuracy in both.
+Once the library lists apps, choose **Edit > Find…** (Cmd-F). Check that **Applications** opens with the cursor in **Search apps**. Search by name, package ID or category, then clear the search. App windows have no **Find…** command.
+
+With Keyboard navigation off, click an app once. Move the selection with the arrow keys and press Return. Check that the selected app opens. Repeat with **File > Open**.
+
+Select an app you installed and choose **File > Uninstall…**. Check that the confirmation offers **Uninstall** and **Cancel**. Click **Cancel** and check that the app is still there.
+
+1. Double-click [Markor](https://github.com/gsantner/markor/releases) (`net.gsantner.markor`) and [Cromite](https://github.com/uazo/cromite/releases) (`org.cromite.cromite`) from **Applications**. Expect separate Dock icons and windows. Resize one and check click accuracy in both.
 2. Save `https://example.org/` in Markor. Open it in Cromite from the note preview. Record which window shows the URL. Markor's window keeps its Dock icon even if it shows Cromite.
-3. Switch away and back with Cmd-Tab. Click inside before typing because Android shares one keyboard. Copy the URL with Cmd-C, choose **File > Back** and record where you land. Paste in Markor with Cmd-V. Verify that the URL appears in the note. While clipboard sync is off, the Mac clipboard stays unchanged.
+3. Switch away and back with Cmd-Tab. Click inside before typing because Android shares one keyboard. Copy the URL with Cmd-C, choose **Android > Back** and record where you land. Paste in Markor with Cmd-V. Verify that the URL appears in the note. While clipboard sync is off, the Mac clipboard stays unchanged.
 4. Copy plain text in Markor. Choose **Edit > Copy Android Text to Mac Clipboard** and paste on the Mac. Copy different text on the Mac, click inside Markor, choose **Edit > Copy Mac Text to Android Clipboard** and paste. Then turn on **Sync plain text** in **Sharing**. Copy text in another Mac app, click inside Markor and paste without using the menu. Copy text in Markor and paste it on the Mac. Switch to a Mac app and wait a second. Check that new Android clips leave the Mac clipboard unchanged.
 
-5. Use **File > Back** until Android closes the first screen. If the window goes blank, choose **File > Reopen App**. The launcher asks Android to open the app on the same display. Clicking its Dock icon only focuses the window. Emulatte needs no access to the list of running Android tasks.
+5. Use **Android > Back** until Android closes the first screen. If the window goes blank, choose **File > Reopen App**. The launcher asks Android to open the app on the same display. Clicking its Dock icon only focuses the window. Emulatte needs no access to the list of running Android tasks.
 
 Each launcher gets an ad hoc signature for this Mac and one of 15 app displays. Closing a window releases its display. Android may keep the app alive.
+
+Choose **Settings…** from the app menu or Emulatte’s menu bar icon. Check that the library opens to **Android Runtime**.
+
+Return to an app window. Choose **Window > Always on Top** to keep it above ordinary windows.
+The launcher remembers the choice for that app. Full screen and Split View
+suspend it until the window returns to the desktop. **Android System** has no such command.
+
+Choose **View > Size** to resize the app in Mac points. Phone and foldable
+sizes follow the window's orientation. Tablet sizes always use landscape.
+A checkmark shows an exact match. Sizes that don't fit the screen or the
+locked aspect ratio are dimmed. You can still drag a window edge to resize it.
+
+For **Android System**, stop Android and choose **System display size** under
+**Android Runtime > Performance and display**. You can also type the width and height
+in pixels. If they don't match a preset, the menu shows **Custom**.
+
+Choose **Window > Rotate** to switch between portrait and landscape. The app
+lays out its content for the new size. Android can turn the window back if
+the app requires one orientation. **Lock Aspect Ratio** turns with the window.
+Rotate is unavailable in full screen, in Split View, during a resize or when
+the content is square.
 
 ## Transfer a file with either connection
 
@@ -106,6 +151,10 @@ If you cancel near the end of a transfer, check the destination before trying ag
 ## Choose what to share
 
 Open **Sharing**. On a new **Local engine** instance, expect no shared folder and no mirrored alerts. Enable either independently. With **Running engine**, both controls should be unavailable.
+
+Unlock Android before sharing files or clipboard text. If the image allows a swipe lock, dismiss it too. A failed lock check blocks sharing.
+
+Local network access starts off. While the local engine runs, turn on **Allow Android apps to reach your local network**. This gives apps access to nearby devices and services on your Mac's network addresses. Restart Android after changing the switch. Whoever starts an external engine controls its network access.
 
 ### Shared folder
 
@@ -137,13 +186,31 @@ In SuperTuxKart, choose **Game > Edit Game Controls…**. Check that the blank c
 
 With the mapping on, click a text field in the game and type the bound key. It should type. Leave the field and check that the key touches again.
 
+Give two tap controls the same key. Check that both markers show a warning triangle and VoiceOver announces the warning. Change one key and check that both warnings disappear.
+
+Click a marker on the canvas and press Cmd-Delete. Check that **Edit > Undo** (Cmd-Z) restores it and **Edit > Redo** (Shift-Cmd-Z) removes it again. Undo once more and choose **File > Save** (Cmd-S).
+
+Move and resize the editor. Change a label and check that the close button shows a dot. Save and check that the dot disappears. Close the editor and reopen it. Check that its size and position match.
+
+Change a control and close the editor. Check that **Discard** appears as a destructive action. Click **Cancel** and check that the edit remains.
+
 Change a control in the editor without saving, then click **Stop** in **Android Runtime**. Check that Emulatte warns you about closing apps. Click **Cancel** and check that the editor stays open. Click **Stop** again and confirm with **Stop Android**. Start Android, open the app and the editor again. The change should be back as an unsaved change, with a line that says so. **Revert** drops it and **Save** keeps it.
 
 In a game that steers by tilting, open the editor and choose **Presets > Tilt with A, D and the arrow keys**, then **Save**. Hold A and D and check that the game leans left and right, and that it returns upright when you let go. Choose **Game > Shake** and check that the game notices one shake. Both need an engine that lists `motion`. Without it **Shake** stays disabled.
 
+### Record a macro
+
+The editor warns, "Recordings store where you tap. Do not record passwords or PINs."
+
+1. Choose **Game > Edit Game Controls…**. Select a macro or choose **Add > Macro**, then click **Record**.
+2. Look for a red dot and **Recording** at the top of the Android window. Click and drag as you play. Mapped keys and mouse controls are off while you record.
+3. Click **Stop** in the Android window or press Escape in the editor. Check the taps, straight swipes and waits between them. If you completed at least one gesture, the recording replaces the macro's steps. Choose **Edit > Undo** to restore them.
+
+A gesture counts as a tap if it ends less than 4 Android display pixels from where it started. Otherwise the macro swipes straight from start to finish. The recorder shortens holds over 60 seconds and splits longer pauses into waits of up to 60 seconds each. A macro holds up to 1,000 steps, including waits.
+
 ## Check screenshots and recordings
 
-Open **File** in an app window. Check that **Copy Screenshot**, **Save Screenshot** and **Start Recording** are disabled and the menu explains why. The current display paths can include protected content. Emulatte needs frames with that content removed by Android before it can capture them.
+Open **File** in an app window. Check that **Copy Screenshot**, **Save Screenshot** and **Start Recording** are absent. The current display paths can include protected content. Emulatte needs frames with that content removed by Android before it can capture them.
 
 ## Check VoiceOver and typing
 
@@ -151,7 +218,7 @@ Turn on VoiceOver or Switch Control. Emulatte asks once per Android instance
 before sharing text and controls with macOS. This can include protected
 windows and private notifications in the open notification shade while
 Android is unlocked. Capture stays off. To change your choice or restore
-sharing after turning the service off in Android, open **Emulatte > Settings
+sharing after turning the service off in Android, open **Emulatte > Settings…
 > Android accessibility**. After you use **Go Back** to restore an older
 Android version, check that sharing stays off until you allow it again.
 For a local instance, you can also choose **Stop Sharing Android Text and
@@ -162,7 +229,7 @@ Follow the checks at the end of the [accessibility guide](../Runtime/Accessibili
 
 ## Check a local instance after restart
 
-Click **Stop**. If an app is open, an install is in progress or a file is being copied, Emulatte asks before stopping. Quitting asks the same question about work you could lose. With **Running engine**, **Disconnect** closes this Mac's app windows and leaves Android running.
+Click **Stop**. If an app is open, an install is in progress or a file is being copied, Emulatte asks before stopping. Quitting asks the same question about work you could lose. With **Running engine**, **Disconnect** closes this Mac's app windows and leaves Android running. Return never confirms a destructive action in these alerts. Escape cancels it. If a local engine takes too long to stop, choose **Android > Force Stop Android…** in the library or click **Force Stop…** in **Android Runtime**. Then choose **Keep Waiting** or **Force Stop**.
 
 For a local engine, confirm with **Stop Android** if asked and wait for **Offline**. Click **Start Android** without reselecting the images. The instance starts from its own disks even if the original folder has changed or gone. Unlock Android and check that Markor still has your note.
 
@@ -172,11 +239,35 @@ Choosing the same image folder again keeps the selected instance. To try a fresh
 
 ## Check what macOS reopens at login
 
-1. Turn off **Keep Android ready** in the menu bar. Open two Android apps and the Emulatte library.
+1. In the library, turn off **Android > Keep Android Ready**. Check that **Keep Android ready** is off under **Background activity** in **Android Runtime**. Open two Android apps and leave the library open.
 2. Log out with **Reopen windows when logging back in** ticked, then log in.
 3. Check that the library says **Offline**. Both Android apps should stay closed, with no running dot in the Dock. Check that Activity Monitor shows no `avo-vmm`. Wait a minute and check again.
 4. Click one of the apps in the Dock. Android starts and the app opens.
-5. Turn on **Keep Android ready**, open both apps, then log out and in the same way. Expect Android to start and both apps to open again.
+5. Turn on **Android > Keep Android Ready**, open both apps, then log out and in the same way. Expect Android to start and both apps to open again.
+
+## Results from 26 December 2026
+
+A test run used the packaged app's windows on an M3 Pro with 36 GB of memory and macOS 27.0.1. It chose the developer engine, renderer and development image folder through the app's file panels and created a 64 GiB instance. See the [five faults from this run](../README.md#26-december-2026-on-a-mac).
+
+The owner was using the Mac throughout. Load averages ranged from 5 to 82, so these timings are rough.
+
+| Action | What we saw |
+| --- | --- |
+| First start | The toolbar appeared after 32 seconds. |
+| Second start | **Time to app list** showed 5 seconds 600 ms. Accessibility could read the list 6.4 seconds after the click. |
+| Third start | About 7 seconds. |
+| Quit from the library | Emulatte quit in 2.65 seconds and left no engine running. |
+| Quit with app windows open | Emulatte asked "Quit Emulatte and stop Android?" The windows, app and engine were gone within four seconds. |
+
+**Android System** showed the home screen. A click and text typed on the Mac reached the search field. For both the calculator and the notes app, the **Installer** review sheet showed the package name, version, size, API levels and permissions. Android asked for confirmation and the Mac reported **Installed**.
+
+Both apps took touch input. The notes app also took text and scroll wheel input. Dragging a window corner changed the layout without black bars. **Window > Rotate** changed a 574 by 700 window to 672 by 602 and the app laid out its content again. A second turn restored the original size. Accessibility reported minimisation, restoration and full screen at 2560 by 1440 on an external display.
+
+After relaunch both windows returned to their exact positions and sizes. With **Window > Always on Top**, the window's layer changed and it stayed in front of an active Finder window.
+
+**Android Runtime** showed "Uses 2.49 GB on this Mac". Android data took 362.3 MB, system images 2.1 GB and other files 26.3 MB. **Rename Instance…** and **Remove Instance…** were disabled while Android ran. After stopping Android, renaming worked. **Remove Instance…** asked for confirmation and **Cancel** kept the instance intact. With all three options off, the diagnostics ZIP had ten readable entries and no Android log.
+
+Hardware keys in apps without a text field, **Lock Aspect Ratio**, macro recording and playback, and the clipboard commands in **Edit** were not checked.
 
 ## Record each run
 
@@ -184,12 +275,12 @@ Log Mac model, macOS, player and guest builds, vCPUs, assigned MiB, graphics bac
 
 | Measurement | Method |
 | --- | --- |
-| VM startup | Record **Android Runtime > Time to app list** separately for the first image import, a cold boot from the saved snapshot with **Start Android** and attachment with **Connect**. |
+| VM startup | Record **Android Runtime > Time to load the app list** separately for the first image import, a cold boot from the instance's own disks with **Start Android** and attachment with **Connect**. |
 | App launch | Time the click in **Applications** to the first usable control after setup. Close the window between runs. Force-stop the app in Android Settings for cold launches only. Report separate medians for three cold and three warm launches. |
-| CPU and memory | Keep **Android Runtime > Engine usage on this Mac** expanded and visible for a local engine. Log **CPU usage** as a percentage and **Physical memory footprint** in MiB. One busy core counts as 100%. Use Activity Monitor for an attached `avo-vmm`, Emulatte and each launcher separately. Name the memory column. |
-| Frame times | Choose **Game > Show Frame Rates**. The choice is remembered for each app. Keep the game visible and log the title bar each second over the same race segment. **fps shown** counts Metal presentations per second. **published** counts the frames the engine made for that display in the same second, when the engine reports them. A lower **shown** means frames are being lost on the Mac. **ms p95** shows the 95th percentile of gaps between presentations when available. Log freezes separately because p95 excludes gaps of a second or longer. Use an in-game counter for game FPS. |
+| CPU and memory | Keep **Android Runtime > How Android uses this Mac** expanded and visible for a local engine. Log **CPU usage** as a percentage and **Memory in use** with the unit shown. One busy core counts as 100%. Use Activity Monitor for an attached `avo-vmm`, Emulatte and each launcher separately. Name the memory column. |
+| Frame times | Choose **View > Show Frame Rates**. The choice is remembered for each app. Keep the game visible and log the title bar each second over the same race segment. **fps shown** counts Metal presentations per second. **published** counts the frames the engine made for that display in the same second, when the engine reports them. A lower **shown** means frames are being lost on the Mac. **ms p95** shows the 95th percentile of gaps between presentations when available. Log freezes separately because p95 excludes gaps of a second or longer. Use an in-game counter for game FPS. |
 
-For a local engine, leave **Pause Android when the last app closes** and **Keep Android ready** off during measurement. Record mean CPU and peak memory for 60 seconds each during play, idle with guest windows closed and paused. **Pause** retains memory and suspends guest work, including notifications. Click **Resume** and reopen the saved note.
+For a local engine, leave **Pause Android when the last app closes** and **Keep Android ready** off in **Android Runtime** during measurement. Record mean CPU and peak memory for 60 seconds each during play, idle with guest windows closed and paused. **Pause** retains memory and suspends guest work, including notifications. Click **Resume** and reopen the saved note.
 
 To check automatic pause, enable the setting, finish installations and transfers, stop folder sharing and turn off notification mirroring. Close **Android System** and the library window, then the last app. An open library keeps Android running. After 10 seconds the menu bar item should change from **Running** to **Paused**. Open the app's launcher under `~/Applications/Emulatte/` to resume Android.
 

@@ -6,7 +6,7 @@ import PlayerCore
 /// Dock tile and display lease. The library alone owns the VM.
 @MainActor
 final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
-  NSMenuItemValidation
+  NSMenuItemValidation, NSMenuDelegate
 {
   private let app: GuestApp
   private var controller: DisplayWindow?
@@ -17,17 +17,22 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
   private var wakeReply: AsyncStream<Bool>.Continuation?
   private var manager: NSRunningApplication?
   private var sessionID: UUID?
+  let muteItem = NSMenuItem(title: "", action: #selector(LauncherDelegate.setMute(_:)), keyEquivalent: "")
   private var reopenAfterClose = false
 
   private var relaunch = LoginRelaunch()
   /// The manager's settings. Another process's changes arrive through KVO.
-  private let settings = UserDefaults(suiteName: PlayerPaths.identifier)
+  private let managerDefaults = UserDefaults(suiteName: PlayerPaths.identifier)
 
   init(app: GuestApp) { self.app = app }
 
   func applicationWillFinishLaunching(_ notification: Notification) {
+    muteItem.target = self
+    muteItem.isHidden = true
+    managerDefaults?.addObserver(
+      self, forKeyPath: RuntimeManager.speakerKey, options: [], context: nil)
     updateRelaunch()
-    settings?.addObserver(
+    managerDefaults?.addObserver(
       self, forKeyPath: BackgroundActivity.keepReadyKey, options: [], context: nil)
   }
 
@@ -35,11 +40,13 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     forKeyPath keyPath: String?, of object: Any?, change: [NSKeyValueChangeKey: Any]?,
     context: UnsafeMutableRawPointer?
   ) {
-    Task { @MainActor in updateRelaunch() }
+    Task { @MainActor in
+      if keyPath == RuntimeManager.speakerKey { updateMute() } else { updateRelaunch() }
+    }
   }
 
   private func updateRelaunch() {
-    let keepReady = settings?.bool(forKey: BackgroundActivity.keepReadyKey) == true
+    let keepReady = managerDefaults?.bool(forKey: BackgroundActivity.keepReadyKey) == true
     switch relaunch.update(keepReady: keepReady) {
     case .disable: NSApp.disableRelaunchOnLogin()
     case .enable: NSApp.enableRelaunchOnLogin()
@@ -81,6 +88,7 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
       do {
         let record = try await findSession(request)
         sessionID = record.id
+        updateMute()
         center.addObserver(
           self, selector: #selector(ended(_:)), name: RuntimeManager.sessionEnded,
           object: record.id.uuidString)
@@ -231,9 +239,31 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     waiting = nil
   }
 
-  @objc func openSystem(_ sender: Any?) {
+  private func updateMute() {
+    guard let sessionID,
+      let muted = managerDefaults?.dictionary(forKey: RuntimeManager.speakerKey)?[sessionID.uuidString] as? Bool
+    else {
+      muteItem.isHidden = true
+      return
+    }
+    muteItem.title = muted ? "Unmute Android" : "Mute Android"
+    muteItem.representedObject = !muted
+    muteItem.isHidden = false
+  }
+
+  @objc func setMute(_ sender: NSMenuItem) {
+    guard let muted = sender.representedObject as? Bool else { return }
+    post(muted ? RuntimeManager.requestMute : RuntimeManager.requestUnmute,
+         RuntimeManager.WakeRequest(session: sessionID))
+  }
+
+  @objc func openSystem(_ sender: Any?) { showInLibrary(RuntimeManager.requestSystem) }
+  @objc func getApps() { showInLibrary(RuntimeManager.requestGetApps) }
+  @objc func settings() { showInLibrary(RuntimeManager.requestSettings) }
+
+  private func showInLibrary(_ name: Notification.Name) {
     if let manager { NSApp.yieldActivation(to: manager) }
-    post(RuntimeManager.requestSystem, RuntimeManager.WakeRequest(session: sessionID))
+    post(name, RuntimeManager.WakeRequest(session: sessionID))
   }
 
   private func post(_ name: Notification.Name, _ request: RuntimeManager.WakeRequest) {
@@ -252,6 +282,31 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
   @objc func saveScreenshot(_ sender: Any?) { controller?.screenshot(to: .file) }
   @objc func copyScreenshot(_ sender: Any?) { controller?.screenshot(to: .pasteboard) }
   @objc func toggleRecording(_ sender: Any?) { controller?.toggleRecording() }
+
+  private lazy var captureItems: [NSMenuItem] = {
+    let commands = [
+      ("Save Screenshot", #selector(saveScreenshot(_:))),
+      ("Copy Screenshot", #selector(copyScreenshot(_:))),
+      ("Start Recording", #selector(toggleRecording(_:))),
+    ]
+    return commands.map { title, action in
+      let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+      item.target = self
+      return item
+    } + [.separator()]
+  }()
+
+  // The display source can change after the File menu is installed.
+  func menuNeedsUpdate(_ menu: NSMenu) {
+    if controller?.hasCaptureSource == true {
+      guard captureItems.first?.menu == nil,
+        let close = menu.items.firstIndex(where: { $0.action == #selector(NSWindow.performClose(_:)) })
+      else { return }
+      for item in captureItems.reversed() { menu.insertItem(item, at: close) }
+    } else {
+      for item in captureItems where item.menu === menu { menu.removeItem(item) }
+    }
+  }
 
   func validateMenuItem(_ item: NSMenuItem) -> Bool {
     switch item.action {

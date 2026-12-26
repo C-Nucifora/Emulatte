@@ -176,6 +176,32 @@ class Service(socketserver.StreamRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
+    def capture(self, req):
+        sim = self.server.sim
+        with sim.lock:
+            source = next((d for d in sim.displays() if d["id"] == req["display"]
+                           and d["uniqueID"] == req["uniqueID"] and d["port"] > 0), None)
+            if not source or not 0 < req["durationMs"] <= 3_600_000:
+                self.reply(dict(ok=False, code="refused", error="Invalid source or duration"))
+                return
+            if sim.capture:
+                self.reply(dict(ok=False, code="busy", error="Already capturing"))
+                return
+            identity = dict(display=req["display"], session=secrets.token_hex(16))
+            stop = threading.Event()
+            sim.capture = identity, stop
+        try:
+            self.reply(dict(event="ready", **identity))
+            pixels = b"\x00\xff\x00\xff" * (source["width"] * source["height"])
+            self.reply(dict(event="FRAME", sequence=1, timestampNs=time.monotonic_ns(),
+                            width=source["width"], height=source["height"], format="RGBX8888",
+                            bytes=len(pixels)))
+            self.wfile.write(pixels)
+            stop.wait(req["durationMs"] / 1000)
+        finally:
+            with sim.lock:
+                sim.capture = None
+
     def serve(self):
         if self.rfile.readline() != b"CONNECT 5701\n":
             return
@@ -198,6 +224,15 @@ class Service(socketserver.StreamRequestHandler):
             if op in ("clipboard.watch", "displays.watch", "notifications.watch",
                       "folder.attach", "text.attach", "a11y.connect", "a11y.watch"):
                 self.stream(req)
+                return
+            if op == "capture.frames":
+                self.capture(req)
+                return
+            if op == "capture.stop":
+                with sim.lock:
+                    if sim.capture and sim.capture[0] == dict(display=req["display"], session=req["session"]):
+                        sim.capture[1].set()
+                self.reply({})
                 return
             if op == "install":
                 if not req["parts"]:
@@ -227,10 +262,22 @@ class Service(socketserver.StreamRequestHandler):
                     reply = dict(name=req["name"], size=len(data),
                                  sha256=hashlib.sha256(data).hexdigest())
             elif op == "diagnostics.log":
+                if sim.log_clock() < sim.next_log:
+                    self.reply(dict(ok=False, code="log_cooldown", error="Wait for the reader"))
+                    return
+                if "log_interrupted" in sim.faults:
+                    sim.faults.remove("log_interrupted")
+                    sim.next_log = sim.log_clock() + 360
+                    self.reply(dict(ok=False, error="Android log unavailable."))
+                    return
                 self.reply({})
                 self.send(b"2026-01-01T00:00:00Z system 42 42 I Test: ready\n")
                 self.send(b"2026-01-01T00:00:01Z main 43 43 W Test: simulated warning\n")
                 self.send(b"")
+                if "log_no_final" in sim.faults:
+                    return
+                if "log_cooldown" in sim.faults:
+                    sim.next_log = sim.log_clock() + 60
                 reply = {}
             elif op == "file.export":
                 name, data = sim.imported
@@ -280,6 +327,8 @@ class Simulator(Android):
         self.commands = []
         self.clipboard = None
         self.launches = []
+        self.log_clock = time.monotonic
+        self.next_log = 0
         self.behaviours = {}
         self.vdm = VirtualWindows() if vdm else None
         self.installed = dict.fromkeys(PACKAGES, b"") if vdm else {}

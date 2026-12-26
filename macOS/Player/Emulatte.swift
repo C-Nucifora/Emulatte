@@ -1,5 +1,7 @@
 import AppKit
 import Carbon
+import Combine
+import Lifecycle
 import PlayerCore
 import PlayerInput
 import SwiftUI
@@ -55,11 +57,24 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
   private var libraryIsOpen = false
   private static let systemQuitLimit = Duration.seconds(60)
   private var status: MenuBar?
+  private var muteWatch: AnyCancellable?
+
+  func muteCommand() -> NSMenuItem {
+    let item = NSMenuItem(title: "", action: #selector(toggleMute), keyEquivalent: "")
+    item.target = self
+    muteWatch = model.session.$output.sink { [weak item] output in
+      item?.isHidden = output == nil
+      item?.title = output?.acknowledged.muted == true ? "Unmute Android" : "Mute Android"
+    }
+    return item
+  }
+  private var confirmedDownload: Int?
 
   init(lock: LauncherLock?) { model = LibraryModel(lock: lock) }
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     model.bringForward = { [weak self] in self?.showLibrary() }
+    model.session.onGetApps = { [weak self] in self?.getApps() }
     model.systemWindowChanged = { [weak self] in self?.updateActivation() }
     model.session.hasLibraryWindow = { [weak self] in self?.library?.isVisible == true }
     installMenus(name: "Emulatte", library: self)
@@ -146,13 +161,59 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
   }
 
   func validateMenuItem(_ item: NSMenuItem) -> Bool {
-    if item.action == #selector(sendFiles) || item.action == #selector(receiveFile) {
-      return model.session.ready && !model.transfers.busy
+    let session = model.session
+    switch item.action {
+    case #selector(openSelectedApp): return canOpenApp
+    case #selector(getInfo), #selector(showAppSettings), #selector(forceStopApp):
+      return canManageApp
+    case #selector(uninstallApp): return canUninstallApp
+    case #selector(findApps):
+      return NSApp.keyWindow === library && session.ready && !session.library.isEmpty
+    case #selector(start):
+      item.title = session.settings.isConfigured
+        ? (session.settings.mode == .managed ? "Start Android" : "Connect") : "Set Up Android…"
+      return session.canChangeInstance
+    case #selector(renameInstance), #selector(removeInstance): return session.canManageInstance
+    case #selector(systemWindow): return session.hasControl
+    case #selector(forceStop): return session.phase == .stopping && session.ownsEngine
+    case #selector(stop):
+      item.title = session.settings.mode == .managed ? "Stop Android" : "Disconnect"
+      return session.phase != .stopped && session.phase != .stopping
+    case #selector(togglePause):
+      item.title = session.phase == .paused ? "Resume Android" : "Pause Android"
+      return session.ready || session.phase == .paused
+    case #selector(openAndroidSettings(_:)):
+      return session.ready && model.appManagement.supported
+    case #selector(toggleReady):
+      item.state = session.background.keepReady ? .on : .off
+      return model.canChangeKeepReady
+    case #selector(toggleLogin):
+      item.state = BackgroundLogin.enabled ? .on : .off
+      return !model.changingLogin
+    case #selector(sendFiles), #selector(receiveFile):
+      return session.ready && !model.transfers.busy
+    default: return true
     }
-    return true
   }
+  @objc func findApps() {
+    model.page = .apps
+    model.focusSearch = true
+  }
+
   @objc func settings() { model.configure() }
+  @objc func toggleReady() { model.setKeepReady(!model.session.background.keepReady) }
+  @objc func toggleLogin() { model.setLogin(!BackgroundLogin.enabled) }
+  @objc func toggleMute() { model.session.toggleMute() }
+  @objc func togglePause() { model.session.togglePauseByHand() }
   @objc func start() { model.start() }
+  @objc func renameInstance() {
+    model.configure()
+    model.renameInstance()
+  }
+  @objc func removeInstance() {
+    model.configure()
+    model.removeInstance()
+  }
   @objc func systemWindow() {
     model.openSystem()
     NSApp.activate()
@@ -179,7 +240,9 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
       guard session.onTermination != nil else { return }
       session.onTermination = nil
       sender.reply(toApplicationShouldTerminate: false)
-      session.error = "Android is still stopping, so Emulatte cancelled the restart or logout."
+      model.error = LibraryFailure(
+        "Emulatte cancelled the restart or logout", "Android is still stopping.",
+        recovery: .page(.runtime))
       showLibrary()
     }
     session.onTermination = { allowed in
@@ -193,16 +256,36 @@ final class LibraryDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
 
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
     let session = model.session
-    guard session.phase != .stopped else { return .terminateNow }
+    let download = GetApps.shared.downloadID
     // Read the event before the alert, which handles events of its own.
     let isSystemQuit = isSystemQuit
-    guard session.confirm(.quit) else { return .terminateCancel }
+    if AndroidLifecycle.needsQuitConfirmation(
+      phase: session.phase, installingImage: session.imageSetup?.installing == true,
+      download: download, confirmedDownload: confirmedDownload
+    ) {
+      guard session.confirm(.quit) else { return .terminateCancel }
+    }
+    if session.removingInstance {
+      session.onTermination = { sender.reply(toApplicationShouldTerminate: $0) }
+      return .terminateLater
+    }
     if session.phase == .stopped { return .terminateNow }
-    if isSystemQuit { return waitForAndroid(sender) }
+    if isSystemQuit {
+      confirmedDownload = nil
+      return waitForAndroid(sender)
+    }
     // Keep the regular event loop running. If a shutdown stalls the user
     // can still reach the status menu and the explicit force-stop warning.
-    session.onTermination = { allowed in
-      if allowed { Task { @MainActor in sender.terminate(nil) } }
+    confirmedDownload = download
+    session.onTermination = { [weak self] allowed in
+      guard allowed else {
+        self?.confirmedDownload = nil
+        return
+      }
+      Task { @MainActor in
+        sender.terminate(nil)
+        self?.confirmedDownload = nil
+      }
     }
     Task {
       if session.phase == .stopping { session.forceStop() } else { session.stopToQuit() }
@@ -225,12 +308,14 @@ func installMenus(name: String, library: LibraryDelegate? = nil) {
   app.addItem(
     withTitle: "About \(name)", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)),
     keyEquivalent: "")
-  if let library {
-    app.addItem(.separator())
-    app.addItem(
-      withTitle: "Settings…", action: #selector(LibraryDelegate.settings), keyEquivalent: ","
-    ).target = library
-  }
+  app.addItem(.separator())
+  app.addItem(
+    withTitle: "Settings…", action: #selector(LibraryDelegate.settings), keyEquivalent: ","
+  ).target = NSApp.delegate
+  app.addItem(.separator())
+  let services = NSMenu(title: "Services")
+  app.addItem(withTitle: services.title, action: nil, keyEquivalent: "").submenu = services
+  NSApp.servicesMenu = services
   app.addItem(.separator())
   app.addItem(
     withTitle: "Hide \(name)", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
@@ -260,37 +345,40 @@ func installMenus(name: String, library: LibraryDelegate? = nil) {
       keyEquivalent: ""
     ).target = library
     file.addItem(.separator())
-  }
-  file.addItem(withTitle: "Back", action: #selector(InputView.androidBack(_:)), keyEquivalent: "[")
-  if library == nil {
+    library.addAppCommands(to: file)
+    file.addItem(.separator())
+  } else {
     file.addItem(
       withTitle: "Reopen App", action: #selector(LauncherDelegate.reopenApp(_:)), keyEquivalent: ""
     ).target = NSApp.delegate
     file.addItem(.separator())
-    let reason = file.addItem(
-      withTitle: "Capture off to protect private content", action: nil, keyEquivalent: "")
-    reason.isEnabled = false
-    reason.toolTip = WindowCaptures.unavailable
-    for (title, action) in [
-      ("Save Screenshot", #selector(LauncherDelegate.saveScreenshot(_:))),
-      ("Copy Screenshot", #selector(LauncherDelegate.copyScreenshot(_:))),
-      // The delegate changes this title to Stop Recording while one runs.
-      ("Start Recording", #selector(LauncherDelegate.toggleRecording(_:))),
-    ] {
-      let item = file.addItem(withTitle: title, action: action, keyEquivalent: "")
-      item.target = NSApp.delegate
-      item.isEnabled = false
-      item.toolTip = WindowCaptures.unavailable
-    }
-    file.addItem(.separator())
+    file.delegate = NSApp.delegate as? LauncherDelegate
+    file.addItem(
+      withTitle: "Save", action: #selector(ControlsEditorWindow.saveDocument(_:)), keyEquivalent: "s")
   }
   file.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
   let edit = addMenu("Edit")
+  edit.addItem(
+    withTitle: "Undo", action: #selector(ControlsProfileWindow.undoProfile(_:)), keyEquivalent: "z")
+  edit.addItem(
+    withTitle: "Redo", action: #selector(ControlsProfileWindow.redoProfile(_:)), keyEquivalent: "z"
+  ).keyEquivalentModifierMask = [.command, .shift]
+  edit.addItem(.separator())
   for (title, action, key) in [
     ("Cut", "cut:", "x"), ("Copy", "copy:", "c"), ("Paste", "paste:", "v"),
     ("Select All", "selectAll:", "a"),
   ] {
     edit.addItem(withTitle: title, action: Selector(action), keyEquivalent: key)
+  }
+  if library == nil {
+    edit.addItem(
+      withTitle: "Delete", action: #selector(ControlsEditorWindow.delete(_:)), keyEquivalent: "\u{8}")
+  }
+  if let library {
+    edit.addItem(.separator())
+    edit.addItem(
+      withTitle: "Find…", action: #selector(LibraryDelegate.findApps), keyEquivalent: "f"
+    ).target = library
   }
   edit.addItem(.separator())
   edit.addItem(
@@ -304,7 +392,14 @@ func installMenus(name: String, library: LibraryDelegate? = nil) {
     withTitle: "Actual Size", action: #selector(WindowHost.actualSize(_:)), keyEquivalent: "")
   view.addItem(
     withTitle: "Fit to Screen", action: #selector(WindowHost.fitToScreen(_:)), keyEquivalent: "")
-  if library == nil { view.addItem(WindowHost.interfaceMenu) }
+  if library == nil {
+    view.addItem(WindowHost.sizeMenu)
+    view.addItem(WindowHost.interfaceMenu)
+    view.addItem(
+      withTitle: "Show Frame Rates", action: #selector(LauncherDelegate.toggleMetrics(_:)),
+      keyEquivalent: ""
+    ).target = NSApp.delegate
+  }
   view.addItem(.separator())
   view.addItem(
     withTitle: "Enter Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)),
@@ -328,12 +423,28 @@ func installMenus(name: String, library: LibraryDelegate? = nil) {
       withTitle: "Shake", action: #selector(LauncherDelegate.shake(_:)), keyEquivalent: "")
     shake.target = NSApp.delegate
     shake.toolTip = "Shakes the phone once, as far as Android's motion sensors can tell."
-    game.addItem(.separator())
-    game.addItem(
-      withTitle: "Show Frame Rates", action: #selector(LauncherDelegate.toggleMetrics(_:)),
-      keyEquivalent: ""
-    )
-    .target = NSApp.delegate
+  }
+  let android = addMenu("Android")
+  android.addItem(withTitle: "Back", action: #selector(InputView.androidBack(_:)), keyEquivalent: "[")
+  if let library {
+    android.addItem(.separator())
+    func command(_ title: String, _ action: Selector) {
+      android.addItem(withTitle: title, action: action, keyEquivalent: "").target = library
+    }
+    command("Start Android", #selector(LibraryDelegate.start))
+    command("Pause Android", #selector(LibraryDelegate.togglePause))
+    android.addItem(library.muteCommand())
+    command("Stop Android", #selector(LibraryDelegate.stop))
+    command("Force Stop Android…", #selector(LibraryDelegate.forceStop))
+    android.addItem(.separator())
+    command("Rename Instance…", #selector(LibraryDelegate.renameInstance))
+    command("Remove Instance…", #selector(LibraryDelegate.removeInstance))
+    android.addItem(.separator())
+    command("Show Android System", #selector(LibraryDelegate.systemWindow))
+    android.addItem(library.androidSettingsMenu())
+    android.addItem(.separator())
+    command("Keep Android Ready", #selector(LibraryDelegate.toggleReady))
+    command("Open at Login", #selector(LibraryDelegate.toggleLogin))
   }
   let window = addMenu("Window")
   window.addItem(
@@ -347,26 +458,36 @@ func installMenus(name: String, library: LibraryDelegate? = nil) {
     ).target = library
   } else {
     window.addItem(
+      withTitle: "Rotate", action: #selector(WindowHost.rotateWindow(_:)), keyEquivalent: "")
+    window.addItem(
       withTitle: "Lock Aspect Ratio", action: #selector(WindowHost.toggleAspectLock(_:)),
       keyEquivalent: "")
+    window.addItem(
+      withTitle: "Always on Top", action: #selector(WindowHost.toggleAlwaysOnTop(_:)),
+      keyEquivalent: "")
     window.addItem(.separator())
+    if let launcher = NSApp.delegate as? LauncherDelegate { window.addItem(launcher.muteItem) }
     window.addItem(
       withTitle: "Show Android System", action: #selector(LauncherDelegate.openSystem(_:)),
       keyEquivalent: ""
     )
     .target = NSApp.delegate
   }
+  window.addItem(.separator())
+  window.addItem(
+    withTitle: "Bring All to Front", action: #selector(NSApplication.arrangeInFront(_:)),
+    keyEquivalent: "")
+  let help = addMenu("Help")
+  help.addItem(
+    withTitle: "Get Apps", action: #selector(LibraryDelegate.getApps), keyEquivalent: ""
+  ).target = NSApp.delegate
   if let library {
-    let help = addMenu("Help")
-    help.addItem(
-      withTitle: "Get Apps", action: #selector(LibraryDelegate.getApps), keyEquivalent: ""
-    ).target = library
     help.addItem(
       withTitle: "Collect Diagnostics…", action: #selector(LibraryDelegate.collectDiagnostics),
       keyEquivalent: ""
     ).target = library
-    NSApp.helpMenu = help
   }
   NSApp.mainMenu = bar
+  NSApp.helpMenu = help
   NSApp.windowsMenu = window
 }

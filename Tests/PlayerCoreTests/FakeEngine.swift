@@ -240,7 +240,7 @@ struct UpdateHarness {
     if let refusal = engine.start() {
       var ran = false
       if case .crashes = behaviour { ran = true }
-      send(.exited(refusal, asked: false, androidRan: ran, state: engine.state))
+      send(.exited(refusal, stop: nil, androidRan: ran, state: engine.state))
       return
     }
     send(.started(UUID()))
@@ -265,7 +265,7 @@ struct UpdateHarness {
     case .start: start()
     case .stop:
       let exit = engine.stop()
-      send(.exited(exit, asked: true, androidRan: true, state: engine.state))
+      send(.exited(exit, stop: .requested, androidRan: true, state: engine.state))
     case .revert(let automatic):
       reverts += 1
       let refusal = engine.revert(ifUnstarted: automatic ? flow.waiting?.current : nil)

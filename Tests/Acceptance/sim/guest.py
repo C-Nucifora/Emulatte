@@ -9,7 +9,7 @@ import uuid
 import zlib
 
 SERVICE = "org.local.emulatte.guest"
-PERSONAL = {"diagnostics.log", "clipboard.get", "clipboard.set", "file.import", "file.export",
+PERSONAL = {"capture.frames", "diagnostics.log", "clipboard.get", "clipboard.set", "file.import", "file.export",
             "folder.attach"}
 MANAGE = {"uninstall", "app.info", "app.stop", "app.settings", "app.clear.request"}
 DEFAULTS = dict(appearance="light", languages=["en-US"], hour24=False, fontScale=1.0,
@@ -57,6 +57,7 @@ class Android:
         self.text_operations = []
         self.stopped = set()
         self.shutdown = None
+        self.capture = None
 
     def deny(self, op, req):
         if self.locked:
@@ -151,6 +152,15 @@ class Android:
                 else:
                     peer.reply(dict(event="idle"))
 
+    def refresh_trees(self):
+        with self.lock:
+            watches = self.watchers.get("a11y.watch", set())
+            for peer in list(watches):
+                try:
+                    self.tree(peer)
+                except OSError:
+                    watches.discard(peer)
+
     @property
     def locked(self):
         return self._locked
@@ -158,7 +168,10 @@ class Android:
     @locked.setter
     def locked(self, value):
         with self.lock:
+            if getattr(self, "_locked", None) == value:
+                return
             self._locked = value
+            self.refresh_trees()
             if not value:
                 return
             # Notification IDs belong to one watch and expire on lock.
@@ -299,7 +312,8 @@ class Android:
         package = req.get("package")
         if op == "a11y.status":
             return dict(instance=self.accessibility_instance, revision=self.accessibility_revision,
-                        revoked="revoked" in self.faults)
+                        revoked="revoked" in self.faults,
+                        enabled=bool(self.watchers.get("a11y.connect")))
         if op == "a11y.action":
             if not any(p.grant == req.get("grant") for p in self.watchers.get("a11y.connect", ())):
                 return error("Bridge off", "disabled")
@@ -313,7 +327,7 @@ class Android:
             return {}
         if op == "image.info":
             return dict(image=dict(revision="test", features=["vdm"] if self.vdm else [],
-                                   payloadSHA256="", stockBuild="", fingerprint="",
+                                   payloadSHA256="", stockBuild="", fingerprint="lab",
                                    release="17", sdk="37", type="userdebug", securityPatch=""))
         if op == "icon":
             if not self.icons:
@@ -324,7 +338,7 @@ class Android:
                           for a in self.launcher_entries() if a["package"] == package]
             return dict(label=package, versionName="1", versionCode=1, installed=1, updated=1,
                         targetSdk=37, minSdk=26, system=package not in self.installed, enabled=True,
-                        activities=activities, permissions=[])
+                        activities=activities, permissions=[], languageSettings=package == self.app["package"])
         if op == "uninstall":
             if self.cancel:
                 return error("Cancelled", "cancelled")
@@ -335,6 +349,8 @@ class Android:
         elif op in ("settings.open", "app.settings", "app.clear.request", "content.offer"):
             if req["display"] not in [d["id"] for d in self.displays()]:
                 raise ValueError("No display")
+            if op == "app.settings" and "page" in req and req["page"] != "language":
+                raise ValueError("unknown app settings page")
             if op == "settings.open" and req["page"] not in (
                     "wifi", "apps", "notifications", "display", "languages",
                     "datetime", "storage", "accessibility", "about"):

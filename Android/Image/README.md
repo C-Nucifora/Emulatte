@@ -130,7 +130,7 @@ Two more defaults hide things that could not work. [Quick Settings](overlay/fram
 
 On the Bluetooth page the [switch is off and greyed out](https://android.googlesource.com/platform/packages/apps/Settings/+/refs/tags/android-17.0.0_r2/src/com/android/settings/restriction/PreferenceRestrictionMixin.kt#52). Settings gives no reason. An app that asks to turn Bluetooth on still gets Android's question. Allow and Deny both [return a cancelled result](https://android.googlesource.com/platform/packages/apps/Settings/+/refs/tags/android-17.0.0_r2/src/com/android/settings/bluetooth/RequestPermissionHelper.kt#41).
 
-Android applies both defaults only when it first creates its data. The Mac app starts a new instance for a changed image, so this covers every instance. Data kept from an older image by other means still has Bluetooth on and will crash. Start with a new instance.
+Android applies both defaults when it first creates its data. An in-place update keeps existing data. Check both settings on upgraded instances. If old data still has Bluetooth on, Android can crash. Use fresh data to test the defaults.
 
 A controller in the engine would need the Cuttlefish HAL back and both defaults removed.
 
@@ -271,9 +271,9 @@ The player expects zero vbmeta flags and five required one-level chains for `boo
 
 ## Boot on Apple silicon
 
-Move the verified image folder to the Mac and choose it in [Android Runtime](../../Docs/FirstRun.md). The x86-64 build host produces the guest. The Mac runs it. The Cuttlefish Linux host package is unnecessary for this path.
+Move the verified image folder to the Mac and choose it in [Android Runtime](../../Docs/FirstRun.md). Supply the trusted Android public key for verified boot. For a repacked development image, use `avo-vmm-dev` and a fresh instance. The x86-64 build host produces the guest. The Mac runs it. The Cuttlefish Linux host package is unnecessary for this path.
 
-At first start Emulatte copies the image set into a private instance. Choose the data disk size before starting. The engine creates blank sparse userdata and metadata partitions for Android to format. Keep the original `userdata.img` with the image set for verification. On subsequent starts the engine reopens the existing disks together.
+At first start the engine copies eight system images into the instance's `disks-<n>` folder. Choose the data disk size before starting. The engine creates blank sparse userdata and metadata partitions for Android to format. Keep the original `userdata.img` with the image set for verification. On subsequent starts the engine reopens the existing disks together.
 
 Once the system user unlocks, copy the **Socket folder** path from **Android Runtime** into `RUNTIME` and run the probe from the Mac checkout.
 
@@ -304,6 +304,7 @@ A framework restart can repeat property writes. Count each word once per kernel 
 
 - A plain AOSP build uses public test keys. Follow [AOSP release signing](https://source.android.com/docs/core/ota/sign_builds) for APKs, OTA certificates, APEX containers and payloads, and all AVB keys. Keep private keys outside the source tree.
 - [The signing tool](https://android.googlesource.com/platform/build/+/db2af4273fbe327f4d082f92e42193fbbedc3d1b/tools/releasetools/sign_target_files_apks.py#2157) omits userdata. Preserve a pristine, empty `userdata.img` template from the corresponding original distribution archive. Regenerate the release image archive with `img_from_target_files` on the signed target files. Pair its eight images with the preserved template and verify the final set. Using the original `super.img` would restore the pre-signing partition contents. `super_empty.img` holds no system payload.
-- The current engine requests enforcing SELinux and reports an unlocked orange boot state. It selects Cuttlefish's software KeyMint and Gatekeeper implementations. These provide no hardware-backed attestation. The service policy uses `unconstrained_vsock_violators` for a dedicated domain, which needs compliance review.
+- The release engine requests enforcing SELinux and reports a green, locked boot state. The developer engine requests permissive SELinux and reports an orange, unlocked boot state. Both use Cuttlefish's software KeyMint and Gatekeeper. These provide no hardware-backed attestation. The service policy uses `unconstrained_vsock_violators` for a dedicated domain, which needs compliance review.
 - The product adds no Google Play or Google Mobile Services packages. Audit inherited network services, redistribute only components with documented rights, include all notices and provide corresponding kernel source. Google Play distribution needs separate authorisation.
-- Keep `userdata`, `metadata`, `misc`, KeyMint state and the rest of an instance together. Changing signing keys, downgrading Android or replacing the key service can make encrypted data inaccessible. The development Mac app treats changed source images as a new instance. Never replace an existing VM's writable state with a build template.
+- Check the finished image for the [services that report to the host](release/README.md#services-that-report-to-the-host). Leave out the continuous log stream, adb proxy, crash dump transmitter and virtual window lab features.
+- Keep `userdata`, `metadata`, `misc`, KeyMint state and the rest of an instance together. Changing signing keys, downgrading Android or replacing the key service can make encrypted data inaccessible. Changing the original images leaves an existing instance alone. Choose **Set Up Another Android…** to test fresh images. Use a compatible signed update to keep the data. Never replace an existing VM's writable state with a build template.

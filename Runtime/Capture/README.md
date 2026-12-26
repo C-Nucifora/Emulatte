@@ -1,6 +1,6 @@
 # Window capture
 
-`WindowCapture` saves screenshots of a window and records it to an `.mp4` file. The current Android displays do not provide frames safe for capture. The File menu keeps these actions disabled.
+`WindowCapture` saves screenshots of a window and records it to an `.mp4` file. The current Android displays do not provide frames safe for capture. The File menu omits these actions.
 
 ## Frames
 
@@ -74,7 +74,7 @@ The movie is written in fragments, the first after 1 s and then every 10 s. Afte
 
 Emulatte can save or copy a screenshot and record video only from a source where Android has already removed protected content. Both the shared memory ring and the IOSurface pool carry the full display. They can include protected windows, so neither supplies a capture source. A separate message about the current window cannot identify which pixels are safe.
 
-The File menu explains why Save Screenshot, Copy Screenshot and Start Recording are disabled. The actions check for a capture source before asking for a still, installing a recording callback or creating a file. The game controls editor receives only the dimensions of the display. This applies to Emulatte's own capture actions.
+The File menu hides Save Screenshot, Copy Screenshot and Start Recording until a capture source is available. The actions check for a capture source before asking for a still, installing a recording callback or creating a file. The game controls editor receives only the dimensions of the display. This applies to Emulatte's own capture actions.
 
 If Android supplies a redacted stream, the first save to the Desktop may prompt for access. macOS can ask separately for each launcher. Looking up the folder, creating the file and encoding the picture run off the main thread. A copy checks both the latest request and the pasteboard's change count before replacing its contents.
 

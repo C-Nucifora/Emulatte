@@ -13,10 +13,15 @@ extension NSScreen {
 }
 
 @MainActor
-final class WindowHost: NSWindow, NSWindowRestoration {
-  private var preferenceKey: String?
+final class WindowHost: NSWindow, NSWindowRestoration, NSMenuDelegate {
+  private var placementStore: WindowPlacementStore?
   private var lockedAspect: CGSize?
-  private var placement: WindowPlacement?
+  private var alwaysOnTop = false
+  private var placement: WindowPlacement? {
+    didSet {
+      if let placement, placement != oldValue { placementStore?.save(placement) }
+    }
+  }
   private(set) var interfaceSize = InterfaceSize.standard
   var onInterfaceSizeChange: (() -> Void)? {
     didSet { Self.interfaceMenu.isHidden = onInterfaceSizeChange == nil }
@@ -36,20 +41,40 @@ final class WindowHost: NSWindow, NSWindowRestoration {
     return item
   }()
 
+  static let sizeMenu: NSMenuItem = {
+    let item = NSMenuItem(title: "Size", action: nil, keyEquivalent: "")
+    let menu = NSMenu(title: item.title)
+    for preset in DisplayPreset.windowSizes(landscape: false) {
+      menu.addItem(
+        withTitle: preset.title, action: #selector(WindowHost.chooseSize(_:)), keyEquivalent: ""
+      ).representedObject = preset
+    }
+    menu.addItem(
+      withTitle: "Dimmed sizes don't fit this screen or the locked aspect ratio.",
+      action: nil, keyEquivalent: ""
+    ).isEnabled = false
+    item.submenu = menu
+    return item
+  }()
+
   var guestPixels = CGSize.zero
   var resizeState = DisplayResize()
   var rotation = DisplayRotation()
+  var canRotateDisplay: (() -> Bool)?
 
   private var titleHeight: CGFloat { frame.height - contentRect(forFrameRect: frame).height }
 
   func prepare(for appID: String) {
+    guard let bundleID = Bundle.main.bundleIdentifier else { return }
+    let store = WindowPlacementStore(appID: appID, bundleID: bundleID, support: PlayerPaths.support)
     let key = WindowStateKeys.placement(for: appID)
     identifier = NSUserInterfaceItemIdentifier(key)
     isRestorable = true
+    disableSnapshotRestoration()
     restorationClass = WindowHost.self
-    if let data = UserDefaults.standard.data(forKey: key),
-      let saved = try? JSONDecoder().decode(WindowPlacement.self, from: data),
-      let main = NSScreen.main,
+    let saved = store.load()
+    alwaysOnTop = saved?.alwaysOnTop ?? false
+    if let saved, let main = NSScreen.main,
       let restored = saved.restoredFrame(
         screens: NSScreen.screens.map(\.placementScreen), main: main.placementScreen,
         titleHeight: titleHeight)
@@ -58,7 +83,7 @@ final class WindowHost: NSWindow, NSWindowRestoration {
       lockedAspect = saved.lockedAspect
       interfaceSize = saved.interfaceSize ?? .standard
       applyAspect()
-    } else if let bundleID = Bundle.main.bundleIdentifier {
+    } else {
       // Pick up the previous launcher's AppKit autosave on the first run.
       setFrameUsingName(WindowStateKeys.legacyFrame(for: bundleID))
     }
@@ -66,8 +91,10 @@ final class WindowHost: NSWindow, NSWindowRestoration {
       setFrame(
         WindowGeometry.cascaded(frame, among: Self.otherAppFrames(), in: visible), display: false)
     }
-    preferenceKey = key
+    placementStore = store
+    Self.sizeMenu.submenu?.delegate = self
     rememberFrame()
+    applyWindowLevel()
   }
 
   /// The Android app windows on screen. Each belongs to a process of its own, so
@@ -79,7 +106,8 @@ final class WindowHost: NSWindow, NSWindowRestoration {
     // Core Graphics counts down from the top of the first screen.
     guard let top = NSScreen.screens.first?.frame.maxY else { return [] }
     return windows.compactMap { window in
-      guard window[kCGWindowLayer] as? Int == 0,
+      guard let layer = window[kCGWindowLayer] as? Int,
+        layer == NSWindow.Level.normal.rawValue || layer == NSWindow.Level.floating.rawValue,
         let pid = window[kCGWindowOwnerPID] as? pid_t, pid != getpid(),
         let app = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier,
         app.hasPrefix(PlayerPaths.identifier + ".launcher."),
@@ -96,20 +124,19 @@ final class WindowHost: NSWindow, NSWindowRestoration {
   func updateLiveResize() { resizeState.live = inLiveResize }
 
   func rememberFrame() {
-    guard preferenceKey != nil, let screen, resizeState.canSaveFrame,
+    guard placementStore != nil, let screen, resizeState.canSaveFrame,
       !styleMask.contains(.fullScreen), !inLiveResize, !isMiniaturized
     else { return }
     placement = WindowPlacement(
       frame: frame, screen: screen.placementScreen, lockedAspect: lockedAspect,
-      interfaceSize: interfaceSize)
-    savePlacement()
+      interfaceSize: interfaceSize, alwaysOnTop: alwaysOnTop)
   }
 
-  private func savePlacement() {
-    guard let preferenceKey, let placement else { return }
-    if let data = try? JSONEncoder().encode(placement) {
-      UserDefaults.standard.set(data, forKey: preferenceKey)
-    }
+  func finishPlacement() -> Task<Void, Never>? {
+    updateLiveResize()
+    rememberFrame()
+    defer { placementStore = nil }
+    return placementStore?.finish()
   }
 
   // AppKit asks before the launcher has a display lease. Give it the same
@@ -156,33 +183,108 @@ final class WindowHost: NSWindow, NSWindowRestoration {
     }
   }
 
+  private var canToggleAlwaysOnTop: Bool {
+    placementStore != nil && resizeState.phase == .windowed && !styleMask.contains(.fullScreen)
+  }
+
+  @objc func toggleAlwaysOnTop(_ sender: Any?) {
+    guard canToggleAlwaysOnTop else { return }
+    alwaysOnTop.toggle()
+    applyWindowLevel()
+    rememberFrame()
+  }
+
+  func applyWindowLevel() {
+    guard placementStore != nil else { return }
+    // Give AppKit a normal window before it enters full screen or Split View.
+    // The saved choice still belongs to the windowed Space.
+    if resizeState.phase == .entering {
+      if level == .floating { level = .normal }
+    } else if canToggleAlwaysOnTop {
+      level = alwaysOnTop ? .floating : .normal
+    }
+  }
+
   @objc private func chooseInterfaceSize(_ sender: NSMenuItem) {
     guard let size = sender.representedObject as? InterfaceSize, size != interfaceSize,
       let onInterfaceSizeChange else { return }
     interfaceSize = size
     // In full screen the saved frame still belongs to the windowed Space.
     placement?.interfaceSize = size
-    savePlacement()
     onInterfaceSizeChange()
   }
 
+  func menuNeedsUpdate(_ menu: NSMenu) {
+    updateLiveResize()
+    let content = contentRect(forFrameRect: frame).size
+    let sizes = DisplayPreset.windowSizes(landscape: content.width > content.height)
+    for (item, preset) in zip(menu.items, sizes) {
+      item.title = preset.title
+      item.representedObject = preset
+      item.state = preset.size == content ? .on : .off
+    }
+    menu.items.last?.isHidden = sizes.allSatisfy { presetFrame(for: $0) != nil }
+  }
+
+  private func presetFrame(for preset: DisplayPreset) -> CGRect? {
+    guard !hasFixedDisplay, let screen, resizeState.canSaveFrame,
+      !styleMask.contains(.fullScreen), !isMiniaturized
+    else { return nil }
+    return preset.frame(
+      from: frame, in: screen.visibleFrame, titleHeight: titleHeight,
+      lockedAspect: lockedAspect, minimum: minSize, maximum: maxSize)
+  }
+
+  @objc private func chooseSize(_ sender: NSMenuItem) {
+    updateLiveResize()
+    guard let preset = sender.representedObject as? DisplayPreset,
+      preset.size != contentRect(forFrameRect: frame).size, let target = presetFrame(for: preset)
+    else { return }
+    setFrame(target, display: true)
+  }
+
+  private func turnedFrame() -> CGRect? {
+    guard let screen else { return nil }
+    return WindowGeometry.turnedFrame(
+      frame, in: screen.visibleFrame, titleHeight: titleHeight, lockedAspect: lockedAspect,
+      minimum: minSize, maximum: maxSize)
+  }
+
+  private var manualTurn: CGRect? {
+    guard !hasFixedDisplay, !styleMask.contains(.fullScreen), !isMiniaturized,
+      canRotateDisplay?() == true
+    else { return nil }
+    return turnedFrame()
+  }
+
+  @objc func rotateWindow(_ sender: Any?) {
+    updateLiveResize()
+    guard let target = manualTurn else { return }
+    // Let the normal resize path send the mode. A fixed-orientation app can
+    // still request one corrective turn through the display watch.
+    turn(to: target)
+  }
+
   func followRotation(mode: DisplayMode) -> Bool {
-    guard let screen else { return false }
+    guard screen != nil else { return false }
     var target: CGRect?
     let turned = rotation.takeTurn(mode: mode, resize: resizeState) {
-      target = WindowGeometry.turnedFrame(
-        frame, in: screen.visibleFrame, titleHeight: titleHeight, lockedAspect: lockedAspect)
+      target = turnedFrame()
       return target != nil
     }
     // Full screen changes the content inside the tile without moving the window.
     guard turned, let target else { return turned }
+    turn(to: target)
+    resizeState.stopSettling()
+    return true
+  }
+
+  private func turn(to target: CGRect) {
     if let aspect = lockedAspect {
       lockedAspect = CGSize(width: aspect.height, height: aspect.width)
       applyAspect()
     }
     setFrame(target, display: true)
-    resizeState.stopSettling()
-    return true
   }
 
   @objc func toggleAspectLock(_ sender: Any?) {
@@ -204,7 +306,7 @@ final class WindowHost: NSWindow, NSWindowRestoration {
 
   /// Android matches an app's display to its window, so an app is always at its
   /// actual size. Only Android System keeps a size of its own.
-  private var hasFixedDisplay: Bool { preferenceKey == nil }
+  private var hasFixedDisplay: Bool { placementStore == nil }
 
   @objc func actualSize(_ sender: Any?) {
     guard hasFixedDisplay, resizeState.canSaveFrame, let screen, guestPixels != .zero
@@ -218,6 +320,9 @@ final class WindowHost: NSWindow, NSWindowRestoration {
   override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
     updateLiveResize()
     switch item.action {
+    case #selector(chooseSize(_:)):
+      guard let preset = (item as? NSMenuItem)?.representedObject as? DisplayPreset else { return false }
+      return presetFrame(for: preset) != nil
     case #selector(chooseInterfaceSize(_:)):
       guard let menuItem = item as? NSMenuItem else { return false }
       menuItem.state = (menuItem.representedObject as? InterfaceSize) == interfaceSize ? .on : .off
@@ -225,6 +330,11 @@ final class WindowHost: NSWindow, NSWindowRestoration {
     case #selector(toggleAspectLock(_:)):
       (item as? NSMenuItem)?.state = lockedAspect == nil ? .off : .on
       return resizeState.canSaveFrame
+    case #selector(rotateWindow(_:)):
+      return manualTurn != nil
+    case #selector(toggleAlwaysOnTop(_:)):
+      (item as? NSMenuItem)?.state = alwaysOnTop ? .on : .off
+      return canToggleAlwaysOnTop
     case #selector(actualSize(_:)):
       return hasFixedDisplay && resizeState.canSaveFrame && guestPixels != .zero
     case #selector(fitToScreen(_:)):

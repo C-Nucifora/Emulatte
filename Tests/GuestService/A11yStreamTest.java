@@ -1,5 +1,7 @@
 package org.local.emulatte.guest;
 
+import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
 
 /** Host-JVM tests for when a watch reads, what it announces and the settings it edits. */
@@ -10,6 +12,13 @@ final class A11yStreamTest {
 
     private static int sRun;
     private static int sFailed;
+
+    private static List<A11yAnnouncements.Announcement> update(A11yAnnouncements announcements,
+            A11yTree.Snapshot snapshot) throws IOException {
+        List<A11yAnnouncements.Announcement> sent = new ArrayList<>();
+        announcements.send(snapshot, sent::add);
+        return sent;
+    }
 
     public static void main(String[] args) {
         test("schedule: the first read is immediate and happens once", () -> {
@@ -76,29 +85,46 @@ final class A11yStreamTest {
             equal(A11ySchedule.Work.NONE, schedule.take(9_999));
         });
 
+        test("announce: retry only unsent messages after an editor change", () -> {
+            A11yAnnouncements announcements = new A11yAnnouncements();
+            A11yIds ids = new A11yIds();
+            update(announcements, tree(ids));
+            A11yTree.Snapshot snapshot = tree(ids, live(1, "one", 1), live(2, "two", 2));
+            A11yRead read = new A11yRead(7);
+            announcements.send(snapshot, message -> {
+                if (!read.current()) {
+                    return false;
+                }
+                A11yEditor.start(7, 0x81);
+                return true;
+            });
+            equal(List.of(new A11yAnnouncements.Announcement("two", true)),
+                    update(announcements, snapshot));
+            A11yEditor.current().finish();
+        });
         test("announce: changed text, with the priority of its region", () -> {
             A11yAnnouncements announcements = new A11yAnnouncements();
             A11yIds ids = new A11yIds();
-            equal(List.of(), announcements.update(tree(ids, live(1, "one", 1))));
-            equal(List.of(), announcements.update(tree(ids, live(1, "one", 1))));
+            equal(List.of(), update(announcements, tree(ids, live(1, "one", 1))));
+            equal(List.of(), update(announcements, tree(ids, live(1, "one", 1))));
             equal(List.of(new A11yAnnouncements.Announcement("two", false)),
-                    announcements.update(tree(ids, live(1, "two", 1))));
+                    update(announcements, tree(ids, live(1, "two", 1))));
             equal(List.of(new A11yAnnouncements.Announcement("three", true)),
-                    announcements.update(tree(ids, live(1, "three", 2))));
-            equal(List.of(), announcements.update(tree(ids, live(1, "", 2))));
+                    update(announcements, tree(ids, live(1, "three", 2))));
+            equal(List.of(), update(announcements, tree(ids, live(1, "", 2))));
         });
         test("announce: a new message in a known window, but not after a reset", () -> {
             A11yAnnouncements announcements = new A11yAnnouncements();
             A11yIds ids = new A11yIds();
-            announcements.update(tree(ids, A11yTreeTest.text(9, "page")));
-            equal(1, announcements.update(tree(ids, live(1, "Saved", 1))).size());
+            update(announcements, tree(ids, A11yTreeTest.text(9, "page")));
+            equal(1, update(announcements, tree(ids, live(1, "Saved", 1))).size());
             announcements.reset();
-            equal(List.of(), announcements.update(tree(ids, live(1, "Again", 1))));
+            equal(List.of(), update(announcements, tree(ids, live(1, "Again", 1))));
         });
         test("announce: a region reads its children, except passwords and other regions", () -> {
             A11yAnnouncements announcements = new A11yAnnouncements();
             A11yIds ids = new A11yIds();
-            announcements.update(tree(ids));
+            update(announcements, tree(ids));
             A11yNode region = live(1, null, 1);
             A11yNode secret = A11yTreeTest.text(3, "hunt");
             secret.password = true;
@@ -106,23 +132,23 @@ final class A11yStreamTest {
                     A11yTreeTest.text(4, "b"), live(5, "c", 2)));
             equal(List.of(new A11yAnnouncements.Announcement("a b", false),
                     new A11yAnnouncements.Announcement("c", true)),
-                    announcements.update(tree(ids, region)));
+                    update(announcements, tree(ids, region)));
         });
         test("announce: a password region says nothing", () -> {
             A11yAnnouncements announcements = new A11yAnnouncements();
             A11yIds ids = new A11yIds();
-            announcements.update(tree(ids));
+            update(announcements, tree(ids));
             A11yNode secret = live(1, "hunt", 2);
             secret.password = true;
-            equal(List.of(), announcements.update(tree(ids, secret)));
+            equal(List.of(), update(announcements, tree(ids, secret)));
             A11yNode revealed = live(1, "hunter2", 2);
             revealed.state = "Ends in er2";
-            equal(List.of(), announcements.update(tree(ids, revealed)));
+            equal(List.of(), update(announcements, tree(ids, revealed)));
         });
         test("announce: a hidden password cannot promote a child into a live region", () -> {
             A11yAnnouncements announcements = new A11yAnnouncements();
             A11yIds ids = new A11yIds();
-            announcements.update(tree(ids));
+            update(announcements, tree(ids));
             A11yNode region = live(1, null, 1);
             A11yNode secret = A11yTreeTest.view(2);
             secret.visible = false;
@@ -132,7 +158,7 @@ final class A11yStreamTest {
             region.children.addAll(List.of(secret, A11yTreeTest.text(4, "Saved")));
             A11yTree.Snapshot snapshot = tree(ids, region);
             equal(List.of(new A11yAnnouncements.Announcement("Saved", false)),
-                    announcements.update(snapshot));
+                    update(announcements, snapshot));
             check(!A11yJson.body(snapshot).contains("hunt"));
         });
         test("announce: the event is escaped and complete", () -> {
@@ -170,6 +196,17 @@ final class A11yStreamTest {
             equal(original, active.finish(true));
             equal(original, original.finish(false));
             equal(active, active.finish(true).begin(revision));
+        });
+        test("status: distinguish idle and opening from a live Android removal", () -> {
+            A11yConsent first = A11yConsent.fresh();
+            equal(first, first.status(false, false));
+            A11yConsent active = first.begin(first.revision().toString());
+            equal(active, active.status(false, false)); // Not listed yet during enable.
+            equal(active, active.status(true, true));
+            A11yConsent revoked = active.status(false, true);
+            check(revoked.revoked() && !revoked.active() && refuses(revoked, first));
+            equal(revoked, revoked.status(true, false)); // A stale list cannot revive it.
+            equal(revoked, revoked.status(false, false));
         });
         test("Settings removal blocks stale opens even if the event was lost", () -> {
             A11yConsent first = A11yConsent.fresh();
@@ -223,6 +260,36 @@ final class A11yStreamTest {
                 }
                 equal(List.of("remove", "save", "remove", "save", "remove", "save"), device.steps);
             }
+        });
+        test("consent: Settings removes the bridge between the read and the write", () -> {
+            for (String others : new String[] {null, OTHER}) {
+                A11yConsent original = A11yConsent.fresh();
+                FakeDevice device = new FakeDevice(original, others);
+                device.open(original);
+                device.offDuringWrite = true;
+                check(refuses(device.close(), original));
+                equal(others, device.services);
+                check(refuses(device.saved, original));
+            }
+        });
+        test("consent: an unverified removal cannot keep the revision", () -> {
+            String list = A11yServiceList.add(OTHER, APP, BRIDGE);
+            for (boolean changed : new boolean[] {false, true}) {
+                String[] value = {list};
+                int[] generation = {0};
+                check(!A11yServiceList.disable(APP, BRIDGE, () -> generation[0], () -> value[0],
+                        others -> {
+                            generation[0]++;
+                            value[0] = changed ? list : others;
+                            return changed;
+                        }, () -> { throw new AssertionError(); }));
+            }
+            String[] value = {list};
+            check(!A11yServiceList.disable(APP, BRIDGE, () -> null, () -> value[0], others -> {
+                value[0] = others;
+                return true;
+            }, () -> { throw new AssertionError(); }));
+            equal(OTHER, value[0]);
         });
         test("consent: turning the service off sticks if the guest dies during a close", () -> {
             List<String> lost = new java.util.ArrayList<>();
@@ -379,6 +446,8 @@ final class A11yStreamTest {
         String services;
         boolean storesList = true;
         boolean turnedOff;
+        boolean offDuringWrite;
+        int generation;
         int offBefore;
         int deathBefore;
 
@@ -412,6 +481,7 @@ final class A11yStreamTest {
         void turnOff() {
             if (listed()) {
                 services = A11yServiceList.remove(services, APP, BRIDGE);
+                generation++;
                 turnedOff = true;
             }
         }
@@ -429,14 +499,17 @@ final class A11yStreamTest {
         @Override
         public boolean remove() {
             step("remove");
-            if (!listed()) {
-                return false;
-            }
-            if (!storesList) {
-                throw new IllegalStateException();
-            }
-            services = A11yServiceList.remove(services, APP, BRIDGE);
-            return true;
+            return A11yServiceList.disable(APP, BRIDGE, () -> generation, () -> services, others -> {
+                if (!storesList) {
+                    throw new IllegalStateException();
+                }
+                if (offDuringWrite) {
+                    turnOff();
+                }
+                services = others;
+                generation++;
+                return true;
+            }, () -> check(!offDuringWrite && services == null));
         }
 
         @Override

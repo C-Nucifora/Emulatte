@@ -69,7 +69,7 @@ Before signing, the tool removes three Cuttlefish services from the init scripts
 
 The six that stay are AOSP's. `base_system.mk` lists the first five for every build variant.
 
-Release images no longer send all Android logs to the Mac. App logs can contain private data. To include recent messages in a report, use [Collect Diagnostics](../../../Docs/Privacy.md#diagnostics). The engine tracks [boot milestones](../README.md#boot-milestones) on the kernel console.
+Release images no longer send all Android logs to the Mac. App logs can contain private data. To include recent messages in a report, use [Help > Collect Diagnostics…](../../../Docs/Privacy.md#diagnostics). The engine tracks [boot milestones](../README.md#boot-milestones) on the kernel console.
 
 Use an engine that lists `updates-in-place` in `avo-vmm --features`. Some older engines waited for the first log byte before raising [rollback indexes](#rollback-indexes) or asking Android to shut down on `SIGTERM`. They never get that byte from a release image.
 
@@ -81,7 +81,7 @@ The [audit](audit.py) reads the finished images. A release fails if it has the s
 
 The audit also rejects the [mirror test helper](../../../Tests/VdmRedaction/README.md#mirror-a-secure-engine-display) by Android package name, including inside an APEX. Renaming or re-signing the APK does not change that check.
 
-The log option never allows [virtual windows](../../GuestService/vdm/README.md#permissions). The audit rejects the word `vdm` in `ro.emulatte.features`. Even without that word, it rejects any of the five permissions in the [lab manifest](../../GuestService/vdm/AndroidManifest.xml) if the guest APK requests it or a privileged permission list grants it to the guest. It also rejects explicit rules that give `player_guest_app` access to `gpu_device` in the system_ext policy.
+The log option never allows [virtual windows](../../GuestService/vdm/README.md#permissions). The audit rejects the word `vdm` in `ro.emulatte.features`. Even without that word, it rejects any permission in the [lab manifest](../../GuestService/vdm/AndroidManifest.xml), including `CAPTURE_VIDEO_OUTPUT`, if the guest APK requests it or a privileged permission list grants it to the guest. It also rejects explicit rules that give `player_guest_app` access to `gpu_device` in the system_ext policy.
 
 ## Compiled app code in system_other
 
@@ -135,6 +135,9 @@ The release engine, `avo-vmm`, checks the signed images against the supplied AVB
 | `verified-boot` | Checks the images as described here. The app refuses a release engine without the word, and passes the key to one that has it |
 | `min-rollback` | Knows `--avb-min-rollback` |
 | `updates-in-place` | Has the [update commands](#replace-a-release-and-keep-the-data) and keeps the rollback indexes as described below |
+| `instance-state` | Reports the instance's disks and boot state. The app needs this to start Android |
+| `local-network-guard` | Blocks local network access by default. The Mac packaging script requires it |
+| `guarded-revert` | Lets the app return automatically only if the pending disks have never started |
 
 On an M3 Pro, the release engine [booted, updated and reverted](../../../Tools/Engine/README.md#test-status) a disposable instance using builds `17174557.1` and `17174557.2` signed with the same test keys. The developer engine skips verified boot and reports orange.
 
@@ -161,7 +164,7 @@ One key has three names. This is the way it takes.
 
 1. `release.py` writes `player-*.avbpubkey`.
 2. You pass that file to `Tools/Release/package.sh` with `--avb-key`.
-3. The app carries it as `Contents/Resources/Emulatte.avbpubkey` and passes that path to the engine.
+3. The app carries it as `Contents/Resources/Emulatte.avbpubkey` and writes the checked bytes to a private folder. It passes the copy's path to the engine.
 
 The app must bring the file itself. The app's signature then protects it. Never take the key from an image folder or a download, because any image can bring a key that matches itself.
 
@@ -251,8 +254,8 @@ avo-vmm update --revert --instance DIR --avb-key FILE --avb-min-rollback INDEX
 
 The first copies the new release into the instance and clones the data disks. The next start runs the new release on the clones, and the old release and its disks stay as they were. The instance is then `pending`. The image folder on the command line of a start has no effect once there is an instance, so starting with another folder is not an update.
 
-- **Confirm** with `update-confirm <number>` on `control.sock`, once the guest service answers `image.info` with the `fingerprint` from the new release's facts file. `avo-vmm state` prints the number. The service starts after the first unlock, so a person at the lock screen has not failed. The engine does not look at the fingerprint itself.
-- **Go back** with `--revert` at any time before that. The old release continues with its own disks, also if the new one had a later patch level. What the person did since the update is lost. The [floor](#rollback-indexes) must permit the old release.
+- **Confirm** with `update-confirm <number>` on `control.sock`, once the guest service answers `image.info` with the `fingerprint` from the new release's facts file. Read `current` from `avo-vmm state --instance DIR`. When Emulatte manages the update, it checks the fingerprint and sends the confirmation itself. The service starts after the first unlock, so a person at the lock screen has not failed. The engine does not look at the fingerprint itself.
+- **Go back** with `--revert` at any time before that. The old release continues with its own disks, also if the new one had a later patch level. What the person did since the update is lost. The [floor](#rollback-indexes) must permit the old release. Going back by hand in the app turns off accessibility sharing. An automatic return from an unused release keeps your choice.
 - **A mixed release** is refused before anything runs, with exit 78 and `<partition>: hash`. The engine compares one block of each partition in `super.img` with the signatures.
 
 ### By hand, with an older engine
@@ -309,7 +312,7 @@ Use a fresh instance, the release engine and the key file from the same run.
 2. `ro.boot.verifiedbootstate` is `green`, `ro.boot.vbmeta.device_state` is `locked` and `ro.boot.veritymode` is `enforcing`.
 3. `kernel.log` has no `Compiling SELinux policy` line, no AVB error and no APEX activation failure. That line means init rejected the precompiled policy.
 4. Install an app and save a file. After a clean shutdown and a second start both are still there.
-5. The stored rollback index is the one the tool printed. `avo-vmm state` shows it as `rollback=`.
+5. The stored rollback index is the one the tool printed. `avo-vmm state --instance DIR` shows it as `rollback=`.
 6. The guest service answers the app. Open two apps, resize them, type and touch in both.
 7. The composer, KeyMint, Gatekeeper and camera APEXes are active.
 8. Fingerprint, `ro.build.type`, `ro.debuggable`, `ro.adb.secure` and `ro.emulatte.*` have the released values.

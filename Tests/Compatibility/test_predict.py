@@ -84,11 +84,11 @@ def make_full_report(schema: int = 1) -> Dict[str, Any]:
         "displays": [
             {
                 "id": 0,
-                "width": 720,
+                "width": 960,
                 "height": 1280,
                 "densityDpi": 320,
                 "refreshRate": 60.0,
-                "modes": [{"width": 720, "height": 1280, "refreshRate": 60.0, "hdrTypes": []}],
+                "modes": [{"width": 960, "height": 1280, "refreshRate": 60.0, "hdrTypes": []}],
                 "cutout": None,
                 "hdr": {"types": [], "min": 0.0, "max": 0.0, "maxAverage": 0.0},
             }
@@ -164,6 +164,7 @@ def make_full_report(schema: int = 1) -> Dict[str, Any]:
             "android.hardware.camera": 0,
             "android.hardware.camera.any": 0,
             "android.hardware.camera.front": 0,
+            "android.hardware.faketouch": 0,
             "android.hardware.microphone": 0,
             "android.hardware.opengles.aep": 0,
             "android.hardware.screen.landscape": 0,
@@ -230,6 +231,8 @@ class TestPredictCorpus(unittest.TestCase):
         self.assertEqual(by_id["jslide2"]["status"], predict.STATUS_RUN)
         self.assertEqual(by_id["collective-club-maze"]["status"], predict.STATUS_RUN)
         self.assertEqual(by_id["anuto-td"]["status"], predict.STATUS_RUN)
+        self.assertEqual(by_id["krita"]["status"], predict.STATUS_RUN)
+        self.assertEqual(by_id["aaaaxy"]["status"], predict.STATUS_RUN)
 
         # aat declares required <uses-library android:name="android.test.runner">,
         # which probe schema 1 does not collect.
@@ -292,6 +295,16 @@ class TestPredictCorpus(unittest.TestCase):
         for text in ("may not work", "OpenGL ES 3.2", "3.1", "android.hardware.opengles.aep", "store filter"):
             self.assertIn(text, line)
         self.assertNotIn("expected_to_fail", line)
+
+    def test_normal_phone_display_warns_for_tablet_only_krita(self):
+        report = make_full_report(2)
+        report["displays"][0]["width"] = 720
+        report["displays"][0]["height"] = 1280
+        report["displays"][0]["densityDpi"] = 320
+        result = predict.predict_all(self.apps, report)
+        by_id = {row["id"]: row for row in result["apps"]}
+        self.assertEqual(by_id["krita"]["status"], predict.STATUS_MAY)
+        self.assertIn("normal_screens is false", by_id["krita"]["reason"])
 
     def test_rejects_unsupported_report_schema(self):
         for schema in (None, True, 0, 3, "2"):

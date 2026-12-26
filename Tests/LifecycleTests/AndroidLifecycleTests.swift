@@ -280,6 +280,50 @@ struct AndroidLifecycleTests {
     }
   }
 
+  @Test mutating func quittingInterruptsDownloadsEvenWhenAndroidIsStopped() throws {
+    for phase in [
+      AndroidLifecycle.Phase.stopped, .starting, .waitingForAndroid, .running, .paused, .stopping,
+    ] {
+      state.phase = phase
+      for image in [false, true] {
+        for fdroid in [false, true] where image || fdroid {
+          state.installingImage = image
+          state.downloadingFDroid = fdroid
+          #expect(state.warning(before: .stop) == nil)
+          let warning = try #require(state.warning(before: .quit))
+          #expect(warning.detail.contains("Android setup") == image)
+          #expect(warning.detail.contains("F-Droid") == fdroid)
+          #expect(warning.cancel == "Cancel" && warning.proceed == "Quit Emulatte")
+          if phase == .stopped { #expect(warning.title == "Quit Emulatte?") }
+        }
+      }
+    }
+  }
+
+  @Test func repeatedQuitOnlyAsksAboutNewDownloads() {
+    for phase in [AndroidLifecycle.Phase.stopping, .stopped] {
+      func asks(download: Int?, confirmed: Int?, image: Bool = false) -> Bool {
+        AndroidLifecycle.needsQuitConfirmation(
+          phase: phase, installingImage: image, download: download, confirmedDownload: confirmed)
+      }
+      #expect(asks(download: 7, confirmed: nil))
+      #expect(!asks(download: 7, confirmed: 7))
+      #expect(!asks(download: nil, confirmed: 7))
+      #expect(asks(download: 8, confirmed: 7))
+      #expect(asks(download: 7, confirmed: 7, image: true))
+    }
+  }
+
+  @Test mutating func downloadsDoNotReplaceTheWarningAboutOpenApps() throws {
+    state.phase = .running
+    state.hasApps = true
+    state.downloadingFDroid = true
+    let warning = try #require(state.warning(before: .quit))
+    #expect(warning.detail.contains("F-Droid"))
+    #expect(warning.detail.contains("unsaved changes"))
+    #expect(state.warning(before: .stop)?.detail.contains("F-Droid") == false)
+  }
+
   @Test mutating func everyCombinationAsksExactlyWhenSomethingIsLost() {
     for phase in [
       AndroidLifecycle.Phase.stopped, .starting, .waitingForAndroid, .running, .paused, .stopping,

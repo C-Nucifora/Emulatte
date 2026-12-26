@@ -9,6 +9,17 @@ struct ControlsEditorMacro: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
+      Button("Record") { model.recordMacro(control.id) }
+        .accessibilityLabel("Record macro")
+      Text("Recordings store where you tap. Do not record passwords or PINs.")
+        .font(.callout)
+      Text(
+        "Press Stop in the Android window or Escape here to finish. "
+          + "The recording replaces this macro's steps. You can undo that. "
+          + "Mapped keys and mouse controls are off while you record."
+      )
+        .font(.caption)
+        .foregroundStyle(.secondary)
       ForEach(macro.steps.indices, id: \.self) { index in
         step(index)
         Divider()

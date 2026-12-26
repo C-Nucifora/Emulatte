@@ -73,18 +73,20 @@ struct AccessibilityTests {
     let window = try #require(tree.roots.first as? AndroidElement)
     var actions: [GuestAccessibilityAction] = []
     tree.send = { actions.append($0.action) }
-    #expect(window.actions.isEmpty)
+    #expect(window.accessibilityActionNames().isEmpty)
     #expect(window.accessibilityCustomActions() == nil)
     #expect(!window.accessibilityPerformPress())
     window.setAccessibilityFocused(true)
     let field = try #require(window.state.children.first)
     field.setAccessibilityFocused(true)
     #expect(actions.isEmpty)
-    #expect(field.actions.first?.0.rawValue == "AXScrollToVisible")
-    #expect(field.actions.first?.1 == .named("a11yFocus"))
+    let reveal = NSAccessibility.Action(rawValue: "AXScrollToVisible")
+    #expect(field.accessibilityActionNames() == [reveal])
+    field.accessibilityPerformAction(reveal)
+    #expect(actions == [.named("a11yFocus")])
     let button = try #require(window.state.children.last)
     button.setAccessibilityFocused(true)
-    #expect(actions == [.named("focus")])
+    #expect(actions == [.named("a11yFocus"), .named("focus")])
     #expect(tree.focusedElement == nil)
   }
 
@@ -115,7 +117,7 @@ struct AccessibilityTests {
     #expect(sent == 1)
   }
 
-  @Test func cursorFocusNeverClicksButEitherPressMethodCanActivateAField() throws {
+  @Test func cursorFocusNeverClicksButPressCanActivateAField() throws {
     let tree = makeTree()
     tree.apply(
       try snapshot(
@@ -140,14 +142,13 @@ struct AccessibilityTests {
 
     #expect(click.accessibilityPerformPress())
     #expect(focus.accessibilityPerformPress())
-    focus.accessibilityPerformAction(.press)
-    #expect(asked == [false, true, true, true])
-    #expect(requests.map(\.action) == [.named("click"), .named("focus"), .named("focus")])
-    #expect(requests.map(\.pressed) == [true, true, true])
+    #expect(asked == [false, true, true])
+    #expect(requests.map(\.action) == [.named("click"), .named("focus")])
+    #expect(requests.map(\.pressed) == [true, true])
     tree.canAct = { _ in true }
     click.setAccessibilityFocused(true)
     focus.setAccessibilityFocused(true)
-    #expect(requests.count == 4)
+    #expect(requests.count == 3)
     #expect(requests.last?.pressed == false)
   }
 
@@ -365,6 +366,409 @@ struct AccessibilityTests {
     #expect(items[3].accessibilityValue() as? Int == 1)
   }
 
+  @Test func announcesHeadingTextAsTheTitleWithoutALevel() throws {
+    let tree = makeTree()
+    tree.apply(try snapshot("""
+      {"id":1,"role":"heading","bounds":[0,0,80,20],"children":[],"value":"Inbox","label":"Mail"}
+      """))
+    let heading = try #require(tree.roots.first as? AndroidElement)
+    #expect(heading.accessibilityRole()?.rawValue == "AXHeading")
+    #expect(heading.accessibilityTitle() == "Inbox")
+    #expect(heading.accessibilityLabel() == nil)
+    #expect(heading.accessibilityValue() == nil)
+
+    var posts: [NSAccessibility.Notification] = []
+    tree.post = { _, name in posts.append(name) }
+    tree.apply(try snapshot("""
+      {"id":1,"role":"heading","bounds":[0,0,80,20],"children":[],"label":"Mail"}
+      """, seq: 2))
+    #expect(heading.accessibilityTitle() == "Mail")
+    #expect(posts == [.titleChanged])
+  }
+
+  @Test func exposesSparseRowsAndColumnsWithoutBorrowingNestedItems() throws {
+    let tree = makeTree()
+    let nodes = """
+      {"id":1,"role":"grid","bounds":[0,0,200,400],"children":[2,3,4,5],"rows":100,"columns":4},
+      {"id":2,"role":"cell","bounds":[80,0,100,20],"children":[],"row":7,"column":2},
+      {"id":3,"role":"cell","bounds":[0,0,80,20],"children":[],"row":7,"column":0,"columnSpan":2},
+      {"id":4,"role":"cell","bounds":[0,400,80,420],"children":[],"row":9,"column":0},
+      {"id":5,"role":"list","bounds":[0,20,80,40],"children":[6]},
+      {"id":6,"role":"text","bounds":[0,20,80,40],"children":[],"row":0,"value":"First"}
+      """
+    tree.apply(try snapshot(nodes))
+    let grid = try #require(tree.roots.first as? AndroidElement)
+    let rows = try #require(grid.accessibilityRows() as? [NSAccessibilityElement])
+    let columns = try #require(grid.accessibilityColumns() as? [NSAccessibilityElement])
+    #expect(rows.map { $0.accessibilityIndex() } == [7, 9])
+    #expect(columns.map { $0.accessibilityIndex() } == [0, 1, 2])
+    #expect(grid.accessibilityRowCount() == 100)
+    #expect(grid.accessibilityColumnCount() == 4)
+    let row = try #require(rows.first)
+    #expect(row.accessibilityRole() == .row)
+    #expect(row.accessibilityParent() as? AndroidElement === grid)
+    #expect(row.accessibilityFrame() == CGRect(x: 10, y: 220, width: 50, height: 10))
+    #expect(grid.accessibilityVisibleRows() as? [NSAccessibilityElement] == [row])
+    let cells = try #require(row.accessibilityChildren() as? [AndroidElement])
+    #expect(cells.map { $0.state.id } == [3, 2])
+    #expect(columns.first?.accessibilityRole() == .column)
+    #expect(columns.first?.accessibilityChildren()?.count == 2)
+    #expect(grid.accessibilityCell(forColumn: 1, row: 7) as? AndroidElement === cells.first)
+    #expect(grid.accessibilityCell(forColumn: 0, row: 0) == nil)
+    let list = try #require(grid.state.children.last)
+    #expect(list.accessibilityRowCount() == 1)
+    #expect(list.accessibilityColumnCount() == 0)
+    let listRow = try #require(list.accessibilityRows()?.first as? NSAccessibilityElement)
+    #expect(listRow.accessibilityChildren()?.first as? AndroidElement === list.state.children.first)
+    #expect(list.accessibilityColumns()?.isEmpty == true)
+    #expect(list.accessibilityCell(forColumn: 0, row: 0) == nil)
+
+    tree.apply(try snapshot(nodes, seq: 2))
+    #expect(grid.accessibilityRows()?.first as? NSAccessibilityElement === row)
+    tree.clear()
+    #expect(!row.isAccessibilityElement())
+    #expect(row.accessibilityChildren()?.isEmpty == true)
+    #expect(row.accessibilityParent() == nil)
+  }
+
+  @Test func countsExplicitLineBreaksAndCaretPositionsInUTF16() throws {
+    let tree = makeTree()
+    tree.apply(try snapshot(#"""
+      {"id":1,"role":"textArea","bounds":[0,0,80,40],"children":[],
+       "value":"📖\r\n\nab\n","selection":[5,5]}
+      """#))
+    let text = try #require(tree.roots.first as? AndroidElement)
+    #expect(text.accessibilityNumberOfCharacters() == 8)
+    #expect(text.accessibilityLine(for: 1) == 0)
+    #expect(text.accessibilityLine(for: 3) == 0)
+    #expect(text.accessibilityLine(for: 4) == 1)
+    #expect(text.accessibilityInsertionPointLineNumber() == 2)
+    #expect(text.accessibilityLine(for: 8) == 3)
+    #expect(text.accessibilityRange(forLine: 0) == NSRange(location: 0, length: 4))
+    #expect(text.accessibilityRange(forLine: 1) == NSRange(location: 4, length: 1))
+    #expect(text.accessibilityRange(forLine: 3) == NSRange(location: 8, length: 0))
+    let line = text.accessibilityRange(forLine: 2)
+    #expect(text.accessibilityString(for: line) == "ab\n")
+    #expect(text.accessibilityLine(for: -1) == NSNotFound)
+    #expect(text.accessibilityLine(for: 9) == NSNotFound)
+    #expect(text.accessibilityRange(forLine: 4).location == NSNotFound)
+    #expect(text.accessibilityRange(forLine: -1).location == NSNotFound)
+  }
+
+  @Test func readsOnlySuppliedStaticTextAndHandlesEmptyFields() throws {
+    let tree = makeTree()
+    tree.apply(try snapshot(#"""
+      {"id":1,"role":"text","bounds":[0,0,80,40],"children":[],"label":"One\nTwo"},
+      {"id":2,"role":"textField","bounds":[0,40,80,60],"children":[],"hint":"Name","selection":[0,0]}
+      """#, roots: [1, 2]))
+    let text = try #require(tree.roots.first as? AndroidElement)
+    #expect(text.accessibilityString(for: text.accessibilityRange(forLine: 1)) == "Two")
+    #expect(text.accessibilityInsertionPointLineNumber() == NSNotFound)
+    let field = try #require(tree.roots.last as? AndroidElement)
+    #expect(field.accessibilityInsertionPointLineNumber() == 0)
+    #expect(field.accessibilityRange(forLine: 0) == NSRange(location: 0, length: 0))
+    #expect(field.accessibilityVisibleCharacterRange().length == 0)
+    tree.clear()
+    #expect(text.accessibilityLine(for: 0) == NSNotFound)
+    #expect(text.accessibilityVisibleCharacterRange().location == NSNotFound)
+  }
+
+  @Test func exposesOnlyTheContentsAndStateOfEachRole() throws {
+    let tree = makeTree()
+    tree.apply(try snapshot("""
+      {"id":1,"role":"dialog","bounds":[0,0,200,400],"children":[2]},
+      {"id":2,"role":"scroll","bounds":[0,0,200,400],"children":[3,6,7]},
+      {"id":3,"role":"tabs","bounds":[0,0,100,20],"children":[4,5]},
+      {"id":4,"role":"tab","bounds":[0,0,40,20],"children":[],"label":"Home","selected":true},
+      {"id":5,"role":"group","bounds":[40,0,100,20],"children":[]},
+      {"id":6,"role":"popup","bounds":[0,20,100,40],"children":[],"label":"English"},
+      {"id":7,"role":"popup","bounds":[0,40,100,60],"children":[],"label":"Size","value":"Large"}
+      """))
+    let dialog = try #require(tree.roots.first as? AndroidElement)
+    let modal = NSSelectorFromString("isAccessibilityModal")
+    #expect(dialog.accessibilitySubrole()?.rawValue == "AXApplicationDialog")
+    #expect(!dialog.isAccessibilityModal())
+    #expect(!dialog.isAccessibilitySelectorAllowed(modal))
+    #expect(dialog.accessibilityContents() == nil)
+    let scroll = try #require(dialog.state.children.first)
+    #expect(!scroll.isAccessibilitySelectorAllowed(modal))
+    #expect(scroll.accessibilityTabs() == nil)
+    let contents = try #require(scroll.accessibilityContents() as? [AndroidElement])
+    #expect(contents == scroll.state.children)
+    try #require(contents.count == 3)
+    let tabs = contents[0]
+    #expect(tabs.accessibilityTabs()?.count == 1)
+    #expect(tabs.accessibilityTabs()?.first as? AndroidElement === tabs.state.children.first)
+    #expect(contents[1].accessibilityTitle() == "English")
+    #expect(contents[1].accessibilityLabel() == nil)
+    #expect(contents[1].accessibilityValue() == nil)
+    #expect(contents[2].accessibilityTitle() == "Size")
+    #expect(contents[2].accessibilityValue() as? String == "Large")
+    tree.clear()
+    #expect(!dialog.isAccessibilitySelectorAllowed(modal))
+    #expect(scroll.accessibilityContents() == nil)
+    #expect(tabs.accessibilityTabs() == nil)
+  }
+
+  @Test func omitsUnknownTextGeometryWhileKeepingTheControlFrame() throws {
+    let tree = makeTree()
+    tree.apply(try snapshot(#"""
+      {"id":1,"role":"textArea","bounds":[0,0,80,20],"children":[],
+       "value":"One\nTwo\nThree\nFour","selection":[8,8],"actions":["scrollUp","scrollDown"]}
+      """#))
+    let text = try #require(tree.roots.first as? AndroidElement)
+    for name in ["accessibilityVisibleCharacterRange", "accessibilityFrameForRange:"] {
+      #expect(!text.isAccessibilitySelectorAllowed(NSSelectorFromString(name)))
+    }
+    #expect(text.accessibilityVisibleCharacterRange() == NSRange(location: NSNotFound, length: 0))
+    #expect(text.accessibilityFrame(for: NSRange(location: 8, length: 5)) == .zero)
+    #expect(text.accessibilityFrame(for: NSRange(location: 1, length: Int.max)) == .zero)
+    #expect(!text.accessibilityFrame().isEmpty)
+    #expect(text.accessibilityInsertionPointLineNumber() == 2)
+  }
+
+  @Test func retainedAxesCannotFollowAReplacementCell() throws {
+    let tree = makeTree()
+    func nodes(_ id: Int) -> String {
+      """
+      {"id":1,"role":"grid","bounds":[0,0,200,400],"children":[\(id),4],"rows":9,"columns":2},
+      {"id":\(id),"role":"cell","bounds":[0,0,80,20],"children":[],"row":7,"column":0},
+      {"id":4,"role":"cell","bounds":[80,20,160,40],"children":[],"row":8,"column":1}
+      """
+    }
+    tree.apply(try snapshot(nodes(2)))
+    let grid = try #require(tree.roots.first as? AndroidElement)
+    let row = try #require(grid.accessibilityRows()?.first as? NSAccessibilityElement)
+    let column = try #require(grid.accessibilityColumns()?.first as? NSAccessibilityElement)
+    let otherRow = try #require(grid.accessibilityRows()?.last as? NSAccessibilityElement)
+    tree.apply(try snapshot(nodes(3), seq: 2))
+    for old in [row, column] {
+      #expect(!old.isAccessibilityElement())
+      #expect(old.accessibilityParent() == nil)
+      #expect(old.accessibilityChildren()?.isEmpty == true)
+      #expect(old.accessibilityFrame().isEmpty)
+    }
+    #expect(grid.accessibilityRows()?.last as? NSAccessibilityElement === otherRow)
+    let newRow = try #require(grid.accessibilityRows()?.first as? NSAccessibilityElement)
+    let newColumn = try #require(grid.accessibilityColumns()?.first as? NSAccessibilityElement)
+    #expect(newRow !== row)
+    #expect(newColumn !== column)
+    for axis in [newRow, newColumn] {
+      let cell = try #require(axis.accessibilityChildren()?.first as? AndroidElement)
+      #expect(cell.state.id == 3)
+    }
+  }
+
+  @Test func coversEveryPositionOfASpanningCellWithoutFillingGaps() throws {
+    let tree = makeTree()
+    tree.apply(try snapshot("""
+      {"id":1,"role":"grid","bounds":[0,0,100,80],"children":[2]},
+      {"id":2,"role":"cell","bounds":[0,0,80,40],"children":[],
+       "row":7,"rowSpan":2,"column":2,"columnSpan":2}
+      """))
+    let grid = try #require(tree.roots.first as? AndroidElement)
+    let cell = try #require(grid.state.children.first)
+    let rows = try #require(grid.accessibilityRows() as? [NSAccessibilityElement])
+    let columns = try #require(grid.accessibilityColumns() as? [NSAccessibilityElement])
+    #expect(grid.accessibilityRowCount() == 9)
+    #expect(grid.accessibilityColumnCount() == 4)
+    #expect(rows.map { $0.accessibilityIndex() } == [7, 8])
+    #expect(columns.map { $0.accessibilityIndex() } == [2, 3])
+    #expect(grid.accessibilityVisibleRows()?.count == 2)
+    for axis in rows + columns {
+      #expect(axis.accessibilityChildren() as? [AndroidElement] == [cell])
+    }
+    for row in 7...8 {
+      for column in 2...3 {
+        #expect(grid.accessibilityCell(forColumn: column, row: row) as? AndroidElement === cell)
+      }
+    }
+    #expect(grid.accessibilityCell(forColumn: 2, row: 6) == nil)
+    #expect(grid.accessibilityCell(forColumn: 4, row: 7) == nil)
+  }
+
+  @Test func keepsOversizedSpansSearchableWithoutExpandingThem() throws {
+    let tree = makeTree()
+    tree.apply(try snapshot("""
+      {"id":1,"role":"grid","bounds":[0,0,100,80],"children":[2]},
+      {"id":2,"role":"cell","bounds":[0,0,80,40],"children":[],
+       "row":0,"rowSpan":\(Int.max),"column":5000}
+      """))
+    let grid = try #require(tree.roots.first as? AndroidElement)
+    #expect(grid.accessibilityRowCount() == Int.max)
+    #expect(grid.accessibilityRows() == nil)
+    #expect(grid.accessibilityVisibleRows() == nil)
+    #expect(grid.accessibilityColumnCount() == 5001)
+    #expect(grid.accessibilityColumns()?.count == 1)
+    let cell = grid.accessibilityCell(forColumn: 5000, row: Int.max - 1)
+    #expect(cell as? AndroidElement === grid.state.children.first)
+  }
+
+  @Test func truncationStopsQueuedAndNewEditsUntilTheFieldRecovers() throws {
+    let tree = makeTree()
+    func field(_ cut: Bool) -> String {
+      """
+      {"id":1,"role":"textField","bounds":[0,0,80,20],"children":[],"value":"abc",
+       "help":"Address","truncated":\(cut),"actions":["setText","setSelection"]}
+      """
+    }
+    var requests: [ElementAction] = []
+    tree.send = { requests.append($0) }
+    tree.apply(try snapshot(field(false)))
+    let item = try #require(tree.roots.first as? AndroidElement)
+    let selection = NSRange(location: 0, length: 1)
+    item.setAccessibilityValue("xyz")
+    item.setAccessibilitySelectedTextRange(selection)
+    #expect(requests.map { $0.canSend } == [true, true])
+    tree.apply(try snapshot(field(true), seq: 2))
+    #expect(requests.map { $0.canSend } == [false, false])
+    #expect(item.accessibilityValue() as? String == "abc")
+    #expect(item.accessibilityHelp() == "Some content was omitted. Address")
+    let setters = ["setAccessibilityValue:", "setAccessibilitySelectedTextRange:"]
+    for name in setters { #expect(!item.isAccessibilitySelectorAllowed(NSSelectorFromString(name))) }
+    item.setAccessibilityValue("abc")
+    item.setAccessibilitySelectedTextRange(selection)
+    #expect(requests.count == 2)
+    tree.apply(try snapshot(field(false), seq: 3))
+    #expect(item.accessibilityHelp() == "Address")
+    for name in setters { #expect(item.isAccessibilitySelectorAllowed(NSSelectorFromString(name))) }
+  }
+
+  @Test func headingRotorTargetsTheControlInItsOwnWindow() throws {
+    let tree = makeTree()
+    tree.apply(try snapshot("""
+      {"id":1,"role":"window","bounds":[0,0,80,100],"children":[3,2]},
+      {"id":2,"role":"heading","bounds":[0,20,80,40],"children":[],"value":"Next"},
+      {"id":3,"role":"button","heading":true,"label":"Open","bounds":[0,0,80,20],
+       "children":[],"actions":["click"]},
+      {"id":4,"role":"heading","bounds":[0,0,80,20],"children":[],"value":"Other"}
+      """, roots: [1, 4]))
+    let window = try #require(tree.roots.first as? AndroidElement)
+    let button = try #require(window.state.children.first)
+    let rotor = try #require(window.accessibilityCustomRotors().first)
+    #expect(rotor.type == .heading)
+    #expect(rotor.itemSearchDelegate === window)
+    #expect(button.accessibilityCustomRotors().isEmpty)
+    #expect(button.accessibilityRole() == .button)
+    #expect(button.accessibilityPerformPress())
+    let search = NSAccessibilityCustomRotor.SearchParameters()
+    search.searchDirection = .next
+    search.filterString = ""
+    let first = try #require(window.rotor(rotor, resultFor: search))
+    #expect(first.targetElement === button)
+    #expect(first.customLabel == "Open")
+    search.currentItem = first
+    let second = try #require(window.rotor(rotor, resultFor: search))
+    #expect(second.customLabel == "Next")
+    search.currentItem = second
+    #expect(window.rotor(rotor, resultFor: search) == nil)
+    tree.clear()
+    search.currentItem = nil
+    #expect(window.rotor(rotor, resultFor: search) == nil)
+  }
+
+  @Test func landmarkRotorFollowsTitleChangesAndDropsRemovedTargets() throws {
+    let tree = makeTree()
+    func nodes(_ title: String) -> String {
+      """
+      {"id":1,"role":"window","bounds":[0,0,80,100],"children":[2]},
+      {"id":2,"role":"group","bounds":[0,0,80,40],"children":[],
+       "paneTitle":"Mail","containerTitle":"\(title)","label":"Messages"}
+      """
+    }
+    tree.apply(try snapshot(nodes("Inbox")))
+    let window = try #require(tree.roots.first as? AndroidElement)
+    let group = try #require(window.state.children.first)
+    let rotor = try #require(window.accessibilityCustomRotors().first)
+    #expect(rotor.type == .landmark)
+    let search = NSAccessibilityCustomRotor.SearchParameters()
+    search.searchDirection = .previous
+    search.filterString = "inbox"
+    let first = try #require(window.rotor(rotor, resultFor: search))
+    #expect(first.targetElement === group)
+    let identifier = group.accessibilityIdentifier()
+    #expect(identifier == "android-2")
+    #expect(identifier != window.accessibilityIdentifier())
+    #expect(first.customLabel == "Mail, Inbox")
+    #expect(group.accessibilityLabel() == "Messages")
+
+    var changed = false
+    tree.post = { _, name in if name == .layoutChanged { changed = true } }
+    tree.apply(try snapshot(nodes("Sent"), seq: 2))
+    #expect(changed)
+    #expect(window.rotor(rotor, resultFor: search) == nil)
+    search.filterString = ""
+    let updated = try #require(window.rotor(rotor, resultFor: search))
+    #expect(updated.customLabel == "Mail, Sent")
+    #expect(updated.targetElement === group)
+    #expect(group.accessibilityIdentifier() == identifier)
+    tree.apply(try snapshot(#"{"id":1,"role":"window","bounds":[0,0,80,100],"children":[]}"#, seq: 3))
+    #expect(window.accessibilityCustomRotors().isEmpty)
+    #expect(window.rotor(rotor, resultFor: search) == nil)
+  }
+
+  @Test func readsTheContainerTitleWhenAnUnnamedGroupChanges() throws {
+    let tree = makeTree()
+    func group(_ title: String) -> String {
+      """
+      {"id":1,"role":"group","bounds":[0,0,80,20],"children":[],"containerTitle":"\(title)"}
+      """
+    }
+    tree.apply(try snapshot(group("Inbox")))
+    let item = try #require(tree.roots.first as? AndroidElement)
+    #expect(item.accessibilityLabel() == "Inbox")
+    var changed = false
+    tree.post = { _, name in if name == .titleChanged { changed = true } }
+    tree.apply(try snapshot(group("Sent"), seq: 2))
+    #expect(changed)
+    #expect(item.accessibilityLabel() == "Sent")
+  }
+
+  @Test(arguments: ["textField", "text", "button"])
+  func flagsIncompleteRolesWithoutChangingNamesOrValues(role: String) throws {
+    let tree = makeTree()
+    func node(_ cut: Bool) -> String {
+      let content = role == "button" ? #""label":"Open""# : #""value":"Prefix""#
+      return """
+        {"id":1,"role":"\(role)","bounds":[0,0,80,20],"children":[],\(content),"truncated":\(cut)}
+        """
+    }
+    tree.apply(try snapshot(node(false)))
+    let item = try #require(tree.roots.first as? AndroidElement)
+    let original = item.accessibilityRoleDescription()
+    let standard = try #require(item.accessibilityRole()?.description(with: nil))
+    tree.apply(try snapshot(node(true), seq: 2))
+    #expect(item.accessibilityRoleDescription() == "incomplete " + standard)
+    if role == "button" {
+      #expect(item.accessibilityTitle() == "Open")
+    } else {
+      #expect(item.accessibilityValue() as? String == "Prefix")
+    }
+    tree.apply(try snapshot(node(false), seq: 3))
+    #expect(item.accessibilityRoleDescription() == original)
+  }
+
+  @Test func headingRotorUsesTheFirstTextInTheGroupAndTargetsTheGroup() throws {
+    let tree = makeTree()
+    tree.apply(try snapshot("""
+      {"id":1,"role":"window","bounds":[0,0,80,100],"children":[2]},
+      {"id":2,"role":"group","bounds":[0,0,80,60],"children":[3,4],"heading":true},
+      {"id":3,"role":"group","bounds":[0,0,80,20],"children":[5]},
+      {"id":4,"role":"text","bounds":[0,20,80,40],"children":[],"value":"Later"},
+      {"id":5,"role":"text","bounds":[0,0,80,20],"children":[],"value":"Inbox"}
+      """))
+    let window = try #require(tree.roots.first as? AndroidElement)
+    let group = try #require(window.state.children.first)
+    let rotor = try #require(window.accessibilityCustomRotors().first)
+    let search = NSAccessibilityCustomRotor.SearchParameters()
+    search.searchDirection = .next
+    search.filterString = ""
+    let result = try #require(window.rotor(rotor, resultFor: search))
+    #expect(result.customLabel == "Inbox")
+    #expect(result.targetElement === group)
+    #expect(group.accessibilityLabel() == nil)
+  }
+
   @Test func mapsTablesRangesAndState() throws {
     let tree = makeTree()
     tree.apply(
@@ -395,7 +799,7 @@ struct AccessibilityTests {
     #expect(slider.accessibilityValue() as? Double == 0.5)
   }
 
-  @Test func listsPressFirstAndRoutesOnlyOfferedActions() throws {
+  @Test func advertisesStandardActionsOnlyThroughAllowedSelectors() throws {
     let tree = makeTree()
     tree.apply(
       try snapshot("""
@@ -405,7 +809,15 @@ struct AccessibilityTests {
     let button = try #require(tree.roots.first as? AndroidElement)
     var actions: [GuestAccessibilityAction] = []
     tree.send = { actions.append($0.action) }
-    #expect(button.actions.first?.0 == .press)
+    let page = NSAccessibility.Action(rawValue: "AXScrollDownByPage")
+    #expect(button.accessibilityActionNames() == [page])
+    #expect(button.isAccessibilitySelectorAllowed(NSSelectorFromString("accessibilityPerformPress")))
+    #expect(button.isAccessibilitySelectorAllowed(NSSelectorFromString("accessibilityPerformShowMenu")))
+    #expect(button.isAccessibilitySelectorAllowed(NSSelectorFromString("accessibilityPerformIncrement")))
+    #expect(!button.isAccessibilitySelectorAllowed(NSSelectorFromString("accessibilityPerformDecrement")))
+    button.accessibilityPerformAction(page)
+    #expect(actions == [.named("scrollForward")])
+    actions = []
     #expect(button.accessibilityPerformPress())
     #expect(button.accessibilityPerformShowMenu())
     #expect(button.accessibilityPerformIncrement())

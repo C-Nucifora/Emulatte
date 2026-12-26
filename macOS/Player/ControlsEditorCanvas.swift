@@ -15,9 +15,10 @@ struct ControlsEditorCanvas: View {
         picture(size)
         // Mouse-look covers a large area, so it goes under everything else.
         ForEach(stacked) { control in
-          let tint = tint(of: control, warned: warned)
+          let hasWarning = warned.contains(control.id)
+          let tint: Color = hasWarning ? .red : (model.selection == control.id ? .accentColor : .white)
           outline(of: control, in: size, tint: tint)
-          handles(of: control, in: size, tint: tint)
+          handles(of: control, in: size, tint: tint, warned: hasWarning)
         }
       }
       .frame(width: size.width, height: size.height)
@@ -41,11 +42,6 @@ struct ControlsEditorCanvas: View {
       .contentShape(Rectangle())
       .onTapGesture { model.selection = nil }
       .accessibilityLabel("Game controls canvas")
-  }
-
-  private func tint(of control: Control, warned: Set<String>) -> Color {
-    if warned.contains(control.id) { return .red }
-    return model.selection == control.id ? .accentColor : .white
   }
 
   private func place(_ point: ControlPoint, in size: CGSize) -> CGPoint {
@@ -110,15 +106,28 @@ struct ControlsEditorCanvas: View {
     .allowsHitTesting(false)
   }
 
-  private func handles(of control: Control, in size: CGSize, tint: Color) -> some View {
+  private func handles(
+    of control: Control, in size: CGSize, tint: Color, warned: Bool
+  ) -> some View {
     let handles = control.handles(aspect: model.aspect)
     return ForEach(handles.indices, id: \.self) { index in
       let (handle, point) = handles[index]
       marker(for: control, handle: handle, tint: tint)
+        .overlay(alignment: .topTrailing) {
+          // Macros have numbered steps instead of a body. Mark the first handle of either.
+          if warned && index == 0 {
+            Image(systemName: "exclamationmark.triangle.fill")
+              .foregroundStyle(.yellow)
+              .padding(3).background(.black, in: Circle())
+              .offset(x: 9, y: -9)
+              .allowsHitTesting(false)
+          }
+        }
         .contentShape(Rectangle())
         .gesture(dragging(control, handle, in: size))
         .accessibilityElement()
         .accessibilityLabel(accessibilityName(of: control, handle: handle))
+        .accessibilityValue(warned ? "Warning" : "")
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { model.selection = control.id }
         .position(place(point, in: size))

@@ -74,6 +74,12 @@ class GuestPackageTests(unittest.TestCase):
         self.assertEqual(block.get("package"), reader.get("package"))
         self.assertEqual([p.get("name") for p in block], [log])
 
+    def test_appearance_change_keeps_the_log_reader_alive(self):
+        reader = ET.parse(GUEST / "LogReader/AndroidManifest.xml").getroot()
+        activity, = reader.findall("application/activity")
+        self.assertEqual(activity.get(NAME), ".LogActivity")
+        self.assertEqual(self.attribute(activity, "configChanges"), "uiMode")
+
     def test_no_silent_power_over_other_apps(self):
         # Each has a route that asks the user. Holding one would remove the question.
         requested = {p.get(NAME) for p in self.manifest.findall("uses-permission")}
@@ -224,20 +230,90 @@ class ProtectedContentTests(unittest.TestCase):
     So neither the display flag nor the permission may appear.
     """
 
-    def test_virtual_displays_only_get_redacted_content(self):
+    def test_virtual_displays_are_private_and_only_get_redacted_content(self):
         window = (GUEST / "vdm/src/org/local/emulatte/guest/vdm/AppWindow.java").read_text()
         flags = re.search(r"int FLAGS = (.*?);", window, re.S).group(1)
         self.assertEqual(set(re.findall(r"VIRTUAL_DISPLAY_FLAG_(\w+)", flags)),
-                         {"TRUSTED", "PUBLIC", "OWN_CONTENT_ONLY"})
+                         {"TRUSTED", "OWN_CONTENT_ONLY"})
+        self.assertIn(".setFlags(FLAGS)", window)
         for source in GUEST.rglob("*.java"):
             text = source.read_text()
             for word in ("VIRTUAL_DISPLAY_FLAG_SECURE", "LOCK_STATE_ALWAYS_UNLOCKED"):
                 self.assertNotIn(word, text, source.name)
 
-    def test_no_app_asks_to_capture_protected_video(self):
+    def test_mirror_has_no_output_until_the_sensitive_window_check_passes(self):
+        guest = GUEST / "src/org/local/emulatte/guest"
+        mirror = (guest / "CaptureMirror.java").read_text()
+        self.assertEqual(re.findall(r"setFlags\(DisplayManager.VIRTUAL_DISPLAY_FLAG_(\w+)\)", mirror),
+                         ["AUTO_MIRROR"])
+        self.assertIn('getMethod("setSensitiveContentProtectionEnabled", boolean.class)'
+                      '.invoke(mirror, true)', mirror)
+        self.assertIn('getMethod("isSensitiveContentProtectionEnabled")', mirror)
+        self.assertIn('result.getSurface() != null', mirror)
+        self.assertIn('Display.FLAG_SECURE | Display.FLAG_SUPPORTS_PROTECTED_BUFFERS', mirror)
+        self.assertEqual(mirror.count(".setSurface("), 1)
+        self.assertLess(mirror.index("new CaptureProbe("), mirror.index("mirror.setSurface("))
+        probe = (guest / "CaptureProbe.java").read_text()
+        self.assertIn("panel.setContentSensitivity(View.CONTENT_SENSITIVITY_SENSITIVE)", probe)
+        self.assertNotIn("LayoutParams.FLAG_SECURE", probe)
+        self.assertIn("!Build.IS_DEBUGGABLE", mirror)
+        self.assertIn('"emulatte_lab_capture", 0) != 1', mirror)
+        self.assertIn("case MIRROR -> mCreateMirror.check()", probe)
+        self.assertLess(probe.index("panel.setContentSensitivity"), probe.index("marker.setVisibility"))
+
+    def test_probe_callbacks_cannot_quit_before_window_cleanup(self):
+        probe = (GUEST / "src/org/local/emulatte/guest/CaptureProbe.java").read_text()
+        self.assertNotIn(".quit(", probe)
+        self.assertEqual(probe.count("::quit"), 1)
+        self.assertIn("new ProbeLoop(Looper.myLooper()::quit)", probe)
+        self.assertLess(probe.index("loop.attach("), probe.index("background.show()"))
+        self.assertIn("panel::dismiss, background::dismiss", probe)
+        self.assertIn("reader.setOnImageAvailableListener(null, null)", probe)
+        self.assertIn("green.removeCallbacks(showPanel)", probe)
+        self.assertIn("handler.removeCallbacks(check)", probe)
+
+    def test_mirroring_flag_uses_the_class_in_the_stock_framework(self):
+        mirror = (GUEST / "src/org/local/emulatte/guest/CaptureMirror.java").read_text()
+        # SYSTEM/framework/framework.jar in Cuttlefish target files 17174557.
+        name = "com.android.internal.hidden_from_bootclasspath.android.companion.virtualdevice.flags.Flags"
+        self.assertIn(f'"{name}"', mirror)
+        self.assertNotIn('"android.companion.virtualdevice.flags.Flags"', mirror)
+        self.assertIn('getMethod("supportSingleAppMirroring")', mirror)
+        self.assertLess(mirror.index('unavailable("mirroring_flag_off")'),
+                        mirror.index('step("mirroring_flag_checked")'))
+
+    def test_only_development_dispatch_can_log_the_private_probe(self):
+        guest = GUEST / "src/org/local/emulatte/guest"
+        handler = guest / "RequestHandler.java"
+        self.assertIn("null /* lab trace */", handler.read_text())
+        generated = subprocess.check_output(
+            ["sed", "-f", GUEST / "vdm/dispatch.sed", handler], text=True)
+        self.assertEqual(generated.count("CaptureLog.sink()"), 1)
+        sink = (GUEST / "vdm/src/org/local/emulatte/guest/CaptureLog.java").read_text()
+        self.assertIn('Build.IS_DEBUGGABLE ? line -> Log.i("EmulatteCapture", line) : null', sink)
+        self.assertIn(".probeFrame(", (guest / "CaptureProbe.java").read_text())
+        self.assertNotIn(".probeFrame(", (guest / "CaptureMirror.java").read_text())
+        trace = (guest / "CaptureTrace.java").read_text()
+        self.assertIn("getMessage()", trace)
+        self.assertNotIn(".token", trace)
+
+    def test_only_the_development_guest_can_request_a_nonsecure_mirror(self):
         for manifest in GUEST.rglob("AndroidManifest.xml"):
-            names = {node.get(NAME) for node in ET.parse(manifest).iter("uses-permission")}
-            self.assertEqual([name for name in names if "CAPTURE" in name], [], str(manifest))
+            names = {node.get(NAME) for node in ET.parse(manifest).iter()
+                     if node.tag.startswith("uses-permission")}
+            expected = ({"android.permission.CAPTURE_VIDEO_OUTPUT"}
+                        if manifest == GUEST / "vdm/AndroidManifest.xml" else set())
+            self.assertEqual({name for name in names if "CAPTURE" in name}, expected, manifest)
+            self.assertNotIn("android.permission.RECORD_SENSITIVE_CONTENT", names, manifest)
+            self.assertNotIn("android.permission.REQUEST_COMPANION_PROFILE_APP_STREAMING",
+                             names, manifest)
+        # The optional association uses NEARBY_DEVICE_STREAMING. The only reference to
+        # the app streaming role is the runtime refusal if the guest somehow holds it.
+        for source in GUEST.rglob("*.java"):
+            text = source.read_text()
+            self.assertNotIn("DEVICE_PROFILE_APP_STREAMING", text, source)
+            role = "android.app.role.COMPANION_DEVICE_APP_STREAMING"
+            self.assertNotIn("APP_STREAMING", text.replace(f'.isRoleHeld("{role}")', ""), source)
 
 
 if __name__ == "__main__":

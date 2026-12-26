@@ -113,7 +113,17 @@ final class A11yRole {
 
     /** For plain views, custom views and Compose, which names few classes. */
     private static String guess(A11yNode node) {
-        // Compose reports a switch and a tab only here, in Android's language.
+        // Compose sets a localised role description for these two roles. Only switches
+        // are checkable. Tabs use selected, and unselected tabs offer a click.
+        if (node.compose && !node.roleDescription.isBlank()) {
+            if (node.checkable) {
+                return "switch";
+            }
+            if (node.selected || node.clickable || node.item) {
+                return "tab";
+            }
+        }
+        // Older versions may lack the Compose semantics key.
         if (node.roleDescription.equalsIgnoreCase("switch")) {
             return "switch";
         }

@@ -31,6 +31,15 @@ public struct AndroidLifecycle {
   /// Stopping an attached Android only disconnects from it.
   public enum Ending: CaseIterable, Sendable { case stop, quit }
 
+  /// A second Quit during shutdown can offer Force Stop. The engine's exit
+  /// also retries Quit. Neither should repeat a warning for the same download.
+  package static func needsQuitConfirmation(
+    phase: Phase, installingImage: Bool, download: Int?, confirmedDownload: Int?
+  ) -> Bool {
+    guard phase == .stopping || phase == .stopped else { return true }
+    return installingImage || (download != nil && download != confirmedDownload)
+  }
+
   public struct Warning: Equatable {
     public let title: String
     public let detail: String
@@ -52,6 +61,8 @@ public struct AndroidLifecycle {
     public var installing: Install?
     /// A file is on its way between the Mac and Android.
     public var transferring: Bool
+    public var installingImage: Bool
+    public var downloadingFDroid: Bool
     /// Emulatte's own engine process runs, so a start can no longer be dropped for free.
     public var engineRunning: Bool
     /// Notifications appear on the Mac, which only a running Android can send.
@@ -61,7 +72,7 @@ public struct AndroidLifecycle {
       phase: Phase, local: Bool, configured: Bool, keepReady: Bool, pauseAfterLastApp: Bool,
       hasApps: Bool, hasSystemWindow: Bool, hasLibraryWindow: Bool, busy: Bool,
       mirrorsNotifications: Bool, installing: Install? = nil, transferring: Bool = false,
-      engineRunning: Bool = false
+      engineRunning: Bool = false, installingImage: Bool = false, downloadingFDroid: Bool = false
     ) {
       self.phase = phase
       self.local = local
@@ -76,12 +87,30 @@ public struct AndroidLifecycle {
       self.installing = installing
       self.transferring = transferring
       self.engineRunning = engineRunning
+      self.installingImage = installingImage
+      self.downloadingFDroid = downloadingFDroid
     }
 
     /// What to ask before Android stops, the Mac disconnects from it or Emulatte quits. Nil if
     /// that costs nothing. An attached Android keeps running, but its app windows belong to this
     /// Mac and close with the connection, and Android then removes the apps' tasks.
     public func warning(before ending: Ending) -> Warning? {
+      let warning = sessionWarning(before: ending)
+      guard ending == .quit, installingImage || downloadingFDroid else { return warning }
+      var losses = [warning?.detail].compactMap { $0 }
+      if installingImage {
+        losses.append("Android setup is still in progress. Quitting interrupts the download or installation.")
+      }
+      if downloadingFDroid {
+        losses.append("F-Droid is still downloading. If you quit, you’ll need to download it again.")
+      }
+      let stopsAndroid = local && (phase == .running || phase == .paused || engineRunning)
+      return Warning(
+        title: stopsAndroid ? "Quit Emulatte and stop Android?" : "Quit Emulatte?",
+        detail: losses.joined(separator: "\n\n"), cancel: "Cancel", proceed: "Quit Emulatte")
+    }
+
+    private func sessionWarning(before ending: Ending) -> Warning? {
       if phase == .starting || phase == .waitingForAndroid {
         guard engineRunning else { return nil }
         return Warning(

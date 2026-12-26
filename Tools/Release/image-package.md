@@ -119,9 +119,11 @@ An update replaces the system images under an existing instance and keeps the pe
 5. The [facts](#android-facts) don't contradict it. The rollback index and the patch levels are not lower, and the fingerprint is another one.
 6. `avo-vmm --features` lists `updates-in-place`.
 
+The app also needs a confirmed instance with a known release and verified boot. It rejects a lower Android version when it can compare both versions. The volume must support file cloning. Finish a pending update or go back before starting another.
+
 "The release the instance runs" is not always the newest one the app downloaded. So the app keeps the `sequence` and the facts of that release with each instance.
 
-If a condition fails, the package can only become a new instance, which starts with an empty Android. The old one stays. Say why.
+If a condition fails, say why. Some releases can start a new instance with empty data. The old instance stays. A release below either minimum or signed for another app key cannot start a new instance either.
 
 | Failed | Tell the user |
 | --- | --- |

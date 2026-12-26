@@ -78,9 +78,37 @@ class SchemaTests(unittest.TestCase):
             self.assertEqual(op["lock"], "unlocked")
             self.assertEqual(set(op["codes"]), {"locked", "stale", "refused"})
 
+    def test_accessibility_status_reports_the_android_switch(self):
+        status = OPERATIONS["a11y.status"]
+        self.assertEqual(status["reply"], {"instance": "string", "revision": "string",
+                                          "revoked": "boolean", "enabled?": "boolean"})
+        self.assertEqual(status["codes"], ["unavailable"])
+
+    def test_accessibility_truncation_is_optional_on_each_node(self):
+        snapshot = OPERATIONS["a11y.watch"]["events"]["snapshot"]
+        self.assertEqual(snapshot["truncated"], "boolean")
+        self.assertEqual(snapshot["nodes"][0]["truncated?"], "boolean")
+
+    def test_accessibility_landmarks_are_optional_on_each_node(self):
+        node, = OPERATIONS["a11y.watch"]["events"]["snapshot"]["nodes"]
+        self.assertEqual(node["heading?"], "boolean")
+        self.assertEqual(node["paneTitle?"], "string")
+        self.assertEqual(node["containerTitle?"], "string")
+
+    def test_accessibility_node_details_are_optional(self):
+        watch = OPERATIONS["a11y.watch"]
+        node, = watch["events"]["snapshot"]["nodes"]
+        self.assertEqual(node["error?"], "string")
+        self.assertEqual(node["roleDescription?"], "string")
+        self.assertEqual(node["labeledBy?"], "integer")
+        self.assertEqual(node["links?"], [{"start": "integer", "end": "integer", "action": "integer"}])
+        self.assertEqual(set(watch["node_rules"]), {"links", "labeledBy"})
+        self.assertIn("UTF-16", watch["node_rules"]["links"])
+        self.assertIn("same window", watch["node_rules"]["labeledBy"])
+
     def test_log_is_an_unlocked_download_without_arguments(self):
         self.assertEqual(OPERATIONS["diagnostics.log"],
-                         {"reply_bytes": True, "codes": ["locked"], "lock": "unlocked"})
+                         {"reply_bytes": True, "codes": ["locked", "log_cooldown"], "lock": "unlocked"})
 
     def test_every_lock_refusal_has_a_code(self):
         self.assertEqual([name for name, op in (OPERATIONS | VDM).items() if op["lock"] == "unlocked"
@@ -91,7 +119,7 @@ class SchemaTests(unittest.TestCase):
         for name, op in (OPERATIONS | VDM).items():
             with self.subTest(op=name):
                 self.assertRegex(name, r"^[a-z0-9]+(\.[a-z]+)*$")
-                self.message(op, name, extra)
+                self.message(op, name, extra + ("node_rules",) if name == "a11y.watch" else extra)
                 self.assertIn(op.get("lock"), pc.LOCKS)
                 for key in ("codes", "matched_text", "one_of"):
                     if key in op:

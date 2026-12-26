@@ -1,26 +1,90 @@
 import AppKit
+import Carbon.HIToolbox
 import GameControls
+import PlayerInput
 import SwiftUI
+
+/// The window gets undo: and redo: before its delegate. A text editor can
+/// handle either action first or use its own undo manager through the window.
+@MainActor
+final class ControlsProfileWindow: NSWindow {
+  weak var editor: ControlsEditorModel?
+
+  override func sendEvent(_ event: NSEvent) {
+    if event.type == .keyDown, Int(event.keyCode) == kVK_Escape, let recording = editor?.recording {
+      recording.finish()
+      return
+    }
+    super.sendEvent(event)
+  }
+
+  // Edit > Delete uses delete:, which needs a selection in a text view.
+  // Give the field its line-editing command before the menu sees the key.
+  override func performKeyEquivalent(with event: NSEvent) -> Bool {
+    if event.type == .keyDown, Int(event.keyCode) == kVK_Delete,
+      event.modifierFlags.intersection([.command, .shift, .control, .option, .function]) == .command,
+      let text = firstResponder as? NSTextView, text.isEditable, text.selectedRange().length == 0
+    {
+      text.doCommand(by: #selector(NSStandardKeyBindingResponding.deleteToBeginningOfLine(_:)))
+      return true
+    }
+    return super.performKeyEquivalent(with: event)
+  }
+
+  override func validateMenuItem(_ item: NSMenuItem) -> Bool {
+    switch item.action {
+    case #selector(undoProfile(_:)):
+      guard editor?.recording == nil else { return false }
+      if let text = firstResponder as? NSTextView { return text.undoManager?.canUndo == true }
+      return isKeyWindow && editor?.document.pending == nil && editor?.document.history.canUndo == true
+    case #selector(redoProfile(_:)):
+      guard editor?.recording == nil else { return false }
+      if let text = firstResponder as? NSTextView { return text.undoManager?.canRedo == true }
+      return isKeyWindow && editor?.document.pending == nil && editor?.document.history.canRedo == true
+    default: return super.validateMenuItem(item)
+    }
+  }
+
+  @objc(undo:) func undoProfile(_ sender: Any?) {
+    guard isKeyWindow, editor?.recording == nil else { return }
+    if let text = firstResponder as? NSTextView {
+      text.undoManager?.undo()
+    } else if editor?.document.pending == nil {
+      editor?.undo()
+    }
+  }
+
+  @objc(redo:) func redoProfile(_ sender: Any?) {
+    guard isKeyWindow, editor?.recording == nil else { return }
+    if let text = firstResponder as? NSTextView {
+      text.undoManager?.redo()
+    } else if editor?.document.pending == nil {
+      editor?.redo()
+    }
+  }
+}
 
 /// The editor in its own window. Keep it until `onClose` runs.
 @MainActor
-final class ControlsEditorWindow: NSObject, NSWindowDelegate {
+final class ControlsEditorWindow: NSObject, NSWindowDelegate, NSMenuItemValidation {
   private let model: ControlsEditorModel
-  private let window: NSWindow
+  private let window: ControlsProfileWindow
   private var awaitingClose = false
   var onClose: (() -> Void)?
 
   /// - Parameters:
   ///   - document: the saved controls and any changes a forced close left unsaved.
+  ///   - input: the Android window that supplies pointer gestures.
   ///   - displaySize: the display's size in pixels.
   ///   - onSaved: gets each saved profile.
   init(
-    document: ProfileDocument, displaySize: CGSize, toggleKey: UInt16 = ControlsEvents.toggleKey,
+    document: ProfileDocument, input: InputView, displaySize: CGSize,
+    toggleKey: UInt16 = ControlsEvents.toggleKey,
     onSaved: @escaping @MainActor (ControlProfile) -> Void
   ) {
     model = ControlsEditorModel(
       document: document, displaySize: displaySize, toggleKey: toggleKey, onSaved: onSaved)
-    window = NSWindow(
+    window = ControlsProfileWindow(
       contentViewController: NSHostingController(rootView: ControlsEditorView(model: model)))
     super.init()
     window.title = "Game Controls for \(document.files.title)"
@@ -29,9 +93,12 @@ final class ControlsEditorWindow: NSObject, NSWindowDelegate {
     window.tabbingMode = .disallowed
     window.isReleasedWhenClosed = false
     window.setContentSize(NSSize(width: 1040, height: 700))
+    window.editor = model
     window.delegate = self
+    model.input = input
     model.window = window
     window.center()
+    window.setFrameAutosaveName("Emulatte.ControlsEditor")
   }
 
   func show() {
@@ -39,19 +106,52 @@ final class ControlsEditorWindow: NSObject, NSWindowDelegate {
   }
 
   var document: ProfileDocument { model.document }
+  var recording: MacroRecording? { model.recording }
+
+  private var canEdit: Bool {
+    window.isKeyWindow && model.recording == nil && document.pending == nil
+  }
+
+  private var editingControls: Bool {
+    canEdit && !(window.firstResponder is NSText)
+  }
+
+  func validateMenuItem(_ item: NSMenuItem) -> Bool {
+    switch item.action {
+    case #selector(saveDocument(_:)):
+      return canEdit && document.canSave
+    case #selector(delete(_:)): return editingControls && model.selected != nil
+    default: return true
+    }
+  }
+
+  @objc func saveDocument(_ sender: Any?) {
+    guard canEdit, document.canSave else { return }
+    model.save()
+  }
+
+  @objc func delete(_ sender: Any?) {
+    if editingControls { model.deleteSelected() }
+  }
+
+  static func saveChangesAlert() -> NSAlert {
+    let alert = NSAlert()
+    alert.messageText = "Save changes to the game controls?"
+    alert.informativeText = "Discard removes the unsaved changes."
+    alert.addActions(primary: "Save")
+    // Keep Discard third, separate from Save and Cancel.
+    alert.addButton(withTitle: "Discard").hasDestructiveAction = true
+    return alert
+  }
 
   /// AppKit needs an immediate answer. Cancel the close while a write is
   /// pending and retry it from the run loop once the write succeeds.
   func confirmClose(retry: @escaping @MainActor @Sendable () -> Void) -> Bool {
+    model.recording?.finish(showEditor: false)
     guard !awaitingClose else { return false }
     if document.pending == nil {
       guard document.hasUnsavedChanges else { return true }
-      let alert = NSAlert()
-      alert.messageText = "Save changes to the game controls?"
-      alert.informativeText = "Discard removes the unsaved changes."
-      alert.addButton(withTitle: "Save")
-      alert.addButton(withTitle: "Cancel")
-      alert.addButton(withTitle: "Discard")
+      let alert = Self.saveChangesAlert()
       switch alert.runModal() {
       case .alertFirstButtonReturn: model.save()
       case .alertThirdButtonReturn: model.revert()
@@ -88,6 +188,7 @@ final class ControlsEditorWindow: NSObject, NSWindowDelegate {
 
   func windowWillClose(_ notification: Notification) {
     awaitingClose = false
+    model.recording?.finish(showEditor: false)
     model.stopCapture()
     onClose?()
   }

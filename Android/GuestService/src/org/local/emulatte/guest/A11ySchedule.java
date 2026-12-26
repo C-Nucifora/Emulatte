@@ -17,9 +17,59 @@ final class A11ySchedule {
 
     private static final long NEVER = Long.MAX_VALUE;
 
+    private static final long MAX_RETRY_MS = 1_000;
+    private long mFirstRejected = NEVER;
     private long mDue;
     private long mSettled = NEVER;
     private long mEarliest;
+    private long mConfirm = NEVER;
+    private A11yNode.Key mCandidate;
+    private A11yEditor.State mState;
+
+    synchronized A11yRead begin(int display, long now) {
+        return new A11yRead(display, mFirstRejected != NEVER && now - mFirstRejected >= MAX_RETRY_MS);
+    }
+
+    synchronized void rejected(long now) {
+        if (mFirstRejected == NEVER) {
+            mFirstRejected = now;
+        }
+        editorChanged(now);
+    }
+
+    synchronized void accepted(long now, boolean masked) {
+        mFirstRejected = NEVER;
+        if (masked) {
+            request(now); // Restore ordinary fields as soon as the keyboard settles.
+        }
+    }
+
+    synchronized void editorChanged(long now) {
+        forgetEditor();
+        changed(now);
+    }
+
+    synchronized void forgetEditor() {
+        mCandidate = null;
+        mConfirm = NEVER;
+    }
+
+    synchronized boolean confirm(A11yNode.Key key, A11yEditor.State state, Work work,
+            A11yIds ids, long now) {
+        if (key == null) {
+            forgetEditor();
+        } else if (!key.equals(mCandidate) || state != mState) {
+            mCandidate = key;
+            mState = state;
+            // Animation events can postpone the geometry reread forever.
+            mConfirm = now + SETTLE_MS;
+        } else if (work == Work.REREAD && now >= mConfirm) {
+            mConfirm = NEVER;
+            // Overflow changes the masking of fields we already encoded. Read them again.
+            return !ids.markSecret(key);
+        }
+        return true;
+    }
 
     A11ySchedule(long now) {
         mDue = now;
@@ -52,7 +102,7 @@ final class A11ySchedule {
             mSettled = NEVER;
             return Work.REREAD;
         }
-        return Work.READ;
+        return now >= mConfirm ? Work.REREAD : Work.READ;
     }
 
     synchronized void finished(long now) {
@@ -78,6 +128,6 @@ final class A11ySchedule {
 
     /** When the next work is due. Never sooner than the interval allows. */
     synchronized long next() {
-        return Math.max(mEarliest, Math.min(mDue, mSettled));
+        return Math.max(mEarliest, Math.min(mDue, Math.min(mSettled, mConfirm)));
     }
 }

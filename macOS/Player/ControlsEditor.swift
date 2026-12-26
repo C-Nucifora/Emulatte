@@ -23,7 +23,10 @@ struct ControlsEditorView: View {
       notices
     }
     .frame(minWidth: 760, minHeight: 480)
-    .disabled(model.document.pending != nil)
+    .disabled(model.document.pending != nil || model.recording != nil)
+    .onChange(of: model.document.hasUnsavedChanges, initial: true) {
+      model.window?.isDocumentEdited = model.document.hasUnsavedChanges
+    }
     .onDisappear { model.stopCapture() }
   }
 
@@ -37,15 +40,12 @@ struct ControlsEditorView: View {
       }
       .fixedSize()
       Button(action: model.deleteSelected) { Label("Delete", systemImage: "trash") }
-        .keyboardShortcut(.delete, modifiers: .command)
         .disabled(model.selection == nil)
         .help("Delete the selected control (⌘⌫)")
       Button(action: model.undo) { Label("Undo", systemImage: "arrow.uturn.backward") }
-        .keyboardShortcut("z", modifiers: .command)
         .disabled(!model.document.history.canUndo)
         .help("Undo (⌘Z)")
       Button(action: model.redo) { Label("Redo", systemImage: "arrow.uturn.forward") }
-        .keyboardShortcut("z", modifiers: [.command, .shift])
         .disabled(!model.document.history.canRedo)
         .help("Redo (⇧⌘Z)")
       Spacer()
@@ -61,7 +61,6 @@ struct ControlsEditorView: View {
       Button("Revert", action: model.revert)
         .disabled(!model.document.hasUnsavedChanges)
       Button("Save") { model.save() }
-        .keyboardShortcut("s", modifiers: .command)
         .buttonStyle(.borderedProminent)
         .disabled(!model.document.canSave)
     }

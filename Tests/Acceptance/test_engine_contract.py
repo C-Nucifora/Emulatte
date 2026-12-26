@@ -32,8 +32,9 @@ def examples(name, entry):
 class SchemaTests(unittest.TestCase):
     def test_schema(self):
         fields = {
-            "features": {"variants", "sim", "smoke", "releaseRequired", "diskCounters"},
-            "commands": {"args", "sim", "reply", "errors"},
+            "features": {"variants", "sim", "smoke", "releaseRequired", "diskCounters",
+                         "measuredDiskCounters"},
+            "commands": {"args", "sim", "reply", "errors", "errorPrefix", "errorExamples"},
             "events": {"args", "sim"},
             "verbs": {"args", "options", "engineOnly", "feature"},
             "flags": {"arg", "feature"},
@@ -42,7 +43,7 @@ class SchemaTests(unittest.TestCase):
         }
         metadata = {"version", "variants", "samples", "engineStages", "activeEngine"}
         self.assertEqual(set(CONTRACT), fields.keys() | metadata)
-        self.assertEqual(ENGINES, ["main", "instances", "updates", "extended", "guarded"])
+        self.assertEqual(ENGINES, ["main", "instances", "updates", "extended", "guarded", "measured", "audio"])
         self.assertEqual(CONTRACT["version"], 2)
         self.assertIn(CONTRACT["activeEngine"], ENGINES)
         self.assertEqual(set(CONTRACT["variants"]), {"avo-vmm", "avo-vmm-dev"})
@@ -51,8 +52,8 @@ class SchemaTests(unittest.TestCase):
                 with self.subTest(group=group, name=name):
                     self.assertLessEqual(item.keys(), allowed | {"status", "app"})
                     self.assertIn(item["status"], ENGINES)
-                    self.assertIn(item.get("app"), (None, "main", "held", "network", "guarded"))
-                    self.assertIn(item.get("smoke"), (None, "main", "held", "network", "guarded", "optional"))
+                    self.assertIn(item.get("app"), (None, "main", "held", "network", "space", "guarded"))
+                    self.assertIn(item.get("smoke"), (None, "main", "held", "network", "space", "guarded", "optional"))
                     if "sim" in item:
                         self.assertIs(item["sim"], True)
                     if group == "features":
@@ -102,6 +103,21 @@ class SchemaTests(unittest.TestCase):
                     forms.append(line + " --if-unstarted <current>")
         self.assertCountEqual(forms, CONTRACT["verbs"]["update"]["args"])
 
+    def test_output_gain(self):
+        self.assertCountEqual(CONTRACT["features"]["output-gain"]["variants"], CONTRACT["variants"])
+        for flag in ("--output-gain", "--output-muted"):
+            self.assertEqual(CONTRACT["flags"][flag]["feature"], "output-gain")
+        commands = CONTRACT["commands"]
+        self.assertEqual(commands["output-gain"]["args"], ["<gain>"])
+        self.assertEqual(commands["output-mute"]["args"], ["on|off"])
+        self.assertEqual(commands["output-level"]["args"], [""])
+        self.assertEqual(commands["output-level"]["reply"], "gain=<gain> mute=on|off")
+        for name in ("output-gain", "output-level", "output-mute"):
+            self.assertEqual(commands[name]["errorPrefix"], "error ")
+            self.assertTrue(commands[name]["errorExamples"])
+            for example in commands[name]["errorExamples"]:
+                self.assertTrue(example.startswith(commands[name]["errorPrefix"]))
+
     def test_guarded_revert(self):
         guard = CONTRACT["flags"]["--if-unstarted"]
         self.assertEqual(guard["feature"], "guarded-revert")
@@ -109,6 +125,13 @@ class SchemaTests(unittest.TestCase):
         self.assertEqual(CONTRACT["features"][guard["feature"]]["variants"], ["avo-vmm"])
         self.assertEqual(CONTRACT["state"]["started"], {"status": "guarded", "values": ["yes", "no"]})
         self.assertEqual(CONTRACT["exits"]["80"]["guardedWords"], ["not-unused"])
+
+    def test_later_disk_counters(self):
+        # Engines of earlier stages have the same words without these, so `diskCounters` must not list them.
+        later = CONTRACT["features"]["stats"]["measuredDiskCounters"]
+        self.assertEqual(later, ["disk.punch_unsupported", "disk.punch_us", "disk.punch_max_us"])
+        for feature in CONTRACT["features"].values():
+            self.assertFalse(set(later) & set(feature.get("diskCounters", [])))
 
 
 class SwiftSourceTests(unittest.TestCase):
@@ -121,7 +144,7 @@ class SwiftSourceTests(unittest.TestCase):
                      for p in (ROOT / folder).glob("*.swift")}
         cls.held = "InstanceState" in cls.files
         cls.network = "public let localNetworkGuard: Bool" in cls.files["RuntimeGates"]
-        cls.guarded = (CONTRACT["activeEngine"] == "guarded"
+        cls.guarded = (ENGINES.index(CONTRACT["activeEngine"]) >= ENGINES.index("guarded")
                        or "guardedRevert" in cls.files.get("InstanceState", "")
                        or "ifUnstarted" in cls.files.get("InstanceEngine", ""))
 
@@ -129,6 +152,8 @@ class SwiftSourceTests(unittest.TestCase):
         stages = {"main", "held"} if self.held else {"main"}
         if self.network:
             stages.add("network")
+        if "public let spaceReturn: Bool" in self.files["RuntimeGates"]:
+            stages.add("space")
         if self.guarded:
             stages.add("guarded")
         return {name for name, item in CONTRACT[group].items() if item.get("app") in stages}
@@ -163,10 +188,13 @@ class SwiftSourceTests(unittest.TestCase):
         words = re.search(r'for word in ([\w -]+); do', release)[1].split()
         required = {word for word, item in CONTRACT["features"].items() if item.get("releaseRequired")}
         self.assertCountEqual(words, required)
+        network = CONTRACT["flags"]["--allow-local-network"]["feature"]
+        self.assertIn(network, required)
+        boot_required = required - {network}
         boot = self.files["VerifiedBoot"]
-        self.assertEqual(set(re.findall(r'features\.contains\("([\w-]+)"\)', boot)), required)
+        self.assertEqual(set(re.findall(r'features\.contains\("([\w-]+)"\)', boot)), boot_required)
         self.assertEqual({item["feature"] for flag, item in CONTRACT["flags"].items()
-                          if flag.startswith("--avb-")}, required)
+                          if flag.startswith("--avb-")}, boot_required)
         flag = "--avb-min-rollback"
         feature = CONTRACT["flags"][flag]["feature"]
         self.assertIn(f'minimum == nil || features.contains("{feature}")', boot)
@@ -188,7 +216,7 @@ class SwiftSourceTests(unittest.TestCase):
         self.assertIn(f'parser.add_argument("{flag}", type=int', smoke)
 
     def test_arguments(self):
-        files = ["EngineVersion", "RuntimeConfiguration", "RuntimeGates", "VerifiedBoot"]
+        files = ["EngineVersion", "RuntimeConfiguration", "RuntimeGates", "VerifiedBoot", "OutputLevel"]
         if self.held:
             files.append("InstanceEngine")
         text = "\n".join(self.files[file] for file in files)
@@ -249,12 +277,14 @@ class SwiftSourceTests(unittest.TestCase):
         self.assertLess(revert.index("BootMode.arguments("), revert.index('"--if-unstarted"'))
 
     def test_command_names(self):
-        encoders = ("EngineCommand", "FrameSubscription", "LocationFix", "GamepadReport", "SurfaceProtocol")
+        encoders = ("EngineCommand", "FrameSubscription", "LocationFix", "GamepadReport",
+                    "SurfaceProtocol", "OutputLevel")
         text = "\n".join(self.files[name] for name in encoders)
         names = set(re.findall(r'(?:return (?:enabled \? )?|into: |Data\()"([a-z-]+)(?= |")', text))
         queries = self.files["EngineQuery"].split("package static func")[0]
         for cases in re.findall(r'\bcase ([\w, ]+)', queries):
             names.update(cases.split(", "))
+        names.update(re.findall(r'static let query = "([a-z-]+)"', self.files["OutputLevel"]))
         self.assertEqual(names, self.expected("commands"))
 
     def test_event_dispatch(self):
@@ -313,11 +343,16 @@ class SwiftSourceTests(unittest.TestCase):
             return
         state = self.files["InstanceState"]
         parser = state.split("public init(line:")[1].split("public struct EngineRefusal")[0]
-        keys = set(re.findall(r'(?:fields\[|(?:number|date|digest)\()"([\w-]+)"', parser))
+        keys = set(re.findall(r'(?:fields\[|(?:number|date|digest|flag)\()"([\w-]+)"', parser))
         for args in re.findall(r'try disks\((.*?)\)', parser):
             keys.update(quoted(args))
-        self.assertEqual(keys, {key for key, item in CONTRACT["state"].items()
-                                if self.guarded or item["status"] != "guarded"})
+        # The app also reads the optional lock report ahead of the engine release.
+        expected = {key for key, item in CONTRACT["state"].items()
+                    if self.guarded or item["status"] != "guarded"}
+        self.assertEqual(keys, expected | {"held"})
+        self.assertIn('held = try flag("held")', parser)
+        if self.guarded:
+            self.assertIn('started = try flag("started")', parser)
         words = [word for name in ("state", "boot") for word in
                  CONTRACT["state"][name]["values"] + CONTRACT["state"][name].get("updateValues", [])]
         if self.guarded:
@@ -431,9 +466,14 @@ class SimulatorTests(unittest.TestCase):
         source = script.read_text()
         words = subprocess.check_output([sys.executable, "-B", script, "--features"], text=True)
         stages = {"main", "held"} if (script.parent / "instances.py").exists() else {"main"}
+        if "returnFreeSpace=" in source:
+            stages.add("space")
+            self.assertIn('parser.add_argument("--return-free-space", action="store_true")', source)
+            for counter in CONTRACT["features"]["return-free-space"]["diskCounters"]:
+                self.assertIn(f"{counter}=0", source)
         if "allowLocalNetwork=" in source:
             stages.add("network")
-        if CONTRACT["activeEngine"] == "guarded" or "args.if_unstarted" in source:
+        if ENGINES.index(CONTRACT["activeEngine"]) >= ENGINES.index("guarded") or "args.if_unstarted" in source:
             stages.add("guarded")
             self.assertIn('parser.add_argument("--if-unstarted", type=disk_number)', source)
             self.assertIn("args.avb_min_rollback, args.if_unstarted", source)

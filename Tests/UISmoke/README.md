@@ -2,6 +2,9 @@
 
 [UI smoke](../../.github/workflows/ui-smoke.yml) runs on GitHub's hosted
 `xcode-27` image for pushes to `main` and `work/**`, and for pull requests.
+The [path filters](../../.github/workflows/ui-smoke.yml) cover the Mac app,
+runtime, shared code, package manifest, build script, workflow and related tests.
+A work branch push can skip the Mac job if the branch has no relevant changes.
 Use a disposable runner with a logged-in desktop. The test opens real windows
 and uses the session's Launch Services and distributed notifications.
 
@@ -44,6 +47,12 @@ engine with verified boot. No VM boots and the simulator checks no image
 signatures. It lists `min-rollback` and checks that the development build passes
 its test public key and no rollback floor.
 
+On the first boot the hosted walk opens Get Info for Lime. It checks the
+name and size of a game file, cancels removal, then confirms and waits for a
+fresh empty list. It opens Language and checks that the simulator accepted
+the request for Lime on display 0 while Android System was open. Only a real
+guest can display Android's language choices.
+
 The simulated engine also keeps instances as the real one does. [instances.py](instances.py)
 has the `disks-<n>` layout, `state`, `update`, `update --revert`, `update-confirm`,
 `attempts`, the milestones and exit codes 78 to 82. The driver asks it for the
@@ -59,6 +68,11 @@ An image set says in `init_boot.img` how it behaves, such as `behaviour=refuse`.
 * The first start omits `--allow-local-network`. The driver turns on local
   network access in Sharing and restarts the same instance. The simulator
   receives the flag on the second start. It does not route network traffic.
+* With input enabled, the first boot lists eight apps. The driver requests
+  widths of 1,100 and 720 points. It checks that the library widens, narrows
+  and fits the eight buttons into fewer columns. It reads their positions
+  through Accessibility.
+  It also declines **Show Android System** with **Not Now** after a failed refresh.
 * On the hosted Mac, the driver sends two local APKS files to the running
   manager. The installer selects the base and install-time asset pack for
   the first. It explains why the on-demand pack blocks the second. The
@@ -68,11 +82,15 @@ An image set says in `init_boot.img` how it behaves, such as `behaviour=refuse`.
   The driver builds launchers for the returned activities and passes the
   session ID to both with `--session`.
 * The launchers have separate PIDs, expected bundle IDs and distinct display
-  ports. Core Graphics reports one on-screen layer-zero window per launcher.
+  ports. Core Graphics initially reports one normal window per launcher.
   Each title matches its app label. The frame width matches the guest width
   in backing pixels. The height allows 20 to 40 points for the title bar.
-* Each launcher's File menu disables Save Screenshot, Copy Screenshot and Start
-  Recording and explains why. The simulator sends unredacted panel frames.
+* The library has **Edit > Find…** and **File > Open**. Its Android menu
+  includes **Show Android System**, **Force Stop Android…**, **Keep Android Ready**
+  and **Open at Login**. Neither launcher has **Edit > Find…**.
+* Each launcher has **Android > Back** and **View > Show Frame Rates**.
+  The simulator sends unredacted panel frames. The File menu omits
+  Save Screenshot, Copy Screenshot, Start Recording and the old explanation.
 * Each launcher's Game menu has Edit Game Controls…, Enable Game Controls and
   Shake. The simulator does not list `motion`, and no `motion` command reaches it.
   With input enabled, only the first Plum launch has a test profile. The
@@ -86,6 +104,24 @@ An image set says in `init_boot.img` how it behaves, such as `behaviour=refuse`.
   lease, PID, single window and resized dimensions. After Plum quits,
   opening it again restores the window size and Android display dimensions.
   The manager's Pause Android and Resume Android actions reach the simulator.
+* On the hosted Mac, **Window > Always on Top** changes Plum's Accessibility
+  checkmark and its Core Graphics level. Lime stays at its normal level.
+  Plum still floats after minimising and restoring, hiding and unhiding, and
+  launching a new process. The command is disabled in full screen. On return
+  to the desktop Plum floats until the test switches the command off.
+  Android System has no such command.
+* **Window > Rotate** swaps Plum's content dimensions. The hosted driver
+  checks the engine command, the window frame and the saved placement.
+  Rotate is disabled while the simulator holds the old picture and in full
+  screen. The driver locks the aspect ratio, turns back and checks the
+  saved lock. When the simulator reports a quarter turn for a portrait-only
+  app, the launcher sends exactly one corrective resize.
+* **View > Size** opens in full screen with every choice dimmed. Back on the
+  desktop, the hosted Mac chooses **Small Phone**. Plum's content must reach
+  360 × 640 points and its latest display mode must match at the screen scale.
+  Small Phone is checked. Tablet is too large for the hosted screen and Small
+  Tablet dims only while the phone aspect ratio is locked. Android System has
+  no **Size** submenu.
 * The simulator's `features` answer has no `surfaces` word for the first two
   windows, and neither sends a `surface-` command. Before Lime reopens, the
   driver makes the simulator list `surfaces` and `surface-subscriptions`, which
@@ -100,8 +136,10 @@ An image set says in `init_boot.img` how it behaves, such as `behaviour=refuse`.
   display ports disconnect and keeps the session. Reopening Lime resumes
   that session. Quitting the manager shuts down the guest and removes the
   session file.
-* With Keep Android ready on and the library open, Android stays awake for
-  13 seconds after the last app closes. The grace period is ten seconds.
+* The driver checks the status menu for **Settings…**, **About Emulatte**,
+  **Open at Login** and a tick beside **Keep Android Ready**. With the
+  library open, Android stays awake for 13 seconds after the last app closes.
+  The grace period is ten seconds.
   Closing the library then pauses it.
 * Of two copies started at the same moment, one stays and the other quits.
 * A second copy started while the first manages Android quits at once. The first
@@ -110,6 +148,8 @@ An image set says in `init_boot.img` how it behaves, such as `behaviour=refuse`.
   alone or after the library has closed. With both closed it is not.
 * A second window opens about 28 points down and to the right of the first. After
   both have moved and closed, each opens again where it was.
+  Each launcher saves its position in a file as well as in preferences.
+  Reopening it straight away should restore the last position.
 * A window fully covered by Android System stops its frame stream and keeps its
   picture and its text. Uncovered, it subscribes again.
 * While the simulator takes frame streams and drops them, both windows say so.
@@ -163,8 +203,13 @@ An image set says in `init_boot.img` how it behaves, such as `behaviour=refuse`.
   allowance. Settings records `revoked` and shows no sharing buttons or
   permission sheet. The manager publishes no grant. The only accessibility
   operation the guest sees is `a11y.status`. The driver checks that both
-  local decisions survived and removes the temporary domain. This walk
+  local decisions survived. This walk
   leaves VoiceOver and Switch Control off, so it cannot test the first prompt.
+* **Managing instances.** The running Android has a disabled Remove Instance
+  button. With Android stopped, the driver renames an instance and checks the
+  rest of its record. It cancels removal, then confirms it. The other instance
+  stays selected with its own consent. Removing the last one returns to setup.
+  The driver then removes the temporary preferences domain.
 * The manager, launchers and simulator exit normally. The driver checks the
   system and user log folders for new player, engine, Python and WindowServer
   crash reports.
@@ -182,13 +227,15 @@ The driver uses the window position, title bar, screen scale and side margins
 to predict the touch coordinates. It reads all keys, touches and text frames
 from one trace, including input on the wrong display.
 
-* After Plum becomes key, a scroll, a bound A and an unbound S send nothing.
+* The driver waits for Plum's **Enable Game Controls** to be enabled and checked.
+  After Plum becomes key, a scroll, a bound A and an unbound S send nothing.
   The click prompt appears. The first input is the click itself.
 * The click, drag and lift match the expected positions on Plum. A wheel
   notch moves a finger vertically and lifts it.
 * S, Shift D and F reach the keyboard in order. Switching to Lime releases
   two held keys before the driver sends either key up. Plum needs a new click.
 * A now taps the profile target. With an editor open, the same key types.
+  The simulator identifies the live text connection and display for each editor change.
   The driver puts a `q` in the event for A. The password editor enables secure
   event input and types the layout's `a`. The ordinary editor ends secure
   input and gets `q` through the Mac text system.
@@ -198,6 +245,27 @@ from one trace, including input on the wrong display.
 * With the editor still open, switching windows and clicking a side margin
   leaves typing disabled. A click in the picture activates Plum and reaches
   Android. Only the letter typed after that click reaches the editor.
+* The driver logs AppKit's Keyboard navigation setting without changing it.
+  It reads back the caret and selection in the control label **Tap**.
+  Command-Delete leaves **p** with the caret after **Ta** and **Tp** with
+  **a** selected. Command-Z restores **Tap** each time.
+* On the second boot, Apple and Berry are in Games. Lime and Plum are in
+  Other. Up and Down cross the heading. The driver checks each focus change
+  before sending another Tab. Return opens Plum at the end of the second row.
+* In **Search apps**, the arrow keys leave Plum selected. Typing **lu**
+  leaves only Plum visible. Return leaves the library in front, and clearing
+  the search restores all four tiles. Choosing **File > Open** activates Plum.
+* The driver chooses **Uninstall…** and **Force Stop…** from File. With
+  Keyboard navigation on, it checks that Cancel has focus and Space dismisses
+  the sheet. If the sheet itself has focus, the driver also sends Escape.
+  Both sheets must close and return focus to the library. The simulator records
+  any attempt to stop or uninstall the app, even if Android would refuse it.
+
+Accessibility lists the commands in a closed main menu. To check a command's
+state or choose it, the driver waits for any keyboard shortcut highlight
+to clear, opens the menu and checks that AppKit selected it. After a choice
+or cancellation it waits for the selection to clear and the menu windows
+to disappear.
 
 One driver posts the keys, mouse events and scrolls through the same HID
 source across focus changes. It acknowledges each pointer command after
@@ -210,8 +278,11 @@ focus, prompt, secure input state or trace entries. Each driver call and simulat
 socket operation has a 30-second timeout. The driver has 30 seconds to exit
 after the last event. No input check sleeps for an assumed delivery time.
 
-This checks delivery to the simulated engine and guest. A booted Android
-device must confirm focus, gestures and edits in an app. A real input method
+This checks delivery to the simulated engine and guest. In a separate
+[run on 26 December 2026](../../Docs/FirstRun.md#results-from-26-december-2026)
+with a development image, touches reached both app windows. The notes app
+also received typed text and scroll wheel input. The full set of focus,
+gesture and editing checks still needs a booted guest. A real input method
 and a person must check composition, candidate selection and how typing feels.
 The password test checks the result and secure input state. It cannot observe
 what another input method saw.
@@ -220,6 +291,10 @@ what another input method saw.
 
 Check the **Exercise app windows** step for `UI smoke passed`. A failed step
 fails the workflow.
+
+The separate [Swift alert tests](../PlayerAlertTests/AlertButtonsTests.swift)
+check Return, Escape and initial focus for setup, removal, shutdown and rollback.
+Return never chooses the destructive button.
 
 The update walk keeps its own files in the artifact: `updates.jsonl`,
 `updates-player.log`, `updates-engine.log` and `updates-instance.log`, which is
@@ -237,8 +312,12 @@ The player counts a picture as shown after 30 drawables without a time.
 The hosted test covers this path. It cannot measure Metal's first presentation time.
 
 The test sets the window size once. It cannot prove drag coalescing, pixel
-correctness, Android boot or guest app behaviour. The update walk proves the
-app's half against a simulated engine. It cannot prove that a real engine
+correctness, Android boot or guest app behaviour. In the separate run with
+Android, dragging a window corner changed the layout without black bars.
+Rotating the window twice restored its size. Both windows returned to their
+original positions and sizes after relaunch.
+
+The update walk proves the app's half against a simulated engine. It cannot prove that a real engine
 clones disks, verifies images or keeps a way back. It bypasses the library
 grid. The windows, display leases, runtime
 manager and shutdown path all come from the built app.

@@ -76,7 +76,10 @@ final class WindowControls {
     session.setEnabled(defaults.object(forKey: WindowStateKeys.usesGameControls) as? Bool ?? true)
     let events = ControlsEvents(session: session, view: input)
     // The monitor sees keys before InputView can ask for a click.
-    events.isAllowed = { [weak input] in input?.isFocusedForTyping == true }
+    events.isAllowed = { [weak self] in
+      // Mouse-look and bound clicks must leave the pointer free for recording.
+      self?.input.isFocusedForTyping == true && self?.editor?.recording == nil
+    }
     // While an Android text editor has input, the keyboard types. See `KeyOrder`.
     events.typing = { [weak input] in
       KeyOrder.Typing(
@@ -130,6 +133,7 @@ final class WindowControls {
 
   /// Call after every change of the input view's source size, zero included.
   func displaySizeChanged() {
+    editor?.recording?.displaySizeChanged()
     session?.setDisplaySize(width: input.sourceSize.width, height: input.sourceSize.height)
   }
 
@@ -154,7 +158,7 @@ final class WindowControls {
       guard let self, !Task.isCancelled, self.session != nil else { return }
       let document = ProfileDocument(files: files, contents: contents)
       let editor = ControlsEditorWindow(
-        document: document,
+        document: document, input: self.input,
         displaySize: self.input.sourceSize == .zero ? size : self.input.sourceSize
       ) { [weak self] profile in self?.saved(profile) }
       editor.onClose = { [weak self] in self?.editor = nil }

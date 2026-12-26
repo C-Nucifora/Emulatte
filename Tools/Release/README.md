@@ -2,9 +2,17 @@
 
 These scripts turn the development build into an app the public can download. They sign with a Developer ID certificate, or ad hoc so the layout can be tested without one.
 
-**Status.** An ad hoc build passed `verify.sh`. Its command-line tools inspected APK sets and queried a running guest. The bundled engine and renderer [booted a test-signed Android image](../Engine/README.md#test-status) twice. The tests started the helper directly. Starting it through the packaged app's windows remains untested. Gatekeeper rejected the ad hoc signature as expected. Nothing has been signed with Developer ID, notarised or downloaded by another Mac.
+**Status.** The Package workflow produces an unsigned build for checking packaging only. Gatekeeper rejects it. Do not install it. In a separate manual test, the ad hoc app passed `verify.sh`. Its command-line tools inspected APK sets and queried a running guest. The bundled engine and renderer [booted a test-signed Android image](../Engine/README.md#test-status) twice. The tests started the helper directly. The packaged app's windows started the developer engine with a development image. Starting the release engine this way remains untested. Nothing has been signed with Developer ID, notarised or downloaded by another Mac.
+
+## Packaging in CI
+
+[Package](../../.github/workflows/package.yml) runs on Sundays, on manual dispatch and on pushes that change `Tools/Release/**` or the workflow itself. It builds the release engine, renderer and app on Apple silicon. A throwaway Android public key and test manifest let it check the image requirements without Android images.
+
+The job verifies the ad hoc app and its licences, then creates an unsigned disk image. The `emulatte-adhoc-<commit>` artifact holds the disk image and the app's dSYM for 14 days. The job uses no Developer ID certificate or notary credentials.
 
 ## What you need
+
+Start with the [release key checklist](keys.md) before making any signing keys.
 
 - Apple silicon Mac, macOS 15 or later, full Xcode, Rust, CMake, Ninja and Python 3.9 or later.
 - To publish, a paid Apple Developer membership and a "Developer ID Application" certificate with its private key in your keychain.
@@ -19,9 +27,12 @@ Tools/Engine/build-avo-vmm.sh
 Tools/Engine/build-renderer.sh
 ```
 
-Set `VERSION` and raise `BUILD` in [version](version). Then
+Publish the [Android image package](image-package.md) before the app that needs it.
+
+Set `VERSION` and raise `BUILD` in [version](version). For Android downloads, set `EmulatteImageManifestURL` in `macOS/Bundle/Info.plist` to the HTTPS address of `manifest.json`, without a query or fragment. Put the trusted P-256 public keys in PEM format in the `EmulatteImagePublicKeys` array. The checkout leaves both entries empty. `package.sh` does not fill them in.
 
 ```sh
+. Tools/Release/version
 Tools/build-macos.sh
 mkdir -p build/release
 dsymutil build/Emulatte.app/Contents/MacOS/Emulatte -o build/release/Emulatte.dSYM
@@ -32,7 +43,7 @@ Tools/Release/package.sh --identity "$identity" --avb-key player.avbpubkey "${ol
 Tools/Release/notarize.sh --keychain-profile emulatte-notary build/release/Emulatte.app
 Tools/Release/verify.sh --notarized --avb-digest "$avb_digest" "${oldest[@]}" build/release/Emulatte.app
 Tools/Release/dmg.sh --identity "$identity" build/release/Emulatte.app
-Tools/Release/notarize.sh --keychain-profile emulatte-notary build/release/Emulatte-0.1.0.dmg
+Tools/Release/notarize.sh --keychain-profile emulatte-notary "build/release/Emulatte-$VERSION.dmg"
 ```
 
 Take the two numbers in `oldest` from [the rule below](#the-oldest-android-a-release-takes). The manifest is the one of the newest image package.
@@ -49,13 +60,13 @@ xcrun notarytool store-credentials emulatte-notary --apple-id YOU --team-id TEAM
 
 Notarising the app before the disk image puts a ticket inside the copy people drag to Applications, so it opens offline. Apple only needs the disk image to be notarised. Skip the first `notarize.sh` if you don't care about that.
 
-Then publish the [update feed](updates.md) and, when the Android image changes, its [package](image-package.md).
+Once the app can check for Mac updates with Sparkle, publish the [update feed](updates.md) too.
 
 ## Release checklist
 
 1. The images came from one [release.py](../../Android/Image/release/README.md) run and passed its checks and [verify-images.sh](../../Android/Image/verify-images.md).
 2. `avb_digest` is the SHA-256 in your release records. Don't copy it from the output of `package.sh`, which only repeats what it was given.
-3. No private key for the images or the image package is on the packaging Mac. The `.avbpubkey` file is all it needs.
+3. No private key for the images or the image package is on the packaging Mac. Bring the `.avbpubkey` file, the newest package manifest and the package verification keys.
 4. The [image package](image-package.md) was built with the facts file from the same run, and with `--avb-key` and the same key file.
 5. `--replaces-from` names the oldest release whose users keep their data. `compare.py` passed for every release from there on.
 6. The image package is on the server before the app that names it. `image-package.py verify` passed on the published copy with `--avb-key`, `--minimum-sequence` and `--minimum-rollback-index` set to what the app carries.
@@ -68,7 +79,7 @@ Then publish the [update feed](updates.md) and, when the Android image changes, 
 
 ### What the engine checks today
 
-The release engine checks the images against the supplied Android public key and enforces a minimum rollback index. `package.sh` requires both `verified-boot` and `min-rollback`. Two images signed with test keys passed [five command-line boots](../Engine/README.md#test-status), including an update and a manual rollback.
+The release engine checks the images against the supplied Android public key and enforces a minimum rollback index. `package.sh` requires `verified-boot`, `min-rollback` and `local-network-guard`. Two images signed with test keys passed [five command-line boots](../Engine/README.md#test-status), including an update and a manual rollback.
 
 An earlier engine entered a restart loop when dm-verity found damage it couldn't repair. The release engine now exits with code 78 in that case. We still need to verify this on a running guest.
 
@@ -91,7 +102,7 @@ Any program that runs under the person's account can edit or delete everything i
 | `EmulatteMinimumImageSequence` | `--min-image-sequence` | Downloads, and new instances made from them |
 | `EmulatteMinimumRollbackIndex` | `--min-rollback-index` | Every start of every instance. The engine gets it as `--avb-min-rollback`. The app starts no engine that doesn't list `min-rollback` |
 
-A Developer ID build needs both and has no default. Without them the signed app refuses to download or start Android. An ad hoc build can leave both out. The app then takes any image, and `verify.sh` warns. It can't have only one.
+A Developer ID build needs both and has no default. Without them the signed app refuses to download or start Android. An ad hoc build can leave both out. `verify.sh` warns if both are missing. The release engine still checks the Android key and the image store still verifies package signatures. If you set either minimum, set both.
 
 **Only the rollback index stops a hostile program.** The sequence is checked when images are downloaded or imported from the app's own store. A program can also edit the saved settings to name a folder with older signed images. The engine then checks the key and the rollback index, and never sees a sequence.
 
@@ -120,7 +131,7 @@ Raise the index only if all of these hold.
 3. The app updates images in place. When the engine ends with exit code 78 and the word `rollback` for an instance it could otherwise start, the app offers the update and not a fresh start.
 4. People have had time to update. Someone who is offline can't use Android until they have downloaded the new images.
 
-**The app has no update in place yet, so keep the first release's index until it does.**
+The app can update compatible signed releases in place. Keep the first release's index until all four checks pass, including recovery after a rollback refusal.
 
 ## If the Android key changes
 
@@ -237,7 +248,8 @@ Launchers copy the app's own program, which breaks once Sparkle is linked into i
 - The exact entitlements in the table above, the hardened runtime, and with Developer ID a timestamp and one team.
 - No unexpected Mach-O, arm64 code in each, and no newer minimum macOS than the app's.
 - The engine calls itself a release one when run with `--version`. `package.sh` checks this first and refuses a developer engine, whatever its file name.
-- The engine lists `verified-boot` and `min-rollback` when run with `--features`. A release engine without the first starts any image, and one without the second starts older ones.
+- The engine lists `verified-boot`, `min-rollback` and `local-network-guard` when run with `--features`. A release engine without the first starts any image, and one without the second starts older ones. The third blocks local network access by default.
+- `verify.sh` does not check `instance-state` or `updates-in-place`. Check them yourself with `avo-vmm --features`. The app needs the first to start Android and the second to update it in place.
 - The Android public key is there, is well formed and is on the list of files that the app's signature covers. Its SHA-256 is the one in `--avb-digest`. A Developer ID build fails without that option. An ad hoc build only warns.
 - `Info.plist` has the oldest image sequence and rollback index, as whole numbers that aren't swapped, and equal to `--min-image-sequence` and `--min-rollback-index`. A Developer ID build fails without those options. An ad hoc build without the two keys only warns.
 - With `--newest-release`, the app takes the newest image package. Its sequence, rollback index, Android key and app version all fit.
@@ -269,7 +281,9 @@ Tested on an M-series Mac with macOS 27 and ad hoc signatures, on copies of the 
 
 The Android tests also run these scripts on Linux and in CI, with stand-ins for the macOS tools. `package.sh` runs from start to finish that way. They show the checks, the order of the steps and the messages. They don't show what `codesign`, `plutil`, `otool` or `spctl` really answer.
 
-An ad hoc test bundle passed verification with a signed Android public key, image sequence floor 1 and rollback floor 1796428801. A command-line probe in place of the app executable installed a signed test package from local files, found the bundled engine and renderer, prepared a software boot and released both locks. It stopped before starting a VM. The packaged GUI and a download from a server still need a full first-run check.
+An ad hoc test bundle passed verification with a signed Android public key, image sequence floor 1 and rollback floor 1796428801. A command-line probe in place of the app executable installed a signed test package from local files, found the bundled engine and renderer, prepared a software boot and released both locks. It stopped before starting a VM.
+
+On 26 December 2026 a test run [started Android through the packaged app's windows](../../Docs/FirstRun.md#results-from-26-december-2026). It selected the developer engine, renderer and development image folder in file panels and created a 64 GiB instance. We still need to check the first run with the release engine and the download from a server.
 
 Waiting for the certificate.
 
