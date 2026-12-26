@@ -296,7 +296,7 @@ final class LibraryModel: ObservableObject {
 
   func showSystem() throws {
     guard let runtime = session.runtime, session.hasControl else {
-      throw PlayerError("The engine hasn't opened its control socket yet.")
+      throw PlayerError("Android System isn’t ready. Wait a moment and try again.")
     }
     systemPresentation = UUID()
     if let systemDisplay, !systemDisplay.isClosing {

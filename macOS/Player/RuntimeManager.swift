@@ -1320,7 +1320,9 @@ final class RuntimeManager: NSObject, ObservableObject {
     let rendererFailedBeforeBoot = updating && status == 75 && !androidRan
     let restart =
       status == 77 && record != nil && phase != .stopping && onTermination == nil && !updating
-    if let failure = BootFailure.message(refusal, wasRunning: record != nil) {
+    if let failure = BootFailure.message(
+      refusal, wasRunning: record != nil, canChooseKey: RuntimeLabels.current.development)
+    {
       error = failure
       // Its disks need the engine and images they were made with, or a fresh start.
       if status == 79 { damagedInstance = plan?.instance }
@@ -1329,23 +1331,26 @@ final class RuntimeManager: NSObject, ObservableObject {
     } else if !restart, phase != .stopping || rendererFailedBeforeBoot, status != 0 || record == nil {
       switch status {
       case 0:
-        error = "The engine stopped before Android was ready. Check the engine logs."
+        error = "Android stopped before it was ready. \(RuntimeLabels.report)"
       case 77:
         error = "Android requested a restart. Start Android again."
       case 75:
-        error =
-          settings.renderer == nil
-          ? RuntimeLabels.current.graphicsFailure
-          : "The GPU renderer failed. Check the renderer folder or clear it to try software rendering."
+        if settings.renderer != nil {
+          error = "The GPU renderer failed. Check the renderer folder or clear it to try software rendering."
+        } else if settings.softwareRendering {
+          error = "Android graphics stopped working. \(RuntimeLabels.report)"
+        } else {
+          error = RuntimeLabels.current.graphicsFailure
+        }
       case 76:
         error =
-          "Android requested a factory reset. Emulatte stopped the VM. Check your backup before restarting."
+          "Android requested a factory reset. Emulatte stopped Android. Check your backup before restarting."
       case 70:
         error =
-          "A virtual CPU stopped unexpectedly. Check the engine log before restarting Android."
+          "Android stopped because a virtual CPU failed. \(RuntimeLabels.report)"
       default:
         error =
-          "The engine exited with status \(status). Check the image, entitlements and engine logs."
+          "Android stopped unexpectedly (status \(status)). \(RuntimeLabels.report)"
       }
     }
     guard updating else {
