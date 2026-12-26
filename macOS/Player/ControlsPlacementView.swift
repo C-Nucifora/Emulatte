@@ -91,7 +91,7 @@ final class ControlsPlacementView: NSView, NSMenuItemValidation {
 
   func align(to picture: CGRect, displaySize: CGSize? = nil) {
     let aspect = model.aspect
-    model.followPicture(displaySize ?? picture.size)
+    model.followPicture(displaySize ?? picture.size, displayed: picture.size)
     guard canvas.frame != picture || model.aspect != aspect else { return }
     endDrag()
     canvas.frame = picture
@@ -162,7 +162,7 @@ final class ControlsPlacementView: NSView, NSMenuItemValidation {
     if code == kVK_Tab {
       model.select(
         layoutGeometry.next(after: model.placementTarget, in: model.draft, backwards: shift))
-      announceSelection()
+      announceSelection(selecting: true)
       return
     }
     guard let target = model.placementTarget, let control = model.selected,
@@ -178,15 +178,20 @@ final class ControlsPlacementView: NSView, NSMenuItemValidation {
     default: return
     }
     model.update(layoutGeometry.moving(control, target.handle, by: delta), merging: "nudge")
-    announceSelection()
+    announceSelection(selecting: false)
   }
 
-  private func announceSelection() {
+  private func announceSelection(selecting: Bool) {
     guard let target = model.placementTarget, let control = model.selected else { return }
-    let fit = ControlFit(control, aspect: model.aspect)
+    let fit = model.fit(control)
     guard let point = fit.handles.first(where: { $0.0 == target.handle })?.1 else { return }
+    let position = ControlsEditorNames.position(point)
+    if !selecting && control.type == .joystick {
+      announce(self, position)
+      return
+    }
     let label = ControlsEditorNames.handle(target.handle, of: control)
-    var message = "\(label), \(ControlsEditorNames.position(point))"
+    var message = "\(label), \(position)"
     if let note = ControlsEditorNames.adjustment(fit) { message += ". " + note }
     announce(self, message)
   }

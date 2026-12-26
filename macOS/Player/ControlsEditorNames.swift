@@ -22,9 +22,9 @@ enum ControlsEditorNames {
     let name = handle(.body, of: fit.control)
     return switch fit.adjustment {
     case .moved:
-      "\(name) is farther inside the picture at this window size. Your saved position hasn’t changed."
+      "\(name) is farther inside the picture in this window. Your saved position hasn’t changed."
     case .smaller:
-      "\(name) is smaller at this window size. Your saved size hasn’t changed."
+      "\(name) is smaller in this window. Your saved size hasn’t changed."
     case nil: nil
     }
   }

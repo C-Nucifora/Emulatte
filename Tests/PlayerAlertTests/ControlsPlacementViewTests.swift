@@ -119,13 +119,30 @@ struct ControlsPlacementViewTests {
     overlay.align(to: CGRect(x: 150, y: 0, width: 200, height: 400))
     try press(48)  // Tab to Move.
     let position = ControlsEditorNames.position(ControlPoint(x: 0.24, y: 0.75))
-    let note = "Move is farther inside the picture at this window size. Your saved position hasn’t changed."
+    let note = "Move is farther inside the picture in this window. Your saved position hasn’t changed."
     #expect(announcements.last == "Move, " + position + ". " + note)
     try press(123)  // Left is blocked.
+    #expect(announcements.last == position)
     #expect(try model.draft.fileData() == wide)
     try press(124)
     let nudged = ControlsEditorNames.position(ControlPoint(x: 0.245, y: 0.75))
-    #expect(announcements.last == "Move, " + nudged)
+    #expect(announcements.last == nudged)
+    model.undo()
+    #expect(try model.draft.fileData() == wide)
+
+    // An oversized stick remains smaller through every vertical nudge.
+    overlay.align(to: CGRect(x: 225, y: 0, width: 50, height: 400))
+    model.select(nil)
+    try press(48)
+    let middle = ControlsEditorNames.position(ControlPoint(x: 0.5, y: 0.75))
+    #expect(
+      announcements.last == "Move, " + middle
+        + ". Move is smaller in this window. Your saved size hasn’t changed.")
+    try press(126)
+    #expect(announcements.last == ControlsEditorNames.position(ControlPoint(x: 0.5, y: 0.7475)))
+    try press(126)
+    #expect(announcements.last == ControlsEditorNames.position(ControlPoint(x: 0.5, y: 0.745)))
+    model.undo()
     model.undo()
     #expect(try model.draft.fileData() == wide)
     model.undo()

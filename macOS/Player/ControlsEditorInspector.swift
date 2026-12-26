@@ -27,7 +27,7 @@ struct ControlsEditorInspector: View {
               })
           )
           .accessibilityIdentifier("control-label")
-          let fit = ControlFit(control, aspect: model.aspect)
+          let fit = model.fit(control)
           if fit.adjustment != nil, let position = fit.handles.first?.1 {
             LabeledContent("Position in this window", value: ControlsEditorNames.position(position))
             Text("Stored settings").font(.headline)

@@ -101,7 +101,7 @@ final class ControlsEditorWindow: NSObject, NSWindowDelegate, NSMenuItemValidati
     window.editor = model
     window.delegate = self
     model.input = input
-    model.followPicture(input.pictureSize)
+    model.followPicture(input.pictureSize, displayed: input.pictureRect.size)
     model.window = window
     model.placeInGame = { [weak self] in self?.place() }
     window.center()
@@ -155,7 +155,7 @@ final class ControlsEditorWindow: NSObject, NSWindowDelegate, NSMenuItemValidati
     if let placement {
       placement.align(to: input.convert(input.pictureRect, to: placement), displaySize: input.pictureSize)
     } else {
-      model.followPicture(input.pictureSize)
+      model.followPicture(input.pictureSize, displayed: input.pictureRect.size)
     }
   }
 

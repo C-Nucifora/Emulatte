@@ -44,22 +44,23 @@ struct StartingLayoutTests {
     let original = ControlPresets.movementAndSkills.profile(aspect: wide.width / wide.height)
     let bytes = try original.fileData()
     let model = editor(original)
+    model.followPicture(CGSize(width: 360, height: 800), displayed: CGSize(width: 180, height: 400))
     var stick = try #require(model.draft.controls.first { $0.type == .joystick })
     stick.label = "Steer"
     model.update(stick)
     let renamed = try model.draft.fileData()
     func notice() -> String? {
-      ControlsEditorNames.adjustment(ControlFit(stick, aspect: model.aspect))
+      ControlsEditorNames.adjustment(model.fit(stick))
     }
     #expect(
       notice()
-        == "Steer is farther inside the picture at this window size. Your saved position hasn’t changed."
+        == "Steer is farther inside the picture in this window. Your saved position hasn’t changed."
     )
-    model.followPicture(CGSize(width: 100, height: 800))
-    #expect(notice() == "Steer is smaller at this window size. Your saved size hasn’t changed.")
-    model.followPicture(.zero)
+    model.followPicture(CGSize(width: 100, height: 800), displayed: CGSize(width: 50, height: 400))
+    #expect(notice() == "Steer is smaller in this window. Your saved size hasn’t changed.")
+    model.followPicture(.zero, displayed: .zero)
     #expect(model.aspect == 0.125)
-    model.followPicture(wide)
+    model.followPicture(wide, displayed: wide)
     #expect(notice() == nil)
     #expect(try model.draft.fileData() == renamed)
     model.undo()
