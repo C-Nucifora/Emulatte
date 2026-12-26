@@ -132,16 +132,27 @@ package struct WindowPlacement: Codable, Equatable {
   let frame: CGRect
   let screen: WindowScreen
   package let lockedAspect: CGSize?
-
+  package let alwaysOnTop: Bool
   package var interfaceSize: InterfaceSize?
 
   package init(
-    frame: CGRect, screen: WindowScreen, lockedAspect: CGSize?, interfaceSize: InterfaceSize? = nil
+    frame: CGRect, screen: WindowScreen, lockedAspect: CGSize?, interfaceSize: InterfaceSize? = nil,
+    alwaysOnTop: Bool = false
   ) {
     self.frame = frame
     self.screen = screen
     self.lockedAspect = lockedAspect
     self.interfaceSize = interfaceSize
+    self.alwaysOnTop = alwaysOnTop
+  }
+
+  package init(from decoder: Decoder) throws {
+    let values = try decoder.container(keyedBy: CodingKeys.self)
+    frame = try values.decode(CGRect.self, forKey: .frame)
+    screen = try values.decode(WindowScreen.self, forKey: .screen)
+    lockedAspect = try values.decodeIfPresent(CGSize.self, forKey: .lockedAspect)
+    interfaceSize = try values.decodeIfPresent(InterfaceSize.self, forKey: .interfaceSize)
+    alwaysOnTop = try values.decodeIfPresent(Bool.self, forKey: .alwaysOnTop) ?? false
   }
 
   /// The width of title bar that must stay on the screen. The three window buttons
