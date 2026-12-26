@@ -14,7 +14,23 @@ final class A11yNode {
     static final int UNKNOWN = -1;
 
     /** Android's own identity for a view, or for a virtual view inside one. */
-    record Key(int window, long view) {}
+    record Key(int window, int realWindow, long view) {
+        Key(int window, long view) {
+            this(window, window, view);
+        }
+
+        /** Only a reciprocal leash can cross from a host view into an embedded hierarchy. */
+        boolean accepts(Key child, boolean leashed, boolean hasParent, long parentView) {
+            if (child.window != window || child.realWindow < 0 || child.view == WINDOW) {
+                return false;
+            }
+            if (leashed) {
+                return view != WINDOW && hasParent && parentView == view
+                        && child.realWindow != realWindow && child.realWindow != window;
+            }
+            return child.realWindow == realWindow;
+        }
+    }
 
     record Range(float min, float max, float current) {}
 

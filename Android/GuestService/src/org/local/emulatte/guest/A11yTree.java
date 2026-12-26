@@ -71,10 +71,21 @@ final class A11yTree {
         A11yTree tree = new A11yTree(ids, cut);
         List<Item> roots = new ArrayList<>();
         for (A11yNode window : windows) {
+            // A late mark can put the whole window over budget, including its first field.
+            tree.rememberPasswords(window);
             tree.add(window, roots, 1);
         }
         tree.resolveLabels();
         return new Snapshot(roots, tree.mItems, focus(roots), tree.mTruncated);
+    }
+
+    private void rememberPasswords(A11yNode node) {
+        if (node.hasPasswordSignal()) {
+            mIds.markSecret(node.key);
+        }
+        for (A11yNode child : node.children) {
+            rememberPasswords(child);
+        }
     }
 
     /** Resolve only against views that survived visibility checks and password pruning. */

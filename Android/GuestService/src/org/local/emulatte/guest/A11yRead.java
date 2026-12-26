@@ -32,7 +32,6 @@ final class A11yRead {
             schedule.editorChanged(now);
             return false;
         }
-        schedule.confirm(mCandidate, mEditor.on(mDisplay), work, ids, now);
-        return true;
+        return schedule.confirm(mCandidate, mEditor.on(mDisplay), work, ids, now);
     }
 }

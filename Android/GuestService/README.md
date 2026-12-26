@@ -873,6 +873,7 @@ The code logs no text, description or value from any app. It logs the class name
 | Idle check | 1 second | The longest time before a watch sees a closed connection, a lock or a removed display. Sharing is also checked just before each snapshot is sent. |
 | Service connection | 10 seconds | Then `unavailable`. |
 | Service disconnection | 5 seconds | The longest wait before another session may start. |
+| Password marks per window | 1,024 | About 64 KiB of keys. After overflow all fields in the window stay masked until the guest process ends. Embedded views share the host window’s allowance. |
 | Numbered views | 100,000 | About 10 MB. Past this, only views in the last snapshot of some display keep their numbers. This does not prune password marks. |
 | Password marks | Guest process lifetime | One window and view ID pair per recognised field, without a count limit. The guest keeps no text in this set. |
 

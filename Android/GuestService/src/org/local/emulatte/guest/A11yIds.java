@@ -5,7 +5,6 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Numbers nodes for one session. A number is never reused, so an old one is stale and cannot reach
@@ -18,12 +17,43 @@ final class A11yIds {
      */
     static final int MAX_KEPT = 100_000;
 
+    /** About 64 KiB of keys per host window. Embedded views share the host's budget. */
+    static final int MAX_SECRETS = 1_024;
+
     private final int mMaxKept;
     private final Map<A11yNode.Key, Integer> mIds = new HashMap<>();
     private final Map<Integer, Set<A11yNode.Key>> mShown = new HashMap<>();
-    // Only keys survive a reconnect. Never retain the nodes or their text.
-    private static final Set<A11yNode.Key> SECRET_FIELDS = ConcurrentHashMap.newKeySet();
-    private final Set<A11yNode.Key> mSecret;
+
+    // Only keys survive a reconnect. All sessions synchronize on the same store.
+    private static final Secrets SECRET_FIELDS = new Secrets();
+    private final Secrets mSecret;
+
+    private static final class Secrets {
+        // An empty set means the window has overflowed. Never evict individual marks.
+        private final Map<Integer, Set<A11yNode.Key>> mWindows = new HashMap<>();
+
+        synchronized boolean add(A11yNode.Key key) {
+            Set<A11yNode.Key> keys = mWindows.get(key.window());
+            if (keys == null) {
+                keys = new HashSet<>();
+                mWindows.put(key.window(), keys);
+            } else if (keys.isEmpty()) {
+                return false;
+            }
+            if (keys.add(key) && keys.size() > MAX_SECRETS) {
+                mWindows.put(key.window(), Set.of());
+                return true;
+            }
+            return false;
+        }
+
+        synchronized boolean contains(A11yNode node) {
+            Set<A11yNode.Key> keys = mWindows.get(node.key.window());
+            return keys != null && (keys.isEmpty()
+                    ? A11yRole.isField(A11yRole.of(node)) : keys.contains(node.key));
+        }
+    }
+
     private int mLast;
 
     static A11yIds forSession() {
@@ -35,10 +65,10 @@ final class A11yIds {
     }
 
     A11yIds(int maxKept) {
-        this(maxKept, new HashSet<>());
+        this(maxKept, new Secrets());
     }
 
-    private A11yIds(int maxKept, Set<A11yNode.Key> secret) {
+    private A11yIds(int maxKept, Secrets secret) {
         mMaxKept = maxKept;
         mSecret = secret;
     }
@@ -51,15 +81,16 @@ final class A11yIds {
      * The node and the keyboard can both lose their password signals after a reveal. Remember
      * the key for the life of the guest process.
      */
-    synchronized boolean isSecret(A11yNode node) {
+    boolean isSecret(A11yNode node) {
         if (node.hasPasswordSignal()) {
             mSecret.add(node.key);
         }
-        return mSecret.contains(node.key);
+        return mSecret.contains(node);
     }
 
-    synchronized void markSecret(A11yNode.Key key) {
-        mSecret.add(key);
+    /** True when this mark changes the policy for the rest of the window. */
+    boolean markSecret(A11yNode.Key key) {
+        return mSecret.add(key);
     }
 
     /** Records what a display shows now, and forgets old views once there are too many. */

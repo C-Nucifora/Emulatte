@@ -30,7 +30,8 @@ final class A11yActor {
             // Windows have no actions. A copy leaves the snapshot's own node as it was sent.
             AccessibilityNodeInfo node = shown.handle instanceof AccessibilityNodeInfo info
                     ? new AccessibilityNodeInfo(info) : null;
-            if (node != null && (!node.refresh() || !isOn(node, display))) {
+            if (node != null && (!node.refresh() || !shown.key.equals(A11yReader.key(node))
+                    || !isOn(node, display))) {
                 throw A11yBridge.stale();
             }
             // Refresh can wait for an app while the original session closes.
