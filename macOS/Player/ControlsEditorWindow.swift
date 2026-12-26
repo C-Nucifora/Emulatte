@@ -4,7 +4,7 @@ import SwiftUI
 
 /// The editor in its own window. Keep it until `onClose` runs.
 @MainActor
-final class ControlsEditorWindow: NSObject, NSWindowDelegate {
+final class ControlsEditorWindow: NSObject, NSWindowDelegate, NSMenuItemValidation {
   private let model: ControlsEditorModel
   private let window: NSWindow
   private var awaitingClose = false
@@ -39,6 +39,40 @@ final class ControlsEditorWindow: NSObject, NSWindowDelegate {
   }
 
   var document: ProfileDocument { model.document }
+
+  // AppKit consults the window delegate after the first responder. Never
+  // fall through to a profile edit from a field with no text left to undo.
+  private var editingControls: Bool {
+    window.isKeyWindow && document.pending == nil && !(window.firstResponder is NSText)
+  }
+
+  func validateMenuItem(_ item: NSMenuItem) -> Bool {
+    switch item.action {
+    case #selector(saveDocument(_:)):
+      return window.isKeyWindow && document.pending == nil && document.canSave
+    case #selector(undo(_:)): return editingControls && document.history.canUndo
+    case #selector(redo(_:)): return editingControls && document.history.canRedo
+    case #selector(delete(_:)): return editingControls && model.selected != nil
+    default: return true
+    }
+  }
+
+  @objc func saveDocument(_ sender: Any?) {
+    guard window.isKeyWindow, document.pending == nil, document.canSave else { return }
+    model.save()
+  }
+
+  @objc func undo(_ sender: Any?) {
+    if editingControls { model.undo() }
+  }
+
+  @objc func redo(_ sender: Any?) {
+    if editingControls { model.redo() }
+  }
+
+  @objc func delete(_ sender: Any?) {
+    if editingControls { model.deleteSelected() }
+  }
 
   /// AppKit needs an immediate answer. Cancel the close while a write is
   /// pending and retry it from the run loop once the write succeeds.
