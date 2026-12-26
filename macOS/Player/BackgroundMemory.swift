@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import PlayerCore
 
 @MainActor
 final class BackgroundMemory {
