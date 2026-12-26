@@ -10,6 +10,7 @@ import signal
 import socket
 import socketserver
 import sys
+import threading
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import instances
@@ -51,6 +52,14 @@ class WindowService(sim.Service):
         if request["op"] in ("app.stop", "uninstall"):
             with self.server.sim.lock:
                 self.server.sim.log(attempt=request["op"], package=request.get("package"))
+        if request["op"] == "install" and request.get("installPrompt"):
+            for part in request["parts"]:
+                if len(self.rfile.read(part["size"])) != part["size"]:
+                    raise ConnectionError("Short install")
+            self.reply(dict(event="installPrompt"))
+            self.server.sim.install_confirmed.wait()
+            self.reply({})
+            raise Watching
         if request["op"] == "displays.watch":
             self.watch(self.server.sim)
         return request
@@ -85,6 +94,7 @@ class WindowSimulator(Simulator):
         self.obb[self.app["package"]] = {"main.obb": b"game data"}
         # The simulator keeps its own guest watchers by operation. These are this engine's.
         self.window_watchers = set()
+        self.install_confirmed = threading.Event()
         self.densities = {}
         self.portrait_port = None
         self.hold_subscription = None
@@ -267,6 +277,9 @@ class WindowSimulator(Simulator):
 
     def request(self, op, req):
         self.log(request=op)
+        if op == "test.confirmInstall":
+            self.install_confirmed.set()
+            return {}
         if op == "test.portrait":
             self.portrait_port = req.get("port")
             self.displays_changed()
@@ -319,7 +332,7 @@ class WindowSimulator(Simulator):
             if Path(self.trace.name + ".refuse-list").exists():
                 return dict(ok=False, error="Could not list applications")
             self.log(apps=self.apps)
-            return dict(sdk=37, apps=self.apps)
+            return dict(sdk=37, apps=self.apps, installPrompt=True)
         if op == "displays":
             return dict(displays=[self.describe(s) for s in self.screens.values()])
         if op == "display.density":

@@ -494,7 +494,8 @@ def exercise(driver, output, home, stack, send_input):
         tool("dismiss-alert", manager, "Couldn’t refresh Applications", "Not Now")
     if hosted:
         check(json.loads(session.read_text())["manager"] == manager, "Wrong session owner")
-        installer.review(manager, tool, wait, texts)
+        from input_smoke import Guest
+        installer.review(manager, tool, wait, texts, Guest(Path(first_boot["runtime"]), timeout=30))
     record = json.loads(session.read_text())
     library = {app["label"]: app for app in next(e["apps"] for e in events() if "apps" in e)}
     open_app("Lime")
