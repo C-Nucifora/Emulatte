@@ -25,7 +25,7 @@ struct RuntimeView: View {
   @ObservedObject var model: LibraryModel
   @ObservedObject var session: RuntimeManager
   @ObservedObject var updates: InstanceUpdates
-  @State private var availableGiB: Int?
+  @State private var availableBytes: Int64?
   @State private var savedSharing: UUID?
   private let bundled = BundledRuntime.current
   private static let teamStatus = SystemSignatures().teamStatus
@@ -255,20 +255,13 @@ struct RuntimeView: View {
           }
           if session.settings.mode == .managed, !needsImage {
             if session.settings.selection == nil {
-              let suggested = RuntimeConfiguration.suggestedDataSizeGiB
-              Text(
-                "The suggested limit is \(suggested) GiB (\(finderSize(suggested)) in Finder). Android uses space on this Mac as you add apps and data."
-              ).task(id: session.phase) {
-                availableGiB =
-                  session.phase == .stopped ? RuntimeConfiguration.availableInstanceSpaceGiB : nil
-              }
-              if let availableGiB {
-                Text(
-                  availableGiB == 0
-                    ? "Less than 1 GiB is available for Android on this Mac."
-                    : "About \(finderSize(availableGiB)) is available for Android on this Mac."
-                )
-                if session.settings.dataSizeGiB > availableGiB {
+              Text("Android uses space on this Mac as you add apps and data.")
+                .task(id: session.phase) {
+                  availableBytes = session.phase == .stopped ? RuntimeConfiguration.availableInstanceSpaceBytes : nil
+                }
+              if let availableBytes {
+                Text("About \(InstanceStorage.formatted(availableBytes)) is available for Android on this Mac.")
+                if session.settings.storageGB > availableBytes / AndroidStorage.bytesPerGB {
                   Text("You can set a higher limit. If the disk fills up, Android waits until you free up space.")
                 }
               }
@@ -548,26 +541,17 @@ struct RuntimeView: View {
     numeric(height, value: $session.settings.displayHeight, unit: "px")
   }
 
-  private func finderSize(_ gib: Int) -> String {
-    InstanceStorage.formatted(Int64(gib) << 30)
-  }
-
   private var newDisk: some View {
-    let size = session.settings.dataSizeGiB
-    // The disk is configured in whole GiB. Show the same capacity in Finder units
-    // without changing the value used by validation.
-    let equivalent: String?
-    if session.invalidNumbers[.newDisk] == nil, size > 0, size <= Int.max >> 30 {
-      equivalent = "\(finderSize(size)) in Finder"
-    } else {
-      equivalent = nil
-    }
-    return numeric(
-      .newDisk, value: $session.settings.dataSizeGiB, unit: "GiB", detail: equivalent)
+    Picker(RuntimeLabels.current.label(.newDisk), selection: $session.settings.storageGB) {
+      ForEach(AndroidStorage.choicesGB, id: \.self) { gb in
+        let size = AndroidStorage.label(gb)
+        Text(gb == AndroidStorage.suggestedGB ? "\(size) (Suggested)" : size).tag(gb)
+      }
+    }.pickerStyle(.menu)
   }
 
   private func numeric(
-    _ field: RuntimeLabels.Field, value: Binding<Int>, unit: String, detail: String? = nil
+    _ field: RuntimeLabels.Field, value: Binding<Int>, unit: String
   ) -> some View {
     let label = RuntimeLabels.current.label(field)
     let text = Binding(
@@ -587,10 +571,7 @@ struct RuntimeView: View {
         .frame(width: 88)
       Text(unit).foregroundStyle(.secondary).frame(width: 35, alignment: .leading)
     } label: {
-      VStack(alignment: .leading, spacing: 2) {
-        Text(label)
-        if let detail { Text(detail).font(.callout).foregroundStyle(.secondary) }
-      }
+      Text(label)
     }
   }
 }

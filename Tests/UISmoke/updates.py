@@ -273,7 +273,11 @@ def walk(driver, program, output, home, stack):
     tool("menu", manager, "Start Android")
     wait("First session", session.exists)
     check(runs(1), (state(), record()))
-    check(state()["data-size"] == str(64 << 30), state())
+    # These simulated images have no system descriptor. Leave the fallback
+    # allowance and room for updates out of the 64 GB total and round the disk down to whole GiB.
+    check(state()["data-size"] == str(56 << 30), state())
+    estimate = "Allowed 2000000000 bytes for Android system files. Reserved 1000000000 bytes for updates."
+    check((instance / "engine.log").read_text().count(estimate) == 1, "Missing first-start size estimate")
     check(len(list(instance.glob("disks-*"))) == 1, "A first start makes one folder of disks")
     # The app keeps no copy of the images. The engine has its own.
     check(not (instance / "Images").exists(), "The app copied the images into the instance")
@@ -282,6 +286,8 @@ def walk(driver, program, output, home, stack):
     # An update that Android confirms by answering with the new fingerprint.
     install_update(2)
     wait("Update confirmed", lambda: runs(2))
+    check(state()["data-size"] == str(56 << 30), "The update changed the data disk size")
+    check((instance / "engine.log").read_text().count(estimate) == 1, "The update planned another disk")
     confirms = [e["command"] for e in events() if str(e.get("command", "")).startswith("update-confirm")]
     check(len(confirms) == 1, confirms)
     wait("Session after the update", session.exists)

@@ -50,13 +50,17 @@ public struct DiagnosticsBundle: Sendable {
   public var apps: [GuestApp]?
   public var runtime: URL?
   private let settings: RuntimeConfiguration
+  private let dataSize: Int64?
   var support = PlayerPaths.support
   var bundled = BundledRuntime.current
   var wait: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
   var reports = URL.libraryDirectory.appending(path: "Logs/DiagnosticReports")
 
-  public init(settings: RuntimeConfiguration) {
+  public init(settings: RuntimeConfiguration, snapshot: InstanceSnapshot? = nil) {
     self.settings = settings
+    // The selected instance can change while its state is being read.
+    dataSize = settings.mode == .managed && snapshot?.id == settings.selection?.id
+      ? snapshot?.state.dataSize : nil
     runtime = settings.mode == .attach ? settings.activeRuntime : nil
   }
 
@@ -453,7 +457,7 @@ extension DiagnosticsBundle {
     let runtime: String?
     let cpus: Int
     let memoryMiB: Int
-    let dataSizeGiB: Int
+    let storageGB: Int?
     let returnFreeSpace: Bool?
     let displayWidth: Int
     let displayHeight: Int
@@ -470,7 +474,8 @@ extension DiagnosticsBundle {
       images: settings.images.map { _ in "<images>" },
       renderer: settings.rendererFolder(with: bundled).map { _ in "<renderer>" },
       runtime: runtime.map { _ in "<runtime>" },
-      cpus: settings.cpus, memoryMiB: settings.memoryMiB, dataSizeGiB: settings.dataSizeGiB,
+      cpus: settings.cpus, memoryMiB: settings.memoryMiB,
+      storageGB: settings.mode == .managed && settings.selection == nil ? settings.storageGB : nil,
       returnFreeSpace: record?.setting("features", as: InstanceFeatures.self)?.returnFreeSpace,
       displayWidth: settings.displayWidth, displayHeight: settings.displayHeight,
       refreshRate: settings.refreshRate)
@@ -511,11 +516,18 @@ extension DiagnosticsBundle {
     var variant: String?
     var versionLine: String?
     var configuredArguments: [String]?
+    var dataSize: Int64?
+
+    enum CodingKeys: String, CodingKey {
+      case currentError, lastExit, variant, versionLine, configuredArguments
+      case dataSize = "data-size"
+    }
   }
 
   private func engineInfo() -> Engine {
     var engine = Engine()
     guard settings.mode == .managed else { return engine }
+    engine.dataSize = dataSize
     if let instance {
       if let data = Self.read(instance.appending(path: EngineExit.file))?.data,
         let exit = try? JSONDecoder().decode(EngineExit.self, from: data)
@@ -559,7 +571,7 @@ extension DiagnosticsBundle {
     var arguments = [
       "cuttlefish", "Images", "--runtime", runtime == nil ? "<temporary>" : "<runtime>",
       "--instance", instance == nil ? "<unselected>" : "<instance>",
-      "--data-size-gib", String(settings.dataSizeGiB), "--cpus", String(settings.cpus),
+      "--data-size-gib", "<calculated at first start>", "--cpus", String(settings.cpus),
       "--mem", String(settings.memoryMiB), "--display", "\(settings.displayWidth)x\(settings.displayHeight)",
       "--refresh-rate", String(settings.refreshRate), "--no-microphone", "--exit-on-reboot",
     ]
