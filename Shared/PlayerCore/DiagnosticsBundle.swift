@@ -51,6 +51,7 @@ public struct DiagnosticsBundle: Sendable {
   public var runtime: URL?
   private let settings: RuntimeConfiguration
   private let dataSize: Int64?
+  private let setup = SetupDiagnostics.snapshot
   var support = PlayerPaths.support
   var bundled = BundledRuntime.current
   var wait: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
@@ -511,6 +512,7 @@ extension DiagnosticsBundle {
   }
 
   private struct Engine: Encodable {
+    let setup: SetupDiagnostics
     var currentError: String?
     var lastExit: EngineExit?
     var variant: String?
@@ -519,13 +521,13 @@ extension DiagnosticsBundle {
     var dataSize: Int64?
 
     enum CodingKeys: String, CodingKey {
-      case currentError, lastExit, variant, versionLine, configuredArguments
+      case setup, currentError, lastExit, variant, versionLine, configuredArguments
       case dataSize = "data-size"
     }
   }
 
   private func engineInfo() -> Engine {
-    var engine = Engine()
+    var engine = Engine(setup: setup)
     guard settings.mode == .managed else { return engine }
     engine.dataSize = dataSize
     if let instance {
