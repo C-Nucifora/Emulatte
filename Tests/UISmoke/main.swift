@@ -164,7 +164,11 @@ func openStatusMenu(_ pid: pid_t) -> AXUIElement {
   openMenu(statusItem(pid))
 }
 
-func openMenu(_ item: AXUIElement) -> AXUIElement {
+func openMenu(_ item: AXUIElement, barPID: pid_t? = nil) -> AXUIElement {
+  // Main menus expose all their AX children even when closed (see "bar").
+  // Wait for AppKit to display this menu before reading its validated state,
+  // pressing an item or cancelling. Status and picker menus attach on demand.
+  let previous = barPID.map(menuWindows) ?? []
   // AppKit can keep the first press pending while it tracks the menu.
   AXUIElementSetMessagingTimeout(item, 0.5)
   let result = press(item)
@@ -173,30 +177,41 @@ func openMenu(_ item: AXUIElement) -> AXUIElement {
   }
   let deadline = Date(timeIntervalSinceNow: 5)
   repeat {
-    if let menu = children(item).first(where: {
-      attribute($0, kAXRoleAttribute) as? String == kAXMenuRole && !children($0).isEmpty
-    }) { return menu }
+    let visible = barPID.map { !menuWindows($0).isSubset(of: previous) } ?? true
+    if visible,
+      let menu = children(item).first(where: {
+        attribute($0, kAXRoleAttribute) as? String == kAXMenuRole && !children($0).isEmpty
+      })
+    { return menu }
     Thread.sleep(forTimeInterval: 0.1)
   } while Date() < deadline
-  fail("The menu did not open")
+  fail("The menu did not open for \(args.dropFirst())")
+}
+
+func menuWindows(_ pid: pid_t) -> Set<CGWindowID> {
+  let level = Int(CGWindowLevelForKey(.popUpMenuWindow))
+  guard let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID)
+    as? [[String: Any]]
+  else { fail("Cannot read the on-screen windows") }
+  return Set(windows.compactMap { window -> CGWindowID? in
+    guard window["kCGWindowOwnerPID"] as? pid_t == pid,
+      window["kCGWindowLayer"] as? Int == level
+    else { return nil }
+    return window["kCGWindowNumber"] as? CGWindowID
+  })
 }
 
 /// AppKit runs the chosen action once its menu has closed. Another press before
 /// then can replace that choice.
 func waitForMenuToClose(_ pid: pid_t) {
-  let level = Int(CGWindowLevelForKey(.popUpMenuWindow))
   let deadline = Date(timeIntervalSinceNow: 5)
+  var remaining: Set<CGWindowID>
   repeat {
-    let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID)
-    let windows = info as? [[String: Any]] ?? []
-    if !windows.contains(where: {
-      $0["kCGWindowOwnerPID"] as? pid_t == pid && $0["kCGWindowLayer"] as? Int == level
-    }) {
-      return
-    }
+    remaining = menuWindows(pid)
+    if remaining.isEmpty { return }
     Thread.sleep(forTimeInterval: 0.05)
   } while Date() < deadline
-  fail("The menu did not close")
+  fail("The menu did not close for \(args.dropFirst()), still on screen: \(remaining)")
 }
 
 func selectStatusItem(_ pid: pid_t, title: String) {
@@ -544,7 +559,7 @@ case "command", "command-state":
     let bar = attribute(AXUIElementCreateApplication(pid), kAXMenuBarAttribute),
     let root = children(bar as! AXUIElement).first(where: { title($0) == args[3] })
   else { fail("Cannot find \(args[3]) in the active app at pid \(pid)") }
-  let menu = openMenu(root)
+  let menu = openMenu(root, barPID: pid)
   guard let item = children(menu).first(where: { title($0) == args[4] }),
     let enabled = attribute(item, kAXEnabledAttribute) as? Bool
   else { fail("Cannot select \(args[3]) > \(args[4]) in \(children(menu).map(title))") }
@@ -564,7 +579,7 @@ case "reopen":
     let bar = attribute(AXUIElementCreateApplication(pid), kAXMenuBarAttribute),
     let file = children(bar as! AXUIElement).first(where: { title($0) == "File" })
   else { fail("Cannot find the launcher's File menu at pid \(pid)") }
-  let menu = openMenu(file)
+  let menu = openMenu(file, barPID: pid)
   let capture = ["Save Screenshot", "Copy Screenshot", "Start Recording"]
   guard Set(children(menu).map(title)).isDisjoint(with: capture)
   else { fail("Capture requires a source that removes private content") }
