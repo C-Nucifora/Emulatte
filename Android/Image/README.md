@@ -128,6 +128,14 @@ Android [imports boot properties](https://android.googlesource.com/platform/syst
 
 After a cold boot, check `adb shell getprop ro.boot.ddr_size` and `adb shell getprop | grep dalvik.vm.heap`. Compare an app's `ActivityManager.getMemoryClass()` and `getLargeMemoryClass()` with the table.
 
+### Game frame rate
+
+Cuttlefish sets `ro.surface_flinger.game_default_frame_rate_override=60` on both system and vendor. [Android loads product last](https://android.googlesource.com/platform/system/core/+/refs/tags/android-17.0.0_r2/init/property_service.cpp#1208), so the player's `0` wins. Removing the property would restore [GameManagerService's 60 Hz default](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/core/java/com/android/server/app/GameManagerService.java#1590).
+
+Zero [clears the fallback vote](https://android.googlesource.com/platform/frameworks/native/+/refs/tags/android-17.0.0_r2/services/surfaceflinger/Scheduler/LayerHistory.cpp#453). Game Mode interventions still take priority over valid app requests. A game without a request can follow the display rate set in Emulatte. On a 120 Hz display it can draw twice as many frames as at 60 Hz and use more power. The game and hardware still determine the actual rate.
+
+Check `adb shell getprop ro.surface_flinger.game_default_frame_rate_override` for `0`. Compare frame pacing on a 120 Hz display with no app request and with an explicit 60 Hz request. The developer option to disable the default sends zero too, so toggling it cannot restore the stock vote.
+
 ### Bluetooth
 
 The engine gives Android no Bluetooth controller. Android gets an adapter that is always off.

@@ -58,6 +58,10 @@ PRODUCT_PRODUCT_PROPERTIES += \
     bluetooth.profile.bap.broadcast.assist.enabled=false \
     bluetooth.profile.bap.broadcast.source.enabled=false
 
+# Product loads after both stock 60 Hz votes in system and vendor.
+# Zero clears the fallback. A missing property would default to 60 again.
+PRODUCT_PRODUCT_PROPERTIES += ro.surface_flinger.game_default_frame_rate_override=0
+
 # Report boot progress, load the balloon driver, set up OBB access and remove the A+B shortcut.
 PRODUCT_COPY_FILES += \
     vendor/emulatte/Image/init/init.emulatte-milestones.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/init.emulatte-milestones.rc \
