@@ -525,7 +525,28 @@ final class A11yTreeTest {
                 A11yEditor.current().finish();
             }
         });
-        test("keyboard: only an agreeing settled read remembers a field", () -> {
+        test("keyboard: untyped custom and web fields survive an early focus change", () -> {
+            for (int type : new int[] {0x81, 0xe1, 0x91}) {
+                A11yEditor.start(7, type);
+                A11yIds ids = new A11yIds();
+                A11ySchedule schedule = new A11ySchedule(0);
+                A11yNode field = text(1, "secret");
+                field.editable = field.focused = true;
+                if (type != 0x81) {
+                    field.webRole = "textField";
+                }
+                A11yNode root = window(field);
+                root.focused = true;
+                A11yRead read = schedule.begin(7, 0);
+                check(!A11yJson.body(read.build(List.of(root), ids, true)).contains("secret"));
+                check(read.accept(schedule, schedule.take(0), ids, 0));
+                A11yEditor.current().finish();
+                A11yNode revealed = text(1, "secret");
+                check(!A11yJson.body(A11yTree.build(List.of(window(revealed)), ids, false))
+                        .contains("secret"));
+            }
+        });
+        test("keyboard: fields reporting an ordinary type wait for agreement", () -> {
             for (int type : new int[] {0x81, 0x800e1, 0x12, 0x80091}) {
                 A11yIds ids = new A11yIds();
                 A11ySchedule schedule = new A11ySchedule(0);
@@ -538,6 +559,7 @@ final class A11yTreeTest {
                     web.className = "android.webkit.WebView";
                     web.focused = true;
                     A11yNode field = text(2, "hunt");
+                    field.inputType = 1;
                     field.focused = field.editable = true;
                     field.webRole = "textField";
                     field.error = field.description = "hunt";
@@ -569,6 +591,7 @@ final class A11yTreeTest {
             A11yIds ids = new A11yIds();
             A11ySchedule schedule = new A11ySchedule(0);
             A11yNode field = text(1, "email");
+            field.inputType = 1;
             field.focused = field.editable = true;
             A11yNode root = window(field);
             root.focused = true;
@@ -672,6 +695,7 @@ final class A11yTreeTest {
             A11yEditor.start(7, 0x81);
             for (int now : new int[] {0, 500, 1000}) {
                 A11yNode field = text(now == 0 ? 1 : 2, "secret");
+                field.inputType = 1;
                 field.editable = field.focused = true;
                 A11yNode root = window(field);
                 root.focused = true;
@@ -700,6 +724,7 @@ final class A11yTreeTest {
                     continue;
                 }
                 A11yNode field = text(1, "private");
+                field.inputType = 1;
                 field.editable = field.focused = true;
                 A11yNode root = window(field);
                 root.focused = true;
