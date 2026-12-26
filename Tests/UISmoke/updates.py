@@ -506,7 +506,8 @@ def walk(driver, program, output, home, stack):
     connect_peer()
     observations.observe(
         wait, "Settings explains the unavailable check", texts,
-        lambda shown: "Android couldn’t confirm sharing permission, so check that Android is running." in shown)
+        lambda shown: ("Android couldn’t confirm sharing permission. Emulatte keeps trying. "
+                       "If this continues, restart Android.") in shown)
     check(saved().get(attached) == attached_revision, "A failed check withdrew permission")
     with peer.lock:
         peer.faults.remove("status_unavailable")

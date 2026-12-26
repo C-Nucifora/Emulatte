@@ -6,7 +6,7 @@ import PlayerCore
 @MainActor
 public final class AccessibilitySession: ObservableObject {
   public enum State {
-    case inactive, checking, unsupported, unavailable, asking, off, revoked, sharing
+    case inactive, paused, checking, unsupported, unavailable, failed, asking, off, revoked, sharing
   }
   @Published public private(set) var state: State = .inactive
   public static let explanation =
@@ -24,6 +24,7 @@ public final class AccessibilitySession: ObservableObject {
   private let ask: @MainActor () async -> Bool
   private let dismiss: @MainActor () -> Void
   private var published = false
+  private var failures = 0
   private(set) lazy var stream = AccessibilityStream(
     features: features,
     reset: { [weak self] in self?.reset() },
@@ -80,7 +81,7 @@ public final class AccessibilitySession: ObservableObject {
   }
 
   public func inspectPermission() async {
-    while stream.idle, !needed, !Task.isCancelled {
+    while stream.idle, !needed, !Task.isCancelled, state != .off {
       do {
         let updated = try await consent.inspectPermission(read: read)
         if updated, stream.idle, !Task.isCancelled { state = idleState }
@@ -88,15 +89,19 @@ public final class AccessibilitySession: ObservableObject {
       } catch {
         guard stream.idle, !Task.isCancelled else { return }
         state = Self.failureState(error)
-        guard case GuestAccessibilityError.unavailable = error else { return }
+        guard state == .unavailable else { return }
         do { try await Task.sleep(for: AccessibilityStream.retryDelay) } catch { return }
       }
     }
   }
 
   static func failureState(_ error: any Error) -> State {
-    if case GuestAccessibilityError.unsupported = error { return .unsupported }
-    return .unavailable
+    switch error {
+    case GuestAccessibilityError.unsupported: .unsupported
+    case GuestError.invalidReply, GuestError.rejected, GuestAccessibilityError.rejected,
+      GuestAccessibilityError.refused: .failed
+    default: .unavailable
+    }
   }
 
   public func requestPermission() {
@@ -107,7 +112,8 @@ public final class AccessibilitySession: ObservableObject {
 
   public func turnOff() {
     consent.turnOff()
-    stream.restart()
+    stream.cancel()
+    if stream.active { state = .off }
   }
 
   private func reset(retrying: Bool = false) {
@@ -117,8 +123,19 @@ public final class AccessibilitySession: ObservableObject {
     }
     consent.invalidate(retrying: retrying)
     dismiss()
-    if !stream.active {
+    // A busy service or a broken socket can outlast startup. Keep retrying
+    // at the same interval, but stop showing "Checking" after three failures.
+    if retrying && state != .sharing {
+      failures += 1
+    } else {
+      failures = 0
+    }
+    if stream.paused {
+      state = .paused
+    } else if !stream.active {
       state = idleState
+    } else if failures >= 3 {
+      state = .unavailable
     } else if state == .sharing || state == .asking {
       state = .checking
     }
@@ -143,7 +160,7 @@ public final class AccessibilitySession: ObservableObject {
         state = consent.decision == .revoked ? .revoked : .off
         throw AccessibilityStream.Finished()
       }
-      state = .checking
+      if state != .unavailable { state = .checking }
       try await open(status.revision, attempt) { [weak self] in
         try await self?.ready(attempt)
       }
@@ -158,10 +175,10 @@ public final class AccessibilitySession: ObservableObject {
         if !Task.isCancelled { state = .unavailable }
         throw error
       }
-      if !Task.isCancelled { state = Self.failureState(error) }
+      if !Task.isCancelled { state = error == .unsupported ? .unsupported : .failed }
       throw AccessibilityStream.Finished()
     } catch GuestError.invalidReply, GuestError.rejected {
-      if !Task.isCancelled { state = .unavailable }
+      if !Task.isCancelled { state = .failed }
       throw AccessibilityStream.Finished()
     }
   }
@@ -171,6 +188,7 @@ public final class AccessibilitySession: ObservableObject {
       throw CancellationError()
     }
     try publish(attempt)
+    failures = 0
     published = true
     state = .sharing
   }
@@ -241,7 +259,7 @@ final class AccessibilityStream {
   private var observations: [NSKeyValueObservation] = []
   private var task: Task<Void, Never>?
   private var enabled = false
-  private var paused = false
+  private(set) var paused = false
   private var stopped = false
 
   init(
@@ -292,20 +310,19 @@ final class AccessibilityStream {
     reconcile()
   }
 
-  func restart() {
+  func cancel() {
     task?.cancel()
     task = nil
     reset()
+  }
+
+  func restart() {
+    cancel()
     reconcile()
   }
 
   private func reconcile() {
-    guard active else {
-      task?.cancel()
-      task = nil
-      reset()
-      return
-    }
+    guard active else { return cancel() }
     guard task == nil else { return }
     task = Task { [run, reset, retry] in
       while !Task.isCancelled {
