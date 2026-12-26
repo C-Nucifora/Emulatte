@@ -93,7 +93,8 @@ jobs:
           # Darwin limits Unix socket paths to 103 bytes.
           TMPDIR=$(mktemp -d /tmp/avo.XXXXXXXX)
           export TMPDIR
-          trap 'rm -rf "$TMPDIR"' EXIT
+          # It never deletes what is on a volume that a test left mounted.
+          trap '"$GITHUB_WORKSPACE/Tools/Engine/remove-test-root.sh" "$TMPDIR"' EXIT
           echo "::notice::Skipping the tests in hypervisor_tests modules in both variants. They need Hypervisor.framework access."
 
           echo "Testing release engine"
