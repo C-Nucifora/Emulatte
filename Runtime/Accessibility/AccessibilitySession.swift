@@ -139,7 +139,7 @@ public final class AccessibilitySession: ObservableObject {
     alert.messageText = "Share this Android instance’s text and controls with macOS?"
     alert.informativeText =
       Self.explanation
-      + " You can change this in Emulatte Settings under Android accessibility."
+      + " In Emulatte, open Android Runtime and look under Android accessibility to change this."
     alert.addButton(withTitle: "Don’t Allow").keyEquivalent = "\u{1b}"
     alert.addButton(withTitle: "Allow")
     prompt = alert

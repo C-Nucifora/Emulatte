@@ -248,12 +248,10 @@ func installMenus(name: String, library: LibraryDelegate? = nil) {
   app.addItem(
     withTitle: "About \(name)", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)),
     keyEquivalent: "")
-  if let library {
-    app.addItem(.separator())
-    app.addItem(
-      withTitle: "Settings…", action: #selector(LibraryDelegate.settings), keyEquivalent: ","
-    ).target = library
-  }
+  app.addItem(.separator())
+  app.addItem(
+    withTitle: "Settings…", action: #selector(LibraryDelegate.settings), keyEquivalent: ","
+  ).target = NSApp.delegate
   app.addItem(.separator())
   app.addItem(
     withTitle: "Hide \(name)", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
