@@ -142,7 +142,7 @@ final class A11yReader {
         AccessibilityNodeInfo root = ask(() -> windowInfo.getRoot(PREFETCH));
         Deque<Pending> pending = new ArrayDeque<>();
         if (root != null) {
-            if (!window.key.accepts(key(root), false, false, 0)) {
+            if (!window.key.accepts(key(root, root.getWindowId()), false, false, 0)) {
                 mCut = true;
                 return;
             }
@@ -152,14 +152,15 @@ final class A11yReader {
             Pending next = pending.pop();
             AccessibilityNodeInfo info = next.info();
             // An app can build a tree that contains itself.
-            if (!mSeen.add(key(info))) {
+            A11yNode.Key key = key(info, window.key.window());
+            if (!mSeen.add(key)) {
                 continue;
             }
             if (mSeen.size() > MAX_READ || next.depth() > MAX_READ_DEPTH) {
                 mCut = true;
                 continue;
             }
-            A11yNode node = copy(info);
+            A11yNode node = copy(info, key);
             next.parent().children.add(node);
             if (node.hidesChildren()) {
                 continue;
@@ -171,8 +172,7 @@ final class A11yReader {
                 AccessibilityNodeInfo child = ask(() -> info.getChild(index, PREFETCH));
                 if (child != null) {
                     boolean leashed = info.getChildId(index) == AccessibilityNodeInfo.LEASHED_NODE_ID;
-                    if (!node.key.accepts(key(child), leashed, child.getLeashedParent() != null,
-                            child.getLeashedParentNodeId())) {
+                    if (!accepts(node, info, child, leashed)) {
                         mCut = true;
                         continue;
                     }
@@ -180,6 +180,29 @@ final class A11yReader {
                 }
             }
         }
+    }
+
+    private static boolean accepts(A11yNode parent, AccessibilityNodeInfo info,
+            AccessibilityNodeInfo child, boolean leashed) {
+        int outer = parent.key.window();
+        if (!parent.key.accepts(key(child, outer), leashed, child.getLeashedParent() != null,
+                child.getLeashedParentNodeId())) {
+            return false;
+        }
+        int host = child.getWindowId();
+        if (!leashed) {
+            return host == info.getWindowId();
+        }
+        // A nested SurfaceView supplies its immediate host, or no host if accessibility
+        // started later. Android resolves the leash chain to the outer window by token.
+        if (host == outer) {
+            return true;
+        }
+        if (host != parent.key.realWindow() && host != child.getRealWindowId()) {
+            return false;
+        }
+        AccessibilityWindowInfo window = child.getWindow();
+        return window != null && window.getId() == outer;
     }
 
     /** Reads traversal hints and labels last. By then the views they name are in Android's cache. */
@@ -201,17 +224,23 @@ final class A11yReader {
     }
 
     private static A11yNode.Key related(A11yNode node, AccessibilityNodeInfo other) {
-        return other != null && other.getWindowId() == node.key.window()
-                && other.getRealWindowId() == node.key.realWindow() ? key(other) : null;
+        AccessibilityNodeInfo info = (AccessibilityNodeInfo) node.handle;
+        return other != null && other.getWindowId() == info.getWindowId()
+                && other.getRealWindowId() == node.key.realWindow()
+                ? key(other, node.key.window()) : null;
     }
 
-    static A11yNode.Key key(AccessibilityNodeInfo info) {
+    static A11yNode.Key key(AccessibilityNodeInfo info, int outer) {
         // Keep the verified host in the key even when a leashed view has its own window ID.
-        return new A11yNode.Key(info.getWindowId(), info.getRealWindowId(), info.getSourceNodeId());
+        return new A11yNode.Key(outer, info.getRealWindowId(), info.getSourceNodeId());
     }
 
     static A11yNode copy(AccessibilityNodeInfo info) {
-        A11yNode node = new A11yNode(key(info), info);
+        return copy(info, key(info, info.getWindowId()));
+    }
+
+    private static A11yNode copy(AccessibilityNodeInfo info, A11yNode.Key key) {
+        A11yNode node = new A11yNode(key, info);
         node.className = plain(info.getClassName());
         node.webRole = plain(info.getExtras().getCharSequence("AccessibilityNodeInfo.chromeRole"));
         node.roleDescription = plain(
