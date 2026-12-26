@@ -12,6 +12,7 @@ struct AppManagement {
     let id = UUID()
   }
 
+  var selectedID: String?
   var sheet: Selection?
   var supported = true
   var refreshOnResume = false
@@ -161,6 +162,44 @@ struct AndroidSettingsMenu: View {
 }
 
 extension LibraryDelegate {
+  private var selectedApp: GuestApp? {
+    guard let window = model.libraryWindow, window.isKeyWindow, window.attachedSheet == nil,
+      model.page == .apps, model.session.ready, model.appManagement.supported,
+      let id = model.appManagement.selectedID, !model.opening.contains(id)
+    else { return nil }
+    return model.session.library.first { $0.id == id }
+  }
+
+  func addAppCommands(to menu: NSMenu) {
+    for (title, action, key) in [
+      ("Get Info", #selector(getInfo), "i"),
+      ("Show in Android Settings", #selector(showAppSettings), ""),
+      ("Force Stop…", #selector(forceStopApp), ""),
+      ("Uninstall…", #selector(uninstallApp), ""),
+    ] {
+      menu.addItem(withTitle: title, action: action, keyEquivalent: key).target = self
+    }
+  }
+
+  var canManageApp: Bool { selectedApp != nil }
+  var canUninstallApp: Bool { selectedApp.map { $0.system != true } ?? false }
+
+  @objc func getInfo() {
+    if let app = selectedApp { model.present(.info, for: app) }
+  }
+
+  @objc func showAppSettings() {
+    if let app = selectedApp { model.showAndroidPage(.app(app.package)) }
+  }
+
+  @objc func forceStopApp() {
+    if let app = selectedApp { model.present(.forceStop, for: app) }
+  }
+
+  @objc func uninstallApp() {
+    if let app = selectedApp, app.system != true { model.present(.uninstall, for: app) }
+  }
+
   func androidSettingsMenu() -> NSMenuItem {
     let pages = NSMenu(title: "Android Settings")
     let item = NSMenuItem(title: pages.title, action: nil, keyEquivalent: "")

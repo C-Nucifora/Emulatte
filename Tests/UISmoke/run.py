@@ -259,6 +259,8 @@ def exercise(driver, output, home, stack, send_input):
     tool("menu", manager, "Open Library")
     edit = {"Undo", "Redo", "Find…", "Cut", "Copy", "Paste", "Select All"}
     wait("Library Edit menu", lambda: edit <= set(json.loads(tool("bar", manager, "Edit"))))
+    app_commands = {"Get Info", "Show in Android Settings", "Force Stop…", "Uninstall…"}
+    wait("Library app commands", lambda: app_commands <= set(json.loads(tool("bar", manager, "File"))))
     android = {"Start Android", "Stop Android", "Pause Android", "Android Settings",
                "Keep Android Ready", "Open at Login"}
     wait("Library Android menu", lambda: android <= set(json.loads(tool("bar", manager, "Android"))))
