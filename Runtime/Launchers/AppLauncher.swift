@@ -185,7 +185,9 @@ public enum AppLauncher {
   /// launcher has already gone, so its window placement can go with it. This
   /// takes duplicates in the folder too.
   ///
-  /// `isCurrent` is asked right before each move. False ends this with an error.
+  /// `isCurrent` is asked right before each move. False ends this with an error,
+  /// and so does a bundle that is still there afterwards. The caller then keeps
+  /// its claim on the launcher and tries again.
   public static func trash(
     owner: LauncherOwner, package: String, activity: String, in directory: URL,
     isCurrent: () -> Bool = { true }
@@ -193,7 +195,7 @@ public enum AppLauncher {
     let identity = try LauncherIdentity(owner: owner, package: package, activity: activity)
     if let folder = try LockedFolder(for: identity, in: directory, create: false) {
       defer { folder.unlock() }
-      try folder.removeLauncher(of: identity, trash: true, isCurrent: isCurrent)
+      try folder.trashLauncher(of: identity, isCurrent: isCurrent)
     }
     guard isCurrent() else { throw CancellationError() }
     return (identity.bundleIdentifier, identity.package + "/" + identity.activity)
@@ -548,20 +550,24 @@ private struct LockedFolder {
     return left?.contains { $0.hasSuffix(".app") } == false
   }
 
-  func removeLauncher(of identity: LauncherIdentity, trash: Bool = false, isCurrent: () -> Bool) throws {
+  /// Moves every bundle of this launcher to the Trash, duplicates too.
+  func trashLauncher(of identity: LauncherIdentity, isCurrent: () -> Bool) throws {
     let files = FileManager.default
-    let names = try files.contentsOfDirectory(atPath: url.path)
-    let owned = try names.filter { name in
-      let item = url.appending(path: name)
-      return try Self.isStaging(name) || name == ".DS_Store"
-        || (name.hasSuffix(".app") && LauncherBundle.owns(item, identity: identity))
-    }
-    if trash {
-      let items = owned.count == names.count ? [url] : owned.map { url.appending(path: $0) }
-      try FolderCleanup.trash(items, isCurrent: isCurrent) {
-        try files.trashItem(at: $0, resultingItemURL: nil)
-      }
-      return
+    try FolderCleanup.trash(
+      in: url, owns: { try owns($0, identity: identity) }, isCurrent: isCurrent,
+      move: { try files.trashItem(at: $0, resultingItemURL: nil) })
+  }
+
+  private func owns(_ item: URL, identity: LauncherIdentity) throws -> Bool {
+    let name = item.lastPathComponent
+    return try Self.isStaging(name)
+      || name.hasSuffix(".app") && LauncherBundle.owns(item, identity: identity)
+  }
+
+  func removeLauncher(of identity: LauncherIdentity, isCurrent: () -> Bool) throws {
+    let files = FileManager.default
+    let owned = try files.contentsOfDirectory(atPath: url.path).filter {
+      try $0 == ".DS_Store" || owns(url.appending(path: $0), identity: identity)
     }
     for name in owned {
       guard isCurrent() else { throw CancellationError() }
