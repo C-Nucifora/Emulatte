@@ -35,17 +35,33 @@ final class ControlsEditorModel {
   var recording: MacroRecording?
 
   var selection: String? {
-    didSet { if selection != oldValue { stopCapture() } }
+    didSet {
+      if selection != oldValue {
+        stopCapture()
+        endDrag()
+      }
+    }
   }
   private(set) var slot: ControlsEditorSlot?
   @ObservationIgnored private var dragOrigin: GameControls.Control?
   @ObservationIgnored private var monitor: Any?
+  private let snapping: ControlsSnapping
+  private(set) var guides: [ControlGuide] = []
+  private(set) var alignmentProblem: String?
+  @ObservationIgnored private var dismissGuide: Task<Void, Never>?
+  @ObservationIgnored var announceAlignment: @MainActor (String) -> Void = { message in
+    guard let window = NSApp.keyWindow else { return }
+    NSAccessibility.post(
+      element: window, notification: .announcementRequested,
+      userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+  }
 
   init(
     document: ProfileDocument, displaySize: CGSize, toggleKey: UInt16,
-    availability: PlacementAvailability,
+    availability: PlacementAvailability, snapping: ControlsSnapping = .shared,
     onSaved: @escaping @MainActor (ControlProfile, Bool) -> Void
   ) {
+    self.snapping = snapping
     self.availability = availability
     self.document = document
     canvas = ControlCanvas(displaySize: displaySize)
@@ -69,7 +85,7 @@ final class ControlsEditorModel {
     if displayed != pictureInPoints { pictureInPoints = displayed }
     let picture = ControlCanvas(displaySize: size)
     guard picture.aspect != aspect else { return }
-    if dragOrigin != nil { endDrag() }
+    endDrag()
     canvas = picture
   }
 
@@ -78,6 +94,7 @@ final class ControlsEditorModel {
   func update(_ control: GameControls.Control, merging key: String? = nil) {
     var next = draft
     guard let index = next.controls.firstIndex(where: { $0.id == control.id }) else { return }
+    if key != "drag" { clearGuides() }
     next.controls[index] = control
     document.history.change(to: next, merging: key)
   }
@@ -115,13 +132,14 @@ final class ControlsEditorModel {
   }
 
   func drag(
-    _ id: String, _ handle: GameControls.ControlHandle, by translation: CGSize, in picture: CGSize
+    _ id: String, _ handle: GameControls.ControlHandle, by translation: CGSize, in picture: CGSize,
+    option: Bool
   ) {
     if dragOrigin?.id != id {
       if window?.isKeyWindow == true { window?.makeFirstResponder(nil) }
+      endDrag()
       selection = id
       dragOrigin = draft.controls.first { $0.id == id }
-      document.history.endMerge()
     }
     // A click that wobbles must not move a control.
     guard let origin = dragOrigin, picture.width > 0, picture.height > 0,
@@ -129,22 +147,73 @@ final class ControlsEditorModel {
         $0.id == id
       }) != origin
     else { return }
-    let moved = ControlPlacement(size: picture, aspect: aspect).moving(origin, handle, by: translation)
-    update(moved, merging: "drag")
+    let result = ControlPlacement(size: picture, aspect: aspect).dragging(
+      origin, handle, by: translation, in: draft, snapping: snapping.enabled, option: option,
+      keeping: guides)
+    update(result.control, merging: "drag")
+    showMatches(result.guides)
   }
 
   func endDrag() {
+    clearGuides()
     dragOrigin = nil
     document.history.endMerge()
   }
 
+  func align(_ guide: ControlGuide) {
+    guard let moving = selected, let other = draft.controls.first(where: { $0.id == guide.reference }),
+      moving.id != other.id, moving.alignmentCenter(aspect: aspect) != nil,
+      other.alignmentCenter(aspect: aspect) != nil
+    else { return }
+    stopCapture()
+    endDrag()
+    if let result = moving.aligned(guide.axis, with: other, aspect: aspect) {
+      update(result)
+      showMatches([guide])
+    } else {
+      let name = ControlsEditorNames.handle(.body, of: moving)
+      let message = guide.axis == .row
+        ? "\(name) can’t fit on this row" : "\(name) can’t fit on this column"
+      alignmentProblem = message
+      announceAlignment(message)
+    }
+    let duration: Duration = alignmentProblem == nil ? .milliseconds(1200) : .seconds(3)
+    dismissGuide = Task { [weak self] in
+      try? await Task.sleep(for: duration)
+      if !Task.isCancelled { self?.clearGuides() }
+    }
+  }
+
+  private func showMatches(_ matches: [ControlGuide]) {
+    guard matches != guides, let selected else { return }
+    let entered = matches.filter { !guides.contains($0) }
+    guides = matches
+    let name = ControlsEditorNames.handle(.body, of: selected)
+    let messages = entered.compactMap { guide -> String? in
+      guard let other = draft.controls.first(where: { $0.id == guide.reference }) else { return nil }
+      let reference = ControlsEditorNames.handle(.body, of: other)
+      return guide.axis == .row
+        ? "\(name), same row as \(reference)" : "\(name), same column as \(reference)"
+    }
+    if !messages.isEmpty { announceAlignment(messages.joined(separator: ". ")) }
+  }
+
+  private func clearGuides() {
+    dismissGuide?.cancel()
+    dismissGuide = nil
+    guides = []
+    alignmentProblem = nil
+  }
+
   func undo() {
+    endDrag()
     stopCapture()
     document.history.undo()
     dropStaleSelection()
   }
 
   func redo() {
+    endDrag()
     stopCapture()
     document.history.redo()
     dropStaleSelection()

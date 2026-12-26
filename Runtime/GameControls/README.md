@@ -12,6 +12,7 @@ This library turns keyboard, mouse, trackpad and controller input into touch con
 | `ControlPresets` | `ControlPresets.swift` | Five starting layouts plus Tilt Steering on engines with motion support |
 | `ControlsSession` | `ControlsSession.swift` | What one display window owns |
 | `ProfileHistory` and editing helpers | `ProfileEditing.swift` | Undo, dragging and warnings for the editor |
+| `ControlPlacement` and `ControlFit` | `ControlPlacement.swift`, `ControlFit.swift`, `ControlAlignment.swift` | Visible positions, dragging and center alignment in the editor and live game |
 | `ControlsEvents` | `macOS/Player/ControlsEvents.swift` | `NSEvent` in, cursor capture, ticks |
 | `ControlsEditorWindow` | `macOS/Player/ControlsEditor*.swift` | The editor |
 | `WindowControls` | `macOS/Player/WindowControls.swift` | Joins the pieces above to one window |

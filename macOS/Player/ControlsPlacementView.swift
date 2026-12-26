@@ -8,7 +8,7 @@ import SwiftUI
 /// rectangle occupied by its picture, in the content view's coordinates.
 @MainActor
 final class ControlsPlacementView: NSView, NSMenuItemValidation {
-  private let model: ControlsEditorModel
+  let model: ControlsEditorModel
   private let canvas: NSHostingView<ControlsEditorCanvas>
   private let done = NSButton(title: "Done", target: nil, action: nil)
   private let moveBar = NSButton(title: "", target: nil, action: nil)
@@ -134,7 +134,7 @@ final class ControlsPlacementView: NSView, NSMenuItemValidation {
     model.drag(
       drag.target.id, drag.target.handle,
       by: CGSize(width: point.x - drag.origin.x, height: point.y - drag.origin.y),
-      in: canvas.frame.size)
+      in: canvas.frame.size, option: event.modifierFlags.contains(.option))
   }
 
   override func mouseUp(with event: NSEvent) { endDrag() }
