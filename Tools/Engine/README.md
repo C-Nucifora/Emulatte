@@ -840,7 +840,9 @@ This is not a way to erase data safely.
 
 In an earlier Android run on one Mac, the engine punched about 522 MiB with the flag on. The allocation for `userdata.img` went from 701 to 184 MiB, and the files that were checked were intact.
 
-The disk test on 26 December 2026 failed at the baseline. The file system checker hit an assertion on a quota file. The test gave no measurement of space returned to the Mac. Nobody has cut the power, run it for long or checked the file system after a successful test. The flag stays off by default until that is done.
+The baseline check on 26 December 2026 was invalid. It checked a mounted file system and hit an assertion on a quota file.
+
+The revised check passed twice on an M3 Pro with 36 GB of memory and macOS 27.0.1, in 9.4 and 8.1 seconds. Each test shut Android down cleanly and booted it cold. The unmount checkpoint showed "No error was reported" and the stored files had matching hashes. This confirms clean unmounts and that the checked files survived. It doesn't establish full file system consistency or measure how much disk space the Mac got back. Power loss and long runs remain untested. The flag stays off by default.
 
 The engine's tests punch real holes on APFS. They compare random requests with a model, also on a clone. They kill the process at random moments and check that every request that had its answer is there, flushed or not. That shows what a crash of the engine leaves behind. macOS keeps it in memory, so it doesn't show that a flush reaches the drive or what a power cut leaves. The tests need `TMPDIR` on APFS and fail elsewhere. One mounts a small exFAT disk image and gives each `hdiutil` call at most 60 seconds.
 
