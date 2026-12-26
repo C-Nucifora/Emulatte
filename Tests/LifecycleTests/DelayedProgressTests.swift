@@ -42,13 +42,22 @@ struct DelayedProgressTests {
 
   @Test func quickWorkShowsNothing() async throws {
     let sheet = Sheet()
-    let value = try await DelayedProgress.run(
-      delay: .seconds(1000), { 7 },
-      canShow: {
-        Issue.record("The work had ended")
-        return false
-      }, show: { sheet.show() }, hide: { sheet.hide() })
-    #expect(value == 7 && sheet.events.isEmpty)
+    let delay = HeldDelay()
+    defer { delay.wake() }
+    let running = DelayedProgress.$pause.withValue(delay.pass) {
+      Task {
+        try await DelayedProgress.run(
+          { 7 },
+          canShow: {
+            Issue.record("The work had ended")
+            return false
+          }, show: { sheet.show() }, hide: { sheet.hide() })
+      }
+    }
+    defer { running.cancel() }
+    // The end of the work has to end the delay, because nothing else does.
+    #expect(try await outcome(of: running, release: delay.wake) == 7)
+    #expect(sheet.events.isEmpty)
   }
 
   /// A disk that answers just after the progress appeared.
@@ -117,11 +126,15 @@ struct DelayedProgressTests {
           if fails { throw Failed() }
         }, show: { sheet.show() }, hide: { sheet.hide() })
     }
+    defer {
+      running.cancel()
+      work.finish()
+    }
     try await waitUntil { sheet.events == ["show"] }
     work.finish()
     try await waitUntil { ended.withLock { $0 } }
     control.end(.cancelled)
-    #expect(try await outcome(of: running) == nil)
+    #expect(try await outcome(of: running, release: work.finish) == nil)
     // It closed itself.
     #expect(sheet.events == ["show"])
   }
@@ -146,7 +159,11 @@ struct DelayedProgressTests {
           return false
         }, show: { sheet.show() }, hide: { sheet.hide() })
     }
-    #expect(try await outcome(of: running) == nil)
+    defer {
+      running.cancel()
+      work.finish()
+    }
+    #expect(try await outcome(of: running, release: work.finish) == nil)
     #expect(control.reason == .blocked && asked == 1 && sheet.events.isEmpty)
     // Nobody waits for the work, but it hears that it can stop.
     try await waitUntil { ended.withLock { $0 } }
@@ -180,13 +197,20 @@ struct DelayedProgressTests {
   /// The same with the order fixed: the work has ended, and then comes the reason.
   @Test func aReasonThatComesWithTheResultCounts() async throws {
     let control = DelayedProgress.Control()
-    let value = try await DelayedProgress.run(
-      delay: .seconds(1000), until: control,
-      {
-        await control.end(.blocked)
-        return 7
-      }, show: {}, hide: {})
-    #expect(value == nil)
+    let delay = HeldDelay()
+    defer { delay.wake() }
+    let running = DelayedProgress.$pause.withValue(delay.pass) {
+      Task {
+        try await DelayedProgress.run(
+          until: control,
+          {
+            await control.end(.blocked)
+            return 7
+          }, show: {}, hide: {})
+      }
+    }
+    defer { running.cancel() }
+    #expect(try await outcome(of: running, release: delay.wake) == nil)
     // It is for the whole removal, so the next step doesn't begin.
     let next = try await DelayedProgress.run(
       until: control, { Issue.record("The next step began") }, show: {}, hide: {})
@@ -198,24 +222,29 @@ struct DelayedProgressTests {
   func closingTheWindowEndsWorkThatIsStuck(isShown: Bool) async throws {
     let sheet = Sheet()
     let control = DelayedProgress.Control()
+    let delay = HeldDelay()
+    if isShown { delay.wake() }
+    defer { delay.wake() }
     let hasBegun = Mutex(false)
     // Like a disk, it doesn't hear that it was cancelled.
     let stuck = Mutex<CheckedContinuation<Void, Never>?>(nil)
     defer { stuck.withLock { $0 }?.resume() }
-    let running = Task {
-      try await DelayedProgress.run(
-        delay: isShown ? .milliseconds(1) : .seconds(1000), minimum: .seconds(1000),
-        until: control,
-        {
-          await withCheckedContinuation { continuation in
-            stuck.withLock { $0 = continuation }
-            hasBegun.withLock { $0 = true }
-          }
-        }, show: { sheet.show() }, hide: { sheet.hide() })
+    let running = DelayedProgress.$pause.withValue(delay.pass) {
+      Task {
+        try await DelayedProgress.run(
+          minimum: .seconds(1000), until: control,
+          {
+            await withCheckedContinuation { continuation in
+              stuck.withLock { $0 = continuation }
+              hasBegun.withLock { $0 = true }
+            }
+          }, show: { sheet.show() }, hide: { sheet.hide() })
+      }
     }
+    defer { running.cancel() }
     try await waitUntil { hasBegun.withLock { $0 } && !sheet.events.isEmpty == isShown }
     control.end(.closed)
-    #expect(try await outcome(of: running) == nil)
+    #expect(try await outcome(of: running, release: delay.wake) == nil)
     // The sheet must not be there when the window opens again.
     #expect(sheet.events == (isShown ? ["show", "hide"] : []))
   }
