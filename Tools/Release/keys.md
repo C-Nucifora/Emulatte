@@ -10,9 +10,10 @@ Allow extra time for Apple enrolment, key generation, builds and the rehearsal.
 4. Request Developer ID Application from Apple and export the identity with a password.
 5. When adding Sparkle, make its update key and save the public value.
 6. Back up all private keys offline and test that you can restore them.
-7. Give the Linux signer the Android folder and download key over encrypted storage.
+7. Give the Linux signer the Android folder and download key on encrypted storage. Bring the passphrase separately.
 8. Record the Android digest, manifest URL and every download key digest. Check them when packaging.
-9. Verify the published copy with both minimums and the AVB key, check the app, remove stray copies and eject the volumes.
+9. Check the app on the mounted disk image, remove stray copies and eject the private volumes.
+10. From another machine, fetch and verify the published download with the recorded keys and both minimums.
 
 A private key lets you sign. Anyone with its public half can check the signature. Keep each private key for as long as anyone depends on it. Making another one cannot recover a lost key.
 
@@ -36,7 +37,9 @@ pass=/Volumes/EmulattePass/download-pass
 )
 ```
 
-Save that one line in your password manager using its secure import or paste feature. Never type it into a shell command. Keep it separate from the key and its backup. Use the file for key generation and signing. The generator requires at least 20 characters and Unix line endings. It encrypts the key in memory with AES-256-CBC and 600,000 PBKDF2 iterations before writing it.
+Save that one line in your password manager using its secure import or paste feature. Never type it into a shell command. Keep it separate from the key and its backup. Use the file for key generation and signing. Use one UTF-8 line without a byte order mark, with at least 20 characters and at most 1,022 bytes. A final Unix newline is optional. This leaves room for the newline and a terminator in OpenSSL's 1,024-byte input buffer. A longer line can be truncated, so the saved text may fail to unlock the key.
+
+The generator encrypts the key in memory with AES-256-CBC and 600,000 PBKDF2 iterations. It reads the file back and removes it if it cannot confirm the iteration count.
 
 ```sh
 umask 077
@@ -66,7 +69,15 @@ Pass the recorded URL as `--expected-manifest-url` and each digest as `--public-
 
 Run [release.py](../../Android/Image/release/README.md#build) and [build and verify the download](image-package.md#make-and-check-one) on your own x86-64 Linux signer. Give it a private copy on encrypted storage that preserves Unix permissions. Keep the Android folder at 0700 and files at 0600.
 
+After transferring the keys, unmount their transport volume. Bring the EmulattePass volume to the Linux signer separately. Mount it privately, set `pass` to the mounted path of `download-pass` and pass `--passphrase-file "$pass"` to `image-package.py build`. Unmount it as soon as signing finishes. Never copy the passphrase into the key folder, command line or environment.
+
 Bring back the public `player-*.avbpubkey`, `manifest.json` and `manifest.json.sig` on separate media. Use your own copy of `image-key.pub.pem`. Record the SHA-256 printed by the signer separately. On the Mac, compare it with `python3 Tools/Release/avb-key.py /path/to/player-BUILD.avbpubkey` using the file you brought back. Pass that file to `package.sh --avb-key`. The app carries it in `Contents/Resources/Emulatte.avbpubkey`. Pass the recorded digest to `verify.sh --avb-digest`.
+
+### Check the published download
+
+Local checks pass if the record and the app contain the same wrong address or keys. Take the address from the independently maintained publishing plan and the digests from key creation. Never make the record from build output.
+
+As the last step, use another machine to fetch the published `manifest.json` from the recorded URL, its adjacent `.sig` file and the referenced `chunks/` files. Preserve the directory layout. Compare the trusted public keys with the independent record and run [the download verifier](image-package.md#make-and-check-one) on that copy with `--public-key` for each trusted key, `--avb-key`, `--app-version`, `--minimum-sequence` and `--minimum-rollback-index` for the release.
 
 ### Apple
 
