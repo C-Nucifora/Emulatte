@@ -137,8 +137,8 @@ macOS supplies them.
 * Each launcher has **Android > Back** and **View > Show Frame Rates**.
   The simulator sends unredacted panel frames. The File menu omits
   Save Screenshot, Copy Screenshot, Start Recording and the old explanation.
-* Each launcher's Game menu has Edit Game Controls…, Enable Game Controls and
-  Shake. The simulator does not list `motion`, and no `motion` command reaches it.
+* Each launcher's Game menu has Edit Game Controls…, Place Game Controls…,
+  Enable Game Controls and Shake. The simulator does not list `motion`, and no `motion` command reaches it.
   With input enabled, only the first Plum launch has a test profile. The
   driver removes it on close. Neither launcher creates a profile, and the run
   ends without a `Controls` folder in Application Support.
@@ -316,6 +316,10 @@ from one trace, including input on the wrong display.
   notch moves a finger vertically and lifts it.
 * S, Shift D and F reach the keyboard in order. Switching to Lime releases
   two held keys before the driver sends either key up. Plum needs a new click.
+* **Game > Place Game Controls…** puts Plum's controls over its picture.
+  Clicks, scrolling, a mapped key and an unbound key stay on the Mac.
+  Tab and Right Arrow edit the draft. Cmd-Z undoes the move. Escape ends
+  placement and Plum needs another click before its mapping works again.
 * A now taps the profile target. With an editor open, the same key types.
   The simulator identifies the live text connection and display for each editor change.
   The driver puts a `q` in the event for A. The password editor enables secure
