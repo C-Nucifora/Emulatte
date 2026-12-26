@@ -219,6 +219,8 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     case overtaken(Reply)
   }
 
+  @MainActor private final class News { var reply: Reply? }
+
   /// Another launcher can bring this instance up, or the Android in the question
   /// can stop or restart. So keep asking the manager meanwhile, without consent
   /// to stop anything, and close the question once it is out of date.
@@ -230,7 +232,7 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     isAsking = true
     defer { isAsking = false }
     dismissWaiting()
-    var news: Reply?
+    let news = News()
     let watch = Task {
       let reply = try? await wake(
         RuntimeManager.WakeRequest(session: nil),
@@ -243,21 +245,21 @@ final class LauncherDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
           }
         })
       guard let reply, !Task.isCancelled else { return }
-      news = reply
+      news.reply = reply
       Self.close(alert)
     }
     let agreed = await withCheckedContinuation { continuation in
       RunLoop.main.perform {
         MainActor.assumeIsolated {
           // The news can come before the question.
-          continuation.resume(returning: news == nil && Self.run(alert))
+          continuation.resume(returning: news.reply == nil && Self.run(alert))
         }
       }
     }
     watch.cancel()
     // It uses the same notifications as the next request.
     await watch.value
-    if let news { return .overtaken(news) }
+    if let reply = news.reply { return .overtaken(reply) }
     return agreed ? .agreed : .declined
   }
 
