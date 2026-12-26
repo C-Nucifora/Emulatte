@@ -37,15 +37,12 @@ struct ControlsEditorView: View {
       }
       .fixedSize()
       Button(action: model.deleteSelected) { Label("Delete", systemImage: "trash") }
-        .keyboardShortcut(.delete, modifiers: .command)
         .disabled(model.selection == nil)
         .help("Delete the selected control (⌘⌫)")
       Button(action: model.undo) { Label("Undo", systemImage: "arrow.uturn.backward") }
-        .keyboardShortcut("z", modifiers: .command)
         .disabled(!model.document.history.canUndo)
         .help("Undo (⌘Z)")
       Button(action: model.redo) { Label("Redo", systemImage: "arrow.uturn.forward") }
-        .keyboardShortcut("z", modifiers: [.command, .shift])
         .disabled(!model.document.history.canRedo)
         .help("Redo (⇧⌘Z)")
       Spacer()
@@ -61,7 +58,6 @@ struct ControlsEditorView: View {
       Button("Revert", action: model.revert)
         .disabled(!model.document.hasUnsavedChanges)
       Button("Save") { model.save() }
-        .keyboardShortcut("s", modifiers: .command)
         .buttonStyle(.borderedProminent)
         .disabled(!model.document.canSave)
     }

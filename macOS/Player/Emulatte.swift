@@ -296,19 +296,26 @@ func installMenus(name: String, library: LibraryDelegate? = nil) {
     ).target = NSApp.delegate
     file.addItem(.separator())
     file.delegate = NSApp.delegate as? LauncherDelegate
+    file.addItem(
+      withTitle: "Save", action: #selector(ControlsEditorWindow.saveDocument(_:)), keyEquivalent: "s")
   }
   file.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
   let edit = addMenu("Edit")
-  for (title, action) in [("Undo", "undo:"), ("Redo", "redo:")] {
-    let item = edit.addItem(withTitle: title, action: Selector(action), keyEquivalent: "z")
-    if action == "redo:" { item.keyEquivalentModifierMask = [.command, .shift] }
-  }
+  edit.addItem(
+    withTitle: "Undo", action: #selector(ControlsEditorWindow.undo(_:)), keyEquivalent: "z")
+  edit.addItem(
+    withTitle: "Redo", action: #selector(ControlsEditorWindow.redo(_:)), keyEquivalent: "z"
+  ).keyEquivalentModifierMask = [.command, .shift]
   edit.addItem(.separator())
   for (title, action, key) in [
     ("Cut", "cut:", "x"), ("Copy", "copy:", "c"), ("Paste", "paste:", "v"),
     ("Select All", "selectAll:", "a"),
   ] {
     edit.addItem(withTitle: title, action: Selector(action), keyEquivalent: key)
+  }
+  if library == nil {
+    edit.addItem(
+      withTitle: "Delete", action: #selector(ControlsEditorWindow.delete(_:)), keyEquivalent: "\u{8}")
   }
   edit.addItem(.separator())
   if let library {
