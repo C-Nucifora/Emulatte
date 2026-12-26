@@ -110,7 +110,13 @@ An image set says in `init_boot.img` how it behaves, such as `behaviour=refuse`.
   ends without a `Controls` folder in Application Support.
 * Making Plum 96 points wider and 80 points shorter sends exactly one new
   display mode. Its size change matches the window at the screen scale.
-  The simulator gives the resized display a new Android ID and no app.
+  The input walk holds Shift across a new frame ring on the same Android
+  display, releases it and types S without clicking again. The Mac expects
+  a normal mode change to keep the display ID. The [guest composer](../../Android/Image/README.md)
+  resizes an attached display in place, but this walk cannot prove that a
+  particular Android build keeps the ID. If Android replaces it, the Mac
+  releases held keys and drops typing focus to protect the new target.
+  The simulator then replaces the display with a new ID and no app.
   On the hosted Mac, the driver selects File > Reopen App in the running
   launcher. Plum launches once on that ID and port. It keeps its display
   lease, PID, single window and resized dimensions. After Plum quits,

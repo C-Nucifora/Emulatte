@@ -719,6 +719,7 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
             "/usr/bin/log", "show", "--start", close_start, "--style", "compact", "--predicate",
             f'processIdentifier == {pid} AND subsystem == "org.local.emulatte" AND category == "InputWait"'
         ], check=False)
+    prior = wait("Plum text session before resize", text_connection)
     start = len(events())
 
     def keys():
@@ -727,7 +728,9 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     post("press", 56)
     try:
         wait("Shift is held before resizing", lambda: keys() == ["key 42 1"])
-        guest.call("test.resize")
+        guest.call("test.resize", sameDisplay=True)
+        if text_connection() != prior:
+            raise RuntimeError("Resize replaced the display or text connection")
         held = obs.observe(wait, "Plum explains why input is waiting", lambda: texts("Plum"),
                            lambda labels: message in labels, before=before)
         guest.call("test.present", port=port)
@@ -738,7 +741,7 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
     finally:
         acknowledged("release-ack", 56)
     wait("Shift released after presentation", lambda: keys() == ["key 42 1", "key 42 0"])
-    # The new display can still have the port's text session or take raw keys.
+    # Android can accept S as either a text commit or a raw key.
     typed = len(events())
     obs.delivered_tap(driver, pid, 1)
 
@@ -748,3 +751,14 @@ def exercise_input(tool, wait, events, texts, running, guest, launch, window, wi
         return (keys()[2:], commits) in [([], ["s"]), (["key 31 1", "key 31 0"], [])]
 
     wait("Typed S after resize without clicking again", received_s)
+
+    # Now replace the Android target. The new display needs a fresh text
+    # connection, and Reopen App must use its new logical ID.
+    guest.call("test.replace", port=port)
+
+    def replaced():
+        state = guest.call("test.text-session", port=port)
+        return (state["display"] != launch["id"] and state["connection"] not in (None, prior)
+                and state)
+
+    wait("Plum attached to the replacement display", replaced)
