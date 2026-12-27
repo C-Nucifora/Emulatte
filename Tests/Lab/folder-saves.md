@@ -5,9 +5,10 @@ saves, closes and opens a file again must not be told that the file is busy. Hos
 tests use stand-ins for Android and the Mac. Only a real guest shows the order in
 which Android passes on closed files.
 
-On 27 December 2026 all six checks passed on a development instance and no original was
-damaged. Half of the 100 reopens took 18 ms or less and the longest took 37 ms. The first
-two checks have changed since then and **nobody has run them in their present form**.
+On 27 December 2026 all six checks passed twice on a development instance, the second time
+in their present form, and no original was damaged. In that run half of the 100 reopens
+took 41 ms or less and the longest took 78 ms. A held file refused an open after 2,010 ms
+and the same app's next open after 12 ms.
 
 Allow 30 minutes. You need a Mac with a development instance, Xcode, `adb` and `gh`.
 Use a disposable instance and erase it afterwards.
@@ -166,7 +167,8 @@ pass. If a check says that a file `was used before`, make the files again.
 ## Prove that the first check needs the wait
 
 `PASS reopen` proves the wait only if an open does overtake a close. The order comes from
-Android's sources, and nobody has seen it on a real guest. To see it, use the guest service
+Android's sources. On 27 December 2026 the older service failed this check in its first
+round on a real guest. To see it again, use the guest service
 that the Android guest workflow built from `89e070b9`, before the wait. Run
 52032395088 keeps its APKs until 27 March 2027. Both services have version code 1, so
 Android takes the older one as a reinstall.
@@ -180,7 +182,10 @@ Android takes the older one as a reinstall.
    adb -s "$SERIAL" install -r --allow-persistent "$LAB/before/EmulatteGuestService-lab.apk"
    ```
 
-2. Stop Android in the Mac app and start it again, connect `adb` again and unlock Android.
+2. Stop Android in the Mac app and start it again. With a PIN set, Android does not reach
+   Running until it is unlocked, and `adb` cannot connect before that. Choose
+   **Android > Show Android System**, swipe up and enter the PIN. When the library shows
+   Running, connect `adb` again.
 3. Make the files again as in step 6 of the set-up. Share the folder, open the checks and
    choose the folder again, as in steps 7 and 8.
 4. Click **Reopen under load**. It must say `FAIL reopen` with `refused after`. If it
