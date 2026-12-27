@@ -236,17 +236,22 @@ public final class DisplayLease: Sendable {
     return namesLauncher(fd, of: session) ? nil : lease
   }
 
-  /// The turn to change any display, or nil if somebody has it. It ends with the
-  /// value, or with the process.
-  static func turn(support: URL = PlayerPaths.support) -> DisplayLease? {
+  /// The turn to change any display. It ends with the value, or with the process.
+  /// Whoever gets it writes a new ID, so that those who wait see the queue move.
+  static func turn(support: URL = PlayerPaths.support) -> PanelChanges.Entry {
     let path = PlayerData.displayChanges(in: support).path
     let fd = LockFile.open(path, O_CREAT | O_RDWR | O_NOFOLLOW, 0o600)
-    guard fd >= 0 else { return nil }
+    guard fd >= 0 else { return .taken(holder: "") }
     guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
-      close(fd)
-      return nil
+      defer { close(fd) }
+      var bytes = [UInt8](repeating: 0, count: 36)
+      let count = bytes.withUnsafeMutableBytes { pread(fd, $0.baseAddress, $0.count, 0) }
+      return .taken(holder: String(decoding: bytes.prefix(max(count, 0)), as: UTF8.self))
     }
-    return DisplayLease(index: -1, descriptor: fd)
+    // Always the same length, so this never leaves a mix that is shorter or longer.
+    let id = Array(UUID().uuidString.utf8)
+    _ = id.withUnsafeBytes { pwrite(fd, $0.baseAddress, $0.count, 0) }
+    return .turn(DisplayLease(index: -1, descriptor: fd))
   }
 
   private init(index: Int, descriptor: Int32) {

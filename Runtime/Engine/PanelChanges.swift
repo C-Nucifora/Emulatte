@@ -19,24 +19,31 @@ public struct PanelChanges: Sendable {
   /// Longer waits don't help, because Android may have dropped the event. The lab
   /// lost nothing with a second between changes.
   public static let settles = Duration.seconds(1)
-  /// How long to wait for others. One can hang while it has its turn, and then
-  /// losing an event, which can be repaired, is better than waiting for ever.
+  /// How long to wait for the same holder. A queue can be long, but one that hangs
+  /// must not stop all others. Losing an event, which can be repaired, is better then.
   public static let turn = Duration.seconds(5)
   static let interval = Duration.milliseconds(50)
 
+  /// What came of asking for the turn. `holder` changes with every turn, so it shows
+  /// whether the queue moves.
+  public enum Entry: Sendable {
+    case turn(any AnyObject & Sendable)
+    case taken(holder: String)
+  }
+
   private let listed: @Sendable () async throws -> [Int: Size]
   private let send: @Sendable (EngineCommand) async throws -> Void
-  private let enter: @Sendable () -> (any AnyObject & Sendable)?
+  private let enter: @Sendable () -> Entry
   private let pause: @Sendable (Duration) async throws -> Void
   private let now: @Sendable () -> Duration
 
   /// `listed` is what Android has, and `send` returns once the engine has answered.
-  /// `enter` takes the turn, or returns nil if somebody has it. The turn ends with
-  /// the value, also when its process ends.
+  /// `enter` takes the turn or says who has it. The turn ends with the value, also
+  /// when its process ends.
   public init(
     listed: @escaping @Sendable () async throws -> [Int: Size],
     send: @escaping @Sendable (EngineCommand) async throws -> Void,
-    enter: @escaping @Sendable () -> (any AnyObject & Sendable)?
+    enter: @escaping @Sendable () -> Entry
   ) {
     let start = SuspendingClock.now
     self.init(
@@ -47,7 +54,7 @@ public struct PanelChanges: Sendable {
   init(
     listed: @escaping @Sendable () async throws -> [Int: Size],
     send: @escaping @Sendable (EngineCommand) async throws -> Void,
-    enter: @escaping @Sendable () -> (any AnyObject & Sendable)?,
+    enter: @escaping @Sendable () -> Entry,
     pause: @escaping @Sendable (Duration) async throws -> Void,
     now: @escaping @Sendable () -> Duration
   ) {
@@ -115,12 +122,18 @@ public struct PanelChanges: Sendable {
     _ = try? await settle(orSilent: true) { $0[port] == nil }
   }
 
-  /// Nil if the others took too long. Then go ahead without it.
+  /// Nil if one holder took too long. Then go ahead without it.
   private func waitForTurn() async throws -> (any AnyObject & Sendable)? {
-    let end = now() + Self.turn
+    var end = now() + Self.turn
+    var last: String?
     while true {
       try Task.checkCancellation()
-      if let turn = enter() { return turn }
+      switch enter() {
+      case .turn(let turn): return turn
+      case .taken(let holder):
+        if holder != last { end = now() + Self.turn }
+        last = holder
+      }
       guard now() < end else { return nil }
       try await pause(Self.interval)
     }

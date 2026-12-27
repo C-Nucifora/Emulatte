@@ -408,7 +408,10 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
           if display == nil, devices.contains(where: { $0.port == index && $0.id > 0 }) {
             throw PlayerError("Android reported an ambiguous display assignment.")
           }
+          // Nothing in here goes on to the repair below, which is only for a display
+          // that Android doesn't list.
           if let display {
+            self?.displayMissing = false
             guard self?.paused == false else { continue }
             if initial != nil, display.supportsChanges, let density = self?.density,
               display.density != density
@@ -434,7 +437,6 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
             }
             try Task.checkCancellation()
             self?.waitingForUnlock = false
-            self?.displayMissing = false
             self?.launched = true
             NotificationRelay.windowReady(port: index)
             // A watch can already have reported a newer id during launch.
@@ -953,19 +955,25 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     Task { [self] in
       // Closing a dead control connection releases pending calls. Leave the
       // lease marked for the manager if the display-off reply never arrived.
-      let deadline = Task { [control] in
-        do { try await Task.sleep(for: .seconds(10)) } catch { return }
-        control.close()
-      }
       // Keep the lock until the engine has processed the final input and off.
+      var deadline: Task<Void, Never>?
       do {
         if requestedDisplay {
           let changes = PanelChanges(guest: GuestClient(runtime: runtime)) { [control] in
             try await control.perform($0)
           }
-          try await changes.unplug(index) { [weak self] in await self?.releaseDisplay() }
+          let unplugging = Task {
+            try await changes.unplug(index) { [weak self] in await self?.releaseDisplay() }
+          }
+          deadline = Task { [control] in
+            do { try await Task.sleep(for: .seconds(10)) } catch { return }
+            control.close()
+            // It can still be waiting for its turn. The manager has time for that.
+            unplugging.cancel()
+          }
+          try await unplugging.value
         } else {
-          try? await control.perform(.touch(display: index, contacts: []))
+          try? await control.perform(.touch(display: index, contacts: []), timeout: .seconds(10))
           releaseDisplay()
         }
       } catch {
@@ -973,7 +981,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
       }
       control.close()
       lease = nil
-      deadline.cancel()
+      deadline?.cancel()
       await savePlacement?.value
       await saveDraft?.value
       onClose?()
