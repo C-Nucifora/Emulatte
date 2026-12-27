@@ -20,14 +20,52 @@ public struct InstanceSelection: Codable, Equatable, Sendable {
   public var folder: URL { InstanceStore(support: PlayerPaths.support).directory(id) }
 }
 
+/// Keep the directory open while a question is on screen. A restored folder
+/// can have the same path, UUID and record, but it can't reuse this inode.
+package final class InstanceFolder: Sendable {
+  private let url: URL
+  private let descriptor: Int32
+  private static let changed = PlayerError(
+    "Emulatte couldn’t confirm this is the same Android folder. Click Show in Finder to check it before trying again.")
+
+  init(_ folder: URL, allowMissing: Bool = false) throws {
+    let fd = open(folder.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+    guard fd >= 0 || (allowMissing && errno == ENOENT) else { throw Self.changed }
+    url = folder
+    descriptor = fd
+  }
+
+  deinit { if descriptor >= 0 { close(descriptor) } }
+
+  fileprivate func stillPresent() throws -> Bool {
+    var held = stat(), current = stat()
+    guard lstat(url.path, &current) == 0 else {
+      if errno == ENOENT { return false }
+      throw Self.changed
+    }
+    guard descriptor >= 0, fstat(descriptor, &held) == 0, current.st_mode & S_IFMT == S_IFDIR,
+      current.st_dev == held.st_dev, current.st_ino == held.st_ino
+    else { throw Self.changed }
+    return true
+  }
+
+  package func check(_ folder: URL) throws {
+    guard url.path == folder.path, try stillPresent() else { throw Self.changed }
+  }
+}
+
 /// The app owns this lock. Only the engine takes vm.lock on macOS.
 final class InstanceLock: Sendable {
   static let fileName = "Instance.lock"
+  let directory: InstanceFolder
   private let descriptor: Int32
   private let held = Mutex(true)
 
-  init(folder: URL) throws {
+  init(folder: URL, checking expected: InstanceFolder? = nil) throws {
+    // Opening the lock can create a file. Check before that and again under lock.
+    try expected?.check(folder)
     try InstanceStore.checkFolder(folder)
+    directory = try expected ?? InstanceFolder(folder)
     let path = folder.appending(path: Self.fileName).path
     let failed = PlayerError(
       "Emulatte couldn't lock this Android instance. Show its folder in the Finder and check its permissions.")
@@ -53,6 +91,7 @@ final class InstanceLock: Sendable {
         "This Android instance is in use. Stop Android or wait for the update to finish, then try again.")
     }
     descriptor = fd
+    try directory.check(folder)
   }
 
   /// Cancelled connection tasks can keep a copy of a plan after the engine
@@ -436,26 +475,9 @@ public struct InstanceStore: Sendable {
     guard UUID(uuidString: name) != nil, isEntry(folder) else {
       throw PlayerError("\(name) is not an Android instance.")
     }
-    // Keep the directory open so its inode can't be reused while the question
-    // is on screen. Don't hold either lock while asking.
-    let changed = PlayerError(
-      "Emulatte couldn’t confirm this is the same Android folder. Click Show in Finder to check it before trying again.")
-    let fd = open(folder.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-    guard fd >= 0 || errno == ENOENT else { throw changed }
-    defer { if fd >= 0 { close(fd) } }
+    // Don't hold either lock while asking.
+    let directory = try InstanceFolder(folder, allowMissing: true)
     guard try confirm() else { throw CancellationError() }
-
-    func stillPresent() throws -> Bool {
-      var held = stat(), current = stat()
-      guard lstat(folder.path, &current) == 0 else {
-        if errno == ENOENT { return false }
-        throw changed
-      }
-      guard fd >= 0, fstat(fd, &held) == 0, current.st_mode & S_IFMT == S_IFDIR,
-        current.st_dev == held.st_dev, current.st_ino == held.st_ino
-      else { throw changed }
-      return true
-    }
 
     // Seconds keep the name unique.
     let date = InstanceFolderName.formatter()
@@ -463,12 +485,12 @@ public struct InstanceStore: Sendable {
       path: name + Self.setAsideMark + date.string(from: now ?? .now), directoryHint: .isDirectory)
     // InstanceLock can create a file. Check before touching the folder, then
     // check again under both locks immediately before the rename.
-    guard try stillPresent() else { return nil }
+    guard try directory.stillPresent() else { return nil }
     let manager = try SessionLock(support: support, shared: true)
-    let lock = try InstanceLock(folder: folder)
+    let lock = try InstanceLock(folder: folder, checking: directory)
     defer { withExtendedLifetime((manager, lock)) {} }
     try Self.requireIdleEngine(in: folder)
-    guard try stillPresent() else { return nil }
+    guard try directory.stillPresent() else { return nil }
     #if canImport(Darwin)
       // RENAME_EXCL protects a folder that has the new name anyway.
       let renamed = renamex_np(folder.path, target.path, UInt32(RENAME_EXCL)) == 0

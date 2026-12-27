@@ -251,6 +251,13 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
   /// An existing instance never inherits the previous selection's image path.
   /// Nil images with a selection means that its disks must still be there.
   public func selecting(_ entry: InstanceEntry, source: ImageSource?) throws -> Self {
+    try checkedSelection(entry, source: source).settings
+  }
+
+  /// Keep the checked folder alive across any questions about the selection.
+  package func checkedSelection(_ entry: InstanceEntry, source: ImageSource?) throws
+    -> (settings: Self, folder: InstanceFolder)
+  {
     guard mode == .managed, let id = entry.instance else {
       throw PlayerError("Choose an Android instance that hasn't been set aside.")
     }
@@ -259,14 +266,16 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
     chosen.selection = InstanceSelection(id: id)
     guard let files = try chosen.checkedFiles(bundled: BundledRuntime.current, signing: SystemSignatures())
     else { throw PlayerError(RuntimeLabels.needsSetup) }
+    let folder = try InstanceFolder(entry.folder)
     let state = try InstanceTools(files: files).validateSelection(
       entry, boot: files.boot.state, canChooseKey: files.canChooseKey,
       downloaded: source?.knownReleases.first, hasSelection: selection != nil)
+    try folder.check(entry.folder)
     if state.kind == .none {
       chosen.images = source?.images
       chosen.selection = InstanceSelection(id: id)
     }
-    return chosen
+    return (chosen, folder)
   }
 
   /// Hold SessionLock throughout. The plan also holds the instance's own lock.
@@ -276,6 +285,16 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
   public func prepare(
     cameraAuthorized: Bool = false, source: ImageSource? = nil, confirmNewDisk: Bool = false
   ) throws -> RuntimePlan {
+    try prepare(cameraAuthorized: cameraAuthorized, source: source, confirmNewDisk: confirmNewDisk, checking: nil)
+  }
+
+  package func prepare(
+    cameraAuthorized: Bool, source: ImageSource?, confirmNewDisk: Bool = false, checking folder: InstanceFolder?
+  ) throws -> RuntimePlan {
+    if let folder {
+      guard mode == .managed, let selection else { throw PlayerError(InstanceText.changedInstance) }
+      try folder.check(selection.folder)
+    }
     let files = try checkedFiles(bundled: BundledRuntime.current, signing: SystemSignatures())
     try PlayerPaths.privateDirectory(PlayerPaths.support)
     if mode == .attach, let activeRuntime {
@@ -293,7 +312,7 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
     if let selection {
       return try plan(
         selection, images: images, files: files, tools: tools, source: source,
-        cameraAuthorized: cameraAuthorized, confirmNewDisk: confirmNewDisk)
+        cameraAuthorized: cameraAuthorized, confirmNewDisk: confirmNewDisk, checking: folder)
     }
     try AndroidStorage.validate(storageGB)
     var made = try instanceStore.create(release: nil)
@@ -314,6 +333,7 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
   private func plan(
     _ selected: InstanceSelection, images: URL?, files: Files, tools: InstanceTools,
     source: ImageSource?, cameraAuthorized: Bool, confirmNewDisk: Bool = false,
+    checking folder: InstanceFolder? = nil,
     recorded: (InstanceRecord.Release?) -> Void = { _ in }
   ) throws -> RuntimePlan {
     let features = tools.features
@@ -321,7 +341,7 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
     // Take the lock before asking which disks will start. Otherwise an update
     // could change them between the state check and the launch.
     let instance = instanceStore.directory(selected.id)
-    let lock = try InstanceLock(folder: instance)
+    let lock = try InstanceLock(folder: instance, checking: folder)
     var snapshot = try tools.snapshot(
       of: selected.id, known: source?.knownReleases(for: selected.id) ?? [], holding: lock,
       missingDisks: images == nil ? .refuse : (confirmNewDisk ? .ask : .inspect))
@@ -353,6 +373,8 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
       }
       let disk = try AndroidStorage(totalGB: storageGB, systemBytes: SystemImageSize.read(in: images))
       install = (images, disk)
+      try Task.checkCancellation()
+      try lock.directory.check(instance)
       snapshot = try tools.willInstall(release.map { InstanceRecord.Release($0) }, in: snapshot)
       recorded(snapshot.record.release)
       if let label = InstanceEngine.label(release?.identity) { first = ["--label", label] }
@@ -406,6 +428,7 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
       try InstanceEngine.checkRuntime(runtime, outside: instance)
       mark = try RuntimeMark(in: runtime)
       arguments += try files.boot.arguments(in: runtime)
+      try lock.directory.check(instance)
       log = try EngineLog(folder: instance)
       let output = try log.handle()
       if let diagnostic = install?.disk.diagnostic {
@@ -469,6 +492,7 @@ public struct RuntimePlan: Sendable {
   public func run() throws {
     guard let process else { return }
     defer { if let end = engineEnd?.take() { close(end) } }
+    if let instance { try lock?.directory.check(instance) }
     try process.run()
   }
 

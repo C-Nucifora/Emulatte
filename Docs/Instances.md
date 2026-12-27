@@ -29,6 +29,8 @@ While Android is stopped, **Android instance** lists the folders that haven't be
 
 Choosing an installed instance saves its UUID and clears the old image path. On every restart, including a pending update, the app passes the new session’s temporary folder as the engine’s required `IMAGES` argument. That folder has no installation images. If the disks disappear between the status check and launch, the engine stops even when the original download is still available. A download that has yet to start needs its matching signed package and a separate confirmation to start empty.
 
+When a launcher asks to set up an empty disk, Emulatte keeps the original folder open while you decide. If you restore another folder with the same name during the question, Emulatte stops and asks you to check it in Finder. It keeps the saved release details until it has checked the images and storage choice. **Keep Android Ready** alone can’t approve a new disk.
+
 ## Rename or remove an instance
 
 In **Android Runtime**, click **Manage Instances** to see when each folder was created and how much space it uses. **Show in Finder** and **Move to Trash…** work from the row, even when Emulatte can’t open an older or damaged instance. Stop Android before removing a folder. Removing a different instance leaves your selection and its settings alone.

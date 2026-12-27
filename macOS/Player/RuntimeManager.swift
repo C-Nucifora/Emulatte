@@ -647,24 +647,24 @@ final class RuntimeManager: NSObject, ObservableObject {
             try await InstanceOrigin.settle { answered in
               try await Task.detached(executorPreference: OwnThreadExecutor.shared, priority: .userInitiated) {
                 if let answered { try requested.adopt(answered) }
-                return try requested.selecting(Self.entry(wanted), source: source)
+                return try requested.checkedSelection(Self.entry(wanted), source: source)
               }.value
             } ask: { refused in
               await self.askOrigin(refused) { self.switcher.active?.id == id }
             }
           },
           // There is a downloaded package but the engine found no disks.
-          needsEmptyDisk: { $0.images != nil },
+          needsEmptyDisk: { $0.settings.images != nil },
           agreesToEmptyDisk: {
             await ask { self.confirmNewInstance(storageGB: requested.storageGB) }
           },
           prepare: { chosen in
             try await Task.detached(executorPreference: OwnThreadExecutor.shared, priority: .userInitiated) {
-              try chosen.prepare(cameraAuthorized: cameraAuthorized, source: source)
+              try chosen.settings.prepare(cameraAuthorized: cameraAuthorized, source: source, checking: chosen.folder)
             }.value
           },
           discard: { $0.cleanUp() },
-          keep: { prepared = ($0, $1) },
+          keep: { prepared = ($0, $1.settings) },
           agreesToStop: {
             // The launcher has already said that apps close. Ask only about more than that.
             guard phase != .stopped, phase != .stopping else { return true }
@@ -833,13 +833,13 @@ final class RuntimeManager: NSObject, ObservableObject {
     let source = imageSetup?.source
     selectingInstance = true
     Task {
-      let result: Result<RuntimeConfiguration?, any Error>
+      let result: Result<(settings: RuntimeConfiguration, folder: InstanceFolder)?, any Error>
       do {
         result = .success(
           try await InstanceOrigin.settle { answered in
             try await Task.detached(executorPreference: OwnThreadExecutor.shared, priority: .userInitiated) {
               if let answered { try requested.adopt(answered) }
-              return try requested.selecting(entry, source: source)
+              return try requested.checkedSelection(entry, source: source)
             }.value
           } ask: { refused in
             await self.askOrigin(refused) { self.settings == requested }
@@ -854,14 +854,20 @@ final class RuntimeManager: NSObject, ObservableObject {
         guard settings == requested else { return }
         error = InstanceText.selectionFailure(failure, usage: usage)
       case .success(nil): selectingInstance = false
-      case .success(let chosen?):
+      case .success(let checked?):
         selectingInstance = false
         guard canChangeInstance, settings == requested else { return }
+        let chosen = checked.settings
         if chosen.images != nil {
           // There is a downloaded package but the engine found no disks.
           guard confirmNewInstance(storageGB: chosen.storageGB), canChangeInstance, settings == requested else { return }
         }
-        settings = chosen
+        do {
+          try checked.folder.check(entry.folder)
+          settings = chosen
+        } catch {
+          self.error = error.localizedDescription
+        }
       }
     }
   }
@@ -927,12 +933,13 @@ final class RuntimeManager: NSObject, ObservableObject {
     // the switch checks. Check for missing disks under the instance lock.
     let needsDiskConsent = !mayAsk || !waiting.isEmpty
     func prepare(
-      _ answered: InstanceOrigin.Answered? = nil, diskConfirmed: Bool = false
+      _ answered: InstanceOrigin.Answered? = nil, confirmed: InstanceFolder? = nil
     ) -> Task<RuntimePlan, Error> {
       let worker = Task.detached(executorPreference: OwnThreadExecutor.shared, priority: .userInitiated) {
         if let answered { try requested.adopt(answered) }
         return try requested.prepare(
-          cameraAuthorized: cameraAuthorized, source: source, confirmNewDisk: needsDiskConsent && !diskConfirmed)
+          cameraAuthorized: cameraAuthorized, source: source,
+          confirmNewDisk: needsDiskConsent && confirmed == nil, checking: confirmed)
       }
       preparing = worker
       return worker
@@ -952,7 +959,7 @@ final class RuntimeManager: NSObject, ObservableObject {
               let worker = if let answered { prepare(answered) } else { first }
               return try await worker.value
             }, ask: mayAsk ? askOrigin : nil))
-      } catch is InstanceTools.NeedsDiskConfirmation {
+      } catch let question as InstanceTools.NeedsDiskConfirmation {
         // A launcher may have joined or left during an automatic start.
         let agreed = await ask {
           current() && self.waiting.values.contains(where: \.isRunning)
@@ -960,7 +967,7 @@ final class RuntimeManager: NSObject, ObservableObject {
         }
         if agreed, current() {
           // Take the instance lock again and recheck the files after the question.
-          let retry = prepare(diskConfirmed: true)
+          let retry = prepare(confirmed: question.folder)
           result = await retry.result.map { Optional($0) }
           preparing = nil
         } else {

@@ -535,11 +535,12 @@ def walk(driver, program, output, home, stack, *, hosted=False):
         manager = process.pid
         wait("Status item", lambda: tool("status", manager))
 
-        def still_stopped():
-            check(not session.exists() and len(events()) == cursor, "Android started before confirmation")
-            check(engine_log.read_bytes() == previous_log, "The manager prepared a start before confirmation")
-            check(instances.read(second) == ("none", None, None), "Disks appeared before confirmation")
-            check(note.read_bytes() == saved_record, "The instance record changed before confirmation")
+        def still_stopped(expected_record=saved_record, expected_log=previous_log):
+            check(not session.exists() and len(events()) == cursor, "Android started without consent")
+            found = engine_log.read_bytes() if engine_log.exists() else None
+            check(found == expected_log, "The manager prepared a start without consent")
+            check(instances.read(second) == ("none", None, None), "Disks appeared without consent")
+            check(note.read_bytes() == expected_record, "The instance record changed without consent")
 
         def automatic_start_finished():
             still_stopped()
@@ -551,20 +552,27 @@ def walk(driver, program, output, home, stack, *, hosted=False):
         wait("Keep Android Ready tried to start and returned to stopped", automatic_start_finished)
         open_runtime()
 
+        warning = "Android Runtime needs attention"
+        changed = ("Emulatte couldn’t confirm this is the same Android folder. "
+                   "Click Show in Finder to check it before trying again.")
+
         def storage_question():
             still_stopped()
-            return (tool("alert-ready", manager, "Set Up Android", question)
-                    and tool("alert-ready", manager, "Cancel", question)
-                    and any("storage choice is 128 GB" in " ".join(text.split()) for text in texts(presence=True)))
+            shown = texts()
+            return (question in shown and not {warning, changed}.intersection(shown)
+                    and any("storage choice is 128 GB" in " ".join(text.split()) for text in shown)
+                    and tool("alert-ready", manager, "Set Up Android", question)
+                    and tool("alert-ready", manager, "Cancel", question))
 
         def ask():
-            wait("Second Android selected and stopped", lambda: installed(second, 5) and question not in texts())
-            # Start can be enabled while the passive read after Cancel is
-            # still in flight. The storage picker waits for its result.
+            wait("Second Android selected and stopped", lambda: installed(second, 5)
+                 and not {question, warning, changed}.intersection(texts()))
+            # Start can be enabled before the passive read finishes. The picker waits for its result.
             storage_row("picker", choice=128)
             still_stopped()
             child = start(launcher)
             wait("Plum asks before creating a disk with the saved 128 GB choice", storage_question)
+            check(child.poll() is None, "Plum closed before confirmation")
             still_stopped()
             return child
 
@@ -574,6 +582,30 @@ def walk(driver, program, output, home, stack, *, hosted=False):
                  lambda: cancelled.poll() is not None and question not in texts())
             check(cancelled.returncode == 0, f"Plum exited with {cancelled.returncode}")
             still_stopped()
+
+        # Restore a different diskless folder under the same UUID while the question is open.
+        refused = ask()
+        original = home / "before-restore"
+        replacement = json.dumps(dict(record(second), name="Restored Android")).encode()
+        second.rename(original)
+        second.mkdir(mode=0o700)
+        note.write_bytes(replacement)
+
+        def refusal():
+            still_stopped(replacement, expected_log=None)
+            return (refused.poll() is not None and question not in (shown := texts())
+                    and {warning, changed} <= set(shown) and "OK" in buttons(presence=True))
+
+        with observations.pressed(tool, "press", manager, "Set Up Android", question):
+            wait("The manager refused the restored folder and closed Plum", refusal)
+            check(refused.returncode == 0, f"Plum exited with {refused.returncode}")
+        tool("dismiss-alert", manager, changed, "OK")
+        # Let the passive read after the failed start finish against the replacement.
+        storage_row("picker", choice=128)
+        still_stopped(replacement, expected_log=None)
+        second.rename(home / "refused-restore")
+        original.rename(second)
+
         accepted = ask()
         with observations.pressed(tool, "press", manager, "Set Up Android", question):
             wait("Plum opened on the selected Android", lambda: session.exists()

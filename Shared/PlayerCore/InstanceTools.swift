@@ -96,7 +96,9 @@ public struct InstanceTools: Sendable {
 
   /// A launcher can open a saved instance whose image folder is still set.
   /// Pause before writing its record or preparing an empty data disk.
-  package struct NeedsDiskConfirmation: Error {}
+  package struct NeedsDiskConfirmation: Error {
+    package let folder: InstanceFolder
+  }
 
   func snapshot(
     of id: UUID, known: [InstanceRecord.Release] = [], holding lock: InstanceLock?,
@@ -105,15 +107,20 @@ public struct InstanceTools: Sendable {
     guard features.contains(EngineWord.instanceState) else {
       throw PlayerError(InstanceText.engineTooOld)
     }
+    let folder = store.directory(id)
+    let directory = try lock?.directory ?? (missingDisks == .ask ? InstanceFolder(folder) : nil)
+    try directory?.check(folder)
     let opened = try store.record(of: id)
     var record = opened.record
-    let folder = store.directory(id)
     let state = try engine.state(of: folder)
+    try directory?.check(folder)
     if state.kind == .none {
       switch missingDisks {
       case .inspect: break
       case .refuse: throw PlayerError(InstanceText.noDisks(hasSelection: true), damagedInstance: folder)
-      case .ask: throw NeedsDiskConfirmation()
+      case .ask:
+        guard let directory else { throw PlayerError(InstanceText.changedInstance) }
+        throw NeedsDiskConfirmation(folder: directory)
       }
     }
     if InstanceText.cannotStart(state.kind) == nil {
@@ -127,6 +134,7 @@ public struct InstanceTools: Sendable {
         // the new release. Recheck under the lock before saving any change.
         if let lock {
           try lock.whileHeld {
+            try lock.directory.check(folder)
             if opened.saved {
               record = try InstanceRecord.update(in: folder, reconcile) ?? record
             } else {
@@ -173,6 +181,7 @@ public struct InstanceTools: Sendable {
     guard before.state.kind == .none else {
       throw PlayerError("This Android instance changed. Check for updates again.")
     }
+    try lock.directory.check(before.folder)
     _ = try willInstall(InstanceRecord.Release(release), in: before)
   }
 

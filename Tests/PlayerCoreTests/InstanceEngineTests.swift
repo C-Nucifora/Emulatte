@@ -620,6 +620,47 @@ struct InstanceEngineTests {
     }
   }
 
+  @Test func diskConfirmationStaysWithTheFolderThatWasChecked() throws {
+    try withInstance { tools, first, _, release in
+      let files = FileManager.default
+      let store = tools.store
+      var blank = try store.create(release: first.release)
+      let folder = store.directory(blank.id)
+      blank.waiting = InstanceRecord.Release(release)
+      try blank.write(in: folder)
+      let lock = try InstanceLock(folder: folder)
+      let question = #expect(throws: InstanceTools.NeedsDiskConfirmation.self) {
+        try tools.snapshot(of: blank.id, holding: lock, missingDisks: .ask)
+      }
+      let asked = try #require(question?.folder)
+      lock.unlock()
+      // The person can still manage the folder while the question is open.
+      try InstanceLock(folder: folder, checking: asked).unlock()
+      let saved = store.support.appending(path: "Original")
+      try files.moveItem(at: folder, to: saved)
+      #expect(throws: PlayerError.self) { try asked.check(folder) }
+      try PlayerPaths.privateDirectory(folder)
+      try blank.write(in: folder)
+      let failure = #expect(throws: PlayerError.self) {
+        try InstanceLock(folder: folder, checking: asked)
+      }
+      #expect(failure?.message.contains("same Android folder") == true)
+      #expect(try files.contentsOfDirectory(atPath: folder.path) == [InstanceRecord.fileName])
+      #expect(try InstanceRecord.read(in: folder) == blank)
+
+      // Also check a replacement after taking the lock, before the next write.
+      let replacement = store.support.appending(path: "Replacement")
+      try files.moveItem(at: folder, to: replacement)
+      try files.moveItem(at: saved, to: folder)
+      let retry = try InstanceLock(folder: folder, checking: asked)
+      defer { retry.unlock() }
+      try files.moveItem(at: folder, to: saved)
+      try files.moveItem(at: replacement, to: folder)
+      #expect(throws: PlayerError.self) { try tools.snapshot(of: blank.id, holding: retry) }
+      #expect(try InstanceRecord.read(in: folder) == blank)
+    }
+  }
+
   @Test func onlyValidatedSetupCreatesAMissingRecord() throws {
     try withInstance { tools, first, _, release in
       let store = tools.store

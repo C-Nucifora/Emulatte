@@ -317,6 +317,11 @@ sends Command-Delete.
   Each time the library shows **Unavailable**. After
   **Check Again** it shows the data disk’s capacity. Neither state offers
   the storage menu.
+* **A replacement during setup.** With the download still present and the
+  disks missing, the hosted Mac opens Plum. While the confirmation is open,
+  the walk restores another folder with the same UUID. Accepting must leave
+  that folder’s record unchanged, with no disks, engine log or session.
+  Restoring the original folder and accepting a new question opens Plum.
 * **An update that is confirmed.** Check for Updates and Install Update download
   release 2, run `update` and start Android. The guest answers `image.info` with
   the new fingerprint, the app sends one `update-confirm`, and the old folder goes.
