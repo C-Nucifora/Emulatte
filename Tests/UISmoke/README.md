@@ -161,8 +161,9 @@ sends Command-Delete.
 * On the hosted Mac, [the Sharing walk](file_transfer_walk.py) sends a
   picture and a text file through the open panel. A [hosted test patch](panel-folder.patch)
   sets each panel's starting directory to a fresh test folder and checks
-  the URL AppKit returns. The driver still checks the location menu and
-  selects and confirms the file in the panel. The simulator returns
+  the URL AppKit returns. The driver checks the location menu and the
+  contents of the one-file folder, uses **Select All**, then verifies
+  the selected row before pressing **Send**. The simulator returns
   its own names and checksums. Only the picture carries its original date.
   The driver saves a note from Android, cancels a partial transfer and
   checks that an oversized offer leaves no file. It checks the contents

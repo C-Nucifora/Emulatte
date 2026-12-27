@@ -66,7 +66,6 @@ func button(_ root: AXUIElement, _ label: String) -> AXUIElement? {
 // AppKit can advertise a writable selection and refuse to set it.
 struct FileRow {
   let item: AXUIElement
-  let label: AXUIElement
   let container: AXUIElement
 
   var selected: Bool {
@@ -78,31 +77,19 @@ struct FileRow {
     return value(item, kAXSelectedAttribute) as? Bool == true
   }
 
-  // A single click, only on the visible label of the expected file.
+  // The panel service can return a different accessibility element at the
+  // centre of an icon label. Use Select All in a folder with exactly one file.
   func select() {
-    var origin = CGPoint.zero
-    var size = CGSize.zero
-    guard let position = value(label, kAXPositionAttribute),
-      let bounds = value(label, kAXSizeAttribute),
-      AXValueGetValue(position as! AXValue, .cgPoint, &origin),
-      AXValueGetValue(bounds as! AXValue, .cgSize, &size),
-      size.width > 0, size.height > 0
-    else { stop("Missing file label bounds") }
-    let point = CGPoint(x: origin.x + size.width / 2, y: origin.y + size.height / 2)
-    var hit: AXUIElement?
-    let status = AXUIElementCopyElementAtPosition(
-      AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &hit)
-    guard status == .success, let hit, let role = value(hit, kAXRoleAttribute) as? String,
-      find(item, role, inList: true, where: { CFEqual($0, hit) }) != nil
-    else { stop("Pointer outside the expected file row") }
-    guard CGPreflightPostEventAccess(), NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
-      let source = CGEventSource(stateID: .hidSystemState)
-    else { stop("Cannot click the test file") }
-    for type in [CGEventType.leftMouseDown, .leftMouseUp] {
-      guard let event = CGEvent(
-        mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: .left)
-      else { stop("Cannot create the file click") }
-      event.setIntegerValueField(.mouseEventClickState, value: 1)
+    var file = stat()
+    guard (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) == [path.lastPathComponent],
+      lstat(path.path, &file) == 0, file.st_mode & S_IFMT == S_IFREG,
+      CGPreflightPostEventAccess(), NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+      let source = CGEventSource(stateID: .hidSystemState),
+      let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
+      let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false)
+    else { stop("Cannot select the one test file") }
+    for event in [down, up] {
+      event.flags = .maskCommand
       event.post(tap: .cghidEventTap)
     }
   }
@@ -121,7 +108,7 @@ func fileRow(_ panel: AXUIElement) -> FileRow {
       if let role = value(parent, kAXRoleAttribute) as? String,
         [kAXListRole, kAXOutlineRole, kAXTableRole].contains(role)
       {
-        return FileRow(item: item, label: label, container: parent)
+        return FileRow(item: item, container: parent)
       }
       item = parent
     }
