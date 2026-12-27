@@ -881,6 +881,11 @@ final class RuntimeManager: NSObject, ObservableObject {
     self.confirmedSetup = confirmedSetup
   }
 
+  /// Keep Android Ready must leave first setup to the next manual start.
+  var canPrepareInBackground: Bool {
+    settings.selection != nil && confirmedSetup == nil
+  }
+
   func chooseImages(_ images: URL?) {
     guard canChangeInstance, settings.mode == .managed,
       !settings.usesImages(images) || (images == nil && settings.selection != nil)

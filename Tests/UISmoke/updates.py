@@ -379,6 +379,18 @@ def walk(driver, program, output, home, stack, *, hosted=False):
         probe = home / "runtime-footer"
         subprocess.run(["swiftc", HERE / "runtime_footer.swift", "-o", probe], check=True)
         storage_row("picker")
+        # Turning this on tries to start a saved instance. The first manual
+        # start still has the approval from the download and must not ask twice.
+        ready = "Keep Android Ready"
+        if "✓ " + ready in wait("First setup menu", menu):
+            tool("menu", manager, ready)
+            wait("Keep Android Ready off before first start", lambda: menu().get(ready))
+        tool("menu", manager, ready)
+        wait("Keep Android Ready leaves setup for Start Android",
+             lambda: (items := menu()).get("✓ " + ready) and items.get("Start Android"))
+        check(not session.exists() and not list(instance.glob("disks-*")), "Automatic first start")
+        tool("menu", manager, ready)
+        wait("Keep Android Ready off again", lambda: menu().get(ready))
     tool("menu", manager, "Start Android")
     wait("First session", session.exists)
     check(runs(1), (state(), record()))

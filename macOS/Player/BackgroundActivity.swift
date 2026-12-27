@@ -37,9 +37,7 @@ final class BackgroundActivity {
     switch policy.handle(event, in: state) {
     case .none: break
     case .start:
-      // An image folder alone is enough for a manual start. Keeping Android
-      // ready must never create a new instance from it.
-      guard event != .prepare || session.settings.selection != nil else { return }
+      guard event != .prepare || session.canPrepareInBackground else { return }
       session.start(mayAsk: event == .openApp)
     case .pause, .resume: session.togglePause()
     case .stop: session.requestStop()

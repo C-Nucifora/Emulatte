@@ -303,7 +303,9 @@ sends Command-Delete.
   A launcher that stays is sampled, and the sample is in the artifact.
   The driver captures only the named simulator windows, even on timeout.
 * **A first install.** Download Android makes a folder with `Instance.json` and
-  no disks. The default is 64 GB in Android. These simulated images have no
+  no disks. Turning on **Keep Android Ready** at this point leaves Android
+  stopped. **Start Android** uses the approved download without asking again.
+  The default is 64 GB in Android. These simulated images have no
   system size in their metadata, so the app allows 2,000,000,000 bytes for
   it and 1,000,000,000 bytes for updates. The app asks for a 56 GiB data
   disk. The test checks the file size and one line in `engine.log` before
