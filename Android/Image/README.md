@@ -149,7 +149,7 @@ The price:
 - An app can no longer ask Android to hold it below the display's frame rate. `Surface.setFrameRate` does not slow its callbacks.
 - Game Mode's frame rate override has no effect, because it depends on the same switch.
 
-To check an image, confirm that `adb shell getprop ro.surface_flinger.enable_frame_rate_override` prints `false`. Clear logcat, then open and close fifteen windows ten times. Every window must show a picture. Take the system server's process ID from `adb shell pidof system_server` and search `adb logcat -d` for `Failed dispatching`. There must be no line for `Hotplug` or `ModeAndFrameRateOverridesChanged` whose connection names that `pid`.
+To check an image, confirm that `adb shell getprop ro.surface_flinger.enable_frame_rate_override` prints `false`. Record the log to a file while you test, with `adb logcat > display.log` started first, because the log buffer holds only about the last 20 seconds of such a test. Then open and close fifteen windows ten times. Every window must show a picture. Take the system server's process ID from `adb shell pidof system_server` and search the file for `Failed dispatching`. There must be no line for `Hotplug` or `ModeAndFrameRateOverridesChanged` whose connection names that `pid`.
 
 ### Bluetooth
 
