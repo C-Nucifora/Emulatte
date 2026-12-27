@@ -641,11 +641,12 @@ struct InstanceEngineTests {
       try await withTemporaryFolder { root in
         let (tools, first, images, release) = try prepareInstance(in: root)
         let id = first.id
+        let suite = UUID().uuidString
+        let defaults = try #require(testDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
         let old = GuestAccessibilityStatus(instance: UUID(), revision: UUID(), revoked: false)
-        let key = "accessibilitySharing.\(id.uuidString).\(old.instance.uuidString)"
-        defer { UserDefaults.standard.removeObject(forKey: key) }
         let permission = try await MainActor.run {
-          let permission = AccessibilityConsent(managedInstance: id)
+          let permission = AccessibilityConsent(managedInstance: id, defaults: try #require(testDefaults(suiteName: suite)))
           let attempt = permission.begin()
           try #require(permission.check(old, attempt: attempt) == .ask)
           permission.answer(true, attempt: attempt)
@@ -660,11 +661,11 @@ struct InstanceEngineTests {
           // The guest ran and turned the service off, but the Mac lost the connection.
           let marker = tools.store.directory(id).appending(path: "disks-\(current)/started")
           try Data().write(to: marker)
-          let guarded = try tools.revert(id, automatic: true, current: current)
+          let guarded = try tools.revert(id, automatic: true, current: current, defaults: defaults)
           #expect(guarded.refusal?.word == "not-unused")
           #expect(await permission.canTurnOff)
           #expect(throws: PlayerError.self) {
-            try tools.revert(id, automatic: false, current: current + 1)
+            try tools.revert(id, automatic: false, current: current + 1, defaults: defaults)
           }
           #expect(await permission.canTurnOff)
           // A rejected rollback with the original disks still pending preserves the choice.
@@ -672,15 +673,16 @@ struct InstanceEngineTests {
           let restricted = try InstanceTools(
             binary: tools.engine.binary, boot: .release(keyData, minimumRollback: 1002),
             store: tools.store)
-          let refused = try restricted.revert(id, automatic: false, current: current)
+          let refused = try restricted.revert(id, automatic: false, current: current, defaults: defaults)
           #expect(refused.refusal?.word == "rollback")
           #expect(refused.after.state.current == installed.after.state.current)
           #expect(await permission.canTurnOff)
         }
-        let back = try tools.revert(id, automatic: automatic, current: current)
+        let back = try tools.revert(id, automatic: automatic, current: current, defaults: defaults)
         try #require(back.refusal == nil && back.after.state.kind == .confirmed)
         await MainActor.run {
-          let restored = AccessibilityConsent(managedInstance: id)
+          let restored = AccessibilityConsent(
+            managedInstance: id, defaults: testDefaults(suiteName: suite)!)
           let expected: AccessibilityConsent.Decision = automatic ? .allowed : .denied
           #expect(restored.check(old, attempt: restored.begin()) == expected)
           #expect(restored.grant == nil)
@@ -705,12 +707,14 @@ struct InstanceEngineTests {
     let tools = try InstanceTools(binary: engine.binary, boot: .release(Data([1])), store: store)
     let guest = GuestAccessibilityStatus(instance: UUID(), revision: UUID(), revoked: false)
     let key = "accessibilitySharing.\(id).\(guest.instance)"
-    UserDefaults.standard.set(guest.revision.uuidString, forKey: key)
-    defer { UserDefaults.standard.removeObject(forKey: key) }
-    let result = try tools.revert(id, automatic: false, current: 2)
+    let suite = UUID().uuidString
+    let defaults = try #require(testDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    defaults.set(guest.revision.uuidString, forKey: key)
+    let result = try tools.revert(id, automatic: false, current: 2, defaults: defaults)
     try #require(result.refusal?.status == (signalled ? -1 : 80))
     await MainActor.run {
-      let access = AccessibilityConsent(managedInstance: id)
+      let access = AccessibilityConsent(managedInstance: id, defaults: testDefaults(suiteName: suite)!)
       #expect(access.check(guest, attempt: access.begin()) == (signalled ? .denied : .allowed))
     }
   }

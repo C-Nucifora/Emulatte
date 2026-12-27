@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import TestSupport
 import Synchronization
 
 @testable import PlayerCore
@@ -10,7 +11,7 @@ struct RecoveryNoticeTests {
     let files = FileManager.default
     let root = files.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
     let suite = UUID().uuidString
-    let defaults = try #require(UserDefaults(suiteName: suite))
+    let defaults = try #require(testDefaults(suiteName: suite))
     let notices = Mutex<[String]>([])
     RecoveredSettings.onNotice { message, file in
       if file.pathComponents.contains(root.lastPathComponent) { notices.withLock { $0.append(message) } }
@@ -325,7 +326,7 @@ struct RecoveredSettingsTests {
   @Test func runtimeBackupPrecedesReplacement() throws {
     let id = UUID().uuidString
     let support = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: id)
-    let defaults = try #require(UserDefaults(suiteName: id))
+    let defaults = try #require(testDefaults(suiteName: id))
     defer {
       defaults.removePersistentDomain(forName: id)
       try? FileManager.default.removeItem(at: support)
@@ -374,7 +375,7 @@ struct RecoveredSettingsTests {
 
   @Test func failedPreservationForbidsReplacement() throws {
     let id = UUID().uuidString
-    let defaults = try #require(UserDefaults(suiteName: id))
+    let defaults = try #require(testDefaults(suiteName: id))
     let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: id)
     defer {
       defaults.removePersistentDomain(forName: id)

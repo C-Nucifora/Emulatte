@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import TestSupport
 
 @testable import PlayerCore
 
@@ -8,7 +9,7 @@ struct SharingRecordTests {
   @Test func recoveryNeverEnablesOtherInstances() throws {
     let name = UUID().uuidString
     let root = FileManager.default.temporaryDirectory.appending(path: name)
-    let defaults = try #require(UserDefaults(suiteName: name))
+    let defaults = try #require(testDefaults(suiteName: name))
     defer {
       defaults.removePersistentDomain(forName: name)
       try? FileManager.default.removeItem(at: root)
@@ -38,7 +39,7 @@ struct SharingRecordTests {
   @Test func malformedSharingChoicesNeverGrantAccess() throws {
     let name = UUID().uuidString
     let root = FileManager.default.temporaryDirectory.appending(path: name)
-    let defaults = try #require(UserDefaults(suiteName: name))
+    let defaults = try #require(testDefaults(suiteName: name))
     defer {
       defaults.removePersistentDomain(forName: name)
       try? FileManager.default.removeItem(at: root)
@@ -57,7 +58,7 @@ struct SharingRecordTests {
   @Test func cleanupLeavesUndecodableRecordsAlone() throws {
     let id = UUID()
     let root = FileManager.default.temporaryDirectory.appending(path: id.uuidString)
-    let defaults = try #require(UserDefaults(suiteName: id.uuidString))
+    let defaults = try #require(testDefaults(suiteName: id.uuidString))
     defer {
       defaults.removePersistentDomain(forName: id.uuidString)
       try? FileManager.default.removeItem(at: root)
@@ -72,7 +73,7 @@ struct SharingRecordTests {
   @Test func preferenceByteBoundary() throws {
     let name = UUID().uuidString
     let root = FileManager.default.temporaryDirectory.appending(path: name)
-    let defaults = try #require(UserDefaults(suiteName: name))
+    let defaults = try #require(testDefaults(suiteName: name))
     defer {
       defaults.removePersistentDomain(forName: name)
       try? FileManager.default.removeItem(at: root)

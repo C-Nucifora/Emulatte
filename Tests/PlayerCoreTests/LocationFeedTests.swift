@@ -2,6 +2,7 @@ import EngineClient
 import Foundation
 import Synchronization
 import Testing
+import TestSupport
 
 @testable import PlayerCore
 
@@ -401,7 +402,7 @@ struct LocationFeedTests {
 
   @Test func remembersAChoicePerInstance() throws {
     let suite = "location-\(UUID().uuidString)"
-    let defaults = try #require(UserDefaults(suiteName: suite))
+    let defaults = try #require(testDefaults(suiteName: suite))
     defer { defaults.removePersistentDomain(forName: suite) }
     let store = LocationChoiceStore(defaults: defaults)
     #expect(store["one"] == LocationChoice())

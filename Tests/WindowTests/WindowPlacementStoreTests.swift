@@ -7,9 +7,7 @@ import TestSupport
 
 @testable import PlayerWindows
 
-// On Linux, concurrent UserDefaults suites can return nil just after a write,
-// even when each case uses a different suite name.
-@Suite("Launcher window persistence", .serialized)
+@Suite("Launcher window persistence")
 struct WindowPlacementStoreTests {
   private let app = "local.emulatte.plum/local.emulatte.plum.DisplayActivity"
   private let screen = WindowScreen(
@@ -21,7 +19,7 @@ struct WindowPlacementStoreTests {
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: folder) }
     let suite = UUID().uuidString
-    let defaults = try #require(UserDefaults(suiteName: suite))
+    let defaults = try #require(testDefaults(suiteName: suite))
     defer { defaults.removePersistentDomain(forName: suite) }
     let bundle = "org.launcher.plum"
     func launcher() -> WindowPlacementStore {
@@ -72,7 +70,7 @@ struct WindowPlacementStoreTests {
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: folder) }
     let suite = UUID().uuidString
-    let defaults = try #require(UserDefaults(suiteName: suite))
+    let defaults = try #require(testDefaults(suiteName: suite))
     defer { defaults.removePersistentDomain(forName: suite) }
     func launcher(_ id: String) -> WindowPlacementStore {
       WindowPlacementStore(appID: id, bundleID: id, support: folder, defaults: defaults)
@@ -98,7 +96,7 @@ struct WindowPlacementStoreTests {
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: folder) }
     let suite = UUID().uuidString
-    let defaults = try #require(UserDefaults(suiteName: suite))
+    let defaults = try #require(testDefaults(suiteName: suite))
     defer { defaults.removePersistentDomain(forName: suite) }
     let file = WindowStateKeys.placementFile(for: suite, in: folder)
     let other = WindowStateKeys.placementFile(for: "other", in: folder)
@@ -126,7 +124,7 @@ struct WindowPlacementStoreTests {
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: folder) }
     let suite = UUID().uuidString
-    let defaults = try #require(UserDefaults(suiteName: suite))
+    let defaults = try #require(testDefaults(suiteName: suite))
     defer { defaults.removePersistentDomain(forName: suite) }
     try Data("mine".utf8).write(to: WindowStateKeys.placementFile(for: suite, in: folder))
     let key = WindowStateKeys.placement(for: app)
@@ -149,7 +147,7 @@ struct WindowPlacementStoreTests {
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
     defer { try? FileManager.default.removeItem(at: folder) }
     let suite = UUID().uuidString
-    let defaults = try #require(UserDefaults(suiteName: suite))
+    let defaults = try #require(testDefaults(suiteName: suite))
     defer { defaults.removePersistentDomain(forName: suite) }
     func launcher(_ bundle: String = "org.launcher.plum") -> WindowPlacementStore {
       WindowPlacementStore(appID: app, bundleID: bundle, support: folder, defaults: defaults)

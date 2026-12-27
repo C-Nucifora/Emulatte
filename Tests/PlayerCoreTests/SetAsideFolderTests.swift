@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import TestSupport
 
 @testable import PlayerCore
 
@@ -111,7 +112,7 @@ struct SetAsideFolderTests {
       let ordinary = InstanceText.removal(kind: .confirmed, usage: nil, entry: entry)
       #expect(ordinary.contains("The folder takes up space until you empty the Trash."))
       let suite = UUID().uuidString
-      let defaults = try #require(UserDefaults(suiteName: suite))
+      let defaults = try #require(testDefaults(suiteName: suite))
       defer { defaults.removePersistentDomain(forName: suite) }
       let key = InstancePreferences.clipboard
       defaults.set([original.id.uuidString], forKey: key)
@@ -158,7 +159,7 @@ struct SetAsideFolderTests {
       let entry = try #require(store.entries().first { $0.folder == folder })
       #expect(entry.record == nil && entry.needsRecordSetAside)
       let suite = UUID().uuidString
-      let defaults = try #require(UserDefaults(suiteName: suite))
+      let defaults = try #require(testDefaults(suiteName: suite))
       defer { defaults.removePersistentDomain(forName: suite) }
       let key = InstancePreferences.notifications
       defaults.set([record.id.uuidString], forKey: key)
@@ -179,7 +180,7 @@ struct SetAsideFolderTests {
       _ = try store.setAside(store.directory(record.id), now: Date(timeIntervalSince1970: 1_800_000_000))
       _ = try copy(record, in: store, stamp: stamp)
       let suite = UUID().uuidString
-      let defaults = try #require(UserDefaults(suiteName: suite))
+      let defaults = try #require(testDefaults(suiteName: suite))
       defer { defaults.removePersistentDomain(forName: suite) }
       let permission = "accessibilitySharing.\(record.id).\(UUID())"
       defaults.set("denied", forKey: permission)

@@ -1,6 +1,7 @@
 import Foundation
 import Synchronization
 import Testing
+import TestSupport
 
 @testable import PlayerCore
 
@@ -15,7 +16,7 @@ struct JSONDepthTests {
     #expect(throws: VirtualDeviceError.invalidReply) { try VirtualDeviceReply.decode(body) }
     #expect(InstanceRecord.decode(body) == nil)
     let id = UUID()
-    let defaults = try #require(UserDefaults(suiteName: id.uuidString))
+    let defaults = try #require(testDefaults(suiteName: id.uuidString))
     let root = FileManager.default.temporaryDirectory.appending(path: id.uuidString)
     defer {
       defaults.removePersistentDomain(forName: id.uuidString)
@@ -46,7 +47,7 @@ struct JSONDepthTests {
     typealias Ledger = SavedRecord<[String: [String]]>
     let key = "launcherApps"
     let name = UUID().uuidString
-    let defaults = try #require(UserDefaults(suiteName: name))
+    let defaults = try #require(testDefaults(suiteName: name))
     let root = FileManager.default.temporaryDirectory.appending(path: name)
     defer {
       defaults.removePersistentDomain(forName: name)
@@ -77,7 +78,7 @@ struct JSONDepthTests {
     typealias Ledger = SavedRecord<[String: [String]]>
     let key = "launcherApps"
     let name = UUID().uuidString
-    let defaults = try #require(UserDefaults(suiteName: name))
+    let defaults = try #require(testDefaults(suiteName: name))
     defer { defaults.removePersistentDomain(forName: name) }
     // Any write would lose the spaces.
     let saved = Data(#"{ "/one" : [ "a/A" ] }"#.utf8)

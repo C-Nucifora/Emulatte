@@ -6,6 +6,7 @@
 @testable import AppLaunchers
 import Foundation
 import Testing
+import TestSupport
 
 @testable import PlayerCore
 
@@ -710,7 +711,7 @@ struct InstanceStoreTests {
       let state = InstanceState(kind: kind == "empty" ? .none : .oldLayout)
       try store.checkRemoval(entry, state: state)
       let suite = UUID().uuidString
-      let defaults = try #require(UserDefaults(suiteName: suite))
+      let defaults = try #require(testDefaults(suiteName: suite))
       defer { defaults.removePersistentDomain(forName: suite) }
       let key = InstancePreferences.clipboard
       defaults.set([id.uuidString, selected.id.uuidString], forKey: key)
@@ -865,7 +866,7 @@ struct InstanceStoreTests {
       let entry = try #require(store.entries().first)
       #expect(entry.needsRecordSetAside == unreadable)
       let suite = UUID().uuidString
-      let defaults = try #require(UserDefaults(suiteName: suite))
+      let defaults = try #require(testDefaults(suiteName: suite))
       defer { defaults.removePersistentDomain(forName: suite) }
       let guest = UUID()
       let key = "accessibilitySharing.\(record.id).\(guest)"
@@ -922,7 +923,7 @@ struct InstanceStoreTests {
         }
       }
       let suite = UUID().uuidString
-      let defaults = try #require(UserDefaults(suiteName: suite))
+      let defaults = try #require(testDefaults(suiteName: suite))
       defer { defaults.removePersistentDomain(forName: suite) }
       let keys = [InstancePreferences.clipboard, InstancePreferences.notifications]
       defaults.set(recovered, forKey: "hostStateRequiresOptIn")
@@ -931,7 +932,7 @@ struct InstanceStoreTests {
         try store.remove(entry, state: { try InstanceState(line: "state=none held=no") }, defaults: defaults) { _ in
           // Simulate an exit immediately after the folder moves. Nothing
           // after this callback should be needed to turn off sharing.
-          let saved = try #require(UserDefaults(suiteName: suite))
+          let saved = try #require(testDefaults(suiteName: suite))
           for key in keys { #expect(saved.stringArray(forKey: key) == []) }
           throw CocoaError(.fileWriteNoPermission)
         }
@@ -1102,7 +1103,7 @@ struct InstanceStoreTests {
     ])
     func openingAnOldRecordFollowsThisMac(key: String, testing: Bool) throws {
       let suite = "EmulatteTests.\(UUID().uuidString)"
-      let defaults = try #require(UserDefaults(suiteName: suite))
+      let defaults = try #require(testDefaults(suiteName: suite))
       defer { defaults.removePersistentDomain(forName: suite) }
       let record = """
         {"mode":"managed","cpus":4,"memoryMiB":4096,"displayWidth":720,"displayHeight":1280,
@@ -1139,7 +1140,7 @@ struct InstanceStoreTests {
 
     @Test func newSettingsFollowTheMacAndSavingKeepsTheMarks() throws {
       let suite = "EmulatteTests.\(UUID().uuidString)"
-      let defaults = try #require(UserDefaults(suiteName: suite))
+      let defaults = try #require(testDefaults(suiteName: suite))
       defer { defaults.removePersistentDomain(forName: suite) }
       var settings = RuntimeConfiguration()
       #expect(settings.cpusFollowMac && settings.memoryFollowsMac)

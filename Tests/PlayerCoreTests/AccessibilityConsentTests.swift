@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import TestSupport
 
 @testable import PlayerCore
 
@@ -8,7 +9,7 @@ import Testing
 struct AccessibilityConsentTests {
   private func withDefaults(_ body: (UserDefaults) throws -> Void) throws {
     let name = UUID().uuidString
-    let defaults = try #require(UserDefaults(suiteName: name))
+    let defaults = try #require(testDefaults(suiteName: name))
     defer { defaults.removePersistentDomain(forName: name) }
     try body(defaults)
   }
@@ -179,7 +180,7 @@ struct AccessibilityConsentTests {
   @Test(arguments: [true, false])
   func attachingToOneManagedClonePreservesTheOther(idle: Bool) async throws {
     let name = UUID().uuidString
-    let defaults = try #require(UserDefaults(suiteName: name))
+    let defaults = try #require(testDefaults(suiteName: name))
     defer { defaults.removePersistentDomain(forName: name) }
     let a = UUID()
     let b = UUID()
@@ -569,7 +570,7 @@ struct AccessibilityConsentTests {
   @Test(arguments: [true, false])
   func idleInspectionInvalidatesWithdrawnOrObsoleteGrants(revoked: Bool) async throws {
     let name = UUID().uuidString
-    let defaults = try #require(UserDefaults(suiteName: name))
+    let defaults = try #require(testDefaults(suiteName: name))
     defer { defaults.removePersistentDomain(forName: name) }
     let id = UUID()
     let saved = "accessibilitySharing.\(id).\(first.instance)"
@@ -609,7 +610,7 @@ struct AccessibilityConsentTests {
   @Test(arguments: [true, false])
   func settingsRecoverAnAndroidWithdrawalWithoutPrompting(managed: Bool) async throws {
     let name = UUID().uuidString
-    let defaults = try #require(UserDefaults(suiteName: name))
+    let defaults = try #require(testDefaults(suiteName: name))
     defer { defaults.removePersistentDomain(forName: name) }
     let id = managed ? UUID() : nil
     let access = AccessibilityConsent(managedInstance: id, defaults: defaults)
@@ -630,7 +631,7 @@ struct AccessibilityConsentTests {
 
   @Test func attachedSettingsReadOnlyWhenNeededAndNeverGrantAccess() async throws {
     let name = UUID().uuidString
-    let defaults = try #require(UserDefaults(suiteName: name))
+    let defaults = try #require(testDefaults(suiteName: name))
     defer { defaults.removePersistentDomain(forName: name) }
     let access = AccessibilityConsent(managedInstance: nil, defaults: defaults)
     try await access.inspectPermission {
@@ -666,7 +667,7 @@ struct AccessibilityConsentTests {
 
   @Test func anIdleStatusReplyCannotReplaceAnActiveGuest() async throws {
     let name = UUID().uuidString
-    let defaults = try #require(UserDefaults(suiteName: name))
+    let defaults = try #require(testDefaults(suiteName: name))
     defer { defaults.removePersistentDomain(forName: name) }
     let access = AccessibilityConsent(managedInstance: nil, defaults: defaults)
     let id = access.begin()

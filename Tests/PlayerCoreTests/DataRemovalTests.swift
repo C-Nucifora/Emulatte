@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import TestSupport
 
 @testable import PlayerCore
 
@@ -75,7 +76,7 @@ struct DataRemovalTests {
         try files.moveItem(at: url, to: destination.appending(component: url.lastPathComponent))
       }
       let suite = UUID().uuidString
-      let defaults = try #require(UserDefaults(suiteName: suite))
+      let defaults = try #require(testDefaults(suiteName: suite))
       defer { defaults.removePersistentDomain(forName: suite) }
       var cleared = Set<String>()
       let left = try plan.remove(android: true) { entry, confirmed, manager in
@@ -224,7 +225,7 @@ struct DataRemovalTests {
       let first = try store.create(release: nil)
       let second = try store.create(release: nil)
       let suite = UUID().uuidString
-      let defaults = try #require(UserDefaults(suiteName: suite))
+      let defaults = try #require(testDefaults(suiteName: suite))
       defer { defaults.removePersistentDomain(forName: suite) }
       let guest = UUID()
       let allowed = "accessibilitySharing.\(first.id).\(UUID())"
@@ -397,7 +398,7 @@ struct DataRemovalTests {
   @Test func savedFilesSurviveTwoRemovals() throws {
     try home { paths, _, _ in
       let suite = UUID().uuidString
-      let defaults = try #require(UserDefaults(suiteName: suite))
+      let defaults = try #require(testDefaults(suiteName: suite))
       defer { defaults.removePersistentDomain(forName: suite) }
       let photo = paths.cache.appending(component: "picture.png")
       try write(photo)
@@ -454,7 +455,7 @@ struct DataRemovalTests {
       let entry = try #require(plan.entries.first)
       #expect(plan.bytes(.android) == InstanceStorage.measure(entry, state: nil)?.total.allocated)
       let suite = UUID().uuidString
-      let defaults = try #require(UserDefaults(suiteName: suite))
+      let defaults = try #require(testDefaults(suiteName: suite))
       defer { defaults.removePersistentDomain(forName: suite) }
       let choice = "accessibilitySharing.\(record.id).\(UUID())"
       defaults.set("denied", forKey: choice)
@@ -481,7 +482,7 @@ struct DataRemovalTests {
       let dated = paths.instances.appending(path: "\(record.id) set aside 2026-12-24 10.30.00")
       try files.copyItem(at: current, to: dated)
       let suite = UUID().uuidString
-      let defaults = try #require(UserDefaults(suiteName: suite))
+      let defaults = try #require(testDefaults(suiteName: suite))
       defer { defaults.removePersistentDomain(forName: suite) }
       let choice = "accessibilitySharing.\(record.id).\(UUID())"
       defaults.set("denied", forKey: choice)
@@ -552,7 +553,7 @@ struct DataRemovalTests {
       let pending = try InstanceState(line: InstanceStateTests.pending(attempts: 0))
       let changed = try InstanceState(line: InstanceStateTests.pending(attempts: 1))
       let suite = UUID().uuidString
-      let defaults = try #require(UserDefaults(suiteName: suite))
+      let defaults = try #require(testDefaults(suiteName: suite))
       defer { defaults.removePersistentDomain(forName: suite) }
       func remove(_ confirmed: [URL: InstanceState]) throws -> [String] {
         try plan.remove(android: true, confirmed: confirmed, checkInstance: { entry in

@@ -214,8 +214,9 @@ public struct InstanceTools: Sendable {
     return (refusal, try snapshot(of: id, known: [waiting], holding: lock))
   }
 
-  /// Runs `update --revert`, with Android stopped. It holds the instance's own lock.
-  public func revert(_ id: UUID, automatic: Bool, current: Int) throws
+  /// Runs `update --revert`, with Android stopped. It holds the instance's own lock. `defaults`
+  /// holds the sharing choices that a change of disks suspends.
+  public func revert(_ id: UUID, automatic: Bool, current: Int, defaults: UserDefaults = .standard) throws
     -> (refusal: EngineRefusal?, after: InstanceSnapshot)
   {
     let folder = store.directory(id)
@@ -252,7 +253,7 @@ public struct InstanceTools: Sendable {
         }) != nil else {
           throw PlayerError("Emulatte couldn't find this Android instance. Check its folder and try again.")
         }
-        if !automatic { restoreSharing = AccessibilityConsent.suspendForRevert(id) }
+        if !automatic { restoreSharing = AccessibilityConsent.suspendForRevert(id, defaults: defaults) }
         return try engine.revert(
           instance: folder, key: key, minimumRollback: boot.minimumRollback,
           ifUnstarted: automatic ? current : nil)

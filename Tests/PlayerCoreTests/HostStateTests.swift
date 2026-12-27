@@ -2,6 +2,7 @@
   import Foundation
   import Synchronization
   import Testing
+  import TestSupport
 
   @testable import PlayerCore
 
@@ -275,7 +276,7 @@
 
     @Test func eachInstanceKeepsItsOwnSwitches() throws {
       let suite = "host-state-\(UUID().uuidString)"
-      let defaults = try #require(UserDefaults(suiteName: suite))
+      let defaults = try #require(testDefaults(suiteName: suite))
       defer { defaults.removePersistentDomain(forName: suite) }
       let store = HostStateStore(defaults: defaults)
       let (one, two) = (UUID(), UUID())
