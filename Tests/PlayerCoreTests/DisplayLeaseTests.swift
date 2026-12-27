@@ -121,6 +121,18 @@
       }
     }
 
+    @Test func oneAtATimeChangesADisplay() throws {
+      try withDisplayLocks { locks in
+        try withExtendedLifetime(try locks.lease()) { _ in
+          var turn = DisplayLease.turn(support: locks.support)
+          #expect(turn != nil)
+          #expect(DisplayLease.turn(support: locks.support) == nil)
+          turn = nil
+          #expect(turn == nil && DisplayLease.turn(support: locks.support) != nil)
+        }
+      }
+    }
+
     @Test func aDisplayWithAWindowCannotBeClaimed() throws {
       try withDisplayLocks { locks in
         let lease = try locks.lease()

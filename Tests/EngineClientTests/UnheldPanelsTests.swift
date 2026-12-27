@@ -43,7 +43,7 @@ struct UnheldPanelsTests {
           guard self.state.withLock({ $0.held.insert(port).inserted }) else { return nil }
           return Lock { self.state.withLock { _ = $0.held.remove(port) } }
         },
-        unplug: { port in
+        reclaim: { port in
           await self.state.withLock { $0.duringHold }?()
           self.state.withLock { state in
             // Never without the lock, or a new window could lose its panel.
@@ -114,7 +114,7 @@ struct UnheldPanelsTests {
     #expect(mac.state.withLock { $0.lost }.isEmpty)
   }
 
-  @Test func aLostPanelIsReportedAndTriedAgain() async throws {
+  @Test func aLostPanelIsReportedAndLeftAlone() async throws {
     let mac = Mac()
     mac.state.withLock {
       $0.listed = [0, 8]
@@ -124,11 +124,12 @@ struct UnheldPanelsTests {
     await panels.look()
     try await mac.until { $0.lost == [[8]] }
     #expect(mac.state.withLock { $0.pauses } == UnheldPanels.looks - 1)
-    // The next launcher asks, and Android listens this time.
-    mac.state.withLock { $0.deaf = [:] }
+    #expect(mac.state.withLock { $0.off } == [8, 8])
+    // Later looks do nothing about it, but see when it goes by itself.
+    mac.state.withLock { $0.leaving = [8: 1] }
     await panels.look()
     try await mac.until { $0.lost == [[8], []] }
-    #expect(mac.state.withLock { $0.listed } == [0])
+    #expect(mac.state.withLock { $0.off } == [8, 8])
   }
 
   @Test func nothingHappensAfterTheEnd() async throws {

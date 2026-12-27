@@ -59,7 +59,9 @@ struct DataRemovalTests {
           try write(temporary)
           try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: temporary.path)
         case .session: try write(url)
-        case .displays: try write(PlayerData.displayLock(2, in: paths.support))
+        case .displays:
+          try write(PlayerData.displayLock(2, in: paths.support))
+          try write(PlayerData.displayChanges(in: paths.support))
         default: try write(url.appending(path: "Images/installed.json"))
         }
       }
