@@ -451,5 +451,130 @@
       ["stop", "ok"],
       ["folders a", "1"]
     ]
+  },
+  {
+    "name": "an instance keeps its seed through starts, an update, a going back and a confirm",
+    "steps": [
+      ["lacks a/identity", "yes"],
+      ["start a r1 one", "ok 1"],
+      ["seed a", "s1"],
+      ["stop", "ok"],
+      ["start a r1 again", "ok 1"],
+      ["stop", "ok"],
+      ["seed a", "s1"],
+      ["update a r2", "ok"],
+      ["seed a", "s1"],
+      ["start a r2 two", "ok 2"],
+      ["stop", "ok"],
+      ["revert a", "ok"],
+      ["seed a", "s1"],
+      ["update a r2", "ok"],
+      ["start a r2 two", "ok 3"],
+      ["confirm 3", "ok"],
+      ["stop", "ok"],
+      ["seed a", "s1"],
+      ["update a older", "unchanged refused older"],
+      ["seed a", "s1"]
+    ]
+  },
+  {
+    "name": "a start writes the seed before it says that Android ran, and each instance has its own",
+    "steps": [
+      ["lacks a/identity", "yes"],
+      [{"cut": "start a r1 one", "when": [["seed a", "s1"]]}, "cut"],
+      ["lacks a/disks-1/started", "yes"],
+      ["start a r1 one", "ok 1"],
+      ["stop", "ok"],
+      ["seed a", "s1"],
+      ["start b r1 one", "ok 1"],
+      ["stop", "ok"],
+      ["seed b", "s2"],
+      ["seed a", "s1"]
+    ]
+  },
+  {
+    "name": "a copy is the same device until adopt is told that it is a copy",
+    "steps": [
+      ["start a r1 one", "ok 1"],
+      ["stop", "ok"],
+      ["copy a b", "ok"],
+      ["seed b", "s1"],
+      ["adopt b", "ok"],
+      ["seed b", "s1"],
+      ["start b r1 two", "ok 1"],
+      ["stop", "ok"],
+      ["seed b", "s1"],
+      ["adopt b copy theirs", "unchanged refused key"],
+      ["adopt b copy", "ok"],
+      ["seed b", "none"],
+      ["seed a", "s1"],
+      ["start b r1 three", "ok 1"],
+      ["stop", "ok"],
+      ["seed b", "s2"],
+      ["data b 1", "three"],
+      ["seed a", "s1"]
+    ]
+  },
+  {
+    "name": "something else under the seed's name stops a start, and nothing changes",
+    "steps": [
+      ["start a r1 one", "ok 1"],
+      ["stop", "ok"],
+      ["start b r1 two", "ok 1"],
+      ["stop", "ok"],
+      ["seed a", "s1"],
+      ["move a/identity kept", "ok"],
+      ["move b/disks-1 a/identity", "ok"],
+      ["start a r1 x", "unchanged refused io"],
+      ["move a/identity b/disks-1", "ok"],
+      ["start a r1 again", "ok 1"],
+      ["stop", "ok"],
+      ["seed a", "s2"],
+      ["data a 1", "again"]
+    ]
+  },
+  {
+    "name": "an adopt of a copy takes the seed before it takes the instance, wherever it is cut off",
+    "steps": [
+      ["start a r1 one", "ok 1"],
+      ["stop", "ok"],
+      ["copy a b", "ok"],
+      [{"cut": "adopt b copy", "when": [["seed b", "none"]]}, "cut"],
+      ["state b", "state=damaged reason=replaced-disks current=1"],
+      ["start b r1 x", "unchanged refused replaced"],
+      ["adopt b", "ok"],
+      ["start b r1 two", "ok 1"],
+      ["stop", "ok"],
+      ["seed b", "s1"],
+      ["copy a b", "ok"],
+      ["adopt b copy theirs", "unchanged refused key"],
+      ["adopt b copy", "ok"],
+      ["seed b", "none"],
+      ["seed a", "s2"]
+    ]
+  },
+  {
+    "name": "a start that cannot write the seed is no failed start of an update",
+    "steps": [
+      ["start a r1 one", "ok 1"],
+      ["stop", "ok"],
+      ["update a r2", "ok"],
+      ["start b r1 other", "ok 1"],
+      ["stop", "ok"],
+      ["update b r2", "ok"],
+      ["move a/identity kept", "ok"],
+      ["move b/disks-1 a/.identity", "ok"],
+      ["move b/disks-2 a/identity.partial", "ok"],
+      ["start a r2 x", "refused io"],
+      ["start a r2 x", "refused io"],
+      ["state a", "state=pending attempts=0 started=no current=2 previous=1"],
+      ["seed a", "none"],
+      ["move a/.identity away", "ok"],
+      ["move a/identity.partial away-too", "ok"],
+      ["start a r2 two", "ok 2"],
+      ["state a", "state=pending attempts=1 started=yes current=2 previous=1 held=yes"],
+      ["stop", "ok"],
+      ["seed a", "s1"]
+    ]
   }
 ]

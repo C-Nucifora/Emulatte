@@ -140,6 +140,26 @@ class SchemaTests(unittest.TestCase):
         for example in passed["errorExamples"]:
             self.assertTrue(example.startswith(passed["errorPrefix"]))
 
+    def test_adopt_forms(self):
+        """`adopt`, and with `--copy` for an instance that is a copy of another one."""
+        forms = [copy + "--instance <dir> --avb-key <file>" + floor
+                 for copy in ("", "--copy ") for floor in ("", " --avb-min-rollback <index>")]
+        self.assertCountEqual(forms, CONTRACT["verbs"]["adopt"]["args"])
+        copy = CONTRACT["flags"]["--copy"]
+        self.assertEqual(copy, {"status": "locked", "app": "held", "feature": "instance-identity"})
+        self.assertIn("--copy", UPDATE_ONLY)
+        identity = CONTRACT["features"][copy["feature"]]
+        self.assertCountEqual(identity["variants"], CONTRACT["variants"])
+        self.assertEqual((identity["status"], identity["smoke"]), ("locked", "locked"))
+        # Exercise the option parser, including a path named like the flag.
+        smoke = [sys.executable, "-B", str(ROOT / "Tests/UISmoke/avo-vmm")]
+        with tempfile.TemporaryDirectory() as folder:
+            for flags, code in (([], 81), (["--copy"], 81), (["--copy", "--copy"], 2)):
+                result = subprocess.run([*smoke, "adopt", *flags, "--instance", "--copy", "--avb-key", "key"],
+                                        cwd=folder, capture_output=True, text=True)
+                self.assertEqual(result.returncode, code, result.stderr)
+                self.assertEqual(list(Path(folder).iterdir()), [])
+
     def test_guarded_revert(self):
         guard = CONTRACT["flags"]["--if-unstarted"]
         self.assertEqual(guard["feature"], "guarded-revert")
@@ -189,8 +209,7 @@ class SwiftSourceTests(unittest.TestCase):
             words.update(quoted(match[1]))
         if self.held:
             words.update(quoted(self.files["InstanceState"].split("public struct InstanceState")[0]))
-        # The app also knows these ahead of the engine release.
-        self.assertEqual(words, self.expected("features") | {"instance-identity", "instance-adopt"})
+        self.assertEqual(words, self.expected("features"))
 
     def test_local_network_consent(self):
         if not self.network:
@@ -251,9 +270,6 @@ class SwiftSourceTests(unittest.TestCase):
         flags = set(re.findall(r'"(--[\w-]+)"', text))
         verbs = set(re.findall(r'argument: "(--[\w-]+)"', text))
         verbs.update(re.findall(r'\[\s*"([a-z]+)",\s*(?:\w+\.path|"--)', text))
-        # `adopt --copy` is ahead of the engine release too. InstanceOriginTests checks its words.
-        verbs.discard("adopt")
-        flags.discard("--copy")
         self.assertEqual(verbs, self.expected("verbs"))
         self.assertEqual(flags - verbs, self.expected("flags"))
         for flag in flags - verbs:
@@ -285,6 +301,10 @@ class SwiftSourceTests(unittest.TestCase):
         engine = self.files["InstanceEngine"]
         self.assertIn('run(["state", "--instance", instance.path]', engine)
         self.assertEqual(CONTRACT["verbs"]["state"]["args"], ["--instance <dir>"])
+        adopt = engine.split("func adopt(")[1].split("\n  }")[0]
+        self.assertIn('["adopt", "--instance", instance.path]', adopt)
+        self.assertIn('if copy { arguments.append("--copy") }', adopt)
+        self.assertIn("if let key { arguments += BootMode.arguments(key: key, minimumRollback: minimumRollback) }", adopt)
         config = self.files["RuntimeConfiguration"]
         self.assertIn('first = ["--label", label]', config)
         self.assertIn('] + first', config)
@@ -342,7 +362,7 @@ class SwiftSourceTests(unittest.TestCase):
             self.assertIn("BootMilestones(event:", manager)
             names.add("milestone")
         self.assertIn('case .other("identity replaced") where gates.instanceIdentity:', manager)
-        self.assertEqual(names, self.expected("events") | {"identity"})
+        self.assertEqual(names, self.expected("events"))
         # An older engine's `audio playback` line is one more unknown event:
         # it falls through to `default: break`, which does and logs nothing.
         self.assertNotIn("audio", names)

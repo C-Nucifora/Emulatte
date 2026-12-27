@@ -1,0 +1,1204 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Sun, 27 Dec 2026 02:28:12 +0000
+Subject: [PATCH] give each instance identifiers of its own
+
+---
+ engine/hvf/vmm/src/cuttlefish.rs              |  50 ++-
+ engine/hvf/vmm/src/features.rs                |   6 +-
+ engine/hvf/vmm/src/identity.rs                | 184 +++++++++
+ engine/hvf/vmm/src/instance.rs                | 186 ++++++++-
+ engine/hvf/vmm/src/instance/tests.rs          |  10 +-
+ engine/hvf/vmm/src/instance/tests/updates.rs  |   1 +
+ .../vmm/src/instance/tests/updates/seed.rs    | 360 ++++++++++++++++++
+ engine/hvf/vmm/src/main.rs                    |  65 +++-
+ engine/hvf/vmm/src/modem.rs                   |   8 +
+ 9 files changed, 835 insertions(+), 35 deletions(-)
+ create mode 100644 engine/hvf/vmm/src/identity.rs
+ create mode 100644 engine/hvf/vmm/src/instance/tests/updates/seed.rs
+
+diff --git a/engine/hvf/vmm/src/cuttlefish.rs b/engine/hvf/vmm/src/cuttlefish.rs
+index d6fefe12032431ed4c7ba1b90f9aee77b2d969dc..80367cf04cee5685ab1f260e2d7dddef19b50a33 100644
+--- a/engine/hvf/vmm/src/cuttlefish.rs
++++ b/engine/hvf/vmm/src/cuttlefish.rs
+@@ -5,7 +5,8 @@ use crate::bluetooth::Bluetooth;
+ use crate::camera;
+ use crate::cpu;
+ use crate::gnss::Gnss;
+-use crate::instance::{self, Folder, Instance};
++use crate::identity::{self, Seed};
++use crate::instance::{self, Folder, Instance, NewSeed};
+ use crate::oemlock::OemLock;
+ use crate::android;
+ use crate::control::{self, Controls, TOUCH_RANGE};
+@@ -103,10 +104,26 @@ pub struct Options {
+     pub exit_on_reboot: bool,
+ }
+ 
++/// Says what this start did about the instance's seed, if somebody should
++/// know: in the log, and for a file that was replaced to whoever listens.
++fn tell_of_seed(instance: &Instance, events: &crate::frames::FrameHandle) {
++    match instance.renewed() {
++        Some(NewSeed::Replaced(why)) => {
++            eprintln!("[vmm] instance: identity: replaced: the identity file was invalid ({why}). Android has new device identifiers");
++            events.emit_sticky("identity replaced".into());
++        }
++        Some(NewSeed::Missing) => {
++            eprintln!("[vmm] instance: identity: new: the identity file was missing. Android has new device identifiers");
++        }
++        Some(NewSeed::First) | None => {}
++    }
++}
++
+ /// Keeps what Android was told beside the logs, for whoever looks into a
+-/// problem. Nothing reads it back.
++/// problem. Nothing reads it back. What is this instance's own is left out:
++/// the seed's file is the only place on the Mac that has it.
+ fn keep_bootconfig(instance: &Folder, bootconfig: &str) -> io::Result<()> {
+-    instance.put("bootconfig.txt", bootconfig.as_bytes())
++    instance.put("bootconfig.txt", identity::unsaid(bootconfig).as_bytes())
+ }
+ 
+ /// The boot state of this engine's starts (`bootconfig`).
+@@ -148,14 +165,17 @@ pub struct UpdateOptions {
+     pub if_unstarted: Option<u32>,
+     /// `avo-vmm adopt`: take the instance as it is, and change nothing else.
+     pub adopt: bool,
++    /// `adopt --copy`: it is a copy of another instance, and gets identifiers
++    /// of its own (identity.rs).
++    pub copy: bool,
+ }
+ 
+ /// Prints the new state of the instance last.
+ pub fn update(options: UpdateOptions) -> Result<(), String> {
+-    let UpdateOptions { images, instance, label, if_unstarted, adopt } = &options;
++    let UpdateOptions { images, instance, label, if_unstarted, adopt, copy } = &options;
+     let (boot, check): (_, instance::Check) = (boot_state(), &|images, _| check_release(images));
+     let done = match images {
+-        _ if *adopt => instance::adopt(instance, &boot, check),
++        _ if *adopt => instance::adopt_as(instance, &boot, check, *copy),
+         Some(images) => instance::update(&instance::Update { instance, images, label, boot, check }),
+         None => instance::revert(instance, &boot, check, *if_unstarted),
+     };
+@@ -220,7 +240,7 @@ fn composite_disk(disks: &Folder) -> Result<CompositeDisk, String> {
+     CompositeDisk::open(&specs, "avo-os-composite", |spec| disks.disk(&spec.path, !spec.read_only)).map_err(|e| e.to_string())
+ }
+ 
+-fn bootconfig(options: &Options, disks: &Folder, vendor: &str) -> Result<String, String> {
++fn bootconfig(options: &Options, disks: &Folder, vendor: &str, seed: &Seed) -> Result<String, String> {
+     let (vbmeta_size, vbmeta_digest) = vbmeta_digest(disks)?;
+     let mut entries = android::parse_bootconfig(vendor);
+     let mut set = |k: &str, v: &str| entries.push((k.to_string(), v.to_string()));
+@@ -228,7 +248,7 @@ fn bootconfig(options: &Options, disks: &Folder, vendor: &str) -> Result<String,
+     set("androidboot.boot_devices", "10000.pci");
+     set("androidboot.slot_suffix", "_a");
+     set("androidboot.force_normal_boot", "1");
+-    set("androidboot.serialno", "AVO00001");
++    set(identity::SERIAL_KEY, &seed.serial());
+     set("androidboot.verifiedbootstate", "orange");
+     set("androidboot.vbmeta.device_state", "unlocked");
+     set("androidboot.vbmeta.avb_version", "1.3");
+@@ -249,7 +269,7 @@ fn bootconfig(options: &Options, disks: &Folder, vendor: &str) -> Result<String,
+     set("androidboot.hypervisor.vm.supported", "0");
+     set("androidboot.hypervisor.protected_vm.supported", "0");
+     set("androidboot.wifi_impl", "virt_wifi");
+-    set("androidboot.wifi_mac_prefix", "5554");
++    set(identity::WIFI_KEY, &seed.wifi_prefix().to_string());
+     // HALs that serve the host over vsock need their ports (or abort).
+     set("androidboot.vsock_lights_port", "6900");
+     set("androidboot.vsock_lights_cid", "3");
+@@ -902,7 +922,7 @@ fn boot(options: &Options, instance: &Instance, misc: &fs::File, renderer: Optio
+         None => None,
+     };
+     let images = android::load(&image("boot.img")?, init_boot.as_deref(), &image("vendor_boot.img")?)?;
+-    let bootconfig = bootconfig(options, disks, &images.vendor_bootconfig)?;
++    let bootconfig = bootconfig(options, disks, &images.vendor_bootconfig, &Seed::new(*instance.seed()))?;
+     keep_bootconfig(instance.folder(), &bootconfig).map_err(|e| format!("bootconfig.txt: {e}"))?;
+     let mut initrd = images.ramdisk;
+     // GPU mode's properties first: the device profile's replace them.
+@@ -945,6 +965,10 @@ fn boot(options: &Options, instance: &Instance, misc: &fs::File, renderer: Optio
+         }
+     }
+     let frame_handle = frames.handle();
++    // A guest reboot keeps the instance but creates a new control socket.
++    if instance.seed_replaced() {
++        frame_handle.emit_sticky("identity replaced".into());
++    }
+     let _ = milestones.events.set(frame_handle.clone());
+ 
+     let disk = composite_disk(disks)?;
+@@ -1017,6 +1041,7 @@ fn boot(options: &Options, instance: &Instance, misc: &fs::File, renderer: Optio
+     let microphone_events = frame_handle.clone();
+     let sound_events = frame_handle.clone();
+     let camera_events = frame_handle.clone();
++    let identity_events = frame_handle.clone();
+     let gpu = match renderer {
+         None => Gpu::software(&[options.display], Box::new(frames)),
+         Some(host) => {
+@@ -1059,7 +1084,7 @@ fn boot(options: &Options, instance: &Instance, misc: &fs::File, renderer: Optio
+     // Ethernet has no carrier, so Android shows a phone on Wi-Fi.
+     let mut nics: Vec<Box<dyn VirtioDevice>> = Vec::new();
+     for index in 0..3u8 {
+-        let mut nic = Net::new([0x02, 0x61, 0x76, 0x6f, 0x00, index]);
++        let mut nic = Net::new(Seed::new(*instance.seed()).card(index));
+         if index == 0 || index == 2 {
+             let network = Network::start(nic.downlink(), options.host_loopback, options.local_network)?;
+             nic.connect(network.uplink());
+@@ -1102,7 +1127,10 @@ fn boot(options: &Options, instance: &Instance, misc: &fs::File, renderer: Optio
+         machine.add_virtio(Box::new(Balloon::new()));
+     }
+ 
+-    instance.begin(instance::Indexes::new()).map_err(|e| format!("{}: {e}", options.instance.display()))?;
++    let begun = instance.begin(instance::Indexes::new());
++    // The rename may have succeeded even when a later step failed.
++    tell_of_seed(instance, &identity_events);
++    begun.map_err(|e| format!("{}: {e}", options.instance.display()))?;
+     // Only now, when nothing refuses this start any more: a start that is
+     // refused has written to no disk of the release.
+     clear_recovery_request(misc)?;
+diff --git a/engine/hvf/vmm/src/features.rs b/engine/hvf/vmm/src/features.rs
+index 3fd01889c11ccc8984bdacb6c2728c5aa70ca46c..e24f15b1e7f52ad2bae084e63ff632847b6f9743 100644
+--- a/engine/hvf/vmm/src/features.rs
++++ b/engine/hvf/vmm/src/features.rs
+@@ -5,7 +5,7 @@
+ //! from before `features` answers with an error, and has none of them.
+ 
+ /// Every word, in alphabetical order.
+-pub const FEATURES: [&str; 21] = [
++pub const FEATURES: [&str; 22] = [
+     // Cameras of `--cameras` tell Android which way they look (virtio/media.rs).
+     "camera-facing",
+     // A frame event means new pixels, so an idle display sends none (frames.rs).
+@@ -20,6 +20,10 @@ pub const FEATURES: [&str; 21] = [
+     // `state` ends with `held=yes` while an engine or an update holds the
+     // instance, and a moved folder is no longer written to (instance.rs).
+     "instance-held",
++    // A serial number, network card addresses and a Wi-Fi prefix of the
++    // instance's own, from a seed in its folder, and `adopt --copy`
++    // (identity.rs, instance.rs).
++    "instance-identity",
+     // One folder for each release, and `avo-vmm state` (instance.rs).
+     "instance-state",
+     // `microphone on` reaches a recording that already runs (virtio/sound.rs).
+diff --git a/engine/hvf/vmm/src/identity.rs b/engine/hvf/vmm/src/identity.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..1ddbda404c5d257bb0f23278525fa2e585e8727c
+--- /dev/null
++++ b/engine/hvf/vmm/src/identity.rs
+@@ -0,0 +1,184 @@
++//! The identifiers of one instance: what Android, its apps and an account
++//! service can read that would otherwise be the same on every Mac.
++//!
++//! An instance has one seed of 32 random bytes (instance.rs keeps it in the
++//! file `identity`, and says when it is made and when it goes). Every
++//! identifier here is a hash of the seed and a label of its own, so one of
++//! them says nothing about another, and none of them is a part of the seed.
++//! Nothing here comes from the Mac: not its serial number, its hardware
++//! addresses or its name.
++//!
++//! - the serial number (`androidboot.serialno`): 12 letters and digits
++//! - the address of each network card: locally administered, as before
++//! - the two bytes that Android's Wi-Fi set-up builds wlan0's address from
++//!   (`androidboot.wifi_mac_prefix`, a number up to 65535)
++//!
++//! The names of the display, the inputs and the cameras are the product's and
++//! the same for everybody. The modem's IMEI is not here either, and is the
++//! same for everybody too: modem.rs says why.
++
++use crate::android::sha256;
++use crate::instance::SEED_BYTES;
++
++/// The bootconfig keys whose values come from the seed.
++pub const SERIAL_KEY: &str = "androidboot.serialno";
++pub const WIFI_KEY: &str = "androidboot.wifi_mac_prefix";
++
++/// A bootconfig for a file that somebody may read or send on: the
++/// instance's own values are named, and not said. The seed's file is the
++/// only place on the Mac that has them.
++pub fn unsaid(bootconfig: &str) -> String {
++    bootconfig
++        .lines()
++        .map(|line| match [SERIAL_KEY, WIFI_KEY].into_iter().find(|key| line.strip_prefix(key).is_some_and(|rest| rest.starts_with('='))) {
++            Some(key) => format!("{key}=\"(this instance's own)\"\n"),
++            None => format!("{line}\n"),
++        })
++        .collect()
++}
++
++/// The seed of one instance.
++#[derive(Clone, PartialEq, Eq)]
++pub struct Seed([u8; SEED_BYTES]);
++
++/// No seed is ever printed, also not by a `{:?}` in a log line.
++impl std::fmt::Debug for Seed {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.write_str("Seed(…)")
++    }
++}
++
++/// Letters and digits that nobody takes for one another.
++const ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
++
++impl Seed {
++    pub fn new(bytes: [u8; SEED_BYTES]) -> Seed {
++        Seed(bytes)
++    }
++
++    /// 32 bytes that only this seed and this label give.
++    fn derived(&self, label: &str) -> [u8; 32] {
++        let mut input = Vec::with_capacity(32 + label.len() + SEED_BYTES);
++        input.extend_from_slice(b"avo-vmm instance identity 1\0");
++        input.extend_from_slice(label.as_bytes());
++        input.push(0);
++        input.extend_from_slice(&self.0);
++        sha256(&input)
++    }
++
++    /// `ro.serialno`: 12 characters, 60 bits.
++    pub fn serial(&self) -> String {
++        let bytes = self.derived("serial");
++        let bits = u64::from_be_bytes(bytes[..8].try_into().unwrap());
++        (0..12).map(|at| ALPHABET[(bits >> (59 - 5 * at) & 31) as usize] as char).collect()
++    }
++
++    /// The address of network card `index`: one station's, and locally
++    /// administered, so it is nobody's allocation.
++    pub fn card(&self, index: u8) -> [u8; 6] {
++        let bytes = self.derived(&format!("card {index}"));
++        let mut address: [u8; 6] = bytes[..6].try_into().unwrap();
++        address[0] = address[0] & 0xfc | 0x02;
++        address
++    }
++
++    /// `androidboot.wifi_mac_prefix`: Cuttlefish's setup_wifi makes it the
++    /// second and third byte of wlan0's address.
++    pub fn wifi_prefix(&self) -> u16 {
++        let bytes = self.derived("wifi");
++        u16::from_be_bytes([bytes[0], bytes[1]])
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn seed(fill: impl Fn(usize) -> u8) -> Seed {
++        Seed(std::array::from_fn(fill))
++    }
++
++    /// Everything that is derived, as bytes.
++    fn values(seed: &Seed) -> Vec<Vec<u8>> {
++        let mut values = vec![seed.serial().into_bytes(), seed.wifi_prefix().to_be_bytes().to_vec()];
++        values.extend((0..3).map(|index| seed.card(index).to_vec()));
++        values
++    }
++
++    #[test]
++    fn a_seed_is_never_printed() {
++        assert_eq!(format!("{:?}", seed(|_| 0xab)), "Seed(…)");
++    }
++
++    #[test]
++    fn what_is_kept_of_a_bootconfig_names_the_instances_own_values_and_does_not_say_them() {
++        let one = seed(|at| at as u8);
++        let (serial, prefix) = (one.serial(), one.wifi_prefix());
++        let told = format!("androidboot.hardware=\"x\"\n{SERIAL_KEY}=\"{serial}\"\n{WIFI_KEY}=\"{prefix}\"\n{SERIAL_KEY}.other=\"kept\"\n");
++        let kept = unsaid(&told);
++        assert_eq!(
++            kept,
++            format!("androidboot.hardware=\"x\"\n{SERIAL_KEY}=\"(this instance's own)\"\n{WIFI_KEY}=\"(this instance's own)\"\n{SERIAL_KEY}.other=\"kept\"\n")
++        );
++        assert!(!kept.contains(&serial) && !kept.contains(&format!("\"{prefix}\"")));
++    }
++
++    #[test]
++    fn each_identifier_has_its_form() {
++        let one = seed(|at| at as u8);
++        let serial = one.serial();
++        assert_eq!(serial.len(), 12);
++        assert!(serial.bytes().all(|b| ALPHABET.contains(&b)), "{serial}");
++        assert_eq!(one.serial(), serial, "the same seed gives the same again");
++    }
++
++    #[test]
++    fn every_card_address_is_one_stations_and_locally_administered() {
++        // The two low bits of the first byte say that. The hash gives each of
++        // their four values to some seed here, so the masking is what does it.
++        let mut raw = std::collections::BTreeSet::new();
++        for number in 0..=255u8 {
++            let one = seed(|at| number ^ (at as u8).wrapping_mul(29));
++            for index in 0..3 {
++                raw.insert(one.derived(&format!("card {index}"))[0] & 3);
++                let card = one.card(index);
++                assert_eq!(card[0] & 3, 2, "seed {number}, card {index}: {card:02x?}");
++                assert_eq!(card[1..], one.derived(&format!("card {index}"))[1..6], "and the rest is the hash's");
++            }
++        }
++        assert_eq!(raw.len(), 4, "{raw:?}");
++    }
++
++    #[test]
++    fn two_seeds_differ_in_every_identifier_and_so_do_the_cards_of_one() {
++        // Fixed seeds: the Wi-Fi prefix has 16 bits, and two random seeds
++        // share one once in 65536 tries.
++        let (one, other) = (seed(|at| at as u8), seed(|at| at as u8 ^ 0x80));
++        for (ours, theirs) in values(&one).iter().zip(values(&other)) {
++            assert_ne!(*ours, theirs);
++        }
++        let cards: Vec<_> = (0..3).map(|index| one.card(index)).collect();
++        assert!(cards[0] != cards[1] && cards[1] != cards[2] && cards[0] != cards[2]);
++    }
++
++    #[test]
++    fn no_identifier_is_a_part_of_the_seed() {
++        for one in [seed(|at| at as u8), seed(|at| 255 - at as u8 * 3), seed(|_| 0), seed(|_| 0xff)] {
++            let hex: String = one.0.iter().map(|b| format!("{b:02x}")).collect();
++            for value in values(&one) {
++                assert!(!one.0.windows(value.len()).any(|part| part == value), "{value:02x?} is in the seed");
++                let digits: String = value.iter().map(|b| format!("{b:02x}")).collect();
++                assert!(!hex.contains(&digits), "{digits} is in the seed's text");
++            }
++            assert!(!hex.to_uppercase().contains(&one.serial()));
++            // Nor does one bit of the seed leave any of them as it was.
++            for bit in 0..SEED_BYTES * 8 {
++                let mut bytes = one.0;
++                bytes[bit / 8] ^= 1 << (bit % 8);
++                let near = Seed(bytes);
++                assert_ne!(near.serial(), one.serial(), "bit {bit}");
++                assert!((0..3).all(|index| near.card(index) != one.card(index)), "bit {bit}");
++            }
++        }
++    }
++}
+diff --git a/engine/hvf/vmm/src/instance.rs b/engine/hvf/vmm/src/instance.rs
+index 3a05249713f9440f8ff14e7a9a037ac1b5018d99..a12b84ebd68d5d19f9587b7e33956a297f48a7a3 100644
+--- a/engine/hvf/vmm/src/instance.rs
++++ b/engine/hvf/vmm/src/instance.rs
+@@ -64,6 +64,36 @@ const STARTED: &str = "started";
+ /// In a release's folder while the manifest gives that folder up: the same
+ /// value as in the manifest, and which instance it is.
+ const TICKET: &str = "ticket";
++/// The instance's seed (identity.rs), beside the manifest and outside every
++/// release's folder: 64 hex digits and a newline, for nobody but this user.
++///
++/// The first start that goes ahead writes it, whole or not at all, before
++/// anything says that Android ran. Nothing writes it again: not a start, an
++/// update, a going back or a confirm. A new instance has a new one, and so
++/// has a copy once `adopt` is told that it is one, which removes the file.
++/// `state` never says it, and no log does.
++const IDENTITY: &str = "identity";
++pub const SEED_BYTES: usize = 32;
++
++/// A seed as it is kept: 64 hex digits and a newline.
++fn seed_text(seed: &[u8; SEED_BYTES]) -> String {
++    let mut text: String = seed.iter().map(|b| format!("{b:02x}")).collect();
++    text.push('\n');
++    text
++}
++
++/// The seed that `seed_text` wrote, and nothing that is not exactly that.
++fn parse_seed(text: &[u8]) -> Option<[u8; SEED_BYTES]> {
++    let digits = text.strip_suffix(b"\n")?;
++    if digits.len() != 2 * SEED_BYTES || !digits.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
++        return None;
++    }
++    let mut seed = [0u8; SEED_BYTES];
++    for (byte, pair) in seed.iter_mut().zip(digits.chunks(2)) {
++        *byte = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
++    }
++    Some(seed)
++}
+ 
+ /// What a release brings. The engine never writes these again.
+ const IMAGES: [&str; 8] = [
+@@ -990,7 +1020,7 @@ fn unfinished(instance: &Folder, name: &str) -> io::Result<String> {
+ /// Whether `found` under `name` is an unfinished copy that `unfinished` named.
+ fn is_unfinished(name: &OsStr, found: &Found) -> bool {
+     let Some(name) = name.to_str() else { return false };
+-    [MANIFEST, TICKET].iter().any(|of| {
++    [MANIFEST, TICKET, IDENTITY].iter().any(|of| {
+         let rest = name.strip_prefix('.').and_then(|name| name.strip_prefix(of));
+         rest.is_some_and(|rest| rest.is_empty() || rest.strip_prefix('.').is_some_and(|at| !at.is_empty() && at.bytes().all(|b| b.is_ascii_digit())))
+     }) && found.is_file()
+@@ -1008,6 +1038,74 @@ fn tidy(instance: &Folder) -> io::Result<()> {
+     Ok(())
+ }
+ 
++/// Why a start writes a seed (`Instance::renewed`).
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum NewSeed {
++    /// Android has not run in the instance yet.
++    First,
++    /// Android has run in it, and there was no seed: an engine from before
++    /// the seed made the instance, somebody removed the file, or
++    /// `adopt --copy` took it.
++    Missing,
++    /// The file held no seed. The word says what was wrong with it:
++    /// `length`, `digits` or `zero`.
++    Replaced(&'static str),
++}
++
++/// An error about the seed's file, with its name.
++fn of_seed(e: io::Error) -> io::Error {
++    io::Error::new(e.kind(), format!("{IDENTITY} in the instance: {e}"))
++}
++
++/// The instance's seed, or why it has none: no file (None), or a word for
++/// what is wrong with the file's content. The start that goes ahead then
++/// writes a new one, over such a file too: these identifiers guard nothing,
++/// and an instance that never starts again would be the worse loss. What
++/// cannot be read as a file at all is in the way, and is an error with the
++/// file's name: a folder, a link, a file with a second name, one that this
++/// user may not read.
++fn seed_of(instance: &Folder) -> io::Result<Result<[u8; SEED_BYTES], Option<&'static str>>> {
++    let Some(found) = instance.found(IDENTITY).map_err(of_seed)? else { return Ok(Err(None)) };
++    if !found.is_file() {
++        return Err(io::Error::other(format!("{IDENTITY} in the instance is not a file. Move it away")));
++    }
++    // Open and read even a short file. Only a readable file with one name
++    // can be replaced. One byte past the newline proves that it is too long.
++    let length = 2 * SEED_BYTES + 1;
++    let mut text = Vec::new();
++    instance.file(IDENTITY).and_then(|file| file.take(length as u64 + 1).read_to_end(&mut text)).map_err(of_seed)?;
++    if text.len() != length {
++        return Ok(Err(Some("length")));
++    }
++    Ok(match parse_seed(&text) {
++        None => Err(Some("digits")),
++        // No random seed is this one: a file of the right length that was zeroed.
++        Some(seed) if seed == [0; SEED_BYTES] => Err(Some("zero")),
++        Some(seed) => Ok(seed),
++    })
++}
++
++/// A new seed, from the system's random numbers and from nothing of this Mac.
++fn new_seed() -> io::Result<[u8; SEED_BYTES]> {
++    let mut bytes = [0u8; SEED_BYTES];
++    // SAFETY: the call writes no more than the bytes that are here.
++    done(unsafe { libc::getentropy(bytes.as_mut_ptr().cast(), bytes.len()) })?;
++    Ok(bytes)
++}
++
++/// Install a synced copy in one rename. The caller records the change
++/// before it syncs the folder, since that sync can still fail.
++fn write_seed(instance: &Folder, seed: &[u8; SEED_BYTES]) -> io::Result<()> {
++    let partial = unfinished(instance, IDENTITY)?;
++    step();
++    let mut file = instance.create(&partial)?;
++    step();
++    file.write_all(seed_text(seed).as_bytes())?;
++    file.sync_all()?;
++    step();
++    instance.rename(&partial, IDENTITY)
++}
++
+ /// The manifest's bytes, if there is one.
+ fn manifest_text(instance: &Folder) -> io::Result<Option<Vec<u8>>> {
+     match instance.found(MANIFEST)? {
+@@ -1648,10 +1746,28 @@ fn hold(instance: &Arc<Folder>, request: &Request) -> Result<Instance, Problem>
+     // stays exactly as it is. Under the lock once more, for good.
+     same_boot_state(&checked(instance)?, &request.boot)?;
+     let lock = lock(instance)?;
+-    match start(instance, request) {
+-        Ok((disks, number, previous, manifest, migrated)) => {
+-            let held = Held { manifest, running: Indexes::new(), counted: false, asked: false, begun: false, migrated, ahead: false };
+-            Ok(Instance { folder: instance.clone(), disks: Arc::new(disks), number, previous, held: Mutex::new(held), lock })
++    // The seed that is there, or one for `begin` to write. Reading changes
++    // nothing, and a start that ends before `begin` has written none. This
++    // comes first: a first start makes its disks in `start`, and nothing
++    // may refuse it after that.
++    let seed = seed_of(instance).and_then(|found| {
++        Ok(match found {
++            Ok(seed) => (seed, None),
++            Err(why) => (new_seed()?, Some(why)),
++        })
++    });
++    let started = seed.map_err(Problem::from).and_then(|(seed, why)| Ok((start(instance, request)?, seed, why)));
++    match started {
++        Ok(((disks, number, previous, manifest, migrated), seed, why)) => {
++            // What a missing seed means depends on whether Android has run here.
++            let ran = disks.has(STARTED) || previous.as_ref().is_some_and(|(_, folder)| folder.has(STARTED));
++            let renew = why.map(|why| match why {
++                Some(word) => NewSeed::Replaced(word),
++                None if ran => NewSeed::Missing,
++                None => NewSeed::First,
++            });
++            let held = Held { manifest, running: Indexes::new(), counted: false, asked: false, begun: false, migrated, ahead: false, renew, renewed: None, seed_replaced: false };
++            Ok(Instance { folder: instance.clone(), disks: Arc::new(disks), number, previous, seed, held: Mutex::new(held), lock })
+         }
+         Err(problem) => {
+             lock.refused(instance);
+@@ -1713,6 +1829,9 @@ pub struct Instance {
+     /// The folder from before an update that waits, with its number. A
+     /// confirm gives up this one, and no other that may have its name by then.
+     previous: Option<(u32, Folder)>,
++    /// The seed of this instance's identifiers: the one in its folder, or a
++    /// new one that `begin` writes there.
++    seed: [u8; SEED_BYTES],
+     held: Mutex<Held>,
+     lock: Lock,
+ }
+@@ -1742,6 +1861,12 @@ struct Held {
+     migrated: bool,
+     /// Whether the start went ahead: from then on it changes the instance.
+     ahead: bool,
++    /// Why `begin` has to write the seed, if it has to.
++    renew: Option<NewSeed>,
++    /// Why it wrote one, until somebody asks (`Instance::renewed`).
++    renewed: Option<NewSeed>,
++    /// Unlike the log line, the event lasts through guest reboots.
++    seed_replaced: bool,
+ }
+ 
+ impl Held {
+@@ -1787,11 +1912,27 @@ impl Instance {
+         self.number
+     }
+ 
++    /// The seed of this instance's identifiers (identity.rs). It is on the
++    /// disk once `begin` is through, and the same at every start after that.
++    pub fn seed(&self) -> &[u8; SEED_BYTES] {
++        &self.seed
++    }
++
+     /// Whether an update waits for `confirm`.
+     pub fn is_pending(&self) -> bool {
+         self.held.lock().unwrap().ready().waiting.is_some()
+     }
+ 
++    /// Why `begin` wrote a seed, if it did. It says so once.
++    pub fn renewed(&self) -> Option<NewSeed> {
++        self.held.lock().unwrap().renewed.take()
++    }
++
++    /// A fresh control socket replays this engine run's replacement.
++    pub fn seed_replaced(&self) -> bool {
++        self.held.lock().unwrap().seed_replaced
++    }
++
+     /// Whether the instance is still what it was, before a guest starts
+     /// again: sound, with the manifest this process wrote last, and with the
+     /// disks it has open under their name.
+@@ -1845,9 +1986,19 @@ impl Instance {
+     /// Comes right before Android runs, from images with these indexes.
+     pub fn begin(&self, running: Indexes) -> io::Result<()> {
+         self.ahead()?;
++        let mut held = self.held.lock().unwrap();
++        // The seed of an instance that has none, before anything says that
++        // Android ran from these disks: a start that cannot write it has run
++        // nothing, and is no start of an update that failed.
++        if let Some(why) = held.renew {
++            write_seed(&self.folder, &self.seed).map_err(of_seed)?;
++            (held.renew, held.renewed) = (None, Some(why));
++            held.seed_replaced = matches!(why, NewSeed::Replaced(_));
++            step();
++            self.folder.sync().map_err(of_seed)?;
++        }
+         // From here on the folder holds somebody's data.
+         mark_started(&self.disks)?;
+-        let mut held = self.held.lock().unwrap();
+         let counts = !held.asked;
+         held.count(&self.folder, counts)?;
+         // Only now: a start that is not on the disk confirms nothing.
+@@ -1970,7 +2121,17 @@ fn open(path: &Path, boot: &Boot) -> Result<(Folder, Lock, Manifest, Ready), Pro
+ /// release are signed and are the release that the manifest says. Then every
+ /// folder that the manifest names loses its ticket. A folder that the
+ /// manifest had given up is on no record afterwards, and stays.
++///
++/// The seed stays: an instance that was moved or restored is the device
++/// that it was.
+ pub fn adopt(instance: &Path, boot: &Boot, check: Check) -> Result<String, Problem> {
++    adopt_as(instance, boot, check, false)
++}
++
++/// `adopt`, and with `copy` for an instance that is a copy of another one
++/// that goes on living: it gets identifiers of its own. Its seed goes, after
++/// every check and before anything else, and its next start draws a new one.
++pub fn adopt_as(instance: &Path, boot: &Boot, check: Check, copy: bool) -> Result<String, Problem> {
+     let none = || Problem::Refused("none", "there is no instance in this folder".into());
+     let instance = match Folder::open(instance) {
+         Ok(instance) => instance,
+@@ -1988,7 +2149,7 @@ pub fn adopt(instance: &Path, boot: &Boot, check: Check) -> Result<String, Probl
+         return Err(none());
+     }
+     let lock = lock(&instance)?;
+-    match take_as_found(&instance, boot, check) {
++    match take_as_found(&instance, boot, check, copy) {
+         Ok(()) => changed(instance, lock),
+         Err(problem) => {
+             lock.refused(&instance);
+@@ -1997,7 +2158,7 @@ pub fn adopt(instance: &Path, boot: &Boot, check: Check) -> Result<String, Probl
+     }
+ }
+ 
+-fn take_as_found(instance: &Folder, boot: &Boot, check: Check) -> Result<(), Problem> {
++fn take_as_found(instance: &Folder, boot: &Boot, check: Check, copy: bool) -> Result<(), Problem> {
+     let mut manifest = checked_as(instance, true)?;
+     same_boot_state(&manifest, boot)?;
+     let ready = manifest.ready.clone().ok_or_else(|| Problem::Refused("none", "there is no instance in this folder".into()))?;
+@@ -2017,6 +2178,15 @@ fn take_as_found(instance: &Folder, boot: &Boot, check: Check) -> Result<(), Pro
+     // from here on, so a ticket that is still in it is worth nothing, before
+     // the record says so. If this ends in between, the instance is as it
+     // was and its folders are safe: on no record, and without a ticket.
++    // A copy's seed goes first of all. While the file is there, the copy is
++    // on no record and starts nothing, so however this ends, it never runs
++    // as the device that the original is.
++    if copy && instance.found(IDENTITY)?.is_some_and(|found| found.is_file()) {
++        step();
++        instance.remove(IDENTITY)?;
++        step();
++        instance.sync()?;
++    }
+     let mut inodes = BTreeMap::new();
+     for (number, folder) in &folders {
+         spend(folder)?;
+diff --git a/engine/hvf/vmm/src/instance/tests.rs b/engine/hvf/vmm/src/instance/tests.rs
+index b03adc54e624764ea8b47130427f0f0b21587672..c0219070cd31e370ce2bd8f975f7f72f89f353c3 100644
+--- a/engine/hvf/vmm/src/instance/tests.rs
++++ b/engine/hvf/vmm/src/instance/tests.rs
+@@ -372,6 +372,10 @@ fn a_crash_at_any_moment_leaves_no_instance_or_a_whole_one() {
+             "{at}, again: {}",
+             place.state()
+         );
++        // The seed is whole or not there, whenever it ends.
++        let seed = fs::read(place.instance.join(IDENTITY)).ok();
++        assert!(seed.as_ref().is_none_or(|text| parse_seed(text).is_some()), "{at}: {seed:?}");
++        assert!(seed.is_some() || !ran, "{at}: Android ran without a seed on the disk");
+         let disks = place.start();
+         assert_eq!(
+             fs::read(disks.join("boot.img")).unwrap(),
+@@ -382,12 +386,16 @@ fn a_crash_at_any_moment_leaves_no_instance_or_a_whole_one() {
+             1,
+             "{at}: nothing is left behind"
+         );
++        // A start that got through has one, and no unfinished copy of it.
++        assert!(parse_seed(&fs::read(place.instance.join(IDENTITY)).unwrap()).is_some(), "{at}");
++        let unfinished = fs::read_dir(&place.instance).unwrap().filter(|entry| entry.as_ref().unwrap().file_name().to_string_lossy().starts_with(".identity")).count();
++        assert_eq!(unfinished, 0, "{at}");
+         if ran {
+             break;
+         }
+         cut += 1;
+     }
+-    assert_eq!(cut, 32, "every file, folder, rename and sync, and the ticket: written, handed over, and spent");
++    assert_eq!(cut, 36, "every file, folder, rename and sync, the ticket: written, handed over, and spent, and the seed");
+ }
+ 
+ #[test]
+diff --git a/engine/hvf/vmm/src/instance/tests/updates.rs b/engine/hvf/vmm/src/instance/tests/updates.rs
+index 135a05dea467a3a8919f1ef2fdc23fd981c3b54f..ad74b48b47d92971fbda4d9ab6a8f117e76ceac7 100644
+--- a/engine/hvf/vmm/src/instance/tests/updates.rs
++++ b/engine/hvf/vmm/src/instance/tests/updates.rs
+@@ -3,6 +3,7 @@
+ use super::*;
+ 
+ mod between;
++mod seed;
+ mod stale;
+ mod replacements;
+ 
+diff --git a/engine/hvf/vmm/src/instance/tests/updates/seed.rs b/engine/hvf/vmm/src/instance/tests/updates/seed.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..696738577083d800fe11776a67bda7e34a419514
+--- /dev/null
++++ b/engine/hvf/vmm/src/instance/tests/updates/seed.rs
+@@ -0,0 +1,360 @@
++//! The instance's seed (identity.rs): what writes it, what keeps it, and
++//! what gives an instance a new one.
++
++use super::*;
++
++/// The seed's file, if it is there: its bytes and which file it is.
++fn kept(place: &Place) -> Option<(Vec<u8>, u64)> {
++    let path = place.instance.join(IDENTITY);
++    Some((fs::read(&path).ok()?, fs::metadata(&path).ok()?.ino()))
++}
++
++fn seed(place: &Place) -> [u8; SEED_BYTES] {
++    parse_seed(&kept(place).expect("a seed in the instance's folder").0).expect("64 hex digits and a newline")
++}
++
++#[test]
++fn a_seed_is_kept_as_it_was_written_and_nothing_else_is_one() {
++    let one: [u8; SEED_BYTES] = std::array::from_fn(|at| at as u8 * 7 + 1);
++    let text = seed_text(&one);
++    assert_eq!(text.len(), 65);
++    assert_eq!(parse_seed(text.as_bytes()), Some(one));
++    for bad in [&text[..64], &text[1..], &text.to_uppercase(), &format!("{text}\n"), &text.replace('0', "g"), ""] {
++        assert_eq!(parse_seed(bad.as_bytes()), None, "{bad:?}");
++    }
++}
++
++#[test]
++fn the_first_start_that_goes_ahead_writes_the_seed_and_none_writes_it_again() {
++    let place = Place::new("seed-first");
++    place.release(&FIRST);
++    // A start that ends before Android runs has drawn a seed, and written none.
++    let early = place.hold();
++    let drawn = *early.seed();
++    drop(early);
++    assert_eq!(kept(&place), None);
++    let instance = place.begin();
++    assert_ne!(*instance.seed(), drawn, "nobody saw the first one, and it is gone");
++    let (text, file) = kept(&place).unwrap();
++    assert_eq!(text, seed_text(instance.seed()).into_bytes());
++    assert_eq!(text.len(), 65);
++    assert_eq!(fs::metadata(place.instance.join(IDENTITY)).unwrap().mode() & 0o777, 0o600);
++    // `state` says nothing of it, nor does what the engine keeps of the manifest.
++    let digits = seed_text(instance.seed());
++    for said in [place.state(), place.manifest()] {
++        assert!(!said.contains(digits.trim_end()), "{said}");
++    }
++    drop(instance);
++    // Every later start finds it, and leaves the file as it is.
++    for _ in 0..2 {
++        let again = place.begin();
++        assert_eq!(seed_text(again.seed()).into_bytes(), text);
++        assert_eq!(kept(&place), Some((text.clone(), file)));
++    }
++}
++
++#[test]
++fn an_update_a_going_back_and_a_confirm_leave_the_seed_alone() {
++    let place = Place::installed("seed-kept");
++    let before = kept(&place).unwrap();
++    let same = |after: &str| assert_eq!(kept(&place).as_ref(), Some(&before), "{after}");
++    place.update_to(&SECOND).unwrap();
++    same("an update");
++    drop(place.run("written by 2"));
++    same("a start of the new release");
++    place.revert().unwrap();
++    same("a going back");
++    drop(place.run("written by 1 again"));
++    same("a start of the old release");
++    place.update_to(&SECOND).unwrap();
++    let current: u32 = place.says("current").parse().unwrap();
++    place.begin().confirm(current, true).unwrap();
++    same("a confirm");
++    assert_eq!(place.says("state"), "confirmed");
++    // Nor do commands that are refused.
++    assert_eq!(word(place.revert()), "not-pending");
++    same("a going back that is refused");
++}
++
++#[test]
++fn two_instances_have_seeds_of_their_own() {
++    let (one, other) = (Place::installed("seed-one"), Place::installed("seed-other"));
++    // What is made from a seed follows it: identity.rs has tests of that.
++    assert_ne!(seed(&one), seed(&other));
++}
++
++#[test]
++fn a_new_instance_where_one_was_is_another_device() {
++    let place = Place::installed("seed-reset");
++    let before = seed(&place);
++    // Whoever resets Android removes the instance and starts a new one.
++    fs::remove_dir_all(&place.instance).unwrap();
++    drop(place.run("written by 1"));
++    assert_ne!(seed(&place), before);
++}
++
++#[test]
++fn a_copy_is_the_same_device_until_adopt_is_told_that_it_is_a_copy() {
++    let place = Place::installed("seed-copy");
++    let original = seed(&place);
++    let copy = duplicate(&place, "seed-copy-of");
++    assert_eq!(seed(&copy), original, "a copy of the folder has the file");
++    // Taken as it is, as an instance that was moved or restored.
++    adopt(&copy.instance, &green(), &check).unwrap();
++    assert_eq!(seed(&copy), original);
++    drop(copy.begin());
++    assert_eq!(seed(&copy), original);
++    // An adoption as a copy that is refused changes nothing.
++    let before = copy.everything();
++    assert!(matches!(adopt_as(&copy.instance, &Boot::Green("b".repeat(64)), &check, true), Err(Problem::BootState(_))));
++    assert_eq!(copy.everything(), before);
++    // Said to be a copy: the seed goes, and the next start has its own.
++    adopt_as(&copy.instance, &green(), &check, true).unwrap();
++    assert_eq!(kept(&copy), None);
++    assert_eq!(seed(&place), original, "the original keeps its own");
++    drop(copy.begin());
++    assert_ne!(seed(&copy), original);
++    // Asked again without a seed, it is taken as it is.
++    let own = seed(&copy);
++    adopt_as(&copy.instance, &green(), &check, false).unwrap();
++    assert_eq!(seed(&copy), own);
++}
++
++#[test]
++fn an_adoption_as_a_copy_that_is_cut_off_never_leaves_a_copy_that_starts_as_the_original() {
++    let place = Place::installed("seed-cut");
++    let original = seed(&place);
++    let mut with_seed = 0;
++    for at in 0.. {
++        let copy = duplicate(&place, "seed-cut-copy");
++        let done = crash(at, || adopt_as(&copy.instance, &green(), &check, true).unwrap()).is_some();
++        // While the copy has the original's seed, it is on no record, and
++        // nothing starts from it.
++        if let Some((text, _)) = kept(&copy) {
++            with_seed += 1;
++            assert_eq!(parse_seed(&text), Some(original), "{at}: whole, or gone");
++            assert_eq!((copy.says("state"), copy.says("reason")), ("damaged".into(), "replaced-disks".into()), "{at}");
++            assert_eq!(word(started(&request(&copy)).map(drop)), "replaced", "{at}");
++            assert!(!done, "{at}");
++        }
++        // Asked again, or only taken as it is by now: either way it ends
++        // as a device of its own.
++        if copy.says("state") == "damaged" {
++            let again = if kept(&copy).is_some() { adopt_as(&copy.instance, &green(), &check, true) } else { adopt(&copy.instance, &green(), &check) };
++            again.unwrap();
++        }
++        assert_eq!(kept(&copy), None, "{at}");
++        let instance = copy.begin();
++        assert_eq!(instance.renewed(), Some(NewSeed::Missing), "{at}: said once, for the log");
++        drop(instance);
++        assert_ne!(seed(&copy), original, "{at}");
++        if done {
++            break;
++        }
++    }
++    assert_eq!(with_seed, 1, "only a cut before the first change leaves the file");
++}
++
++fn request(place: &Place) -> Request<'_> {
++    Request { boot: green(), check: &check, ..place.request() }
++}
++
++#[test]
++fn a_file_that_holds_no_seed_is_replaced_and_the_start_says_why() {
++    let place = Place::installed("seed-other-file");
++    let zeroed = format!("{}\n", "0".repeat(64));
++    for (text, why) in [
++        ("", "length"),
++        ("not a seed\n", "length"),
++        (&"0".repeat(64)[..], "length"),
++        (&"0".repeat(4096)[..], "length"),
++        (&format!("{}\n", "g".repeat(64))[..], "digits"),
++        (&format!("{}\n", "AB".repeat(32))[..], "digits"),
++        (&zeroed[..], "zero"),
++    ] {
++        fs::write(place.instance.join(IDENTITY), text).unwrap();
++        let held = place.hold();
++        assert_eq!(held.renewed(), None, "{text:?}: nothing is written yet, and nothing said");
++        drop(held);
++        assert_eq!(fs::read_to_string(place.instance.join(IDENTITY)).unwrap(), text, "a start that ends early leaves it");
++        let instance = place.begin();
++        assert_eq!(instance.renewed(), Some(NewSeed::Replaced(why)), "{text:?}");
++        assert_eq!(instance.renewed(), None, "once");
++        assert_eq!(kept(&place).unwrap().0, seed_text(instance.seed()).into_bytes(), "{text:?}");
++        drop(instance);
++        // The start after that finds a seed, and has nothing to say.
++        assert_eq!(place.begin().renewed(), None);
++    }
++}
++
++#[test]
++fn a_start_says_whether_a_missing_seed_is_news() {
++    // A new instance: nobody has to hear of its first seed.
++    let place = Place::new("seed-news");
++    place.release(&FIRST);
++    assert_eq!(place.begin().renewed(), Some(NewSeed::First));
++    assert_eq!(place.begin().renewed(), None, "it is kept");
++    // One that Android has run in, as an engine from before the seed left
++    // it: its identifiers change this once.
++    let before = seed(&place);
++    fs::remove_file(place.instance.join(IDENTITY)).unwrap();
++    assert_eq!(place.begin().renewed(), Some(NewSeed::Missing));
++    assert_ne!(seed(&place), before);
++    // Also when only the release from before an update has run.
++    place.update_to(&SECOND).unwrap();
++    fs::remove_file(place.instance.join(IDENTITY)).unwrap();
++    assert_eq!(place.begin().renewed(), Some(NewSeed::Missing));
++}
++
++#[test]
++fn a_start_that_cannot_write_the_seed_is_no_failed_start_of_an_update() {
++    let place = Place::installed("seed-unwritten");
++    place.update_to(&SECOND).unwrap();
++    fs::remove_file(place.instance.join(IDENTITY)).unwrap();
++    // A folder under the name of the seed's unfinished copy stands in for a
++    // disk that is full: the copy cannot be made. Three such starts would
++    // otherwise be three failed starts of the new release.
++    let in_the_way = place.instance.join(format!(".{IDENTITY}"));
++    private(&in_the_way);
++    for _ in 0..3 {
++        let instance = place.hold();
++        let failed = instance.begin(check(instance.disks(), &Indexes::new()).unwrap().rollback).unwrap_err();
++        assert!(failed.to_string().starts_with("identity in the instance: "), "{failed}");
++        assert_eq!(instance.renewed(), None);
++        drop(instance);
++        assert_eq!((place.says("state"), place.says("attempts"), place.says("started")), ("pending".into(), "0".into(), "no".into()));
++        assert_eq!(kept(&place), None);
++    }
++    fs::remove_dir(&in_the_way).unwrap();
++    drop(place.begin());
++    assert_eq!((place.says("attempts"), place.says("started")), ("1".into(), "yes".into()));
++    assert!(kept(&place).is_some());
++}
++
++#[test]
++fn a_bad_length_does_not_make_a_link_or_an_unreadable_file_replaceable() {
++    let place = Place::installed("seed-read");
++    let name = place.instance.join(IDENTITY);
++    let other = place.root.join("other");
++    for text in ["", "short", &"a".repeat(4096)] {
++        fs::write(&name, text).unwrap();
++        fs::hard_link(&name, &other).unwrap();
++        let before = place.everything();
++        assert!(matches!(prepare(&request(&place)), Err(Problem::Io(e)) if e.to_string().starts_with("identity in the instance: ")));
++        assert_eq!(place.everything(), before);
++        fs::remove_file(&other).unwrap();
++        fs::set_permissions(&name, fs::Permissions::from_mode(0o000)).unwrap();
++        if fs::read(&name).is_err() {
++            assert!(matches!(prepare(&request(&place)), Err(Problem::Io(e)) if e.to_string().starts_with("identity in the instance: ")));
++        }
++        fs::set_permissions(&name, fs::Permissions::from_mode(0o600)).unwrap();
++        assert_eq!(fs::read_to_string(&name).unwrap(), text);
++        assert_eq!(place.begin().renewed(), Some(NewSeed::Replaced("length")));
++    }
++}
++
++#[test]
++fn a_replacement_is_news_even_if_the_folder_sync_fails() {
++    let place = Place::installed("seed-sync");
++    fs::write(place.instance.join(IDENTITY), "short").unwrap();
++    let blocked = place.instance.join(".identity");
++    fs::create_dir(&blocked).unwrap();
++    let early = prepare(&request(&place)).unwrap();
++    assert!(early.begin(Indexes::new()).is_err());
++    assert_eq!(early.renewed(), None);
++    assert!(!early.seed_replaced());
++    assert_eq!(fs::read(place.instance.join(IDENTITY)).unwrap(), b"short");
++    drop(early);
++    fs::remove_dir(blocked).unwrap();
++
++    let instance = prepare(&request(&place)).unwrap();
++    SYNC_FAILS.set(true);
++    let failed = instance.begin(Indexes::new()).unwrap_err();
++    SYNC_FAILS.set(false);
++    assert!(failed.to_string().starts_with("identity in the instance: "), "{failed}");
++    assert_eq!(seed(&place), *instance.seed());
++    assert_eq!(instance.renewed(), Some(NewSeed::Replaced("length")));
++    assert_eq!(instance.renewed(), None);
++    assert!(instance.seed_replaced());
++}
++
++#[test]
++fn a_guest_reboot_keeps_the_replacement_event_until_the_engine_exits() {
++    let place = Place::installed("seed-reboot");
++    fs::write(place.instance.join(IDENTITY), "short").unwrap();
++    let instance = prepare(&request(&place)).unwrap();
++    assert!(!instance.seed_replaced());
++    instance.begin(Indexes::new()).unwrap();
++    assert_eq!(instance.renewed(), Some(NewSeed::Replaced("length")));
++    // A guest reboot creates new subscribers before the next begin.
++    instance.check().unwrap();
++    assert!(instance.seed_replaced());
++    instance.begin(Indexes::new()).unwrap();
++    assert_eq!(instance.renewed(), None, "no second log line");
++    assert!(instance.seed_replaced());
++    drop(instance);
++    assert!(!place.begin().seed_replaced());
++}
++
++#[test]
++fn a_replacement_is_news_even_if_counting_the_start_fails() {
++    let place = Place::installed("seed-count");
++    place.update_to(&SECOND).unwrap();
++    fs::write(place.instance.join(IDENTITY), "short").unwrap();
++    let instance = prepare(&request(&place)).unwrap();
++    fs::create_dir(place.instance.join(".instance.manifest")).unwrap();
++    assert!(instance.begin(Indexes::new()).is_err());
++    assert_eq!(seed(&place), *instance.seed());
++    assert_eq!(instance.renewed(), Some(NewSeed::Replaced("length")));
++    assert!(instance.seed_replaced());
++    assert!(instance.confirm(2, true).is_err());
++}
++
++#[test]
++fn what_is_under_the_seeds_name_and_is_no_file_of_its_own_stops_a_start_by_name() {
++    let place = Place::installed("seed-no-file");
++    let name = place.instance.join(IDENTITY);
++    let elsewhere = place.root.join("elsewhere");
++    fs::write(&elsewhere, seed_text(&[7; SEED_BYTES])).unwrap();
++    let refuses = |how: &str| {
++        let before = place.everything();
++        match started(&request(&place)) {
++            Err(Problem::Io(e)) => assert!(e.to_string().starts_with("identity in the instance"), "{how}: {e}"),
++            other => panic!("{how}: {:?}", other.err()),
++        }
++        assert_eq!(place.everything(), before, "{how}");
++    };
++    // A folder.
++    fs::remove_file(&name).unwrap();
++    fs::create_dir(&name).unwrap();
++    refuses("a folder");
++    fs::remove_dir(&name).unwrap();
++    // A link, also to a whole seed: the engine follows none.
++    std::os::unix::fs::symlink(&elsewhere, &name).unwrap();
++    refuses("a link");
++    fs::remove_file(&name).unwrap();
++    // A file with a second name.
++    fs::hard_link(&elsewhere, &name).unwrap();
++    refuses("a second name");
++    fs::remove_file(&name).unwrap();
++    // A file that this user may not read. Root reads everything, and then
++    // this part says nothing.
++    fs::write(&name, seed_text(&[7; SEED_BYTES])).unwrap();
++    fs::set_permissions(&name, fs::Permissions::from_mode(0o000)).unwrap();
++    if fs::read(&name).is_err() {
++        match started(&request(&place)) {
++            Err(Problem::Io(e)) => assert!(e.to_string().starts_with("identity in the instance: "), "{e}"),
++            other => panic!("an unreadable file: {:?}", other.err()),
++        }
++    }
++    fs::set_permissions(&name, fs::Permissions::from_mode(0o600)).unwrap();
++    assert_eq!(place.begin().renewed(), None, "a whole seed, as soon as it can be read");
++    // Nor does a first start make its disks beside one and then give up.
++    let first = Place::new("seed-other-first");
++    first.release(&FIRST);
++    private(&first.instance);
++    private(&first.instance.join(IDENTITY));
++    let before = first.everything();
++    assert!(started(&request(&first)).is_err());
++    assert_eq!(first.everything(), before);
++}
+diff --git a/engine/hvf/vmm/src/main.rs b/engine/hvf/vmm/src/main.rs
+index 91a98ac6ccb5cd06a03ffb9e6a699db337eb2eb7..1043be1fd59adc37bcad810f41cb88be2ba6bd8e 100644
+--- a/engine/hvf/vmm/src/main.rs
++++ b/engine/hvf/vmm/src/main.rs
+@@ -13,7 +13,7 @@
+ //!                       [--allow-host-loopback] [--allow-local-network] [--return-free-memory] [--return-free-space] [--support-dir DIR]
+ //!   avo-vmm state --instance DIR
+ //!   avo-vmm update <image dir> | --revert [--if-unstarted N] --instance DIR [--label TEXT]
+-//!   avo-vmm adopt --instance DIR
++//!   avo-vmm adopt [--copy] --instance DIR
+ //!   avo-vmm --version
+ //!   avo-vmm --features
+ //!
+@@ -36,6 +36,11 @@
+ //! developer engine has no key: it checks that each release's images have
+ //! the vbmeta digest that the manifest names, and cannot say who made them.
+ //!
++//! adopt --copy is for an instance that is a copy of another one that goes
++//! on living. It also takes the copy's seed away, so its next start gives it
++//! a serial number and network addresses of its own (identity.rs). Without
++//! the word an instance that was moved or restored stays the device it was.
++//!
+ //! --version prints a line like the first one of the log, which ends with
+ //! the engine's variant: `avo-vmm 0.1.0 developer` or `avo-vmm 0.1.0 release`.
+ //!
+@@ -158,6 +163,7 @@ mod fdt;
+ mod features;
+ mod frames;
+ mod gnss;
++mod identity;
+ mod instance;
+ mod link;
+ mod machine;
+@@ -194,7 +200,7 @@ const USAGE: &str = "usage: avo-vmm cuttlefish <image dir> --runtime DIR [--inst
+ [--output-gain GAIN] [--output-muted] [--hardware NAME] [--exit-on-reboot] [--allow-host-loopback] [--allow-local-network] [--return-free-memory] [--return-free-space] [--support-dir DIR]
+        avo-vmm state --instance DIR
+        avo-vmm update <image dir> | --revert [--if-unstarted N] --instance DIR --avb-key FILE [--label TEXT] [--avb-min-rollback INDEX]
+-       avo-vmm adopt --instance DIR --avb-key FILE [--avb-min-rollback INDEX]";
++       avo-vmm adopt [--copy] --instance DIR --avb-key FILE [--avb-min-rollback INDEX]";
+ 
+ /// `--gpu`, `--gfxstream-dir` and `--hwc` together.
+ fn gpu_mode(gpu: Option<&str>, dir: Option<PathBuf>, hwc: Option<&str>) -> Result<GpuMode, String> {
+@@ -382,19 +388,22 @@ fn parse_label(text: String) -> Result<String, String> {
+ 
+ /// `adopt` takes what a going back takes, and neither a label nor a number.
+ fn parse_adopt(args: &[String]) -> Result<UpdateOptions, String> {
+-    // Only where a flag stands. A value is any word, and a folder may have
+-    // a flag's name.
+-    let mut words = args.iter();
+-    while let Some(word) = words.next() {
+-        match word.as_str() {
+-            "--revert" | "--label" | "--if-unstarted" => return Err(USAGE.into()),
+-            // Every other flag that `update` knows takes one value.
+-            flag if flag.starts_with("--") => _ = words.next(),
+-            _ => {}
++    let mut copy = false;
++    let mut rest = vec!["--revert".to_string()];
++    let mut args = args.iter();
++    while let Some(arg) = args.next() {
++        match arg.as_str() {
++            "--copy" if !copy => copy = true,
++            // A path can itself be called --copy. Take it with its option.
++            "--instance" | "--avb-key" | "--avb-min-rollback" => {
++                rest.push(arg.clone());
++                rest.push(args.next().ok_or_else(|| format!("{arg} needs a value"))?.clone());
++            }
++            _ => return Err(USAGE.into()),
+         }
+     }
+-    let options = parse_update(&[&["--revert".to_string()][..], args].concat())?;
+-    Ok(UpdateOptions { adopt: true, ..options })
++    let options = parse_update(&rest)?;
++    Ok(UpdateOptions { adopt: true, copy, ..options })
+ }
+ 
+ fn parse_update(args: &[String]) -> Result<UpdateOptions, String> {
+@@ -424,7 +433,7 @@ fn parse_update(args: &[String]) -> Result<UpdateOptions, String> {
+     if if_unstarted.is_some() && !revert {
+         return Err("--if-unstarted needs --revert".into());
+     }
+-    Ok(UpdateOptions { images, instance: instance.ok_or("update needs --instance")?, label, if_unstarted, adopt: false })
++    Ok(UpdateOptions { images, instance: instance.ok_or("update needs --instance")?, label, if_unstarted, adopt: false, copy: false })
+ }
+ 
+ /// A name `ro.hardware` can hold that is also safe in a bootconfig value and
+@@ -624,6 +633,34 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn copy_is_an_adopt_option_and_never_stripped_from_a_value() {
++        let parse = |line: &str| parse_adopt(&line.split_whitespace().map(String::from).collect::<Vec<_>>());
++        for line in [
++            "--copy --instance /i --avb-key /k",
++            "--instance /i --copy --avb-key /k --avb-min-rollback 7",
++            "--avb-key /k --instance /i --copy",
++            "--instance /i --copy",
++        ] {
++            let options = parse(line).unwrap();
++            assert!(options.adopt && options.copy, "{line}");
++            assert_eq!(options.instance, PathBuf::from("/i"));
++        }
++        let path = parse("--instance --copy --avb-key /k").unwrap();
++        assert_eq!(path.instance, PathBuf::from("--copy"));
++        assert!(!path.copy);
++        assert!(!parse("--instance /i --avb-key --copy").unwrap().copy);
++        for bad in [
++            "--instance --copy /i --avb-key /k",
++            "--instance /i --avb-key --copy /k",
++            "--instance /i --avb-min-rollback --copy 7",
++            "--copy --instance /i --copy",
++            "--copy --instance",
++        ] {
++            assert!(parse(bad).is_err(), "{bad}");
++        }
++    }
++
+     #[test]
+     fn only_going_back_can_ask_for_unused_disks() {
+         let words = |line: &str| line.split_whitespace().map(String::from).collect::<Vec<_>>();
+diff --git a/engine/hvf/vmm/src/modem.rs b/engine/hvf/vmm/src/modem.rs
+index 3b3290e7bc85e18d4a6d5981ede33148bdd9f9ee..c43300263a5a37c7ece1375bebfd19f8398fafae 100644
+--- a/engine/hvf/vmm/src/modem.rs
++++ b/engine/hvf/vmm/src/modem.rs
+@@ -54,6 +54,14 @@ const ICCID: &str = "89001010000000000018";
+ const MSISDN: &str = "+15555550100";
+ /// The modem simulator's IMEI, with or without a SIM (AT+CGSN), and its
+ /// software version (AT+CGSN=2 gives both, which the AIDL HAL splits).
++///
++/// It is Cuttlefish's, and the same in every instance on every Mac, unlike
++/// what identity.rs makes. An IMEI of an instance's own would have to be
++/// made up: a type allocation code is the GSMA's to give, and the ones for
++/// test equipment go to manufacturers too, one each (GSMA TS.06, section 9).
++/// Nor can there be none: the radio HAL takes any other answer for a broken
++/// modem and connects again (RadioModem::getImei). Privileged apps and
++/// Settings can read it. An app from a store cannot.
+ const IMEI: &str = "867400022047199";
+ const SVN: &str = "01";
+ /// The SIM's SMS service centre (AT+CSCA?): an international number.

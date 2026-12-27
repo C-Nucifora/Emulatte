@@ -17,6 +17,11 @@ P3  If an instance's folders are not the ones that the engine left with its mani
     `state` says `damaged`, and no command removes anything there.
 P4  A start boots one whole release with its own data, or it is refused. After nothing but
     interruptions it is not refused.
+P5  An instance's seed, the file `identity` beside the manifest, is written by a start that
+    goes ahead and by nothing else. No command changes it or takes it away, except an adopt
+    that is told that the instance is a copy, which removes it, and before it takes the
+    instance: wherever such an adopt is cut off, a copy that it took has no seed. Android
+    never runs in an instance without one.
 """
 
 from dataclasses import dataclass, field
@@ -27,6 +32,7 @@ IMAGES = ("boot.img", "init_boot.img", "vendor_boot.img", "super.img",
 WRITTEN = ("userdata.img", "metadata.img", "misc.img")  # by what stands in for Android
 DATA = WRITTEN + ("frp.img",)
 MANIFEST = "instance.manifest"
+IDENTITY = "identity"
 KEY, OTHER_KEY = "ours", "theirs"
 # Words that say nothing by themselves, only where they come again: inodes, whatever an engine
 # makes up at random, and what the starts wrote.
@@ -44,6 +50,7 @@ STEPS = {
     "revert": "engine",      # a going back that the person asked for
     "guarded": "engine",     # --revert --if-unstarted
     "adopt": "engine",
+    "adopt-copy": "engine",  # an adopt that is told that the instance is a copy of another one
     "stop": "engine",        # a start that ends because somebody asked
     "swap": "person",        # disks-<n> of both instances change places, or the one that is there moves
     "copy": "person",        # an instance is copied over the other one, without vm.lock
@@ -431,7 +438,7 @@ class World:
                 self.complain("P2", "a return that nobody asked for was not refused although Android ran from the disks")
             return answer
         self.touch(x)  # a person says that this is their instance as it is
-        return self.command(x, f"adopt {x} {KEY}", cut)
+        return self.command(x, f"adopt {x} {KEY}" + (" copy" if kind == "adopt-copy" else ""), cut)
 
     def saving(self, kind, x, at):
         """An operation of which somebody saves the manifest on the way. That changes nothing in
@@ -491,6 +498,7 @@ class World:
                 if old and new and self.machine.layout(old) != self.machine.layout(new):
                     self.complain("P2", f"{command.split(' ')[0]} was refused ({answer[8:]}) and wrote a manifest of layout "
                                         f"{self.machine.layout(old)} as layout {self.machine.layout(new)}", inside)
+        self.seeded(before, x, command, answer, inside)
         if x in before:
             # What a start writes takes the place of what was in its own disks.
             started = command.startswith("start ") and answer.startswith("ok ")
@@ -505,6 +513,25 @@ class World:
         if now and (was is None or was.manifest != now.manifest or not why and was.disks.keys() != now.disks.keys()):
             self.leave(x)
         return answer
+
+    def seed(self, place, x):
+        """What is in the seed's file of `x`, or None."""
+        return place[x].files.get(IDENTITY, (0, None))[1] if x in place else None
+
+    def seeded(self, before, x, command, answer, inside):
+        """P5, after an engine worked on `x`."""
+        was, now = self.seed(before, x), self.seed(self.place, x)
+        kind, copy = command.split(" ")[0], command.endswith(" copy")
+        if was is not None and now != was and not (kind == "adopt" and copy and now is None):
+            self.complain("P5", f"{kind} {'removed' if now is None else 'changed'} the instance's seed", inside)
+        elif was is None and now is not None and kind != "start":
+            self.complain("P5", f"{kind} wrote a seed, which only a start does", inside)
+        if kind == "start" and answer.startswith("ok ") and now is None:
+            self.complain("P5", "Android runs in an instance without a seed", inside)
+        if kind == "adopt" and copy and now is not None:
+            manifests = [place[x].manifest if x in place else None for place in (before, self.place)]
+            if answer.startswith("ok") or manifests[0] != manifests[1]:
+                self.complain("P5", "an adopt of a copy took it and left it the seed of the original", inside)
 
     def booted(self, before, x, answer):
         """The folder that Android runs from, also if somebody moved it during the start."""

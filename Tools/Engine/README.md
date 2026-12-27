@@ -624,6 +624,7 @@ Turn an app feature on because the engine lists its word, not because of a versi
 | `guest-shutdown` | `SIGTERM` and the end of the parent process ask Android's guest service to shut down |
 | `instance-adopt` | `avo-vmm adopt`, and an engine that takes no instance as it finds it: a copy or a restore is `replaced` until then |
 | `instance-held` | `held=yes` in `state`, the lock on the instance folder, and an engine that reaches the instance through the folder it has open, wherever that folder is moved. `update-confirm` waits for Android with it |
+| `instance-identity` | A serial number and network addresses of each instance's own, from the `identity` file in its folder, and `adopt --copy`. See [What Android can tell one instance by](#what-android-can-tell-one-instance-by) |
 | `instance-state` | `avo-vmm state`, `--label` and exit 81. See [Instance storage](#instance-storage) |
 | `live-microphone` | `microphone on` reaches a recording that is already running |
 | `local-network-guard` | Android can't reach local networks or the Mac's network addresses unless you pass `--allow-local-network` |
@@ -932,6 +933,7 @@ At first start the engine copies the eight system images into the instance. It c
 
 ```text
 instance.manifest   which folder starts, and whether an update waits
+identity            the instance's seed: 64 hex digits, for this user only
 disks-1/            one release: its eight images and the four data disks
   boot.img init_boot.img vendor_boot.img super.img
   vbmeta.img vbmeta_system.img vbmeta_system_dlkm.img vbmeta_vendor_dlkm.img
@@ -1005,7 +1007,7 @@ You can check that by search. `unlinkat` is in `instance.rs` once, in `Folder::u
 | `Folder::remove_folder`, from `gate` | A release's folder that is empty, while its name still leads to the folder that is open |
 | `Folder::remove_empty`, from `gate` | A folder under a name that the manifest gives up, if it is empty |
 | `Folder::remove_folder`, from `prepare` | The instance's own folder, if a first start that is refused made it and it is empty |
-| `Folder::remove` | A file in a folder that is no release's: an unfinished copy of the manifest or of a ticket (`tidy`), the manifest of a first start that is refused (`undo`), a `vm.lock` that a refused command made, a socket in the runtime folder, and the unfinished file of a `put` that failed |
+| `Folder::remove` | A file in a folder that is no release's: an unfinished copy of the manifest, of a ticket or of the seed (`tidy`), the seed of a copy at `adopt --copy`, after its checks, the manifest of a first start that is refused (`undo`), a `vm.lock` that a refused command made, a socket in the runtime folder, and the unfinished file of a `put` that failed |
 | `Folder::make` | The empty folder that it made a moment ago, if it cannot give it its name |
 
 A folder that the engine reached as `disks-<n>` in an instance, or under the name it has while it is made, refuses `remove`, `rename`, `fresh` and `put`. Two functions write in a release's folder without the gate, and both touch only the file `ticket`: `issue` puts it there by `Folder::hand`, and `spend` empties it.
@@ -1132,10 +1134,37 @@ Digests are cut short here. The first line has the version of the layout. `state
 
 The engine takes a manifest only if it would write the same bytes itself. So a wrong sum, a missing line, a line it doesn't know and a number written another way all mean `damaged`. So do an Android version with anything but digits and dots, a patch level that is no date and a rollback location with anything but letters, digits and `_`. A higher version in the first line means `new-layout`. The engine replaces the file with a synced copy and one rename, and never edits it.
 
+#### What Android can tell one instance by
+
+Each instance has a seed: 32 random bytes in the file `identity` in its folder, mode `0600`, as 64 hex digits and a newline. The engine makes these from it, each as a hash of the seed and a label of its own, so one of them says nothing about another and none is a part of the seed:
+
+| Android sees | From | Who can read it |
+| --- | --- | --- |
+| The serial number, `ro.serialno`: 12 letters and digits | `androidboot.serialno` | System and privileged apps, `adb`, and key attestation. An ordinary app gets `unknown` |
+| The address of each of the three network cards | The cards themselves | Android's system. The addresses never leave the Mac: the guest is behind the engine's own network |
+| Two bytes of `wlan0`'s address | `androidboot.wifi_mac_prefix`, a number up to 65535 | Android's system. An ordinary app gets a placeholder |
+
+Nothing of this comes from the Mac: not its serial number, its hardware addresses or its name. Engines without `instance-identity` gave every instance the serial `AVO00001`, the prefix `5554` and the same three addresses.
+
+- **When it is made.** The first start that goes ahead writes the file, whole or not at all, before anything says that Android ran: before the `started` mark and before an update's `attempts` goes up. A start that is refused or cut off before that has written none. A start that cannot write it, on a full disk for one, ends with an error that names the file, has run nothing, and does not count against an update that waits.
+- **An instance from an earlier engine** gets one at its next start, so its serial number and addresses change once. The engine's log says so: `[vmm] instance: identity: new: …`. It says the same after somebody removed the file and after `adopt --copy`, because it cannot tell the three apart.
+- **What keeps it.** Every later start, `update`, `--revert`, `update-confirm` and `adopt` leave the file as it is, and so does every command that is refused. An instance that was moved or restored is the device that it was.
+- **What gives a new one.** A new instance. The app has no other way to start Android afresh, so that is also a reset. And `adopt --copy`, below, for an instance that is a copy of another one that goes on living.
+- **What a copy still shares.** Android keeps identifiers of its own on the data disk: the Android ID, its keys, and what apps and account services stored. A copy has all of them. `adopt --copy` makes it another device with the same Android on it.
+- **Where it is said.** Nowhere but in that file. `state` and the manifest say nothing of it, and `bootconfig.txt` beside the logs names the two bootconfig values without saying them. Whether Android prints the serial number into `kernel.log` or `console.log` has not been checked.
+
+**A file that holds no seed is replaced, and never silently.** A file of another length, with other characters than 64 lower-case hex digits and a newline, or with a seed of all zeros is not refused. These identifiers guard nothing, and an Android that never starts again would be the worse loss. The start that goes ahead writes a new seed over it, so Android has another serial number and other addresses from then on. The log says `[vmm] instance: identity: replaced: …` with the word `length`, `digits` or `zero`, and the event stream carries the line `identity replaced` for that run, also to a subscriber that comes later, for an app to show once.
+
+**What is no file of its own stops every start** until somebody moves it: a folder, a link, a file with a second name, or a file this user may not read under the name `identity`. The error names the file, `identity in the instance: …`, and nothing is changed, also not at a first start.
+
+**The modem's IMEI is the same in every instance, on every Mac: `867400022047199`.** It is the one that Cuttlefish's modem simulator answers. The engine does not give each instance its own, for two reasons. An IMEI starts with a type allocation code that only the GSMA's reporting bodies hand out, and the codes for test equipment go to manufacturers too, one each ([GSMA TS.06](https://imeidb.gsma.com/imei/resources/documents/TS.06%20v27.0.pdf), section 9: "Only OEMs can request Test TAC", "Test IMEI shall not be duplicated"). Emulatte holds none, so any other value would be made up, and could be somebody's phone. 3GPP TS 23.003, clause 6.2.1 and annex B, says how the digits are laid out and checked, and reserves nothing. Nor can the modem have none: the image's radio service takes any answer that is no IMEI for a broken modem and connects again. Privileged apps and Settings can read it, and an ordinary app cannot. Calls and SMS fail here anyway, so an image without telephony would need no modem and have no IMEI. Whether Android 17 runs without it is a question for the image.
+
+The names of the display, the input devices and the cameras are the product's, and the same for everybody.
+
 #### Take an instance as it is
 
 ```sh
-build/Engine/avo-vmm adopt --instance DIR --avb-key FILE [--avb-min-rollback INDEX]
+build/Engine/avo-vmm adopt [--copy] --instance DIR --avb-key FILE [--avb-min-rollback INDEX]
 ```
 
 `adopt` puts the instance's own folder and the folder of each release on record, whichever folders those are. Nothing else does that. Use it only with an engine that lists `instance-adopt`, with a stopped engine, and only after a person has said that this is their instance: the engine can't know. An app shows where the folder is and what `state` would say, asks, and then calls it.
@@ -1154,6 +1183,10 @@ What is no refusal ends `adopt` with 80 and `error: update: io: <reason>`, as it
 The developer engine has no key, and `adopt` there has a defined answer too. It checks the manifest, the disks and the boot state, which has to be the developer's own, and that the images of each release have the vbmeta digest that the manifest names. It cannot say who made those images, as it cannot at a start. It ignores `--avb-key` and `--avb-min-rollback`. An instance of the release engine answers 79 there, as at a start.
 
 Then it empties the ticket in every folder that the manifest names, writes the manifest in layout 2 and prints the new `state` line. A folder that the manifest had given up is on no record afterwards, and has neither a ticket line nor a ticket. The engine keeps it, and the instance is `leftover` until somebody moves that folder out. An instance that is already on record prints its state and changes nothing but the manifest's bytes.
+
+**`adopt --copy` is for a copy of an instance whose original goes on living.** Use it only with an engine that lists `instance-identity`. It makes every check above, then removes the copy's `identity` file, and only then does the rest, so the next start gives the copy a serial number and addresses of its own. Without the word the file stays. The engine cannot tell a copy from a restore or a move: all three are a folder that is not the one on record. Only whoever made the copy knows, so an app says `--copy` for its own duplicate command and never for an instance it merely found. Wherever the command is cut off, a copy that still has the original's seed is still on no record and starts nothing. Asking again finishes it. A refusal removes nothing.
+
+Two copies made outside the app, a duplicate in the Finder or a backup restored twice, share a seed, and the engine does not notice. It looks at one instance at a time.
 
 #### Update an instance
 

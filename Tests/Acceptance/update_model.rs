@@ -188,6 +188,7 @@ impl Server {
             ["revert", name, key] => answer(revert(&self.path(name), &green(key), &check, None), |_| "ok".into()),
             ["guarded", name, key, number] => answer(revert(&self.path(name), &green(key), &check, Some(number.parse().unwrap())), |_| "ok".into()),
             ["adopt", name, key] => answer(adopt(&self.path(name), &green(key), &check), |_| "ok".into()),
+            ["adopt", name, key, "copy"] => answer(adopt_as(&self.path(name), &green(key), &check, true), |_| "ok".into()),
             ["state", name] => state(&self.path(name)).unwrap_or_else(|e| format!("error {e}")),
             // A person's copy of the manifest, beside the instance.
             ["save", name] => fs::copy(self.path(name).join(MANIFEST), self.path(&format!("{name}.{MANIFEST}"))).map_or_else(|e| format!("refused {e}"), |_| "ok".into()),

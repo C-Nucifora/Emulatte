@@ -34,7 +34,7 @@ import tempfile
 import time
 
 import update_machines
-from update_model import KEY, REFUSED, STEPS, World, make_images, said
+from update_model import IDENTITY, KEY, REFUSED, STEPS, World, make_images, said
 
 ENGINE_STEPS = tuple(name for name, kind in STEPS.items() if kind == "engine" and name != "stop")
 CONFIRMED = (("start", "a"),)
@@ -47,7 +47,12 @@ Part = namedtuple("Part", "name begin steps interrupted length")
 Bounds = namedtuple("Bounds", "parts sequences steps")
 
 ALL = ("swap", "copy", "manifest", "older", *ENGINE_STEPS)
-MOVED, COPIED, PUT = ("swap", *ENGINE_STEPS), ("manifest", *ENGINE_STEPS), ("put", *ENGINE_STEPS)
+# The seed is beside the release folders and no part of which folder is which. With an adopt
+# that takes it away, every world of these parts would come twice, with a seed and without.
+# That adopt is in the parts that try everything, and in the random sequences. The rule about
+# the seed is checked after every command of every part.
+PLAIN = tuple(name for name in ENGINE_STEPS if name != "adopt-copy")
+MOVED, COPIED, PUT = ("swap", *PLAIN), ("manifest", *PLAIN), ("put", *PLAIN)
 
 
 def parts(whole, begun, moved, moved_ran, copied, put):
@@ -109,6 +114,9 @@ def engine_steps(here):
         yield "start", x
         if x in here.place:
             yield "adopt", x
+            # Without a seed it is the same as `adopt`.
+            if IDENTITY in here.place[x].files:
+                yield "adopt-copy", x
             yield "update", x
             if here.state(x).startswith("state=pending"):
                 yield from (("confirm", x), ("revert", x), ("guarded", x))
@@ -368,7 +376,7 @@ def search(machine, bounds, seed, say):
         for part in bounds.parts:
             explore(pool, part, found, worlds, say)
         times = 0
-        for broken, tried in pool.starmap(meanwhile, [(steps, kind) for steps in DURING for kind in ENGINE_STEPS], chunksize=1):
+        for broken, tried in pool.starmap(meanwhile, [(steps, kind) for steps in DURING for kind in ENGINE_STEPS if kind != "adopt-copy"], chunksize=1):
             found += broken
             times += tried
         say(f"somebody else during an operation: {times} moments")

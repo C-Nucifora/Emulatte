@@ -11,7 +11,7 @@ import subprocess
 import sys
 import unittest
 
-from engine_contract import CONTRACT, ENGINES, UPDATE_ONLY, quoted, without_comments
+from engine_contract import CONTRACT, ENGINES, ROOT, UPDATE_ONLY, quoted, without_comments
 
 
 def git(*args):
@@ -26,7 +26,7 @@ def sources(revision):
         name = path[len(root):]
         if name in ("main.rs", "control.rs", "features.rs", "cuttlefish.rs", "instance.rs",
                     "avb.rs", "stats.rs", "milestones.rs", "frames.rs", "camera.rs", "modem.rs", "sensors.rs",
-                    "gnss.rs", "link.rs", "virtio/gpu.rs", "virtio/gpu/render.rs",
+                    "gnss.rs", "link.rs", "identity.rs", "virtio/gpu.rs", "virtio/gpu/render.rs",
                     "virtio/gpu/surfaces.rs", "virtio/sound.rs", "virtio/sound/tap.rs"):
             source = git("show", f"{revision}:{path}")
             result[name] = without_comments(source.split("mod tests {")[0])
@@ -391,10 +391,11 @@ class EngineTests(unittest.TestCase):
         self.assertLess(begin.index("mark_started(&self.disks)?"), begin.index("held.count(&self.folder, counts)?"))
         self.assertLess(begin.index("held.count(&self.folder, counts)?"),
                         begin.index("(held.running, held.begun) = (running, true)"))
-        # Nothing refuses a start after `begin`, and no disk of a release is written before
-        # it: the recovery request on misc goes between `begin` and Android's first step.
-        self.assertRegex(engine, r'instance\.begin\([^\n]*\)[^\n]*\?;\n(?:\s*//[^\n]*\n)*'
-                                 r'\s*clear_recovery_request\(misc\)\?;\s*let stop = machine\.run\(')
+        # Report a changed identity even on failure. Only clear the recovery
+        # request after a successful begin, before the first guest instruction.
+        self.assertRegex(engine, r'let begun = instance\.begin\([^\n]*\);\s*tell_of_seed\(instance, &identity_events\);\s*'
+                                 r'begun\.map_err\([^\n]*\)\?;\s*clear_recovery_request\(misc\)\?;\s*'
+                                 r'let stop = machine\.run\(')
         self.assertEqual(engine.split("\n#[cfg(test)]")[0].count("clear_recovery_request("), 2,
                          "its definition, and the one call after `begin`")
         # The engine keeps its instance in a static, which nothing drops, and both ways out
@@ -419,7 +420,7 @@ class EngineTests(unittest.TestCase):
                      "fcopyfile", "fgetattrlist", "fstatvfs"):
             self.assertIn(f"libc::{call}(", source)
         self.assertEqual(sorted(re.findall(r'fn (\w+)(?:<[^>]*>)?\([^)]*: &Path\b', source)),
-                         ["adopt", "named", "open", "open", "open", "open_given", "private_directory",
+                         ["adopt", "adopt_as", "named", "open", "open", "open", "open_given", "private_directory",
                           "private_directory_or_new", "revert", "stale_socket", "state", "would_clone"],
                          "a folder is opened, a missing one is asked about, a socket is named, and a message names one")
         self.check_record(source, files)
@@ -576,14 +577,17 @@ class EngineTests(unittest.TestCase):
         early = judged.index("if !taking && !manifest.old && manifest.folder.is_some_and(|folder| instance.inode().ok() != Some(folder)) {")
         self.assertLess(early, judged.index("if let Some(ready) = &manifest.ready {"))
         # Only `adopt` looks past the record, and it writes after everything it can check.
-        adopt = source.split("\npub fn adopt(")[1].split("\n}")[0]
+        self.assertIn("pub fn adopt(instance: &Path, boot: &Boot, check: Check) -> Result<String, Problem> {\n"
+                      "    adopt_as(instance, boot, check, false)\n}", source)
+        adopt = source.split("\npub fn adopt_as(")[1].split("\n}")[0]
         taken = source.split("\nfn take_as_found(")[1].split("\n}")[0]
         self.assertEqual((adopt.count("checked_as(&instance, true)"), taken.count("checked_as(instance, true)")), (1, 1))
         self.assertEqual(len(re.findall(r"_as\(&?instance, true\)", source)), 2)
         adopt += source.split("\nfn take_as_found(")[1].split("\n}")[0]
         order = ["else if !held(&instance) {", "let lock = lock(&instance)?", "same_boot_state(&manifest, boot)?",
                  "whole_folder(&folder, &ready)?", "check(&folder, &ready.rollback)?.vbmeta != found.vbmeta",
-                 "manifest.write(instance)?"]
+                 "if copy && ", "instance.remove(IDENTITY)?;", "spend(folder)?;", "manifest.write(instance)?",
+                 "Ok(tidy(instance)?)"]
         self.assertEqual(sorted(order, key=adopt.index), order)
         # An older manifest is written anew only by an operation that goes ahead.
         migrate = source.split("\nfn migrate(")[1].split("\n}")[0]
@@ -597,12 +601,98 @@ class EngineTests(unittest.TestCase):
         self.assertLess(revert.index("let found = check("), again)
         self.assertLess(again, revert.index("manifest.save(instance)?"))
         self.assertIn('Some("adopt") => parse_adopt(&args[1..]).and_then(cuttlefish::update)', files["main.rs"])
-        # `adopt` refuses three flags where a flag stands, and takes any word as a value.
-        words = files["main.rs"].split("fn parse_adopt(")[1].split("\n}")[0]
-        self.assertIn('"--revert" | "--label" | "--if-unstarted" => return Err(USAGE.into()),', words)
-        self.assertIn('flag if flag.starts_with("--") => _ = words.next(),', words)
-        self.assertNotIn("args.iter().any(", words)
-        self.assertIn("_ if *adopt => instance::adopt(instance, &boot, check),", files["cuttlefish.rs"])
+        self.assertIn("_ if *adopt => instance::adopt_as(instance, &boot, check, *copy),", files["cuttlefish.rs"])
+        self.check_identity(source, files)
+
+    def test_identity_log_survives_diagnostics(self):
+        if "locked" not in self.stages:
+            return
+        diagnostics = (ROOT / "Shared/PlayerCore/DiagnosticsBundle.swift").read_text()
+        private = diagnostics.split("private static let privateLine = ")[1].split("private static let androidPrivateLine")[0]
+        pattern = "".join(re.findall(r'#"(.+?)"#', private))
+        self.assertRegex("serial number", pattern)
+        for binary, files in self.builds.items():
+            lines = re.findall(r'eprintln!\("(\[vmm\] instance: identity: [^"]+)"\);', files["cuttlefish.rs"])
+            self.assertEqual(len(lines), 2)
+            for line in lines:
+                with self.subTest(binary=binary, line=line):
+                    self.assertNotRegex(line, pattern)
+                    # The only variable text is the reason: length, digits or zero.
+                    self.assertNotRegex(line.replace("{why}", ""), r"[{}/]|[a-z]\.[a-z]")
+
+    def check_identity(self, source, files):
+        """The instance's seed: who writes it, who takes it, and what is made from it."""
+        main, engine, identity = files["main.rs"], files["cuttlefish.rs"], files["identity.rs"]
+        # `adopt --copy`, and no other command with that word.
+        adopt = main.split("fn parse_adopt(")[1].split("\n}")[0]
+        self.assertIn('"--copy" if !copy => copy = true,', adopt)
+        self.assertIn('"--instance" | "--avb-key" | "--avb-min-rollback" => {', adopt)
+        self.assertIn("rest.push(args.next().ok_or_else(", adopt)
+        self.assertNotIn("args.iter().any(", adopt)
+        self.assertIn("_ => return Err(USAGE.into()),", adopt)
+        self.assertIn("let options = parse_update(&rest)?;", adopt)
+        self.assertIn("Ok(UpdateOptions { adopt: true, copy, ..options })", adopt)
+        self.assertNotIn('"--copy"', main.replace(adopt, ""))
+        self.assertIn("adopt: false, copy: false })", main)
+        # One name, in the instance's folder. Only `write_seed` writes it, only `begin` asks
+        # for that, last, and only an adopt of a copy removes it.
+        self.assertIn('const IDENTITY: &str = "identity";', source)
+        named = len(re.findall(r"\bIDENTITY\b", source))
+        reads = source.split("\nfn seed_of(")[1].split("\n}")[0]
+        writes = source.split("\nfn write_seed(")[1].split("\n}")[0]
+        taken = source.split("\nfn take_as_found(")[1].split("\n}")[0]
+        errors = source.split("\nfn of_seed(")[1].split("\n}")[0]
+        # The name comes where it is said, read, written, tidied and removed, in the errors
+        # about it, and nowhere else.
+        self.assertEqual(named, 1 + sum(len(re.findall(r"\bIDENTITY\b", part)) for part in (reads, writes, taken, errors))
+                         + source.count("[MANIFEST, TICKET, IDENTITY]"))
+        self.assertEqual(source.count("[MANIFEST, TICKET, IDENTITY]"), 1)
+        self.assertEqual(source.count("write_seed("), 2)
+        self.assertEqual(source.count("instance.remove(IDENTITY)"), 1)
+        # After what a start gives up has gone, which can make room, and before anything
+        # says that Android ran: a start that cannot write it is no failed start of an update.
+        begin = source.split("pub fn begin(")[1].split("\n    }")[0]
+        order = ["self.ahead()?", "write_seed(&self.folder, &self.seed).map_err(of_seed)?",
+                 "(held.renew, held.renewed) = (None, Some(why))", "self.folder.sync().map_err(of_seed)?",
+                 "mark_started(&self.disks)?",
+                 "held.count(&self.folder, counts)?", "(held.running, held.begun) = (running, true)"]
+        self.assertEqual(sorted(order, key=begin.index), order)
+        # A file that holds no seed is replaced, and the start says why: in the log, and
+        # to whoever listens. What is no file of its own is an error with the file's name.
+        reads = source.split("\nfn seed_of(")[1].split("\n}")[0]
+        self.assertEqual(quoted(reads.split("instance.found(IDENTITY)")[1])[-3:], ["length", "digits", "zero"])
+        self.assertEqual(reads.count(".map_err(of_seed)?"), 2)
+        self.assertIn('format!("{IDENTITY} in the instance: {e}")', source.split("\nfn of_seed(")[1].split("\n}")[0])
+        told = engine.split("\nfn tell_of_seed(")[1].split("\n}")[0]
+        self.assertIn('eprintln!("[vmm] instance: identity: replaced: ', told)
+        self.assertIn('events.emit_sticky("identity replaced".into());', told)
+        self.assertIn('eprintln!("[vmm] instance: identity: new: ', told)
+        # A reboot has a fresh event stream before the control socket opens. On the
+        # first boot a replacement is reported even if begin returns an error.
+        boot = engine.split("\nfn boot(")[1].split("\n}")[0]
+        order = ["let frame_handle = frames.handle()", "if instance.seed_replaced()",
+                 'frame_handle.emit_sticky("identity replaced".into())', "control::serve(",
+                 "let begun = instance.begin("]
+        self.assertEqual(sorted(order, key=boot.index), order)
+        self.assertIn("libc::getentropy(bytes.as_mut_ptr().cast(), bytes.len())", source.split("\nfn new_seed(")[1].split("\n}")[0])
+        # `state` and the manifest say nothing of it.
+        for part in ("\nfn told(", "\nimpl Manifest {"):
+            self.assertNotRegex(source.split(part)[1].split("\n}\n")[0], r"(?i)seed|identity")
+        # Everything of an instance's own comes from the seed, each by a label of its own.
+        self.assertEqual(sorted(re.findall(r'self\.derived\((?:&format!\()?"([^"]+)"', identity)), ["card {index}", "serial", "wifi"])
+        self.assertIn('input.extend_from_slice(b"avo-vmm instance identity 1\\0");', identity)
+        self.assertNotRegex(identity, r"IOPlatform|gethostname|sysctl|getifaddrs|uname\(")
+        self.assertIn("set(identity::SERIAL_KEY, &seed.serial());", engine)
+        self.assertIn("set(identity::WIFI_KEY, &seed.wifi_prefix().to_string());", engine)
+        self.assertIn("let mut nic = Net::new(Seed::new(*instance.seed()).card(index));", engine)
+        self.assertNotIn("AVO00001", engine)
+        self.assertNotIn('"5554"', engine)
+        self.assertEqual(engine.count("Net::new("), 1)
+        # What is kept of the bootconfig beside the logs does not say them.
+        self.assertIn('instance.put("bootconfig.txt", identity::unsaid(bootconfig).as_bytes())', engine)
+        self.assertEqual(len(re.findall(r'\.(?:put|create|kept|fresh)\("bootconfig\.txt"', engine)), 1)
+        # The modem's IMEI is Cuttlefish's and the same everywhere. The README says why.
+        self.assertIn('const IMEI: &str = "867400022047199";', files["modem.rs"])
 
     def test_exits(self):
         for binary, files in self.builds.items():

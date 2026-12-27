@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Acceptance"))
 import sim
 from sim import Simulator
 
-FEATURES = "min-rollback stats subscribe-displays verified-boot instance-state updates-in-place milestones guarded-revert local-network-guard return-free-space output-gain passed-connections instance-adopt instance-held"
+FEATURES = "min-rollback stats subscribe-displays verified-boot instance-state updates-in-place milestones guarded-revert local-network-guard return-free-space output-gain passed-connections instance-adopt instance-held instance-identity"
 
 # A real engine exits while clients are still connected. The manager keeps its event
 # subscription until then, so shutdown must not wait for that connection to close.
@@ -478,12 +478,17 @@ def rollback_index(text):
 def parse_adopt(argv):
     """Reads `adopt`'s flags apart from their values, so a path may have a flag's name."""
     instance = key = None
+    copy = False
     minimum = 0
     words = iter(argv[1:])
     for word in words:
         if word in ("--revert", "--label", "--if-unstarted"):
             raise ValueError(f"adopt does not take {word}")
-        if word == "--instance":
+        if word == "--copy":
+            if copy:
+                raise ValueError("adopt takes --copy only once")
+            copy = True
+        elif word == "--instance":
             value = next(words, None)
             if value is None:
                 raise ValueError("--instance needs a value")
@@ -502,7 +507,7 @@ def parse_adopt(argv):
             raise ValueError(f"unknown argument {word}")
     if instance is None or key is None:
         raise ValueError("adopt takes --instance and --avb-key")
-    return argparse.Namespace(instance=instance, avb_key=key, avb_min_rollback=minimum)
+    return argparse.Namespace(instance=instance, avb_key=key, avb_min_rollback=minimum, copy=copy)
 
 
 def usage_error(message):
@@ -519,7 +524,7 @@ def change(argv):
             usage_error(error)
         check_smoke_settings(argparse.Namespace(error=usage_error), args)
         try:
-            return print(instances.adopt(args.instance, args.avb_key, args.avb_min_rollback))
+            return print(instances.adopt(args.instance, args.avb_key, args.avb_min_rollback, copy=args.copy))
         except instances.Refusal as refusal:
             fail(refusal)
         except OSError as error:

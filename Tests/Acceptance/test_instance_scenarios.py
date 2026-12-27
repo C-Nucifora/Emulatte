@@ -25,6 +25,9 @@ What a step can be:
     "saved a making"        whether the saved manifest has that word
     "layout a"              the layout that the manifest is written in
     "next a"                the number that the next new folder gets
+    "adopt a copy"          an adopt that is told that the instance is a copy of another one
+    "seed a"                which seed the instance has: none, or s1, s2 and so on for the
+                            seeds of this scenario in the order in which they were seen
 
 A step that is a dict runs a command up to a point in the middle of it:
 
@@ -83,6 +86,7 @@ class Run:
         self.machine.do("stop")
         self.machine.restore("")
         self.machine.space(True)
+        self.seeds = {}
 
     def rows(self):
         return self.machine.tree().splitlines()
@@ -97,6 +101,8 @@ class Run:
             return f"update {rest[0]} {rest[1]} {key}"
         if kind == "guarded":
             return f"guarded {rest[0]} {key} {rest[1]}"
+        if kind == "adopt" and rest[1:] == ["copy"]:
+            return f"adopt {rest[0]} {key} copy"
         if kind in ("revert", "adopt"):
             return f"{kind} {rest[0]} {key}"
         return " ".join(words)
@@ -125,6 +131,14 @@ class Run:
                 return disk.read(64).rstrip(b"\0").decode()
         elif kind in ("has", "lacks"):
             return "yes" if (self.world / rest[0]).exists() == (kind == "has") else "no"
+        elif kind == "seed":
+            file = self.world / rest[0] / "identity"
+            if not file.exists():
+                return "none"
+            text = file.read_text()
+            if not re.fullmatch(r"[0-9a-f]{64}\n", text) or file.stat().st_mode & 0o777 != 0o600:
+                return "not a seed"
+            return self.seeds.setdefault(text, f"s{len(self.seeds) + 1}")
         elif kind == "ticket":
             ticket = self.world / rest[0] / f"disks-{rest[1]}" / "ticket"
             return "none" if not ticket.exists() else "live" if ticket.stat().st_size else "spent"

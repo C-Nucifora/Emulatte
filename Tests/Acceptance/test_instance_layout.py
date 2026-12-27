@@ -598,6 +598,104 @@ class InstanceLayoutTests(InstanceChanges, unittest.TestCase):
             self.assertEqual((taken["layout"], taken["folder"]), (2, instance.stat().st_ino))
         self.assertIn("instance-adopt", self.engine("--features")[1][0].split())
 
+    def test_an_instance_keeps_its_seed_and_a_copy_gets_its_own_when_adopt_is_told(self):
+        """The smoke engine's command line, as an app would use it for its duplicate command."""
+        seed = lambda folder: (folder / instances.IDENTITY).read_text()
+        self.assertIn("instance-identity", self.engine("--features")[1][0].split())
+        self.start(self.images(1001))
+        first = seed(self.instance)
+        self.assertRegex(first, r"\A[0-9a-f]{64}\n\Z")
+        self.assertEqual((self.instance / instances.IDENTITY).stat().st_mode & 0o777, 0o600)
+        self.assertNotIn(first.strip(), " ".join(self.engine("state", "--instance", self.instance)[1]))
+        self.assertNotIn(first.strip(), (self.instance / instances.MANIFEST).read_text())
+        self.start(self.images(1001))
+        self.assertEqual(self.update(self.images(1002))[0], 0)
+        self.assertEqual(self.revert()[0], 0)
+        self.assertEqual(seed(self.instance), first, "starts, an update and a going back keep it")
+        # A copy has the file, and is the same device for as long as nobody says otherwise.
+        copy = self.root / "copy"
+        copy_fixture(self.instance, copy)
+        (copy / "vm.lock").unlink(missing_ok=True)
+        copy.chmod(0o700)
+        taken = ("adopt", "--instance", copy, "--avb-key", self.key)
+        self.assertEqual(self.engine(*taken)[0], 0)
+        self.assertEqual(seed(copy), first)
+        # Only `adopt` takes the word, and a refusal changes nothing.
+        before = self.files(copy)
+        for refused in (("update", self.images(1002), "--copy", "--instance", copy, "--avb-key", self.key),
+                        ("state", "--copy", "--instance", copy)):
+            self.assertEqual(self.engine(*refused)[0], 2, refused[:2])
+        for bad in (("--instance", "--copy", copy, "--avb-key", self.key),
+                    ("--instance", copy, "--avb-key", "--copy", self.key),
+                    ("--instance", copy, "--avb-key", self.key, "--avb-min-rollback", "--copy", "1001"),
+                    ("--copy", "--instance", copy, "--copy", "--avb-key", self.key)):
+            self.assertEqual(self.engine("adopt", *bad)[0], 2, bad)
+            self.assertEqual(self.files(copy), before)
+        other = self.root / "other-key"
+        other.write_bytes(b"another key")
+        self.assertEqual(self.engine("adopt", "--copy", "--instance", copy, "--avb-key", other)[0], 79)
+        self.assertEqual(self.files(copy), before)
+        code, lines, error = self.engine("adopt", "--copy", "--instance", copy, "--avb-key", self.key)
+        self.assertEqual((code, error), (0, ""))
+        self.assertTrue(lines[-1].startswith("state=confirmed "), lines)
+        self.assertFalse((copy / instances.IDENTITY).exists())
+        self.assertEqual(seed(self.instance), first, "the original keeps its own")
+        held, _, _ = instances.start(copy, self.images(1001), self.key, "first", 1, 0)
+        held.close()
+        self.assertNotEqual(seed(copy), first)
+
+        # The Mac passes --copy after the instance and before the verified boot arguments.
+        code, _, error = self.engine("adopt", "--instance", copy, "--copy", "--avb-key", self.key,
+                                     "--avb-min-rollback", "1001")
+        self.assertEqual((code, error), (0, ""))
+        self.assertFalse((copy / instances.IDENTITY).exists())
+
+    def test_a_seed_must_be_readable_and_have_one_name_before_replacement(self):
+        images = self.images(1001)
+        for text in ("", "short", "a" * 64 + "\n", "a" * 4096):
+            with self.subTest(length=len(text)):
+                self.instance = self.root / ("instance-%d" % len(text))
+                self.instance.mkdir(mode=0o700)
+                name = self.instance / instances.IDENTITY
+                other = self.root / ("other-%d" % len(text))
+                other.write_text(text)
+                os.link(other, name)
+                before = self.files(self.instance)
+                with self.assertRaisesRegex(OSError, "identity in the instance"):
+                    self.start(images)
+                self.assertEqual(self.files(self.instance), before)
+                self.assertTrue(name.samefile(other))
+                other.unlink()
+                name.chmod(0)
+                try:
+                    if not os.access(name, os.R_OK):
+                        with self.assertRaisesRegex(OSError, "identity in the instance"):
+                            self.start(images)
+                finally:
+                    name.chmod(0o600)
+                self.assertEqual(self.files(self.instance), before)
+                name.unlink()
+
+    def test_something_else_under_the_seeds_name_stops_a_start_before_it_makes_anything(self):
+        (self.instance / instances.IDENTITY).mkdir()
+        before = self.files(self.instance)
+        with self.assertRaisesRegex(OSError, "identity in the instance is not a file"):
+            self.start(self.images(1001))
+        self.assertEqual(self.files(self.instance), before, "a first start made no disks beside it")
+        (self.instance / instances.IDENTITY).rmdir()
+        self.start(self.images(1001))
+        # A file there that is no seed is none, and the start writes one over it.
+        (self.instance / instances.IDENTITY).write_text("not a seed\n")
+        self.start(self.images(1001))
+        self.assertRegex((self.instance / instances.IDENTITY).read_text(), r"\A[0-9a-f]{64}\n\Z")
+        # A folder there stops a later start too, and nothing changes.
+        (self.instance / instances.IDENTITY).unlink()
+        (self.instance / instances.IDENTITY).mkdir()
+        before = self.files(self.instance)
+        with self.assertRaisesRegex(OSError, "identity in the instance is not a file"):
+            self.start(self.images(1001))
+        self.assertEqual(self.files(self.instance), before)
+
     def test_first_start_makes_a_confirmed_instance(self):
         self.assertEqual(self.state(), dict(state="none", clone="yes"))
         release, pending = self.start(self.images(1001))
@@ -1395,7 +1493,7 @@ class InstanceLayoutTests(InstanceChanges, unittest.TestCase):
         # The one that goes through clears up.
         self.assertEqual(self.update(self.images(1002))[0], 0)
         self.assertEqual(sorted(path.name for path in self.instance.iterdir()),
-                         ["disks-1", "disks-4", instances.MANIFEST, "vm.lock"])
+                         ["disks-1", "disks-4", instances.IDENTITY, instances.MANIFEST, "vm.lock"])
 
     # The storage author's finding on round 5
     def test_a_leftover_folder_is_named_as_it_is_there(self):
@@ -1695,7 +1793,7 @@ class InstanceLayoutTests(InstanceChanges, unittest.TestCase):
         self.start(self.images(1001))
         self.assertEqual(self.update(self.images(1002))[0], 0)
         # Flag-named folders and a flag-named key file work when passed as values.
-        for name in ("--revert", "--label", "--if-unstarted"):
+        for name in ("--revert", "--label", "--if-unstarted", "--copy"):
             with self.subTest(name=name):
                 work = self.root / ("work-" + name.lstrip("-"))
                 work.mkdir(mode=0o700)
@@ -1703,7 +1801,7 @@ class InstanceLayoutTests(InstanceChanges, unittest.TestCase):
                 copy_fixture(self.instance, copied)
                 (copied / "vm.lock").unlink(missing_ok=True)
                 copied.chmod(0o700)
-                key_name = "--label" if name != "--label" else "--revert"
+                key_name = "--label" if name == "--copy" else "--copy"
                 key_path = work / key_name
                 key_path.write_bytes(self.key.read_bytes())
                 result = subprocess.run(
@@ -1714,6 +1812,8 @@ class InstanceLayoutTests(InstanceChanges, unittest.TestCase):
                 self.assertTrue(result.stdout.strip().startswith("state=pending "), result.stdout)
                 taken = json.loads((copied / instances.MANIFEST).read_text())
                 self.assertEqual((taken["layout"], taken["folder"]), (2, copied.stat().st_ino))
+                self.assertEqual((copied / instances.IDENTITY).read_bytes(),
+                                 (self.instance / instances.IDENTITY).read_bytes())
 
         # Flag-position rejections and invalid rollback values exit 2 without changing the instance.
         copied = self.root / "copied"
@@ -1764,6 +1864,8 @@ class InstanceLayoutTests(InstanceChanges, unittest.TestCase):
         with misc.open("r+b") as disk:
             disk.write(b"boot-recovery" + b"\0" * 51 + b"recovery\n")
         bcb = misc.read_bytes()[:instances.BCB_SIZE]
+        # No identity yet. An early refusal must leave that true.
+        (self.instance / instances.IDENTITY).unlink()
         (self.instance / "vm.lock").unlink(missing_ok=True)
         everything = lambda: (
             sorted(str(path.relative_to(self.instance)) for path in self.instance.rglob("*")),

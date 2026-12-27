@@ -48,11 +48,11 @@ index 968d1b56eb7245ee7f077cbe07c5913b75817cab..d64e9855a186b388fb776e93f900bc0c
  /// initrd: text, NUL padding to 4 bytes, size, checksum, "#BOOTCONFIG\n".
  pub fn append_bootconfig(initrd: &mut Vec<u8>, text: &str) {
 diff --git a/engine/hvf/vmm/src/cuttlefish.rs b/engine/hvf/vmm/src/cuttlefish.rs
-index 68d7075720362bcdf027fb0a517484f56e8ab862..f863882c95dfd056548601c0818db15766da36ef 100644
+index d910a51d231f80c9b98cbe91e1c79a7d2b7aa51e..34c3ed7249e1c1c8de488a66b6a65995052497ca 100644
 --- a/engine/hvf/vmm/src/cuttlefish.rs
 +++ b/engine/hvf/vmm/src/cuttlefish.rs
-@@ -832,13 +832,10 @@ fn boot(options: &Options, instance: &Instance, misc: &fs::File, renderer: Optio
-     let bootconfig = bootconfig(options, disks, &images.vendor_bootconfig)?;
+@@ -852,13 +852,10 @@ fn boot(options: &Options, instance: &Instance, misc: &fs::File, renderer: Optio
+     let bootconfig = bootconfig(options, disks, &images.vendor_bootconfig, &Seed::new(*instance.seed()))?;
      keep_bootconfig(instance.folder(), &bootconfig).map_err(|e| format!("bootconfig.txt: {e}"))?;
      let mut initrd = images.ramdisk;
 -    // GPU mode's properties first: the device profile's replace them.

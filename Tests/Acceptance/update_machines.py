@@ -354,7 +354,7 @@ class Simulator(Files):
             elif kind == "guarded":
                 there.revert(path, self.root / words[2], if_unstarted=int(words[3]))
             elif kind == "adopt":
-                there.adopt(path, self.root / words[2])
+                there.adopt(path, self.root / words[2], copy=words[3:] == ["copy"])
             elif kind == "save":
                 self.copy_file(f"{words[1]}/{MANIFEST}", f"{words[1]}.{MANIFEST}")
             elif kind == "state":
@@ -421,7 +421,12 @@ class Remembered:
     worlds here are only text, and `engine` does what nobody has seen yet on real files.
 
     Alike means the same up to names: the inodes, whatever else is long and random, and what
-    the starts wrote. The random sequences run without this, on whole worlds."""
+    the starts wrote. The random sequences run without this, on whole worlds.
+
+    A confirm is learnt as its start and the confirm, from the world before that start. What
+    the start made at random, such as the instance's seed, is then made anew on the real
+    files. It is the same thing as the one that the world has since the start, so the words
+    of the world take its place: by where they are in the tree, after the start."""
 
     moves = False
 
@@ -507,12 +512,19 @@ class Remembered:
         alike = part, asked, cut, self.enough, during
         if alike not in self.known:
             self.known[alike] = self.learn(rows, commands, cut, places, during)
-        answer, heard, changes, result, made = self.known[alike]
+        answer, heard, changes, result, made, carried = self.known[alike]
         if kind == "state":
             return [answer], changes
         actual = {place: word for word, place in places.items()}
+        # What the commands before this one made is in the world already.
+        now = dict(self.part(x)) if carried else {}
+        for place, (path, column, at) in carried.items():
+            words = LONG.findall(now[path][column]) if path in now else []
+            if at < len(words):
+                actual[place] = words[at]
         for place, sample in made.items():
-            actual[place] = self.fresh() if sample.isdigit() else hashlib.sha256(self.fresh().encode()).hexdigest()[:len(sample)]
+            if place not in actual:
+                actual[place] = self.fresh() if sample.isdigit() else hashlib.sha256(self.fresh().encode()).hexdigest()[:len(sample)]
         back = lambda text: re.sub(r"<n?\d+>", lambda found: actual[found[0]], text) if "<" in text else text
         self.replace(x, [(path, [back(word) for word in row]) for path, row in result])
         if kind == "start" and answer.startswith("ok"):
@@ -531,10 +543,11 @@ class Remembered:
         self.engine.space(self.enough)
         for command in commands[:-1]:
             self.engine.do(command)
+        before = self.engine.tree() if commands[:-1] else ""
         replies, changes = self.engine.do(commands[-1], cut, during)
         after = self.engine.tree()
         self.engine.do("stop")
-        for inode in folders(after):
+        for inode in [*folders(before), *folders(after)]:
             inodes.setdefault(inode, self.fresh())
         made = {}
 
@@ -544,16 +557,25 @@ class Remembered:
             if word not in places and word not in made:
                 made[word] = f"<n{len(made)}>"
             return places.get(word) or made[word]
-        result = []
-        for line in after.splitlines():
-            path, kind, inode, size, head = line.split("\t")
-            if MANIFEST in path:  # also one that is not finished
-                head, size = self.engine.rename(head, inodes), "0"
-            row = [kind, inodes.get(inode, inode), size, head]
-            result.append((path[1:], [LONG.sub(lambda found: place(found[0]) if found[0] != "0" * 64 else found[0], word) for word in row]))
+
+        def rows(tree):
+            for line in tree.splitlines():
+                path, kind, inode, size, head = line.split("\t")
+                if MANIFEST in path:  # also one that is not finished
+                    head, size = self.engine.rename(head, inodes), "0"
+                yield path[1:], [kind, inodes.get(inode, inode), size, head]
+        # Where each long word was before the last command: the first place of each.
+        was = {}
+        for path, row in rows(before):
+            for column, text in enumerate(row):
+                for at, word in enumerate(LONG.findall(text)):
+                    was.setdefault(word, (path, column, at))
+        result = [(path, [LONG.sub(lambda found: place(found[0]) if found[0] != "0" * 64 else found[0], word) for word in row])
+                  for path, row in rows(after)]
         result = tuple(self.shared_rows(result))
         answer = LONG.sub(lambda found: place(found[0]), replies[0])
-        return answer, replies[1:], changes, result, {place: word for word, place in made.items()}
+        carried = {name: was[word] for word, name in made.items() if word in was}
+        return answer, replies[1:], changes, result, {place: word for word, place in made.items()}, carried
 
     # ---- what a person does
 

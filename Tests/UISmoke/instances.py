@@ -37,6 +37,11 @@ MANIFEST = "instance.manifest"
 # The file in a release's folder that lets the folder be removed, together with the
 # manifest that names the same value.
 TICKET = "ticket"
+# The instance's seed, beside the manifest: 64 hex digits and a newline. The engine makes a
+# serial number and network addresses of the instance's own from it. The first start that
+# goes ahead writes it, before anything says that Android ran, and nothing writes it again. `adopt` removes it when it
+# is told that the instance is a copy, and the next start then writes another.
+IDENTITY = "identity"
 # The layout that says which folder each number is. Layout 1 is read, and written as 2 by
 # the first operation that goes ahead.
 LAYOUT = 2
@@ -517,13 +522,59 @@ def tidy(instance):
     """Removes the unfinished copies that commands left when they were cut off. Only a
     command that goes through does this."""
     for path in instance.iterdir():
-        if re.fullmatch(r"(%s|%s)\.partial(\.\d+)?" % (re.escape(MANIFEST), re.escape(TICKET)), path.name):
+        if re.fullmatch(r"(%s|%s|%s)\.partial(\.\d+)?" % (re.escape(MANIFEST), re.escape(TICKET), IDENTITY), path.name):
             if stat.S_ISREG(path.lstat().st_mode):
                 path.unlink()
 
 
 def new_ticket():
     return os.urandom(16).hex()
+
+
+def seed_of(instance):
+    """The instance's seed, or None if it has none. A file that holds anything else is none:
+    another length, other digits, or all zeros. The start that goes ahead writes a new one
+    over it, and the engine says so in its log. Something under the name that is no file is
+    not the engine's, and is in the way."""
+    try:
+        found = (instance / IDENTITY).lstat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(found.st_mode):
+        raise OSError("io: %s in the instance is not a file. Move it away" % IDENTITY)
+    try:
+        with (instance / IDENTITY).open("rb") as file:
+            if os.fstat(file.fileno()).st_nlink != 1:
+                raise OSError("must be a regular file without links")
+            # Read through the expected newline and check for a trailing byte.
+            text = file.read(66)
+    except OSError as error:
+        raise OSError("io: %s in the instance: %s" % (IDENTITY, error)) from error
+    whole = re.fullmatch(rb"[0-9a-f]{64}\n", text) and text != b"0" * 64 + b"\n"
+    return text[:64].decode() if whole else None
+
+
+def seed_file(instance):
+    """Whether a file is under the seed's name, whatever is in it."""
+    try:
+        return stat.S_ISREG((instance / IDENTITY).lstat().st_mode)
+    except FileNotFoundError:
+        return False
+
+
+def write_seed(instance, seed):
+    """A new seed on the disk, whole or not at all: from the system's random numbers, and
+    from nothing of this Mac. A failure names the file."""
+    try:
+        partial = unfinished(instance, IDENTITY)
+        with partial.open("x") as file:
+            file.write(seed + "\n")
+            file.flush()
+            os.fsync(file.fileno())
+        partial.rename(instance / IDENTITY)
+        sync(instance)
+    except OSError as error:
+        raise OSError("io: %s in the instance: %s" % (IDENTITY, error)) from error
 
 
 def issue(instance, folder, ticket):
@@ -855,6 +906,7 @@ class Held:
         self.path = instance
         self.folder = self.file = None
         self.disks = {}
+        self.new_seed = None
         # Whether this command made vm.lock or the folder itself, and whether it went ahead:
         # one that is refused leaves the instance as it found it.
         self.made = self.ahead = self.created = self.begun = False
@@ -1149,6 +1201,10 @@ def prepare(instance, images, key, label, size_gib, minimum=0):
             # Before the lock, which makes vm.lock: an instance that is refused stays as it is.
             refuse_unusable(place, key=key, shown=instance)
             held.take()
+            # Read or generate the seed before a first start can create disks.
+            # Only begin() may install it.
+            if seed_of(place) is None:
+                held.new_seed = os.urandom(32).hex()
             kind, manifest, reason = read(place)
             unusable(kind, reason)
             if manifest is not None and manifest["current"]:
@@ -1219,6 +1275,10 @@ def begin(held, manifest, migrated, release):
         spend(folder)
         held.ahead = True
         pending = bool(manifest["previous"])
+        # A failed write has not started Android or used an update attempt.
+        if held.new_seed is not None:
+            write_seed(place, held.new_seed)
+            held.new_seed = None
         (folder / "started").touch()
         sync(folder)
         if pending:
@@ -1634,13 +1694,17 @@ def go_back(instance, key, minimum, if_unstarted, shown=None):
         try_clear_retired(instance, manifest)
 
 
-def adopt(instance, key, minimum=0):
+def adopt(instance, key, minimum=0, copy=False):
     """`adopt`. Takes an instance as it is: puts its own folder and the folder of each
     release on record, whichever folders those are. Nothing else does that, and this only
     because somebody asked. It checks first what it can: the manifest against the folders
     that are there, every disk, the key, and the images of each release. Then each folder
     that the manifest names loses its ticket, before the record says so. A folder that the
     manifest had given up is on no record afterwards, and stays.
+
+    With --copy the original instance can still run. Remove the seed of
+    the copy after verification so its next start generates a new one.
+    Moving or restoring an instance preserves its seed.
     Returns the state line."""
     with Held(instance) as held:
         with held.inside() as place:
@@ -1666,7 +1730,11 @@ def adopt(instance, key, minimum=0):
                             folder = disks(place, number).opened()
                             folders[str(number)] = folder
                             installed_release(place, manifest, number, minimum, folder=folder)
-                    # Nothing refuses it any more.
+                    # All releases passed verification. A copy must lose the old
+                    # seed before the manifest can identify it as this instance.
+                    if copy and seed_file(place):
+                        (place / IDENTITY).unlink()
+                        sync(place)
                     for folder in folders.values():
                         spend(folder)
                     # Nor does a folder keep a ticket that the manifest had given up. One

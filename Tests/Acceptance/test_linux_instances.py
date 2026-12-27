@@ -46,8 +46,9 @@ libc = "={version}"
             code = re.sub(r"(?ms)^fn clones\(.*?^}", "fn clones(_: &Folder) -> bool { true }", code)
             code = re.sub(r"(?ms)^fn copy_data\(.*?^}", "use crate::copy_data;", code)
             (root / "instance.rs").write_text(code)
-            result = subprocess.run(["cargo", "test", "--lib", "updates::replacements::"], cwd=root,
+            result = subprocess.run(["cargo", "test", "--lib", "--", "updates::replacements::", "updates::seed::"], cwd=root,
                                     env=dict(os.environ, TMPDIR=temp), stdout=subprocess.PIPE,
                                     stderr=subprocess.STDOUT, text=True)
             self.assertEqual(result.returncode, 0, result.stdout)
             self.assertIn("a_trailing_slash_does_not_turn_a_link_into_an_instance ... ok", result.stdout)
+            self.assertIn("a_replacement_is_news_even_if_the_folder_sync_fails ... ok", result.stdout)

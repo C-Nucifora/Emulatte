@@ -14,6 +14,7 @@ Instances/
     EngineVersion.txt   the engine that last started it
     engine.log          what the engine printed
     instance.manifest   the engine's
+    identity            the engine's: this instance's seed for its serial number
     vm.lock             the engine's
     disks-1/            the first release and its data
     disks-2/            the next release while the update waits

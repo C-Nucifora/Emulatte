@@ -772,6 +772,7 @@ interruptions, copies and moved folders, and checks each step against
 | P2 | A refused command changes no name, size or content. What has to be refused is refused, and a held instance answers `busy` |
 | P3 | If the folders are not the ones that belong to the manifest, `state` says `damaged`, and no command removes anything |
 | P4 | A start boots one whole release with its own data or is refused. After nothing but interruptions it is not refused |
+| P5 | The instance's seed, the file `identity`, is written by a start that goes ahead and by nothing else. No command changes it or takes it away, except an adopt that is told that the instance is a copy, and that one takes the seed before it takes the instance, wherever it is cut off. Android never runs without one |
 
 CI runs it on Linux with the engine checkout that the job makes. To run it yourself, you need Rust
 and `libcrypto.so.3`.
@@ -791,6 +792,12 @@ fixed seed, so every run does the same. CI ends the search after 480 seconds. Th
 means that the bounds are too high. The limit was 240 seconds until the search grew from 40,629 to
 69,008 worlds and took 216 seconds on a hosted runner. For longer sequences and more of them, use `--long` or set
 `UPDATE_MODEL_LONG`, and choose another `--seed`.
+
+The adopt of a copy, which takes the seed away, is a step in the parts that try everything and in
+the random sequences. It is left out of the four parts about moved folders, copied manifests and
+saved manifests. The seed has no part in which folder is which, and with that step every world of
+those parts would come twice, with a seed and without: 121,459 worlds in place of about 63,000,
+and about twice the time. P5 is checked after every command of every part all the same.
 
 Moves of a folder in the middle of one operation are outside the engine's promise. The search tries
 them too, and reports what happens without failing.

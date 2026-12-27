@@ -9,8 +9,9 @@
     "data-size": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"]},
     "guarded-revert": {"status": "guarded", "variants": ["avo-vmm"], "app": "guarded", "smoke": "guarded"},
     "guest-shutdown": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"]},
-    "instance-adopt": {"status": "locked", "variants": ["avo-vmm", "avo-vmm-dev"], "smoke": "locked"},
+    "instance-adopt": {"status": "locked", "app": "held", "variants": ["avo-vmm", "avo-vmm-dev"], "smoke": "locked"},
     "instance-held": {"status": "locked", "variants": ["avo-vmm", "avo-vmm-dev"], "smoke": "locked"},
+    "instance-identity": {"status": "locked", "app": "held", "variants": ["avo-vmm", "avo-vmm-dev"], "smoke": "locked"},
     "instance-state": {"status": "instances", "variants": ["avo-vmm", "avo-vmm-dev"], "app": "held", "smoke": "held", "releaseRequired": true},
     "live-microphone": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"]},
     "local-network-guard": {"status": "extended", "variants": ["avo-vmm", "avo-vmm-dev"], "app": "network", "smoke": "network", "releaseRequired": true},
@@ -122,6 +123,7 @@
     "frames": {"status": "main", "args": ["<display> <generation> <width> <height> <stride> 0|1 shm:<name>"], "app": "main", "sim": true},
     "frames-off": {"status": "main", "args": ["<display>"], "app": "main", "sim": true},
     "gpu": {"status": "main", "args": ["active <device>", "context", "first-frame <display>", "stalled <ms>"], "app": "main"},
+    "identity": {"status": "locked", "app": "held", "args": ["replaced"]},
     "microphone": {"status": "main", "args": [""]},
     "milestone": {"status": "instances", "args": ["start|data|boot|unlock"], "app": "held"},
     "paused": {"status": "main", "args": [""], "app": "main", "sim": true},
@@ -141,10 +143,12 @@
     },
     "state": {"status": "instances", "args": ["--instance <dir>"], "app": "held"},
     "adopt": {
-      "status": "locked", "feature": "instance-adopt",
+      "status": "locked", "app": "held", "feature": "instance-adopt",
       "args": [
         "--instance <dir> --avb-key <file>",
-        "--instance <dir> --avb-key <file> --avb-min-rollback <index>"
+        "--instance <dir> --avb-key <file> --avb-min-rollback <index>",
+        "--copy --instance <dir> --avb-key <file>",
+        "--copy --instance <dir> --avb-key <file> --avb-min-rollback <index>"
       ]
     },
     "update": {
@@ -167,6 +171,7 @@
     "--avb-min-rollback": {"status": "updates", "arg": "index", "app": "main", "feature": "min-rollback"},
     "--cameras": {"status": "main", "arg": "back|front", "app": "main"},
     "--connections-stdin": {"status": "admission", "app": "main", "feature": "passed-connections"},
+    "--copy": {"status": "locked", "app": "held", "feature": "instance-identity"},
     "--cpus": {"status": "main", "arg": "count", "app": "main"},
     "--data-size-gib": {"status": "main", "arg": "GiB", "app": "main"},
     "--display": {"status": "main", "arg": "widthxheight", "app": "main"},

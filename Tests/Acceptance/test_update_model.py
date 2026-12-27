@@ -46,6 +46,23 @@ class PlantedFault(update_machines.Simulator):
         return answer
 
 
+class LateSeed(update_machines.Simulator):
+    """The simulator with a fault put in on purpose. An adopt of a copy takes the instance
+    first and its seed afterwards, so one that is cut off in between leaves a copy that
+    starts as the device that the original is.
+
+    Only test_an_adopt_of_a_copy_that_takes_it_before_its_seed_is_seen uses it."""
+
+    def one(self, words):
+        if words[0] != "adopt" or words[3:] != ["copy"]:
+            return super().one(words)
+        answer = super().one(words[:3])
+        seed = self.instances.opened(self.world / words[1]) / self.instances.IDENTITY
+        if answer.startswith("ok") and seed.exists():
+            seed.unlink()
+        return answer
+
+
 @unittest.skipUnless(sys.platform == "linux", "needs Linux")
 class SearchTests(unittest.TestCase):
     """The search itself: it has to see what is broken, and nothing else."""
@@ -70,7 +87,7 @@ class SearchTests(unittest.TestCase):
 
         def worse(command, *more):
             done = do(command, *more)
-            if command.split(" ")[0] == steps[-1][0]:
+            if command.split(" ")[0] == steps[-1][0].split("-")[0]:
                 sabotage(here.machine.world)
             return done
         here.machine.do = worse
@@ -88,6 +105,62 @@ class SearchTests(unittest.TestCase):
     def test_changed_data_of_a_start_is_seen(self):
         self.assertIn("P1", self.broken(lambda world: (world / "a/disks-1/userdata.img").write_bytes(b"x"),
                                         ("start", "a"), ("update", "a")))
+
+    def test_a_seed_that_a_command_changes_or_takes_is_seen(self):
+        def other(world):
+            (world / "a/identity").write_text("0123456789abcdef" * 4 + "\n")
+
+        def none(world):
+            (world / "a/identity").unlink()
+        waits = (("start", "a"), ("update", "a"))
+        for name, sabotage, steps in (
+            ("an update writes another", other, waits),
+            ("an update takes it", none, waits),
+            ("a going back takes it", none, (*waits, ("revert", "a"))),
+            ("a confirm writes another", other, (*waits, ("confirm", "a"))),
+            ("an adopt takes it without being told", none, (("start", "a"), ("adopt", "a"))),
+            ("an adopt of a copy leaves another", other, (("start", "a"), ("adopt-copy", "a"))),
+            ("a start takes it", none, (("start", "a"), ("start", "a"))),
+        ):
+            self.assertEqual(self.broken(sabotage, *steps), {"P5"}, name)
+
+    def test_a_seed_that_only_a_start_may_write_is_seen_from_others(self):
+        def write(world):
+            (world / "a/identity").write_text("0123456789abcdef" * 4 + "\n")
+        # After the adopt of a copy there is none, and only the next start writes one.
+        copied = (("start", "a"), ("adopt-copy", "a"))
+        self.assertEqual(self.broken(write, *copied, ("update", "a")), {"P5"})
+        self.assertEqual(self.broken(write, *copied, ("adopt", "a")), {"P5"})
+        here = self.steps(*copied)
+        self.assertNotIn("identity", here.place["a"].files)
+        first = self.steps(("start", "a")).place["a"].files["identity"]
+        here = self.steps(*copied, ("start", "a"), ("update", "a"), ("confirm", "a"))
+        self.assertNotIn(here.place["a"].files["identity"], (None, first))
+
+    def test_an_adopt_of_a_copy_that_takes_it_before_its_seed_is_seen(self):
+        def broken(machine):
+            found = set()
+            with update_search.world(machine) as here:
+                for cut in range(12):
+                    steps = [("start", "a"), ("copy", "a", "b"), ("adopt-copy", "b", cut)]
+                    found |= {(violation.rule, violation.text) for violation in update_search.run(steps, here)}
+            return found
+        self.assertEqual(broken(LateSeed), {("P5", "an adopt of a copy took it and left it the seed of the original")})
+        self.assertEqual(broken(update_machines.Simulator), set())
+
+    def test_a_remembered_confirm_keeps_what_its_start_made(self):
+        """A confirm is learnt as a start and the confirm. The seed that this start wrote is the
+        one that the world has, and not another one."""
+        steps = [("start", "a"), ("adopt-copy", "a"), ("update", "a"), ("confirm", "a")]
+        with update_search.world(lambda root: update_machines.Remembered(update_machines.Simulator(root))) as remembered:
+            for here in (self.simulator, remembered):
+                self.assertEqual(update_search.run(steps, here), [])
+                self.assertIn("identity", here.place["a"].files)
+            self.assertEqual(remembered.key(), self.simulator.key())
+            # And a start that somebody ends, which is learnt the same way.
+            for here in (self.simulator, remembered):
+                self.assertEqual(update_search.run([*steps[:3], ("stop", "a"), ("confirm", "a")], here), [])
+            self.assertEqual(remembered.key(), self.simulator.key())
 
     def test_what_the_person_gave_up_may_go(self):
         here = self.steps(("start", "a"), ("update", "a"), ("start", "a"), ("confirm", "a"))
