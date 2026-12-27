@@ -280,7 +280,7 @@ struct UpdateSection: View {
 
 private struct DismissibleNotice: View {
   let text: String
-  let dismiss: () -> Void
+  let dismiss: @MainActor () -> Void
 
   var body: some View {
     HStack(alignment: .top) {

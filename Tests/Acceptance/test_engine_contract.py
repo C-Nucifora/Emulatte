@@ -315,7 +315,9 @@ class SwiftSourceTests(unittest.TestCase):
         self.assertEqual(self.files["RuntimeManager"].count("InstanceOrigin.settle"), 3)
         self.assertEqual(self.files["RuntimeManager"].count("if let answered { try requested.adopt(answered) }"), 3)
         self.assertEqual({name: calls(name) for name in self.files if calls(name)},
-                         {"LibraryModel": ["true"], "BackgroundActivity": ["event == .openApp"]})
+                         {"LibraryModel": ["true"], "RuntimeView": ["true"], "BackgroundActivity": ["event == .openApp"]})
+        # A bare reference would drop the argument.
+        self.assertNotRegex(self.files["RuntimeView"], r"action: session\.start\b")
 
     def test_command_names(self):
         encoders = ("EngineCommand", "FrameSubscription", "LocationFix", "GamepadReport",

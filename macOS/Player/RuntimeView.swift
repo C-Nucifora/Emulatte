@@ -358,9 +358,9 @@ struct RuntimeView: View {
     case .stopped:
       // The setup above has the one action until there is an image.
       if !needsImage {
-        Button(
-          session.settings.mode == .managed ? "Start Android" : "Connect", action: session.start
-        )
+        Button(session.settings.mode == .managed ? "Start Android" : "Connect") {
+          session.start(mayAsk: true)
+        }
         .disabled(!session.settings.isConfigured || !session.canChangeInstance).buttonStyle(.borderedProminent)
       }
     case .starting, .waitingForAndroid:
