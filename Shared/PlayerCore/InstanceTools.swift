@@ -90,9 +90,17 @@ public struct InstanceTools: Sendable {
     try snapshot(of: id, known: known, holding: nil)
   }
 
+  enum MissingDisks {
+    case allow, refuse, ask
+  }
+
+  /// A launcher can open a saved instance whose image folder is still set.
+  /// Pause before writing its record or preparing an empty data disk.
+  package struct NeedsDiskConfirmation: Error {}
+
   func snapshot(
     of id: UUID, known: [InstanceRecord.Release] = [], holding lock: InstanceLock?,
-    requiresDisks: Bool = false, revertFinished: Bool = false
+    missingDisks: MissingDisks = .allow, revertFinished: Bool = false
   ) throws -> InstanceSnapshot {
     guard features.contains(EngineWord.instanceState) else {
       throw PlayerError(InstanceText.engineTooOld)
@@ -101,8 +109,12 @@ public struct InstanceTools: Sendable {
     var record = opened.record
     let folder = store.directory(id)
     let state = try engine.state(of: folder)
-    if requiresDisks, state.kind == .none {
-      throw PlayerError(InstanceText.noDisks(hasSelection: true), damagedInstance: folder)
+    if state.kind == .none {
+      switch missingDisks {
+      case .allow: break
+      case .refuse: throw PlayerError(InstanceText.noDisks(hasSelection: true), damagedInstance: folder)
+      case .ask: throw NeedsDiskConfirmation()
+      }
     }
     if InstanceText.cannotStart(state.kind) == nil {
       func reconcile(_ record: inout InstanceRecord) {
@@ -123,7 +135,7 @@ public struct InstanceTools: Sendable {
           }
         } else if let writer = try? InstanceLock(folder: folder) {
           return try snapshot(
-            of: id, known: known, holding: writer, requiresDisks: requiresDisks, revertFinished: revertFinished)
+            of: id, known: known, holding: writer, missingDisks: missingDisks, revertFinished: revertFinished)
         }
       }
     }
@@ -322,7 +334,7 @@ extension RuntimeConfiguration {
     let lock = running?.selection?.id == id ? running?.lock : nil
     return try tools.snapshot(
       of: id, known: source?.knownReleases(for: id) ?? [], holding: lock,
-      requiresDisks: selection?.id == id && images == nil)
+      missingDisks: selection?.id == id && images == nil ? .refuse : .allow)
   }
 
   /// Goes back from the update that waits in one instance, with Android stopped.

@@ -468,7 +468,7 @@ struct InstanceEngineTests {
       #expect(blocked?.message.contains("Trash") == false)
       try FileManager.default.moveItem(at: saved, to: store.support.appending(path: "saved"))
       #expect(try select().kind == .confirmed)
-      let reopened = try tools.snapshot(of: first.id, holding: nil, requiresDisks: true)
+      let reopened = try tools.snapshot(of: first.id, holding: nil, missingDisks: .refuse)
       #expect(reopened.record.settings.isEmpty)
       #expect(try InstanceRecord.read(in: folder) == reopened.record)
       #expect(!CameraSettings.load(first.id, store: store).enabled)
@@ -547,7 +547,7 @@ struct InstanceEngineTests {
       #expect(throws: PlayerError.self) { try check(entry, nil) }
       #expect(try check(entry, next).kind == .none)
       #expect(throws: PlayerError.self) {
-        try tools.snapshot(of: blank.id, holding: nil, requiresDisks: true)
+        try tools.snapshot(of: blank.id, holding: nil, missingDisks: .refuse)
       }
       #expect(try store.record(of: blank.id).record == blank)
 
@@ -562,6 +562,29 @@ struct InstanceEngineTests {
       #expect(oldLayout?.offersRemoval == true)
       #expect(try String(contentsOf: disk, encoding: .utf8) == "preserved")
       #expect(try InstanceRecord.read(in: legacy) == nil)
+    }
+  }
+
+  @Test func aLauncherAsksBeforeRewritingTheRecordForAnEmptyDisk() throws {
+    try withInstance { tools, first, _, release in
+      let store = tools.store
+      let existing = try tools.snapshot(of: first.id, holding: nil, missingDisks: .ask)
+      #expect(existing.state.kind == .confirmed)
+
+      var blank = try store.create(release: first.release)
+      let folder = store.directory(blank.id)
+      blank.waiting = InstanceRecord.Release(release)
+      try blank.write(in: folder)
+      let lock = try InstanceLock(folder: folder)
+      defer { lock.unlock() }
+      #expect(throws: InstanceTools.NeedsDiskConfirmation.self) {
+        try tools.snapshot(of: blank.id, holding: lock, missingDisks: .ask)
+      }
+      #expect(try store.record(of: blank.id).record == blank)
+      let agreed = try tools.snapshot(of: blank.id, holding: lock, missingDisks: .allow)
+      #expect(agreed.state.kind == .none)
+      #expect(agreed.record.waiting == nil)
+      #expect(try store.record(of: blank.id).record == agreed.record)
     }
   }
 

@@ -331,6 +331,12 @@ sends Command-Delete.
   The picker is disabled while Android runs. After stopping, the driver picks
   the original UUID through Accessibility, starts release 2 and checks a note
   on its data disk. No third instance appears.
+* **A launcher with missing disks.** On the hosted Mac the driver moves the
+  second instance’s disks and manifest aside and keeps its download. With
+  that Android selected, opening Plum asks about an empty disk and shows the
+  saved 128 GB choice. Cancel closes Plum without changing the record or
+  starting Android. Accepting on the next attempt opens Plum on the second
+  instance with a 116 GiB data disk.
 * **An interrupted update.** Another manager holds the session lock and installs
   release 5 on the first instance. Its waiting note and local package record are
   missing. A failed start refreshes the state, and the signed manifest restores

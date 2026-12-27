@@ -891,6 +891,7 @@ final class RuntimeManager: NSObject, ObservableObject {
       return false
     }
     alert.addActions(primary: "Set Up Android")
+    NSApp.activate()
     return alert.runModal() == .alertFirstButtonReturn && settings.storageGB == storageGB
   }
 
@@ -922,19 +923,24 @@ final class RuntimeManager: NSObject, ObservableObject {
     let cameraAuthorized = camera.authorized
     let source = imageSetup?.source
     let requested = settings
-    func prepare(_ answered: InstanceOrigin.Answered? = nil) -> Task<RuntimePlan, Error> {
+    // A launcher for the selected instance skips the switch checks. Ask only
+    // if the engine finds no disks under lock, even if the last read saw some.
+    let fromLauncher = !waiting.isEmpty
+    func prepare(
+      _ answered: InstanceOrigin.Answered? = nil, diskConfirmed: Bool = false
+    ) -> Task<RuntimePlan, Error> {
       let worker = Task.detached(executorPreference: OwnThreadExecutor.shared, priority: .userInitiated) {
         if let answered { try requested.adopt(answered) }
-        return try requested.prepare(cameraAuthorized: cameraAuthorized, source: source)
+        return try requested.prepare(
+          cameraAuthorized: cameraAuthorized, source: source, confirmNewDisk: fromLauncher && !diskConfirmed)
       }
       preparing = worker
       return worker
     }
     let first = prepare()
-    let ask: @MainActor (InstanceOrigin.Refused) async -> InstanceOrigin.Answer? = { refused in
-      await self.askOrigin(refused) {
-        self.identifier == token && self.phase == .starting && self.settings == requested
-      }
+    let current = { self.identifier == token && self.phase == .starting && self.settings == requested }
+    let askOrigin: @MainActor (InstanceOrigin.Refused) async -> InstanceOrigin.Answer? = { refused in
+      await self.askOrigin(refused, while: current)
     }
     Task {
       let result: Result<RuntimePlan?, any Error>
@@ -945,11 +951,23 @@ final class RuntimeManager: NSObject, ObservableObject {
               defer { preparing = nil }
               let worker = if let answered { prepare(answered) } else { first }
               return try await worker.value
-            }, ask: mayAsk ? ask : nil))
+            }, ask: mayAsk ? askOrigin : nil))
+      } catch is InstanceTools.NeedsDiskConfirmation {
+        let agreed = await ask {
+          current() && self.confirmNewInstance(storageGB: requested.storageGB)
+        }
+        if agreed, current() {
+          // Take the instance lock again and recheck the files after the question.
+          let retry = prepare(diskConfirmed: true)
+          result = await retry.result.map { Optional($0) }
+          preparing = nil
+        } else {
+          result = .success(nil)
+        }
       } catch {
         result = .failure(error)
       }
-      guard identifier == token, phase == .starting, settings == requested else {
+      guard current() else {
         if case .success(let plan?) = result { plan.cleanUp() }
         if identifier == token {
           finish()

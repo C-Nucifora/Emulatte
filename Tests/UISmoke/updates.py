@@ -166,9 +166,10 @@ def walk(driver, program, output, home, stack, *, hosted=False):
         arguments = []
         if configuration is not None:
             arguments = ["-testRuntimeConfiguration", "<" + json.dumps(configuration).encode().hex() + ">"]
-        child = subprocess.Popen(
-            [executable, "--wake", *arguments, "-pauseAfterLastApp", "NO"],
-            env=env, stdout=log, stderr=log)
+        return start(executable, "--wake", *arguments, "-pauseAfterLastApp", "NO")
+
+    def start(*arguments):
+        child = subprocess.Popen(arguments, env=env, stdout=log, stderr=log)
 
         def cleanup():
             if child.poll() is None:
@@ -233,6 +234,10 @@ def walk(driver, program, output, home, stack, *, hosted=False):
     def menu():
         return observations.status(tool, manager)
 
+    def open_runtime():
+        tool("menu", manager, "Open Library")
+        observations.select_page(wait, tool, manager, "Android Runtime")
+
     def click(title):
         wait(f"Button {title}", lambda: enabled(title))
         return observations.pressed(tool, "click", manager, title)
@@ -264,7 +269,7 @@ def walk(driver, program, output, home, stack, *, hosted=False):
 
     sessions = set()
 
-    def stop(active=None):
+    def stop(active=None, *, launcher=None):
         # Each boot publishes its own session, independent of the instance UUID.
         active = active or instance
         check(UUID(record(active)["id"]) == UUID(active.name), record(active))
@@ -272,6 +277,12 @@ def walk(driver, program, output, home, stack, *, hosted=False):
         check(boot != UUID(active.name) and boot not in sessions, f"Reused UUID {boot}")
         sessions.add(boot)
         tool("menu", manager, "Stop Android")
+        if launcher is not None:
+            wait("Stop question while Plum is open",
+                 lambda: tool("alert-ready", manager, "Stop Android", "Stop Android?"))
+            with observations.pressed(tool, "press", manager, "Stop Android", "Stop Android?"):
+                wait("Stopping Android closed Plum", lambda: launcher.poll() is not None)
+                check(launcher.returncode == 0, f"Plum exited with {launcher.returncode}")
         wait("Android stopped", lambda: not session.exists() and events()[-1].get("stopped"))
         wait("Start offered again", lambda: menu().get("Start Android") and enabled("Start Android"))
 
@@ -486,7 +497,64 @@ def walk(driver, program, output, home, stack, *, hosted=False):
     wait("Running instance cannot be changed or removed",
          lambda: selected(second.name, ready=False)
          and tool("button-state", manager, "Remove Instance…") == "disabled")
+    if hosted:
+        import launchers
+        plum = home / "Applications/Emulatte" / launchers.key(second.name, *launchers.PLUM)
+        launcher = wait("Second Android saved Plum's launcher",
+                        lambda: next(plum.glob("*.app/Contents/MacOS/PlayerLauncher"), None))
     stop(second)
+
+    if hosted:
+        # Keep the download, instance record and launcher, but lose the engine's disks.
+        quit_manager()
+        saved_disks = home / "saved-disks"
+        saved_disks.mkdir()
+        disks, = second.glob("disks-*")
+        disks.rename(saved_disks / disks.name)
+        (second / instances.MANIFEST).rename(saved_disks / instances.MANIFEST)
+        images = support / "TestImageStore/Images"
+        cursor = len(events())
+        process = launch(program, dict(settings, selection=dict(id=second.name),
+                                       images=images.as_uri(), requestedStorageGB=128))
+        manager = process.pid
+        wait("Status item", lambda: tool("status", manager))
+        open_runtime()
+        saved_record = record(second)
+
+        def still_stopped():
+            check(not session.exists() and len(events()) == cursor, "Android started before confirmation")
+            check(instances.read(second) == ("none", None, None), "Disks appeared before confirmation")
+            check(record(second) == saved_record, "The instance record changed before confirmation")
+
+        def storage_question():
+            still_stopped()
+            return (tool("alert-ready", manager, "Set Up Android", question)
+                    and tool("alert-ready", manager, "Cancel", question)
+                    and any("storage choice is 128 GB" in " ".join(text.split()) for text in texts(presence=True)))
+
+        def ask():
+            wait("Second Android selected and stopped", lambda: installed(second, 5) and question not in texts())
+            child = start(launcher)
+            wait("Plum asks before creating a disk with the saved 128 GB choice", storage_question)
+            still_stopped()
+            return child
+
+        cancelled = ask()
+        with observations.pressed(tool, "press", manager, "Cancel", question):
+            wait("Cancel dismissed the question and closed Plum",
+                 lambda: cancelled.poll() is not None and question not in texts())
+            check(cancelled.returncode == 0, f"Plum exited with {cancelled.returncode}")
+            still_stopped()
+        accepted = ask()
+        with observations.pressed(tool, "press", manager, "Set Up Android", question):
+            wait("Plum opened on the selected Android", lambda: session.exists()
+                 and json.loads(session.read_text())["instance"] == second.name
+                 and any(event.get("launched") == "Plum" for event in events()[cursor:]))
+            wait("Plum's window is on screen", lambda: (row := observations.windows(tool, accepted.pid)[0])
+                 and row["count"] == 1 and row["title"] == "Plum")
+        check(runs(5, second) and state(second)["data-size"] == str(116 << 30),
+              "Plum did not start the downloaded release with the confirmed storage size")
+        stop(second, launcher=accepted)
 
     wait("Picker enabled after stopping", lambda: selected(second.name))
     tool("instance", manager, instance.name[:8])
@@ -559,11 +627,12 @@ def walk(driver, program, output, home, stack, *, hosted=False):
     print("Engine starts", [(event["behaviour"], event["pending"]) for event in starts])
     # Release 1, release 2 as an update, release 2 again after the refused one,
     # release 4 (twice on the hosted Mac) and release 2 after the way back. The refused
-    # release never got as far as running. Then come the second instance,
+    # release never got as far as running. Then come the second instance (twice on the hosted Mac),
     # the original one again, and the update recovered from the manifest.
     locked_starts = [True, True] if hosted else [True]
+    second_starts = [False, False] if hosted else [False]
     check([event["pending"] for event in starts] ==
-          [False, True, False, *locked_starts, False, False, False, True], starts)
+          [False, True, False, *locked_starts, False, *second_starts, False, True], starts)
 
     # Keep the selection and permission in the same persistent domain.
     # Launch arguments take precedence over changes made in the library.
@@ -590,10 +659,6 @@ def walk(driver, program, output, home, stack, *, hosted=False):
     print(f"Started the manager for stopped Android instances, pid {manager}")
     wait("Status item", lambda: tool("status", manager))
     wait("Saved test configuration loaded", lambda: menu().get("Start Android"))
-
-    def open_runtime():
-        tool("menu", manager, "Open Library")
-        observations.select_page(wait, tool, manager, "Android Runtime")
 
     def selection(choices):
         return json.loads(choices["testRuntimeConfiguration"]).get("selection")

@@ -273,9 +273,9 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
   /// The engine makes a new instance's disks when it starts, so nothing here
   /// copies an image.
   /// `source` confirms images that come from its download folder.
-  public func prepare(cameraAuthorized: Bool = false, source: ImageSource? = nil) throws
-    -> RuntimePlan
-  {
+  public func prepare(
+    cameraAuthorized: Bool = false, source: ImageSource? = nil, confirmNewDisk: Bool = false
+  ) throws -> RuntimePlan {
     let files = try checkedFiles(bundled: BundledRuntime.current, signing: SystemSignatures())
     try PlayerPaths.privateDirectory(PlayerPaths.support)
     if mode == .attach, let activeRuntime {
@@ -293,7 +293,7 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
     if let selection {
       return try plan(
         selection, images: images, files: files, tools: tools, source: source,
-        cameraAuthorized: cameraAuthorized)
+        cameraAuthorized: cameraAuthorized, confirmNewDisk: confirmNewDisk)
     }
     try AndroidStorage.validate(storageGB)
     var made = try instanceStore.create(release: nil)
@@ -313,7 +313,8 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
 
   private func plan(
     _ selected: InstanceSelection, images: URL?, files: Files, tools: InstanceTools,
-    source: ImageSource?, cameraAuthorized: Bool, recorded: (InstanceRecord.Release?) -> Void = { _ in }
+    source: ImageSource?, cameraAuthorized: Bool, confirmNewDisk: Bool = false,
+    recorded: (InstanceRecord.Release?) -> Void = { _ in }
   ) throws -> RuntimePlan {
     let features = tools.features
     try Task.checkCancellation()
@@ -323,7 +324,7 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
     let lock = try InstanceLock(folder: instance)
     var snapshot = try tools.snapshot(
       of: selected.id, known: source?.knownReleases(for: selected.id) ?? [], holding: lock,
-      requiresDisks: images == nil)
+      missingDisks: images == nil ? .refuse : (confirmNewDisk ? .ask : .allow))
     try tools.checkOrigin(of: selected.id, snapshot.state)
     if let message = InstanceText.cannotStart(snapshot.state.kind) {
       throw PlayerError(
