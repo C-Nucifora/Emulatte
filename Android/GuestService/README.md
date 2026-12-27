@@ -1105,7 +1105,12 @@ The code logs no text, description or value from any app. It logs the class name
 | Numbered views | 100,000 | About 10 MB. Past this, only views in the last snapshot of some display keep their numbers. This does not prune password marks. |
 | Password records across windows | 65,536 | Each exact mark or whole-window rule costs one record. If every record already belongs to a different window, the next untracked password makes the guest mask fields in all untracked windows. Buttons and other controls remain readable. |
 
-All watches share one budget, even across a reconnect. The most they can reserve is
+Each display has its own snapshot. Android windows on the same display share
+the 2,500 view requests and the 2,500 output nodes. A large window at the front
+can use either allowance before the guest reaches a window behind it. The Mac
+then receives a truncated snapshot. Separate app displays get separate allowances.
+
+All watches share one memory budget, even across a reconnect. The most they can reserve is
 `Runtime.maxMemory() / 2`, or 100,663,296 bytes on a 192 MiB heap and 134,217,728
 on 256 MiB. These are limits on reservations. Android sets the sizes of Java objects,
 prefetches nodes and allocates Binder replies before the service can measure them.
@@ -1119,11 +1124,13 @@ needed it, up to the space left after retained data. Two 34 MiB reads fit in
 96 MiB. A smaller screen lowers the next estimate.
 
 Waiting windows keep their last snapshot. A new window gets `ready` and waits
-for its first snapshot. The oldest read that fits goes first. While a slow walk
-or write prevents a large read from fitting, smaller reads can pass it. Once
-only those later reads stand in its way, the guest lets them finish before
-admitting more. This gives the large read a turn even under continuous traffic.
-An outstanding Android call or write can still delay that turn.
+for its first snapshot. While a slow walk or write blocks a large read, smaller
+reads can use the space that remains. Once the large read needs only those
+newer reads to finish, it stops admitting replacements. If one of them stalls
+too, the large read can let another group through. Each time it does, it waits
+one more check for the next group to finish. This gives the large read a turn
+if the groups eventually finish within a bounded number of checks. A permanent
+stall or ever longer delays can still keep it waiting.
 
 Waiters check for a lock, a closed connection and a lost grant at least once
 a second. Replacement removes a waiter
@@ -1158,13 +1165,19 @@ Before sending, the guest drops the tree. It keeps the encoded bytes through the
 write, plus 1,024 bytes per snapshot, 320 per action target, 192 per live region,
 two per UTF-16 unit in live text, 64 per linked paragraph and eight per offered link.
 A SHA-256 digest binds links to the full paragraph, offered ranges, original
-Android span IDs and any URLs. The guest keeps none of the text in the target.
+Android span IDs and any URLs. Chromium can identify a link by role alone.
+For a Chromium link the guest also checks the role, content description, pane
+title and number of inline links, even when the label hides the underlying text.
+The guest keeps none of the text in the target.
 Android 17 [looks up the original span ID](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/text/style/AccessibilityClickableSpan.java#99).
 A changed link binding or connection gets a new node number before the guest
 resolves focus, children, labels and headers. This retires a queued action even
 when all visible text stays the same. If an app reuses every identifier and all
 the same data for a different callback, Android cannot tell the two apart.
 The previous actions stay active until the new snapshot finishes writing.
+If the editor changes at the last check before the write, the guest discards
+the new snapshot and clears the typing hint. The previous actions still need
+to pass their own checks. Losing access clears them immediately.
 The guest then publishes the new targets before checking access again. It drops
 them and resets live regions if that check fails. Identical frames still refresh
 the targets when an edited value now fits. Each action checks access and the
@@ -1195,7 +1208,8 @@ The SELinux policy needs no new rule. [service.te](https://android.googlesource.
 
 #### Device checklist
 
-None of this has run on Android. A device run must confirm that:
+Use the [guest lab](../../Tests/Lab/guest-limits.md) for timing and memory.
+Check the following on Android as well.
 
 1. `a11y.connect` sends `ready`, and both settings are back to their old values after it closes. Try it with no other service on, and with one on.
 2. Killing the service process during a session leaves the setting clean after the restart, and the next session connects.

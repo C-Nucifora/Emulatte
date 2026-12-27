@@ -1,25 +1,57 @@
-# Check shared file limits on Android
+# Check the guest limits on a real guest
 
-Check that a normal save reaches the Mac, an interrupted replacement leaves the
-original intact and a broken Android file loop releases its files. Then measure
-the guest service's heap at the [per-app limit](../../Android/GuestService/README.md#mac-folder).
+The last run at 6,000 views exhausted a 192 MiB heap twice with 15 windows.
+Repeat the timing and memory checks at 2,500 views. Report one window and
+15 windows separately.
+
+- [ ] The `mac-folder-loop` thread exists while a shared file is open.
+- [ ] A loop cut during a write leaves the Mac's original intact.
+- [ ] A normal save arrives whole.
+- [ ] Timing with taps and with scrolling, while watching for memory errors.
+- [ ] The large non-Latin screen, with the heap written down.
+- [ ] The same with 15 windows, and how long a click and a typed letter take there.
+- [ ] The heap with as many shared files open as one app may have.
+- [ ] A link in a long text and the last row of a long table are in the window's tree.
+
+The owner of the Mac checks the last one by ear too, [with VoiceOver](#listen-with-voiceover).
+Nobody else turns VoiceOver on, because it speaks on that Mac.
 
 ## Set up
 
-Use a disposable development guest that allows `adb root`. These checks force
-Android to unmount AppFuse filesystems. Close other apps in the guest first.
+Use a disposable development guest that allows `adb root`, on an image built
+from the commit under test. Discard the guest afterwards. Set `SERIAL`,
+`RUNTIME` and `SOURCE` as in the [lab install steps](install.md).
 
-Follow **steps 1 to 4** of the [shared folder setup](folder-saves.md#set-up).
-They set `SOURCE`, `SERIAL` and `LAB`, create an empty `$LAB/shared`, check the
-bundle against the commit, build the Mac app and install both APKs. You can
-also [build the bundle on Linux](README.md#collect-binaries-on-a-builder).
-Skip the PIN and the sample files. Keep the same Terminal session. After
-restarting Android in the Mac app, reconnect `adb` and unlock Android.
+`adb root` restarts `adb` in Android and drops the connection, so connect again
+after it. Restart Android by stopping and starting it in the Mac app, not with
+`adb reboot`, and then connect again too.
+
+Name a new folder inside your own lab folder. Everything these steps make on
+the Mac goes there, so you can delete it at the end.
+
+```sh
+LAB='/path/to/your/lab/folder/guest-limits'
+mkdir "$LAB" && mkdir "$LAB/shared" && cd "$LAB"
+```
+
+Fetch the lab APKs that the Android guest workflow built from the same commit.
+You can also [build them on Linux](README.md#collect-binaries-on-a-builder).
+
+```sh
+COMMIT=$(git -C "$SOURCE" rev-parse HEAD)
+RUN=$(cd "$SOURCE" && gh run list --workflow guest.yml \
+  --commit "$COMMIT" --status success --limit 1 --json databaseId --jq '.[0].databaseId')
+(cd "$SOURCE" && gh run download "$RUN" --name emulatte-lab --dir "$LAB/apks")
+(cd "$LAB/apks" && shasum -a 256 -c SHA256SUMS && cat source-commit.txt)
+```
 
 ## Shared files and their loop
 
-Allow 20 minutes. If the service restarts, share the folder again and repeat
-the queries in step 2.
+Allow 20 minutes. Use the Mac app and the service in the matching image. The
+bundle contains only the traced service for this image. If you need an APK
+update, install `EmulatteGuestService-lab.apk` as in the [install steps](install.md)
+and leave tracing off until the timing checks. Restart Android and unlock it
+before choosing the folder. If the service restarts, choose the folder again.
 
 1. Make a file of 10 MiB. In the Mac app's library, open **Sharing > Shared
    folder**. Click **Choose Folder…**, select `shared` in your lab folder and
@@ -42,7 +74,7 @@ the queries in step 2.
 
    ```sh
    adb -s "$SERIAL" shell id -u
-   adb -s "$SERIAL" logcat -c
+   folder_start=$(adb -s "$SERIAL" shell date +%s.%N)
    DOCS=content://org.local.emulatte.guest.macfolder
    adb -s "$SERIAL" shell content query --uri "$DOCS/root"
    ROOT='paste the folder ID'
@@ -117,7 +149,7 @@ the queries in step 2.
    adb -s "$SERIAL" push "$LAB/loop-check.sh" /data/local/tmp/loop-check.sh
    adb -s "$SERIAL" shell sh /data/local/tmp/loop-check.sh "'$DOCS/document/$FILE'"
    echo "after:"; look
-   adb -s "$SERIAL" logcat -d -s EmulatteGuestService:W | grep 'loop thread'
+   adb -s "$SERIAL" logcat -d -T "$folder_start" -s EmulatteGuestService:W | grep 'loop thread'
    ```
 
    Check that the loop thread and the Mac file both disappear after the cut.
@@ -172,7 +204,348 @@ Record the heap after closing. Android can keep the buffers until the next
 garbage collection. A high reading immediately after closing does not prove a
 leak. All apps together can use twice as many buffers as one app.
 
+## Read about 2,500 views
+
+Allow 40 minutes. Keep Android System open in the Mac app, and leave VoiceOver
+and accessibility sharing off, because Android serves one session at a time.
+This check needs the traced guest service, `EmulatteGuestService-lab.apk` in
+`$LAB/apks`, which exists only for development images. It logs the following numbers for each read.
+
+| Log word | Meaning |
+| --- | --- |
+| `freshRead` | Milliseconds to read and encode the screen after Android's cache was cleared |
+| `cachedRead` | The same when Android could reuse what had not changed |
+| `viewsRead` | Root and child requests, up to 2,500. Check `truncated` in the snapshot |
+| `nodesSent` | Elements in the last snapshot |
+| `heapKB` | Java heap in use when the reply is ready, in KiB |
+| `budgetWait` | Milliseconds from requesting memory to admission for the final attempt, including a cache clear at entry. Nonempty reads only. A retry excludes the discarded attempt's wait, walk and rest. Use `readGap` to see the delay between completed reads |
+| `readGap` | Milliseconds between successive nonempty reads finishing on the same display, including unchanged reads |
+
+1. If needed, install the traced service as the [install steps](install.md)
+   describe, restart Android and unlock it. Reuse the traced APK if already
+   installed. Save the old trace setting before turning the trace on.
+
+   ```sh
+   previous=$(adb -s "$SERIAL" shell getprop log.tag.EmulatteLab) || exit 1
+   case "$previous" in *[!A-Za-z0-9]*) echo "Unexpected trace tag"; exit 1;; esac
+   adb -s "$SERIAL" shell setprop log.tag.EmulatteLab DEBUG
+   ```
+
+2. Make a page of tiny buttons. Android offers each one as a view, and all of
+   them fit on one screen. An element scrolled out of sight counts as read but
+   is not sent, so an ordinary long table would not do.
+
+   ```sh
+   page() {
+     python3 -B - "$1" "${2:-0}" > "$LAB/views-$1-${2:-0}.html" <<'PY'
+   import sys
+   rows, characters = map(int, sys.argv[1:])
+   print("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'><title>Views</title><style>"
+         "body{margin:0;height:110vh}input{display:block;width:100vw;height:10vh;margin:0}"
+         "div{display:grid;grid-template-columns:repeat(60,1fr);height:80vh}"
+         "button{padding:0;border:0;overflow:hidden;font-size:4px;min-width:0;min-height:0}</style>"
+         "<input type=checkbox aria-label=Change><div>")
+   print("".join(f"<button>{n}{'語' * characters}</button>" for n in range(rows * 60)), "</div>")
+   PY
+     adb -s "$SERIAL" push "$LAB/views-$1-${2:-0}.html" /sdcard/Download/
+   }
+   page 40
+   page 25
+   page 40 144
+   ```
+
+   The last page has 144 Japanese characters in each button, close to the 1 MiB
+   of text that one snapshot can carry.
+
+3. In Android, open **Files**, then **Downloads**, then `views-40-0.html` with
+   HTML Viewer. Leave it in front on Android System, which is display 0.
+
+4. In a second Terminal window, start one watch and keep it running.
+
+   ```sh
+   python3 -B "$SOURCE/Tests/Acceptance/lab.py" --runtime "$RUNTIME" \
+     watch 0 --allow-accessibility > "$LAB/views.jsonl"
+   ```
+
+5. Check that the screen is as large as intended. `nodes` should be between
+   2,400 and 2,500 and `truncated` false. If it was cut, make a page with fewer
+   rows. Wait for the buttons to appear before checking the count. If far fewer
+   arrive, the display is too small to show them all.
+
+   ```sh
+   python3 -B - "$LAB/views.jsonl" <<'PY'
+   import json, sys
+   shot = [r for r in map(json.loads, open(sys.argv[1])) if r.get("event") == "snapshot"][-1]
+   box = next(n["bounds"] for n in shot["nodes"] if n["role"] == "checkbox")
+   print("nodes", len(shot["nodes"]), "truncated", shot["truncated"],
+         "tap", (box[0] + box[2]) // 2, (box[1] + box[3]) // 2)
+   PY
+   ```
+
+   **Replace both numbers below** with the two that it prints after `tap`. The
+   ones here are only an example, and a tap in the wrong place changes nothing.
+
+   ```sh
+   X=540 Y=300
+   ```
+
+6. Measure ten seconds of taps and ten of scrolling. Android reads a scrolling
+   window one view at a time, so expect scrolling to be the slowest.
+
+   ```sh
+   heap() { adb -s "$SERIAL" shell dumpsys meminfo org.local.emulatte.guest | grep -E 'Dalvik Heap|TOTAL PSS'; }
+   read_counts() {
+     adb -s "$SERIAL" logcat -b main -d -T "$since" --pid="$service_pid" -v raw -s EmulatteLab:D
+   }
+   measure() {
+     service_pid=$(adb -s "$SERIAL" shell pidof org.local.emulatte.guest) || return 1
+     since=$(adb -s "$SERIAL" shell date +%s.%N) || return 1
+     start_ns=$(python3 -B -c 'import time; print(time.time_ns())')
+     (for second in 1 2 3 4 5 6 7 8 9 10; do heap; sleep 1; done) > "$LAB/heap.txt" &
+     adb -s "$SERIAL" shell "timeout 10 sh -c 'while :; do $1; done'"
+     read_counts > "$LAB/during.txt" || return 1
+     sleep 15
+     read_counts > "$LAB/after.txt" || return 1
+     test "$service_pid" = "$(adb -s "$SERIAL" shell pidof org.local.emulatte.guest)" || return 1
+     python3 -B - "$LAB/views.jsonl" "$start_ns" <<'PY'
+   import json, sys
+   start = int(sys.argv[2])
+   counts = []
+   with open(sys.argv[1]) as stream:
+       for line in stream:
+           if not line.endswith("\n"):
+               sys.exit("A frame is still being written. Repeat this check when the page settles.")
+           row = json.loads(line)
+           if row.get("event") != "snapshot" or row["time_ns"] < start:
+               continue
+           n = len(row["nodes"])
+           counts.append(n)
+           if row["truncated"]:
+               print("cut seq", row["seq"], "nodes", n)
+   if counts:
+       print("snapshots", len(counts), "minimum", min(counts), "final", counts[-1])
+   else:
+       print("No new snapshot. Check the watch and input coordinates, then repeat.")
+   PY
+     python3 -B - "$LAB/during.txt" "$LAB/after.txt" <<'PY'
+   import re, statistics, sys
+   def read(path):
+       with open(path) as log:
+           rows = re.findall(r"(?m)^0 (freshRead|cachedRead|viewsRead|nodesSent|heapKB) (\d+)$", log.read())
+       return [(name, int(value)) for name, value in rows]
+   during, after = read(sys.argv[1]), read(sys.argv[2])
+   if after[:len(during)] != during:
+       sys.exit("The trace rotated during measurement. Repeat the run.")
+   busy = [value for name, value in during if name in ("freshRead", "cachedRead")]
+   rest = sum(max(100, min(took, 1_000)) for took in busy[:-1])
+   elapsed = sum(busy[1:]) + rest
+   if len(busy) < 2:
+       print("Too few completed reads to check the rest rule. Repeat the measurement.")
+   else:
+       print(f"{len(busy)} reads, at least {elapsed} ms between first and last, {rest} ms of rest,",
+             "rest rule holds" if elapsed <= 10_500 else "REST RULE BROKEN, expected at most 10500 ms")
+   for kind in ("freshRead", "cachedRead", "viewsRead", "nodesSent", "heapKB"):
+       values = [value for name, value in after if name == kind]
+       print(kind, f"{len(values)} minimum {min(values)} median {statistics.median(values):g} largest {max(values)}" if values else "none")
+   PY
+     wait
+     echo "heap: size, in use and free are the last three numbers, in KB"
+     sort "$LAB/heap.txt" | uniq
+   }
+   echo "tapping";   measure "input tap $X $Y; sleep 0.1"
+   echo "scrolling"; measure "input swipe $X 900 $X 800 80; input swipe $X 800 $X 900 80"
+   adb -s "$SERIAL" logcat -d | grep -E 'OutOfMemoryError|Process org.local.emulatte.guest .*died'
+   ```
+
+   For each tap and scroll run, record the minimum node count, the final
+   count and every `cut seq` line. The check reads every snapshot from the
+   start of input through the settling period. Compare the minimum with
+   `nodesSent` in the trace. The trace includes unchanged reads too.
+
+   Count from the first completion to the last in log order. The first read may
+   have started before the taps. Count its rest, but leave out its duration.
+   The last read can rest after the measurement. Between reads the guest waits
+   the previous read time, with a 100 ms floor and a 1,000 ms ceiling. Allow
+   500 ms for the commands around the ten seconds of input. This lower bound
+   can catch a missing rest but cannot prove that every interval was long enough.
+
+7. Open `views-40-144.html` and repeat steps 5 and 6. Write down the larger of the
+   `heapKB` readings and the heap in use from `heap.txt`. This command prints
+   the heap limit, 192 or 256 MiB.
+
+   ```sh
+   adb -s "$SERIAL" shell getprop dalvik.vm.heapgrowthlimit
+   ```
+
+8. Open `views-25-0.html` and repeat steps 5 and 6. Expect 1,500 to 1,600 nodes
+   for this page. It has 1,500 buttons, the old limit, and shows how the time grows.
+
+Take the largest median read for 40 rows, over both pages, fresh and cached,
+tapping and scrolling. Call it T.
+
+| Result | What to do |
+| --- | --- |
+| Any `cut seq` line or a minimum below the expected range | Report the page, input, sequence and count even if the final page is complete. Repeat before relying on the timings |
+| Complete pages and T at most 650 ms | Keep 2,500 |
+| T is more than 650 ms | Report T and the new estimate, 2,500 × 650 ÷ T rounded down to 500, with a floor of 1,500 |
+| A memory error, or the service died | Stop and report the error and the largest heap sample |
+| More than three quarters of that heap in use, 147,456 or 196,608 KB | Report it before the limit lands. Shared files need another eighth |
+| `REST RULE BROKEN` | A read did not earn its rest. Report it as a bug |
+
+A change can wait for the end of one read and an equal rest before the read
+that finds it. So VoiceOver can be three reads late. 650 ms keeps that under
+two seconds. That bound is our choice, not Android's.
+
+## Measure 15 windows, clicks and typing
+
+Allow 15 minutes. The last section fills one window with web content. This one opens
+the lab app's own screen of 2,400 text views, each with 144 Japanese characters. A line on
+it changes ten times a second for two seconds of every three, so Android's cache is
+cleared now and then. It measures one window first, then 15 at once. It also opens the
+link in a long text.
+
+This needs the traced guest service from the last section too.
+
+Close all app windows in the Mac app and stop the watch from the last section. Leave
+VoiceOver off. The runner makes its own 15 panels and removes them.
+
+```sh
+python3 -B "$SOURCE/Tests/Acceptance/lab.py" --runtime "$RUNTIME" --adb "$SERIAL" \
+  cases limits --allow-accessibility | tee "$LAB/limits.jsonl"
+adb -s "$SERIAL" logcat -d | grep -E 'OutOfMemoryError|Process org.local.emulatte.guest .*died'
+```
+
+There are two `limits` rows, one for each number of windows. The runner
+streams numeric counters from the guest service between two unique log
+markers for each run. It leaves log contents and buffer sizes alone.
+Repeat the run if the reader loses a marker or the service restarts.
+
+| Field | What it says |
+| --- | --- |
+| `windows`, `nodes`, `cut` | Windows, final elements in each and how many final snapshots were cut |
+| `snapshots`, `startup_empty`, `min_nodes` | Per window, all received snapshots, initial empty frames and minimum size after those frames. A later empty frame counts as zero |
+| `cuts` | Display, sequence and size of every truncated frame, even during startup |
+| `active` | The display receiving clicks and keys, with its own `budgetWait` and `readGap`. The same fields outside `active` cover all displays |
+| `cachedRead`, `freshRead` | Milliseconds for one read, with and without Android's cache, over all windows |
+| `click_ms` | From a click on the Mac until its result arrives |
+| `typing_ms` | The same for a letter, with the time that `adb` takes to type it |
+| `heap_kb` | Largest sample from the trace at each read and `dumpsys meminfo` after each letter. A peak between samples can still escape |
+
+| Result | What to do |
+| --- | --- |
+| `long-link-opened` is there | Pass. The link near the start of a long text works |
+| `cuts` is empty and each of `min_nodes` is above 2,400 | Pass. Otherwise report the minima, cuts and final sizes. A complete last screen can hide a short one |
+| `click_ms` or `typing_ms` has a median above 2,000 with one window | Report it. A click can wait for three reads |
+| Larger `click_ms` or `typing_ms` with 15 windows | Write them down. They include the time that this one Python program takes to parse 15 streams, so they overstate the guest's delay. `cachedRead` and `freshRead` are the guest's own times |
+| `heap_kb` above three quarters of the heap, 147,456 or 196,608 | Report it before the limit lands |
+| A memory error, or the service died | Stop and report it |
+
+Report the median and largest `active.budgetWait` and `active.readGap` for both runs.
+The gap includes writing, resting, waiting for changes, admission and reading.
+The wait excludes rest and the read itself. Subtracting medians cannot isolate
+the other costs. A read already queued when a click arrives can delay its result.
+
+The runner focuses the field again after each click, before timing the letter.
+If `heapKB` is null, check the traced APK and trace setting. If `cachedRead` or
+`freshRead` is null, no such read happened. Run it again. A cached read can
+still miss Android's cache if another window clears it.
+
+## Read the window's tree
+
+Allow 15 minutes. This needs no VoiceOver. The Mac app fetches Android's screen only while
+VoiceOver or Switch Control is on, so its own window shows nothing here. Instead, a small
+test window shows what the guest sent, with the Mac app's own accessibility code, and a
+second program reads it as VoiceOver would.
+
+The first time, macOS asks to allow your terminal under **System Settings > Privacy &
+Security > Accessibility**. Ask the owner of the Mac to allow it. Without it the reader stops
+and says so.
+
+1. Open the lab app's long text, one Android text view of 9,022 characters with a link near
+   the start. Keep watching until the expected text appears. The first snapshot
+   can arrive before Android has loaded the page. In a second terminal, run
+   `tail -f "$LAB/long-text.jsonl"`. Once you see `Terms` and `links` in the
+   same snapshot, stop the watch with Control-C, then run the reader.
+
+   ```sh
+   capture() {
+     python3 -B "$SOURCE/Tests/Acceptance/lab.py" --runtime "$RUNTIME" \
+       watch 0 --allow-accessibility > "$LAB/$1.jsonl"
+   }
+   look_at() {
+     python3 -B "$SOURCE/Tests/Lab/window_tree.py" "$LAB/$1.jsonl"
+   }
+   adb -s "$SERIAL" shell am start -W -n org.local.emulatte.lab/.LabActivity --es case long-text
+   capture long-text
+   ```
+
+   ```sh
+   look_at long-text
+   ```
+
+2. Make a table of 1,200 rows. Each row and its cell use two views. That leaves
+   100 of the 2,500 requests for the window and page. The rows sit forty across
+   so they all fit on screen. Run this first.
+
+   ```sh
+   python3 -B - > "$LAB/table.html" <<'PY'
+   print("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'>"
+         "<title>Table</title><style>body{margin:0}div[role=table]{display:grid;height:85vh;"
+         "grid-template-columns:repeat(40,minmax(0,1fr));font-size:4px;overflow:hidden}"
+         "div[role=row]{min-width:0;white-space:nowrap;overflow:hidden}</style>"
+         "<div role=table aria-label=Rows aria-rowcount=1200 aria-colcount=1>")
+   print("".join(f"<div role=row aria-rowindex={n}><span role=cell aria-colindex=1>Value {n}</span></div>"
+                 for n in range(1, 1_201)), "</div>")
+   PY
+   adb -s "$SERIAL" push "$LAB/table.html" /sdcard/Download/
+   ```
+
+3. In Android, open **Files**, then **Downloads**, then `table.html` with HTML Viewer.
+   Leave it in front on Android System. Start the watch and follow
+   `"$LAB/table.jsonl"` as above. Stop the watch once a snapshot has
+   `Value 1200`. If a settled snapshot is truncated, report its node count and
+   last cell. Do not wait for missing rows on a cut page.
+
+   ```sh
+   capture table
+   ```
+
+   ```sh
+   look_at table
+   ```
+
+| Read | Pass | Fail |
+| --- | --- | --- |
+| Long text | `link: "Terms" in a text of 9022 characters` | No `link:` line, other words or a shorter text |
+| Table | `table: 1200 rows, the last one has ["Value 1200"]` | Fewer rows, no rows or another last cell |
+
+Check 1,600 row positions separately on the Mac. This test supplies the rows
+and cells directly to the window and checks every row, including a spanning
+cell. It needs no guest or VoiceOver.
+
+```sh
+(cd "$SOURCE" && swift test --filter aLongTableKeepsEveryRowAndItsCells)
+```
+
+## Listen with VoiceOver
+
+**Only the owner of the Mac does this**, because it speaks. Allow 10 minutes. In the Mac
+app, turn on accessibility sharing and VoiceOver, and approve it for this disposable guest.
+
+1. Open the long text as above. Move VoiceOver to it. Find **Terms** with the Links rotor or
+   as the next item, then press it. The text must change to **Opened terms**. Write down how
+   you reached it.
+2. Open `table.html` as above. Move VoiceOver into the table and to its last cell,
+   **Value 1200**. Move up and down with VO-Up Arrow and VO-Down Arrow. It must go from row
+   to row there, as it does at the top of the table.
+
 ## Clean up
 
-Stop sharing the folder in the Mac app, discard the disposable guest and
-delete the test folder you created in `LAB`.
+If you enabled the trace, restore its previous setting in the same terminal.
+
+```sh
+adb -s "$SERIAL" shell setprop log.tag.EmulatteLab "${previous:-''}"
+```
+
+Stop sharing the folder in the Mac app and discard the guest. Then delete
+the folder that you named in `LAB`.

@@ -23,6 +23,13 @@ the selected URI and never opens a Mac path. The web page uses no network
 resources. WebView loads it from APK assets. The browser uses the same page
 served on loopback by the runner.
 
+## Check the guest limits
+
+[Guest limits](guest-limits.md) has the manual checks. They break the loop that
+serves shared Mac files, also during a save, measure how long about 2,500 views
+take to read in one window and in 15, and read a long text and a long table from
+the window's accessibility tree without VoiceOver.
+
 ## Check Android storage
 
 Use the Mac app and a [development image](../../Android/Image/remix/README.md)
@@ -723,7 +730,7 @@ view uses French resources. The Android system language stays unchanged.
 The runner checks the received snapshot for all of the following.
 
 - The address heading carries both the pane and container titles.
-- The 4,097-byte string arrives with 4,096 bytes and its own `truncated` flag.
+- The 16,385-byte string arrives with 16,384 bytes and its own `truncated` flag.
 - The postal code points to the visible label by ID and keeps its fallback
   label. Its separate error also comes first in help, before the tooltip.
 - The switch and tab have their normal roles and the French descriptions
