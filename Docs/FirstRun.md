@@ -317,6 +317,23 @@ A test run on the same M3 Pro with 36 GB of memory and macOS 27.0.1 used build `
 9. The library layout was correct at widths of 820, 930 and 1,200 points, both offline and with Android running.
 10. Android Settings showed "128 GB total, 60 GB used" for a 64 GiB data disk. This is a [display discrepancy](Instances.md#space-on-this-mac) in this build.
 
+## Verified starts on 27 December 2026
+
+An ad hoc build at `d8c39e00` started the bundled release engine twice through the Mac library. A test program replaced the app's entry point. It supplied the settings, displayed the library and called `LibraryModel.start()`. It skipped launcher creation and sharing. The engine and four graphics libraries matched the [Package build](../Tools/Release/README.md#packaging-in-ci) byte for byte.
+
+The M3 Pro had 36 GB of memory and ran macOS 27.0.1. Android 17 build `17174557.1` used test keys, guest service `c4241e1d`, six virtual CPUs, 9,216 MiB of memory and the GPU renderer. The system display was 720 by 1,280 pixels.
+
+We checked every 100 ms for the library to report the app list. Each time below comes from one run.
+
+| Start | Time from the start command to the app list |
+| --- | --- |
+| Import local images into a new 64 GB instance | 14.2 seconds |
+| Boot the same instance after shutdown, with the original image folder unset | 4.4 seconds |
+
+Both runs returned 11 apps on the first query and again on a second query. The boot configuration reported green verified boot, a locked device and enforcing SELinux. The second run reused all 12 disk files and kept all seven rollback indexes. Android powered off both times. The engine exited with status 0 and the Mac app removed the session files.
+
+The test ended at the app list. We still need to download Android through the unmodified release app, complete setup and open an app from a launcher it creates.
+
 ## Record each run
 
 Log Mac model, macOS, player and guest builds, vCPUs, assigned MiB, graphics backend, app versions, pixel dimensions and refresh rate. Keep raw readings and failures. Leave missing values unmeasured.

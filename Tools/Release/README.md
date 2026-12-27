@@ -2,7 +2,7 @@
 
 These scripts turn the development build into an app the public can download. They sign with a Developer ID certificate, or ad hoc so the layout can be tested without one.
 
-**Status.** The Package workflow produces an unsigned build for checking packaging only. Gatekeeper rejects it. Do not install it. In a separate manual test, the ad hoc app passed `verify.sh`. Its command-line tools inspected APK sets and queried a running guest. The bundled engine and renderer [booted a test-signed Android image](../Engine/README.md#test-status) twice. The tests started the helper directly. The packaged app's windows started the developer engine with a development image. Starting the release engine this way remains untested. Nothing has been signed with Developer ID, notarised or downloaded by another Mac.
+**Status.** The Package workflow produces an unsigned disk image containing an ad hoc app for packaging checks. Gatekeeper rejects it. Do not install it. A separate test build [started the release engine through the Mac library](../../Docs/FirstRun.md#verified-starts-on-27-december-2026) with local Android images and test keys. First use of the unmodified app on a clean Mac still needs testing. Nothing has been signed with Developer ID or notarised.
 
 ## Packaging in CI
 
@@ -288,7 +288,7 @@ Use `verify.sh --notarized` for the last, which also checks the stapled ticket. 
 Tested on an M-series Mac with macOS 27 and ad hoc signatures, on copies of the build.
 
 - `package.sh` and `verify.sh`, including failures for a missing licence, a changed file, an extra entitlement, an outside library and an absolute link.
-- A hardened host with the engine's hypervisor and library validation entitlements loaded the packaged renderer through its links, and the loader inserted the signed layer. The packaged engine started and printed its usage. No VM ran.
+- A hardened host with the engine's hypervisor and library validation entitlements loaded the packaged renderer through its links, and the loader inserted the signed layer. A [separate command-line test](../Engine/README.md#test-status) booted Android twice with the bundled engine and renderer.
 - Sparkle 2.11.1 inside the bundle, both copied in by `--sparkle` and linked through SwiftPM in a scratch copy of the source.
 - An unsigned disk image keeps the app's signature. `appcast.sh` signed a feed with a throwaway key and caught a wrong one.
 - The refusals in `notarize.sh` and `dmg.sh` that happen before the keychain or network.
@@ -297,7 +297,9 @@ The Android tests also run these scripts on Linux and in CI, with stand-ins for 
 
 An ad hoc test bundle passed verification with a signed Android public key, image sequence floor 1 and rollback floor 1796428801. A command-line probe in place of the app executable installed a signed test package from local files, found the bundled engine and renderer, prepared a software boot and released both locks. It stopped before starting a VM.
 
-On 26 December 2026 a test run [started Android through the packaged app's windows](../../Docs/FirstRun.md#results-from-26-december-2026). It selected the developer engine, renderer and development image folder in file panels and created a 64 GiB instance. We still need to check the first run with the release engine and the download from a server.
+On 26 December 2026 a test run [started Android through the packaged app's windows](../../Docs/FirstRun.md#results-from-26-december-2026). It selected the developer engine, renderer and development image folder in file panels and created a 64 GiB instance.
+
+On 27 December the [Mac library started the bundled release engine](../../Docs/FirstRun.md#verified-starts-on-27-december-2026) with the GPU renderer. A test entry point supplied a local image folder on the first start and just the saved instance on the second. Both boots passed verification. The download and the first run through the release app's own setup screens remain untested.
 
 Waiting for the certificate.
 
