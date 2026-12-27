@@ -9,7 +9,8 @@ import Testing
 
 @testable import EngineClient
 
-@Suite("Private link")
+// A descriptor that nobody closes would otherwise hang the whole run.
+@Suite("Private link", .timeLimit(.minutes(1)))
 struct ManagerLinkTests {
   /// Both ends, with a manager that answers as `answer` says.
   private final class Pair: Sendable {
@@ -223,7 +224,11 @@ struct ManagerLinkTests {
       onRequest: { _, reply in
         reply(.done)
       }, onEnd: { ended.continuation.finish() })
-    let writer = Task.detached {
+    let sent = Mutex<UInt64>(0)
+    let blocked = AsyncStream.makeStream(of: Void.self)
+    // It blocks once the socket is full, so not on Swift's own threads.
+    DispatchQueue.global().async {
+      defer { blocked.continuation.finish() }
       var id: UInt64 = 0
       while true {
         id += 1
@@ -233,13 +238,16 @@ struct ManagerLinkTests {
         #else
           let flags = Int32(MSG_NOSIGNAL)
         #endif
-        guard send(other.descriptor, bytes, bytes.count, flags) == bytes.count else { return id }
+        guard send(other.descriptor, bytes, bytes.count, flags) == bytes.count else {
+          return sent.withLock { $0 = id }
+        }
       }
     }
     for await _ in ended.stream {}
-    let sent = await writer.value
-    #expect(sent > UInt64(LauncherConnection.waitingLimit))
-    manager.close()
+    // Still held here. The end of the link alone has to release the launcher.
+    for await _ in blocked.stream {}
+    #expect(sent.withLock { $0 } > UInt64(LauncherConnection.waitingLimit))
+    withExtendedLifetime(manager) {}
   }
 
   @Test func aTextTooLongIsNotSent() async throws {
