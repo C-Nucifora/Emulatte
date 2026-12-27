@@ -408,7 +408,7 @@ Both engines have these changes.
 - With `--cameras`, each camera tells Android which way it looks. Android's camera provider crashes on a camera that doesn't. A camera left out of `--cameras` answers too, because the provider asks it before it skips it.
 - An instance stays in the boot state it was made in. Android ties the keys of its data to that state, so the engine refuses to start the disks in another one. See [Exit codes](#exit-codes). So neither engine can start an instance that the other one made.
 - `--instance` and `--runtime` must be real folders that belong to you with mode 0700. The engine creates missing ones that way and refuses others. New files get mode 0600 whatever the umask is
-- A start needs `--runtime`, and it must not be the instance's folder or a folder inside it. Sockets are made by their paths, and nothing of an instance is reached by a path
+- Both engines require `--runtime` outside the instance folder. Only the developer engine binds sockets there.
 - The first log line and `--version` name the variant.
 
 The `harden` patches make these changes. The developer engine doesn't have them.
@@ -1136,7 +1136,9 @@ A `leftover` folder uses space until somebody deals with it. The engine never de
 
 An instance from an engine before layout 2 has no record. With one release, the first operation that goes ahead puts its folder on record; an operation that is refused leaves the manifest as it was. With an update that waits there are two folders and nothing that says which is whose, so it is `replaced` as well. That can happen once to an instance: when the app, and with it the engine, is updated while an update of Android waits to be confirmed. The app asks, and `adopt` settles it.
 
-Sockets are the one thing an engine makes by a path, because macOS has no call that takes a folder for it. So a start needs `--runtime`, and refuses one that is the instance's folder or inside it. The engine keeps the runtime folder open. Before it binds a socket it removes what an earlier engine left under that name, through the open folder and only if it is a socket. Anything else there is an error and stays.
+Both engines keep the runtime folder open and refuse to use the instance folder or any folder inside it for `--runtime`. The developer engine binds sockets by path because macOS has no bind call relative to an open folder. It removes an old socket through the open folder before binding its replacement. Anything else under that name is an error and stays.
+
+The release engine accepts [connections from the app](#connections-from-the-app). For disposable tests that need named sockets, the [test starter](../../Tests/Acceptance/README.md#use-an-engine-without-named-sockets) opens them and passes connections to the engine.
 
 There is no migration for an instance of an earlier engine, which kept its disks beside the logs. The engine leaves it alone and refuses it.
 

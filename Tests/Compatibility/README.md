@@ -71,21 +71,23 @@ The predictor applies the same rules to every app, including entries marked
 ## Run against Android
 
 Use a disposable guest. Installation can replace an existing app. Uninstalling
-it deletes its data. Start Emulatte as described in [First run](../../Docs/FirstRun.md).
-Unlock Android, disable automatic pause and close app windows. Leave Android
-System open for prompts on display 0. Do not open other app windows or run
-another display manager during the test.
+it deletes its data. Start `avo-vmm-dev` for a development image or use the
+[test starter](../Acceptance/README.md#use-an-engine-without-named-sockets)
+for a release image. Connect a development build of Emulatte with
+[Running engine](../../Docs/FirstRun.md#running-engine). Unlock Android,
+disable automatic pause and close app windows. Leave Android System open
+for prompts on display 0. Keep the app ports free for the runner.
 
 Set `RUNTIME` to the running engine's private socket folder. It contains
-`control.sock` and `vsock.sock`. Use the **Socket folder** in attach mode.
-For a managed session, use the folder in the `runtime` file URL in Emulatte's
-`Session.json` under Application Support. The folder changes on restart.
-Use the directory path, without the `file://` prefix. macOS allows 103 bytes
-per socket path.
+`control.sock` and `vsock.sock`. Use the **Socket folder** selected above.
+A release engine managed by Emulatte has neither socket, even if
+`Session.json` lists a runtime folder. macOS allows 103 bytes per socket path.
 
 Set `CACHE` and `OUT` to private directories outside the checkout.
 Logs and any screenshots saved by older versions can contain personal data.
-Set `SERIAL` to the entry for this same disposable guest in `adb devices`.
+On a development image with adb enabled, set `SERIAL` to the entry for
+this same guest in `adb devices`. On a release image omit `--adb "$SERIAL"`
+from both commands below.
 
 ### Try five apps
 

@@ -311,7 +311,7 @@ Move the verified image folder to the Mac and choose it in [Android Runtime](../
 
 At first start the engine copies eight system images into the instance's `disks-<n>` folder. Choose the data disk size before starting. The engine creates blank sparse userdata and metadata partitions for Android to format. Keep the original `userdata.img` with the image set for verification. On subsequent starts the engine reopens the existing disks together.
 
-Once the system user unlocks, copy the **Socket folder** path from **Android Runtime** into `RUNTIME` and run the probe from the Mac checkout.
+For a separate command-line check, use a developer engine or start a disposable release instance with the [test starter](../../Tests/Acceptance/README.md#use-an-engine-without-named-sockets). Set `RUNTIME` to the private folder containing `control.sock` and `vsock.sock`. A release engine started by Emulatte has neither socket. Once user 0 unlocks, run the development app's probe from the Mac checkout.
 
 ```bash
 Tools/build-macos.sh

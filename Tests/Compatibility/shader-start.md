@@ -7,8 +7,8 @@ A game's first start can show nothing new for many seconds while the Mac compile
 ## What you need
 
 - An engine and a renderer built from the same checkout, with [engine patch 0079](../../Tools/Engine/patches/0079-add-a-switch-for-pipelines-made-at-once.patch), gfxstream patch 0008 and MoltenVK patch 0002. Renderers before gfxstream patch 0008 ignore the flag.
-- A disposable instance, started the way you start the engine by hand, with `--gpu gfxstream`.
-- `adb` connected to that guest, as `SERIAL`.
+- A disposable development image with adb enabled. Start it with `avo-vmm-dev` and `--gpu gfxstream`.
+- `adb` connected to that guest, as `SERIAL`. The release test starter cannot forward adb.
 - `RUNTIME`, the folder with `control.sock`.
 - The packages, fetched and checked with [fetch.py](fetch.py) into a folder outside the checkout, and installed:
 

@@ -100,7 +100,9 @@ The service itself still has no `INTERNET` permission and no IP sockets.
 
 **Mac to Android.** The guest accepts only vsock peer CID 2, the host. `libplayerguest_jni` reads it with `getpeername()` because `Os.getpeername()` does not support `AF_VSOCK`. The app has no `INTERNET` permission, and its SELinux domain has no IP socket access or vsock `connect` rule.
 
-There is no client authentication or encryption in the protocol. Any process that can open the engine's `<runtime>/vsock.sock` can use every operation below, subject to Android's prompts and lock checks. The Mac creates a managed runtime folder with mode `0700`. In attach mode it checks the folder mode and the ownership of the folder and sockets. Treat every process running as the same macOS user as trusted.
+The protocol has no client authentication or encryption. In a managed release session, the Mac app [passes each connection](../../Tools/Engine/README.md#connections-from-the-app) to the engine. The engine directs the manager to port 5701 and an app window to port 5702 for its own display. It creates no named socket.
+
+The developer engine and the [test starter](../../Tests/Acceptance/README.md#use-an-engine-without-named-sockets) expose a manager socket at `<runtime>/vsock.sock`. Any process that can open it can use the manager operations below, subject to Android's prompts and lock checks. The Mac creates a managed runtime folder with mode `0700`. In attach mode it checks the folder mode and the ownership of the folder and sockets. Use these sockets only where you trust the other processes running as your Mac user.
 
 While a `clipboard.watch` connection is open, the guest sends newly copied plain-text clips to the Mac without a per-transfer user action. That happens only while user 0 is in the foreground and unlocked, and only for a single non-empty `text/plain` item with no URI, intent, intent sender or HTML, not marked `EXTRA_IS_SENSITIVE`, and at most 1,048,576 UTF-8 bytes. Nothing copied before the watch started or while Android was locked is sent, and clips written by `clipboard.set` carry `EXTRA_IS_SENSITIVE` so they are never echoed back.
 
@@ -1354,7 +1356,7 @@ After an error on an ordinary request, the guest discards unread input until EOF
 ## Limitations
 
 - User 0 only.
-- No protocol authentication beyond the vsock peer check and the Mac's socket permissions.
+- The guest checks the host CID. The Mac app and engine control which clients can connect.
 - The service sets no cap on concurrent connections. The listen backlog is 128.
 - Installs, pickers and folder operations have no timeout. A stalled Mac can block Android apps using the shared folder until the connection closes.
 - Import and export handle one file per connection, with no resume.
@@ -1401,7 +1403,7 @@ The scans know the ways the code builds and reads frames today. A new helper nee
 
 ## Checking a running VM
 
-Run the probe from the repository root against the active socket directory. `--probe` and `--inspect` work only in development builds.
+Run the probe after unlock. Set `RUNTIME` to the developer engine's private socket folder or use the [test starter](../../Tests/Acceptance/README.md#use-an-engine-without-named-sockets) for a disposable release instance. A managed release session has no named sockets. Run these commands from the repository root. `--probe` and `--inspect` work only in development builds.
 
 ```sh
 Tools/build-macos.sh

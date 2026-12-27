@@ -12,8 +12,9 @@ screen capture or desktop input. Preview it with
 `python3 -B Tests/Acceptance/lab.py cases --dry-run`. The individual commands
 below describe separate, manual exercises and also work with other apps.
 
-Use a disposable, unlocked `userdebug` or `eng` image with a current developer
-engine. Only manual exercises with prompts need Android System open.
+Use a disposable, unlocked `userdebug` or `eng` image with `avo-vmm-dev`.
+`lab.py` refuses the release engine even through the test starter.
+Only manual exercises with prompts need Android System open.
 Close other display managers and accessibility sessions and disable automatic
 pause. Use a test account with
 synthetic text. Set `RUNTIME` to the private socket directory of the running
@@ -43,16 +44,30 @@ until you remove it. If creation times out, run `lab displays` to check.
 
 ### Use an engine without named sockets
 
-`avo-vmm` has no `control.sock` or `vsock.sock`. It takes its
-[connections from the app](../../Tools/Engine/README.md#connections-from-the-app)
-that started it. `engine_starter.py` starts an engine this way and opens the
-two sockets in the runtime folder, so the tools here work with `--runtime` as
-before. Any program of yours can use these sockets, so use this for tests only.
+The device suite, focused runner, release marker and compatibility tests
+need named sockets. The developer engine creates them itself. The release
+engine (`avo-vmm`) takes [connections from the app](../../Tools/Engine/README.md#connections-from-the-app)
+that started it. Its runtime folder has no `control.sock` or `vsock.sock`.
+
+For a disposable release test, start `avo-vmm` through
+[`engine_starter.py`](engine_starter.py) on each boot. The starter opens
+both sockets. Any process running as your Mac user can use them.
+Set `IMAGES` to the verified image folder, `KEY` to its trusted
+`.avbpubkey` file and `INSTANCE` to the test instance folder. Use a separate
+private folder outside the instance for `RUNTIME`. Keep the starter running
+in one terminal and use the same `RUNTIME` in the other.
 
 ```sh
-python3 -B Tests/Acceptance/engine_starter.py --window 3 -- \
-  avo-vmm cuttlefish IMAGES --instance DIR --runtime "$RUNTIME" --avb-key KEY
+python3 -B Tests/Acceptance/engine_starter.py -- \
+  build/Engine/avo-vmm cuttlefish "$IMAGES" --instance "$INSTANCE" \
+  --runtime "$RUNTIME" --avb-key "$KEY" --no-microphone
 ```
+
+For prompts, connect a development build of Emulatte to `RUNTIME` with
+[Running engine](../../Docs/FirstRun.md#running-engine) and open Android
+System. Leave the app ports free for the tests. The starter provides no
+adb connection. For the optional window checks add `--window 3` before
+the `--` in the command above.
 
 | Socket | Connections |
 | --- | --- |
@@ -414,16 +429,21 @@ lab remove 1 "$DISPLAY_ID"
 
 ## Run the device suite
 
-Use a disposable, running guest. Unlock user 0. Disable automatic pause, close
-app windows and stop other display managers and clipboard watches. Close
+Use a disposable guest with `avo-vmm-dev` or the
+[test starter](#use-an-engine-without-named-sockets). Unlock user 0.
+Disable automatic pause, close app windows and stop other display managers
+and clipboard watches. Close
 other accessibility sessions before running these checks. Start with
 motion, GPS sharing and the microphone off. The engine cannot report their
 previous values. Keep Android System available on display 0. Set `RUNTIME` to
-the private engine socket directory and `SERIAL` to this same guest.
+the private folder with `control.sock` and `vsock.sock`.
 
 ```sh
-python3 -B Tests/Acceptance/device_suite.py --runtime "$RUNTIME" --adb "$SERIAL"
+python3 -B Tests/Acceptance/device_suite.py --runtime "$RUNTIME"
 ```
+
+For a development image with adb enabled, add `--adb "$SERIAL"` using the
+serial of that same guest.
 
 Budget one to three minutes for the default run on a responsive guest.
 An earlier 162-row run took 13 seconds. On 26 December 2026 the suite ran
@@ -627,11 +647,16 @@ same test discovery command. Simulation cannot establish Android behaviour.
 ## Check data across a signed update
 
 Use a disposable instance and two compatible [test releases](../../Android/Image/release/README.md#replace-a-release-and-keep-the-data).
-Use the engine directly so the Mac app cannot automatically confirm the update.
-Set `OLD_FACTS` and `NEW_FACTS` to the trusted `*.facts.json` files from the two
-builds. Set `RUNTIME` to the running engine's private socket folder on each boot.
-Run each command after Android unlocks. The script leaves a small expansion
-file in the guest service's own folder. Discard the instance after the test.
+Use the [test starter](#use-an-engine-without-named-sockets) on **every boot**
+so the marker can reach `vsock.sock` and the app cannot automatically
+confirm the update. Keep the same `INSTANCE` and use the starter's `RUNTIME`.
+Run [`update` and `update --revert`](../../Android/Image/release/README.md#with-the-engines-update-commands)
+directly on the stopped instance. Wait for the starter to exit first.
+
+Set `OLD_FACTS` and `NEW_FACTS` to the trusted `*.facts.json` files from the
+two builds. Run each marker command after Android unlocks. It leaves a small
+expansion file in the guest service's own folder. Discard the instance after
+the test.
 
 1. Start the old release with fresh data and keep the printed name.
 
@@ -652,8 +677,11 @@ file in the guest service's own folder. Discard the instance after the test.
    python3 -B Tests/Acceptance/release_marker.py --disposable-runtime "$RUNTIME" --facts "$OLD_FACTS" reverted "$marker"
    ```
 
-4. Repeat step 2. Confirm the current disk number, shut down and restart the
-   new release. Check the larger marker survived.
+4. Repeat step 2. After the marker check passes, read `current` from
+   `build/Engine/avo-vmm state --instance "$INSTANCE"`. Send
+   `update-confirm <number>` with that number over the starter's
+   `control.sock` and check for `ok`. Shut down and restart the new
+   release. Check the larger marker survived.
 
    ```sh
    python3 -B Tests/Acceptance/release_marker.py --disposable-runtime "$RUNTIME" --facts "$NEW_FACTS" confirmed "$marker"
@@ -693,8 +721,9 @@ replies need no Android UI.
 
 ### Run against Android
 
-Use a disposable guest. Follow [First run](../../Docs/FirstRun.md) to start
-the engine. Unlock Android, turn off automatic pause and close app windows.
+Use a disposable guest with `avo-vmm-dev` or the
+[test starter](#use-an-engine-without-named-sockets).
+Unlock Android, turn off automatic pause and close app windows.
 Leave the engine running. Use one display manager at a time. Reserve an unused
 app port for the runner. Keep Android System available for any prompts on
 display 0.
@@ -710,8 +739,9 @@ python3 -B Tests/Acceptance/emulatte_acceptance.py --runtime "$RUNTIME" \
 ```
 
 Choose a launcher activity and a point on its screen that opens an empty,
-non-password text field. Add `--adb "$SERIAL"` to collect Android launch
-times. The focused runner only reads the guest clock and system log through
+non-password text field. On a development image with adb enabled, add
+`--adb "$SERIAL"` for that guest to collect Android launch times.
+The focused runner only reads the guest clock and system log through
 adb. Pass the activity exactly as listed. A package alone works if it has
 just one launcher activity. The default is
 `com.android.settings` on Android and `local.emulatte.lime` on test guests.

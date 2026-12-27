@@ -35,10 +35,13 @@ fingerprint and device names. Review them before sharing.
 
 ## Collect on a release image
 
-Use the guest service from a Mac terminal with Android System open and
-unlocked. This works without adb. Set `RUNTIME` to the private engine directory
-containing `vsock.sock`. Unzip the workflow artifact first. Remove a previous
-build in Android settings if its signing key differs.
+Start a disposable release instance with the
+[test starter](../Acceptance/README.md#use-an-engine-without-named-sockets).
+Use its `RUNTIME` folder for `vsock.sock`. A release engine started by
+Emulatte has no such socket. Connect a development build of Emulatte with
+[Running engine](../../Docs/FirstRun.md#running-engine), open Android System
+and unlock it. This works without adb. Unzip the workflow artifact first.
+Remove a previous build in Android settings if its signing key differs.
 
 ```sh
 python3 -B Tests/Probe/collect.py "$RUNTIME" EmulatteProbe.apk new.json

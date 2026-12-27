@@ -245,7 +245,7 @@ A failed line gives the reason with its place in the Android source, and the fix
 
 ### With the engine's update commands
 
-Use these if `avo-vmm --features` lists `updates-in-place`. The engine must not run.
+Use these if `avo-vmm --features` lists `updates-in-place`. Stop the engine before either command. For a [manual update test](../../../Tests/Acceptance/README.md#check-data-across-a-signed-update), use the [test starter](../../../Tests/Acceptance/README.md#use-an-engine-without-named-sockets) for every boot.
 
 ```sh
 avo-vmm update NEW-FOLDER --instance DIR --avb-key FILE --avb-min-rollback INDEX
@@ -254,7 +254,7 @@ avo-vmm update --revert --instance DIR --avb-key FILE --avb-min-rollback INDEX
 
 The first copies the new release into the instance and clones the data disks. The next start runs the new release on the clones, and the old release and its disks stay as they were. The instance is then `pending`. The image folder on the command line of a start has no effect once there is an instance, so starting with another folder is not an update.
 
-- **Confirm** with `update-confirm <number>` on `control.sock`, once the guest service answers `image.info` with the `fingerprint` from the new release's facts file. Read `current` from `avo-vmm state --instance DIR`. When Emulatte manages the update, it checks the fingerprint and sends the confirmation itself. The service starts after the first unlock, so a person at the lock screen has not failed. The engine does not look at the fingerprint itself.
+- **Confirm** after the first unlock. Check that `image.info` returns the `fingerprint` from the new release's facts file. Read `current` from `avo-vmm state --instance DIR` and send `update-confirm <number>` over the test starter's manager `control.sock`. When Emulatte manages the update, it checks the fingerprint and sends the confirmation over its private control connection. No named socket is available then. The engine itself does not check the fingerprint.
 - **Go back** with `--revert` at any time before that. The old release continues with its own disks, also if the new one had a later patch level. What the person did since the update is lost. The [floor](#rollback-indexes) must permit the old release. Going back by hand in the app turns off accessibility sharing. An automatic return from an unused release keeps your choice.
 - **A mixed release** is refused before anything runs, with exit 78 and `<partition>: hash`. The engine compares one block of each partition in `super.img` with the signatures.
 
