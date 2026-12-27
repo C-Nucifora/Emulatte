@@ -1,3 +1,4 @@
+from contextlib import ExitStack
 import json
 from pathlib import Path
 import socket
@@ -12,8 +13,10 @@ from sim import Simulator
 
 class PassedConnections(unittest.TestCase):
     def setUp(self):
-        folder = self.enterContext(tempfile.TemporaryDirectory(prefix="emu-"))
-        self.sim = self.enterContext(Simulator(Path(folder), primary=True))
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        folder = stack.enter_context(tempfile.TemporaryDirectory(prefix="emu-"))
+        self.sim = stack.enter_context(Simulator(Path(folder), primary=True))
         self.channel = passed.Channel()
         self.channel.socket.settimeout(10)
         self.engine = threading.Thread(
