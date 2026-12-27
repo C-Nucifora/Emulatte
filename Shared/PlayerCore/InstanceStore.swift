@@ -428,19 +428,47 @@ public struct InstanceStore: Sendable {
   /// Returns its new place, or nil if the folder is already gone. Fails while
   /// Android runs from the instance.
   public func setAside(_ folder: URL, now: Date = .now) throws -> URL? {
+    try setAside(folder, now: now) { true }
+  }
+
+  package func setAside(_ folder: URL, now: Date? = nil, confirm: () throws -> Bool) throws -> URL? {
     let name = folder.lastPathComponent
     guard UUID(uuidString: name) != nil, isEntry(folder) else {
       throw PlayerError("\(name) is not an Android instance.")
     }
+    // Keep the directory open so its inode can't be reused while the question
+    // is on screen. Don't hold either lock while asking.
+    let changed = PlayerError(
+      "Emulatte couldn’t confirm this is the same Android folder. Click Show in Finder to check it before trying again.")
+    let fd = open(folder.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+    guard fd >= 0 || errno == ENOENT else { throw changed }
+    defer { if fd >= 0 { close(fd) } }
+    guard try confirm() else { throw CancellationError() }
+
+    func stillPresent() throws -> Bool {
+      var held = stat(), current = stat()
+      guard lstat(folder.path, &current) == 0 else {
+        if errno == ENOENT { return false }
+        throw changed
+      }
+      guard fd >= 0, fstat(fd, &held) == 0, current.st_mode & S_IFMT == S_IFDIR,
+        current.st_dev == held.st_dev, current.st_ino == held.st_ino
+      else { throw changed }
+      return true
+    }
+
     // Seconds keep the name unique.
     let date = InstanceFolderName.formatter()
     let target = root.appending(
-      path: name + Self.setAsideMark + date.string(from: now), directoryHint: .isDirectory)
-    guard FileManager.default.fileExists(atPath: folder.path) else { return nil }
+      path: name + Self.setAsideMark + date.string(from: now ?? .now), directoryHint: .isDirectory)
+    // InstanceLock can create a file. Check before touching the folder, then
+    // check again under both locks immediately before the rename.
+    guard try stillPresent() else { return nil }
     let manager = try SessionLock(support: support, shared: true)
     let lock = try InstanceLock(folder: folder)
     defer { withExtendedLifetime((manager, lock)) {} }
     try Self.requireIdleEngine(in: folder)
+    guard try stillPresent() else { return nil }
     #if canImport(Darwin)
       // RENAME_EXCL protects a folder that has the new name anyway.
       let renamed = renamex_np(folder.path, target.path, UInt32(RENAME_EXCL)) == 0

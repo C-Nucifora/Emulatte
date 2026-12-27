@@ -73,7 +73,9 @@ At setup, **Android storage** lets you choose the total Android shows, including
 
 You can change **Android storage** before and after the download, up to the first start. When macOS reports how much space is available, it appears below the menu. You can choose a larger total because Android uses space as you add apps and data. If the Mac runs out of space, Android waits for you to free some.
 
-Existing disks keep their size, including across updates. Emulatte shows **Checking…** while it looks up the capacity and **Preparing…** while it creates a new disk. If it can’t read the capacity, it shows **Unavailable**. The storage menu returns when you set up a new instance or the engine confirms that the selected instance has no disk yet. **Set Aside and Start Fresh** shows the storage choice for the new copy before you confirm. The original disk stays in the renamed folder.
+Existing disks keep their size, including across updates. Emulatte shows **Checking…** while it looks up the capacity and **Preparing…** while it creates a new disk. If it can’t read the capacity, it shows **Unavailable**. The storage menu returns when you set up a new instance or the engine confirms that the selected instance has no disk yet.
+
+**Set Aside and Start Fresh** shows the storage choice for the new copy before you confirm. The original disk stays in the renamed folder. If you restore a different folder while the question is open, Emulatte stops. Click **Show in Finder** to check which folder you want to keep.
 
 An older 64 GiB data disk is 68,719,476,736 bytes. Finder shows about 68.72 GB. Android continues to show 128 GB total and can report about 60 GB used even on a fresh disk. Old setup choices in GiB don't carry over to the next new instance.
 

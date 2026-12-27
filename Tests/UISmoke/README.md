@@ -359,8 +359,10 @@ sends Command-Delete.
   downloads the local test images in that same disposable manager. It starts
   and stops Android, marks the data disk and breaks `instance.manifest`.
   The question names the saved 128 GB choice. Cancel keeps the selected
-  instance, folder listing and marker intact. Confirming starts a different
-  instance with a 116 GiB data disk and zeroes where the marker was.
+  instance, folder listing and marker intact. If the folder is replaced
+  while the question is open, the app leaves both folders alone. After the
+  driver puts the original back, confirming starts a different instance
+  with a 116 GiB data disk and zeroes where the marker was.
   After shutdown, the dated folder still holds the original files and marker.
   The driver removes the temporary preferences domain when the manager quits.
 * The manager, launchers and simulator exit normally. The driver checks the

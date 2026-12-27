@@ -1031,25 +1031,22 @@ final class RuntimeManager: NSObject, ObservableObject {
       error = RuntimeLabels.current.missingFolder
       return
     }
-    let alert = NSAlert()
-    alert.alertStyle = .warning
-    alert.messageText = "Set \(InstanceText.name(of: folder)) aside?"
     let storageGB = settings.storageGB
     do {
-      alert.informativeText = try InstanceText.setAside(storageGB: storageGB)
-    } catch {
-      self.error = error.localizedDescription
-      return
-    }
-    alert.addActions(primary: "Set Aside and Start Fresh")
-    guard alert.runModal() == .alertFirstButtonReturn, canChangeInstance,
-      settings.mode == .managed, settings.storageGB == storageGB,
-      damagedInstance == folder, settings.selection?.folder == folder, settings.images == images
-    else { return }
-    do {
-      _ = try InstanceSelection.setAside(folder)
+      _ = try InstanceStore().setAside(folder) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Set \(InstanceText.name(of: folder)) aside?"
+        alert.informativeText = try InstanceText.setAside(storageGB: storageGB)
+        alert.addActions(primary: "Set Aside and Start Fresh")
+        return alert.runModal() == .alertFirstButtonReturn && canChangeInstance
+          && settings.mode == .managed && settings.storageGB == storageGB
+          && damagedInstance == folder && settings.selection?.folder == folder && settings.images == images
+      }
       settings.selection = nil
       start()
+    } catch is CancellationError {
+      return
     } catch {
       self.error = error.localizedDescription
     }

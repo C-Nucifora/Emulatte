@@ -126,6 +126,27 @@ def walk(manager, tool, wait, session, events, selected, enabled):
              and selected(original.name) and enabled(ACTION + "…"))
         check(folders() == before | {original}, "Cancel changed the instance list")
         preserved(original)
+
+    # A restored folder can have the same path, instance ID and name.
+    ask()
+    saved = root.parent / "Original before restore"
+    original.rename(saved)
+    original.mkdir(mode=0o700)
+    restored = original / "Instance.json"
+    restored.write_bytes((saved / restored.name).read_bytes())
+    replacement = listing(original)
+    with obs.pressed(tool, "press", manager, ACTION, question):
+        obs.observe(wait, "Start Fresh refuses the replacement folder", lambda: texts(presence=True),
+                    lambda shown: warning in shown and any("same Android folder" in text for text in shown))
+    check(folders() == before | {original} and listing(original) == replacement, "Changed the replacement")
+    check(not session.exists() and len(events()) == cursor, "Started Android after the folder changed")
+    preserved(saved)
+    restored.unlink()
+    original.rmdir()
+    saved.rename(original)
+    with obs.pressed(tool, "click", manager, "OK", warning):
+        wait("Ready to retry with the original folder", lambda: warning not in texts()
+             and selected(original.name) and enabled(ACTION + "…"))
     ask()
     check(not session.exists() and len(events()) == cursor, "Android started before confirmation")
     with obs.pressed(tool, "press", manager, ACTION, question):

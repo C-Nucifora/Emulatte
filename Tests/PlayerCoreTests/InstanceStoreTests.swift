@@ -378,13 +378,72 @@ struct InstanceStoreTests {
     }
   }
 
+  @Test func settingAsideLeavesAReplacementAtTheSamePathUntouched() throws {
+    try withStore { store in
+      let files = FileManager.default
+      let record = try store.create(release: nil)
+      let folder = store.directory(record.id)
+      let saved = store.support.appending(path: "Original")
+      let disk = folder.appending(path: "userdata.img")
+      try Data("original".utf8).write(to: disk)
+      let failure = #expect(throws: PlayerError.self) {
+        try store.setAside(folder) {
+          try files.moveItem(at: folder, to: saved)
+          // The restored copy has the same ID, name and settings.
+          try files.copyItem(at: saved, to: folder)
+          try Data("restored".utf8).write(to: disk)
+          return true
+        }
+      }
+      #expect(failure?.message.contains("Show in Finder") == true)
+      #expect(try files.contentsOfDirectory(atPath: store.root.path) == [record.id.uuidString])
+      #expect(try Data(contentsOf: saved.appending(path: "userdata.img")) == Data("original".utf8))
+      #expect(try Data(contentsOf: disk) == Data("restored".utf8))
+      #expect(try InstanceRecord.read(in: folder) == record)
+      #expect(!files.fileExists(atPath: folder.appending(path: InstanceLock.fileName).path))
+    }
+  }
+
+  @Test func settingAsideAMissingFolderRefusesOneThatAppears() throws {
+    try withStore { store in
+      let folder = store.directory(UUID())
+      let absent = try store.setAside(folder) { true }
+      #expect(absent == nil)
+      #expect(throws: PlayerError.self) {
+        try store.setAside(folder) {
+          try PlayerPaths.privateDirectory(folder)
+          return true
+        }
+      }
+      #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
+    }
+  }
+
+  @Test func settingAsideRefusesALinkBackToTheOriginalFolder() throws {
+    try withStore { store in
+      let files = FileManager.default
+      let folder = store.directory(try store.create(release: nil).id)
+      let saved = store.support.appending(path: "Original")
+      #expect(throws: PlayerError.self) {
+        try store.setAside(folder) {
+          try files.moveItem(at: folder, to: saved)
+          try files.createSymbolicLink(at: folder, withDestinationURL: saved)
+          return true
+        }
+      }
+      #expect(throws: PlayerError.self) { try store.setAside(folder) }
+      #expect(try files.contentsOfDirectory(atPath: saved.path) == [InstanceRecord.fileName])
+    }
+  }
+
   @Test func settingAsideRenamesAndKeepsEverything() throws {
     try withStore { store in
       let record = try store.create(release: TestRelease.make(4))
       let folder = store.directory(record.id)
       try Data("disk".utf8).write(to: folder.appending(path: "userdata.img"))
       let now = Date(timeIntervalSince1970: 1_800_000_000)
-      let aside = try #require(try store.setAside(folder, now: now))
+      #expect(throws: CancellationError.self) { try store.setAside(folder) { false } }
+      let aside = try #require(try store.setAside(folder, now: now) { true })
       #expect(aside.lastPathComponent.hasPrefix("\(record.id.uuidString) set aside 20"))
       #expect(!FileManager.default.fileExists(atPath: folder.path))
       #expect(try Data(contentsOf: aside.appending(path: "userdata.img")) == Data("disk".utf8))
