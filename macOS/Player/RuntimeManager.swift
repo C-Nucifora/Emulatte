@@ -349,10 +349,11 @@ final class RuntimeManager: NSObject, ObservableObject {
 
   private func watchPanels(of session: SessionRecord, control: EngineControl) {
     let id = session.id
+    let changes = PanelChanges(guest: session.guest) { try await control.finish($0) }
     unheldPanels = UnheldPanels(
       listed: { Set(try await session.guest.displays().map(\.port)) },
       claim: { DisplayLease.claim($0, session: id) },
-      unplug: { await control.unplugAndWait($0) }
+      reclaim: { await changes.reclaim($0) }
     ) { [weak self] lost in
       Task { @MainActor in
         guard let self, self.record?.id == id else { return }
@@ -373,16 +374,14 @@ final class RuntimeManager: NSObject, ObservableObject {
   }
 
   private func unplug(_ lease: DisplayLease, of record: SessionRecord, control: EngineControl) {
-    control.post(.touch(display: lease.index, contacts: []))
-    control.post(.displayOff(lease.index)) { [weak self, lease] result in
-      switch result {
-      case .success: lease.markDisconnected()
-      case .failure(let failure):
-        Task { @MainActor in
-          guard let self, self.record?.id == record.id else { return }
-          self.error =
-            "Could not close Android display \(lease.index). \(self.connectionFailure(failure))"
-        }
+    let changes = PanelChanges(guest: record.guest) { try await control.finish($0) }
+    Task { [weak self] in
+      do {
+        try await changes.unplug(lease.index) { lease.markDisconnected() }
+      } catch {
+        guard let self, self.record?.id == record.id else { return }
+        self.error =
+          "Could not close Android display \(lease.index). \(self.connectionFailure(error))"
       }
     }
   }

@@ -37,6 +37,11 @@ package struct PlayerData: Sendable {
     Support.displays.inFolder(support).appending(component: "\(port).lock")
   }
 
+  /// Whoever changes a display has this lock until Android has seen the change.
+  static func displayChanges(in support: URL) -> URL {
+    Support.displays.inFolder(support).appending(component: "Changes.lock")
+  }
+
   static func sessionPartial(_ url: URL, id: UUID = UUID()) -> URL {
     url.deletingLastPathComponent().appending(component: ".\(url.lastPathComponent).\(id.uuidString)")
   }

@@ -415,6 +415,8 @@ extension PlayerData {
           if let port = Int(name.dropLast(5)), port >= 0 {
             plan.add(Self.displayLock(port, in: support), .records)
           }
+          let changes = Self.displayChanges(in: support)
+          if name == changes.lastPathComponent { plan.add(changes, .records) }
         }
         plan.emptyFolders.append(folder)
       case .session: plan.add(kind.inFolder(support), .records)

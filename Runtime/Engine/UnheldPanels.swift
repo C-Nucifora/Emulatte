@@ -1,4 +1,4 @@
-/// Switches off panels that Android still has although no window holds them.
+/// Finds panels that Android still has although no window holds them.
 ///
 /// The engine's answer to `display <n> off` says only that the engine has let go. If
 /// Android doesn't follow, the closing window can't know, and neither can the
@@ -12,12 +12,13 @@
 public actor UnheldPanels {
   /// Android normally follows in a tenth of a second.
   public static let interval = Duration.milliseconds(500)
-  /// How often to look before a panel counts as lost. That is 5 seconds.
-  public static let looks = 10
+  /// How often to look before a panel counts as lost. Between the looks,
+  /// `PanelChanges.reclaim` gets two tries at it.
+  public static let looks = 4
 
   private let listed: @Sendable () async throws -> Set<Int>
   private let claim: @Sendable (Int) -> (any AnyObject & Sendable)?
-  private let unplug: @Sendable (Int) async -> Void
+  private let reclaim: @Sendable (Int) async -> Void
   private let pause: @Sendable (Duration) async throws -> Void
   private let onLost: @Sendable (Set<Int>) -> Void
 
@@ -27,19 +28,19 @@ public actor UnheldPanels {
   private var lost: Set<Int> = []
 
   /// `claim` takes the lock of a panel, or returns nil if somebody has it. The lock
-  /// ends with the value. `unplug` returns once the engine has answered or gone.
+  /// ends with the value. `reclaim` returns once the engine has answered or gone.
   /// `onLost` hears each change of the panels that stay on, and so also that there
   /// are none any more.
   public init(
     listed: @escaping @Sendable () async throws -> Set<Int>,
     claim: @escaping @Sendable (Int) -> (any AnyObject & Sendable)?,
-    unplug: @escaping @Sendable (Int) async -> Void,
+    reclaim: @escaping @Sendable (Int) async -> Void,
     pause: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
     onLost: @escaping @Sendable (Set<Int>) -> Void
   ) {
     self.listed = listed
     self.claim = claim
-    self.unplug = unplug
+    self.reclaim = reclaim
     self.pause = pause
     self.onLost = onLost
   }
@@ -64,7 +65,8 @@ public actor UnheldPanels {
   }
 
   private func settle() async {
-    // One that has only just closed needs no second command.
+    // One that has only just closed needs nothing. One that is lost has had its tries,
+    // and more would only hold up the windows that open and close.
     var before: Set<Int> = []
     for look in 1...Self.looks {
       if let ports = try? await listed() {
@@ -72,7 +74,7 @@ public actor UnheldPanels {
         for port in ports.intersection(1...15).sorted() where !isOver {
           guard let lock = claim(port) else { continue }
           unheld.insert(port)
-          if before.contains(port) || lost.contains(port) { await unplug(port) }
+          if look < Self.looks, before.contains(port), !lost.contains(port) { await reclaim(port) }
           withExtendedLifetime(lock) {}
         }
         guard !isOver else { return }
@@ -99,17 +101,5 @@ public actor UnheldPanels {
     let windows = room == 1 ? "1 app window" : "\(room) app windows"
     return
       "Android kept a display on after its window closed. Until you restart Android, you can open \(room == 0 ? "no app windows" : "at most \(windows)")."
-  }
-}
-
-extension EngineControl {
-  /// Releases every touch and unplugs a panel. Returns once the engine has answered
-  /// or this connection has ended, and never before, because a command that was sent
-  /// can't be called back.
-  public func unplugAndWait(_ display: Int) async {
-    post(.touch(display: display, contacts: []))
-    await withCheckedContinuation { continuation in
-      post(.displayOff(display)) { _ in continuation.resume() }
-    }
   }
 }

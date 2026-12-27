@@ -236,6 +236,19 @@ public final class DisplayLease: Sendable {
     return namesLauncher(fd, of: session) ? nil : lease
   }
 
+  /// The turn to change any display, or nil if somebody has it. It ends with the
+  /// value, or with the process.
+  static func turn(support: URL = PlayerPaths.support) -> DisplayLease? {
+    let path = PlayerData.displayChanges(in: support).path
+    let fd = LockFile.open(path, O_CREAT | O_RDWR | O_NOFOLLOW, 0o600)
+    guard fd >= 0 else { return nil }
+    guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+      close(fd)
+      return nil
+    }
+    return DisplayLease(index: -1, descriptor: fd)
+  }
+
   private init(index: Int, descriptor: Int32) {
     self.index = index
     self.descriptor = descriptor

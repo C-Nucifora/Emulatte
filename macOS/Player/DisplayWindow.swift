@@ -72,6 +72,8 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
   private var needsKeyboardFocus = false
   private var waitingForPort = false
   private var waitingForUnlock = false
+  /// Android has no display for this window, also after `PanelChanges.repair`.
+  private var displayMissing = false
   private var requestedDisplay = false
   private var closing = false
   var isClosing: Bool { closing }
@@ -349,16 +351,28 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     launch(app, guest: guest, initial: nil)
   }
 
+  /// After these the window says that it has no display. It goes on looking.
+  private static let repairs = 3
+
   /// Resolve the port again on every launch. Android can assign a new logical ID.
   private func launch(_ app: GuestApp, guest: GuestClient, initial: DisplayMode?) {
     launched = false
     waitingForPort = false
     waitingForUnlock = false
+    displayMissing = false
     updateMessage()
-    launchTask = Task { [weak self, control, index] in
+    let changes = PanelChanges(guest: guest) { [control] in try await control.perform($0) }
+    launchTask = Task { [weak self, index] in
       defer { self?.launchTask = nil }
       do {
-        if let initial { try await control.perform(initial.command(index)) }
+        var size: (PanelChanges.Size, rate: Int)?
+        if let initial {
+          let wanted = PanelChanges.Size(width: initial.width, height: initial.height)
+          size = (wanted, initial.rate)
+          _ = try await changes.plug(index, wanted, rate: initial.rate)
+        }
+        var repairs = 0
+        var looks = 0
         while self?.closing == false {
           try Task.checkCancellation()
           if self?.paused == true {
@@ -420,6 +434,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
             }
             try Task.checkCancellation()
             self?.waitingForUnlock = false
+            self?.displayMissing = false
             self?.launched = true
             NotificationRelay.windowReady(port: index)
             // A watch can already have reported a newer id during launch.
@@ -440,6 +455,17 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
             self?.waitingForPort = true
             self?.updateMessage()
           }
+          // Android dropped the news of this display, or is only slow. Look for a
+          // second between the tries.
+          if let size, self?.paused == false, repairs < Self.repairs, looks.isMultiple(of: 7) {
+            _ = try await changes.repair(index, size.0, rate: size.rate, attempt: repairs)
+            repairs += 1
+            if repairs == Self.repairs {
+              self?.displayMissing = true
+              self?.updateMessage()
+            }
+          }
+          looks += 1
           try await Task.sleep(for: .milliseconds(150))
         }
       } catch is CancellationError {
@@ -635,6 +661,9 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     } else if streamFailing {
       message.stringValue =
         "This window lost its connection to Android.\nEmulatte is trying again."
+    } else if !launched && displayMissing {
+      message.stringValue =
+        "Android hasn’t opened a display for \(window.title) yet.\nIf this stays, close the window and open the app again."
     } else if !launched && waitingForPort {
       message.stringValue =
         "Opening \(window.title)…\nCheck Android System for prompts."
@@ -893,6 +922,11 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     }
   }
 
+  private func releaseDisplay() {
+    lease?.markDisconnected()
+    lease = nil
+  }
+
   func windowWillClose(_ notification: Notification) {
     guard !closing else { return }
     let savePlacement = window.finishPlacement()
@@ -924,10 +958,16 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
         control.close()
       }
       // Keep the lock until the engine has processed the final input and off.
-      try? await control.perform(.touch(display: index, contacts: []))
       do {
-        if requestedDisplay { try await control.perform(.displayOff(index)) }
-        lease?.markDisconnected()
+        if requestedDisplay {
+          let changes = PanelChanges(guest: GuestClient(runtime: runtime)) { [control] in
+            try await control.perform($0)
+          }
+          try await changes.unplug(index) { [weak self] in await self?.releaseDisplay() }
+        } else {
+          try? await control.perform(.touch(display: index, contacts: []))
+          releaseDisplay()
+        }
       } catch {
         // The manager retries with its own connection when this launcher exits.
       }

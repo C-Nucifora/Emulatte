@@ -1,3 +1,4 @@
+import EngineClient
 import Foundation
 
 extension GuestClient {
@@ -114,4 +115,21 @@ private func displayIO<T: Sendable>(_ work: @escaping @Sendable () throws -> T) 
   }
   try Task.checkCancellation()
   return try result.get()
+}
+
+extension PanelChanges {
+  /// The changes of this process, in turn with those of every launcher and the manager.
+  public init(
+    guest: GuestClient, send: @escaping @Sendable (EngineCommand) async throws -> Void
+  ) {
+    var asking = guest
+    // An answer that takes longer must not keep the turn from the others.
+    asking.replyTimeout = Self.settles
+    self.init(
+      listed: { [asking] in
+        Dictionary(
+          try await asking.displays().map { ($0.port, Size(width: $0.width, height: $0.height)) },
+          uniquingKeysWith: { first, _ in first })
+      }, send: send, enter: { DisplayLease.turn() })
+  }
 }
