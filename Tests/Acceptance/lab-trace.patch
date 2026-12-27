@@ -19,11 +19,70 @@ diff --git a/Android/GuestService/src/org/local/emulatte/guest/A11yReader.java b
 +    }
 +
      /** True if an app stopped answering, so the snapshot lacks some of its views. */
+--- a/Android/GuestService/src/org/local/emulatte/guest/A11yBudget.java
++++ b/Android/GuestService/src/org/local/emulatte/guest/A11yBudget.java
+@@ -91,2 +91,6 @@
+         private boolean mProtected;
++        private boolean mLabDisplaced;
++        private boolean mLabFits;
++        boolean labClick;
++        int labDrain, labDisplaced;
+         private long mReserved;
+@@ -316,2 +320,3 @@
+                             first.mProtected = true;
++                            first.mLabDisplaced = true; // mDisplacedAt expires before protection does.
+                             first.mDisplacedAt = System.nanoTime();
+@@ -320,2 +325,3 @@
+                         mAdmittedAction = mAction != null;
++                        labClick = mAdmittedAction && mWaitingSchedule.labClick(true);
+                         leaveQueue();
+@@ -325,2 +331,10 @@
+                         mFullReservation = need == mLimit - mKept;
++                        // Count only clicks that lose room across this reservation.
++                        boolean protectedRead = mProtected && !mAdmittedAction;
++                        if (protectedRead) {
++                            for (Read r : mWaiting) {
++                                r.mLabFits = r.mPlace > mPlace && r.mWaitingSchedule != null
++                                        && r.mWaitingSchedule.labClick(r.mAction != null) && r.fits(false);
++                            }
++                        }
+                         mUsed += need;
+@@ -332,2 +346,13 @@
+                             mEpoch = cache.mEpoch;
++                        }
++                        if (protectedRead) {
++                            for (Read r : mWaiting) {
++                                if (r.mLabFits && !r.fits(false)) {
++                                    if (mLabDisplaced) {
++                                        r.labDisplaced++;
++                                    } else {
++                                        r.labDrain++;
++                                    }
++                                }
++                            }
+                         }
+--- a/Android/GuestService/src/org/local/emulatte/guest/A11ySchedule.java
++++ b/Android/GuestService/src/org/local/emulatte/guest/A11ySchedule.java
+@@ -36,2 +36,3 @@
+     private boolean mAction;
++    private boolean mLabClaimedClick;
+     private BooleanSupplier mCommit;
+@@ -137,2 +138,6 @@
+         return mAction || commitPending();
++    }
++
++    synchronized boolean labClick(boolean claimed) {
++        return claimed ? mLabClaimedClick : mAction;
+     }
+@@ -143,2 +148,3 @@
+         BooleanSupplier pending = mAction ? () -> true : commitPending() ? mCommit : null;
++        mLabClaimedClick = mAction;
+         mCommit = null;
 diff --git a/Android/GuestService/src/org/local/emulatte/guest/A11yWatch.java b/Android/GuestService/src/org/local/emulatte/guest/A11yWatch.java
 index 9abbe25d..891f9e6a 100644
 --- a/Android/GuestService/src/org/local/emulatte/guest/A11yWatch.java
 +++ b/Android/GuestService/src/org/local/emulatte/guest/A11yWatch.java
-@@ -195,11 +195,14 @@ final class A11yWatch {
+@@ -195,11 +195,18 @@ final class A11yWatch {
                  try (A11yBudget.Read room = A11yBudget.SHARED.new Read()) {
 +                    long queued = SystemClock.uptimeMillis();
                      boolean entered = enter(room, in);
@@ -37,6 +96,10 @@ index 9abbe25d..891f9e6a 100644
                      }
 +                    mBudgetWait = SystemClock.uptimeMillis() - queued;
 +                    mFresh = room.fresh();
++                    if (room.labClick) {
++                        trace(display, "clickDrain", room.labDrain);
++                        trace(display, "clickDisplaced", room.labDisplaced);
++                    }
                      if (room.reread()) {
 @@ -231,2 +234,24 @@ final class A11yWatch {
  

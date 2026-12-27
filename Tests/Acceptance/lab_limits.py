@@ -18,7 +18,8 @@ from launch import adb
 from protocol import require, send_json
 
 GUEST = "org.local.emulatte.guest"
-KINDS = ("freshRead", "cachedRead", "viewsRead", "nodesSent", "heapKB", "budgetWait", "readGap")
+KINDS = ("freshRead", "cachedRead", "viewsRead", "nodesSent", "heapKB", "budgetWait", "readGap",
+         "clickDrain", "clickDisplaced")
 WINDOWS = 15
 SAMPLES = 10
 TRACE = ("logcat", "-b", "main", "-v", "threadtime", "-s", "EmulatteLab:D", "EmulatteMeasure:I")

@@ -220,6 +220,12 @@ This check needs the traced guest service, `EmulatteGuestService-lab.apk` in
 | `heapKB` | Java heap in use when the reply is ready, in KiB |
 | `budgetWait` | Milliseconds from requesting memory to admission for the final attempt, including a cache clear at entry. Nonempty reads only. A retry excludes the discarded attempt's wait, walk and rest. Use `readGap` to see the delay between completed reads |
 | `readGap` | Milliseconds between successive nonempty reads finishing on the same display, including unchanged reads |
+| `clickDrain` | Times an older read waiting for memory took enough space to block a queued click that had fit just before it |
+| `clickDisplaced` | Same count for older reads that had given up their turn to an action |
+
+The two click counters include zeroes. Each describes one click that got
+a turn. Cancelled clicks produce no sample. Neither counter measures the
+delay or tells us which read would have won without that reservation.
 
 1. If needed, install the traced service as the [install steps](install.md)
    describe, restart Android and unlock it. Reuse the traced APK if already

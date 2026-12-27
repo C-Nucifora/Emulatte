@@ -1011,6 +1011,17 @@ class CasesTest(unittest.TestCase):
             self.trace.append("7 cachedRead 5")
         self.assertEqual(rows, ["7 cachedRead 5"])
 
+    def test_click_counters_keep_zero_and_skip_other_displays(self):
+        args = Namespace(adb="test", display=7, timeout=1)
+        self.trace = ["7 clickDrain 8"]
+        with lab_limits.measurement(args) as rows:
+            self.trace.extend(["7 clickDrain 0", "7 clickDisplaced 1", "7 clickDrain 2",
+                               "7 clickDisplaced -1", "7 clickDrain text", "9 clickDrain 10"])
+        result = lab_limits.reads("\n".join(rows), [7])
+        self.assertEqual(result["clickDrain"], dict(count=2, median=1, largest=2))
+        self.assertEqual(result["clickDisplaced"], dict(count=1, median=1, largest=1))
+        self.assertIsNone(lab_limits.reads("\n".join(rows), [9])["clickDisplaced"])
+
     def test_limits_stops_its_reader_on_failure_or_restart(self):
         args = Namespace(adb="test", display=7, timeout=1)
         with self.assertRaisesRegex(ValueError, "closed"):
