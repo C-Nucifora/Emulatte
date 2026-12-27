@@ -19,6 +19,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 
 /** Hold real watch loops at the Android and socket boundaries, with a guest-sized heap. */
 final class A11yBudgetTest {
@@ -62,6 +63,10 @@ final class A11yBudgetTest {
         settledClick();
         clickWake();
         expiredCommit();
+        editorWake(A11yEditor::disconnected);
+        editorWake(editor -> editor.connected(7));
+        editorWake(editor -> A11yEditor.start(8, 1));
+        editorWake(A11yEditor::finish);
         editDuringClear(false, false);
         editDuringClear(true, false);
         editDuringClear(false, true);
@@ -695,6 +700,54 @@ final class A11yBudgetTest {
             check(first.enter(0));
         }
         check(budget.available() == A11yBudget.READ);
+    }
+
+    /** A click fits as soon as the edit ahead of it expires, even if no memory is released. */
+    private static void editorWake(Consumer<A11yEditor> end) throws Exception {
+        A11yBudget budget = A11yBudget.SHARED;
+        long total = budget.available();
+        A11yBudget.Cache cache = budget.new Cache();
+        A11yEditor editor = A11yEditor.start(7, 1);
+        editor.connected(7);
+        A11yEditor.Input input = editor.input(7);
+        input.requested = true;
+        A11ySchedule typing = new A11ySchedule(0);
+        typing.committed(() -> editor.input(7) == input);
+        A11ySchedule click = new A11ySchedule(0);
+        click.clicked(1);
+        try (A11yBudget.Read edit = budget.new Read(true);
+                A11yBudget.Read borrower = budget.new Read();
+                A11yBudget.Read press = budget.new Read()) {
+            try (A11yBudget.Read held = budget.new Read()) {
+                check(held.enter(0));
+                check(!edit.enter(0, cache, () -> true, CACHED, total, typing));
+                check(borrower.enter(0));
+            }
+            check(!press.enter(0, cache, () -> true, click::takeClick, 0, click));
+            CountDownLatch started = new CountDownLatch(1);
+            FutureTask<Boolean> waiting = new FutureTask<>(() -> {
+                synchronized (budget) {
+                    started.countDown();
+                    return press.enter(30_000, cache, () -> true, click::takeClick, 0, click);
+                }
+            });
+            new Thread(waiting, "queued click").start();
+            try {
+                await(started);
+                synchronized (budget) {
+                    check(!waiting.isDone() && typing.actionPending());
+                    end.accept(editor);
+                }
+                check(!waiting.get(5, TimeUnit.SECONDS));
+                check(press.enter(0, cache, () -> true, click::takeClick, 0, click));
+                check(edit.cancelled() && press.admittedAction() && press.fresh());
+            } finally {
+                waiting.cancel(true);
+            }
+        } finally {
+            A11yEditor.current().finish();
+        }
+        check(budget.available() == total);
     }
 
     /** Losing an editor must cost only the edit its turn, even after a second clear. */

@@ -26,8 +26,10 @@ final class A11yEditor {
     }
 
     static A11yEditor start(int display, int inputType) {
+        A11yEditor previous = sCurrent;
         A11yEditor editor = new A11yEditor(display, inputType);
         sCurrent = editor;
+        previous.disconnected();
         return editor;
     }
 
@@ -36,11 +38,23 @@ final class A11yEditor {
     }
 
     void connected(int display) {
-        mInput = display >= 0 && display == mDisplay && mState == State.NONE ? new Input() : null;
+        replaceInput(display >= 0 && display == mDisplay && mState == State.NONE ? new Input() : null);
     }
 
     void disconnected() {
-        mInput = null;
+        replaceInput(null);
+    }
+
+    private void replaceInput(Input next) {
+        Input previous = mInput;
+        mInput = next;
+        // An edit can hold back a smaller click even while both watches are asleep.
+        // No memory changes hands when the editor goes away.
+        if (previous != null && previous.requested) {
+            synchronized (A11yBudget.SHARED) {
+                A11yBudget.SHARED.notifyAll();
+            }
+        }
     }
 
     Input input(int display) {
@@ -52,7 +66,7 @@ final class A11yEditor {
         if (sCurrent != this) {
             return false;
         }
-        sCurrent = new A11yEditor(-1, 0);
+        start(-1, 0);
         return true;
     }
 
