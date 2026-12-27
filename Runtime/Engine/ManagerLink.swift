@@ -282,8 +282,10 @@ public final class LauncherConnection: Sendable {
     self.init(descriptor, margin: margin, later: runLater, onRequest: onRequest, onEnd: onEnd)
   }
 
+  /// `onAnswer` hears each answer before it goes into the queue. Only tests ask for it.
   init(
     _ descriptor: OwnedDescriptor, margin: Duration = LinkLimits.margin, later: @escaping Later,
+    onAnswer: @escaping @Sendable (LinkAnswer) -> Void = { _ in },
     onRequest: @escaping @Sendable (LinkRequest, Reply) -> Void,
     onEnd: @escaping @Sendable () -> Void
   ) {
@@ -308,7 +310,10 @@ public final class LauncherConnection: Sendable {
         if isOurVersion, request == nil {
           throw .protocolViolation(line: "A request that no launcher makes")
         }
-        let reply = Reply { Self.send($0, id: id, on: socket, waiting) }
+        let reply = Reply {
+          onAnswer($0)
+          Self.send($0, id: id, on: socket, waiting)
+        }
         guard isOurVersion, let request else { return reply(.refused(.otherVersion)) }
         var starts = true
         if admission == .refuse {

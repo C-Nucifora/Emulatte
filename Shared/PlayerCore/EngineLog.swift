@@ -120,6 +120,9 @@ public final class EngineLog: @unchecked Sendable {  // Every property is immuta
       case .replyTooLarge: return "Guest reply too large"
       case .invalidReply: return "Invalid guest reply"
       case .transport(let code): return "Guest transport failure (errno \(code))"
+      // Before Android has the display of a window, or if it never will.
+      case .rejected where failure.isUnknownOperation:
+        return "Android refused the window as an unknown operation"
       default: break
       }
     }

@@ -65,6 +65,13 @@ final class LauncherHost: Sendable {
     }
   }
 
+  /// The steps of the queue in which displays change.
+  private final class Moves: Sendable {
+    private let steps = Mutex(0)
+    var count: Int { steps.withLock { $0 } }
+    func add() { steps.withLock { $0 += 1 } }
+  }
+
   private let session: UUID
   private let owner: LauncherOwner
   private let channel: EngineChannel
@@ -100,8 +107,9 @@ final class LauncherHost: Sendable {
     channel.report(to: watch)
     control.report(to: watch)
     // In turn with the windows that open and close, which have their own.
-    let changes = PanelChanges(guest: own) { try await control.finish($0) }
-    panels = WindowPanels(isStalled: { watch.isStalled }) { lease in
+    let moves = Moves()
+    let changes = PanelChanges(guest: own, onMove: { moves.add() }) { try await control.finish($0) }
+    panels = WindowPanels(isStalled: { watch.isStalled }, moves: { moves.count }) { lease in
       // No step has a limit. A command that was sent can still reach the engine
       // after we stop waiting, and would then hit the next window. Each ends when
       // the engine answers or goes.

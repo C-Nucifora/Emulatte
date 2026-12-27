@@ -2,11 +2,11 @@ import EngineClient
 import Foundation
 
 extension GuestClient {
+  /// Throws what a window with a connection of its own is refused with, unlike
+  /// `displays`, so that the reason is not lost.
   package func displayStates() async throws -> [GuestDisplayState] {
-    try await Self.emptyIfRefused {
-      try await displayRequest(DisplayRequest(op: "displays"), timeout: replyTimeout) { socket in
-        try await DisplayReply.read(socket).states()
-      }
+    try await displayRequest(DisplayRequest(op: "displays"), timeout: replyTimeout) { socket in
+      try await DisplayReply.read(socket).states()
     }
   }
 
@@ -122,7 +122,8 @@ private func displayIO<T: Sendable>(_ work: @escaping @Sendable () throws -> T) 
 extension PanelChanges {
   /// The changes of this process, in turn with those of every launcher and the manager.
   public init(
-    guest: GuestClient, send: @escaping @Sendable (EngineCommand) async throws -> Void
+    guest: GuestClient, onMove: @escaping @Sendable () -> Void = {},
+    send: @escaping @Sendable (EngineCommand) async throws -> Void
   ) {
     var asking = guest
     // An answer that takes longer must not keep the turn from the others.
@@ -132,7 +133,8 @@ extension PanelChanges {
         Dictionary(
           try await asking.displays().map { ($0.port, Size(width: $0.width, height: $0.height)) },
           uniquingKeysWith: { first, _ in first })
-      }, send: send, enter: { DisplayLease.turn() }, stayAwake: { Awake() })
+      }, send: send, enter: { DisplayLease.turn() }, stayAwake: { Awake() },
+      onMove: onMove)
   }
 }
 

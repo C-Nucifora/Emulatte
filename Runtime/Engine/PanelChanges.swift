@@ -41,24 +41,28 @@ public struct PanelChanges: Sendable {
   private let send: @Sendable (EngineCommand) async throws -> Void
   private let enter: @Sendable () -> Entry
   private let stayAwake: @Sendable () -> (any AnyObject & Sendable)?
+  private let onMove: @Sendable () -> Void
   private let clock: PanelClock
 
   /// `listed` is what Android has, and `send` returns once the engine has answered.
   /// `enter` takes the turn or says who has it. The turn ends with the value, also
   /// when its process ends. macOS must not slow this process down while it has what
-  /// `stayAwake` returns, because others wait for it.
+  /// `stayAwake` returns, because others wait for it. `onMove` hears that the queue
+  /// moves while something here waits in it.
   public init(
     clock: PanelClock = .awake,
     listed: @escaping @Sendable () async throws -> [Int: Size],
     send: @escaping @Sendable (EngineCommand) async throws -> Void,
     enter: @escaping @Sendable () -> Entry,
-    stayAwake: @escaping @Sendable () -> (any AnyObject & Sendable)? = { nil }
+    stayAwake: @escaping @Sendable () -> (any AnyObject & Sendable)? = { nil },
+    onMove: @escaping @Sendable () -> Void = {}
   ) {
     self.clock = clock
     self.listed = listed
     self.send = send
     self.enter = enter
     self.stayAwake = stayAwake
+    self.onMove = onMove
   }
 
   /// False if Android doesn't list the panel in time. Then use `repair`.
@@ -154,11 +158,16 @@ public struct PanelChanges: Sendable {
     while true {
       try Task.checkCancellation()
       switch enter() {
-      case .turn(let turn): return turn
+      case .turn(let turn):
+        onMove()
+        return turn
       case .unavailable: return nil
       case .taken(let holder):
         // Any difference counts, also a name that is only half written.
-        if holder != last { moved = clock.now() }
+        if holder != last {
+          moved = clock.now()
+          onMove()
+        }
         last = holder
       }
       let now = clock.now()

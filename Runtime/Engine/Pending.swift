@@ -26,7 +26,10 @@ public enum LinkLimits {
   /// How long a window waits for a panel whose last window hasn't settled. That
   /// normally takes moments. The launcher waits longer, for the reason.
   public static let panelSettles = Duration.seconds(10)
-  public static let panel = Duration.seconds(20)
+  /// How often that starts again while the displays of other windows change, because
+  /// the old panel has its place in their queue. `PanelChanges.queue` and a little more.
+  public static let panelRounds = 7
+  public static let panel = Duration.seconds(75)
   /// Asking Android what its image can do. A start doesn't wait longer for it, and
   /// a window's first connection asks again if there was no answer.
   public static let imageAnswers = Duration.seconds(5)

@@ -354,6 +354,17 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     launch(app, guest: guest, initial: nil)
   }
 
+  /// How long a window looks before it says that it has no display, if it can't
+  /// repair it. That is about as long as the repairs take.
+  private static let looksWithoutRepair = 40
+
+  /// The reason goes to the log. Android's words for it mean nothing to a person.
+  private func showMissingDisplay(_ refusal: GuestError?) {
+    displayMissing = true
+    updateMessage()
+    if managed, let refusal { EngineLog.recordWindowFailure(refusal, in: runtime) }
+  }
+
   /// Resolve the port again on every launch. Android can assign a new logical ID.
   private func launch(_ app: GuestApp, guest: GuestClient, initial: DisplayMode?) {
     launched = false
@@ -373,6 +384,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
         }
         var repairs = PanelRepairs()
         var looks = 0
+        var refusal: GuestError?
         while self?.closing == false {
           try Task.checkCancellation()
           if self?.paused == true {
@@ -391,6 +403,10 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
             self?.displayReadFailed(.invalidReply)
             try await Task.sleep(for: .milliseconds(150))
             continue
+          } catch let refused as GuestError where self?.link != nil && refused.isUnknownOperation {
+            // Android says this until it has the display, and also if it never will.
+            devices = []
+            refusal = refused
           }
           try Task.checkCancellation()
           let display = GuestDisplayState.confirmed(on: index, in: devices)
@@ -480,13 +496,15 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
             let outcome = try await changes.repair(
               index, size.0, rate: size.rate, attempt: attempt)
             repairs.record(outcome, of: .missing)
-            // It goes on looking all the same.
-            if repairs.isMissingForLong, self?.displayMissing == false {
-              self?.displayMissing = true
-              self?.updateMessage()
-            }
           }
           looks += 1
+          // It goes on looking all the same. Without a size there is nothing to repair, as
+          // when the app opens again.
+          if self?.displayMissing == false,
+            size == nil ? looks >= Self.looksWithoutRepair : repairs.isMissingForLong
+          {
+            self?.showMissingDisplay(refusal)
+          }
           try await Task.sleep(for: .milliseconds(150))
         }
       } catch is CancellationError {
@@ -537,7 +555,10 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
             return
           }
           // On a connection of its own, a window is refused while its display is gone.
-          if case GuestError.rejected(let reason) = error, self?.link == nil || reason != "unknown operation" {
+          // It asks again for as long as it is open.
+          if case GuestError.rejected = error,
+            self?.link == nil || (error as? GuestError)?.isUnknownOperation != true
+          {
             return
           }
           if case GuestError.invalidReply = error { return }
@@ -984,8 +1005,13 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
           let changes = PanelChanges(guest: GuestClient(route: route)) { [control] in
             try await control.perform($0)
           }
-          let unplugging = Task {
-            try await changes.unplug(index) { [weak self] in await self?.releaseDisplay() }
+          // The manager answers a window for as long as it has its lock, and this asks
+          // it whether Android has let go. Without a link, others can have it at once.
+          let unplugging = Task { [link] in
+            try await changes.unplug(index) { [weak self] in
+              if link == nil { await self?.releaseDisplay() }
+            }
+            releaseDisplay()
           }
           deadline = Task { [control] in
             // Time asleep doesn't count, as for the change itself.

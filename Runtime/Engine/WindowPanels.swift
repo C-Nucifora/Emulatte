@@ -24,6 +24,7 @@ public actor WindowPanels<Link: Hashable & Sendable> {
   private var lastNumber: UInt32 = 0
   private var lastWork = 0
   private let isStalled: @Sendable () -> Bool
+  private let moves: @Sendable () -> Int
   private let later: Later
   private let release: @Sendable (WindowLease) async -> Void
 
@@ -34,19 +35,25 @@ public actor WindowPanels<Link: Hashable & Sendable> {
   /// open go on then, and no new one gets a panel. All unplugs share one
   /// connection, so more of them can only queue behind the first, and handing out
   /// other panels would use those up too.
+  ///
+  /// `moves` counts the steps of the queue in which `release` waits for its turn. A new
+  /// window waits longer for its panel while that goes on.
   public init(
     isStalled: @escaping @Sendable () -> Bool = { false },
+    moves: @escaping @Sendable () -> Int = { 0 },
     release: @escaping @Sendable (WindowLease) async -> Void
   ) {
-    self.init(isStalled: isStalled, later: runLater, release: release)
+    self.init(isStalled: isStalled, moves: moves, later: runLater, release: release)
   }
 
   init(
-    isStalled: @escaping @Sendable () -> Bool = { false }, later: @escaping Later,
+    isStalled: @escaping @Sendable () -> Bool = { false },
+    moves: @escaping @Sendable () -> Int = { 0 }, later: @escaping Later,
     release: @escaping @Sendable (WindowLease) async -> Void
   ) {
     self.later = later
     self.isStalled = isStalled
+    self.moves = moves
     self.release = release
   }
 
@@ -62,11 +69,13 @@ public actor WindowPanels<Link: Hashable & Sendable> {
 
   /// Fixes the panel for the life of the link. The caller has checked that the
   /// launcher holds its lock. Throws a `LinkRefusal` if the link has closed or has
-  /// another panel, or if the last window hasn't settled in time.
+  /// another panel, or if the last window hasn't settled in time. The time starts again
+  /// while the queue moves, but not without end.
   public func fix(
     _ display: Int, for link: Link, within limit: Duration = LinkLimits.panelSettles
   ) async throws -> WindowLease {
-    let deadline = SuspendingClock.now + limit
+    var round = 1
+    var last = moves()
     while true {
       guard links.contains(link) else { throw LinkRefusal.noPanel }
       // One that has its panel already may ask again.
@@ -83,9 +92,13 @@ public actor WindowPanels<Link: Hashable & Sendable> {
         await end(holder)
         settled.finish(.success(()))
       }
-      settled.expire(after: deadline - SuspendingClock.now, "the last window", later)
+      settled.expire(after: limit, "the last window", later)
       do { try await settled.value() } catch is EngineError {
-        throw isStalled() ? LinkRefusal.engineStalled : .panelBusy
+        if isStalled() { throw LinkRefusal.engineStalled }
+        let now = moves()
+        guard now != last, round < LinkLimits.panelRounds else { throw LinkRefusal.panelBusy }
+        last = now
+        round += 1
       }
     }
     lastNumber += 1

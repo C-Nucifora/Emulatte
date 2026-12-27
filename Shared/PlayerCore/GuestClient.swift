@@ -18,6 +18,10 @@ public enum GuestError: LocalizedError, Sendable {
   case logCooldown
   case rejected(String)
 
+  package var isUnknownOperation: Bool {
+    if case .rejected("unknown operation") = self { true } else { false }
+  }
+
   public var errorDescription: String? {
     switch self {
     case .unavailable: "Android hasn't opened the guest service on port 5701."
@@ -185,7 +189,9 @@ public struct GuestClient: Sendable {
   /// doesn't list its display, whatever it asks. Every image knows how to list
   /// displays, so here it can't mean anything else.
   static func emptyIfRefused<Display>(_ list: () async throws -> [Display]) async throws -> [Display] {
-    do { return try await list() } catch GuestError.rejected("unknown operation") { return [] }
+    do { return try await list() } catch let error as GuestError where error.isUnknownOperation {
+      return []
+    }
   }
 
   public func launch(_ app: GuestApp, display: Int) async throws {
