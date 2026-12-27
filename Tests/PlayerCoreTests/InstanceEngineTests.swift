@@ -295,7 +295,7 @@ struct InstanceEngineTests {
         let pid = try waitForProcessID(in: marker)
         return whileSwiftThreadsAreHeld {
           command.cancel()
-          let deadline = ContinuousClock.now + .seconds(55)
+          let deadline = ContinuousClock.now + .seconds(30)
           while kill(pid, 0) == 0, ContinuousClock.now < deadline {
             usleep(10_000) // test-wait-ok This polls on its own thread.
           }

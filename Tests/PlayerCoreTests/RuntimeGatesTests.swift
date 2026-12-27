@@ -311,7 +311,7 @@ struct RuntimeGatesTests {
           _ = try waitForProcessID(in: marker)
           return whileSwiftThreadsAreHeld {
             EngineExit.request(engine, grace: .milliseconds(300))
-            let deadline = ContinuousClock.now + .seconds(55)
+            let deadline = ContinuousClock.now + .seconds(30)
             while engine.isRunning, ContinuousClock.now < deadline {
               usleep(10_000) // test-wait-ok This polls on its own thread.
             }
