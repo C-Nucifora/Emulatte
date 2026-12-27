@@ -106,22 +106,36 @@ takes the display lock. Without `--runtime`, it looks for a single engine
 with a control socket in a private folder. An app-managed release engine
 has no such socket.
 
-For the three window checks, use a guest that lists `window-port`.
-Start the engine through the starter with `--window 3`. This opens the
-sockets only. With Android unlocked and port 3 free, send
-`display 3 720 1280 60` on the manager's `control.sock`. Check that
-`displays` on the manager's `vsock.sock` shows the new panel. On each guest
-connection, wait for the reply to `CONNECT 5701` before sending the request.
+### Check a release window
 
-1. Send `install` on `window-3-vsock.sock`. The guest
-   answers `unknown operation`, because it is on port 5702.
-2. Connect again and send `displays`. A refused request doesn't affect the next
-   connection.
-3. Start `displays.watch` on `window-3-vsock.sock` and `subscribe 3` on
-   `window-3-control.sock`. Connect to `window-3-end.sock`. Expect `accepted`
-   and both streams to close. The manager connection stays open even if the
-   client leaves before reading that reply. Remove the panel with
-   `display 3 off` on the manager's `control.sock`.
+Use a disposable Android 17 release that lists `window-port`. Start the
+engine through the starter with `--window 3`. This opens the sockets only.
+Close other display managers, wait for Android to unlock and leave port 3
+free. Run the check in the second terminal.
+
+```sh
+python3 -B Tests/Acceptance/release_window.py --disposable-runtime "$RUNTIME" --window 3
+```
+
+The check creates a 720 by 1280 panel, exercises two leases on it and
+removes it. Expect two `lease-ended` events followed by `complete`.
+To repeat the checks by hand, send `display 3 720 1280 60` on the manager's
+`control.sock`. Check that `displays` on the manager's `vsock.sock` lists
+the new panel. On each guest connection, wait for the reply to
+`CONNECT 5701` before sending a request.
+
+1. Send `subscribe 3` on `window-3-control.sock` and keep it open. Closing
+   the last control connection also ends the window's guest streams.
+2. Send `install` without any package data on `window-3-vsock.sock`. The
+   guest answers `unknown operation` on the window service at port 5702.
+   Reconnect for `displays` and again for `displays.watch`. Both should
+   list just the new panel. Keep the watch open.
+3. Connect to `window-3-end.sock`. Expect `accepted` and both streams to
+   close. Repeat with a new subscription and watch, closing the end
+   socket before reading the reply. The manager should still answer on
+   its original connection and list the same displays.
+4. Send `display 3 off` on the manager's `control.sock` and check that
+   the original display list returns.
 
 ### Accessibility stream and field samples
 

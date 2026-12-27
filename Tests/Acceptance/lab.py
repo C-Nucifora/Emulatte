@@ -24,25 +24,12 @@ def emit(**fields):
     print(json.dumps(dict(time_ns=time.time_ns(), **fields), ensure_ascii=False), flush=True)
 
 
-class Lab:
+class DisplayManager:
     def __init__(self, stack, args):
         self.args = args
         self.control = connect(stack, args.runtime / "control.sock", args.timeout)
         self.stream = stack.enter_context(self.control.makefile("rb"))
-        features = set((self.send("features") or "").split())
-        release = {"verified-boot", "min-rollback", "guarded-revert", "updates-in-place"}
-        require({"stats", "subscribe-displays"} <= features and not features & release,
-                "Expected a current developer engine")
         self.guest = Guest(args.runtime, args.timeout)
-        image = checked_reply("image.info", self.guest.call("image.info"))["image"]
-        self.image = image
-        require(image["type"] in ("userdebug", "eng"), "Expected a development instance")
-        if args.adb:
-            require(adb(args, "shell", "getprop", "ro.debuggable") == "1"
-                    and adb(args, "shell", "getprop", "ro.build.type") == image["type"]
-                    and image["fingerprint"]
-                    and adb(args, "shell", "getprop", "ro.build.fingerprint") == image["fingerprint"],
-                    "adb must point at the same debuggable Android build")
 
     def send(self, line):
         return command(self.control, self.stream, line)
@@ -103,6 +90,24 @@ class Lab:
         stack.callback(self.change, argparse.Namespace(command="remove", port=port,
                                                        display=screen["id"], timeout=self.args.timeout))
         return screen["id"]
+
+
+class Lab(DisplayManager):
+    def __init__(self, stack, args):
+        super().__init__(stack, args)
+        features = set((self.send("features") or "").split())
+        release = {"verified-boot", "min-rollback", "guarded-revert", "updates-in-place"}
+        require({"stats", "subscribe-displays"} <= features and not features & release,
+                "Expected a current developer engine")
+        image = checked_reply("image.info", self.guest.call("image.info"))["image"]
+        self.image = image
+        require(image["type"] in ("userdebug", "eng"), "Expected a development instance")
+        if args.adb:
+            require(adb(args, "shell", "getprop", "ro.debuggable") == "1"
+                    and adb(args, "shell", "getprop", "ro.build.type") == image["type"]
+                    and image["fingerprint"]
+                    and adb(args, "shell", "getprop", "ro.build.fingerprint") == image["fingerprint"],
+                    "adb must point at the same debuggable Android build")
 
     def launch(self, args):
         apps = self.guest.call("list")["apps"]
