@@ -10,7 +10,7 @@ The Java sources compile as Java 17 on macOS and x86-64 Linux. Both compilers pr
 
 On two signed Android 17 test releases with service revision `ac00caf7`, `list` returned 11 launchable activities on each of [five boots](../../Tools/Engine/README.md#test-status). We checked the build with `image.info` and the service's own expansion file with `obb.import` and `obb.list`. These checks leave individual app fields, accessibility and the later notification and virtual display changes unverified on a signed guest.
 
-The public API 37 SDK alone lacks `DisplayAddress`, `Display.getAddress()`, `DisplayInfo`, `WindowManagerGlobal`, `Ranking.hasSensitiveContent()`, `PowerManager.shutdown(boolean)`, `AccessibilityNodeInfo.getSourceNodeId()`, `ActivityManager.forceStopPackage()`, `LocationManager.setLocationEnabledForUser()` and `TimeManager` with its `android.app.time` argument classes. The compile check used those platform classes from `org.robolectric:android-all:17-robolectric-16653203` alongside the SDK. Soong uses platform APIs directly.
+The public API 37 SDK alone lacks `DisplayAddress`, `Display.getAddress()`, `DisplayInfo`, `WindowManagerGlobal`, `Ranking.hasSensitiveContent()`, `PowerManager.shutdown(boolean)`, `AccessibilityNodeInfo.getSourceNodeId()`, `ActivityManager.forceStopPackage()`, `LocationManager.setLocationEnabledForUser()`, `StorageManager.openProxyFileDescriptor()` with a `ThreadFactory` and `TimeManager` with its `android.app.time` argument classes. The compile check used those platform classes from `org.robolectric:android-all:17-robolectric-16653203` alongside the SDK. Soong uses platform APIs directly.
 
 The service policy compiled on x86-64 Linux with Android 17's `checkpolicy` and `secilc`. `checkseapp` accepted the app-to-domain mapping. This standalone check used [platform policy](https://android.googlesource.com/platform/system/sepolicy/+/7e7e42e3ff01369c815bc4d4bd9d80e032f92d2b/), [AOSP SELinux tools](https://android.googlesource.com/platform/external/selinux/+/f43d51bda8d1d2e81b20af3d7cf0feb768d57d9f/), the player rules and `cp4a` release flags. The full device policy, permission grants, JNI loading and end-to-end behaviour still need a product build.
 
@@ -203,8 +203,9 @@ Only **1 through 15** are valid. There is no pre-lease access. Byte 255,
 zero and EOF are refused. From accept the engine byte and the complete first
 frame have **5 seconds total**. Partial reads do not renew that deadline.
 A refused request can drain only until this deadline. Later stream frames
-have no new timeout. The [engine contract](../../Tools/Engine/contract.json)
-specifies 32 open guest connections per window.
+have no new timeout. Engines with [`passed-connections`](../../Tools/Engine/contract.json)
+admit up to 32 open guest connections per window. Older engines have no
+per-window limit.
 
 The guest resolves the panel to one enabled Android display ID before
 reading client data. It filters lists, events, editor operations and actions
@@ -750,7 +751,7 @@ One app can have 50 alerts mirrored at a time, which is also Android's own limit
 {"v":1,"op":"folder.attach","root":{"id":"...","name":"Projects","directory":true,"size":0,"modified":0,"writable":true}}
 ```
 
-After `{"v":1,"ok":true}`, the guest sends request frames with `v` and `op`. The Mac answers each with `v` and `ok: true`, or `ok: false` with `error`, which fails that operation only. One operation is outstanding at a time. Frames in both directions are at most 1 MiB.
+After `{"v":1,"ok":true}`, the guest sends request frames with `v` and `op`. The Mac answers each with `v` and `ok: true`, or `ok: false` with `error`, which fails that operation only. One operation is outstanding at a time, because replies carry no ID to tell two apart. Frames in both directions are at most 1 MiB.
 
 | Guest `op` | Request fields | Mac success reply |
 | --- | --- | --- |
@@ -790,14 +791,25 @@ If the unfinished save belongs to the app that opens the file, its close can sti
 
 A Mac app from before `abandon` cannot read the request and ends the share, which drops every unfinished save in it. This happens only after a failed save. The guest cannot tell whether the file was empty before, so it can happen for a new file too. The originals are safe. The Mac app's library then says that the folder is no longer shared, and the person has to share it again.
 
+`busy` and `abandon` arrived together. A Mac app without `busy` can let a second writer join a save, so both writers can lose their changes. A guest without `abandon` cannot tell the Mac about a write that failed on Android alone. In that case a partial save can replace the original.
+
 In Android's file picker the root is called "Mac". Apps can browse, read, write and create files and folders, subject to the Mac's permissions. Rename, delete, move and copy operations are not provided. Only one Mac folder can be shared at a time, and it stays shared until the connection closes. Locking hides it and blocks access, apart from closing open handles.
 
 An app sees a file error once it reaches one of these limits:
 
-- Android allows 128 open files across all apps and 64 per app. At startup, Emulatte tries to raise its open-file limit to 10,240. The Mac reserves up to half that allowance for shared files and temporary copies.
+- The guest budgets an eighth of the service's heap for file buffers. On a 192 MiB heap that allows 96 open files per app and 192 in total. On a [256 MiB heap](../Image/README.md#java-heap-by-guest-memory) it allows 128 per app and 256 in total. Older guests allow 64 per app and 128 in total.
+- At startup, Emulatte tries to raise its open-file limit to 10,240. The Mac reserves up to half its allowance for shared files and temporary copies. If the process keeps Finder's limit of 256, the Mac can refuse a new open at 128 even when Android has room. Existing files stay open.
 - 125,000 files and folders created by one app during one share.
 - 250,000 files and folders that the Mac has given an ID during one share. Listing a folder with more fails instead of leaving some out.
 - A write that ends past what the disk could hold with every gap in the file filled in.
+
+Android [keeps a 128 KiB buffer for each open file](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/com/android/internal/os/FuseAppLoop.java#355) until the app closes it, even if the Mac has disconnected. The guest counts each file before Android creates its descriptor. Starting a new share does not reset the count.
+
+Android serves these files from a loop on a thread in the service. The loop [ends when its last file closes](https://android.googlesource.com/platform/system/core/+/refs/tags/android-17.0.0_r2/libappfuse/FuseBridgeLoop.cc#165), and also if it cannot read a request or write an answer. In that case Android [drops the buffers](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/com/android/internal/os/FuseAppLoop.java#90) and never calls `onRelease` for the files that are still open. The guest supplies the thread, so it sees the loop end. It lets the writes and closes that already arrived finish, stops counting the files that are left and closes them on the Mac. Apps that still hold one get an error from it.
+
+For an unfinished replacement, the guest sends `abandon` so the original stays intact. Until then the Mac answers `busy` to other writers. The app that lost the save waits as it would for its own late close. If Android loses a close before it reaches the service, the new contents are lost with it.
+
+Supplying the thread needs a hidden call, `android.os.storage.StorageManager.openProxyFileDescriptor(int, ProxyFileDescriptorCallback, Handler, ThreadFactory)`. Android [allows hidden calls to any app signed with the platform key](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/content/pm/ApplicationInfo.java#2629). [Android.bp](Android.bp) signs the service with it (`certificate: "platform"`), and `platform_apis: true` lets the build compile against such calls. If the call is missing or Android denies access, the service logs one warning and uses the public overload. Files still open and close, but a broken loop leaves its files counted until the service restarts. The [lab steps](../../Tests/Lab/guest-limits.md) check the call on a real guest.
 
 If the Mac cannot quarantine or register a new file or folder, it removes it again.
 

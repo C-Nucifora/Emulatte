@@ -39,6 +39,7 @@ class SaveActivity : Activity() {
     private val holders = LinkedBlockingQueue<IBinder>()
     private val files = mutableMapOf<String, Uri>()
     private var held: ParcelFileDescriptor? = null
+    private val many = mutableListOf<ParcelFileDescriptor>()
     private lateinit var results: TextView
 
     private val connection = object : ServiceConnection {
@@ -70,6 +71,7 @@ class SaveActivity : Activity() {
             button("4. Lock") { check("locked", ::lock) }
             button("5. Hold a save") { check("hold", ::hold) }
             button("6. Finish the save") { check("finish", ::finishHeld) }
+            button("7. Open or close too many") { check("many", ::tooMany) }
             addView(results)
         })
     }
@@ -176,7 +178,7 @@ class SaveActivity : Activity() {
                 val text = "round $round " + "x".repeat(round * 100)
                 write(save, text)
                 // Android passes on 32 closes at a time. This one is behind 56, so the open
-                // below should come first. One app may have 64 files open.
+                // below should come first.
                 others.forEach { it.close() }
                 save.close()
                 val start = SystemClock.elapsedRealtime()
@@ -327,8 +329,26 @@ class SaveActivity : Activity() {
         return "saved whole"
     }
 
+    /** Holds as many files as Android lets one app open, for the guest's heap. */
+    private fun tooMany(): String {
+        if (many.isNotEmpty()) {
+            many.forEach { it.close() }
+            many.clear()
+            return "closed them"
+        }
+        val name = checkNotNull(files.keys.minOrNull()) { "the folder is empty" }
+        while (true) {
+            try {
+                many += open(name, "r")
+            } catch (refused: FileNotFoundException) {
+                check(refused.message.orEmpty().contains("Too many Mac files are open")) { "$refused" }
+                return "${many.size} files open. Click again to close them"
+            }
+        }
+    }
+
     override fun onDestroy() {
-        worker.execute { held?.close() }
+        worker.execute { (many + listOfNotNull(held)).forEach { it.close() } }
         worker.shutdown()
         super.onDestroy()
     }

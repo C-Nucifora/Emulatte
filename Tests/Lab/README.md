@@ -13,7 +13,7 @@ even if someone renames or signs the APKs again.
 | Nested SurfaceControlViewHosts | Reach a native form two embedding levels below the app window |
 | AudioActivity | Play a marked tone, silence, a sweep and sustained audio through the developer engine |
 | Large tree and file worker | Pause a large snapshot and a write to the lab's zero-filled file during a PIN lock |
-| Save checks | Save, cancel, lock, reopen and pass on files in a [shared Mac folder](folder-saves.md) |
+| Save checks | Save, cancel, lock, reopen and pass on files in a [shared Mac folder](folder-saves.md). [Check loop recovery and file limits](guest-limits.md) |
 | Frame pacing | Compare the same drawing loop in the lab app and a permission-free test game |
 
 The only app permission is `android.permission.POST_NOTIFICATIONS`. The lock
