@@ -19,6 +19,8 @@ public class ContentResolver {
         return reply;
     }
 
+    public void notifyChange(java.util.List<android.net.Uri> uris, Object observer, int flags) {}
+
     public int update(String uri, ContentValues values, String where, String[] args) {
         throw new AssertionError("The bridge was already removed");
     }

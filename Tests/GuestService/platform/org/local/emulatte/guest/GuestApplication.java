@@ -4,8 +4,12 @@ import android.content.Context;
 
 final class GuestApplication {
     static Runnable onCheck = () -> {};
+    static boolean locked;
     static boolean sharingAllowed(Context context) {
         onCheck.run();
-        return true;
+        return !locked;
+    }
+    static SharingState sharingState(Context context) {
+        return locked ? SharingState.LOCKED : SharingState.ALLOWED;
     }
 }

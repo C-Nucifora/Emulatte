@@ -1,0 +1,367 @@
+package org.local.emulatte.guest;
+
+import android.content.Context;
+
+import org.json.JSONException;
+import org.json.JSONObject;
+import org.json.JSONTokener;
+
+import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.FileInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+
+/**
+ * The Mac's end of a real MacFolderSession. It treats a file that Android replaces as
+ * FolderAccess.swift does: the original stays until the handle that emptied it closes, no other
+ * handle can write meanwhile, a failed write is final for its handle, and readers see the new
+ * contents. FolderAccessTests.swift checks the real rules.
+ */
+final class FakeMac {
+    /**
+     * One direction of the socket. Java's own pipes break once the last thread that wrote to them
+     * has ended, and here apps come and go.
+     */
+    private static final class Pipe extends InputStream {
+        private final ArrayDeque<Byte> mBytes = new ArrayDeque<>();
+        private boolean mClosed;
+
+        final OutputStream output = new OutputStream() {
+            @Override
+            public void write(int value) throws IOException {
+                write(new byte[] {(byte) value}, 0, 1);
+            }
+
+            @Override
+            public void write(byte[] bytes, int offset, int length) throws IOException {
+                add(bytes, offset, length);
+            }
+
+            @Override
+            public void close() {
+                end();
+            }
+        };
+
+        private synchronized void add(byte[] bytes, int offset, int length) throws IOException {
+            if (mClosed) {
+                throw new IOException("closed");
+            }
+            for (int i = 0; i < length; i++) {
+                mBytes.add(bytes[offset + i]);
+            }
+            notifyAll();
+        }
+
+        private synchronized void end() {
+            mClosed = true;
+            notifyAll();
+        }
+
+        @Override
+        public int read() throws IOException {
+            byte[] one = new byte[1];
+            return read(one, 0, 1) < 0 ? -1 : one[0] & 0xff;
+        }
+
+        @Override
+        public synchronized int read(byte[] bytes, int offset, int length) throws IOException {
+            while (mBytes.isEmpty() && !mClosed) {
+                try {
+                    wait();
+                } catch (InterruptedException e) {
+                    throw new IOException(e);
+                }
+            }
+            int count = Math.min(length, mBytes.size());
+            for (int i = 0; i < count; i++) {
+                bytes[offset + i] = mBytes.remove();
+            }
+            return count == 0 && length > 0 ? -1 : count;
+        }
+    }
+
+    /** FileInputStream is what the session takes. Only its reads matter here. */
+    private static final class Input extends FileInputStream {
+        final Pipe pipe;
+
+        Input(Pipe pipe) throws IOException {
+            super("/dev/null");
+            this.pipe = pipe;
+        }
+
+        @Override
+        public int read() throws IOException {
+            return pipe.read();
+        }
+
+        @Override
+        public int read(byte[] bytes, int offset, int length) throws IOException {
+            return pipe.read(bytes, offset, length);
+        }
+    }
+
+    private static final class Busy extends IOException {
+        private static final long serialVersionUID = 1L;
+    }
+
+    /** New contents that are not saved yet. */
+    private static final class Draft {
+        final String owner;
+        byte[] contents = {};
+
+        Draft(String owner) {
+            this.owner = owner;
+        }
+    }
+
+    private static final class Open {
+        final String id;
+        final boolean writes;
+        boolean pending;
+        boolean failed;
+        /** Its contents were dropped. The Mac refuses it from then on. */
+        boolean stale;
+
+        Open(String id, boolean writes, boolean pending) {
+            this.id = id;
+            this.writes = writes;
+            this.pending = pending;
+        }
+    }
+
+    private final Map<String, byte[]> mFiles = new TreeMap<>();
+    private final Map<String, Open> mHandles = new HashMap<>();
+    private final Map<String, Draft> mDrafts = new HashMap<>();
+    private final List<String> mOperations = new ArrayList<>();
+    private final OutputStream mReplies;
+    private final Thread mGuest;
+    /** A Mac app from before {@code abandon}. */
+    volatile boolean old;
+    private int mNext;
+
+    /** Shares a folder with {@code document} in it and returns once Android has it. */
+    FakeMac(Context context, String document) throws Exception {
+        mFiles.put("file", document.getBytes(StandardCharsets.UTF_8));
+        Pipe replies = new Pipe();
+        Pipe requests = new Pipe();
+        Input input = new Input(replies);
+        mReplies = replies.output;
+        JSONObject root = new JSONObject(Map.of("id", "root", "name", "Lab", "directory", true,
+                "size", 0, "modified", 0, "writable", true));
+        mGuest = new Thread(() -> {
+            try {
+                MacFolderSession.attach(context, new JSONObject(Map.of("root", root)), input,
+                        requests.output);
+            } catch (Exception e) {
+                throw new AssertionError(e);
+            }
+        });
+        mGuest.setDaemon(true);
+        mGuest.start();
+        DataInputStream in = new DataInputStream(requests);
+        receive(in);
+        // attach holds this lock from its acknowledgement until the session is current.
+        synchronized (MacFolderSession.class) {
+            if (MacFolderSession.current() == null) {
+                throw new AssertionError("Android did not take the folder");
+            }
+        }
+        Thread serve = new Thread(() -> {
+            try {
+                while (true) {
+                    serve(in);
+                }
+            } catch (IOException | JSONException ended) {
+                // The share has ended.
+            } finally {
+                // Whatever went wrong here, the guest must not wait for an answer.
+                replies.end();
+            }
+        });
+        serve.setDaemon(true);
+        serve.start();
+    }
+
+    /** Ends the share. Unsaved contents go with it. */
+    void disconnect() throws Exception {
+        mReplies.close();
+        mGuest.join(10_000);
+        if (mGuest.isAlive() || MacFolderSession.current() != null) {
+            throw new AssertionError("Android kept the folder");
+        }
+        synchronized (this) {
+            mHandles.clear();
+            mDrafts.clear();
+        }
+    }
+
+    /** What a Mac app would read. */
+    synchronized String saved() {
+        return new String(mFiles.get("file"), StandardCharsets.UTF_8);
+    }
+
+    synchronized int openFiles() {
+        return mHandles.size();
+    }
+
+    synchronized boolean hasUnsaved() {
+        return !mDrafts.isEmpty();
+    }
+
+    /** The requests since the last call. */
+    synchronized List<String> operations() {
+        List<String> operations = List.copyOf(mOperations);
+        mOperations.clear();
+        return operations;
+    }
+
+    private static JSONObject receive(DataInputStream in) throws IOException, JSONException {
+        byte[] body = new byte[in.readInt()];
+        in.readFully(body);
+        return (JSONObject) new JSONTokener(new String(body, StandardCharsets.UTF_8)).nextValue();
+    }
+
+    private void serve(DataInputStream in) throws IOException, JSONException {
+        JSONObject request = receive(in);
+        if (old && request.opt("op").equals("abandon")) {
+            // It cannot decode the request and ends the share.
+            mReplies.close();
+            throw new IOException();
+        }
+        byte[] payload = {};
+        if (request.opt("op").equals("write")) {
+            payload = new byte[(int) number(request, "size")];
+            in.readFully(payload);
+        }
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        JSONObject reply = new JSONObject().put("v", 1);
+        try {
+            answer(request, payload, reply, bytes);
+            reply.put("ok", true);
+        } catch (IOException refused) {
+            reply = new JSONObject().put("v", 1).put("ok", false).put("error", "Refused");
+            if (refused instanceof Busy) {
+                reply.put("code", "busy");
+            }
+        }
+        mReplies.write(Wire.frame(reply.toString()));
+        mReplies.write(bytes.toByteArray());
+        mReplies.flush();
+    }
+
+    private static long number(JSONObject request, String key) {
+        return ((Number) request.opt(key)).longValue();
+    }
+
+    private static void require(boolean condition) throws IOException {
+        if (!condition) {
+            throw new IOException();
+        }
+    }
+
+    private synchronized void answer(JSONObject request, byte[] payload, JSONObject reply,
+            ByteArrayOutputStream bytes) throws IOException, JSONException {
+        String op = (String) request.opt("op");
+        mOperations.add(op);
+        if (op.equals("stat")) {
+            String id = (String) request.opt("id");
+            Draft draft = mDrafts.get(id);
+            byte[] contents = draft == null ? mFiles.get(id) : draft.contents;
+            require(contents != null);
+            reply.put("entry", new JSONObject(Map.of("id", id, "name", id, "directory", false,
+                    "size", contents.length, "modified", 0, "writable", true)));
+            return;
+        }
+        if (op.equals("open") || op.equals("prepare")) {
+            String id = (String) request.opt("id");
+            boolean writes = !request.opt("mode").equals("r");
+            require(mFiles.containsKey(id));
+            if (writes && mDrafts.containsKey(id)) {
+                throw new Busy();
+            }
+            String handle = "handle" + mNext++;
+            mHandles.put(handle, new Open(id, writes, op.equals("prepare")));
+            reply.put("handle", handle);
+            return;
+        }
+        String handle = (String) request.opt("handle");
+        Open open = mHandles.get(handle);
+        require(open != null);
+        Draft draft = mDrafts.get(open.id);
+        boolean owns = draft != null && draft.owner.equals(handle);
+        byte[] contents = draft == null ? mFiles.get(open.id) : draft.contents;
+        switch (op) {
+            case "truncate" -> {
+                require(open.pending);
+                if (draft != null) {
+                    throw new Busy();
+                }
+                mDrafts.put(open.id, new Draft(handle));
+                open.pending = false;
+            }
+            case "size" -> reply.put("size", open.pending ? 0 : contents.length);
+            case "read" -> {
+                require(!open.pending && !open.stale);
+                int start = (int) Math.min(contents.length, number(request, "offset"));
+                int count = (int) Math.min(contents.length - start, number(request, "size"));
+                reply.put("size", count);
+                bytes.write(contents, start, count);
+            }
+            case "write" -> {
+                boolean failed = open.failed || open.pending || open.stale || !open.writes;
+                open.failed = true;
+                require(!failed);
+                if (draft != null && !owns) {
+                    throw new Busy();
+                }
+                long offset = number(request, "offset");
+                // Further than this disk reaches.
+                require(offset < 1 << 20);
+                byte[] next = Arrays.copyOf(contents,
+                        Math.max(contents.length, (int) offset + payload.length));
+                System.arraycopy(payload, 0, next, (int) offset, payload.length);
+                if (owns) {
+                    draft.contents = next;
+                } else {
+                    mFiles.put(open.id, next);
+                }
+                open.failed = false;
+                reply.put("size", payload.length);
+            }
+            case "sync" -> {
+                require(!open.failed && !open.stale);
+                if (draft != null && !owns) {
+                    throw new Busy();
+                }
+                if (owns) {
+                    mFiles.put(open.id, draft.contents);
+                    mDrafts.remove(open.id);
+                }
+            }
+            case "close", "abandon" -> {
+                mHandles.remove(handle);
+                if (owns) {
+                    mDrafts.remove(open.id);
+                    if (op.equals("abandon") || open.failed) {
+                        mHandles.values().forEach(other -> other.stale |= other.id.equals(open.id));
+                    } else {
+                        mFiles.put(open.id, draft.contents);
+                    }
+                    require(op.equals("abandon") || !open.failed);
+                }
+            }
+            default -> throw new AssertionError(op);
+        }
+    }
+}
