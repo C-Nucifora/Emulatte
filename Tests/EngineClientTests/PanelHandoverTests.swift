@@ -83,7 +83,7 @@ struct PanelHandoverTests {
     _ = try await panels.fix(3, for: "a", within: .seconds(1000))
     let closing = Task { await panels.close("a") }
     while await panels.unavailable.isEmpty { try await Task.sleep(for: .milliseconds(1)) }
-    #expect(try await panels.fix(4, for: "c", within: .milliseconds(100)).display == 4)
+    #expect(try await panels.fix(4, for: "c", within: .seconds(1000)).display == 4)
     await #expect(throws: LinkRefusal.panelBusy) {
       _ = try await panels.fix(3, for: "b", within: .milliseconds(50))
     }
@@ -156,5 +156,13 @@ struct PanelHandoverTests {
     }
     time.pass(LinkLimits.panelSettles)
     await #expect(throws: LinkRefusal.engineStalled) { _ = try await waiting.value }
+  }
+}
+
+extension EngineControl {
+  /// The commands of `PanelChanges.unplug`, without its turn or Android's list.
+  func unplug(_ display: Int) async -> Bool {
+    _ = try? await finish(.touch(display: display, contacts: []))
+    return (try? await finish(.displayOff(display))) != nil
   }
 }

@@ -30,18 +30,24 @@ struct TransferTests {
   }
 
   /// A live app that stops halfway through its report.
-  @Test func aWriterThatStallsEndsTheRead() throws {
+  @Test func aWriterThatStallsEndsTheRead() async throws {
     let (one, other) = try OwnedDescriptor.socketPair()
     try one.write([1], within: .seconds(1000))
-    #expect(throws: TransferError.timedOut) {
-      try other.readToEnd(limit: 10, within: .milliseconds(50))
+    // Only the limit itself can end this, so any load is fine.
+    await #expect(throws: TransferError.timedOut) {
+      try await onOwnThread(endedBy: other.descriptor) {
+        try other.readToEnd(limit: 10, within: .milliseconds(50))
+      }
     }
+    withExtendedLifetime(one) {}
   }
 
-  @Test func aReaderThatStallsEndsTheWrite() throws {
+  @Test func aReaderThatStallsEndsTheWrite() async throws {
     let (one, other) = try OwnedDescriptor.socketPair()
-    #expect(throws: TransferError.timedOut) {
-      try one.write([UInt8](repeating: 0, count: 16 << 20), within: .milliseconds(50))
+    await #expect(throws: TransferError.timedOut) {
+      try await onOwnThread(endedBy: one.descriptor) {
+        try one.write([UInt8](repeating: 0, count: 16 << 20), within: .milliseconds(50))
+      }
     }
     withExtendedLifetime(other) {}
   }

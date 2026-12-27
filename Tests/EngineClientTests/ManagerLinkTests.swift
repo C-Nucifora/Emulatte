@@ -5,6 +5,7 @@
 #endif
 import Foundation
 import Synchronization
+import TestSupport
 import Testing
 
 @testable import EngineClient
@@ -47,10 +48,17 @@ struct ManagerLinkTests {
     let manager = LauncherConnection(
       one, onRequest: { _, _ in asked.withLock { $0 += 1 } },
       onEnd: { ended.continuation.finish() })
-    let client = RecordSocket(other, onRecord: { _, _ in }, onEnd: { _ in })
+    let answers = Mutex(0)
+    let left = AsyncStream.makeStream(of: Void.self)
+    let client = RecordSocket(
+      other, onRecord: { _, _ in answers.withLock { $0 += 1 } },
+      onEnd: { _ in left.continuation.finish() })
     try client.send(bytes, passing: passed)
     for await _ in ended.stream {}
+    for await _ in left.stream {}
     #expect(asked.withLock { $0 } == 0)
+    // The end of the link says it all.
+    #expect(answers.withLock { $0 } == 0)
     manager.close()
     client.close()
   }
@@ -109,7 +117,8 @@ struct ManagerLinkTests {
     let other = try #require(far.withLock { $0 })
     #expect(write(other.descriptor, "x", 1) == 1)
     var byte: UInt8 = 0
-    #expect(read(own.descriptor, &byte, 1) == 1)
+    // It is there already, and nothing could end a wait here.
+    #expect(recv(own.descriptor, &byte, 1, Int32(MSG_DONTWAIT)) == 1)
     #expect(byte == UInt8(ascii: "x"))
     #expect(fcntl(own.descriptor, F_GETFD) & FD_CLOEXEC != 0)
     await #expect(throws: EngineError.connectionRefused(result: 20)) {
@@ -264,7 +273,7 @@ struct ManagerLinkTests {
     await #expect(throws: EngineError.noReply(command: "Emulatte")) { _ = try await answer.value() }
     // A blocked thread, as a request to Android uses, ends with `cancel`.
     let connection = link.begin(ConnectionKind.guest)
-    let ended = Task { try await onOwnThread { try connection.wait() } }
+    let ended = Task { try await bounded { try await onOwnThread { try connection.wait() } } }
     // Whether this comes before or during the wait makes no difference.
     connection.cancel()
     await #expect(throws: EngineError.closed) { _ = try await ended.value }

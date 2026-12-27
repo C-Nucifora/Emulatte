@@ -133,6 +133,22 @@
         })
     }
 
+    /// What a window with a connection of its own hears before Android has its display.
+    @Test func aRefusedWindowHasNoDisplayYet() async throws {
+      for asksForStates in [false, true] {
+        try await withGuest(
+          script: { guest in
+            _ = try guest.request()
+            try guest.reply(#"{"v":1,"ok":false,"error":"unknown operation"}"#)
+          },
+          test: { client in
+            let count =
+              asksForStates ? try await client.displayStates().count : try await client.displays().count
+            #expect(count == 0)
+          })
+      }
+    }
+
     @Test func displaysReturnsEveryField() async throws {
       try await withGuest(
         script: { guest in

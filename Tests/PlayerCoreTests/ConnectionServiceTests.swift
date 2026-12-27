@@ -8,7 +8,7 @@
 
   @testable import PlayerCore
 
-  @Suite("Connection service")
+  @Suite("Connection service", .timeLimit(.minutes(1)))
   struct ConnectionServiceTests {
     private func connect(
       _ name: String, within limit: Duration = .seconds(30),
@@ -111,7 +111,8 @@
         (id, UInt32(32), true),  // Version 0
         (id, 24, true), (id, 36, true), (id, 1024, true), (id, 32, false), (id + 1, 32, true),
       ] {
-        // The port holds five. The next one waits until the service has read some.
+        // The port holds five. The next one waits until the service has read some, and
+        // the helper gives up after 5 seconds.
         let sent = try await onOwnThread { [inbox] in
           player_send_test_message(service.port, inbox, id, size, reply, false)
         }

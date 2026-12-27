@@ -104,8 +104,11 @@ struct LauncherLinksTests {
     #expect(links.open(second, number: links.next()))
     links.ended(first)
     #expect(try await second.answersRequests())
+    // The news of an older process with this number comes late.
+    links.close(process: 100) { _ in false }
+    #expect(try await second.answersRequests())
     // Still known, or nothing would close it when its process exits.
-    links.close(process: 100)
+    links.close(process: 100) { $0 === second }
     try await second.untilItEnds()
   }
 

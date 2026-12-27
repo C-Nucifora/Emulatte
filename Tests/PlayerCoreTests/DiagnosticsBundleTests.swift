@@ -801,6 +801,26 @@ struct DiagnosticsBundleTests {
     }
   }
 
+  /// The running app may have refused, and then the command must not go around it.
+  @Test func aReportThatWasRefusedConnectsToNothing() async throws {
+    try await withTemporaryFolder { root in
+      let control = try Listener(at: root.appending(path: "control.sock"))
+      defer { close(control.descriptor) }
+      let guest = try Listener(at: root.appending(path: "vsock.sock"))
+      defer { close(guest.descriptor) }
+      var bundle = DiagnosticsBundle(settings: RuntimeConfiguration())
+      bundle.runtime = root
+      bundle.includeApps = true
+      bundle.reportProblem = .noAnswer
+      let folder = root.appending(path: "diagnostics")
+      try await bundle.collect(in: folder)
+      _ = await bundle.collectingAndroidLog()
+      #expect(!control.hasConnection)
+      #expect(!guest.hasConnection)
+      #expect(try contents(folder, "manifest.json").contains("from the running app"))
+    }
+  }
+
   @Test func aFullReportConnectsToTheEngine() async throws {
     try await withTemporaryFolder { root in
       let control = try Listener(at: root.appending(path: "control.sock"))

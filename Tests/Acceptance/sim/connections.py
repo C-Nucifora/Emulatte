@@ -29,6 +29,9 @@ def may_ask(sim, display, request):
     """Whether a window of this display may make this request of Android."""
     if request["op"] not in GUEST_OPERATIONS:
         return False
+    # Android refuses everything until it has the window's display, and after that has gone.
+    if not any(screen.port == display for screen in sim.screens.values()):
+        return False
     if "port" in request and request["port"] != display:
         return False
     if "display" in request:
