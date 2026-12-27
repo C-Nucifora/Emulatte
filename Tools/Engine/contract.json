@@ -21,6 +21,7 @@
     "output-gain": {"status": "audio", "app": "main", "smoke": "main", "variants": ["avo-vmm", "avo-vmm-dev"]},
     "passed-connections": {"status": "admission", "variants": ["avo-vmm", "avo-vmm-dev"], "app": "main", "smoke": "main"},
     "private-folders": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"]},
+    "private-sound": {"status": "locked", "variants": ["avo-vmm", "avo-vmm-dev"]},
     "return-free-memory": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"], "app": "main"},
     "return-free-space": {
       "status": "extended", "variants": ["avo-vmm", "avo-vmm-dev"], "app": "space", "smoke": "space",
@@ -36,7 +37,7 @@
   "samples": {
     "<display>": "2", "<width>": "640", "<height>": "480", "<hz>": "75",
     "<generation>": "3", "<sequence>": "7", "<slot>": "1", "<pid>": "42",
-    "<stride>": "2560", "shm:<name>": "shm:/avo.42.2.3", "<epoch>": "8",
+    "<stride>": "2560", "shm:<name>": "shm:/avo.42.2.3",
     "<pool>": "21DD25AD-367C-4818-B350-E0F9290366C2", "<session>": "6D8DC5AA-CF49-4733-BA33-00AEA6CEA19A",
     "<keycode>": "30", "<id:x:y>": "4:0:32767", "<ms>": "317", "<current>": "5",
     "<buttons>": "2", "<lx>": "-32768", "<ly>": "32767", "<rx>": "0", "<ry>": "16384",
@@ -114,7 +115,6 @@
     "limits": {"windowGuestConnections": 32, "windowLineBytes": 65536, "connectLineBytes": 256, "connectSeconds": 10, "filesPerConnection": 8, "threadsPerConnection": 4}
   },
   "events": {
-    "audio": {"status": "main", "args": ["playback <epoch> shm:<name>"], "app": "main"},
     "bluetooth": {"status": "main", "args": ["hci <port>"]},
     "camera": {"status": "main", "args": ["0|1 on <width> <height> 15|30", "0|1 off"], "app": "main"},
     "disk": {"status": "main", "args": ["full on|off"], "app": "main"},

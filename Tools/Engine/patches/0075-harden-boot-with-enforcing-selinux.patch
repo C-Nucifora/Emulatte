@@ -10,7 +10,7 @@ images that run a person's own apps.
  1 file changed, 1 insertion(+), 1 deletion(-)
 
 diff --git a/engine/hvf/vmm/src/cuttlefish.rs b/engine/hvf/vmm/src/cuttlefish.rs
-index 5c63fba67aa24fd7678aab809f8efec5af104954..545178b304ff35dd9a5f7b7d9a52fc66016f8d53 100644
+index d6fefe12032431ed4c7ba1b90f9aee77b2d969dc..8e6d130998fa364b92c3d5a93bf544544b7f66ab 100644
 --- a/engine/hvf/vmm/src/cuttlefish.rs
 +++ b/engine/hvf/vmm/src/cuttlefish.rs
 @@ -236,7 +236,7 @@ fn bootconfig(options: &Options, disks: &Folder, vendor: &str) -> Result<String,

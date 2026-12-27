@@ -221,6 +221,13 @@ struct EngineEventParsingTests {
     #expect(try EngineEvent(line: line) == .other(line))
   }
 
+  /// Engines before `private-sound` send this line once at start. Nothing
+  /// listens for it, so it is one more unknown event and never an error.
+  @Test func anOlderEnginesAudioLineIsAnUnknownEvent() throws {
+    let line = "audio playback 8 shm:/avo.42.audio"
+    #expect(try EngineEvent(line: line) == .other(line))
+  }
+
   @Test(arguments: [
     // Layout: missing or extra separators.
     "frames",

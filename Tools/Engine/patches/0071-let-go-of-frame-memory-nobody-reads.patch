@@ -1,0 +1,246 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Sat, 26 Dec 2026 21:26:57 +0000
+Subject: [PATCH] let go of frame memory nobody reads
+
+---
+ engine/hvf/vmm/src/frames.rs            | 139 +++++++++++++++++++++++-
+ engine/hvf/vmm/src/virtio/gpu.rs        |   4 +
+ engine/hvf/vmm/src/virtio/gpu/render.rs |  13 +++
+ 3 files changed, 150 insertions(+), 6 deletions(-)
+
+diff --git a/engine/hvf/vmm/src/frames.rs b/engine/hvf/vmm/src/frames.rs
+index df47e7f27df831c9800ecd7a5ee90aaffc38f607..4c33473a0e50c1fc064daa6cc75efd6e470eb36a 100644
+--- a/engine/hvf/vmm/src/frames.rs
++++ b/engine/hvf/vmm/src/frames.rs
+@@ -23,8 +23,11 @@
+ //! the scanout is unplugged and its memory's name removed.
+ //!
+ //! A frame of a scanout that no subscriber and no snapshot wants is skipped:
+-//! nothing is read back or copied. The layout is then announced again with
+-//! the next frame, so a new subscriber never shows the picture from before.
++//! nothing is read back or copied, and the scanout's memory goes with the
++//! pictures in it and its name. So does the memory of a scanout that stopped
++//! drawing, within about a second of its last reader leaving (render.rs asks).
++//! The next reader starts with a new layout, and never sees the picture from
++//! before.
+ //!
+ //! A frame with the same pixels as the newest one is not published either.
+ //! SurfaceFlinger presents every display whenever one of them draws, and
+@@ -399,6 +402,15 @@ impl SharedFrames {
+         self.emit(event);
+     }
+ 
++    /// Nobody reads `scanout` any more: its memory and its name go. Whoever
++    /// comes next is shown what the scanout has by then, in a new layout.
++    fn release(&mut self, scanout: usize) {
++        self.skipped[scanout] = true;
++        if self.surfaces[scanout].take().is_some() {
++            self.layouts.lock().unwrap()[scanout] = None;
++        }
++    }
++
+     /// Snapshots waiting for the next frame of `index`.
+     fn take_snapshots(&self, index: usize) -> Vec<Snapshot> {
+         let mut pending = self.snapshot_requests.lock().unwrap();
+@@ -416,14 +428,20 @@ impl FrameSink for SharedFrames {
+         self.skipped[scanout] = !wanted;
+         if !wanted {
+             stats::count(&STATS.displays[scanout].skipped);
+-        }
+-        if !wanted && let Some(surface) = &mut self.surfaces[scanout] {
+-            surface.announced = false;
+-            self.layouts.lock().unwrap()[scanout] = None;
++            self.release(scanout);
+         }
+         wanted
+     }
+ 
++    fn release_unwatched(&mut self) {
++        let Some(watched) = self.watched.lock().unwrap().clone() else { return };
++        for scanout in 0..MAX_SCANOUTS {
++            if self.surfaces[scanout].is_some() && !watched(scanout) && !self.wants_snapshot(scanout) {
++                self.release(scanout);
++            }
++        }
++    }
++
+     fn skipped_frame(&self, scanout: usize) -> bool {
+         self.skipped[scanout]
+     }
+@@ -769,6 +787,115 @@ mod tests {
+         std::fs::remove_dir_all(dir).unwrap();
+     }
+ 
++    /// Scanouts are read while the flag is set.
++    fn read_while(frames: &SharedFrames) -> Arc<std::sync::atomic::AtomicBool> {
++        let reading = Arc::new(std::sync::atomic::AtomicBool::new(true));
++        let flag = reading.clone();
++        frames.handle().set_watched(Arc::new(move |_| flag.load(Ordering::Relaxed)));
++        reading
++    }
++
++    /// The shared memory's name in a `frames` event.
++    fn name_in(event: &str) -> String {
++        assert!(event.starts_with("frames "), "{event}");
++        event.rsplit(' ').next().unwrap().strip_prefix("shm:").unwrap().to_string()
++    }
++
++    #[test]
++    fn a_scanout_nobody_reads_keeps_no_picture_and_its_next_reader_gets_a_new_layout() {
++        let (mut frames, events, dir) = collecting("unread");
++        let reading = read_while(&frames);
++        let heard = || std::mem::take(&mut *events.lock().unwrap());
++        let show = |frames: &mut SharedFrames, shade: u8| {
++            let pixels = [shade; 64];
++            frames.frame(Frame { scanout: 1, width: 4, height: 4, stride: 16, format: Format::Bgra, pixels: &pixels });
++        };
++        // While somebody reads, every frame goes into the same memory.
++        assert!(frames.wants_frame(1));
++        show(&mut frames, 1);
++        assert!(frames.wants_frame(1));
++        show(&mut frames, 2);
++        let lines = heard();
++        assert_eq!(lines.len(), 3, "{lines:?}");
++        assert_eq!(lines[1..], ["frame 1 1", "frame 1 2"]);
++        let first = name_in(&lines[0]);
++        assert_eq!(&crate::shm::read(&first).unwrap()[0..4], b"AVOF");
++        assert!(!frames.skipped_frame(1));
++
++        // The reader goes: the next flush is skipped, and the memory goes
++        // with its name and the pictures in it.
++        reading.store(false, Ordering::Relaxed);
++        assert!(!frames.wants_frame(1));
++        assert!(frames.skipped_frame(1));
++        assert!(crate::shm::read(&first).is_err(), "no name is left to open");
++        assert!(frames.handle().current_layouts().is_empty());
++        assert!(frames.layout(1).is_none());
++        assert!(heard().is_empty(), "nobody is there to tell");
++
++        // A reader again: a new layout under a new name, with the picture
++        // of now and its frames counted from one.
++        reading.store(true, Ordering::Relaxed);
++        assert!(frames.wants_frame(1));
++        show(&mut frames, 2);
++        let lines = heard();
++        assert_eq!(lines.len(), 2, "{lines:?}");
++        assert_eq!(lines[1], "frame 1 1");
++        let second = name_in(&lines[0]);
++        assert_ne!(second, first);
++        assert_eq!(frames.handle().current_layouts(), [lines[0].clone()]);
++        let data = crate::shm::read(&second).unwrap();
++        let latest = u32::from_le_bytes(data[40..44].try_into().unwrap()) as usize;
++        let size = u32::from_le_bytes(data[36..40].try_into().unwrap()) as usize;
++        assert_eq!(data[HEADER + latest * size..][..64], [2u8; 64]);
++        std::fs::remove_dir_all(dir).unwrap();
++    }
++
++    #[test]
++    fn a_scanout_that_stopped_drawing_is_let_go_once_nobody_reads_it() {
++        let (mut frames, events, dir) = collecting("still");
++        let reading = read_while(&frames);
++        let pixels = [5u8; 64];
++        let picture = || Frame { scanout: 2, width: 4, height: 4, stride: 16, format: Format::Bgra, pixels: &pixels };
++        assert!(frames.wants_frame(2));
++        frames.frame(picture());
++        let name = name_in(&events.lock().unwrap()[0]);
++
++        // Somebody reads: the memory and the scanout stay as they are.
++        frames.release_unwatched();
++        assert!(crate::shm::read(&name).is_ok());
++        assert!(!frames.skipped_frame(2));
++        assert_eq!(frames.handle().current_layouts().len(), 1);
++
++        // The reader left and the scanout draws nothing more, but a
++        // snapshot still waits for its next frame.
++        reading.store(false, Ordering::Relaxed);
++        frames.handle().snapshot(2, Box::new(|_| {}));
++        frames.release_unwatched();
++        assert!(crate::shm::read(&name).is_ok(), "a snapshot is waiting");
++        drop(frames.take_snapshots(2));
++
++        // A readback on its way when the memory goes is dropped, and
++        // writes into memory that stays mapped until it is done.
++        let late = frames.reserve_frame(2, 4, 4, Format::Bgra).unwrap();
++        events.lock().unwrap().clear();
++        frames.release_unwatched();
++        assert!(crate::shm::read(&name).is_err(), "no name is left to open");
++        assert!(frames.skipped_frame(2), "the next reader is shown what the scanout has");
++        assert!(frames.handle().current_layouts().is_empty());
++        unsafe { std::slice::from_raw_parts_mut(late.pixels, 64) }.fill(1);
++        assert!(!frames.finish_frame(late, true));
++        assert!(events.lock().unwrap().is_empty(), "nobody is there to tell");
++
++        // Without the callback every frame is wanted, and nothing goes.
++        let (mut all, events, other) = collecting("still-all");
++        all.frame(picture());
++        let name = name_in(&events.lock().unwrap()[0]);
++        all.release_unwatched();
++        assert!(crate::shm::read(&name).is_ok());
++        std::fs::remove_dir_all(dir).unwrap();
++        std::fs::remove_dir_all(other).unwrap();
++    }
++
+     #[test]
+     fn sticky_events_reach_late_subscribers() {
+         let (frames, events, dir) = collecting("sticky");
+diff --git a/engine/hvf/vmm/src/virtio/gpu.rs b/engine/hvf/vmm/src/virtio/gpu.rs
+index 118dc93c0590699fedd05127be3d13b79bc2dd32..e62b01ed4118daf1bbd4517e6ab3907190159be0 100644
+--- a/engine/hvf/vmm/src/virtio/gpu.rs
++++ b/engine/hvf/vmm/src/virtio/gpu.rs
+@@ -154,6 +154,10 @@ pub trait FrameSink: Send {
+     fn skipped_frame(&self, _scanout: usize) -> bool {
+         false
+     }
++    /// Asked about once a second: lets go of what is kept of every scanout
++    /// that nobody looks at, as a skipped flush would. A scanout that drew
++    /// its last frame before its last reader left has no such flush.
++    fn release_unwatched(&mut self) {}
+     /// Frames of the scanout go into its window's surfaces from now on
+     /// (surfaces.rs), or here again, where they start with a new layout.
+     fn surfaces_took(&mut self, _scanout: usize, _taken: bool) {}
+diff --git a/engine/hvf/vmm/src/virtio/gpu/render.rs b/engine/hvf/vmm/src/virtio/gpu/render.rs
+index c1a362df90aef026a25e6ca8fafef60da87ffbfe..604c7dabd5939c61e18f69f615498c33bc3860b3 100644
+--- a/engine/hvf/vmm/src/virtio/gpu/render.rs
++++ b/engine/hvf/vmm/src/virtio/gpu/render.rs
+@@ -86,6 +86,8 @@ pub const HOST_VISIBLE_SIZE: u64 = 8 << 30;
+ const RING_BLOB_MAX: u64 = 16 << 20;
+ const STALL: Duration = Duration::from_secs(10);
+ const STATS_EVERY: Duration = Duration::from_secs(5);
++/// How often scanouts that nobody reads any more are looked for (frames.rs).
++const SWEEP_EVERY: Duration = Duration::from_secs(1);
+ const INIT_LIMIT: Duration = Duration::from_secs(20);
+ /// Fence ids handed to gfxstream carry the purge count above these bits, so
+ /// a fence of a guest that was reset can never complete the next one's.
+@@ -271,6 +273,8 @@ struct Renderer {
+     saw_context: bool,
+     /// When `gpu stalled` went out, until the fences pending then are done.
+     stall_mark: Option<Instant>,
++    /// When the frames of scanouts without a reader were last let go.
++    swept: Instant,
+     scratch: Vec<u8>,
+     stats: Stats,
+     warned: HashSet<String>,
+@@ -508,6 +512,7 @@ impl Renderer {
+             first_frame,
+             saw_context: false,
+             stall_mark: None,
++            swept: Instant::now(),
+             scratch: Vec::new(),
+             stats: Stats::default(),
+             warned: HashSet::new(),
+@@ -1170,6 +1175,14 @@ impl Renderer {
+     /// The stall check and the periodic engine log line.
+     fn housekeeping(&mut self) {
+         let now = Instant::now();
++        // A scanout that stopped drawing has no flush to notice that its
++        // last reader left: its pictures go here instead.
++        if now.duration_since(self.swept) >= SWEEP_EVERY {
++            self.swept = now;
++            if let Some(attach) = &self.attach {
++                attach.state.lock().unwrap().sink.release_unwatched();
++            }
++        }
+         match self.stall_mark {
+             None => {
+                 if let Some(age) = self.fences.oldest(now).filter(|age| *age >= STALL) {

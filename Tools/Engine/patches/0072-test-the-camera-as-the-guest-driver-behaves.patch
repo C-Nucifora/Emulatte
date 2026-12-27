@@ -1,0 +1,176 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Sat, 26 Dec 2026 22:07:37 +0000
+Subject: [PATCH] test the camera as the guest driver behaves
+
+---
+ engine/hvf/vmm/src/virtio/media.rs | 149 ++++++++++++++++++++++++++++-
+ 1 file changed, 147 insertions(+), 2 deletions(-)
+
+diff --git a/engine/hvf/vmm/src/virtio/media.rs b/engine/hvf/vmm/src/virtio/media.rs
+index 8267d899494a3219d24b6d0376426f432a5beb24..3e3562830b00456a158d42682d124b0a07c31074 100644
+--- a/engine/hvf/vmm/src/virtio/media.rs
++++ b/engine/hvf/vmm/src/virtio/media.rs
+@@ -964,6 +964,150 @@ mod tests {
+         assert!(state.sessions.is_empty());
+     }
+ 
++    /// The guest driver's part in a buffer's life, from chromeos/virtio-media
++    /// (`virtio_media_qbuf` and `virtio_media_process_dqbuf_event`): it
++    /// passes QBUF on as the app gave it, keeps the app's `m` (for a buffer
++    /// like these, its offset), and puts that back into what DQBUF hands the
++    /// app, whatever the device's event said.
++    ///
++    /// It is a model of that one rule. It knows nothing of the driver's
++    /// flags, its prepared buffers or its list of waiting events, it takes
++    /// events straight from the device's queue, and it cannot tell whether
++    /// the kernel in an image still follows the rule.
++    struct Driver {
++        id: u32,
++        /// The offset the app passed when it last queued each buffer.
++        kept: Vec<u64>,
++    }
++
++    impl Driver {
++        /// QBUF of buffer `index` with `offset` in the app's `m`. Returns
++        /// the offset in the device's answer, which the app gets back.
++        fn queue(&mut self, state: &mut State, index: usize, offset: u64) -> u64 {
++            let mut request = sized(&[index as u32, BUF_TYPE_VIDEO_CAPTURE], BUFFER_SIZE);
++            put(&mut request, 60, MEMORY_MMAP);
++            request[64..72].copy_from_slice(&offset.to_le_bytes());
++            let (status, answer) = ioctl(state, self.id, VIDIOC_QBUF, &request);
++            assert_eq!(status, 0, "buffer {index}");
++            self.kept[index] = offset;
++            u64::from_le_bytes(answer[64..72].try_into().unwrap())
++        }
++
++        /// DQBUF as the app sees it: the buffer's index, the bytes used, and
++        /// an offset that is the app's own from QBUF.
++        fn dequeue(&mut self, state: &mut State) -> (usize, usize, u64) {
++            let (session, event) = state.events.pop_front().expect("a frame was delivered");
++            assert_eq!((session, get(&event, 0)), (self.id, EVT_DQBUF));
++            let index = get(&event, 8) as usize;
++            (index, get(&event, 16) as usize, self.kept[index])
++        }
++
++        /// mmap at `offset`: where in the region the device puts it, if anywhere.
++        fn map(&self, state: &mut State, offset: u64) -> Option<u64> {
++            let reply = state.command(&cmd(&[CMD_MMAP, 0, self.id, 1, offset as u32]));
++            (get(&reply, 0) == 0).then(|| u64::from_le_bytes(reply[8..16].try_into().unwrap()))
++        }
++    }
++
++    /// A session that streams with four buffers, set up as the provider's
++    /// configureV4l2StreamLocked does: QUERYBUF, then QBUF with its answer.
++    /// The driver, and where each buffer is. No stream thread runs: a test
++    /// delivers the frames itself.
++    fn streaming(state: &mut State) -> (Driver, Vec<u64>) {
++        let id = open(state);
++        assert_eq!(ioctl(state, id, VIDIOC_REQBUFS, &sized(&[4, BUF_TYPE_VIDEO_CAPTURE, MEMORY_MMAP], 20)).0, 0);
++        let mut driver = Driver { id, kept: vec![0; 4] };
++        let mut offsets = Vec::new();
++        for index in 0..4 {
++            let (status, buffer) = ioctl(state, id, VIDIOC_QUERYBUF, &sized(&[index as u32, BUF_TYPE_VIDEO_CAPTURE], BUFFER_SIZE));
++            assert_eq!(status, 0);
++            let offset = u64::from_le_bytes(buffer[64..72].try_into().unwrap());
++            assert_eq!(driver.queue(state, index, offset), offset);
++            offsets.push(offset);
++        }
++        assert_eq!(ioctl(state, id, VIDIOC_STREAMON, &cmd(&[BUF_TYPE_VIDEO_CAPTURE])).0, 0);
++        assert!(state.start.take().is_some());
++        (driver, offsets)
++    }
++
++    /// Frame `n`: its own bytes and its own length, so that another frame's
++    /// buffer read with this one's length is never taken for it.
++    fn numbered(n: u8) -> Vec<u8> {
++        let mut jpeg = vec![0xff, 0xd8];
++        jpeg.resize(12 + n as usize, n + 1);
++        jpeg
++    }
++
++    /// Android 17's camera provider (Cuttlefish's virtio-media provider, and
++    /// the external camera HAL it comes from): it maps every buffer once,
++    /// where QUERYBUF said, queues a buffer again with nothing but its
++    /// index, and finds a frame by the index that DQBUF names.
++    #[test]
++    fn a_provider_that_maps_buffers_once_reads_every_frame_of_two_rounds() {
++        let mut state = state(true);
++        let (mut driver, offsets) = streaming(&mut state);
++        let mapped: Vec<u64> = offsets.iter().map(|&offset| driver.map(&mut state, offset).unwrap()).collect();
++        for round in 0..2u8 {
++            let frames: Vec<Vec<u8>> = (0..4).map(|n| numbered(round * 4 + n)).collect();
++            for jpeg in &frames {
++                state.deliver(driver.id, jpeg);
++            }
++            let mut held = Vec::new();
++            for (n, jpeg) in frames.iter().enumerate() {
++                let (index, used, offset) = driver.dequeue(&mut state);
++                assert_eq!(used, jpeg.len());
++                assert_eq!(&state.region.read(mapped[index], used), jpeg, "round {round}, frame {n}");
++                // What DQBUF tells the app is its own offset from QBUF:
++                // none after the first round. This provider never looks.
++                assert_eq!(offset, if round == 0 { offsets[index] } else { 0 });
++                held.push(index);
++            }
++            // Queued again as enqueueV4l2Frame does. The device's answer
++            // still says where the buffer is.
++            for index in held {
++                assert_eq!(driver.queue(&mut state, index, 0), offsets[index]);
++            }
++        }
++        assert!(state.events.is_empty());
++    }
++
++    /// A provider that maps each frame where DQBUF says, as Android's
++    /// external camera HAL did before it mapped buffers once (the fault
++    /// reported in slavawild/avo-mega 411ea50). The first round is right.
++    /// From the second, every frame is looked for at offset 0, and the
++    /// device finds buffer 0 there.
++    ///
++    /// This is what the device does today, written down so that a change to
++    /// CMD_MMAP has to change this test. No image of ours has such a provider.
++    #[test]
++    fn a_provider_that_maps_each_frame_where_dqbuf_says_finds_buffer_0_from_the_second_round() {
++        let mut state = state(true);
++        let (mut driver, offsets) = streaming(&mut state);
++        assert_eq!(offsets[0], 0, "a session's first buffer is where a lost offset points");
++        for round in 0..2u8 {
++            let frames: Vec<Vec<u8>> = (0..4).map(|n| numbered(round * 4 + n)).collect();
++            for jpeg in &frames {
++                state.deliver(driver.id, jpeg);
++            }
++            let mut held = Vec::new();
++            for (n, jpeg) in frames.iter().enumerate() {
++                let (index, used, offset) = driver.dequeue(&mut state);
++                let at = driver.map(&mut state, offset).expect("offset 0 is a buffer's too");
++                let read = state.region.read(at, used);
++                if round == 0 {
++                    assert_eq!((at, &read), (offsets[index], jpeg), "frame {n}");
++                } else {
++                    assert_eq!(at, offsets[0], "frame {n}");
++                    assert_eq!(&read == jpeg, index == 0, "only the frame in buffer 0 is its own: frame {n}");
++                }
++                held.push(index);
++            }
++            for index in held {
++                driver.queue(&mut state, index, 0);
++            }
++        }
++    }
++
+     #[test]
+     fn one_session_streams_at_a_time_and_buffers_do_not_overlap() {
+         let mut state = state(true);
+@@ -1168,8 +1312,9 @@ mod tests {
+         // left, or in the first once the HAL queues it again).
+         hub.push(camera::FRONT, camera::Frame { width: 1280, height: 720, jpeg: Arc::new(b"other size".to_vec()) });
+         hub.push(camera::FRONT, camera::Frame { width: 640, height: 480, jpeg: Arc::new(b"\xff\xd8mac".to_vec()) });
+-        let first = ioctl(&mut device, &mut call, VIDIOC_QUERYBUF, &sized(&[0, BUF_TYPE_VIDEO_CAPTURE], BUFFER_SIZE));
+-        ioctl(&mut device, &mut call, VIDIOC_QBUF, &first);
++        // Queued again as the provider does: its index and nothing else.
++        let again = sized(&[0, BUF_TYPE_VIDEO_CAPTURE, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, MEMORY_MMAP], BUFFER_SIZE);
++        ioctl(&mut device, &mut call, VIDIOC_QBUF, &again);
+         let mac = loop {
+             let found = (0..16).map(event).find(|e| get(e, 0) == EVT_DQBUF && get(e, 16) == 5);
+             if let Some(found) = found {

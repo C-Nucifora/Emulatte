@@ -1540,10 +1540,6 @@ final class RuntimeManager: NSObject, ObservableObject {
       {
         frameNames.insert(layout.sharedMemoryName)
       }
-    case .other(let line) where line.hasPrefix("audio playback "):
-      if let pid = plan?.process?.processIdentifier, line.hasSuffix(" shm:/avo.\(pid).audio") {
-        frameNames.insert("/avo.\(pid).audio")
-      }
     case .camera(let facing, let format):
       camera.streaming(facing, format: format)
     case .paused where record != nil: applyPause(true)
@@ -1932,6 +1928,9 @@ final class RuntimeManager: NSObject, ObservableObject {
     if let process = plan?.process, !process.isRunning {
       for name in frameNames { _ = shm_unlink(name) }
       if let runtime { ManagedFrameNames.remove(in: runtime, pid: process.processIdentifier) }
+      // An engine from before `private-sound` kept what Android played under
+      // this name and never told a newer app. One that was killed left it.
+      _ = shm_unlink("/avo.\(process.processIdentifier).audio")
     }
     frameNames.removeAll()
     // One for the target of a switch still waits for that Android.

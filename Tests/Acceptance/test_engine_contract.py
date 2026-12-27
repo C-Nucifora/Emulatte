@@ -343,6 +343,17 @@ class SwiftSourceTests(unittest.TestCase):
             names.add("milestone")
         self.assertIn('case .other("identity replaced") where gates.instanceIdentity:', manager)
         self.assertEqual(names, self.expected("events") | {"identity"})
+        # An older engine's `audio playback` line is one more unknown event:
+        # it falls through to `default: break`, which does and logs nothing.
+        self.assertNotIn("audio", names)
+        self.assertNotIn("audio playback", "\n".join(self.files.values()))
+        receive = manager.split("private func receive(_ event: EngineEvent)")[1].split("\n  }\n")[0]
+        self.assertTrue(receive.rstrip().endswith("default: break\n    }"), receive[-80:])
+        # So no event names that engine's sound memory. The app removes the name when an
+        # engine of its own has ended, beside the frame names, whatever the engine said.
+        finish = manager.split("private func finish() {")[1].split("\n  }\n")[0]
+        ended = finish.split("if let process = plan?.process, !process.isRunning {")[1].split("\n    }\n")[0]
+        self.assertIn('_ = shm_unlink("/avo.\\(process.processIdentifier).audio")', ended)
 
     def test_exit_codes_and_words(self):
         boot = self.files["BootFailure"]

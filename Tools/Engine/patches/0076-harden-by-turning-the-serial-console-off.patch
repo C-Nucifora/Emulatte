@@ -11,7 +11,7 @@ the guest service as the only shutdown path.
  1 file changed, 11 insertions(+), 119 deletions(-)
 
 diff --git a/engine/hvf/vmm/src/cuttlefish.rs b/engine/hvf/vmm/src/cuttlefish.rs
-index 545178b304ff35dd9a5f7b7d9a52fc66016f8d53..79abcb064c1b410cc3556f5a9eb801c02f1a49c9 100644
+index 8e6d130998fa364b92c3d5a93bf544544b7f66ab..68d7075720362bcdf027fb0a517484f56e8ab862 100644
 --- a/engine/hvf/vmm/src/cuttlefish.rs
 +++ b/engine/hvf/vmm/src/cuttlefish.rs
 @@ -18,7 +18,7 @@ use crate::net::Network;
@@ -188,7 +188,7 @@ index 545178b304ff35dd9a5f7b7d9a52fc66016f8d53..79abcb064c1b410cc3556f5a9eb801c0
              5 => {
                  if let Some(bluetooth) = bluetooth { bluetooth.connect(console.input()) }
              }
-@@ -1118,6 +1042,7 @@ fn boot(options: &Options, instance: &Instance, misc: &fs::File, renderer: Optio
+@@ -1114,6 +1038,7 @@ fn boot(options: &Options, instance: &Instance, misc: &fs::File, renderer: Optio
  #[cfg(test)]
  mod shutdown_tests {
      use super::*;
@@ -196,7 +196,7 @@ index 545178b304ff35dd9a5f7b7d9a52fc66016f8d53..79abcb064c1b410cc3556f5a9eb801c0
      use std::io::{BufRead, BufReader};
      use std::sync::mpsc;
  
-@@ -1247,39 +1172,6 @@ mod recovery_request_tests {
+@@ -1243,39 +1168,6 @@ mod recovery_request_tests {
      }
  }
  
@@ -236,7 +236,7 @@ index 545178b304ff35dd9a5f7b7d9a52fc66016f8d53..79abcb064c1b410cc3556f5a9eb801c0
  #[cfg(test)]
  mod exit_tests {
      use super::*;
-@@ -1322,7 +1214,7 @@ mod exit_tests {
+@@ -1318,7 +1210,7 @@ mod exit_tests {
              keep_new_files_private();
              let folder = Path::new(folder);
              drop(CappedLog::create(Arc::new(Folder::open(folder).unwrap()), "kernel.log", LOG_LIMIT).unwrap());

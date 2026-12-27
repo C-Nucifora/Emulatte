@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Sun, 27 Dec 2026 00:32:29 +0000
+Subject: [PATCH] correct two comments about the removed sound ring
+
+---
+ engine/hvf/vmm/src/cuttlefish.rs   | 6 +++---
+ engine/hvf/vmm/src/virtio/sound.rs | 3 +--
+ 2 files changed, 4 insertions(+), 5 deletions(-)
+
+diff --git a/engine/hvf/vmm/src/cuttlefish.rs b/engine/hvf/vmm/src/cuttlefish.rs
+index 314d84914f161b4aeacaae262ca51a96dbd1d762..d6fefe12032431ed4c7ba1b90f9aee77b2d969dc 100644
+--- a/engine/hvf/vmm/src/cuttlefish.rs
++++ b/engine/hvf/vmm/src/cuttlefish.rs
+@@ -755,9 +755,9 @@ static GPU_LOADED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
+ static BLUETOOTH: Mutex<Option<Arc<Bluetooth>>> = Mutex::new(None);
+ 
+ /// Ends the process (with `_exit` once gfxstream is loaded). The shared
+-/// memory names it still has go (the audio ring is never dropped, `exit`
+-/// skips the frames' destructors): with the daemon gone, nobody else would
+-/// remove them before the Mac restarts.
++/// memory names it still has go (`exit` skips the frames' destructors):
++/// with the daemon gone, nobody else would remove them before the Mac
++/// restarts.
+ pub fn exit(code: i32) -> ! {
+     // A start that ends before Android runs leaves the instance as it found
+     // it. `INSTANCE` is never dropped, and neither way out below runs what a
+diff --git a/engine/hvf/vmm/src/virtio/sound.rs b/engine/hvf/vmm/src/virtio/sound.rs
+index 0a725fe26ec542895dd521831e7b8b5b0dec375a..d26af5f3edd28ff15edd0b5d738af2ad8dc87575 100644
+--- a/engine/hvf/vmm/src/virtio/sound.rs
++++ b/engine/hvf/vmm/src/virtio/sound.rs
+@@ -1630,8 +1630,7 @@ unsafe extern "C" {
+ const QUEUE_VOLUME: u32 = 1;
+ 
+ /// `AVO_VMM_MUTE=1` (tests on a Mac someone uses): the Mac plays nothing
+-/// (recordings still get the sound) and its microphone stays closed (Android
+-/// records silence).
++/// and its microphone stays closed (Android records silence).
+ fn muted() -> bool {
+     std::env::var_os("AVO_VMM_MUTE").is_some_and(|value| value == "1")
+ }

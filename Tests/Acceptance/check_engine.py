@@ -26,8 +26,8 @@ def sources(revision):
         name = path[len(root):]
         if name in ("main.rs", "control.rs", "features.rs", "cuttlefish.rs", "instance.rs",
                     "avb.rs", "stats.rs", "milestones.rs", "frames.rs", "camera.rs", "modem.rs", "sensors.rs",
-                    "gnss.rs", "link.rs", "virtio/gpu/render.rs",
-                    "virtio/gpu/surfaces.rs", "virtio/sound/tap.rs"):
+                    "gnss.rs", "link.rs", "virtio/gpu.rs", "virtio/gpu/render.rs",
+                    "virtio/gpu/surfaces.rs", "virtio/sound.rs", "virtio/sound/tap.rs"):
             source = git("show", f"{revision}:{path}")
             result[name] = without_comments(source.split("mod tests {")[0])
     return result
@@ -43,7 +43,8 @@ def parser_flags(body):
 class EngineTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.builds = {"avo-vmm": sources("release"), "avo-vmm-dev": sources("developer")}
+        cls.revisions = {"avo-vmm": "release", "avo-vmm-dev": "developer"}
+        cls.builds = {binary: sources(revision) for binary, revision in cls.revisions.items()}
         cls.stages = ENGINES[:ENGINES.index(ENGINE) + 1]
 
     def entries(self, group):
@@ -135,6 +136,52 @@ class EngineTests(unittest.TestCase):
                     self.assertIn(f'["{word}"] => {str(word == "on").lower()}', control)
                 self.assertIn('words == ["output-level"] => format!("ok {}\\n", controls.output.line())', control)
                 self.assertIn('sound.set_output(options.output.clone())', files["cuttlefish.rs"])
+
+    def test_sound_stays_out_of_shared_memory(self):
+        if "locked" not in self.stages:
+            self.skipTest("before private-sound")
+        self.assertNotIn("audio", CONTRACT["events"])
+        for binary, files in self.builds.items():
+            with self.subTest(binary=binary):
+                self.assertNotIn("virtio/sound/tap.rs", files)
+                source = "\n".join(files.values())
+                self.assertNotIn("audio playback", source)
+                self.assertNotIn("originals", files["virtio/sound.rs"])
+                # Frame layouts are the only names the engine makes there, and the only
+                # memory. cuttlefish.rs makes some in a test of how the process ends.
+                for call, where in (("shm::name(", ["frames.rs"]), ("shm::create(", ["cuttlefish.rs", "frames.rs"])):
+                    found = git("grep", "-n", "-F", call, self.revisions[binary], "--", "engine/hvf/vmm/src")
+                    self.assertEqual([line.split(":")[1] for line in found.splitlines()],
+                                     ["engine/hvf/vmm/src/" + name for name in where], call)
+                before = git("show", f"{self.revisions[binary]}:engine/hvf/vmm/src/cuttlefish.rs").split("crate::shm::create(")
+                self.assertEqual(len(before), 2)
+                self.assertRegex(before[0], r"(?s)\n#\[cfg\(test\)\]\nmod \w+ \{(?:(?!\nmod ).)*\Z")
+                self.assertNotIn("tap::", git("show", f"{self.revisions[binary]}:engine/hvf/vmm/src/cuttlefish.rs"))
+
+    def test_unread_frames_go_on_every_path(self):
+        if "locked" not in self.stages:
+            self.skipTest("before private-sound")
+        for binary, files in self.builds.items():
+            with self.subTest(binary=binary):
+                device, render, frames = files["virtio/gpu.rs"], files["virtio/gpu/render.rs"], files["frames.rs"]
+                # One length of a round for both modes.
+                self.assertIn("const SWEEP_EVERY: Duration = Duration::from_secs(1);", device)
+                self.assertNotIn("const SWEEP_EVERY", render)
+                self.assertIn("if now.duration_since(self.swept) >= super::SWEEP_EVERY {", render)
+                # Software mode gets its rounds from a thread of the device, and the engine
+                # makes that device and no other without a renderer.
+                software = device.split("pub fn software(")[1].split("\n    }\n")[0]
+                self.assertIn('.spawn(move || sweep(&state, || next_round(&gone, SWEEP_EVERY)))', software)
+                self.assertIn("None => Gpu::software(&[options.display], Box::new(frames)),", files["cuttlefish.rs"])
+                self.assertNotIn("Gpu::new(", files["cuttlefish.rs"])
+                # The render thread's reader is told what went, and asks before it makes memory.
+                housekeeping = render.split("fn housekeeping(&mut self) {")[1].split("\n    }\n")[0]
+                self.assertIn("let gone = attach.state.lock().unwrap().sink.release_unwatched();", housekeeping)
+                self.assertIn("reader.cancel(scanout)", housekeeping)
+                self.assertIn("reserve_frame(scanout, read.width, read.height, read.format, read.unread)", render)
+                self.assertIn("unread: !wanted,", render)
+                reserve = frames.split("fn reserve_frame(")[1].split("\n    }\n")[0]
+                self.assertLess(reserve.index("if !unread && !self.is_read(scanout) {"), reserve.index("self.ensure_surface("))
 
     def test_event_formats(self):
         for binary, files in self.builds.items():
