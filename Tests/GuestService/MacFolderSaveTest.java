@@ -11,8 +11,10 @@ import android.system.OsConstants;
 
 import java.io.FileNotFoundException;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
@@ -101,7 +103,7 @@ final class MacFolderSaveTest {
                 PROVIDER.saveWaitMillis = LONG;
                 ProxyFileDescriptorCallback file = opened("wt");
                 write(file, 0, "saved text");
-                CompletableFuture<Integer> again = reopen(mode);
+                CompletableFuture<Integer> again = reopen("file", mode, null);
                 mac.awaitBusy();
                 file.onRelease();
                 again.get(30, TimeUnit.SECONDS);
@@ -116,7 +118,7 @@ final class MacFolderSaveTest {
             ProxyFileDescriptorCallback file = opened("wt");
             write(file, 0, "half of");
             fails(OsConstants.EIO, () -> write(file, 1 << 20, "x"));
-            CompletableFuture<Integer> again = reopen("rw");
+            CompletableFuture<Integer> again = reopen("file", "rw", null);
             mac.awaitBusy();
             file.onRelease();
             again.get(30, TimeUnit.SECONDS);
@@ -140,30 +142,79 @@ final class MacFolderSaveTest {
         test("another app does not wait", mac -> {
             PROVIDER.saveWaitMillis = LONG;
             ProxyFileDescriptorCallback file = opened("wt");
-            Binder.uid = 1;
-            CompletableFuture<Integer> other = reopen("rw");
+            Binder.uid.set(1);
+            CompletableFuture<Integer> other = reopen("file", "rw", null);
             mac.awaitBusy();
             // An open that waited would now succeed.
             file.onRelease();
             busy(other);
         });
-        test("waiting opens leave threads for other calls", mac -> {
-            check(PROVIDER.saveWaits.availablePermits() == GuestLimits.FOLDER_SAVE_WAITS,
-                    "every wait so far has ended");
+        test("an app that keeps its save open waits only once", mac -> {
+            PROVIDER.saveWaitMillis = 50;
+            ProxyFileDescriptorCallback file = opened("wt");
+            ProxyFileDescriptorCallback other = opened("other", "wt");
+            refused("rw");
+            // Another wait would now outlast the test.
             PROVIDER.saveWaitMillis = LONG;
-            PROVIDER.saveWaits.acquire(GuestLimits.FOLDER_SAVE_WAITS);
+            busy(reopen("file", "rw", null));
+            busy(reopen("other", "wt", null));
+            other.onRelease();
+            file.onRelease();
+            // The next save is a new one.
+            ProxyFileDescriptorCallback next = opened("wt");
+            Waiting again = waiting("file", "rw");
+            next.onRelease();
+            again.open().get(30, TimeUnit.SECONDS);
+            STORAGE.files.get(STORAGE.files.size() - 1).onRelease();
+        });
+        test("a cancelled open stops waiting at once", mac -> {
+            PROVIDER.saveWaitMillis = LONG;
+            ProxyFileDescriptorCallback file = opened("wt");
+            Waiting first = waiting("file", "rw");
+            first.signal().cancel();
             try {
-                ProxyFileDescriptorCallback file = opened("wt");
-                busy(reopen("rw"));
-                file.onRelease();
-            } finally {
-                PROVIDER.saveWaits.release(GuestLimits.FOLDER_SAVE_WAITS);
+                first.open().get(30, TimeUnit.SECONDS);
+                throw new AssertionError("opened a cancelled file");
+            } catch (ExecutionException expected) {
+                check(expected.getCause() instanceof IllegalStateException, "" + expected);
             }
+            // That says nothing about the save, so the next open waits for it.
+            Waiting second = waiting("file", "rw");
+            file.onRelease();
+            second.open().get(30, TimeUnit.SECONDS);
+            STORAGE.files.get(STORAGE.files.size() - 1).onRelease();
+        });
+        test("one app's waiting opens leave room for another app", mac -> {
+            PROVIDER.saveWaitMillis = LONG;
+            ProxyFileDescriptorCallback file = opened("wt");
+            List<Waiting> own = new ArrayList<>();
+            for (int i = 0; i < GuestLimits.FOLDER_SAVE_WAITS_PER_APP; i++) {
+                own.add(waiting("file", "rw"));
+            }
+            busy(reopen("file", "rw", null));
+            Binder.uid.set(1);
+            ProxyFileDescriptorCallback other = opened("other", "wt");
+            Waiting honest = waiting("other", "rw");
+            other.onRelease();
+            honest.open().get(30, TimeUnit.SECONDS);
+            file.onRelease();
+            for (Waiting open : own) {
+                open.open().get(30, TimeUnit.SECONDS);
+            }
+            // All of these have waited. None of them still counts.
+            for (int i = 0; i < GuestLimits.FOLDER_SAVE_WAITS; i++) {
+                ProxyFileDescriptorCallback late = opened("wt");
+                Waiting again = waiting("file", "wt");
+                late.onRelease();
+                again.open().get(30, TimeUnit.SECONDS);
+                STORAGE.files.get(STORAGE.files.size() - 1).onRelease();
+            }
+            List.copyOf(STORAGE.files).forEach(ProxyFileDescriptorCallback::onRelease);
         });
         test("the end of the share ends the wait", mac -> {
             PROVIDER.saveWaitMillis = LONG;
             opened("wt");
-            CompletableFuture<Integer> again = reopen("rw");
+            CompletableFuture<Integer> again = reopen("file", "rw", null);
             mac.awaitBusy();
             mac.disconnect();
             try {
@@ -201,7 +252,7 @@ final class MacFolderSaveTest {
             test("a second writer is refused and the first save arrives: " + mode, mac -> {
                 ProxyFileDescriptorCallback first = opened("wt");
                 write(first, 0, "from the ");
-                Binder.uid = 1;
+                Binder.uid.set(1);
                 String reason = refused(mode);
                 check(reason.contains("still being saved"), reason);
                 write(first, 9, "first app");
@@ -337,11 +388,12 @@ final class MacFolderSaveTest {
     }
 
     /** Opens the file on a thread of its own, as Android does for every app. */
-    private static CompletableFuture<Integer> reopen(String mode) {
+    private static CompletableFuture<Integer> reopen(String id, String mode,
+            CancellationSignal signal) {
         CompletableFuture<Integer> result = new CompletableFuture<>();
         Thread app = new Thread(() -> {
             try {
-                PROVIDER.openDocument("file", mode, null);
+                PROVIDER.openDocument(id, mode, signal);
                 result.complete(0);
             } catch (Throwable t) {
                 result.completeExceptionally(t);
@@ -349,6 +401,18 @@ final class MacFolderSaveTest {
         });
         app.setDaemon(true);
         app.start();
+        return result;
+    }
+
+    private record Waiting(CompletableFuture<Integer> open, CancellationSignal signal) {}
+
+    /** Returns once the open waits for an earlier save. */
+    private static Waiting waiting(String id, String mode) throws Exception {
+        CancellationSignal signal = new CancellationSignal();
+        CountDownLatch waits = new CountDownLatch(1);
+        signal.onListen = waits::countDown;
+        Waiting result = new Waiting(reopen(id, mode, signal), signal);
+        check(waits.await(30, TimeUnit.SECONDS), "it does not wait");
         return result;
     }
 
@@ -368,7 +432,11 @@ final class MacFolderSaveTest {
     }
 
     private static ProxyFileDescriptorCallback opened(String mode) throws Exception {
-        PROVIDER.openDocument("file", mode, null);
+        return opened("file", mode);
+    }
+
+    private static ProxyFileDescriptorCallback opened(String id, String mode) throws Exception {
+        PROVIDER.openDocument(id, mode, null);
         return STORAGE.files.remove(STORAGE.files.size() - 1);
     }
 
@@ -426,7 +494,7 @@ final class MacFolderSaveTest {
         } finally {
             GuestApplication.locked = false;
             PROVIDER.saveWaitMillis = 0;
-            Binder.uid = 0;
+            Binder.uid.set(0);
             STORAGE.fails = false;
             STORAGE.onOpen = () -> {};
             STORAGE.files.clear();

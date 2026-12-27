@@ -22,6 +22,8 @@ final class GuestLimits {
     static final int FOLDER_SAVE_WAIT_MILLIS = 2_000;
     /** Opens that wait at once. Each holds one of the 15 threads that serve all calls from apps. */
     static final int FOLDER_SAVE_WAITS = 4;
+    /** Half of those, so one app cannot take the wait away from the others. */
+    static final int FOLDER_SAVE_WAITS_PER_APP = FOLDER_SAVE_WAITS / 2;
 
     /** UTF-16 units. macOS shows about 60 characters of a label or title. */
     static final int ALERT_LABEL = 128;

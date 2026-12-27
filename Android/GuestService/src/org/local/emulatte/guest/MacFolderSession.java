@@ -1,6 +1,7 @@
 package org.local.emulatte.guest;
 
 import android.content.Context;
+import android.os.CancellationSignal;
 import android.system.ErrnoException;
 import android.system.Os;
 import android.system.OsConstants;
@@ -15,10 +16,15 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.BooleanSupplier;
 
 /** The Mac opens the connection. Android then sends one file operation at a time. */
@@ -39,6 +45,8 @@ final class MacFolderSession {
 
     /** By document. The Mac allows one for each. The session monitor protects all but the end. */
     private final Map<String, Save> mSaves = new ConcurrentHashMap<>();
+    /** Saves that went on for longer than an open waits. Their app has not closed them. */
+    private final Set<Save> mLongSaves = new HashSet<>();
 
     // Provider callers hold the session monitor across an operation. The connection thread
     // must always be able to finish that operation, even when the Mac disconnects mid-write.
@@ -319,10 +327,54 @@ final class MacFolderSession {
         }
     }
 
-    /** Completes when this app's unfinished save of the document ends. Null if it has none. */
+    /**
+     * Completes when this app's unfinished save of the document ends. Null if it has none that is
+     * worth waiting for.
+     */
     synchronized CompletableFuture<Void> saveBy(int uid, String id) {
         Save save = mSaves.get(id);
-        return save == null || save.uid() != uid ? null : save.ended();
+        return save == null || save.uid() != uid || mLongSaves.contains(save) ? null : save.ended();
+    }
+
+    /**
+     * Waits for a save by this app that has just made the Mac refuse an open. Returns whether to
+     * try again. A cancelled open stops waiting at once.
+     */
+    boolean awaitSave(CompletableFuture<Void> ended, int uid, long nanos,
+            CancellationSignal signal) {
+        synchronized (this) {
+            if (!mUsage.startWait(uid)) {
+                return false;
+            }
+        }
+        CompletableFuture<Void> cancelled = new CompletableFuture<>();
+        try {
+            if (signal != null) {
+                signal.setOnCancelListener(() -> cancelled.complete(null));
+            }
+            CompletableFuture.anyOf(ended, cancelled).get(nanos, TimeUnit.NANOSECONDS);
+            return true;
+        } catch (TimeoutException e) {
+            // The app holds this file open itself, and so may its others. Its next open of any of
+            // them fails at once, or a few in a row would make Android call it unresponsive.
+            synchronized (this) {
+                mSaves.values().stream().filter(save -> save.uid() == uid)
+                        .forEach(mLongSaves::add);
+            }
+            return false;
+        } catch (ExecutionException e) {
+            return false;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        } finally {
+            if (signal != null) {
+                signal.setOnCancelListener(null);
+            }
+            synchronized (this) {
+                mUsage.endWait(uid);
+            }
+        }
     }
 
     /** Whether closing this handle would put new contents in the original's place. */
@@ -334,6 +386,7 @@ final class MacFolderSession {
         mSaves.values().removeIf(save -> {
             boolean ends = save.handle().equals(handle);
             if (ends) {
+                mLongSaves.remove(save);
                 save.ended().complete(null);
             }
             return ends;

@@ -30,10 +30,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Exposes only the folder shared by the current Mac session. */
@@ -53,7 +50,6 @@ public final class MacFolderProvider extends DocumentsProvider {
         Document.COLUMN_FLAGS, Document.COLUMN_SIZE, Document.COLUMN_LAST_MODIFIED
     };
 
-    final Semaphore saveWaits = new Semaphore(GuestLimits.FOLDER_SAVE_WAITS);
     /** Tests change this. */
     volatile long saveWaitMillis = GuestLimits.FOLDER_SAVE_WAIT_MILLIS;
 
@@ -265,7 +261,12 @@ public final class MacFolderProvider extends DocumentsProvider {
             }
             long start = System.nanoTime();
             // A new proxy asks for the size again, which the end of the save can change.
-            if (left <= 0 || !file.awaitOwnSave(left)) {
+            boolean again = left > 0 && file.mOwnSave != null
+                    && session.awaitSave(file.mOwnSave, uid, left, signal);
+            if (signal != null) {
+                signal.throwIfCanceled();
+            }
+            if (!again) {
                 throw new FileNotFoundException(BUSY);
             }
             left -= System.nanoTime() - start;
@@ -290,7 +291,7 @@ public final class MacFolderProvider extends DocumentsProvider {
          * No later write or sync goes through, and the release does not save them.
          */
         private volatile boolean mFailed;
-        /** The caller's own save, if that is why the Mac refused this open. */
+        /** The caller's own save, if that is why the Mac refused this open. It may still end. */
         private CompletableFuture<Void> mOwnSave;
 
         MacFile(MacFolderSession session, String document, String mode, int access,
@@ -351,27 +352,6 @@ public final class MacFolderProvider extends DocumentsProvider {
                         onRelease();
                     }
                 }
-            }
-        }
-
-        /**
-         * After a busy open. The release that ends the caller's own save can still be on its way.
-         * Returns whether that save has ended.
-         */
-        boolean awaitOwnSave(long nanos) {
-            if (mOwnSave == null || !saveWaits.tryAcquire()) {
-                return false;
-            }
-            try {
-                mOwnSave.get(nanos, TimeUnit.NANOSECONDS);
-                return true;
-            } catch (TimeoutException | ExecutionException e) {
-                return false;
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return false;
-            } finally {
-                saveWaits.release();
             }
         }
 

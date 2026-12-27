@@ -158,6 +158,7 @@ final class FakeMac {
     /** Shares a folder with {@code document} in it and returns once Android has it. */
     FakeMac(Context context, String document) throws Exception {
         mFiles.put("file", document.getBytes(StandardCharsets.UTF_8));
+        mFiles.put("other", document.getBytes(StandardCharsets.UTF_8));
         Pipe replies = new Pipe();
         Pipe requests = new Pipe();
         Input input = new Input(replies);
