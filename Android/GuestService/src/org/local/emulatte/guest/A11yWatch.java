@@ -396,7 +396,16 @@ final class A11yWatch {
     }
 
     /** One published focus, with no text, framework objects or chain of predecessors. */
-    private record Field(int id, A11yNode.Mark mark, String role, Object input) {}
+    private record Field(int id, A11yNode.Mark mark, int realWindow, int connection,
+            String role, Object input) {
+        // A changed link can renumber the same field. Masking marks alone survive
+        // changes to the embedded window or accessibility connection.
+        boolean sameEditor(Field other) {
+            return other != null && input == other.input && connection == other.connection
+                    && realWindow == other.realWindow && mark.equals(other.mark)
+                    && role.equals(other.role);
+        }
+    }
 
     private record Reply(A11yJson.Body body, byte[] digest, A11yRead read,
             A11yAnnouncements.Update announcements, Map<Integer, A11yActions.Target> nodes,
@@ -490,10 +499,10 @@ final class A11yWatch {
         }
         Object input = read.input();
         A11yTree.Item focus = input == null ? null : focused(complete);
-        Field field = focus == null ? null : new Field(focus.id, focus.node.mark, focus.role, input);
+        Field field = focus == null ? null : new Field(focus.id, focus.node.mark,
+                focus.node.key.realWindow(), focus.target.connection(), focus.role, input);
         int previous = field != null && mField != null && mField.id() == focus.replacedLink
-                && mField.input() == input && mField.mark().equals(field.mark())
-                && mField.role().equals(field.role()) ? mField.id() : 0;
+                && mField.sameEditor(field) ? mField.id() : 0;
         A11yJson.Encoded encoded = A11yJson.encode(complete, mReplyBytes, room, previous);
         if (room.retry()) {
             return null;
@@ -583,12 +592,13 @@ final class A11yWatch {
                 return false;
             }
             mIds.publish(display, mNodes);
-            Object input = reply.read().input();
-            if (mObserved != null && mObserved.input() == input
-                    && (reply.field() == null || !mObserved.mark().equals(reply.field().mark()))) {
-                mLostFocus = input;
+            Field observed = reply.read().input() == null ? null : reply.field();
+            if (mObserved != null && !mObserved.sameEditor(observed)) {
+                // A window moving off this display discards the new read's input.
+                // The previous input can still get a late keyboard confirmation.
+                mLostFocus = mObserved.input();
             }
-            mObserved = input == null ? null : reply.field();
+            mObserved = observed;
             // An identical reread may disqualify an old field, but cannot establish
             // a new editor behind bytes the Mac received for a different one.
             if (reply.body() != null) {

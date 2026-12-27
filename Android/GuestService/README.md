@@ -1157,7 +1157,10 @@ The first confirmed Mac text commit on an ordinary input connection can also
 move a read forward. The keyboard must dispatch the edit successfully and
 the editor must then accept a request to keep reporting the caret position.
 The guest checks that the same editor, display, watch and grant still apply
-before claiming the turn. If the editor goes away while the read waits,
+before claiming the turn. A new field role, embedded window or accessibility
+connection ends the old editor’s claim. Moving its window to another display
+also ends the claim, even if the keyboard still reports the old connection.
+If the editor goes away while the read waits,
 the guest wakes the queue and drops the edit. A click from the current
 watch or an ordinary read already due keeps its place. If only the edit
 cut short a slow screen's rest, other work waits until that rest ends.

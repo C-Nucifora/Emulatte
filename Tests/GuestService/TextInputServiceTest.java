@@ -23,9 +23,10 @@ import java.util.concurrent.TimeUnit;
 final class TextInputServiceTest {
     private enum Change {
         NONE, DISPLAY, MOVED, CLOSED, NO_CARET, REFUSED, PASSWORD, CONNECTION, RESTART,
-        FINISH, UNBIND, DETACH, REMOVE, TWO_FIELDS;
+        FINISH, UNBIND, DETACH, REMOVE, TWO_FIELDS, EMBEDDED, WINDOW_MOVED;
 
         boolean endsInput() { return this == FINISH || this == UNBIND; }
+        boolean rereadsFocus() { return this == TWO_FIELDS || this == EMBEDDED || this == WINDOW_MOVED; }
     }
 
     private static final class Editor implements InputConnection {
@@ -90,7 +91,7 @@ final class TextInputServiceTest {
         Looper.drain();
     }
 
-    private boolean poll(Change change) throws Exception {
+    private boolean poll(Change change, AccessibilityNodeInfo form, AccessibilityNodeInfo name) throws Exception {
         if (++polls == 1) return false; // Observe one focused field first.
         A11ySchedule schedule = bridge.watches.iterator().next().schedule;
         if (polls == 2) {
@@ -119,12 +120,14 @@ final class TextInputServiceTest {
                     Looper.take().run();
                 }
                 case REMOVE -> ime.displays.listener.onDisplayRemoved(7);
-                case TWO_FIELDS -> {
-                    city.focused = true;
-                    schedule.request(SystemClock.asleep = A11ySchedule.INTERVAL_MS);
-                    return false;
-                }
+                case TWO_FIELDS -> city.focused = true;
+                case EMBEDDED -> name.window = 44;
+                case WINDOW_MOVED -> bridge.windows.put(7, List.of(new AccessibilityWindowInfo(42, 8, form)));
                 case NONE, DISPLAY, CLOSED, NO_CARET, REFUSED, PASSWORD -> {}
+            }
+            if (change.rereadsFocus()) {
+                schedule.request(SystemClock.asleep = A11ySchedule.INTERVAL_MS);
+                return false;
             }
         }
         confirm();
@@ -157,6 +160,10 @@ final class TextInputServiceTest {
         boolean password = change == Change.PASSWORD;
         AccessibilityNodeInfo name = new AccessibilityNodeInfo(42, password ? 83 : 81, "Name");
         name.focused = name.editable = city.editable = true;
+        if (change == Change.EMBEDDED) {
+            name.parent = form.id;
+            name.window = 43;
+        }
         form.children.addAll(List.of(name, city));
         bridge.windows.put(7, List.of(new AccessibilityWindowInfo(42, 7, form)));
         GuestAccess window = GuestAccess.read(GuestAccess.WINDOW_PORT,
@@ -183,7 +190,7 @@ final class TextInputServiceTest {
                 Looper.drain();
                 A11ySession.stop = () -> {
                     try {
-                        return poll(change);
+                        return poll(change, form, name);
                     } catch (Exception e) {
                         throw new AssertionError(change.name(), e);
                     }
@@ -191,7 +198,7 @@ final class TextInputServiceTest {
                 ByteArrayOutputStream frames = new ByteArrayOutputStream();
                 A11yWatch.stream(bridge, new Displays(bridge),
                         new JSONObject(Map.of("display", 7, "grant", "test")), null, frames);
-                check(polls == (change == Change.TWO_FIELDS ? 3 : 2));
+                check(polls == (change.rereadsFocus() ? 3 : 2));
                 String wire = frames.toString(StandardCharsets.UTF_8);
                 check(wire.contains("snapshot") && wire.contains("Name") == !password);
                 check(wire.contains("\"password\":true") == password);

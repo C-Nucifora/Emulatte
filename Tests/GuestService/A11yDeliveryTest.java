@@ -293,6 +293,7 @@ final class A11yDeliveryTest {
         A11yEditor.start(7, 1).connected(7);
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         int[] previous = {0};
+        A11yWatch.Commit[] edit = new A11yWatch.Commit[1];
         A11ySession.stop = () -> {
             if (++turns == 1) {
                 return false;
@@ -302,8 +303,17 @@ final class A11yDeliveryTest {
             int current = id(101);
             if (turns == 2) {
                 check(!wire.contains("previousField") && wire.contains("\"focus\":" + current));
+                edit[0] = A11yWatch.committing(A11yEditor.current(), 7);
+                check(edit[0] != null);
             } else if (turns == 5 || turns == 11) {
                 check(wire.isEmpty() && current == previous[0]);
+                if (turns == 11) {
+                    // Link changes alone never moved the keyboard to a new field.
+                    A11ySchedule schedule = bridge.watches.iterator().next().schedule;
+                    check(!schedule.actionPending());
+                    edit[0].confirmed();
+                    check(schedule.actionPending());
+                }
             } else if (turns == 8) {
                 check(current == previous[0] && wire.contains("Read Terms abx")
                         && !wire.contains("previousField"));
@@ -384,6 +394,7 @@ final class A11yDeliveryTest {
         int view = 200 + gap.ordinal();
         Field first = new Field(view);
         showField(first, gap, false);
+        A11yWatch.Commit[] edit = new A11yWatch.Commit[1];
         A11yEditor editor = A11yEditor.start(7, 1);
         if (gap != Gap.NO_INPUT) {
             editor.connected(7);
@@ -418,6 +429,12 @@ final class A11yDeliveryTest {
                     case PARTIAL -> check(wire.contains("\"truncated\":true"));
                     default -> check(wire.contains("\"event\":\"snapshot\""));
                 }
+                if (edit[0] != null) {
+                    edit[0].confirmed();
+                    if (bridge.watches.iterator().next().schedule.actionPending()) {
+                        throw new AssertionError("late edit acquired priority after " + gap);
+                    }
+                }
                 first.text += "ab";
                 showField(first, gap, false);
                 switch (gap) {
@@ -429,6 +446,8 @@ final class A11yDeliveryTest {
                 return false;
             }
             check(turns == 2 && wire.contains("\"focus\":" + id(view)));
+            edit[0] = A11yWatch.committing(editor, 7);
+            check((edit[0] == null) == (gap == Gap.NO_INPUT));
             Field middle = new Field(view);
             middle.text += "a";
             showField(middle, gap, true);
