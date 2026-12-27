@@ -176,6 +176,42 @@
         })
     }
 
+    /// A window asks before Android has its display. The guest answers that like an old one
+    /// that can't type. The next request comes when the display is there, or by itself.
+    @Test(arguments: [true, false])
+    func aRefusedWindowAsksAgain(whenItsDisplayArrives: Bool) async throws {
+      let isFirst = Mutex(true)
+      try await withTemporaryFolder { runtime in
+        try await withGuest(
+          in: runtime, connections: 2,
+          script: { guest in
+            try guest.expectRequest(["v": 1, "op": "text.attach", "port": 2])
+            let refuses = isFirst.withLock { isFirst in
+              defer { isFirst = false }
+              return isFirst
+            }
+            if refuses { return try guest.reply(#"{"v":1,"ok":false,"error":"unknown operation"}"#) }
+            try guest.reply(Self.ready)
+            try guest.reply(
+              #"{"v":1,"ok":true,"event":"editor","display":9,"package":"notes","#
+                + #""inputType":1,"imeOptions":6,"password":false}"#)
+            try guest.waitForClose()
+          },
+          test: { client in
+            let probe = await SessionProbe(client: client, port: 2, hasOwnConnection: true)
+            // Only one of the two can be what makes it ask.
+            await probe.wait(whenItsDisplayArrives ? .seconds(1000) : .zero)
+            await probe.start()
+            #expect(await probe.next() == .lost)
+            if whenItsDisplayArrives { await probe.start() }
+            let next = try await bounded { await probe.next() }
+            #expect(
+              next == .editor(display: 9, package: "notes", inputType: 1, imeOptions: 6, action: nil))
+            await probe.session.stop()
+          })
+      }
+    }
+
     @Test func theSessionOnlyStartsOnceTheGuestIsReady() async throws {
       try await withGuest(
         script: { guest in
@@ -461,12 +497,14 @@
     let session: TextInputSession
     private let calls = AsyncStream.makeStream(of: Call.self)
 
-    init(client: GuestClient, port: Int) {
-      session = TextInputSession(guest: client, port: port)
+    init(client: GuestClient, port: Int, hasOwnConnection: Bool = false) {
+      session = TextInputSession(
+        guest: client, port: port, hasOwnConnection: hasOwnConnection)
       session.delegate = self
     }
 
     func start() { session.start() }
+    func wait(_ delay: Duration) { session.retryDelay = delay }
     func reattach() {
       session.stop()
       session.start()
