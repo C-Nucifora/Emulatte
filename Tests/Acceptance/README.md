@@ -478,7 +478,7 @@ shape. A later resize deliberately tests a different mode.
 | `first_rgb_change_ms` | First raw RGB change. This can be Android's transition picture. |
 | `first_change_ms` | First sustained content change. Same as `frame_draw_ms`. |
 | `frame_draw_ms` | Start of sustained visible content on the requested display. |
-| `displayed_ms` | Android's own duration from an ActivityTaskManager or ActivityManager `Displayed` line for this package since the prelaunch guest time marker. |
+| `displayed_ms` | Android's own duration from an ActivityTaskManager or ActivityManager `Displayed` line in the main or system log for this package since the prelaunch guest time marker. |
 | `draw_ms` | Android's duration when available, otherwise the frame estimate. |
 
 Android knows when the activity drew. A warm launch may have no log entry.

@@ -81,7 +81,8 @@ class LaunchLog:
     def finish(self, package, timings):
         android = None
         if self.since:
-            lines = self.read("logcat", "-b", "system", "-d", "-T", self.since, "-v", "brief",
+            # Android 17 writes ActivityTaskManager's Displayed lines to main.
+            lines = self.read("logcat", "-b", "system", "-b", "main", "-d", "-T", self.since, "-v", "brief",
                               "ActivityTaskManager:I", "ActivityManager:I", "*:S")
             android = displayed_ms(lines or "", package)
         timings["displayed_ms"] = android

@@ -609,6 +609,7 @@ class RunnerTests(unittest.TestCase):
                 output += "Display #0\n    topResumedActivity=ActivityRecord{a u0 org.example.gone/.Main}"
             elif args[:3] == ["logcat", "-b", "system"]:
                 self.assertIn("1234567890.123456789", args)
+                self.assertEqual(args[3:5], ["-b", "main"])
                 output = ("I/ActivityTaskManager: Displayed org.example.live.other/.Main: +19ms\n"
                           "I/ActivityTaskManager: Displayed org.example.live/.Main for user 0: +1s82ms")
             elif args[:3] == ["logcat", "-b", "events"]:
