@@ -61,18 +61,19 @@ func button(_ root: AXUIElement, _ label: String) -> AXUIElement? {
   find(root, kAXButtonRole) { labelled($0, label) && value($0, kAXEnabledAttribute) as? Bool == true }
 }
 
-// The open panel can belong to a view service. The same label found by
-// system-wide hit testing need not have the same AX identity.
-func fileLabel(_ item: AXUIElement) -> AXUIElement? {
+// A different column can have keyboard focus. Find the file and its
+// enclosing list in the focused panel, in a single walk.
+func fileLabel(_ item: AXUIElement, in list: AXUIElement? = nil) -> (AXUIElement, AXUIElement)? {
   let role = value(item, kAXRoleAttribute) as? String ?? ""
-  if [kAXTextFieldRole, kAXStaticTextRole, kAXCellRole].contains(role),
+  if let list, [kAXTextFieldRole, kAXStaticTextRole, kAXCellRole].contains(role),
     labelled(item, path.lastPathComponent)
       || labelled(item, path.deletingPathExtension().lastPathComponent)
   {
-    return item
+    return (item, list)
   }
+  let isList = [kAXListRole, kAXOutlineRole, kAXTableRole, kAXBrowserRole].contains(role)
   for child in value(item, kAXChildrenAttribute) as? [AXUIElement] ?? [] {
-    if let label = fileLabel(child) { return label }
+    if let match = fileLabel(child, in: isList ? item : list) { return match }
   }
   return nil
 }
@@ -89,7 +90,14 @@ func frame(_ item: AXUIElement) -> CGRect {
   return CGRect(origin: origin, size: size)
 }
 
-func filePoint(_ app: AXUIElement, panel: AXUIElement, selection: String?) -> Never {
+func windowFrame(_ row: [String: Any]) -> CGRect? {
+  guard let box = row["kCGWindowBounds"] as? [String: CGFloat],
+    let x = box["X"], let y = box["Y"], let w = box["Width"], let h = box["Height"]
+  else { return nil }
+  return CGRect(x: x, y: y, width: w, height: h)
+}
+
+func filePoint(_ panel: AXUIElement, selection: String?) -> Never {
   guard reading else { stop("No file selected") }
   if args.last == "selected" {
     let count = selection.flatMap { $0.hasPrefix("count ") ? $0 : nil } ?? "no match"
@@ -100,27 +108,27 @@ func filePoint(_ app: AXUIElement, panel: AXUIElement, selection: String?) -> Ne
     (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) == [path.lastPathComponent],
     lstat(path.path, &file) == 0, file.st_mode & S_IFMT == S_IFREG
   else { stop("Expected a single test file") }
-  guard let item = value(app, kAXFocusedUIElementAttribute) else { stop("No focused item") }
-  let list = item as! AXUIElement
-  let role = value(list, kAXRoleAttribute) as? String ?? "unknown"
-  guard [kAXListRole, kAXOutlineRole, kAXTableRole, kAXBrowserRole].contains(role),
-    let label = fileLabel(list)
-  else { stop("Waiting for the file label in \(role)") }
+  guard let (label, list) = fileLabel(panel) else {
+    stop("Waiting for \(path.lastPathComponent) in the open panel")
+  }
   let bounds = frame(label)
+  let panelFrame = frame(panel)
   let point = CGPoint(x: bounds.midX.rounded(), y: bounds.midY.rounded())
-  guard bounds.contains(point), frame(list).contains(point), frame(panel).contains(point)
+  guard bounds.contains(point), frame(list).contains(point), panelFrame.contains(point)
   else { stop("File label outside the visible list") }
   guard
     let windows = CGWindowListCopyWindowInfo(
       [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]],
-    let front = windows.first(where: { row in
-      guard let box = row["kCGWindowBounds"] as? [String: CGFloat],
-        let x = box["X"], let y = box["Y"], let w = box["Width"], let h = box["Height"]
-      else { return false }
-      return CGRect(x: x, y: y, width: w, height: h).contains(point)
-    }),
-    front["kCGWindowOwnerPID"] as? pid_t == pid, front["kCGWindowName"] as? String == title
-  else { stop("The open panel does not cover the file label") }
+    let front = windows.first(where: { windowFrame($0)?.contains(point) == true }),
+    front["kCGWindowOwnerPID"] as? pid_t == pid
+  else { stop("Another process covers the file label") }
+  // WindowServer can omit titles. In that case require the exact bounds
+  // of the focused AX window whose title we already checked.
+  if let name = front["kCGWindowName"] as? String, !name.isEmpty {
+    guard name == title else { stop("Another window covers the file label") }
+  } else if windowFrame(front) != panelFrame {
+    stop("The window over the file label has different bounds")
+  }
   print(Int(point.x), Int(point.y))
   exit(0)
 }
@@ -184,6 +192,6 @@ if !selected {
     stop("Waiting for the test folder, selection \(count), \(prompt) enabled \(send)")
   }
 }
-if prompt == "Send" && !selected { filePoint(app, panel: panel, selection: selection) }
+if prompt == "Send" && !selected { filePoint(panel, selection: selection) }
 guard button(panel, prompt) != nil else { stop("Waiting for \(prompt)") }
 report("ready", panel, allowing: [prompt, "Cancel"])

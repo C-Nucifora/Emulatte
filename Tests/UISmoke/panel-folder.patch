@@ -1,6 +1,6 @@
 --- a/macOS/Player/FileTransfers.swift
 +++ b/macOS/Player/FileTransfers.swift
-@@ -235,4 +235,56 @@
+@@ -235,4 +235,57 @@
    private func present(_ panel: NSSavePanel) async -> Bool {
      guard task?.isCancelled == false else { return false }
 +    // Only the hosted walk supplies a starting folder. AppKit still makes the selection.
@@ -51,13 +51,14 @@
 +      open.delegate = selection
 +    }
 +    defer {
++      (panel as? NSOpenPanel)?.delegate = nil
 +      withExtendedLifetime(selection) {}
 +      try? FileManager.default.removeItem(at: selected)
 +    }
 +    panel.directoryURL = folder
      self.panel = panel
      defer { self.panel = nil }
-@@ -240,4 +292,9 @@
+@@ -240,4 +293,9 @@
        panel.begin { continuation.resume(returning: $0) }
        NSApp.activate()
 +    }
