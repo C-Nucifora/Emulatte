@@ -27,7 +27,7 @@ func onOwnThread<Value: Sendable>(
   endedBy sockets: Int32..., work: @escaping @Sendable () throws -> Value
 ) async throws -> Value {
   try await withTaskCancellationHandler {
-    let value = try await withCheckedThrowingContinuation { continuation in
+    let value = try await withCheckedThrowingContinuation { continuation in  // test-wait-ok Cancelling ends the call.
       Thread.detachNewThread { continuation.resume(with: Result { try work() }) }
     }
     try Task.checkCancellation()

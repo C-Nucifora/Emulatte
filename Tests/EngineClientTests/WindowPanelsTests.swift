@@ -116,7 +116,7 @@ struct WindowPanelsTests {
     /// Ignores cancellation, as a call that is stuck does.
     func findStubbornly() async throws -> Int {
       started.withLock { $0 = true }
-      return try await withCheckedThrowingContinuation { continuation in
+      return try await withCheckedThrowingContinuation { continuation in  // test-wait-ok init cancels the answer.
         answer.whenFinished { continuation.resume(with: $0) }
       }
     }
