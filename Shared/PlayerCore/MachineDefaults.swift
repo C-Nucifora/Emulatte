@@ -42,4 +42,13 @@ package enum NumberEntry: Equatable, Sendable {
     value = number
     return .accepted
   }
+
+  /// What the field shows. One that was emptied stays empty only while its number is still this
+  /// Mac's. A number that changed somewhere else is never hidden behind the placeholder.
+  package static func text(
+    emptied: Bool, unfinished: String?, value: Int, mac: Int?, format: (Int) -> String
+  ) -> String {
+    if emptied, value == mac { return "" }
+    return unfinished ?? format(value)
+  }
 }

@@ -64,6 +64,24 @@ struct MachineDefaultsTests {
     #expect(value == 60)
   }
 
+  /// Whether it was emptied, text left unfinished, the number, and what the field shows on a Mac
+  /// that would give 6.
+  @Test(arguments: [
+    (true, String?.none, 6, ""), (true, nil, 8, "8"), (false, nil, 6, "6"),
+    (false, "six", 8, "six"), (true, "six", 8, "six"),
+  ])
+  func whatTheFieldShows(emptied: Bool, unfinished: String?, value: Int, shown: String) {
+    let text = NumberEntry.text(emptied: emptied, unfinished: unfinished, value: value, mac: 6) {
+      "\($0)"
+    }
+    #expect(text == shown)
+  }
+
+  @Test func aFieldThatCannotFollowIsNeverShownEmpty() {
+    let text = NumberEntry.text(emptied: true, unfinished: nil, value: 60, mac: nil) { "\($0)" }
+    #expect(text == "60")
+  }
+
   @Test func theNoteSaysWhoseNumberItIs() {
     #expect(RuntimeLabels.origin(followsMac: true) == "Follows this Mac")
     #expect(RuntimeLabels.origin(followsMac: false) == "Set by you")
