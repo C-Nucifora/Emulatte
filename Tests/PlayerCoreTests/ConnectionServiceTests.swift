@@ -68,6 +68,15 @@
       #expect(faults.withLock { $0 } == [reason ?? .unexplained])
     }
 
+    /// For a failure that the log has already.
+    @Test func aRefusalCanBeSilent() async throws {
+      let faults = Mutex(0)
+      let service = try ConnectionService(
+        onRefusal: { _ in faults.withLock { $0 += 1 } }, onRequest: { $0.refuse(nil) })
+      await #expect(throws: EngineError.disconnected) { _ = try await connect(service.name) }
+      #expect(faults.withLock { $0 } == 0)
+    }
+
     @Test func anAnswerIsNoRefusal() async throws {
       let faults = Mutex(0)
       let service = try ConnectionService(

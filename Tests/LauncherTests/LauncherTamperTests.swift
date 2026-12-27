@@ -96,6 +96,20 @@
         }
       }
 
+      /// The manager gets the place of a launcher this way. These start without Launch
+      /// Services, which therefore can't be what names it.
+      @Test func theKernelNamesTheBundle() throws {
+        try withFolder { root in
+          let app = try make(in: root).url
+          try withProcess(app) { process in
+            let place = try #require(CodeSignature.place(of: process))
+            #expect(
+              place.resolvingSymlinksInPath().path == app.resolvingSymlinksInPath().path)
+            try #expect(accepts(process, place, root))
+          }
+        }
+      }
+
       @Test func anEditedInstanceIsNotBelieved() throws {
         try withFolder { root in
           let app = try make(in: root).url

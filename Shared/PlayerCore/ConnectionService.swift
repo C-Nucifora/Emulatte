@@ -44,11 +44,11 @@ public final class ConnectionService: Sendable {
       return true
     }
 
-    /// Does nothing after an answer.
-    public func refuse(_ reason: LinkFault) {
+    /// Does nothing after an answer. Without a reason, `onRefusal` doesn't hear of it.
+    public func refuse(_ reason: LinkFault?) {
       guard let reply = take() else { return }
       // First, so that the reason is known when the other side hears of it.
-      onRefusal(reason)
+      if let reason { onRefusal(reason) }
       mach_port_deallocate(mach_task_self_, reply)
     }
 

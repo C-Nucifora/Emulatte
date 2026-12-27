@@ -93,6 +93,27 @@ enum CodeSignature {
     return isRunning([kSecGuestAttributeAudit: token] as CFDictionary, requirement)
   }
 
+  /// Where the code of a process lies, as the kernel started it. For the program of a
+  /// bundle that is the bundle. It says nothing about whose code it is.
+  static func place(of process: audit_token_t) -> URL? {
+    place([kSecGuestAttributeAudit: withUnsafeBytes(of: process) { Data($0) }] as CFDictionary)
+  }
+
+  static func place(of process: pid_t) -> URL? {
+    place([kSecGuestAttributePid: process] as CFDictionary)
+  }
+
+  private static func place(_ attributes: CFDictionary) -> URL? {
+    var running: SecCode?
+    var stored: SecStaticCode?
+    var url: CFURL?
+    guard SecCodeCopyGuestWithAttributes(nil, attributes, [], &running) == errSecSuccess,
+      let running, SecCodeCopyStaticCode(running, [], &stored) == errSecSuccess,
+      let stored, SecCodeCopyPath(stored, [], &url) == errSecSuccess
+    else { return nil }
+    return url as URL?
+  }
+
   static func isRunning(_ process: pid_t, requirement: String) -> Bool {
     isRunning([kSecGuestAttributePid: process] as CFDictionary, requirement)
   }

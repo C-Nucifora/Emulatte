@@ -339,6 +339,12 @@ public enum AppLauncher {
     }?.owner
   }
 
+  /// Where the bundle of a process lies. Launch Services can take a moment to know a new
+  /// app, but the kernel knows what it started.
+  public static func bundle(ofProcess process: audit_token_t) -> URL? {
+    CodeSignature.place(of: process)
+  }
+
   /// The same for a process that the kernel named. This is the app it may open.
   public static func app(
     ofProcess process: audit_token_t, launcher url: URL, in directory: URL, executable: URL

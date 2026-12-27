@@ -81,12 +81,15 @@ final class LauncherHost: Sendable {
   private let own: GuestClient
   private let watch: AnswerWatch
   private let panels: WindowPanels<UUID>
-  /// Why somebody has no link. The words are fixed and name nobody.
-  private static let onFault: @Sendable (LinkFault) -> Void = { reason in
+  /// Why somebody has no link. The words are fixed and name nobody. One for all sessions, so
+  /// that a restart of Android doesn't start its count again.
+  private static let faults = FaultLog { reason, leftOut in
     Logger(subsystem: PlayerPaths.identifier, category: "launchers")
-      .notice("Refused or ended a launcher's connection: \(reason.rawValue, privacy: .public)")
+      .notice(
+        "Refused or ended a launcher's connection: \(reason.rawValue, privacy: .public). Left out before: \(leftOut)"
+      )
   }
-  private let launchers = LauncherLinks<Launcher>(onFault: LauncherHost.onFault)
+  private let launchers = LauncherLinks<Launcher>(onFault: { LauncherHost.faults.report($0) })
   private let service = Mutex<ConnectionService?>(nil)
   private let windowPort = Mutex<Bool?>(nil)
 
@@ -125,7 +128,7 @@ final class LauncherHost: Sendable {
       // switch its panel on before this returns. A second "off" does no harm.
       try? await changes.unplug(lease.display)
     }
-    let service = try ConnectionService(onRefusal: Self.onFault) { [weak self] request in
+    let service = try ConnectionService(onRefusal: { Self.faults.report($0) }) { [weak self] request in
       guard let self else { return }
       let number = launchers.next()
       // Reads whole files, so one launcher must not hold up the others.
@@ -181,8 +184,8 @@ final class LauncherHost: Sendable {
 
   private func admit(_ request: ConnectionService.Request, _ number: Int) {
     let process = request.peer.process
-    guard let bundle = NSRunningApplication(processIdentifier: process)?.bundleURL else {
-      return request.refuse(.noBundle)
+    guard let bundle = AppLauncher.bundle(ofProcess: request.peer) else {
+      return request.refuse(.noProgram)
     }
     guard let program = try? AppLauncher.program,
       let app = AppLauncher.app(
@@ -204,10 +207,11 @@ final class LauncherHost: Sendable {
       // The host may have stopped meanwhile, or the launcher may have a newer link.
       // Then nobody else would close this.
       let isOpen = service.withLock { $0 != nil }
-      if !isOpen {
+      if launcher.isOver {
+        // The end of its link has a line of its own, unless the launcher just left.
+        request.refuse(nil)
+      } else if !isOpen {
         request.refuse(.androidStopped)
-      } else if launcher.isOver {
-        request.refuse(.linkEnded)
       }
       if !request.accept(other) {
         launcher.close()
