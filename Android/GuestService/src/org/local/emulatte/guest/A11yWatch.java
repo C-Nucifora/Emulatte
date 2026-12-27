@@ -56,6 +56,12 @@ final class A11yWatch {
     /** What this watch last put in {@link A11yBridge#nodes}. */
     private Map<Integer, A11yActions.Target> mNodes;
     private Field mField;
+    // A restart can change the editor without changing the bytes published to the Mac.
+    private Field mObserved;
+    // Invalidate confirmations across a lock even if Android keeps the input connection.
+    private volatile Object mEditSession = new Object();
+    /** This watch saw the field lose focus before the keyboard closed its connection. */
+    private volatile Object mLostFocus;
 
     private A11yWatch(Context context, Displays displays, A11yBridge bridge, String grant,
             int display, FileDescriptor socket, OutputStream out, int replyBytes) {
@@ -174,6 +180,9 @@ final class A11yWatch {
                     locked = false;
                     schedule.request(SystemClock.elapsedRealtime());
                 }
+                if (mEditSession == null) {
+                    mEditSession = new Object();
+                }
                 if (mWaitingFor > 0 && A11yBudget.SHARED.canGrow(mWaitingFor)) {
                     schedule.request(SystemClock.elapsedRealtime());
                 }
@@ -184,11 +193,17 @@ final class A11yWatch {
                 }
                 mNeedsFresh |= work == A11ySchedule.Work.REREAD;
                 try (A11yBudget.Read room = A11yBudget.SHARED.new Read()) {
-                    if (!enter(room, in)) {
+                    boolean entered = enter(room, in);
+                    // A click picked up in the queue still needs its fresh read.
+                    if (work == A11ySchedule.Work.EDIT && !room.admittedAction() && !mNeedsFresh) {
+                        continue;
+                    }
+                    if (!entered) {
                         schedule.request(SystemClock.elapsedRealtime());
                         continue;
                     }
                     if (room.reread()) {
+                        mNeedsFresh = true;
                         work = A11ySchedule.Work.REREAD;
                     }
                     Reply reply = prepare(room, work, in);
@@ -221,6 +236,69 @@ final class A11yWatch {
         Wire.writeReply(mOut, A11yJson.event("disconnected"));
     }
 
+    /** Capture only identities. A late confirmation must never refresh a replacement watch. */
+    record Commit(int display, Object session, A11yEditor.Input input) {
+        void confirmed() {
+            A11yBridge bridge = A11yBridge.current();
+            if (bridge == null || input.requested) {
+                return;
+            }
+            for (A11yWatch watch : bridge.watches) {
+                if (watch.display == display && watch.mEditSession == session) {
+                    watch.committed(session, input);
+                    return;
+                }
+            }
+        }
+    }
+
+    static Commit committing(A11yEditor editor, int display) {
+        A11yEditor.Input input = editor == null ? null : editor.input(display);
+        A11yBridge bridge = A11yBridge.current();
+        if (input != null && !input.requested && bridge != null) {
+            for (A11yWatch watch : bridge.watches) {
+                Object session = watch.mEditSession;
+                if (watch.display == display && watch.acceptsCommit(session, input)) {
+                    return new Commit(display, session, input);
+                }
+            }
+        }
+        return null;
+    }
+
+    private void committed(Object session, A11yEditor.Input input) {
+        synchronized (A11yBudget.SHARED) {
+            if (input.requested || !acceptsCommit(session, input)) {
+                return;
+            }
+            input.requested = true;
+            A11yBudget.Read room = mRoom;
+            if (schedule.committed(() -> acceptsCommit(session, input))
+                    && room != null && room.canPromote()) {
+                A11yBudget.SHARED.notifyAll();
+            }
+        }
+    }
+
+    private boolean acceptsCommit(Object session, A11yEditor.Input input) {
+        return session != null && session == mEditSession && !mReplaced
+                && mBridge == A11yBridge.current() && mBridge.ids == mIds
+                && mBridge.watches.contains(this) && mDisplays.owns(display)
+                && A11ySession.holdsGrant(mGrant)
+                && mLostFocus != input && A11yEditor.current().input(display) == input;
+    }
+
+    void clicked(long now, Object owner) {
+        // A replacement still needs a fresh label. Only the watch that offered the action
+        // can claim an earlier turn for it.
+        synchronized (A11yBudget.SHARED) {
+            A11yBudget.Read room = mRoom;
+            if (schedule.clicked(now, owner == mIdentity) && room != null && room.canPromote()) {
+                A11yBudget.SHARED.notifyAll();
+            }
+        }
+    }
+
     private boolean enter(A11yBudget.Read room, FileInputStream in)
             throws InterruptedException, IOException, ErrnoException {
         mRoom = room;
@@ -229,14 +307,18 @@ final class A11yWatch {
         long need = mRetry ? Long.MAX_VALUE : mLastReadBytes;
         while (!replaced()) {
             if (room.enter(IDLE_MS, mCache, mBridge::clearCache,
-                    this::needsFresh, need)) {
-                return !replaced();
+                    this::needsFresh, need, schedule)) {
+                // The editor can disappear while waiting for memory or clearing the cache.
+                return !replaced() && (room.admittedAction()
+                        || !schedule.resting(SystemClock.elapsedRealtime()));
             }
             if (A11ySession.closed(in, 0)) {
                 throw new IOException("watch closed");
             }
             if (!canSend()) {
                 mField = null;
+                // A retry still needs fresh data, but the abandoned turn has expired.
+                schedule.takeAction();
                 return false;
             }
         }
@@ -276,12 +358,19 @@ final class A11yWatch {
     }
 
     private boolean canSend() {
-        return isCurrent() && GuestApplication.sharingAllowed(mContext);
+        boolean allowed = isCurrent() && GuestApplication.sharingAllowed(mContext);
+        if (!allowed) {
+            mEditSession = null;
+        }
+        return allowed;
     }
 
     private void forget() {
+        mEditSession = null;
+        mObserved = null;
         mField = null;
         mAnnouncements.reset();
+        schedule.takeAction();
         schedule.forgetEditor();
         mSent = null;
         synchronized (mBridge.watches) {
@@ -367,6 +456,12 @@ final class A11yWatch {
     private Reply prepare(A11yBudget.Read room, A11ySchedule.Work work, FileInputStream in)
             throws IOException, ErrnoException {
         mWaitingFor = 0;
+        // enter() checks after each wait. A cache clear can also block before the walk.
+        if (room.fresh() && !canSend()) {
+            mReadTook = 0;
+            schedule.request(SystemClock.elapsedRealtime());
+            return null;
+        }
         long started = SystemClock.uptimeMillis();
         mNextCheck = SystemClock.elapsedRealtime() + IDLE_MS;
         A11yReader reader = new A11yReader(mBridge, mIds, room, () -> cancelled(in));
@@ -478,10 +573,16 @@ final class A11yWatch {
                 return false;
             }
             mIds.publish(display, mNodes);
+            Object input = reply.read().input();
+            if (mObserved != null && mObserved.input() == input
+                    && (reply.field() == null || !mObserved.mark().equals(reply.field().mark()))) {
+                mLostFocus = input;
+            }
+            mObserved = input == null ? null : reply.field();
             // An identical reread may disqualify an old field, but cannot establish
             // a new editor behind bytes the Mac received for a different one.
             if (reply.body() != null) {
-                mField = reply.read().input() == null ? null : reply.field();
+                mField = mObserved;
             } else if (mField != null && !mField.equals(reply.field())) {
                 mField = null;
             }

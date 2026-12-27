@@ -1,6 +1,7 @@
 package org.local.emulatte.guest;
 
 import java.util.ArrayDeque;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 
 /**
@@ -82,8 +83,12 @@ final class A11yBudget {
         private long mLastHandoff;
         private long mHandoffs;
         private long mDrainChecks;
+        private long mDisplacedAt;
         private long mDemand;
         private Cache mWaitingCache;
+        private A11ySchedule mWaitingSchedule;
+        private BooleanSupplier mAction;
+        private boolean mProtected;
         private long mReserved;
         private long mSpent = WORK;
         private long mViews;
@@ -94,6 +99,7 @@ final class A11yBudget {
         private BooleanSupplier mClear;
         private long mEpoch;
         private long mCache;
+        private boolean mAdmittedAction;
         private boolean mReread;
         private boolean mFresh;
         private long mRetained;
@@ -111,7 +117,7 @@ final class A11yBudget {
             synchronized (A11yBudget.this) {
                 if (!mCancelled) {
                     mCancelled = true;
-                    mWaiting.remove(this);
+                    leaveQueue();
                     mActive.remove(this);
                     // A revoked walk needs no more prefetch. Its graph stays charged
                     // until Android returns and the owner closes this reservation.
@@ -152,6 +158,32 @@ final class A11yBudget {
                     && free + cache.mBytes >= need());
         }
 
+        private void leaveQueue() {
+            mWaiting.remove(this);
+            mWaitingSchedule = null;
+            mAction = null;
+        }
+
+        /** Only a queued read that has not claimed an action can move forward. */
+        boolean canPromote() {
+            synchronized (A11yBudget.this) {
+                return mWaitingSchedule != null && !claimed();
+            }
+        }
+
+        private boolean claimed() {
+            if (mAction != null && !mAction.getAsBoolean()) {
+                // A cache clear or a lost reservation can outlast the editor.
+                mAction = null;
+                A11yBudget.this.notifyAll();
+            }
+            return mAction != null;
+        }
+
+        private boolean interactive() {
+            return claimed() || (mWaitingSchedule != null && mWaitingSchedule.actionPending());
+        }
+
         /**
          * Stop replacing borrowers as soon as their return would let us start. A borrower
          * can itself stall in Android or a write. Only this waiter can let others pass
@@ -161,30 +193,74 @@ final class A11yBudget {
          * finish within a bounded number of our checks, one will finish before we yield
          * again, even with a replacement waiting at every release.
          */
-        private boolean turn() {
+        private void drain() {
+            mProtected = true;
+            // The click's own admission wakes us. Do not mistake it for a stall.
+            if (mDisplacedAt != 0) {
+                return;
+            }
+            if (++mDrainChecks > mHandoffs) {
+                mDrainChecks = 0;
+                mHandoffs++;
+                mLastHandoff = mOrder;
+                A11yBudget.this.notifyAll();
+            }
+        }
+
+        /** Return the ordinary winner if this read can start, otherwise null. */
+        private Read turn() {
+            Read first = null;
             for (Read waiting : mWaiting) {
-                if (waiting == this) {
-                    if (fits(false)) {
-                        return true;
+                if (!waiting.fits(false)) {
+                    if (waiting.fits(true)) {
+                        if (first == null && waiting == this) {
+                            drain();
+                        }
+                        break;
                     }
-                    if (fits(true) && ++mDrainChecks > mHandoffs) {
-                        mDrainChecks = 0;
-                        mHandoffs++;
-                        mLastHandoff = mOrder;
-                        A11yBudget.this.notifyAll();
+                    if (waiting == this) {
+                        return null;
                     }
-                    return false;
+                    continue;
                 }
-                if (waiting.fits(true)) {
-                    return false;
+                if (first == null) {
+                    first = waiting;
+                    if (first != this && !interactive()) {
+                        return null;
+                    }
+                }
+                if (waiting.interactive()) {
+                    return waiting == this ? first : null;
+                }
+                // Protection stops younger actions from passing this reader.
+                if (waiting.mProtected) {
+                    break;
                 }
             }
-            return false;
+            return first == this ? first : null;
+        }
+
+        /** Give the click one normal wait to finish. A notification cannot restart that wait. */
+        private long remainingNanos(long waitMillis) {
+            long interval = TimeUnit.MILLISECONDS.toNanos(waitMillis);
+            if (mDisplacedAt != 0 && waitMillis > 0) {
+                long left = interval - (System.nanoTime() - mDisplacedAt);
+                if (left > 0) {
+                    return left;
+                }
+                mDisplacedAt = 0;
+            }
+            return interval;
         }
 
         /** Check the queue, free space and reclaimable cache together before sleeping. */
         boolean enter(long waitMillis, Cache cache, BooleanSupplier clear, BooleanSupplier reread,
                 long last) throws InterruptedException {
+            return enter(waitMillis, cache, clear, reread, last, null);
+        }
+
+        boolean enter(long waitMillis, Cache cache, BooleanSupplier clear, BooleanSupplier reread,
+                long last, A11ySchedule schedule) throws InterruptedException {
             while (true) {
                 synchronized (A11yBudget.this) {
                     if (mCancelled) {
@@ -192,27 +268,57 @@ final class A11yBudget {
                     }
                     if (mPlace == 0) {
                         mPlace = ++mOrder;
+                        mWaitingSchedule = schedule;
                         mWaiting.addLast(this);
                     }
                     mDemand = Math.max(READ, last);
                     mWaitingCache = cache;
-                    if (!turn()) {
+                    long nanos = remainingNanos(waitMillis);
+                    Read first = turn();
+                    if (first == null) {
                         // A borrower can win the race after a clear. Android may refill the
                         // cache during the wait, so a fresh read must clear again on admission.
                         mFresh = false;
-                        if (waitMillis > 0) {
-                            A11yBudget.this.wait(waitMillis);
+                        if (nanos > 0) {
+                            TimeUnit.NANOSECONDS.timedWait(A11yBudget.this, nanos);
+                        } else {
+                            // For a nonblocking caller, one poll is one check.
+                            mDisplacedAt = 0;
                         }
                         return false;
                     }
-                    // Claim a click before clearing, never on return from the clear.
-                    // After losing a pressure-only turn, check again on readmission.
-                    if (!mFresh && !mReread) {
-                        mReread = reread.getAsBoolean();
+                    // Keep the schedule visible to turn() through the clear. Only claim a
+                    // new action before a clear, even if a settled reread lost its reservation.
+                    if (!mFresh && !claimed()) {
+                        mAction = mWaitingSchedule == null ? null : mWaitingSchedule.takeAction();
+                        if (first != this && mAction == null) {
+                            // The editor changed between choosing this turn and claiming it.
+                            A11yBudget.this.notifyAll();
+                            continue;
+                        }
+                        // Consume a click even if an edit already requires a fresh read.
+                        mReread |= reread.getAsBoolean() || mAction != null;
                     }
                     long need = need();
                     if (available() >= need && (!mReread || mFresh)) {
-                        mWaiting.remove(this);
+                        // A failed clear, cancellation or lost reservation costs nobody a turn.
+                        if (first != this) {
+                            if (!interactive()) {
+                                A11yBudget.this.notifyAll();
+                                continue;
+                            }
+                            if (mAction == null) {
+                                // Only a later action gives us priority. Claim it and clear
+                                // again before spending its turn ahead of the older reader.
+                                mFresh = false;
+                                continue;
+                            }
+                            first.mProtected = true;
+                            first.mDisplacedAt = System.nanoTime();
+                        }
+                        // turn() rechecked the claim after any cache clear.
+                        mAdmittedAction = mAction != null;
+                        leaveQueue();
                         mAdmitted = ++mOrder;
                         mActive.addLast(this);
                         mWaitingCache = null;
@@ -233,6 +339,10 @@ final class A11yBudget {
                 cache.clear(clear);
                 mFresh = true;
             }
+        }
+
+        boolean admittedAction() {
+            return mAdmittedAction;
         }
 
         /** A pressure clear alone does not count as an editor confirmation. */
@@ -428,7 +538,7 @@ final class A11yBudget {
         @Override public void close() {
             cached();
             synchronized (A11yBudget.this) {
-                mWaiting.remove(this);
+                leaveQueue();
                 mActive.remove(this);
                 mKept -= mGrowth;
                 release(mReserved);

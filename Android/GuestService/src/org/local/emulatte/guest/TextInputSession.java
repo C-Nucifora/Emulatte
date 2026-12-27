@@ -101,8 +101,13 @@ final class TextInputSession {
         return mDisplays.active();
     }
 
+    /** Recheck a lease after dispatch without another display lookup on the main thread. */
+    boolean owns(int display) {
+        return mDisplays.owns(display);
+    }
+
     boolean accepts(int display) {
-        return mDisplays.owns(display) && active();
+        return owns(display) && active();
     }
 
     /** Queues an event for the Mac. Never blocks, so the main thread can call it. */

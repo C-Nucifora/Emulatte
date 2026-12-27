@@ -57,7 +57,10 @@ public final class TextInputService extends InputMethodService {
 
     /** An operation and the session it came from. */
     private record Pending(TextInputSession session, TextInputSession.Operation operation,
-            long since) {}
+            long since, A11yWatch.Commit commit) {}
+
+    /** An inconclusive probe lets typing proceed but cannot confirm an accessibility refresh. */
+    private enum Confirmation { OPEN, CLOSED, UNKNOWN }
 
     /**
      * An editor's connection, and what the thread that waits on it knows about it. Only that
@@ -88,17 +91,19 @@ public final class TextInputService extends InputMethodService {
         }
 
         /**
-         * Returns once the app has run every call made before this one. The answer is false if
-         * the app has closed the connection. With no mode asked for, the first call answers 0
-         * whatever the text is.
+         * The first call orders earlier edits but returns zero even for a closed connection.
+         * Only a renewed caret subscription gives us a positive answer from the editor.
          */
-        boolean confirm() {
+        Confirmation confirm() {
             try {
                 connection.getCursorCapsMode(0);
-                return !mMonitors
-                        || connection.requestCursorUpdates(InputConnection.CURSOR_UPDATE_MONITOR);
+                if (!mMonitors) {
+                    return Confirmation.UNKNOWN;
+                }
+                return connection.requestCursorUpdates(InputConnection.CURSOR_UPDATE_MONITOR)
+                        ? Confirmation.OPEN : Confirmation.CLOSED;
             } catch (RuntimeException e) {
-                return true;
+                return Confirmation.UNKNOWN;
             }
         }
     }
@@ -247,7 +252,7 @@ public final class TextInputService extends InputMethodService {
             sMain.removeCallbacks(sBusy);
             sMain.postDelayed(sBusy, TextInputRules.BUSY_REPORT_MILLIS);
         }
-        sPending.addLast(new Pending(session, operation, now));
+        sPending.addLast(new Pending(session, operation, now, null));
         sOrder.add(operation.keys(), operation.skipped(), operation.settle(), now);
         pump();
     }
@@ -287,8 +292,9 @@ public final class TextInputService extends InputMethodService {
                 case APPLY -> {
                     Pending next = sPending.removeFirst();
                     next.session().taken(next.operation());
-                    apply(next.session(), next.operation());
-                    sUnconfirmed.addLast(next);
+                    A11yWatch.Commit commit = apply(next.session(), next.operation());
+                    sUnconfirmed.addLast(commit == null ? next
+                            : new Pending(next.session(), next.operation(), next.since(), commit));
                 }
                 case CONFIRM -> confirm();
                 case WAIT -> {
@@ -310,22 +316,23 @@ public final class TextInputService extends InputMethodService {
         int round = sRound;
         if (link == null) {
             // No editor to ask, and so nothing that could be out of order.
-            sMain.post(() -> confirmed(round, null, true));
+            sMain.post(() -> confirmed(round, null, Confirmation.UNKNOWN));
             return;
         }
         sConfirms.execute(() -> {
-            boolean open = link.confirm();
-            sMain.post(() -> confirmed(round, link, open));
+            Confirmation answer = link.confirm();
+            sMain.post(() -> confirmed(round, link, answer));
         });
     }
 
-    private static void confirmed(int round, EditorLink link, boolean open) {
+    private static void confirmed(int round, EditorLink link, Confirmation answer) {
         if (round != sRound) {
             return;
         }
         TextInputService service = sService;
         // An answer from a connection that has been replaced says nothing about the new one.
         boolean current = (service == null ? null : service.mLink) == link;
+        boolean open = answer != Confirmation.CLOSED;
         if (current && !open && link != null && service.mAccessibilityEditor != null) {
             // The app can close the connection before Android calls onFinishInput.
             service.mAccessibilityEditor.disconnected();
@@ -334,12 +341,27 @@ public final class TextInputService extends InputMethodService {
         for (int ran = sOrder.confirmed(open || !current, now); ran > 0; ran--) {
             Pending done = sUnconfirmed.removeFirst();
             done.session().applied(done.operation());
+            A11yWatch.Commit commit = done.commit();
+            if (commit != null && current && answer == Confirmation.OPEN
+                    && sSessions.contains(done.session()) && done.session().owns(commit.display())
+                    && service.stillEditing(link)) {
+                commit.confirmed();
+            }
         }
         if (current && link != null && sUnconfirmed.isEmpty()) {
             service.mTracker.seen(now);
         }
         // In a later message. A key that the app handed over before it answered is seen first.
         sMain.post(sPump);
+    }
+
+    private boolean stillEditing(EditorLink link) {
+        try {
+            return getCurrentInputStarted() && editorConnection() == link.connection
+                    && getDisplayId() == mEditorDisplay;
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 
     /** Lets go of everything that waits. The editor it was meant for is gone. */
@@ -360,23 +382,26 @@ public final class TextInputService extends InputMethodService {
     }
 
     /** Does nothing unless the session's display has the editor and Android is unlocked. */
-    private static void apply(TextInputSession session, TextInputSession.Operation operation) {
+    private static A11yWatch.Commit apply(TextInputSession session,
+            TextInputSession.Operation operation) {
         TextInputService service = sService;
         if (service == null || service.mPort != session.port()
                 || !session.accepts(service.mEditorDisplay)) {
-            return;
+            return null;
         }
         try {
             InputConnection connection = service.editorConnection();
             if (connection != null && GuestApplication.sharingAllowed(service)
                     && session.accepts(service.getDisplayId())) {
-                service.perform(connection, operation);
+                A11yWatch.Commit commit = service.perform(connection, operation);
                 service.mComposer = service.mTracker.composing() ? session : null;
+                return commit;
             }
         } catch (RuntimeException e) {
             // The exception can hold what the Mac typed.
             Log.w(TAG, "text input failed: " + e.getClass().getSimpleName());
         }
+        return null;
     }
 
     @Override
@@ -700,15 +725,23 @@ public final class TextInputService extends InputMethodService {
                 "size", new JSONArray().put(panel[4]).put(panel[5]));
     }
 
-    private void perform(InputConnection connection, TextInputSession.Operation operation) {
+    /** Only a successfully dispatched Mac commit can ask for a refresh on confirmation. */
+    private A11yWatch.Commit perform(InputConnection connection,
+            TextInputSession.Operation operation) {
         long now = SystemClock.uptimeMillis();
         switch (operation.kind()) {
             case COMMIT -> {
+                A11yWatch.Commit commit = A11yWatch.committing(mAccessibilityEditor, mEditorDisplay);
+                if (commit != null && (mLink == null || mLink.connection != connection
+                        || !stillEditing(mLink))) {
+                    commit = null;
+                }
                 connection.beginBatchEdit();
-                replace(connection, operation.replace(), now);
-                connection.commitText(operation.text(), 1);
+                boolean replaced = replace(connection, operation.replace(), now);
+                boolean committed = connection.commitText(operation.text(), 1);
                 mTracker.committed(operation.text().length(), now);
                 connection.endBatchEdit();
+                return replaced && committed ? commit : null;
             }
             case COMPOSE -> {
                 connection.beginBatchEdit();
@@ -735,25 +768,27 @@ public final class TextInputService extends InputMethodService {
                 mTracker.disturbed();
             }
         }
+        return null;
     }
 
     /**
      * Deletes text before the caret, but only text that the Mac typed and that is still there as
      * far as the editor has said. Otherwise it deletes nothing and tells the Mac.
      */
-    private void replace(InputConnection connection, int units, long now) {
+    private boolean replace(InputConnection connection, int units, long now) {
         if (units == 0) {
-            return;
+            return true;
         }
         // Only ordinary text can be deleted this way.
-        connection.finishComposingText();
+        boolean finished = connection.finishComposingText();
         mTracker.finished();
         if (mTracker.canDelete(units, now)) {
-            connection.deleteSurroundingText(units, 0);
+            boolean deleted = connection.deleteSurroundingText(units, 0);
             mTracker.deleted(units, now);
-        } else {
-            moved(false);
+            return finished && deleted;
         }
+        moved(false);
+        return false;
     }
 
     private void compose(InputConnection connection, TextInputSession.Operation operation,

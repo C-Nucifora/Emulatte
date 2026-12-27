@@ -74,7 +74,7 @@ final class A11yActor {
             long now = SystemClock.elapsedRealtime();
             for (A11yWatch watch : bridge.watches) {
                 if (watch.display == display) {
-                    watch.schedule.clicked(now);
+                    watch.clicked(now, shown.watch());
                 }
             }
         }

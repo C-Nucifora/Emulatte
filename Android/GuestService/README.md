@@ -1095,7 +1095,7 @@ The code logs no text, description or value from any app. It logs the class name
 | All accessibility watches | Half the service heap | Covers reads, cached views, action targets, live regions and replies waiting for the Mac. See below. |
 | Depth read | 100 | The later steps recurse to this depth. |
 | Unanswered call | 5 seconds, once per window | Android's own limit for one call to an app. The guest then stops asking for that window's views, sends what it has and tries again. |
-| Snapshot interval | 100 ms, or as long as the last read took if that is longer, up to 1 second | Counted from the end of one to the start of the next. It folds a burst of changes into one read and keeps a display to ten reads a second. A slow read earns an equal rest. Up to a second a read, no screen keeps the guest reading more than half the time. A stalled app can make one read take almost 5 seconds, and clicks, unlocking and keyboard changes must not wait as long again. Only a read that reached the Mac counts, without the time to send it. An app that did not answer, an editor or a lock that changed meanwhile and sleep earn the plain 100 ms. On a screen that takes a second to read, VoiceOver learns of a change one to three seconds after it happens. With a fixed 100 ms it was one to about two. Fast screens are unchanged. |
+| Snapshot interval | At least 100 ms from the end of one read to the start of the next | Normally the watch rests as long as the last read took, up to 1 second. This keeps animation from occupying more than half the time for reads up to a second. The watch that offered a successful click or custom action can read once after 100 ms, as can the watch for the first confirmed Mac edit on an ordinary input connection. The settled read and later edits keep the normal rest. Only a delivered read counts, excluding sleep and send time. A hung app or a rejected read earns 100 ms. |
 | Repeated keyboard changes | 1 second | If reads keep failing for this long after the first rejection, the next retry temporarily masks every field. Other controls remain usable. A slow app or socket can still delay delivery. |
 | Settling time | 500 ms | Android sends no event when an animation moves a view. Once events stop for this long, the guest reads the screen again without Android's cache. After a successful click or custom action it also reads without the cache at the next slot and again after 500 ms, even during animation. This catches delayed label changes without an event. |
 | Blocked watch write | 5 seconds | The socket timeout applies to each system write. A frame can take longer if the socket keeps accepting some bytes. A failed write ends the watch. A replacement shuts down the old socket immediately. |
@@ -1144,8 +1144,22 @@ extras and spans. Of that, 1,024 bytes plus twice the parcel size stay charged f
 Android's cache until a clear or disconnect. Repeated visits count again.
 Android [shares one cache per connection](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/accessibilityservice/AccessibilityService.java#2478).
 A click or custom action that succeeds while its window waits makes the queued
-read clear the cache on admission. It keeps its place and the later settled
-read. A click during an admitted clear, walk or write requests a new read.
+read clear the cache on admission. That read can go first if it fits. The
+window it passes gets the next turn it can use. If the click leaves too little
+room for that window, other reads give it one idle interval (one second) to
+finish. Notifications during this wait do not restart it. If the click stalls,
+smaller reads can use the remaining space. A replacement watch refreshes
+without inheriting priority. The later settled read still runs.
+
+The first confirmed Mac text commit on an ordinary input connection can also
+move a read forward. The keyboard must dispatch the edit successfully and
+the editor must then accept a request to keep reporting the caret position.
+The guest checks that the same editor, display, watch and grant still apply
+before claiming the turn. It passes the watch only the identity of the input
+connection. This request adds no settled read. Later edits, password fields,
+focus changes and animations follow the usual order.
+
+A click during an admitted clear, walk or write requests a new read.
 If a lock, editor change or lack of space prevents delivery, the next attempt
 still clears the cache. A screen whose targets cannot grow waits for a change,
 the settled read or enough space.

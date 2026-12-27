@@ -11,8 +11,13 @@ final class A11yEditor {
     private final int mDisplay;
     private final State mState;
     private boolean mMatched;
+    private volatile Input mInput;
+
     // A fresh identity for each usable input connection. Never keep the connection itself.
-    private volatile Object mInput;
+    static final class Input {
+        // Only the keyboard's main thread claims the first confirmed commit.
+        boolean requested;
+    }
 
     private A11yEditor(int display, int inputType) {
         mDisplay = display;
@@ -31,14 +36,14 @@ final class A11yEditor {
     }
 
     void connected(int display) {
-        mInput = display >= 0 && display == mDisplay && mState == State.NONE ? new Object() : null;
+        mInput = display >= 0 && display == mDisplay && mState == State.NONE ? new Input() : null;
     }
 
     void disconnected() {
         mInput = null;
     }
 
-    Object input(int display) {
+    Input input(int display) {
         return display == mDisplay && this == sCurrent ? mInput : null;
     }
 

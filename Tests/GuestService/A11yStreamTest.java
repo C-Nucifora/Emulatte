@@ -85,18 +85,32 @@ final class A11yStreamTest {
                 check(took > 1_000 || reading * 2 <= now + took);
             }
         });
-        test("schedule: a click or a request cannot skip the rest after a slow read", () -> {
+        test("schedule: requests and clicks from another watch keep the full rest", () -> {
             A11ySchedule schedule = new A11ySchedule(0);
             schedule.take(0);
             schedule.finished(1_000, 1_000);
-            schedule.clicked(1_001);
-            schedule.request(1_002);
+            schedule.request(1_001);
+            equal(2_000L, schedule.next());
+            schedule.clicked(1_002, false);
             equal(2_000L, schedule.next());
             equal(A11ySchedule.Work.REREAD, schedule.take(2_000));
             // A quick or a failed read afterwards goes back to the short wait.
             schedule.finished(2_010, 10);
             schedule.changed(2_011);
             equal(2_110L, schedule.next());
+        });
+        test("schedule: an expired edit restores the original deadline", () -> {
+            A11ySchedule schedule = new A11ySchedule(0);
+            schedule.take(0);
+            schedule.finished(700, 700);
+            schedule.changed(710);
+            boolean[] current = {true};
+            schedule.committed(() -> current[0]);
+            equal(800L, schedule.next());
+            current[0] = false;
+            equal(A11ySchedule.Work.NONE, schedule.take(800));
+            equal(1_400L, schedule.next());
+            equal(A11ySchedule.Work.REREAD, schedule.take(1_400));
         });
         test("schedule: animation cannot postpone the post click reread", () -> {
             A11ySchedule schedule = new A11ySchedule(0);

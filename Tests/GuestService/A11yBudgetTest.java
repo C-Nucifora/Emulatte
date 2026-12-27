@@ -44,6 +44,18 @@ final class A11yBudgetTest {
         lostAdmission();
         pressureClick(false);
         pressureClick(true);
+        displaced(192L << 20, Long.MAX_VALUE, false);
+        displaced(96L << 20, 34L << 20, false);
+        displaced(192L << 20, Long.MAX_VALUE, true);
+        protectedClick();
+        pressurePeers();
+        settledClick();
+        clickWake();
+        expiredCommit();
+        editDuringClear(false, false);
+        editDuringClear(true, false);
+        editDuringClear(false, true);
+        editDuringClear(true, true);
         for (Blocker blocker : Blocker.values()) {
             stalledPeer(blocker, Arrival.FIRST);
             if (blocker == Blocker.WRITER || blocker == Blocker.WALK) {
@@ -51,8 +63,9 @@ final class A11yBudgetTest {
                 stalledPeer(blocker, Arrival.LATER_WITH_DEBT);
             }
         }
-        continuousTraffic(1);
-        continuousTraffic(4);
+        continuousTraffic(1, false);
+        continuousTraffic(4, false);
+        continuousTraffic(4, true);
         cancelWait();
         retryScreen(false);
         retryScreen(true);
@@ -323,12 +336,12 @@ final class A11yBudgetTest {
                     schedule.clicked(2);
                     check(borrower.view(5_200_000));
                     return true;
-                }, schedule::takeClick, 0));
+                }, schedule::takeClick, 0, schedule));
                 check(borrower.view(100)); // Android has refilled the cache.
             }
-            check(next.enter(0, cache, () -> ++clears[0] == 2, schedule::takeClick, 0));
+            check(next.enter(0, cache, () -> ++clears[0] == 2, schedule::takeClick, 0, schedule));
             check(next.reread() && next.fresh() && clears[0] == 2);
-            check(schedule.take(2) == A11ySchedule.Work.REREAD);
+            check(schedule.actionPending() && schedule.take(2) == A11ySchedule.Work.REREAD);
         }
         check(budget.available() == total);
     }
@@ -355,22 +368,232 @@ final class A11yBudgetTest {
                         schedule.clicked(1);
                     }
                     return true;
-                }, schedule::takeClick, 0);
+                }, schedule::takeClick, 0, schedule);
                 check(admitted != lose && clears[0] == 1);
                 if (lose) {
                     schedule.clicked(1);
                 }
             }
             if (lose) {
-                check(next.enter(0, cache, () -> ++clears[0] == 2, schedule::takeClick, 0));
-                check(next.reread() && next.fresh() && clears[0] == 2);
+                check(next.enter(0, cache, () -> ++clears[0] == 2, schedule::takeClick, 0, schedule));
+                check(next.reread() && next.fresh() && clears[0] == 2 && !schedule.actionPending());
             } else {
-                check(!next.reread() && next.fresh() && clears[0] == 1);
+                check(!next.reread() && next.fresh() && clears[0] == 1 && schedule.actionPending());
                 check(schedule.take(1) == A11ySchedule.Work.REREAD);
             }
             check(schedule.next() == 501);
         }
         check(budget.available() == total);
+    }
+
+    /** The notification that admitted a click cannot give away the displaced read's turn. */
+    private static void displaced(long heap, long demand, boolean stalled) throws Exception {
+        A11yBudget budget = new A11yBudget(heap);
+        A11yBudget.Cache cache = budget.new Cache();
+        A11ySchedule one = new A11ySchedule(0);
+        A11ySchedule two = new A11ySchedule(0);
+        one.clicked(0);
+        two.clicked(0);
+        try (A11yBudget.Read large = budget.new Read();
+                A11yBudget.Read second = budget.new Read();
+                A11yBudget.Read ordinary = budget.new Read()) {
+            try (A11yBudget.Read first = budget.new Read()) {
+                try (A11yBudget.Read busy = budget.new Read()) {
+                    check(busy.enter(0, cache, () -> true, CACHED, Long.MAX_VALUE));
+                    check(!large.enter(0, cache, () -> true, CACHED, demand));
+                    check(!first.enter(0, cache, () -> true, one::takeClick, 0, one));
+                    check(!second.enter(0, cache, () -> true, two::takeClick, 0, two));
+                    check(!ordinary.enter(0));
+                }
+                check(first.enter(0, cache, () -> true, one::takeClick, 0, one));
+                check(!large.enter(0, cache, () -> true, CACHED, demand));
+                check(!second.enter(0, cache, () -> true, two::takeClick, 0, two));
+                check(!ordinary.enter(0));
+                if (stalled) {
+                    // If the click itself hangs, the next check lets healthy watches through.
+                    check(!large.enter(0, cache, () -> true, CACHED, demand));
+                    check(second.enter(0, cache, () -> true, two::takeClick, 0, two));
+                    check(ordinary.enter(0));
+                }
+            }
+            if (!stalled) {
+                check(!second.enter(0, cache, () -> true, two::takeClick, 0, two));
+                check(large.enter(0, cache, () -> true, CACHED, demand));
+            }
+        }
+        check(budget.available() == heap / 2);
+    }
+
+    /** Protection from younger clicks still lets a window use its own click. */
+    private static void protectedClick() throws Exception {
+        A11yBudget budget = new A11yBudget(4 * A11yBudget.READ);
+        A11yBudget.Cache cache = budget.new Cache();
+        A11ySchedule next = new A11ySchedule(0);
+        A11ySchedule other = new A11ySchedule(0);
+        try (A11yBudget.Read large = budget.new Read();
+                A11yBudget.Read small = budget.new Read()) {
+            try (A11yBudget.Read held = budget.new Read();
+                    A11yBudget.Read clicked = budget.new Read()) {
+                try (A11yBudget.Read busy = budget.new Read()) {
+                    check(held.enter(0) && busy.enter(0));
+                    check(!large.enter(0, cache, () -> true, CACHED, Long.MAX_VALUE));
+                    check(!small.enter(0, cache, () -> true, next::takeClick, 0, next));
+                }
+                other.clicked(1);
+                check(clicked.enter(0, cache, () -> true, other::takeClick, 0, other));
+            }
+            next.clicked(2);
+            check(!large.enter(0, cache, () -> true, CACHED, Long.MAX_VALUE));
+            check(small.enter(0, cache, () -> true, next::takeClick, 0, next));
+            check(small.fresh() && !next.actionPending());
+        }
+    }
+
+    /** A pressure clear races two clicks. The older watch must not sleep behind itself. */
+    private static void pressurePeers() throws Exception {
+        A11yBudget budget = new A11yBudget(4 * A11yBudget.READ);
+        A11yBudget.Cache cache = budget.new Cache();
+        try (A11yBudget.Read old = budget.new Read()) {
+            check(old.enter(0, cache, () -> true, CACHED, 0) && old.view(500));
+        }
+        A11ySchedule one = new A11ySchedule(0);
+        A11ySchedule two = new A11ySchedule(0);
+        check(one.take(0) == A11ySchedule.Work.READ);
+        try (A11yBudget.Read walker = budget.new Read();
+                A11yBudget.Read next = budget.new Read();
+                A11yBudget.Read other = budget.new Read()) {
+            check(walker.enter(0, cache, () -> true, CACHED, 0));
+            check(!next.enter(0, cache, () -> false, one::takeClick, 0, one));
+            check(!other.enter(0, cache, () -> false, two::takeClick, 0, two));
+            walker.cached();
+            check(next.enter(0, cache, () -> {
+                one.clicked(1);
+                two.clicked(2);
+                return true;
+            }, one::takeClick, 0, one));
+            check(next.fresh() && !next.reread() && one.actionPending());
+            check(one.take(2) == A11ySchedule.Work.REREAD);
+            next.sending(false);
+            check(other.enter(0, cache, () -> true, two::takeClick, 0, two));
+            check(other.fresh() && !two.actionPending());
+        }
+    }
+
+    /** A settled reread that lost admission can still claim a later click. */
+    private static void settledClick() throws Exception {
+        A11yBudget budget = new A11yBudget(4 * A11yBudget.READ);
+        A11yBudget.Cache cache = budget.new Cache();
+        A11ySchedule schedule = new A11ySchedule(0);
+        schedule.changed(0);
+        check(schedule.take(500) == A11ySchedule.Work.REREAD);
+        try (A11yBudget.Read large = budget.new Read();
+                A11yBudget.Read next = budget.new Read()) {
+            try (A11yBudget.Read borrower = budget.new Read()) {
+                check(borrower.enter(0, cache, () -> true, CACHED, 0));
+                check(!large.enter(0, cache, () -> true, CACHED, Long.MAX_VALUE));
+                check(!next.enter(0, cache, () -> {
+                    check(borrower.view(5_200_000));
+                    return true;
+                }, () -> true, 0, schedule));
+            }
+            schedule.clicked(501);
+            check(!large.enter(0, cache, () -> true, CACHED, Long.MAX_VALUE));
+            check(next.enter(0, cache, () -> true, schedule::takeClick, 0, schedule));
+            check(next.fresh() && next.reread() && !schedule.actionPending());
+            check(!schedule.takeClick() && schedule.next() == 1_001);
+        }
+    }
+
+    /** An editor can change while turn() is checking whether this read can pass an older one. */
+    private static void expiredCommit() throws Exception {
+        A11yBudget budget = new A11yBudget(2 * A11yBudget.READ);
+        A11yBudget.Cache cache = budget.new Cache();
+        A11ySchedule schedule = new A11ySchedule(0);
+        check(schedule.take(0) == A11ySchedule.Work.READ);
+        try (A11yBudget.Read first = budget.new Read();
+                A11yBudget.Read next = budget.new Read()) {
+            try (A11yBudget.Read held = budget.new Read()) {
+                check(held.enter(0));
+                check(!first.enter(0));
+                check(!next.enter(0, cache, () -> true, CACHED, 0, schedule));
+            }
+            // Eligible while checking the older reader and our own place. Gone at takeAction().
+            int[] checks = {0};
+            check(schedule.committed(() -> ++checks[0] <= 2));
+            check(!next.enter(0, cache, () -> false, CACHED, 0, schedule));
+            check(checks[0] == 3 && !schedule.actionPending() && !next.reread());
+            check(first.enter(0));
+        }
+        check(budget.available() == A11yBudget.READ);
+    }
+
+    /** Losing an editor must cost only the edit its turn, even after a second clear. */
+    private static void editDuringClear(boolean lose, boolean click) throws Exception {
+        A11yBudget budget = new A11yBudget(4 * A11yBudget.READ);
+        A11yBudget.Cache cache = budget.new Cache();
+        A11ySchedule schedule = new A11ySchedule(0);
+        check(schedule.take(0) == A11ySchedule.Work.READ);
+        boolean[] current = {true};
+        int[] clears = {0};
+        try (A11yBudget.Read first = budget.new Read();
+                A11yBudget.Read next = budget.new Read()) {
+            try (A11yBudget.Read held = budget.new Read()) {
+                check(held.enter(0));
+                try (A11yBudget.Read busy = budget.new Read()) {
+                    check(busy.enter(0));
+                    check(!first.enter(0));
+                    check(!next.enter(0, cache, () -> false, CACHED, 0, schedule));
+                }
+                check(schedule.committed(() -> current[0]));
+                if (click) {
+                    schedule.clicked(1);
+                }
+                boolean admitted = next.enter(0, cache, () -> {
+                    clears[0]++;
+                    current[0] = false;
+                    if (lose) {
+                        check(held.frame(22_000_000));
+                    }
+                    return true;
+                }, schedule::takeClick, 0, schedule);
+                check(admitted == (click && !lose));
+            }
+            if (lose) {
+                check(next.enter(0, cache, () -> {
+                    clears[0]++;
+                    return true;
+                }, schedule::takeClick, 0, schedule) == click);
+            }
+            check(clears[0] == (lose && click ? 2 : 1));
+            check(first.enter(0));
+            if (!click) {
+                check(next.enter(0, cache, () -> true, CACHED, 0, schedule));
+            }
+            check(!schedule.actionPending() && !schedule.takeClick());
+        }
+        check(budget.available() == 2 * A11yBudget.READ);
+    }
+
+    /** Only a queued watch that can change places needs to wake the budget on a click. */
+    private static void clickWake() throws Exception {
+        A11yBudget budget = new A11yBudget(2 * A11yBudget.READ);
+        A11yBudget.Cache cache = budget.new Cache();
+        A11ySchedule schedule = new A11ySchedule(0);
+        try (A11yBudget.Read read = budget.new Read();
+                A11yBudget.Read cancelled = budget.new Read()) {
+            try (A11yBudget.Read busy = budget.new Read()) {
+                check(busy.enter(0));
+                check(!read.enter(0, cache, () -> true, CACHED, 0, schedule));
+                check(!cancelled.enter(0, cache, () -> true, CACHED, 0, new A11ySchedule(0)));
+                cancelled.cancel();
+                check(read.canPromote() && !cancelled.canPromote());
+            }
+            check(read.enter(0, cache, () -> true, CACHED, 0, schedule));
+            check(!read.canPromote());
+            read.cached();
+            read.sending(true);
+            check(!read.canPromote());
+        }
     }
 
     private enum Blocker { WRITER, WALK, REVOKED, DISCONNECTED }
@@ -456,7 +679,7 @@ final class A11yBudgetTest {
     }
 
     /** Offer a replacement before each borrower releases its reservation. */
-    private static void continuousTraffic(int checks) throws Exception {
+    private static void continuousTraffic(int checks, boolean clicked) throws Exception {
         A11yBudget budget = new A11yBudget(192L << 20);
         A11yBudget.Cache cache = budget.new Cache();
         long total = budget.available();
@@ -469,13 +692,17 @@ final class A11yBudgetTest {
             }
             // Each borrower holds on for at most this many checks. After that many
             // handoffs the next borrower must drain before its replacement can start.
+            A11ySchedule schedule = new A11ySchedule(0);
             for (int round = 0; round <= checks; round++) {
                 A11yBudget.Read next = budget.new Read();
-                check(!next.enter(0));
+                if (clicked) {
+                    schedule.clicked(round);
+                }
+                check(!next.enter(0, cache, () -> true, schedule::takeClick, 0, schedule));
                 boolean passed = false;
                 for (int poll = 0; poll < checks && !passed; poll++) {
                     check(!large.enter(0, cache, () -> true, CACHED, Long.MAX_VALUE));
-                    passed = next.enter(0);
+                    passed = next.enter(0, cache, () -> true, schedule::takeClick, 0, schedule);
                 }
                 active.close();
                 active = next;
@@ -485,7 +712,8 @@ final class A11yBudgetTest {
             check(budget.available() == 0);
             large.cached();
             large.sending(false);
-            check(active.enter(0));
+            check(active.enter(0, cache, () -> true, schedule::takeClick, 0, schedule));
+            check(active.reread() == clicked);
         } finally {
             active.close();
         }

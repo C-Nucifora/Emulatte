@@ -19,10 +19,29 @@ final class A11yQueuedReadTest {
     private final Displays displays = new Displays(bridge);
     private final List<A11yBudget.Read> busy = new ArrayList<>();
     private final List<String> reads = new ArrayList<>();
+    private final AccessibilityNodeInfo name = new AccessibilityNodeInfo(42, 81, "Name");
+    private final ByteArrayOutputStream frames = new ByteArrayOutputStream();
+    private A11yWatch.Commit edit;
     private int polls;
 
     public static void main(String[] args) throws Exception {
-        new A11yQueuedReadTest().queuedClick();
+        new A11yQueuedReadTest().queuedAction(false);
+        new A11yQueuedReadTest().queuedAction(true);
+        new A11yQueuedReadTest().slowScreen(false);
+        new A11yQueuedReadTest().slowScreen(true);
+        new A11yQueuedReadTest().expiredEdit(false);
+        new A11yQueuedReadTest().expiredEdit(true);
+        clickDuringExpiredEdit();
+        new A11yQueuedReadTest().commitIdentity();
+        new A11yQueuedReadTest().commitAcrossLock(false);
+        new A11yQueuedReadTest().commitAcrossLock(true);
+        new A11yQueuedReadTest().lostAccessDuringClear(false);
+        new A11yQueuedReadTest().lostAccessDuringClear(true);
+        new A11yQueuedReadTest().restartedEditor(false);
+        new A11yQueuedReadTest().restartedEditor(true);
+        for (Overlap overlap : Overlap.values()) {
+            new A11yQueuedReadTest().overlap(overlap);
+        }
         for (Rejection reason : Rejection.values()) {
             new A11yQueuedReadTest().rejectedClick(reason);
         }
@@ -31,8 +50,10 @@ final class A11yQueuedReadTest {
         }
         queued(false);
         queued(true);
+        cancelledAction();
+        mixedSizes();
         animation();
-        System.out.println("pass: clicks while waiting for screen memory");
+        System.out.println("pass: clicks and confirmed commits while waiting for screen memory");
     }
 
     private static void check(boolean condition) {
@@ -56,22 +77,29 @@ final class A11yQueuedReadTest {
         }
     }
 
-    private void fillBudget() {
+    private static boolean enter(A11yBudget.Read read) {
         try {
-            while (A11yBudget.SHARED.available() >= A11yBudget.READ) {
-                A11yBudget.Read room = A11yBudget.SHARED.new Read();
-                busy.add(room);
-                check(room.enter(0));
-            }
+            return read.enter(0);
         } catch (InterruptedException e) {
             throw new AssertionError(e);
         }
     }
 
-    private void queuedClick() throws Exception {
+    private void fillBudget() {
+        while (A11yBudget.SHARED.available() >= A11yBudget.READ) {
+            A11yBudget.Read room = A11yBudget.SHARED.new Read();
+            busy.add(room);
+            check(enter(room));
+        }
+    }
+
+    private void queuedAction(boolean typing) throws Exception {
         long total = A11yBudget.SHARED.available();
+        A11yBudget.Read first = A11yBudget.SHARED.new Read();
         bridge.onServiceConnected();
         SystemClock.now = 0;
+        A11yEditor editor = A11yEditor.start(7, 1);
+        editor.connected(7);
         AccessibilityNodeInfo button = new AccessibilityNodeInfo(42, 81, "Hide") {
             @Override public String getText() {
                 String label = switch (bridge.clears) {
@@ -83,30 +111,50 @@ final class A11yQueuedReadTest {
                 return label;
             }
         };
+        button.editable = button.focused = typing;
         bridge.windows.put(7, List.of(new AccessibilityWindowInfo(42, 7, button)));
         A11ySession.stop = () -> {
             switch (++polls) {
                 case 1 -> {} // First snapshot publishes the button.
                 case 2 -> {
                     fillBudget();
+                    check(!enter(first));
                     schedule().request(SystemClock.now = 100);
                 }
                 case 3 -> {
                     // The queued watch checks its connection between admission attempts.
                     check(reads.size() == 1);
                     SystemClock.now = 200;
-                    click();
+                    if (typing) {
+                        A11yWatch.Commit commit = A11yWatch.committing(editor, 7);
+                        check(commit != null && !schedule().actionPending());
+                        commit.confirmed();
+                    } else {
+                        click();
+                    }
                     busy.forEach(A11yBudget.Read::close);
                     busy.clear();
+                    check(!enter(first)); // The older reader wakes first.
                 }
                 case 4 -> {
                     if (!reads.equals(List.of("Hide", "Opening"))) {
-                        throw new AssertionError("first available read after click: " + reads);
+                        throw new AssertionError("first available read after action: " + reads);
+                    }
+                    check(enter(first));
+                    if (typing) {
+                        check(A11yWatch.committing(editor, 7) == null);
+                        check(bridge.clears == 1 && schedule().next() == Long.MAX_VALUE);
+                        return true;
                     }
                     check(schedule().next() == 700);
                     SystemClock.now = 700;
                 }
-                default -> { return true; }
+                default -> {
+                    // A late success from a previous watch can require a fresh read only.
+                    bridge.watches.iterator().next().clicked(800, new Object());
+                    check(!schedule().actionPending() && schedule().takeClick());
+                    return true;
+                }
             }
             return false;
         };
@@ -114,13 +162,352 @@ final class A11yQueuedReadTest {
         try {
             A11yWatch.stream(bridge, displays, new JSONObject(Map.of("display", 7, "grant", "test")),
                     null, out);
-            check(reads.equals(List.of("Hide", "Opening", "Reveal")));
-            check(out.toString(StandardCharsets.UTF_8).contains("Reveal"));
+            check(reads.equals(typing ? List.of("Hide", "Opening")
+                    : List.of("Hide", "Opening", "Reveal")));
+            check(out.toString(StandardCharsets.UTF_8).contains(typing ? "Opening" : "Reveal"));
         } finally {
+            editor.finish();
+            first.close();
             busy.forEach(A11yBudget.Read::close);
             bridge.onDestroy();
         }
         check(A11yBudget.SHARED.available() == total);
+    }
+
+    /** Capture before dispatch. Multiple operations can share one later editor answer. */
+    private void commitIdentity() throws Exception {
+        long total = A11yBudget.SHARED.available();
+        bridge.onServiceConnected();
+        SystemClock.now = 0;
+        A11yEditor editor = A11yEditor.start(7, 1);
+        editor.connected(7);
+        check(A11yWatch.committing(editor, 7) == null);
+        AccessibilityNodeInfo field = new AccessibilityNodeInfo(42, 81, "Name");
+        field.focused = field.editable = true;
+        bridge.windows.put(7, List.of(new AccessibilityWindowInfo(42, 7, field)));
+        A11yWatch.Commit[] pending = new A11yWatch.Commit[1];
+        A11ySession.stop = () -> {
+            switch (++polls) {
+                case 1 -> {}
+                case 2 -> {
+                    pending[0] = A11yWatch.committing(editor, 7);
+                    check(pending[0] != null);
+                    field.focused = false;
+                    schedule().request(SystemClock.now = 100);
+                }
+                case 3 -> {
+                    pending[0].confirmed(); // The watch saw focus leave before the keyboard did.
+                    check(!schedule().actionPending());
+                    check(A11yWatch.committing(editor, 7) == null);
+                    editor.connected(7);
+                    check(A11yWatch.committing(editor, 12) == null);
+                    A11yWatch.Commit old = A11yWatch.committing(editor, 7);
+                    editor.disconnected();
+                    old.confirmed();
+                    check(!schedule().actionPending());
+                    editor.connected(7);
+                    old.confirmed();
+                    check(!schedule().actionPending());
+                    A11yWatch.Commit revoked = A11yWatch.committing(editor, 7);
+                    A11ySession.active = "new";
+                    revoked.confirmed();
+                    check(A11yWatch.committing(editor, 7) == null);
+                    A11ySession.active = "test";
+                    check(!schedule().actionPending());
+                    A11yWatch.Commit first = A11yWatch.committing(editor, 7);
+                    A11yWatch.Commit second = A11yWatch.committing(editor, 7);
+                    SystemClock.now = 200;
+                    first.confirmed();
+                    check(schedule().actionPending());
+                    bridge.onClear = second::confirmed;
+                }
+                case 4 -> {
+                    check(bridge.clears == 1 && schedule().next() == Long.MAX_VALUE);
+                    check(!schedule().actionPending());
+                    A11yEditor next = A11yEditor.start(7, 1);
+                    next.connected(7);
+                    A11yWatch.committing(next, 7).confirmed();
+                    check(schedule().actionPending());
+                    next.disconnected(); // Focus lost while queued.
+                    check(!schedule().actionPending() && schedule().next() == Long.MAX_VALUE);
+                    next.connected(7);
+                    A11yWatch.committing(next, 7).confirmed();
+                    SystemClock.now = 300;
+                    schedule().clicked(300); // Both requests share one clear.
+                }
+                default -> {
+                    check(polls == 5 && bridge.clears == 2 && schedule().next() == 800);
+                    check(!schedule().actionPending());
+                    A11yEditor password = A11yEditor.start(7, 0x81);
+                    password.connected(7);
+                    check(A11yWatch.committing(password, 7) == null);
+                    return true;
+                }
+            }
+            return false;
+        };
+        try {
+            A11yWatch.stream(bridge, displays, new JSONObject(Map.of("display", 7, "grant", "test")),
+                    null, new ByteArrayOutputStream());
+            check(polls == 5);
+        } finally {
+            A11ySession.active = "test";
+            A11yEditor.current().finish();
+            bridge.onDestroy();
+        }
+        check(A11yBudget.SHARED.available() == total);
+    }
+
+    private void watchField() throws Exception {
+        long total = A11yBudget.SHARED.available();
+        bridge.onServiceConnected();
+        SystemClock.now = 0;
+        A11yEditor.start(7, 1).connected(7);
+        name.focused = name.editable = true;
+        bridge.windows.put(7, List.of(new AccessibilityWindowInfo(42, 7, name)));
+        try {
+            A11yWatch.stream(bridge, displays, new JSONObject(Map.of("display", 7, "grant", "test")),
+                    null, frames);
+        } finally {
+            GuestApplication.locked = false;
+            A11ySession.active = "test";
+            A11yEditor.current().finish();
+            bridge.onDestroy();
+        }
+        check(A11yBudget.SHARED.available() == total);
+    }
+
+    /** Every walk costs 700 ms. Only a live action can shorten the next rest. */
+    private void slowScreen(boolean expire) throws Exception {
+        name.onRead = () -> SystemClock.now += 700;
+        A11ySession.stop = () -> {
+            switch (++polls) {
+                case 1 -> {}
+                case 2 -> {
+                    schedule().request(700);
+                    edit = A11yWatch.committing(A11yEditor.current(), 7);
+                    edit.confirmed();
+                    check(schedule().next() == 800);
+                    check(schedule().take(799) == A11ySchedule.Work.NONE);
+                    if (expire) {
+                        bridge.onClear = A11yEditor.current()::disconnected;
+                    }
+                    SystemClock.now = 800;
+                }
+                case 3 -> {
+                    check(bridge.clears == 1 && !schedule().actionPending());
+                    if (expire) {
+                        check(SystemClock.now == 800 && schedule().next() == 1_400);
+                        return true;
+                    }
+                    check(SystemClock.now == 1_500 && schedule().next() == Long.MAX_VALUE);
+                    edit.confirmed();
+                    schedule().request(1_500);
+                    check(schedule().next() == 2_200);
+                    click();
+                    check(schedule().next() == 1_600);
+                    check(schedule().take(1_599) == A11ySchedule.Work.NONE);
+                    SystemClock.now = 1_600;
+                }
+                default -> {
+                    check(SystemClock.now == 2_300 && bridge.clears == 2);
+                    check(!schedule().actionPending() && schedule().next() == 3_000);
+                    return true;
+                }
+            }
+            return false;
+        };
+        watchField();
+        check(polls == (expire ? 3 : 4));
+    }
+
+    /** An expired edit must not insert a walk ahead of a settled click. */
+    private void expiredEdit(boolean afterClick) throws Exception {
+        name.onRead = () -> SystemClock.now += 200;
+        A11ySession.stop = () -> {
+            int poll = ++polls;
+            if (poll == 1) {
+                return false;
+            }
+            if (afterClick && poll == 2) {
+                SystemClock.now = 300;
+                click();
+                return false;
+            }
+            if (poll == (afterClick ? 3 : 2)) {
+                edit = A11yWatch.committing(A11yEditor.current(), 7);
+                edit.confirmed();
+                bridge.onClear = A11yEditor.current()::disconnected;
+                SystemClock.now += 100;
+                return false;
+            }
+            if (poll == 5) {
+                check(SystemClock.now == 1_000 && bridge.clears == 3);
+                return true;
+            }
+            check(!schedule().actionPending());
+            check(schedule().next() == (afterClick ? 800 : Long.MAX_VALUE));
+            if (afterClick) {
+                check(SystemClock.now == 600 && bridge.clears == 2);
+                SystemClock.now = 800;
+            }
+            return !afterClick;
+        };
+        watchField();
+        check(polls == (afterClick ? 5 : 3));
+    }
+
+    /** Only the click still owns a turn after the first clear. */
+    private static void clickDuringExpiredEdit() throws Exception {
+        A11yBudget budget = new A11yBudget(2 * A11yBudget.READ);
+        A11yBudget.Cache cache = budget.new Cache();
+        A11ySchedule schedule = new A11ySchedule(0);
+        int[] clears = {0};
+        try (A11yBudget.Read first = budget.new Read()) {
+            try (A11yBudget.Read busy = budget.new Read()) {
+                check(busy.enter(0) && !first.enter(0));
+            }
+            schedule.committed(() -> clears[0] == 0);
+            try (A11yBudget.Read next = budget.new Read()) {
+                check(next.enter(0, cache, () -> {
+                    if (++clears[0] == 1) {
+                        schedule.clicked(10);
+                    }
+                    return true;
+                }, schedule::takeClick, 0, schedule));
+                check(next.admittedAction() && next.reread() && next.fresh());
+                check(clears[0] == 2 && !schedule.actionPending());
+            }
+            check(first.enter(0));
+        }
+        check(budget.available() == A11yBudget.READ);
+    }
+
+    /** The keyboard keeps the same input across lock and unlock. */
+    private void commitAcrossLock(boolean unlock) throws Exception {
+        A11ySession.stop = () -> {
+            switch (++polls) {
+                case 1 -> { return false; }
+                case 2 -> {
+                    check(frames.toString(StandardCharsets.UTF_8).contains("Name"));
+                    edit = A11yWatch.committing(A11yEditor.current(), 7);
+                    check(edit != null && !schedule().actionPending());
+                    GuestApplication.locked = true;
+                    return false;
+                }
+                case 3 -> {
+                    check(frames.toString(StandardCharsets.UTF_8).contains("\"event\":\"locked\""));
+                    if (unlock) {
+                        frames.reset();
+                        GuestApplication.locked = false;
+                        SystemClock.now = 100;
+                        return false;
+                    }
+                }
+                case 4 -> check(frames.toString(StandardCharsets.UTF_8).contains("Name"));
+            }
+            edit.confirmed();
+            check(!schedule().actionPending());
+            return true;
+        };
+        watchField();
+        check(polls == (unlock ? 4 : 3));
+    }
+
+    private void lostAccessDuringClear(boolean lock) throws Exception {
+        bridge.onClear = () -> {
+            if (lock) {
+                GuestApplication.locked = true;
+            } else {
+                A11ySession.active = "new";
+            }
+            bridge.onWindows = () -> {
+                throw new AssertionError("read windows after " + (lock ? "lock" : "revocation"));
+            };
+        };
+        A11ySession.stop = () -> {
+            if (++polls == 2) {
+                SystemClock.now = 100;
+                A11yWatch.committing(A11yEditor.current(), 7).confirmed();
+                check(schedule().actionPending());
+            }
+            return polls > 2;
+        };
+        watchField();
+        check(bridge.clears == 1);
+    }
+
+    /** An identical snapshot after restart sends no frame, but the watch still saw focus. */
+    private void restartedEditor(boolean keepFocus) throws Exception {
+        name.onRead = () -> reads.add(name.text);
+        A11ySession.stop = () -> {
+            switch (++polls) {
+                case 2 -> {
+                    int id = bridge.ids.of(new A11yNode.Key(42, 81));
+                    check(frames.toString(StandardCharsets.UTF_8).contains("\"focus\":" + id));
+                    frames.reset();
+                    A11yEditor.start(7, 1).connected(7);
+                    schedule().request(SystemClock.now = 100);
+                }
+                case 3 -> {
+                    check(reads.size() == 2 && frames.size() == 0);
+                    edit = A11yWatch.committing(A11yEditor.current(), 7);
+                    check(edit != null && !schedule().actionPending());
+                    name.focused = keepFocus;
+                    schedule().request(SystemClock.now = 200);
+                }
+                case 4 -> {
+                    check(reads.size() == 3);
+                    check(keepFocus ? frames.size() == 0
+                            : frames.toString(StandardCharsets.UTF_8).contains("\"focus\":null"));
+                    edit.confirmed();
+                    check(schedule().actionPending() == keepFocus);
+                    return true;
+                }
+            }
+            return false;
+        };
+        watchField();
+        check(polls == 4);
+    }
+
+    private enum Overlap { REPLACE, REBIND, OTHER_DISPLAY }
+
+    private void overlap(Overlap overlap) throws Exception {
+        bridge.onServiceConnected();
+        A11yEditor editor = A11yEditor.start(7, 1);
+        editor.connected(7);
+        JSONObject request = new JSONObject(Map.of("display", 7, "grant", "test"));
+        A11ySession.stop = () -> {
+            A11yWatch.Commit old = A11yWatch.committing(editor, 7);
+            if (overlap == Overlap.REBIND) {
+                bridge.onServiceConnected();
+            }
+            boolean other = overlap == Overlap.OTHER_DISPLAY;
+            A11ySession.stop = () -> {
+                old.confirmed();
+                for (A11yWatch watch : bridge.watches) {
+                    check(watch.schedule.actionPending() == (other && watch.display == 7));
+                }
+                check((A11yWatch.committing(editor, 7) == null) == other);
+                polls++;
+                return true;
+            };
+            try {
+                JSONObject second = new JSONObject(Map.of("display", other ? 12 : 7, "grant", "test"));
+                A11yWatch.stream(bridge, displays, second, null, new ByteArrayOutputStream());
+            } catch (RequestException e) {
+                throw new AssertionError(e);
+            }
+            return true;
+        };
+        try {
+            A11yWatch.stream(bridge, displays, request, null, new ByteArrayOutputStream());
+            check(polls == 1);
+        } finally {
+            editor.finish();
+            bridge.onDestroy();
+        }
     }
 
     private enum Rejection { READ, ACCEPT, SETTLED, OVERDUE, LOCK }
@@ -167,6 +554,7 @@ final class A11yQueuedReadTest {
             } else if (polls == rejectAt + (lock ? 2 : 1)) {
                 GuestApplication.locked = false;
                 A11yEditor.current().finish();
+                check(!schedule().actionPending());
                 check(!out.toString(StandardCharsets.UTF_8).contains("Stale"));
                 SystemClock.now = reason == Rejection.OVERDUE ? 800 : SystemClock.now + 100;
             } else if (polls > rejectAt + 1) {
@@ -233,10 +621,12 @@ final class A11yQueuedReadTest {
                 }
                 case 3 -> {
                     check(bridge.clears == 1 && schedule().next() == 200);
+                    check(schedule().actionPending());
                     SystemClock.now = 200;
                 }
                 case 4 -> {
                     check(bridge.clears == 2 && schedule().next() == 600);
+                    check(!schedule().actionPending());
                     SystemClock.now = 600;
                 }
                 default -> { return true; }
@@ -253,7 +643,7 @@ final class A11yQueuedReadTest {
         check(A11yBudget.SHARED.available() == total);
     }
 
-    /** Even an already fresh turn must pick up queued clicks, once, without jumping the line. */
+    /** A click can arrive either side of take(). Two clicked displays cannot keep passing first. */
     private static void queued(boolean fresh) throws Exception {
         A11yBudget budget = new A11yBudget(2 * A11yBudget.READ);
         A11yBudget.Cache cache = budget.new Cache();
@@ -265,27 +655,88 @@ final class A11yQueuedReadTest {
         int[] clears = {0};
         BooleanSupplier claim = () ->
                 schedule.takeClick() || work == A11ySchedule.Work.REREAD;
-        try (A11yBudget.Read next = budget.new Read()) {
-            try (A11yBudget.Read first = budget.new Read()) {
+        A11ySchedule other = new A11ySchedule(0);
+        try (A11yBudget.Read first = budget.new Read();
+                A11yBudget.Read last = budget.new Read()) {
+            try (A11yBudget.Read next = budget.new Read()) {
                 try (A11yBudget.Read busy = budget.new Read()) {
                     check(busy.enter(0));
                     check(!first.enter(0));
-                    check(!next.enter(0, cache, () -> false, claim, 0));
-                    schedule.clicked(10);
+                    check(!next.enter(0, cache, () -> false, claim, 0, schedule));
+                    if (!fresh) {
+                        schedule.clicked(10);
+                        schedule.clicked(20);
+                    }
+                    other.clicked(30);
+                    check(!last.enter(0, cache, () -> false, other::takeClick, 0, other));
                 }
-                check(!next.enter(0, cache, () -> false, claim, 0));
-                check(schedule.next() == 10 && first.enter(0));
-                schedule.clicked(20);
+                check(!last.enter(0, cache, () -> false, other::takeClick, 0, other));
+                check(!first.enter(0) && schedule.actionPending());
+                if (fresh) {
+                    schedule.clicked(40); // One clear covers both clicks.
+                }
+                check(schedule.next() == (fresh ? 40 : 10));
+                check(next.enter(0, cache, () -> ++clears[0] == 1, claim, 0, schedule));
+                check(next.reread() && next.fresh() && clears[0] == 1);
+                check(schedule.next() == (fresh ? 540 : 520));
                 schedule.changed(300);
             }
-            check(next.enter(0, cache, () -> ++clears[0] == 1, claim, 0));
-            check(next.reread() && next.fresh() && clears[0] == 1);
+            check(!last.enter(0, cache, () -> false, other::takeClick, 0, other));
+            check(first.enter(0) && other.actionPending());
             // A long queue outlasted the click timer. The settled read must still run.
             schedule.finished(600, 0);
             check(schedule.take(700) == A11ySchedule.Work.REREAD);
-            check(schedule.next() == 800);
+            check(!schedule.actionPending() && schedule.next() == 800);
         }
         check(budget.available() == A11yBudget.READ);
+    }
+
+    /** An action cancelled in the clear never displaced anyone. */
+    private static void cancelledAction() throws Exception {
+        A11yBudget budget = new A11yBudget(2 * A11yBudget.READ);
+        A11yBudget.Cache cache = budget.new Cache();
+        A11ySchedule schedule = new A11ySchedule(0);
+        try (A11yBudget.Read first = budget.new Read(); A11yBudget.Read next = budget.new Read()) {
+            try (A11yBudget.Read busy = budget.new Read()) {
+                check(busy.enter(0) && !first.enter(0));
+            }
+            for (int i = 0; i < 15; i++) {
+                schedule.clicked(i);
+                try (A11yBudget.Read cancelled = budget.new Read()) {
+                    check(!cancelled.enter(0, cache, () -> {
+                        cancelled.cancel();
+                        return true;
+                    }, schedule::takeClick, 0, schedule));
+                    check(!schedule.actionPending());
+                }
+            }
+            schedule.clicked(20);
+            check(next.enter(0, cache, () -> true, schedule::takeClick, 0, schedule));
+        }
+        check(budget.available() == A11yBudget.READ);
+    }
+
+    /** A full retry cannot displace a smaller read until the writer releases its frame. */
+    private static void mixedSizes() throws Exception {
+        A11yBudget budget = new A11yBudget(4 * A11yBudget.READ);
+        A11yBudget.Cache cache = budget.new Cache();
+        A11ySchedule schedule = new A11ySchedule(0);
+        try (A11yBudget.Read large = budget.new Read(); A11yBudget.Read small = budget.new Read()) {
+            try (A11yBudget.Read writer = budget.new Read()) {
+                check(writer.enter(0) && writer.frame(1_000_000));
+                writer.sending(true);
+                try (A11yBudget.Read busy = budget.new Read()) {
+                    check(busy.enter(0) && !small.enter(0));
+                    schedule.clicked(10);
+                    check(!large.enter(0, cache, () -> false, schedule::takeClick,
+                            Long.MAX_VALUE, schedule));
+                }
+                check(small.enter(0) && schedule.actionPending());
+                small.sending(false);
+            }
+            check(large.enter(0, cache, () -> true, schedule::takeClick, Long.MAX_VALUE, schedule));
+        }
+        check(budget.available() == 2 * A11yBudget.READ);
     }
 
     private static void animation() throws Exception {
@@ -297,12 +748,13 @@ final class A11yQueuedReadTest {
             try (A11yBudget.Read read = budget.new Read()) {
                 try (A11yBudget.Read busy = budget.new Read()) {
                     check(busy.enter(0));
-                    check(!read.enter(0, cache, () -> false, schedule::takeClick, 0));
+                    check(!read.enter(0, cache, () -> false, schedule::takeClick, 0, schedule));
                     for (int t = start; t < start + 100; t++) {
                         schedule.changed(t);
                     }
                 }
-                check(read.enter(0, cache, () -> false, schedule::takeClick, 0));
+                check(!schedule.actionPending());
+                check(read.enter(0, cache, () -> false, schedule::takeClick, 0, schedule));
                 check(!read.fresh() && !read.reread());
                 schedule.finished(start + 100, 0);
                 check(schedule.next() == start + 200);

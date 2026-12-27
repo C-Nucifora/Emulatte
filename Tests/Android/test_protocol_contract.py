@@ -292,10 +292,12 @@ class GuestServiceTests(unittest.TestCase):
         self.assertLess(launch.index("launcherActivities(packageName)"), check)
         self.assertLess(check, launch.index("mContext.startActivity("))
         text = self.java.files["TextInputService"]
-        apply = text.split("void apply(", 1)[1].split("void onCreate(", 1)[0]
-        self.assertLess(apply.index("!session.accepts(service.mEditorDisplay)"),
-                        apply.index("service.perform("))
-        self.assertIn("session.accepts(service.getDisplayId())", apply)
+        apply = text.split(" apply(TextInputSession session,", 1)[1].split("void onCreate(", 1)[0]
+        lookup = apply.index("service.editorConnection()")
+        recheck = apply.index("session.accepts(service.getDisplayId())")
+        self.assertLess(apply.index("!session.accepts(service.mEditorDisplay)"), lookup)
+        self.assertLess(lookup, recheck)
+        self.assertLess(recheck, apply.index("service.perform("))
         writer = self.java.files["TextInputSession"].split("private void write()", 1)[1]
         self.assertLess(writer.index("mEvents.take()"), writer.index("if (!active())"))
         self.assertLess(writer.index("if (!active())"), writer.index("Wire.writeReply("))

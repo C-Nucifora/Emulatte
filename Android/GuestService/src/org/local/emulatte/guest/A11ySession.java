@@ -39,7 +39,8 @@ final class A11ySession {
 
     /** Guarded by LOCK after startup recovery. */
     private static A11yConsent sConsent;
-    private static String sGrant;
+    // The keyboard can discard an obsolete watch without asking Settings on the main thread.
+    private static volatile String sGrant;
 
     private A11ySession() {}
 
@@ -140,6 +141,11 @@ final class A11ySession {
             disableSelf.run();
             return true;
         }
+    }
+
+    /** A quick rejection only. The watch still checks Settings before reading and sending. */
+    static boolean holdsGrant(String grant) {
+        return isOpen() && grant.equals(sGrant);
     }
 
     static boolean allows(Context context, String grant) {

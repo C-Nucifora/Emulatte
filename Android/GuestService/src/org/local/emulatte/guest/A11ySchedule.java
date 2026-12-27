@@ -1,5 +1,7 @@
 package org.local.emulatte.guest;
 
+import java.util.function.BooleanSupplier;
+
 /**
  * Decides when one watch reads the screen again. Times are in milliseconds from any steady clock.
  * Has no Android types.
@@ -7,13 +9,13 @@ package org.local.emulatte.guest;
 final class A11ySchedule {
     /**
      * The least time from the end of one snapshot to the start of the next. It folds a burst of
-     * events into one read and keeps a display to ten reads a second. A read that took longer is
-     * followed by a wait as long as itself, up to {@link #MAX_REST_MS}.
+     * events into one read and keeps a display to ten reads a second. Unless responding to an
+     * action, wait at least as long as the last read took, up to {@link #MAX_REST_MS}.
      */
     static final long INTERVAL_MS = 100;
     /**
-     * A stalled app can make a read take almost five seconds. Without this the results of clicks
-     * and changes of the lock would then wait as long again.
+     * A stalled app can make a read take almost five seconds. Without this a lock change
+     * could then wait as long again.
      */
     static final long MAX_REST_MS = 1_000;
     /**
@@ -22,7 +24,7 @@ final class A11ySchedule {
      */
     static final long SETTLE_MS = 500;
 
-    enum Work { NONE, READ, REREAD }
+    enum Work { NONE, READ, REREAD, EDIT }
 
     private static final long NEVER = Long.MAX_VALUE;
 
@@ -31,9 +33,12 @@ final class A11ySchedule {
     private long mDue;
     private long mSettled = NEVER;
     private long mClick = NEVER;
+    private boolean mAction;
+    private BooleanSupplier mCommit;
     private long mAfterClick = NEVER;
     private boolean mDeferredClick;
     private long mEarliest;
+    private long mRested;
     private long mConfirm = NEVER;
     private A11yNode.Mark mCandidate;
     private A11yEditor.State mState;
@@ -85,7 +90,7 @@ final class A11ySchedule {
 
     A11ySchedule(long now) {
         mDue = now;
-        mEarliest = now;
+        mEarliest = mRested = now;
     }
 
     synchronized void changed(long now) {
@@ -100,9 +105,45 @@ final class A11ySchedule {
 
     /** A click may change a label asynchronously without a matching accessibility event. */
     synchronized void clicked(long now) {
+        clicked(now, true);
+    }
+
+    synchronized boolean clicked(long now, boolean ownAction) {
+        boolean wakeQueue = ownAction && !mAction;
+        mAction |= ownAction;
         mClick = Math.min(mClick, now);
         mAfterClick = now + SETTLE_MS;
         notifyAll();
+        return wakeQueue;
+    }
+
+    /** Unlike a click, a confirmed edit needs no second read after the screen settles. */
+    synchronized boolean committed(BooleanSupplier current) {
+        boolean wakeQueue = !actionPending();
+        mCommit = current;
+        notifyAll();
+        return wakeQueue;
+    }
+
+    /** Only in-memory identity checks here. The budget can hold its lock while asking. */
+    private boolean commitPending() {
+        if (mCommit != null && !mCommit.getAsBoolean()) {
+            mCommit = null;
+        }
+        return mCommit != null;
+    }
+
+    synchronized boolean actionPending() {
+        return mAction || commitPending();
+    }
+
+    /** Keep an edit conditional until the reader has actually reserved its space.
+     * A click in the same turn remains valid if the input connection goes away. */
+    synchronized BooleanSupplier takeAction() {
+        BooleanSupplier pending = mAction ? () -> true : commitPending() ? mCommit : null;
+        mCommit = null;
+        mAction = false;
+        return pending;
     }
 
     /** A queued read can cover a click. Leave its settled read and other requests pending. */
@@ -127,6 +168,8 @@ final class A11ySchedule {
         if (now < next()) {
             return Work.NONE;
         }
+        // If only the edit woke us, losing it must not create an ordinary request.
+        Work work = mDue == NEVER ? Work.EDIT : Work.READ;
         mDue = NEVER;
         boolean reread = takeClick() || now >= mSettled || now >= mAfterClick || now >= mConfirm;
         if (now >= mSettled) {
@@ -138,7 +181,7 @@ final class A11ySchedule {
             // cannot keep waking a screen whose action targets still do not fit.
             mDeferredClick = retryFresh;
         }
-        return reread ? Work.REREAD : Work.READ;
+        return reread ? Work.REREAD : work;
     }
 
     synchronized void delivered(long now) {
@@ -155,7 +198,12 @@ final class A11ySchedule {
      * read that failed or whose snapshot was not sent passes 0.
      */
     synchronized void finished(long now, long took) {
-        mEarliest = now + Math.max(INTERVAL_MS, Math.min(MAX_REST_MS, took));
+        mEarliest = now + INTERVAL_MS;
+        mRested = Math.max(mEarliest, now + Math.min(MAX_REST_MS, took));
+    }
+
+    synchronized boolean resting(long now) {
+        return now < mRested;
     }
 
     /** Waits until there is work, something changes or the idle time is over. */
@@ -177,7 +225,12 @@ final class A11ySchedule {
 
     /** When the next work is due. Never sooner than the interval allows. */
     synchronized long next() {
+        // Leave the commit for admission, so a change of editor can still cancel it.
+        if (commitPending()) {
+            return mEarliest;
+        }
+        long click = Math.max(mClick, mAction ? mEarliest : mRested);
         long reread = Math.min(mAfterClick, Math.min(mSettled, mConfirm));
-        return Math.max(mEarliest, Math.min(Math.min(mDue, mClick), reread));
+        return Math.min(click, Math.max(mRested, Math.min(mDue, reread)));
     }
 }

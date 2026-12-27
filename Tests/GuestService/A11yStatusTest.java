@@ -54,6 +54,7 @@ public final class A11yStatusTest {
                 context.resolver.reply = listed;
                 check(revision.equals(status(true, false).opt("revision")));
                 check(A11ySession.allows(context, "grant"));
+                check(A11ySession.holdsGrant("grant") && !A11ySession.holdsGrant("old"));
 
                 listed.putString(Settings.Secure.VALUE, "other/.Service");
                 JSONObject off = status(false, true);
@@ -62,6 +63,7 @@ public final class A11yStatusTest {
                 check(off.opt("revision").equals(context.prefs.getString("revision", null)));
                 check(context.prefs.getBoolean("revoked", false));
                 check(!A11ySession.allows(context, "grant"));
+                check(!A11ySession.holdsGrant("grant"));
             } catch (Exception e) {
                 throw new AssertionError(e);
             } finally {

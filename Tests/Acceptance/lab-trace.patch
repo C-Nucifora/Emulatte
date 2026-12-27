@@ -23,10 +23,15 @@ diff --git a/Android/GuestService/src/org/local/emulatte/guest/A11yWatch.java b/
 index 9abbe25d..891f9e6a 100644
 --- a/Android/GuestService/src/org/local/emulatte/guest/A11yWatch.java
 +++ b/Android/GuestService/src/org/local/emulatte/guest/A11yWatch.java
-@@ -173,6 +173,9 @@ final class A11yWatch {
+@@ -195,11 +195,14 @@ final class A11yWatch {
                  try (A11yBudget.Read room = A11yBudget.SHARED.new Read()) {
 +                    long queued = SystemClock.uptimeMillis();
-                     if (!enter(room, in)) {
+                     boolean entered = enter(room, in);
+                     // A click picked up in the queue still needs its fresh read.
+                     if (work == A11ySchedule.Work.EDIT && !room.admittedAction() && !mNeedsFresh) {
+                         continue;
+                     }
+                     if (!entered) {
                          schedule.request(SystemClock.elapsedRealtime());
                          continue;
                      }
