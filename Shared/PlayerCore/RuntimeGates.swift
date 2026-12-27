@@ -40,6 +40,7 @@ public struct RuntimeGates: Sendable {
   public let memoryReturn: Bool
   public let spaceReturn: Bool
   public let localNetworkGuard: Bool
+  public let instanceIdentity: Bool
 
   private let engineKnown: Bool
 
@@ -50,6 +51,7 @@ public struct RuntimeGates: Sendable {
     memoryReturn = engine.contains("return-free-memory") && image.contains("virtio-balloon")
     spaceReturn = engine.contains("return-free-space")
     localNetworkGuard = engine.contains("local-network-guard")
+    instanceIdentity = engine.contains(EngineWord.instanceIdentity)
   }
 
   public func spaceReturnMessage(enabled: Bool, unsupported: UInt64?) -> String? {

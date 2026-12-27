@@ -13,6 +13,7 @@ final class InstanceUpdates: ObservableObject {
   @Published private(set) var flow = UpdateFlow()
   /// The last thing the app did about an update.
   @Published private(set) var notice: String?
+  @Published private(set) var identity = IdentityNotice()
   /// Why the engine couldn't say anything about the instance.
   @Published private(set) var problem: String?
   /// The app reads the state or goes back. Android can't start meanwhile.
@@ -83,6 +84,7 @@ final class InstanceUpdates: ObservableObject {
     guard !busy else { return }
     reading?.cancel()
     let settings = boot?.settings ?? session.settings
+    identity.follow(target)
     if snapshot?.id != target || !settings.isConfigured {
       snapshot = nil
       problem = nil
@@ -122,6 +124,7 @@ final class InstanceUpdates: ObservableObject {
     {
       perform([.tell(.wentBack(automatic: true, word: nil))])
     }
+    identity.read(found.record)
     problem = nil
     snapshot = found
     let before = flow.attempt
@@ -134,12 +137,23 @@ final class InstanceUpdates: ObservableObject {
     boot = (plan, session.settings)
     milestones = []
     bootStarted = nil
+    identity.engineStarted()
     if let found = plan.snapshot {
       soundProbe?.cancel()
       supportsSound = found.engine.contains(OutputLevel.feature)
       take(found)
     }
     perform(flow.handle(.started(token)))
+  }
+
+  /// Nothing about this is urgent, so it waits on the Runtime page and opens no window.
+  func identityReplaced() {
+    guard let id = boot?.plan.selection?.id else { return }
+    try? identity.replaced(in: id)
+  }
+
+  func dismissIdentityNotice() {
+    do { try identity.dismiss() } catch { session.error = error.localizedDescription }
   }
 
   func milestone(_ milestone: BootMilestones) {

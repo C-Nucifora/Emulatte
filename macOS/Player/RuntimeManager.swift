@@ -1490,6 +1490,7 @@ final class RuntimeManager: NSObject, ObservableObject {
       gpuHasFrame = true
     case .other(let line) where line.hasPrefix("gpu stalled "):
       gpuStallMilliseconds = Int(line.dropFirst("gpu stalled ".count))
+    case .other("identity replaced") where gates.instanceIdentity: updates.identityReplaced()
     case .other(let line) where BootMilestones(event: line) != nil:
       if let milestone = BootMilestones(event: line) { updates.milestone(milestone) }
     case .other("disk full on") where diskWarning == nil:

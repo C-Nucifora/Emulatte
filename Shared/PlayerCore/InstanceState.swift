@@ -20,6 +20,8 @@ public enum EngineWord {
   /// `--connections-stdin`. The app passes every connection, and the release
   /// engine has no named sockets.
   public static let passedConnections = "passed-connections"
+  /// Device identifiers of the instance's own, and the event `identity replaced`.
+  public static let instanceIdentity = "instance-identity"
 }
 
 /// One line from `avo-vmm state --instance DIR`.

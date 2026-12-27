@@ -256,12 +256,8 @@ struct UpdateSection: View {
             }
           }
           if let notice = updates.notice {
-            HStack(alignment: .top) {
-              Text(notice)
-              Spacer()
-              // It stays through the restart that follows a way back.
-              Button("Dismiss", action: updates.dismissNotice).controlSize(.small)
-            }
+            // It stays through the restart that follows a way back.
+            DismissibleNotice(text: notice, dismiss: updates.dismissNotice)
           }
           if updates.isWaiting {
             Button(UpdateText.goBackCommand, action: updates.goBack)
@@ -277,6 +273,33 @@ struct UpdateSection: View {
         }
         .fixedSize(horizontal: false, vertical: true)
         .padding(.vertical, 4)
+      }
+    }
+  }
+}
+
+private struct DismissibleNotice: View {
+  let text: String
+  let dismiss: () -> Void
+
+  var body: some View {
+    HStack(alignment: .top) {
+      Text(text)
+      Spacer()
+      Button("Dismiss", action: dismiss).controlSize(.small)
+    }
+  }
+}
+
+struct IdentitySection: View {
+  @ObservedObject var updates: InstanceUpdates
+
+  var body: some View {
+    if updates.identity.pending != nil {
+      Section {
+        DismissibleNotice(text: IdentityNotice.text, dismiss: updates.dismissIdentityNotice)
+          .fixedSize(horizontal: false, vertical: true)
+          .padding(.vertical, 4)
       }
     }
   }

@@ -135,6 +135,8 @@ try features.save(selection.id)
 
 `InstanceRecord.update` reads, changes and writes the record in one step. Settings in the record move with the instance when you set it aside or restore a backup. Removing the instance removes those settings.
 
+If a start had to replace a damaged `identity` file, the record keeps a notice until somebody dismisses it in **Android Runtime**. Only an engine with `instance-identity` reports this. The notice holds none of the identifiers.
+
 `InstanceStore.setting(_:of:fallback:)` and `save(_:as:of:)` work by instance UUID. The `features` entry holds the image's feature words, **Return unused memory to this Mac** and the local network choice. The camera uses `camera`.
 
 Before moving an active instance to the Trash, Emulatte clears the instance's preferences for Match this Mac, clipboard sharing, location, notifications and accessibility. If the move fails and the original folder is still in place, Emulatte restores your accessibility choice. Clipboard sharing, notifications and location sharing stay off, and Match this Mac returns to its defaults. Emulatte tries to restore the settings in `Instance.json` and says if it can't. After the folder moves, Emulatte moves launchers and their saved window positions to the Trash, with any duplicates in the same folders. Other instances keep theirs.

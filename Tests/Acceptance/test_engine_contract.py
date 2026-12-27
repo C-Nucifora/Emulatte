@@ -189,7 +189,8 @@ class SwiftSourceTests(unittest.TestCase):
             words.update(quoted(match[1]))
         if self.held:
             words.update(quoted(self.files["InstanceState"].split("public struct InstanceState")[0]))
-        self.assertEqual(words, self.expected("features"))
+        # The app also knows the instance's identifiers ahead of the engine release.
+        self.assertEqual(words, self.expected("features") | {"instance-identity"})
 
     def test_local_network_consent(self):
         if not self.network:
@@ -319,7 +320,8 @@ class SwiftSourceTests(unittest.TestCase):
         if self.held:
             self.assertIn("BootMilestones(event:", manager)
             names.add("milestone")
-        self.assertEqual(names, self.expected("events"))
+        self.assertIn('case .other("identity replaced") where gates.instanceIdentity:', manager)
+        self.assertEqual(names, self.expected("events") | {"identity"})
 
     def test_exit_codes_and_words(self):
         boot = self.files["BootFailure"]

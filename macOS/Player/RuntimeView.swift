@@ -86,6 +86,7 @@ struct RuntimeView: View {
         }.disabled(!session.canChangeInstance)
       }
       UpdateSection(session: session, updates: updates)
+      IdentitySection(updates: updates)
       Section {
         HStack(spacing: 14) {
           Image(systemName: "cpu").font(.system(size: 28)).foregroundStyle(Color.accentColor)
