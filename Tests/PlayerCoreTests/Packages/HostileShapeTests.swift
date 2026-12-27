@@ -19,7 +19,7 @@
       }
     }
 
-    @Test func hostileShapes() throws {
+    @Test(.offSwiftThreads) func hostileShapes() throws {
       let shapes = try zipShapes() + xmlShapes() + resourceShapes() + listingShapes()
       try Inspection.run { inspection in
         for shape in shapes {

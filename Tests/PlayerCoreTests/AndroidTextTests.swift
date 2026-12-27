@@ -29,7 +29,7 @@ struct AndroidTextTests {
     #expect(AndroidMessage.quoted("Done”\u{0301} Now") == "Android said: “Done'\u{0301} Now”")
   }
 
-  @Test func aHugeMessageIsCutWithoutReadingItAll() {
+  @Test(.offSwiftThreads) func aHugeMessageIsCutWithoutReadingItAll() {
     let start = ContinuousClock.now
     let shown = AndroidMessage.quoted(String(repeating: "word ", count: 3 << 20))
     #expect(shown.utf16.count < AndroidMessage.limit + 20)

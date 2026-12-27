@@ -3,7 +3,7 @@ import Testing
 
 @testable import PlayerCore
 
-@Suite("Guest accessibility nodes")
+@Suite("Guest accessibility nodes", .offSwiftThreads)
 struct GuestAccessibilityNodeTests {
   private func node(_ fields: String, id: Int = 1) throws -> GuestAccessibilityNode {
     let json = """

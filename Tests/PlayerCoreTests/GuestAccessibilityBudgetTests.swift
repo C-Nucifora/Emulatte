@@ -3,7 +3,7 @@ import Testing
 
 @testable import PlayerCore
 
-@Suite("Accessibility snapshot budgets")
+@Suite("Accessibility snapshot budgets", .offSwiftThreads)
 struct GuestAccessibilityBudgetTests {
   private func node(_ id: Int, children: String = "", fields: String = "") -> String {
     """

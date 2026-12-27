@@ -3,7 +3,7 @@ import Testing
 
 @testable import PlayerCore
 
-@Suite(.serialized)
+@Suite(.serialized, .offSwiftThreads)
 struct SharingRecordTests {
   @Test func recoveryNeverEnablesOtherInstances() throws {
     let name = UUID().uuidString

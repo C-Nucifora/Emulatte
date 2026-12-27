@@ -5,7 +5,7 @@ import Testing
 
 @testable import PlayerCore
 
-@Suite("Engine commands that don't start Android")
+@Suite("Engine commands that don't start Android", .offSwiftThreads)
 struct InstanceEngineTests {
   /// A shell script that stands in for the engine and records its arguments.
   private func engine(_ script: String) throws -> (engine: InstanceEngine, folder: URL) {
@@ -266,7 +266,7 @@ struct InstanceEngineTests {
     defer { try? FileManager.default.removeItem(at: folder) }
     let marker = engine.binary.appendingPathExtension("started")
     // Measure from cancelling a running command until it returns.
-    let task = Task.detached {
+    let task = Task.detached(executorPreference: OwnThreadExecutor.shared) {
       let result = Result { try engine.run(["update"], timeout: nil, grace: .milliseconds(300)) }
       let finished = ContinuousClock.now
       // exec keeps the shell's PID. Check it here, before the test resumes.
@@ -275,9 +275,8 @@ struct InstanceEngineTests {
       let gone = kill(pid, 0) == -1 && errno == ESRCH
       return (result, finished, gone)
     }
-    // The command waits on one of the few threads that run test code. A cancel
-    // that needed one of those threads too could wait behind the command until
-    // it ended by itself, so the cancel comes from a thread of its own.
+    // The command waits on a thread of its own. The cancel comes from another, so
+    // that it cannot queue behind anything until the command ends by itself.
     let cancelled = Mutex<ContinuousClock.Instant?>(nil)
     Thread.detachNewThread {
       let files = FileManager.default

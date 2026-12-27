@@ -8,7 +8,7 @@
 
   @testable import APKInspector
 
-  @Suite("Package inspection limits", .timeLimit(.minutes(1)))
+  @Suite("Package inspection limits", .timeLimit(.minutes(1)), .offSwiftThreads)
   struct PackageLimitTests {
     // MARK: Memory
 

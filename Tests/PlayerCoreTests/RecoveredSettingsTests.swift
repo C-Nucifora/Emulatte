@@ -274,6 +274,7 @@ struct RecoveryNoticeTests {
   }
 }
 
+@Suite(.offSwiftThreads)
 struct RecoveredSettingsTests {
   @Test func recoveryMessagesExplainWhatToDo() {
     for (bytes, rounded) in [
@@ -579,6 +580,7 @@ extension RecoveredSettingsTests {
 }
 
 /// Equal timestamps exercise the filename tie-break on coarse clocks.
+@Suite(.offSwiftThreads)
 struct RecoveryRotationTests {
   private let limit = RecoveredSettings.valueBytes
 
