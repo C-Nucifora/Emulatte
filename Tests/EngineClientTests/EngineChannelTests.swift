@@ -101,6 +101,61 @@ struct EngineChannelTests {
     }
   }
 
+  @Test func aWindowGetsItsConnectionOnceTheEngineAccepts() async throws {
+    let engine = try StandInEngine()
+    let pending = engine.channel.accepted(.guest, as: .window(window))
+    let (record, passed) = try engine.next()
+    defer { close(passed) }
+    engine.answer(0, to: record)
+    let own = try await pending.value()
+    #expect(write(passed, "b", 1) == 1)
+    #expect(try byte(from: own.descriptor) == UInt8(ascii: "b"))
+    let refused = engine.channel.accepted(.guest, as: .window(window))
+    let (second, other) = try engine.next()
+    defer { close(other) }
+    engine.answer(4, to: second)
+    await #expect(throws: EngineError.connectionRefused(result: 4)) { _ = try await refused.value() }
+  }
+
+  /// The reviewer's case: a launcher goes while the engine still owes an answer.
+  @Test func givingUpOnAStalledEngineReleasesTheCaller() async throws {
+    let engine = try StandInEngine()
+    let silent = engine.channel.accepted(.guest, as: .window(window), within: .milliseconds(50))
+    await #expect(throws: EngineError.noReply(command: "connection")) { _ = try await silent.value() }
+    let gone = engine.channel.accepted(.guest, as: .window(window))
+    gone.cancel()
+    await #expect(throws: EngineError.closed) { _ = try await gone.value() }
+    // The engine accepts both after all. Nobody has the other ends, so they close.
+    for _ in 0..<2 {
+      let (record, passed) = try engine.next()
+      defer { close(passed) }
+      engine.answer(0, to: record)
+      #expect(try byte(from: passed) == nil)
+    }
+    let own = try engine.channel.open(.control, as: .manager)
+    let (_, passed) = try engine.next()
+    defer { close(passed) }
+    withExtendedLifetime(own) {}
+  }
+
+  @Test func aStalledEngineCannotKeepAPanel() async throws {
+    let engine = try StandInEngine()
+    let channel = engine.channel
+    let panels = WindowPanels<String> { try? await channel.end($0, within: .milliseconds(50)) }
+    await panels.add("old")
+    await panels.add("new")
+    _ = await panels.fix(1, for: "old")
+    await panels.close("old")
+    #expect(await panels.fix(1, for: "new")?.number == 2)
+    // The record that ends the old window is still first in line.
+    let own = try channel.open(.control, as: .window(try #require(await panels.lease(of: "new"))))
+    #expect(try engine.next(passing: false).record.prefix(8) == [1, 3, 2, 1, 1, 0, 0, 0])
+    let (record, passed) = try engine.next()
+    defer { close(passed) }
+    #expect(record.prefix(8) == [1, 1, 2, 1, 2, 0, 0, 0])
+    withExtendedLifetime(own) {}
+  }
+
   @Test func anAnswerToNothingEndsTheChannel() async throws {
     let engine = try StandInEngine()
     let results = Results()

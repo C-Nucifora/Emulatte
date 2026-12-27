@@ -82,7 +82,7 @@ public final class EngineChannel: Sendable {
 
   private init(_ descriptor: OwnedDescriptor) {
     socket = RecordSocket(
-      descriptor,
+      descriptor, stallLimit: LinkLimits.channelStall,
       onRecord: { [requests] _, record throws(EngineError) in try requests.answer(record) },
       onEnd: { [requests] in requests.end($0) })
   }
@@ -104,18 +104,38 @@ public final class EngineChannel: Sendable {
     return own
   }
 
-  /// Ends every connection of this lease and of earlier ones of its display.
-  /// Returns once they have all ended. Only then may another window have the display.
-  public func end(_ lease: WindowLease) async throws {
-    try await withCheckedThrowingContinuation { continuation in
-      do throws(EngineError) {
-        try send(kind: Self.endKind, role: .window(lease), passing: nil) {
-          continuation.resume(with: $0)
-        }
-      } catch {
-        continuation.resume(throwing: error)
+  /// A connection that the engine has accepted, for a window. Whoever waits can
+  /// give up. The record still counts until the engine answers it, because its
+  /// descriptor needs an owner that long.
+  public func accepted(
+    _ kind: ConnectionKind, as role: ConnectionRole, within limit: Duration = LinkLimits.engineAccepts
+  ) -> Pending<OwnedDescriptor> {
+    let pending = Pending<OwnedDescriptor>()
+    do throws(EngineError) {
+      let (own, passed) = try OwnedDescriptor.socketPair()
+      try send(kind: kind.rawValue, role: role, passing: passed) { result in
+        pending.finish(result.map { own })
       }
+    } catch {
+      pending.finish(.failure(error))
     }
+    return pending.expire(after: limit, "connection")
+  }
+
+  /// Ends every connection of this lease and of earlier ones of its display, and
+  /// returns once they have all ended.
+  ///
+  /// An engine that stalls ends the wait after `limit`. The panel may go to the
+  /// next window even then. The engine takes records in order, so it can't accept
+  /// that window's first connection before it has ended this lease.
+  public func end(_ lease: WindowLease, within limit: Duration = LinkLimits.leaseEnd) async throws {
+    let pending = Pending<Void>()
+    do throws(EngineError) {
+      try send(kind: Self.endKind, role: .window(lease), passing: nil) { pending.finish($0) }
+    } catch {
+      pending.finish(.failure(error))
+    }
+    try await pending.expire(after: limit, "end of a window").value()
   }
 
   /// Closes the channel, which tells the engine to shut Android down. Safe to

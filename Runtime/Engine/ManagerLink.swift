@@ -38,6 +38,8 @@ public enum LinkRefusal: UInt8, Error, Sendable {
     case (.tooMany, _):
       "Emulatte is still working on this app’s earlier requests. Wait a moment and try again. If that doesn’t help, quit this app and open it again."
     case (.notReady, _): "Android isn’t ready. Wait a moment and try again."
+    case (.notInstalled, _): "This app is no longer installed in Android."
+    case (.cannotOpen, _): "This app can’t open this content."
     case (.locked, _): "Android is locked. Unlock it in the Android System window and try again."
     // 5 is the engine's word for the same thing.
     case (.noPanel, _), (_, 5):
@@ -146,6 +148,19 @@ public final class LauncherConnection: Sendable {
   /// once. More would let one that misbehaves use up the manager's memory.
   public static let waitingLimit = 64
 
+  enum Admission: Equatable {
+    case admit, refuse
+    /// It doesn't even read the refusals.
+    case close
+
+    /// `waiting` includes the request that has just arrived.
+    init(waiting: Int) {
+      self =
+        waiting <= LauncherConnection.waitingLimit
+        ? .admit : waiting <= 2 * LauncherConnection.waitingLimit ? .refuse : .close
+    }
+  }
+
   private let socket: RecordSocket
 
   /// `onRequest` runs on a private queue, in the order of the requests. Answers
@@ -159,9 +174,8 @@ public final class LauncherConnection: Sendable {
     socket = RecordSocket(
       descriptor, bodyLength: LinkRecord.bodyLength,
       onRecord: { socket, record throws(EngineError) in
-        let count = waiting.add(1)
-        // It doesn't even read the refusals.
-        guard count <= 2 * Self.waitingLimit else {
+        let admission = Admission(waiting: waiting.add(1))
+        guard admission != .close else {
           throw .protocolViolation(line: "A launcher that sends without reading")
         }
         guard let request = LinkRecord.request(record) else {
@@ -169,7 +183,7 @@ public final class LauncherConnection: Sendable {
         }
         let id = record.bytes.recordID
         let reply = Reply { Self.send($0, id: id, on: socket, waiting) }
-        if count > Self.waitingLimit { reply(.refused(.tooMany)) } else { onRequest(request, reply) }
+        if admission == .refuse { reply(.refused(.tooMany)) } else { onRequest(request, reply) }
       },
       onEnd: { _ in onEnd() })
   }
@@ -265,7 +279,7 @@ public final class ManagerLink: Sendable {
   public func close() { socket.close() }
 
   /// Sends a request without waiting. `completion` is called once, on an
-  /// arbitrary thread. There is no time limit, because Android may take long.
+  /// arbitrary thread, or never if the manager doesn't answer. `begin` has a limit.
   public func post(_ request: LinkRequest, completion: @escaping Completion) {
     do throws(EngineError) {
       if case .deliver(let text?) = request, text.isEmpty || text.utf8.count > LinkRecord.maximumText {
@@ -290,28 +304,54 @@ public final class ManagerLink: Sendable {
     }
   }
 
+  /// Whoever waits can give up. The manager's answer is then dropped when it
+  /// comes, with any connection in it.
+  public func begin(_ request: LinkRequest, within limit: Duration? = nil) -> Pending<LinkAnswer> {
+    let pending = Pending<LinkAnswer>()
+    post(request) { pending.finish($0) }
+    if let limit = limit ?? request.limit { pending.expire(after: limit, "Emulatte") }
+    return pending
+  }
+
   public func ask(_ request: LinkRequest) async throws -> LinkAnswer {
-    try await withCheckedThrowingContinuation { continuation in
-      post(request) { continuation.resume(with: $0) }
+    try await begin(request).value()
+  }
+}
+
+extension LinkRequest {
+  /// Nil for a file, which can take as long as it is large.
+  var limit: Duration? {
+    switch self {
+    case .control, .guest: LinkLimits.connection
+    case .panel: LinkLimits.panel
+    case .freePanels, .launch, .deliver, .cancelDrop: LinkLimits.android
+    case .importFile: nil
     }
   }
 }
 
 extension ManagerLink: ConnectionSource {
-  /// Waits for the manager and the engine, so don't call this on the main thread.
-  public func open(_ kind: ConnectionKind) throws(EngineError) -> OwnedDescriptor {
-    let answered = DispatchSemaphore(value: 0)
-    let result = Mutex<Result<LinkAnswer, EngineError>?>(nil)
-    post(kind == .control ? .control : .guest) { answer in
-      result.withLock { $0 = answer }
-      answered.signal()
+  public func begin(_ kind: ConnectionKind) -> Pending<OwnedDescriptor> {
+    let answer = begin(kind == .control ? LinkRequest.control : .guest)
+    let connection = Pending<OwnedDescriptor>()
+    answer.whenFinished { outcome in
+      switch outcome {
+      case .success(.connection(let descriptor)): connection.finish(.success(descriptor))
+      case .success(.refused(let code)):
+        connection.finish(.failure(.connectionRefused(result: code)))
+      case .failure(let error): connection.finish(.failure(error))
+      default: connection.finish(.failure(.disconnected))
+      }
     }
-    answered.wait()
-    switch result.withLock({ $0 }) {
-    case .success(.connection(let descriptor)): return descriptor
-    case .success(.refused(let code)): throw .connectionRefused(result: code)
-    case .failure(let error): throw error
-    default: throw .disconnected
-    }
+    return connection
+  }
+}
+
+extension ConnectionRole {
+  /// The role of a window's request to Android. An older image has one port for
+  /// everybody, and then the window can only use the manager's. Nil until Android
+  /// has said which it is.
+  public static func guest(of lease: WindowLease, hasWindowPort: Bool?) -> ConnectionRole? {
+    hasWindowPort.map { $0 ? .window(lease) : .manager }
   }
 }

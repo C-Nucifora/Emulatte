@@ -94,7 +94,7 @@ struct ManagerLinkTests {
       far.withLock { $0 = one }
       reply(.connection(other))
     }
-    let own = try await Task.detached { try pair.link.open(.guest) }.value
+    let own = try await pair.link.begin(ConnectionKind.guest).value()
     let other = try #require(far.withLock { $0 })
     #expect(write(other.descriptor, "x", 1) == 1)
     var byte: UInt8 = 0
@@ -102,7 +102,7 @@ struct ManagerLinkTests {
     #expect(byte == UInt8(ascii: "x"))
     #expect(fcntl(own.descriptor, F_GETFD) & FD_CLOEXEC != 0)
     await #expect(throws: EngineError.connectionRefused(result: 20)) {
-      try await Task.detached { try pair.link.open(.control) }.value
+      _ = try await pair.link.begin(ConnectionKind.control).value()
     }
   }
 
@@ -187,6 +187,102 @@ struct ManagerLinkTests {
       after: LinkRecord.bytes(of: .launch, id: 1), passing: OwnedDescriptor(open("/dev/null", O_RDONLY)))
   }
 
+  @Test func theLimitsOfWaitingRequestsAreExact() {
+    typealias Admission = LauncherConnection.Admission
+    #expect(LauncherConnection.waitingLimit == 64)
+    #expect(Admission(waiting: 1) == .admit && Admission(waiting: 64) == .admit)
+    #expect(Admission(waiting: 65) == .refuse && Admission(waiting: 128) == .refuse)
+    #expect(Admission(waiting: 129) == .close)
+  }
+
+  @Test func oneLauncherCannotUseUpTheRoomOfAnother() async throws {
+    let held = Mutex<[LauncherConnection.Reply]>([])
+    let full = try Pair { _, reply in held.withLock { $0.append(reply) } }
+    let other = try Pair { _, reply in reply(.done) }
+    for _ in 0..<LauncherConnection.waitingLimit { full.link.post(.launch) { _ in } }
+    guard case .refused(LinkRefusal.tooMany.rawValue) = try await full.link.ask(.launch) else {
+      Issue.record("The first launcher should be full.")
+      return
+    }
+    for _ in 0..<3 {
+      guard case .done = try await other.link.ask(.launch) else {
+        Issue.record("The second launcher should not notice.")
+        return
+      }
+    }
+    held.withLock { $0 = [] }
+  }
+
+  /// The reviewer's case: a manager that takes the request and says nothing.
+  @Test func cancellingAWaitReleasesTheCallerAndKeepsTheLink() async throws {
+    let held = Mutex<[LauncherConnection.Reply]>([])
+    let pair = try Pair { request, reply in
+      if case .guest = request { held.withLock { $0.append(reply) } } else { reply(.done) }
+    }
+    let waiting = Task { try await pair.link.ask(.guest) }
+    while held.withLock({ $0.isEmpty }) { try await Task.sleep(for: .milliseconds(1)) }
+    waiting.cancel()
+    await #expect(throws: CancellationError.self) { _ = try await waiting.value }
+    // The answer comes after all. Nobody has its connection, so it closes.
+    let far: OwnedDescriptor
+    do {
+      let (near, other) = try OwnedDescriptor.socketPair()
+      far = other
+      let reply = try #require(held.withLock { $0.popLast() })
+      reply(.connection(near))
+    }
+    #expect(try far.readToEnd(limit: 1, within: .seconds(5)) == [])
+    guard case .done = try await pair.link.ask(.launch) else {
+      Issue.record("A late answer must not end the link.")
+      return
+    }
+  }
+
+  @Test func aSilentManagerEndsTheWaitForAConnection() async throws {
+    let held = Mutex<[LauncherConnection.Reply]>([])
+    let pair = try Pair { _, reply in held.withLock { $0.append(reply) } }
+    let start = SuspendingClock.now
+    await #expect(throws: EngineError.noReply(command: "Emulatte")) {
+      _ = try await pair.link.begin(LinkRequest.launch, within: .milliseconds(50)).value()
+    }
+    #expect(SuspendingClock.now - start < .seconds(5))
+    // A blocked thread, as a request to Android uses, ends with `cancel`.
+    let connection = pair.link.begin(ConnectionKind.guest)
+    DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(20)) { connection.cancel() }
+    let ended = Pending<Void>()
+    DispatchQueue.global().async {
+      do throws(EngineError) { _ = try connection.wait() } catch { ended.finish(.failure(error)) }
+    }
+    await #expect(throws: EngineError.closed) { try await ended.value() }
+    held.withLock { $0 = [] }
+  }
+
+  /// Fewer requests than the limit, but none of the answers is ever read.
+  @Test func aPeerThatStopsReadingEndsTheConnection() async throws {
+    let (one, other) = try OwnedDescriptor.socketPair()
+    let ended = AsyncStream.makeStream(of: EngineError.self)
+    let socket = RecordSocket(
+      one, stallLimit: .milliseconds(50), onRecord: { _, _ in },
+      onEnd: { ended.continuation.yield($0) })
+    // More than any socket buffer holds.
+    let record = [UInt8](repeating: 0, count: 1 << 20)
+    for _ in 0..<8 { try? socket.send(record) }
+    var reasons = ended.stream.makeAsyncIterator()
+    guard case .noReply = await reasons.next() else {
+      Issue.record("The writer would have gone on for ever.")
+      return
+    }
+    withExtendedLifetime(other) {}
+  }
+
+  @Test func anOlderImageUsesTheManagersPort() throws {
+    let lease = try #require(WindowLease(display: 2, number: 7))
+    #expect(ConnectionRole.guest(of: lease, hasWindowPort: true) == .window(lease))
+    #expect(ConnectionRole.guest(of: lease, hasWindowPort: false) == .manager)
+    // An error is no answer.
+    #expect(ConnectionRole.guest(of: lease, hasWindowPort: nil) == nil)
+  }
+
   @Test func aLauncherCanOnlyHaveSoManyRequestsWaiting() async throws {
     let held = Mutex<[LauncherConnection.Reply]>([])
     let pair = try Pair { _, reply in held.withLock { $0.append(reply) } }
@@ -222,7 +318,8 @@ struct ManagerLinkTests {
     // The engine and the manager can each be the first to see a lost panel.
     #expect(text(5) == text(LinkRefusal.noPanel.rawValue))
     for result in UInt8(1)...22 where result != LinkRefusal.locked.rawValue {
-      #expect(text(result).contains("again") && !text(result).contains("\(result)"))
+      #expect(text(result).contains("again") || [18, 19].contains(result))
+      #expect(!text(result).contains("\(result)"))
     }
   }
 
