@@ -152,6 +152,7 @@ final class RuntimeManager: NSObject, ObservableObject {
   private var plan: RuntimePlan?
   /// Gives launchers their connections. Nil for an engine with named sockets.
   private var host: LauncherHost?
+  private var sessionRoute: SessionRoutes.Registration?
   private var preparing: Task<RuntimePlan, Error>?
   private var systemRequest = SystemRequest<LauncherOwner>()
   private var sessionLock: SessionLock?
@@ -1164,8 +1165,11 @@ final class RuntimeManager: NSObject, ObservableObject {
     if !ownsEngine && (isAwaited || systemFor != nil) { togglePause() }
     if systemFor != nil { onShowSystem?() }
     let id = UUID()
+    // Only a published session keeps this. Whatever ends the start before that
+    // also drops the route and its hold on the channel.
+    let route = plan.channel.map { SessionRoutes.Registration(.passed($0), for: id.uuidString) }
+    defer { withExtendedLifetime(route) {} }
     if let channel = plan.channel {
-      SessionRecord.setRoute(plan.route, for: id)
       host = try LauncherHost(
         session: id, owner: Self.owner(of: plan), channel: channel, control: control)
     }
@@ -1182,6 +1186,7 @@ final class RuntimeManager: NSObject, ObservableObject {
         guard identifier == token, plan.process?.isRunning != false else { return }
         try session.publish()
         record = session
+        sessionRoute = route
         publishMute()
         if reportedLibraryFailure, self.error == listFailure { self.error = nil }
         replaceLibrary(result)
@@ -1733,7 +1738,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     connection = nil
     record?.withdraw()
     notify(Self.sessionEnded)
-    if let record { SessionRecord.setRoute(nil, for: record.id) }
+    sessionRoute = nil
     record = nil
     host?.stop()
     host = nil

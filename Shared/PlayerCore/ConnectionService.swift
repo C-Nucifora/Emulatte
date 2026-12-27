@@ -77,12 +77,16 @@ public final class ConnectionService: Sendable {
   deinit { source.cancel() }
 
   /// Asks for a link and waits for the manager, so don't call this on the main
-  /// thread. `isManager` checks the process that answered.
+  /// thread. The manager's exit ends the wait at once, and `limit` ends it for one
+  /// that stalls. `isManager` checks the process that answered.
   public static func connect(
-    to name: String, for kind: Kind = .link, isManager: (audit_token_t) -> Bool
+    to name: String, for kind: Kind = .link, within limit: Duration,
+    isManager: (audit_token_t) -> Bool
   ) throws -> OwnedDescriptor {
     var manager = audit_token_t()
-    let descriptor = player_connections_ask(name, kind.rawValue, &manager)
+    let descriptor = player_connections_ask(
+      name, kind.rawValue, UInt32(max(1, limit / .milliseconds(1))), &manager)
+    if descriptor == PLAYER_CONNECTIONS_TIMED_OUT { throw TransferError.timedOut }
     guard descriptor >= 0 else { throw EngineError.disconnected }
     let link = OwnedDescriptor(descriptor)
     guard isManager(manager) else { throw EngineError.untrustedPeer }

@@ -13,12 +13,16 @@ public final class DropFiles: Sendable {
 
   public init() {}
 
-  /// Names the drop that an import belongs to. The end of the drop calls `cancel`.
-  public func begin(cancel: @escaping @Sendable () -> Void) -> Int {
-    state.withLock { state in
-      state.cancels.append(cancel)
-      return state.number
+  /// The drop that an import belongs to. Ask in the order of the requests.
+  public var current: Int { state.withLock { $0.number } }
+
+  /// The end of that drop calls `cancel`, at once if it is over.
+  public func onEnd(of drop: Int, cancel: @escaping @Sendable () -> Void) {
+    let isOver = state.withLock { state in
+      if state.number == drop { state.cancels.append(cancel) }
+      return state.number != drop
     }
+    if isOver { cancel() }
   }
 
   /// False if that drop is over.

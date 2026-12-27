@@ -11,6 +11,8 @@ final class GuestSocket: Sendable {
   private struct State {
     /// Nil until connected. Closed only when the last user of this object is gone.
     var descriptor: Int32?
+    /// A connection that the manager or the engine has yet to hand over.
+    var opening: Pending<OwnedDescriptor>?
     var end: End?
   }
   private let state = Mutex(State())
@@ -36,6 +38,7 @@ final class GuestSocket: Sendable {
   private func finish(_ reason: End) {
     state.withLock { state in
       state.end = state.end ?? reason
+      state.opening?.cancel()
       guard let descriptor = state.descriptor else { return }
       // Darwin can report ENOTCONN after the peer closes its write half.
       // Shut down our writer separately to interrupt a blocked upload.
@@ -45,18 +48,32 @@ final class GuestSocket: Sendable {
     }
   }
 
+  /// `cancel` and the time limit also end the wait for somebody else's answer.
+  private func open(_ route: EngineRoute) throws(EngineError) -> Int32 {
+    guard case .passed(let source) = route else { return try route.open(.guest).descriptor }
+    let opening = source.begin(.guest)
+    let isOver = state.withLock { state in
+      state.opening = opening
+      return state.end != nil
+    }
+    if isOver { opening.cancel() }
+    defer { state.withLock { $0.opening = nil } }
+    guard let descriptor = try opening.wait().take() else { throw .closed }
+    return descriptor
+  }
+
   func connect(path: String) throws { try connect(.socket(path)) }
 
   func connect(_ route: EngineRoute) throws {
     try checkCancellation()
-    let connection: EngineConnection
-    do {
-      connection = try route.open(.guest)
+    let descriptor: Int32
+    do throws(EngineError) {
+      descriptor = try open(route)
     } catch {
       try checkCancellation()
       throw GuestError.connecting(error)
     }
-    state.withLock { $0.descriptor = connection.descriptor }
+    state.withLock { $0.descriptor = descriptor }
     // The end may have come before there was anything to shut down.
     try checkCancellation()
 

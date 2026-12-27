@@ -8,9 +8,12 @@ enum SharingError: Error {
 
 extension GuestClient {
   func withSharingRequest<Request: Encodable & Sendable>(
-    _ request: Request, body: @Sendable (GuestSocket) async throws -> Void
+    _ request: Request, timeout: Duration? = nil,
+    body: @Sendable (GuestSocket) async throws -> Void
   ) async throws {
     let socket = GuestSocket()
+    let deadline = socket.expire(after: timeout)
+    defer { deadline?.cancel() }
     try await withTaskCancellationHandler {
       defer { socket.cancel() }
       try await sharingIO {

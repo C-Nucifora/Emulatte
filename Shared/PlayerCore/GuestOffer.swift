@@ -39,7 +39,8 @@ extension GuestClient {
     files: [String]?, text: String?, package: String, display: Int
   ) async throws {
     let request = OfferRequest(package: package, display: display, files: files, text: text)
-    try await withSharingRequest(request) { socket in
+    // Android only starts the app with it. That needs nobody's consent.
+    try await withSharingRequest(request, timeout: replyTimeout) { socket in
       _ = try await SharingReply.read(socket)
     }
   }
@@ -138,29 +139,34 @@ public actor GuestOfferSession {
 }
 
 extension ManagerLink {
-  /// Asks and turns a refusal into the error that a direct request would give.
+  /// Asks and turns a refusal into an error with the sentence for it.
   package func request(_ request: LinkRequest) async throws {
-    if case .refused(let code) = try await ask(request) { throw Self.error(for: code) }
+    if case .refused(let code) = try await answer(to: request) { throw Self.error(for: code) }
   }
 
   /// The panels in use. This also makes sure that Android still lists the app.
   package func occupiedPanels() async throws -> Set<Int> {
-    switch try await ask(.freePanels) {
+    switch try await answer(to: .freePanels) {
     case .panels(let used): return used
     case .refused(let code): throw Self.error(for: code)
     default: throw GuestError.invalidReply
     }
   }
 
+  private func answer(to request: LinkRequest) async throws -> LinkAnswer {
+    do {
+      return try await ask(request)
+    } catch EngineError.noReply {
+      throw PlayerError(LauncherText.noAnswer)
+    }
+  }
+
   private static func error(for code: UInt8) -> any Error {
     switch LinkRefusal(rawValue: code) {
-    case .notReady: return GuestError.unavailable
+    // The window asks for the unlock, and a drop says where its files are.
     case .locked: return GuestError.locked
-    case .notInstalled: return PlayerError("This app is no longer installed in Android.")
     case .cannotOpen: return GuestOfferError.unsupported
-    case .noPanel: return PlayerError("This window no longer has its Android display. Open the app again.")
-    case .tooMany: return PlayerError(LinkRefusal.text(for: code))
-    case .failed, nil: return PlayerError("Android didn’t accept the request.")
+    default: return EngineError.connectionRefused(result: code)
     }
   }
 }
