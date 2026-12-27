@@ -71,7 +71,7 @@ xcrun notarytool store-credentials emulatte-notary --apple-id YOU --team-id TEAM
 
 `codesign` may ask for access to the private key the first time. Choose Always Allow, or run `security set-key-partition-list` for a build machine with no screen. `notarize.sh` and `dmg.sh` take no passwords and stop with a message when a credential is missing. A locked keychain can still make macOS ask to unlock it, so unlock it first, or use `--key`, `--key-id` and `--issuer`.
 
-Notarising the app before the disk image puts a ticket inside the copy people drag to Applications, so it opens offline. Apple only needs the disk image to be notarised. Skip the first `notarize.sh` if you don't care about that.
+Notarise the app and staple its ticket before creating the disk image. This lets Gatekeeper check the copy in Applications offline. `verify.sh --notarized` checks for the app's ticket even when the disk image has its own.
 
 Once the app can check for Mac updates with Sparkle, publish the [update feed](updates.md) too.
 
