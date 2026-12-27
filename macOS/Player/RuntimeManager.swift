@@ -1290,6 +1290,12 @@ final class RuntimeManager: NSObject, ObservableObject {
     }
   }
 
+  /// Nobody waits for an answer once Android stops or has ended. Other errors stay.
+  private func clearStallMessage() {
+    if let stallMessage, error == stallMessage { error = nil }
+    stallMessage = nil
+  }
+
   /// Waits for as long as the engine takes to set up its devices.
   private func firstControl(
     over channel: EngineChannel, to plan: RuntimePlan
@@ -1739,6 +1745,7 @@ final class RuntimeManager: NSObject, ObservableObject {
   /// shuts down, so `finish` ends that once the engine has gone.
   private func disconnect() {
     forgetPanels()
+    clearStallMessage()
     outputWorker?.cancel()
     outputControl = nil
     reportedOutputFailure = false
@@ -1776,6 +1783,7 @@ final class RuntimeManager: NSObject, ObservableObject {
     guard identifier == token else { return }
     // Before the reason for the exit is chosen, which can be an earlier error.
     forgetPanels()
+    clearStallMessage()
     let lastError = plan?.log?.lastError
     plan?.recordEngineExit(status: status, lastError: lastError)
     let refusal = EngineRefusal(status: status, lastError: lastError)
