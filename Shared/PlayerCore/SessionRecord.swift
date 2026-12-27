@@ -2,6 +2,7 @@ import Darwin
 import EngineClient
 import FileLocks
 import Foundation
+import OSLog
 import Synchronization
 import RecordIO
 
@@ -186,12 +187,12 @@ public final class DisplayLease: Sendable {
   /// Takes a free display. If all are taken but one of them has no window, that one
   /// is on its way out, so this asks for `ports` again.
   public static func take(
-    session: UUID, support: URL = PlayerPaths.support,
-    patience: Duration = PanelTurnover.patience, isolation: isolated (any Actor)? = #isolation,
+    session: UUID, support: URL = PlayerPaths.support, clock: PanelClock = .awake,
+    isolation: isolated (any Actor)? = #isolation,
     ports: () async throws -> Set<Int>
   ) async throws -> DisplayLease {
     let lease = try await PanelTurnover.take(
-      patience: patience, ports: ports,
+      clock: clock, ports: ports,
       lease: { occupied -> DisplayLease? in
         do {
           return try DisplayLease(session: session, occupiedPorts: occupied, support: support)
@@ -239,19 +240,45 @@ public final class DisplayLease: Sendable {
   /// The turn to change any display. It ends with the value, or with the process.
   /// Whoever gets it writes a new ID, so that those who wait see the queue move.
   static func turn(support: URL = PlayerPaths.support) -> PanelChanges.Entry {
+    // Before the first window of a new Mac account there is no folder yet.
+    try? PlayerPaths.privateDirectory(PlayerData.Support.displays.inFolder(support))
     let path = PlayerData.displayChanges(in: support).path
     let fd = LockFile.open(path, O_CREAT | O_RDWR | O_NOFOLLOW, 0o600)
-    guard fd >= 0 else { return .taken(holder: "") }
+    guard fd >= 0 else {
+      turnFailed(1, errno)
+      return .unavailable
+    }
     guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+      let code = errno
       defer { close(fd) }
+      guard code == EWOULDBLOCK else {
+        turnFailed(2, code)
+        return .unavailable
+      }
       var bytes = [UInt8](repeating: 0, count: 36)
       let count = bytes.withUnsafeMutableBytes { pread(fd, $0.baseAddress, $0.count, 0) }
       return .taken(holder: String(decoding: bytes.prefix(max(count, 0)), as: UTF8.self))
     }
-    // Always the same length, so this never leaves a mix that is shorter or longer.
+    // One write of a fixed length. On a full disk it can fail. The turn is good all the
+    // same, but those who wait can't see the queue move, and give up on it sooner.
     let id = Array(UUID().uuidString.utf8)
-    _ = id.withUnsafeBytes { pwrite(fd, $0.baseAddress, $0.count, 0) }
+    if id.withUnsafeBytes({ pwrite(fd, $0.baseAddress, $0.count, 0) }) != id.count {
+      turnFailed(3, errno)
+    }
     return .turn(DisplayLease(index: -1, descriptor: fd))
+  }
+
+  private static let hasLoggedTurn = Mutex(false)
+  /// Once for each process. Every change would fail for the same reason. The steps are
+  /// 1 to open the lock, 2 to take it and 3 to write who has it.
+  private static func turnFailed(_ step: Int32, _ code: Int32) {
+    let isFirst = hasLoggedTurn.withLock { hasLogged in
+      defer { hasLogged = true }
+      return !hasLogged
+    }
+    guard isFirst else { return }
+    Logger(subsystem: PlayerPaths.identifier, category: "Displays").error(
+      "The turn to change displays failed at step \(step) with error \(code)")
   }
 
   private init(index: Int, descriptor: Int32) {
@@ -294,19 +321,17 @@ public final class DisplayLease: Sendable {
     await abandoned(session: session, pid: pid, support: PlayerPaths.support)
   }
 
-  // Tests can release a shared lock once recovery has seen it busy.
+  // Tests can release a shared lock in the clock's pause, once this has seen it busy.
   static func abandoned(
     session: UUID, pid: pid_t, support: URL, patience: Duration = reclaimPatience,
-    onRetry: () -> Void = {}
+    clock: PanelClock = .awake
   ) async -> [DisplayLease] {
-    let clock = SuspendingClock()
-    let deadline = clock.now + patience
+    let end = clock.now() + patience
     var leases: [DisplayLease] = []
     for index in 1..<16 {
       var attempt = reclaim(index, session: session, pid: pid, support: support)
-      while case .busy = attempt, clock.now < deadline, !Task.isCancelled {
-        onRetry()
-        try? await clock.sleep(for: .milliseconds(10))
+      while case .busy = attempt, clock.now() < end, !Task.isCancelled {
+        try? await clock.pause(.milliseconds(10))
         attempt = reclaim(index, session: session, pid: pid, support: support)
       }
       if case .reclaimed(let lease) = attempt { leases.append(lease) }

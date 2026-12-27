@@ -19,7 +19,7 @@ public actor UnheldPanels {
   private let listed: @Sendable () async throws -> Set<Int>
   private let claim: @Sendable (Int) -> (any AnyObject & Sendable)?
   private let reclaim: @Sendable (Int) async -> Void
-  private let pause: @Sendable (Duration) async throws -> Void
+  private let clock: PanelClock
   private let onLost: @Sendable (Set<Int>) -> Void
 
   private var task: Task<Void, Never>?
@@ -32,20 +32,21 @@ public actor UnheldPanels {
   /// `onLost` hears each change of the panels that stay on, and so also that there
   /// are none any more.
   public init(
+    clock: PanelClock = .awake,
     listed: @escaping @Sendable () async throws -> Set<Int>,
     claim: @escaping @Sendable (Int) -> (any AnyObject & Sendable)?,
     reclaim: @escaping @Sendable (Int) async -> Void,
-    pause: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
     onLost: @escaping @Sendable (Set<Int>) -> Void
   ) {
     self.listed = listed
     self.claim = claim
     self.reclaim = reclaim
-    self.pause = pause
+    self.clock = clock
     self.onLost = onLost
   }
 
-  /// Ask when a window has gone and when a new one comes. Returns at once.
+  /// Ask when the manager connects, when a window has gone and when a new one comes.
+  /// Returns at once.
   public func look() {
     isDue = true
     guard task == nil, !isOver else { return }
@@ -57,6 +58,9 @@ public actor UnheldPanels {
       task = nil
     }
   }
+
+  /// For tests. Returns once nothing is left to look for.
+  func finish() async { while let task { await task.value } }
 
   /// This Android has ended, and its panels with it.
   public func stop() {
@@ -84,7 +88,7 @@ public actor UnheldPanels {
         before = unheld
       }
       guard look < Self.looks else { return }
-      do { try await pause(Self.interval) } catch { return }
+      do { try await clock.pause(Self.interval) } catch { return }
     }
   }
 

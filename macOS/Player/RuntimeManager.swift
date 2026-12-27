@@ -360,6 +360,8 @@ final class RuntimeManager: NSObject, ObservableObject {
         self.reportPanels(UnheldPanels.warning(for: lost))
       }
     }
+    // Launchers can have gone while nobody was here to look.
+    checkPanels()
   }
 
   private func reportPanels(_ text: String?) {
@@ -1431,7 +1433,7 @@ final class RuntimeManager: NSObject, ObservableObject {
       let message = InstanceStorage.diskFullMessage(stopping: phase == .stopping)
       diskWarning = message
       // While Android stops, the runtime page shows this. An alert could block a quit.
-      if error == nil, phase != .stopping { error = message }
+      if error == nil || panelNotice.isShown(as: error), phase != .stopping { error = message }
       onShowLibrary?()
     case .other("disk full off"):
       clearDiskWarning()
@@ -1593,6 +1595,8 @@ final class RuntimeManager: NSObject, ObservableObject {
 
   private func stop(_ reason: UpdateFlow.Stop, confirmedBoot: Process? = nil) {
     guard phase != .stopped, phase != .stopping else { return }
+    // First, or it would show up as soon as the lines below clear an error.
+    forgetPanels()
     stopReason = reason
     if case .failure(let message) = reason { error = message }
     phase = .stopping

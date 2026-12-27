@@ -130,6 +130,16 @@ extension PanelChanges {
         Dictionary(
           try await asking.displays().map { ($0.port, Size(width: $0.width, height: $0.height)) },
           uniquingKeysWith: { first, _ in first })
-      }, send: send, enter: { DisplayLease.turn() })
+      }, send: send, enter: { DisplayLease.turn() }, stayAwake: { Awake() })
   }
+}
+
+/// Keeps App Nap away from this process, which macOS would otherwise slow down behind
+/// other windows. The Mac itself may still sleep.
+private final class Awake: Sendable {
+  // Only handed back, never used.
+  private nonisolated(unsafe) let activity = ProcessInfo.processInfo.beginActivity(
+    options: .userInitiatedAllowingIdleSystemSleep, reason: "Changing an Android display")
+
+  deinit { ProcessInfo.processInfo.endActivity(activity) }
 }

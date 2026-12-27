@@ -10,10 +10,13 @@ public struct WaitingNotice: Sendable {
 
   public init() {}
 
+  /// Whether the line says this, so that a failure may take its place.
+  public func isShown(as error: String?) -> Bool { text != nil && error == text }
+
   /// Returns what the line says from now on.
   public mutating func report(_ new: String?, over error: String?) -> String? {
     guard new != text else { return error }
-    let isShown = text != nil && error == text
+    let isShown = isShown(as: error)
     text = new
     isDue = false
     if error == nil || isShown { return new }

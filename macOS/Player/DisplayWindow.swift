@@ -413,6 +413,16 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
           if let display {
             self?.displayMissing = false
             guard self?.paused == false else { continue }
+            // A repair came to its end only halfway. No later resize would see that,
+            // because this window has asked for the right size already.
+            if let size, repairs < Self.repairs,
+              PanelChanges.isHalfRepaired(
+                PanelChanges.Size(width: display.width, height: display.height), wanted: size.0)
+            {
+              _ = try await changes.repair(index, size.0, rate: size.rate, attempt: repairs)
+              repairs += 1
+              continue
+            }
             if initial != nil, display.supportsChanges, let density = self?.density,
               display.density != density
             {
@@ -966,7 +976,10 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
             try await changes.unplug(index) { [weak self] in await self?.releaseDisplay() }
           }
           deadline = Task { [control] in
-            do { try await Task.sleep(for: .seconds(10)) } catch { return }
+            // Time asleep doesn't count, as for the change itself.
+            do {
+              try await Task.sleep(for: .seconds(10), clock: .suspending)
+            } catch { return }
             control.close()
             // It can still be waiting for its turn. The manager has time for that.
             unplugging.cancel()

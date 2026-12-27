@@ -11,18 +11,17 @@ public enum PanelTurnover {
   /// must not go by the lock alone. The manager holds it for a moment to switch off
   /// a panel that no window has, and that is the one to wait for.
   public static func take<Lease>(
-    patience: Duration = patience, isolation: isolated (any Actor)? = #isolation,
-    pause: (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+    clock: PanelClock = .awake, isolation: isolated (any Actor)? = #isolation,
     ports: () async throws -> Set<Int>, lease: (Set<Int>) throws -> Lease?,
     hasWindow: (Int) -> Bool
   ) async throws -> Lease? {
-    let deadline = SuspendingClock.now + patience
+    let end = clock.now() + patience
     while true {
       let occupied = try await ports()
       try Task.checkCancellation()
       if let lease = try lease(occupied) { return lease }
-      guard .now < deadline, !(1...15).allSatisfy(hasWindow) else { return nil }
-      try await pause(interval)
+      guard clock.now() < end, !(1...15).allSatisfy(hasWindow) else { return nil }
+      try await clock.pause(interval)
     }
   }
 }
