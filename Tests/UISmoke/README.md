@@ -162,8 +162,9 @@ sends Command-Delete.
   picture and a text file through the open panel. A [hosted test patch](panel-folder.patch)
   sets each panel's starting directory to a fresh test folder and checks
   the URL AppKit returns. The driver checks the location menu and the
-  contents of the one-file folder. It types the first letter of the filename
-  in the focused file list and checks the URL AppKit reports before
+  contents of the one-file folder. It moves the pointer to the file label,
+  checks that the open panel still covers the label and clicks once.
+  It checks the URL AppKit reports before
   pressing **Send**. The simulator returns its own names and checksums.
   Only the picture carries its original date.
   The driver saves a note from Android, cancels a partial transfer and

@@ -684,7 +684,7 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
         in shown)
     if hosted and send_input:
         import file_transfer_walk
-        file_transfer_walk.walk(manager, tool, wait, events, first_guest, env, reads)
+        file_transfer_walk.walk(driver, manager, tool, wait, events, first_guest, env, reads)
     instance_note = Path(first_boot["instance"]) / "Instance.json"
     wait("Local network access starts off", lambda: tool("toggle-state", manager, "allowLocalNetwork") == "0")
     check(tool("toggle", manager, "allowLocalNetwork"), "Missing network switch")

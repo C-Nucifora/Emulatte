@@ -22,6 +22,30 @@ from protocol import Guest, read_exact, receive, send_json
 import sim
 
 
+class UploadSelectionTests(unittest.TestCase):
+    def test_only_click_when_the_label_and_pointer_still_match(self):
+        def wait(description, ready):
+            if not ready():
+                raise TimeoutError(description)
+
+        with patch.object(walk.subprocess, "run") as driver:
+            def select(point, label, pointer):
+                driver.reset_mock()
+                walk.select_upload("driver", point, lambda: label, lambda *_: pointer, wait)
+
+            with self.assertRaises(RuntimeError):
+                select("10 12\ndown 4 6", "10 12", "10 12")
+            driver.assert_not_called()
+            for label, pointer in [("11 12", "10 12"), ("10 12", "8 12")]:
+                with self.assertRaises(TimeoutError):
+                    select("10 12", label, pointer)
+                driver.assert_called_once_with(["driver", "hid", "events"], input="move 10 12\n",
+                                               text=True, check=True)
+            select("10 12", "10 12", "10 12")
+            self.assertEqual([call.kwargs["input"] for call in driver.call_args_list],
+                             ["move 10 12\n", "down 10 12\nup 10 12\n"])
+
+
 class FileTransferTests(unittest.TestCase):
     def setUp(self):
         stack = ExitStack()

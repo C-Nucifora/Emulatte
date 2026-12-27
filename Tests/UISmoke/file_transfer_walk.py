@@ -58,7 +58,16 @@ def check_import(rows, name, data, *, image):
     check(rows == [dict(fileImport=request, receipt=receipt)], f"Wrong import for {name}: {rows}")
 
 
-def walk(manager, tool, wait, events, guest, env, reads):
+def select_upload(driver, point, current, tool, wait):
+    """Click once, after the pointer and the visible file label agree."""
+    check(re.fullmatch(r"-?\d+ -?\d+", point), f"Invalid file position {point!r}")
+    subprocess.run([driver, "hid", "events"], input=f"move {point}\n", text=True, check=True)
+    wait("Pointer on the upload", lambda: tool("hid", "pointer") == point and current() == point)
+    subprocess.run([driver, "hid", "events"], input=f"down {point}\nup {point}\n",
+                   text=True, check=True)
+
+
+def walk(driver, manager, tool, wait, events, guest, env, reads):
     home = Path(env["HOME"])
     probe = home / "file-panels"
     subprocess.run(["swiftc", Path(__file__).with_name("file_panels.swift"), "-o", probe], check=True)
@@ -88,10 +97,10 @@ def walk(manager, tool, wait, events, guest, env, reads):
             stream.write(str(path))
         with obs.pressed(tool, "open-dialog", manager, label):
             state = obs.observe(wait, f"{label} opened in {path.parent.name}", current,
-                                lambda value: value in ("folder", "ready") and not ticket.exists()
-                                and (prompt == "Send" or "Android System" in titles()))
-        if state == "folder":
-            panel("select", manager, prompt, path)
+                                lambda value: not ticket.exists() and
+                                (prompt == "Send" or value == "ready" and "Android System" in titles()))
+        if state != "ready":
+            select_upload(driver, state, current, tool, wait)
         wait(f"{prompt} ready for {path}", lambda: current("selected") == "ready")
 
     def send(name, data, *, image):

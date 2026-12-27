@@ -61,42 +61,67 @@ func button(_ root: AXUIElement, _ label: String) -> AXUIElement? {
   find(root, kAXButtonRole) { labelled($0, label) && value($0, kAXEnabledAttribute) as? Bool == true }
 }
 
-// Type the initial in the focused file list. AppKit must then report
-// exactly the expected file before the driver can press Send.
-func selectFile(_ app: AXUIElement, selection: String?) -> Never {
+// The open panel can belong to a view service. The same label found by
+// system-wide hit testing need not have the same AX identity.
+func fileLabel(_ item: AXUIElement) -> AXUIElement? {
+  let role = value(item, kAXRoleAttribute) as? String ?? ""
+  if [kAXTextFieldRole, kAXStaticTextRole, kAXCellRole].contains(role),
+    labelled(item, path.lastPathComponent)
+      || labelled(item, path.deletingPathExtension().lastPathComponent)
+  {
+    return item
+  }
+  for child in value(item, kAXChildrenAttribute) as? [AXUIElement] ?? [] {
+    if let label = fileLabel(child) { return label }
+  }
+  return nil
+}
+
+func frame(_ item: AXUIElement) -> CGRect {
+  var origin = CGPoint.zero
+  var size = CGSize.zero
+  guard let position = value(item, kAXPositionAttribute),
+    let bounds = value(item, kAXSizeAttribute),
+    AXValueGetValue(position as! AXValue, .cgPoint, &origin),
+    AXValueGetValue(bounds as! AXValue, .cgSize, &size),
+    size.width > 0, size.height > 0
+  else { stop("Missing file panel bounds") }
+  return CGRect(origin: origin, size: size)
+}
+
+func filePoint(_ app: AXUIElement, panel: AXUIElement, selection: String?) -> Never {
+  guard reading else { stop("No file selected") }
+  if args.last == "selected" {
+    let count = selection.flatMap { $0.hasPrefix("count ") ? $0 : nil } ?? "no match"
+    stop("Waiting for selection, \(count)")
+  }
+  var file = stat()
+  guard ["picture.png", "note.txt"].contains(path.lastPathComponent),
+    (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) == [path.lastPathComponent],
+    lstat(path.path, &file) == 0, file.st_mode & S_IFMT == S_IFREG
+  else { stop("Expected a single test file") }
   guard let item = value(app, kAXFocusedUIElementAttribute) else { stop("No focused item") }
   let list = item as! AXUIElement
   let role = value(list, kAXRoleAttribute) as? String ?? "unknown"
-  guard [kAXListRole, kAXOutlineRole, kAXTableRole, kAXBrowserRole].contains(role) else {
-    stop("Waiting for the file list, focus \(role)")
-  }
-  let code: CGKeyCode
-  switch path.lastPathComponent {
-  case "picture.png": code = 35  // P
-  case "note.txt": code = 45  // N
-  default: stop("Unexpected upload name")
-  }
-  if reading {
-    if args.last == "selected" {
-      let count = selection.flatMap { $0.hasPrefix("count ") ? $0 : nil } ?? "no match"
-      stop("Waiting for selection in \(role), \(count)")
-    }
-    report("folder", list)
-  }
-  guard args[1] == "select" else { stop("No file selected") }
-  var file = stat()
-  guard prompt == "Send",
-    (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) == [path.lastPathComponent],
-    lstat(path.path, &file) == 0, file.st_mode & S_IFMT == S_IFREG,
-    CGPreflightPostEventAccess(), NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
-    let source = CGEventSource(stateID: .hidSystemState),
-    let down = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: true),
-    let up = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: false)
-  else { stop("Cannot select the one test file") }
-  for event in [down, up] {
-    event.flags = []
-    event.post(tap: .cghidEventTap)
-  }
+  guard [kAXListRole, kAXOutlineRole, kAXTableRole, kAXBrowserRole].contains(role),
+    let label = fileLabel(list)
+  else { stop("Waiting for the file label in \(role)") }
+  let bounds = frame(label)
+  let point = CGPoint(x: bounds.midX.rounded(), y: bounds.midY.rounded())
+  guard bounds.contains(point), frame(list).contains(point), frame(panel).contains(point)
+  else { stop("File label outside the visible list") }
+  guard
+    let windows = CGWindowListCopyWindowInfo(
+      [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]],
+    let front = windows.first(where: { row in
+      guard let box = row["kCGWindowBounds"] as? [String: CGFloat],
+        let x = box["X"], let y = box["Y"], let w = box["Width"], let h = box["Height"]
+      else { return false }
+      return CGRect(x: x, y: y, width: w, height: h).contains(point)
+    }),
+    front["kCGWindowOwnerPID"] as? pid_t == pid, front["kCGWindowName"] as? String == title
+  else { stop("The open panel does not cover the file label") }
+  print(Int(point.x), Int(point.y))
   exit(0)
 }
 
@@ -159,6 +184,6 @@ if !selected {
     stop("Waiting for the test folder, selection \(count), \(prompt) enabled \(send)")
   }
 }
-if prompt == "Send" && !selected { selectFile(app, selection: selection) }
+if prompt == "Send" && !selected { filePoint(app, panel: panel, selection: selection) }
 guard button(panel, prompt) != nil else { stop("Waiting for \(prompt)") }
 report("ready", panel, allowing: [prompt, "Cancel"])
