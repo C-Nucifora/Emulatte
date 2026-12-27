@@ -58,6 +58,16 @@ def check_import(rows, name, data, *, image):
     check(rows == [dict(fileImport=request, receipt=receipt)], f"Wrong import for {name}: {rows}")
 
 
+def show_list(driver, manager, current, wait):
+    """Switch views once. Read the file's new position from the focused panel."""
+    key = f"tap {manager} 19 command\n"  # Command-2, list view
+    result = subprocess.run([driver, "hid", "events"], input=key, text=True, check=True,
+                            stdout=subprocess.PIPE)
+    check(result.stdout == key, "List view shortcut did not reach the manager")
+    return obs.observe(wait, "Upload visible in the open panel", lambda: current("list"),
+                       lambda value: value == "ready" or re.fullmatch(r"-?\d+ -?\d+", value))
+
+
 def select_upload(driver, point, current, tool, wait):
     """Click once, after the pointer and the visible file label agree."""
     check(re.fullmatch(r"-?\d+ -?\d+", point), f"Invalid file position {point!r}")
@@ -99,6 +109,8 @@ def walk(driver, manager, tool, wait, events, guest, env, reads):
             state = obs.observe(wait, f"{label} opened in {path.parent.name}", current,
                                 lambda value: not ticket.exists() and
                                 (prompt == "Send" or value == "ready" and "Android System" in titles()))
+        if state == "offscreen column":
+            state = show_list(driver, manager, current, wait)
         if state != "ready":
             select_upload(driver, state, current, tool, wait)
         wait(f"{prompt} ready for {path}", lambda: current("selected") == "ready")

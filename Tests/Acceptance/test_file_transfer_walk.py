@@ -23,6 +23,29 @@ import sim
 
 
 class UploadSelectionTests(unittest.TestCase):
+    def test_switch_views_once_and_wait_for_the_label(self):
+        def wait(description, read):
+            self.assertIsNone(read())
+            self.assertIsNone(read())
+            return read()
+
+        def current(phase):
+            self.assertEqual(phase, "list")
+            value = next(states)
+            if value is None:
+                raise walk.obs.Unavailable()
+            return value
+
+        with patch.object(walk.subprocess, "run") as driver:
+            driver.return_value.stdout = "tap 22 19 command\n"
+            states = iter([None, "offscreen column", "112 97"])
+            self.assertEqual(walk.show_list("driver", 22, current, wait), "112 97")
+            driver.assert_called_once_with(["driver", "hid", "events"], input="tap 22 19 command\n",
+                                           text=True, check=True, stdout=walk.subprocess.PIPE)
+            driver.return_value.stdout = "tap 23 19 command\n"
+            with self.assertRaisesRegex(RuntimeError, "shortcut"):
+                walk.show_list("driver", 22, current, wait)
+
     def test_only_click_when_the_label_and_pointer_still_match(self):
         def wait(description, ready):
             if not ready():

@@ -118,6 +118,12 @@ func filePoint(_ panel: AXUIElement, selection: String?) -> Never {
   guard !visible.isEmpty else {
     let role = value(label, kAXRoleAttribute) as? String ?? "unknown"
     let group = value(list, kAXRoleAttribute) as? String ?? "unknown"
+    // In column view AppKit can report the unscrolled position of a
+    // whole column. Never turn that position into a screen coordinate.
+    if group == kAXListRole, !listFrame.intersects(panelFrame), args.count == 5 {
+      print("offscreen column")
+      exit(0)
+    }
     stop("No visible file label. \(role) \(bounds), \(group) \(listFrame), panel \(panelFrame)")
   }
   let point = CGPoint(x: visible.midX.rounded(), y: visible.midY.rounded())

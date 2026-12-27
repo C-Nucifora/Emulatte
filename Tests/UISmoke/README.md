@@ -163,8 +163,10 @@ sends Command-Delete.
   sets each panel's starting directory to a fresh test folder and checks
   the URL AppKit returns. The driver checks the location menu and the
   contents of the one-file folder. It searches the focused panel for
-  the file, since another column can have keyboard focus. It moves the
-  pointer to the label, checks that the panel still covers it and clicks
+  the file, since another column can have keyboard focus. If AppKit puts
+  the whole column outside the panel, the driver presses Command-2 once
+  for list view and locates the file again. It moves the pointer to the
+  label, checks that the panel still covers it and clicks
   once. It checks the URL AppKit reports before pressing **Send**.
   The simulator returns its own names and checksums.
   Only the picture carries its original date.
