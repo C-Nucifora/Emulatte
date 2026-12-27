@@ -58,7 +58,9 @@ package enum NumberEntry: Equatable, Sendable {
   package static func text(
     emptied: Bool, unfinished: String?, value: Int, mac: Int?, format: (Int) -> String
   ) -> String {
+    // Text that is not a number yet is what the person sees, whatever else is true.
+    if let unfinished { return unfinished }
     if emptied, value == mac { return "" }
-    return unfinished ?? format(value)
+    return format(value)
   }
 }

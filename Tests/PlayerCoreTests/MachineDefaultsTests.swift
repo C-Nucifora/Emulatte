@@ -71,7 +71,7 @@ struct MachineDefaultsTests {
   /// that would give 6.
   @Test(arguments: [
     (true, String?.none, 6, ""), (true, nil, 8, "8"), (false, nil, 6, "6"),
-    (false, "six", 8, "six"), (true, "six", 8, "six"),
+    (false, "six", 8, "six"), (true, "six", 8, "six"), (true, "six", 6, "six"),
   ])
   func whatTheFieldShows(emptied: Bool, unfinished: String?, value: Int, shown: String) {
     let text = NumberEntry.text(emptied: emptied, unfinished: unfinished, value: value, mac: 6) {
