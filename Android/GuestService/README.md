@@ -1169,10 +1169,12 @@ not fit in the snapshot. A second focused control cancels the claim. For a
 password subtree the watch checks only whether it contains focus.
 
 If Android cannot return the focused window’s root or a child on the way
-to the field, the watch drops pending edit confirmations. A focused WebView
-alone cannot prove that its missing editor lost focus. Once a complete
-snapshot shows the same field again, a new commit can still request the
-first early read. A partial snapshot never supplies a typing hint.
+to the field, the watch drops pending edit confirmations. A WebView or
+custom control can report focus for itself and its child. The watch keeps
+the IDs of the field’s parents so it can tell a missing child from focus
+moving to a different control. Once a complete snapshot shows the same
+field again, a new commit can still request the first early read. A partial
+snapshot never supplies a typing hint.
 
 If the editor goes away while the read waits,
 the guest wakes the queue and drops the edit. A click from the current

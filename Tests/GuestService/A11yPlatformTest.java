@@ -121,8 +121,8 @@ final class A11yPlatformTest {
         try {
             A11yReader first = new A11yReader(BRIDGE);
             check(!first.read(7, new A11yRead(7)).truncated());
-            A11yReader.Editor previous = first.editor();
-            check(previous != null && previous.key().view() == field.id);
+            A11yReader.Observation previous = first.observation(editor.input(7));
+            check(previous != null && previous.editor().key().view() == field.id);
 
             // A rejected child cuts the walk below the same focused page.
             AccessibilityNodeInfo missing = new AccessibilityNodeInfo(43, 64, "missing");
@@ -137,9 +137,15 @@ final class A11yPlatformTest {
             check(different.read(7, new A11yRead(7)).truncated());
             check(different.editor() == null && different.lostFocus(previous));
 
+            // Even within one page, focus on another frame is a real change.
+            root.children.set(0, page);
+            page.children.set(0, other);
+            A11yReader sibling = new A11yReader(BRIDGE);
+            check(sibling.read(7, new A11yRead(7)).truncated());
+            check(sibling.editor() == null && sibling.lostFocus(previous));
+
             // A cut in a sibling cannot explain focus on a page with no children.
             page.children.clear();
-            root.children.set(0, page);
             root.children.add(missing);
             A11yReader empty = new A11yReader(BRIDGE);
             check(empty.read(7, new A11yRead(7)).truncated());

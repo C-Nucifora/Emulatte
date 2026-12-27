@@ -371,13 +371,15 @@ final class A11yDeliveryTest {
         VIEW, CONNECTION, TASK, WINDOW_MOVED, EMBEDDED, TWO_WINDOWS, TWO_FIELDS, NO_INPUT,
         OTHER_DISPLAY, FINISH, RESTART, SAME_BYTES, SENSITIVE_SAME_BYTES, RECONNECT,
         REFUSED, DURING_CHECK, DURING_WRITE, FOCUSED_SIBLING, MASKED_FOCUS, WEB_UNAVAILABLE,
-        ROOT_UNAVAILABLE
+        ROOT_UNAVAILABLE, HOST_UNAVAILABLE
     }
 
     private void showField(Field field, Gap gap, boolean middle) {
-        if (gap == Gap.WEB_UNAVAILABLE) {
+        if (gap == Gap.WEB_UNAVAILABLE || gap == Gap.HOST_UNAVAILABLE) {
             AccessibilityNodeInfo page = new AccessibilityNodeInfo(42, 504, "form") {
-                @Override public String getClassName() { return "android.webkit.WebView"; }
+                @Override public String getClassName() {
+                    return gap == Gap.WEB_UNAVAILABLE ? "android.webkit.WebView" : "android.view.View";
+                }
             };
             page.focused = true;
             page.children.add(middle ? null : field);
@@ -439,7 +441,7 @@ final class A11yDeliveryTest {
             if (turns == 4) {
                 check(wire.contains("\"event\":\"snapshot\""));
                 if (gap == Gap.PARTIAL || gap == Gap.FRAME || gap == Gap.ROOT_UNAVAILABLE
-                        || gap == Gap.WEB_UNAVAILABLE) {
+                        || gap == Gap.WEB_UNAVAILABLE || gap == Gap.HOST_UNAVAILABLE) {
                     A11ySchedule schedule = bridge.watches.iterator().next().schedule;
                     edit[0].confirmed();
                     check(!schedule.actionPending());
@@ -466,7 +468,7 @@ final class A11yDeliveryTest {
                         check(!wire.contains("secret child") && !wire.contains("secret group"));
                         check(A11yWatch.committing(editor, 7) == null);
                     }
-                    case PARTIAL, FRAME, ROOT_UNAVAILABLE, WEB_UNAVAILABLE -> {
+                    case PARTIAL, FRAME, ROOT_UNAVAILABLE, WEB_UNAVAILABLE, HOST_UNAVAILABLE -> {
                         check(wire.contains("\"truncated\":true"));
                         check(wire.contains("\"focus\":null") ==
                                 (gap == Gap.FRAME || gap == Gap.ROOT_UNAVAILABLE));

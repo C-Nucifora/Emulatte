@@ -70,7 +70,8 @@ final class A11yReader {
     private final Set<A11yNode.Key> mSeen = new HashSet<>();
     private int mFocusedWindow = A11yNode.UNKNOWN;
     private boolean mConflict;
-    private A11yNode.Mark mIncompleteWeb;
+    private A11yNode.Mark mIncompleteHost;
+    private final List<A11yNode.Mark> mParents = new ArrayList<>();
     private Editor mEditor;
     private int mViewsRead;
     private boolean mCut;
@@ -159,14 +160,23 @@ final class A11yReader {
         return mConflict ? null : mEditor;
     }
 
-    /** A partial walk can miss the editor altogether, even inside a focused WebView. */
-    boolean lostFocus(Editor previous) {
+    /** A field can keep its identity even when its parents change. Save only their IDs. */
+    record Observation(Object input, Editor editor, List<A11yNode.Mark> parents) {}
+
+    Observation observation(Object input) {
+        Editor field = editor();
+        return field == null ? null : new Observation(input, field, List.copyOf(mParents));
+    }
+
+    /** A partial walk can miss an editor inside a focused virtual view host. */
+    boolean lostFocus(Observation previous) {
         if (mConflict || previous == null) {
             return mConflict;
         }
-        return (mFocusedWindow != A11yNode.UNKNOWN && mFocusedWindow != previous.key().window())
-                || (mIncompleteWeb != null && !mIncompleteWeb.equals(previous.web()))
-                || (mEditor == null && mSeen.contains(previous.key()));
+        A11yNode.Key key = previous.editor().key();
+        return (mFocusedWindow != A11yNode.UNKNOWN && mFocusedWindow != key.window())
+                || (mIncompleteHost != null && !previous.parents().contains(mIncompleteHost))
+                || (mEditor == null && mSeen.contains(key));
     }
 
     // Only innermost focus counts. A WebView and its editor can both report
@@ -185,8 +195,7 @@ final class A11yReader {
         }
         String role = A11yRole.of(node);
         boolean isWeb = "web".equals(role);
-        // The same page can have several nested web areas. Even its first
-        // frame can be missing on a later walk, leaving just the outer view.
+        // Nested frames belong to the same outer web page.
         if (isWeb && web == null) {
             web = node.mark;
         }
@@ -195,15 +204,19 @@ final class A11yReader {
             inner |= findFocus(child, web, cut);
         }
         if (inner) {
+            // Only the path back from the unique focused field, up to MAX_READ_DEPTH.
+            if (!mConflict && mEditor != null) {
+                mParents.add(node.mark);
+            }
             return true;
         }
         if (!node.focused || !node.visible) {
             return false;
         }
-        if (mEditor != null || mIncompleteWeb != null || !node.enabled || node.dataSensitive) {
+        if (mEditor != null || mIncompleteHost != null || !node.enabled || node.dataSensitive) {
             mConflict = true;
-        } else if (isWeb && cut && node.missingChildren) {
-            mIncompleteWeb = web;
+        } else if (!node.editable && cut && node.missingChildren) {
+            mIncompleteHost = node.mark;
         } else if (node.editable && A11yRole.isField(role)
                 && node.handle instanceof AccessibilityNodeInfo info) {
             int connection = info.getConnectionId();

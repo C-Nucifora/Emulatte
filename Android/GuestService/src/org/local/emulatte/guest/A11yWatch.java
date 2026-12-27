@@ -58,7 +58,7 @@ final class A11yWatch {
     private Map<Integer, A11yActions.Target> mNodes;
     private Field mField;
     // A restart can change the editor without changing the bytes published to the Mac.
-    private Field mObserved;
+    private A11yReader.Observation mObserved;
     // Invalidate confirmations across a lock even if Android keeps the input connection.
     private volatile Object mEditSession = new Object();
     /** This watch saw the field lose focus before the keyboard closed its connection. */
@@ -431,11 +431,11 @@ final class A11yWatch {
         }
         boolean known = mObserved != null && mObserved.input() == input;
         if (field != null) {
-            if (known && !mObserved.sameEditor(field)) {
+            if (known && !mObserved.editor().equals(field.editor())) {
                 mLostFocus = input;
             }
-            mObserved = field;
-        } else if (!cut || reader.lostFocus(known ? mObserved.editor() : null)) {
+            mObserved = reader.observation(input);
+        } else if (!cut || reader.lostFocus(known ? mObserved : null)) {
             // We reached the old field or saw a different focus. A retry
             // cannot restore this input's claim even if focus moves back.
             mLostFocus = input;
