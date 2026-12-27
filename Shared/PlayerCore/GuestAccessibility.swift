@@ -81,7 +81,7 @@ extension GuestClient {
   private func accessibilityRequest<T: Sendable>(
     _ request: AccessibilityRequest, _ body: (GuestSocket) async throws -> T
   ) async throws -> T {
-    let socket = try GuestSocket()
+    let socket = GuestSocket()
     return try await withTaskCancellationHandler {
       try await accessibilityIO {
         let payload = try JSONEncoder().encode(request)

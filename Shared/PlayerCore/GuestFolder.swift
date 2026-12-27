@@ -6,7 +6,7 @@ extension GuestClient {
   public func shareFolder(
     _ folder: URL, connected: @escaping @MainActor @Sendable () -> Void
   ) async throws {
-    let socket = try GuestSocket()
+    let socket = GuestSocket()
     try await withTaskCancellationHandler {
       try Task.checkCancellation()
       let result: Result<Void, Error> = await withCheckedContinuation { continuation in

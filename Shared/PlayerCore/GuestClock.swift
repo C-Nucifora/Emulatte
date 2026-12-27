@@ -18,7 +18,7 @@ extension GuestClient {
   public func setClock(millis: Int64, timeZone: String? = nil) async throws -> GuestClockSync {
     let zone = timeZone.flatMap { $0.isEmpty ? nil : $0 }
     let payload = try JSONEncoder().encode(ClockRequest(millis: millis, timezone: zone))
-    let socket = try GuestSocket()
+    let socket = GuestSocket()
     return try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { continuation in
         DispatchQueue.global(qos: .userInitiated).async {

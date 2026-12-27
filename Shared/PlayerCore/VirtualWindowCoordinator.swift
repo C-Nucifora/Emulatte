@@ -105,7 +105,7 @@ public final class VirtualWindowCoordinator {
   #if os(macOS)
     public convenience init(client: GuestClient) {
       self.init(control: client.virtualDeviceControl(), path: client.labSocketPath) { _ in
-        try GuestSocket()
+        GuestSocket()
       }
     }
   #endif

@@ -161,7 +161,7 @@ extension GuestClient {
     _ request: NotificationRequest, timeout: Duration? = nil,
     _ body: (GuestSocket) async throws -> T
   ) async throws -> T {
-    let socket = try GuestSocket()
+    let socket = GuestSocket()
     let deadline = socket.expire(after: timeout)
     defer { deadline?.cancel() }
     return try await withTaskCancellationHandler {

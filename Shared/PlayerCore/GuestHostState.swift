@@ -271,7 +271,7 @@ extension GuestClient {
         appearance: state.appearance?.rawValue, languages: state.languages, hour24: state.hour24,
         fontScale: state.fontScale, reduceMotion: state.reduceMotion,
         increaseContrast: state.increaseContrast, resume: resumed.isEmpty ? nil : resumed))
-    let socket = try GuestSocket()
+    let socket = GuestSocket()
     return try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { continuation in
         DispatchQueue.global(qos: .userInitiated).async {
