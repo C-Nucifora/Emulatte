@@ -12,6 +12,10 @@ An instance is a copy of Android with its own apps and data. Keep separate insta
 
 Stop Android. Choose the copy you want under **Android instance** and click **Start Android**. If two names match, use the short ID to tell them apart. With Android stopped, use **Rename Instance…** to give a copy a clearer name.
 
+If you expected to see your apps and Emulatte asks to set up an empty data disk, click **Cancel**. An empty disk won't recover your apps or files. **Keep Android Ready** won't replace missing disks either.
+
+Check the selected instance, then use **Manage Instances > Show in Finder** to look for its disks. If they're missing, restore the whole instance folder from a backup while Android is stopped.
+
 ## Open an app from the Dock
 
 Each Dock icon opens the app in the instance it belongs to. If Android is stopped, Emulatte starts that instance. If another instance is running, save your work before choosing **Stop and Open**. This closes the apps in the running instance.
