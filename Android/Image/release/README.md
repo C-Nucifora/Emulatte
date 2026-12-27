@@ -290,6 +290,40 @@ The tool compares two releases. It cannot see what an app does to its own data, 
 
 Equal signer digests mean the same packages and APEXes with the same signers. Different ones can also mean that a package came or went, so run the comparison then.
 
+### Check notice coverage
+
+Run this on the Linux builder with the finished release folder. Use the
+same work directory as `release.py` to reuse its checked tool downloads.
+
+```sh
+Android/Image/release/notices.py "$RELEASE" --work "$HOME/emulatte-release" > "$RELEASE.notices.json"
+```
+
+Check that `identity` matches the [facts file](#facts-for-the-packaging-step).
+The command checks verified boot, unpacks four partitions in a temporary
+directory and reads the notices. It leaves the images alone.
+
+- `programFiles` counts regular files under `bin`, `lib`, `lib64`, `app`
+  and `priv-app` in each partition. `unlisted` names files without an
+  exact path in that partition's `etc/NOTICE.xml.gz`. Check for credits
+  inside the file as well. A path in the index can still lack a text.
+  Check `missingContentIds` for references to missing or empty texts.
+- `strictXml` is false if the reader had to replace form feeds or invalid
+  UTF-8 in a copy of the licence bodies to read the index. Check the
+  originals before publishing. A damaged index stops the command.
+- `sdkAgreement` groups references to the 2009 SDK text in build 17174557
+  by regular file, link and absent path. A later agreement can have a
+  different content ID.
+- `apexes` lists each APEX by its Android path. A null entry means the
+  archive lacks `assets/NOTICE.html.gz`. The hashes here and in the
+  partition entries cover the compressed notices. `lgplHeading` looks for
+  the uppercase GNU Lesser or Library General Public License heading.
+  Inspect the actual libraries to find out which terms apply.
+
+The command succeeds when it can produce a report, even if entries are
+missing. It does not check kernel sources, licence compliance or permission
+to redistribute the image.
+
 ## Licences
 
 Google built every binary in the image except our own APKs and the composer service. Redistribution still carries duties. Get legal advice before the first release.
