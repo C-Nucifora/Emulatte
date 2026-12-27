@@ -565,6 +565,30 @@ struct InstanceEngineTests {
     }
   }
 
+  @Test func readingAnEmptyInstanceLeavesItsSavedRecordAlone() throws {
+    try withInstance { tools, first, _, release in
+      let store = tools.store
+      var blank = try store.create(release: first.release)
+      let folder = store.directory(blank.id)
+      let file = folder.appending(path: InstanceRecord.fileName)
+      blank.waiting = InstanceRecord.Release(release)
+      try blank.write(in: folder)
+      let saved = try Data(contentsOf: file)
+
+      // The library refreshes before a launcher asks and after the person cancels.
+      for _ in 0..<2 {
+        let read = try tools.snapshot(of: blank.id)
+        #expect(read.state.kind == .none)
+        #expect(read.record.waiting == nil)
+        #expect(try Data(contentsOf: file) == saved)
+      }
+
+      try FileManager.default.removeItem(at: file)
+      #expect(try tools.snapshot(of: blank.id).state.kind == .none)
+      #expect(try InstanceRecord.read(in: folder) == nil)
+    }
+  }
+
   @Test func aLauncherAsksBeforeRewritingTheRecordForAnEmptyDisk() throws {
     try withInstance { tools, first, _, release in
       let store = tools.store

@@ -84,14 +84,14 @@ public struct InstanceTools: Sendable {
       confirmed: confirmed, holding: lock)
   }
 
-  /// Asks the engine and brings the app's record in line with its answer.
-  /// A record is only written for an instance that the engine can use.
+  /// A refresh can repair a record from existing disks. With none, keep the
+  /// saved record intact until the person agrees to set up Android.
   public func snapshot(of id: UUID, known: [InstanceRecord.Release] = []) throws -> InstanceSnapshot {
-    try snapshot(of: id, known: known, holding: nil)
+    try snapshot(of: id, known: known, holding: nil, missingDisks: .inspect)
   }
 
   enum MissingDisks {
-    case allow, refuse, ask
+    case inspect, allow, refuse, ask
   }
 
   /// A launcher can open a saved instance whose image folder is still set.
@@ -111,7 +111,7 @@ public struct InstanceTools: Sendable {
     let state = try engine.state(of: folder)
     if state.kind == .none {
       switch missingDisks {
-      case .allow: break
+      case .allow, .inspect: break
       case .refuse: throw PlayerError(InstanceText.noDisks(hasSelection: true), damagedInstance: folder)
       case .ask: throw NeedsDiskConfirmation()
       }
@@ -122,7 +122,8 @@ public struct InstanceTools: Sendable {
         if revertFinished && state.kind == .pending { record.returning = nil }
       }
       reconcile(&record)
-      if !opened.saved || record != opened.record {
+      let canSave = state.kind != .none || missingDisks != .inspect
+      if canSave, !opened.saved || record != opened.record {
         // A passive read can see the old state after an updater has recorded
         // the new release. Recheck under the lock before saving any change.
         if let lock {
@@ -334,7 +335,7 @@ extension RuntimeConfiguration {
     let lock = running?.selection?.id == id ? running?.lock : nil
     return try tools.snapshot(
       of: id, known: source?.knownReleases(for: id) ?? [], holding: lock,
-      missingDisks: selection?.id == id && images == nil ? .refuse : .allow)
+      missingDisks: selection?.id == id && images == nil ? .refuse : .inspect)
   }
 
   /// Goes back from the update that waits in one instance, with Android stopped.
