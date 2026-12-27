@@ -59,6 +59,57 @@
       }
     }
 
+    /// Fifteen windows close and fifteen open. The locks are free before Android has
+    /// let go of the last display.
+    @Test func aNewWindowWaitsForADisplayThatIsOnItsWayOut() async throws {
+      try await withTemporaryFolder { support in
+        let locks = DisplayLocks(support: support)
+        let others = try (1...14).map { _ in try locks.lease() }
+        var asked = 0
+        let lease = try await DisplayLease.take(
+          session: locks.session, support: support, patience: .seconds(30)
+        ) {
+          asked += 1
+          return asked == 1 ? Set(1...15) : Set(1...14)
+        }
+        #expect(lease.index == 15)
+        #expect(asked == 2)
+        // With a window on every display there is nothing to wait for.
+        await #expect(throws: PlayerError.self) {
+          _ = try await DisplayLease.take(
+            session: locks.session, support: support, patience: .seconds(1000)
+          ) { Set(1...15) }
+        }
+        withExtendedLifetime((others, lease)) {}
+      }
+    }
+
+    /// Its launcher closed the connection because the engine was slow, and still runs.
+    @Test func aDisplayIsNotClaimedWhileItsLauncherRuns() throws {
+      try withDisplayLocks { locks in
+        // This process holds no lock any more, but its name is still there.
+        let index = try locks.lease().index
+        #expect(DisplayLease.claim(index, session: locks.session, support: locks.support) == nil)
+        // A name from an earlier Android says nothing about this one.
+        let claimed = DisplayLease.claim(index, session: UUID(), support: locks.support)
+        #expect(claimed?.index == index)
+      }
+    }
+
+    @Test func aDisplayWithAWindowCannotBeClaimed() throws {
+      try withDisplayLocks { locks in
+        let lease = try locks.lease()
+        #expect(DisplayLease.claim(lease.index, session: locks.session, support: locks.support) == nil)
+        withExtendedLifetime(lease) {}
+        let free = try #require(
+          DisplayLease.claim(2, session: locks.session, support: locks.support))
+        // A launcher takes another one meanwhile.
+        let other = try locks.lease(occupiedPorts: [1])
+        #expect(other.index == 3)
+        withExtendedLifetime((free, other)) {}
+      }
+    }
+
     @Test func recoveryHoldsTheLockAndCanRetryAnInterruptedDisconnect() throws {
       try withDisplayLocks { locks in
         // Drop the descriptor without marking the display disconnected, as on process exit.
