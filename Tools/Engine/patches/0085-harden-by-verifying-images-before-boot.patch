@@ -2332,7 +2332,7 @@ index 0000000000000000000000000000000000000000..9587cd70be967bbd6341347c54d34ea4
 +    }
 +}
 diff --git a/engine/hvf/vmm/src/cuttlefish.rs b/engine/hvf/vmm/src/cuttlefish.rs
-index d02515535ea25d01a12250f1789ff7a546913675..9df8aeb44b3ebe4153518a4596d37bfd3524649b 100644
+index 39e032f7be210aba166839b3e36178338e4df698..e8d7e7c1a2a376189af12809185044418155f13c 100644
 --- a/engine/hvf/vmm/src/cuttlefish.rs
 +++ b/engine/hvf/vmm/src/cuttlefish.rs
 @@ -10,6 +10,7 @@ use crate::instance::{self, Folder, Instance, NewSeed};
@@ -2857,7 +2857,7 @@ index d02515535ea25d01a12250f1789ff7a546913675..9df8aeb44b3ebe4153518a4596d37bfd
      }
  
      /// What the test below runs as its child (nothing in a normal run): a
-@@ -1422,6 +1668,48 @@ mod log_tests {
+@@ -1425,6 +1671,48 @@ mod log_tests {
          std::fs::remove_dir_all(&instance).unwrap();
      }
  

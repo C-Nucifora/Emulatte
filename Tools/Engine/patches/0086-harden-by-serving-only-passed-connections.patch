@@ -39,7 +39,7 @@ index d72ab2386cc186120c5a52b7c7204aaabd93dc18..2fa007235d6a0d889114e5435da87b05
      static LISTENING: AtomicBool = AtomicBool::new(false);
      if LISTENING.swap(true, Ordering::SeqCst) {
 diff --git a/engine/hvf/vmm/src/cuttlefish.rs b/engine/hvf/vmm/src/cuttlefish.rs
-index 9df8aeb44b3ebe4153518a4596d37bfd3524649b..f34c7b95c69ce2a9257d4e28d53b21832db1eef1 100644
+index e8d7e7c1a2a376189af12809185044418155f13c..fe2219ec4a9b69d3dda54f6bd06198c7259e5d39 100644
 --- a/engine/hvf/vmm/src/cuttlefish.rs
 +++ b/engine/hvf/vmm/src/cuttlefish.rs
 @@ -46,9 +46,8 @@ pub struct Options {

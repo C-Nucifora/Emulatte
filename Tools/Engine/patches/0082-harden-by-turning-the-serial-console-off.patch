@@ -11,7 +11,7 @@ the guest service as the only shutdown path.
  1 file changed, 11 insertions(+), 119 deletions(-)
 
 diff --git a/engine/hvf/vmm/src/cuttlefish.rs b/engine/hvf/vmm/src/cuttlefish.rs
-index 552d8183d506a7f2620020a685fa38cd7d28adc9..98eac58515334692e15bb8db8f54b63600b7b9cb 100644
+index c8ab85c6b70842618a69b02a04fc8f18580ff3ba..019db42f18c4543531cebf875420cc8e3cd922c2 100644
 --- a/engine/hvf/vmm/src/cuttlefish.rs
 +++ b/engine/hvf/vmm/src/cuttlefish.rs
 @@ -20,7 +20,7 @@ use crate::net::Network;

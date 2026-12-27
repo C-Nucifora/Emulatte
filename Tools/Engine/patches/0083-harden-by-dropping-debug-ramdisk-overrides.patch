@@ -48,7 +48,7 @@ index 968d1b56eb7245ee7f077cbe07c5913b75817cab..d64e9855a186b388fb776e93f900bc0c
  /// initrd: text, NUL padding to 4 bytes, size, checksum, "#BOOTCONFIG\n".
  pub fn append_bootconfig(initrd: &mut Vec<u8>, text: &str) {
 diff --git a/engine/hvf/vmm/src/cuttlefish.rs b/engine/hvf/vmm/src/cuttlefish.rs
-index 98eac58515334692e15bb8db8f54b63600b7b9cb..d02515535ea25d01a12250f1789ff7a546913675 100644
+index 019db42f18c4543531cebf875420cc8e3cd922c2..39e032f7be210aba166839b3e36178338e4df698 100644
 --- a/engine/hvf/vmm/src/cuttlefish.rs
 +++ b/engine/hvf/vmm/src/cuttlefish.rs
 @@ -876,13 +876,10 @@ fn boot(options: &Options, instance: &Instance, misc: &fs::File, renderer: Optio

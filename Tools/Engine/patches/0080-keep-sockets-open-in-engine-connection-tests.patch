@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Mon, 28 Dec 2026 00:49:27 +1000
+Subject: [PATCH] keep sockets open in engine connection tests
+
+---
+ engine/hvf/vmm/src/cuttlefish.rs   | 3 +++
+ engine/hvf/vmm/src/passed/tests.rs | 5 +++--
+ 2 files changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/engine/hvf/vmm/src/cuttlefish.rs b/engine/hvf/vmm/src/cuttlefish.rs
+index 82489abc7283464d4ea14ddd178c869da92cb59a..67948c29fa670cc1e592c522a7569135c4261670 100644
+--- a/engine/hvf/vmm/src/cuttlefish.rs
++++ b/engine/hvf/vmm/src/cuttlefish.rs
+@@ -1494,8 +1494,11 @@ mod refused_start_tests {
+         fs::write(&misc, &disk).unwrap();
+         let before = instance::state(&instance).unwrap();
+         assert!(!instance.join("vm.lock").exists(), "the first start went no further, and took its lock file back");
++        let (_manager, engine) = std::os::unix::net::UnixStream::pair().unwrap();
++        words.push("--connections-stdin".into());
+         let child = std::process::Command::new(std::env::current_exe().unwrap())
+             .args(["--exact", "cuttlefish::refused_start_tests::a_child_that_starts", "--nocapture", "--test-threads=1"])
++            .stdin(std::os::fd::OwnedFd::from(engine))
+             .env(WORDS, words.join("\n"))
+             .output()
+             .unwrap();
+diff --git a/engine/hvf/vmm/src/passed/tests.rs b/engine/hvf/vmm/src/passed/tests.rs
+index d27d808978924e0690fdeb9f42ead16d73d801d3..eb4a3a9e42759d48f62aa07249143cf98225ceee 100644
+--- a/engine/hvf/vmm/src/passed/tests.rs
++++ b/engine/hvf/vmm/src/passed/tests.rs
+@@ -591,12 +591,13 @@ fn records_wait_while_the_app_leaves_answers_unread() {
+     let App { channel, handed, serving } = App::new(usize::MAX);
+     let reader = channel.try_clone().unwrap();
+     let sender = std::thread::spawn(move || {
+-        let (_ours, theirs) = pair();
++        let (ours, theirs) = pair();
+         for id in 1..=COUNT {
+             // macOS can run out of socket buffers for a moment.
+             send_patiently(&channel, &record(1, 1, 255, id), theirs.as_raw_fd());
+         }
+-        (channel, theirs)
++        // macOS still needs the peer while the engine checks the queued sockets.
++        (channel, ours, theirs)
+     });
+     std::thread::sleep(Duration::from_millis(200));
+     let app = App { channel: reader, handed, serving };
