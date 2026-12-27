@@ -23,8 +23,12 @@ struct ManagerLinkTests {
     ) throws {
       let (one, other) = try OwnedDescriptor.socketPair()
       let ended = ended.continuation
-      manager = LauncherConnection(one, onRequest: answer) { ended.yield("manager") }
-      link = ManagerLink(other) { _ in ended.yield("launcher") }
+      // Nobody moves this clock, so no request runs out of time.
+      let time = ManualTime()
+      manager = LauncherConnection(one, later: time.later, onRequest: answer) {
+        ended.yield("manager")
+      }
+      link = ManagerLink(other, later: time.later) { _ in ended.yield("launcher") }
     }
   }
 
@@ -231,7 +235,7 @@ struct ManagerLinkTests {
       let reply = try #require(held.withLock { $0.popLast() })
       reply(.connection(near))
     }
-    #expect(try far.readToEnd(limit: 1, within: .seconds(1000)) == [])
+    #expect(try await onOwnThread { try far.readToEnd(limit: 1, within: .seconds(1000)) } == [])
     guard case .done = try await pair.link.ask(.launch) else {
       Issue.record("A late answer must not end the link.")
       return
@@ -241,18 +245,21 @@ struct ManagerLinkTests {
   /// Nobody reads the other end, as when the whole manager hangs.
   @Test func aSilentManagerEndsTheWaitForAConnection() async throws {
     let (other, end) = try OwnedDescriptor.socketPair()
-    let link = ManagerLink(end) { _ in }
-    await #expect(throws: EngineError.noReply(command: "Emulatte")) {
-      _ = try await link.begin(LinkRequest.launch, within: .milliseconds(50)).value()
-    }
+    let time = ManualTime()
+    let link = ManagerLink(end, later: time.later) { _ in }
+    let answer = link.begin(LinkRequest.launch)
+    let isOver = Mutex(false)
+    answer.whenFinished { _ in isOver.withLock { $0 = true } }
+    time.pass(LinkLimits.android - ManualTime.tick)
+    #expect(!isOver.withLock { $0 })
+    time.pass(ManualTime.tick)
+    await #expect(throws: EngineError.noReply(command: "Emulatte")) { _ = try await answer.value() }
     // A blocked thread, as a request to Android uses, ends with `cancel`.
     let connection = link.begin(ConnectionKind.guest)
-    DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(20)) { connection.cancel() }
-    let ended = Pending<Void>()
-    DispatchQueue.global().async {
-      do throws(EngineError) { _ = try connection.wait() } catch { ended.finish(.failure(error)) }
-    }
-    await #expect(throws: EngineError.closed) { try await ended.value() }
+    let ended = Task { try await onOwnThread { try connection.wait() } }
+    // Whether this comes before or during the wait makes no difference.
+    connection.cancel()
+    await #expect(throws: EngineError.closed) { _ = try await ended.value }
     withExtendedLifetime(other) {}
   }
 
@@ -311,10 +318,10 @@ struct ManagerLinkTests {
     let held = Mutex<LauncherConnection.Reply?>(nil)
     let manager = LauncherConnection(
       one, later: time.later, onRequest: { _, reply in held.withLock { $0 = reply } }, onEnd: {})
-    let link = ManagerLink(other) { _ in }
+    let link = ManagerLink(other, later: time.later) { _ in }
     let asked = Task { try await link.ask(.launch) }
     while held.withLock({ $0 == nil }) { try await Task.sleep(for: .milliseconds(1)) }
-    time.pass(LinkLimits.android)
+    time.pass(LinkLimits.android - LinkLimits.margin)
     guard case .refused(LinkRefusal.notReady.rawValue) = try await asked.value else {
       Issue.record("The launcher should get the manager's reason.")
       return
@@ -339,7 +346,7 @@ struct ManagerLinkTests {
         reply.whenLate { stopped.withLock { $0 += 1 } }
         held.withLock { $0 = reply }
       }, onEnd: {})
-    let link = ManagerLink(other) { _ in }
+    let link = ManagerLink(other, later: time.later) { _ in }
     guard case .done = try await link.ask(.launch) else {
       Issue.record("The answer came in time.")
       return
@@ -360,7 +367,7 @@ struct ManagerLinkTests {
         if case .launch = request { seen.withLock { $0.append("launch") } }
         reply(.done)
       }, onEnd: {})
-    let link = ManagerLink(other) { _ in }
+    let link = ManagerLink(other, later: ManualTime().later) { _ in }
     // The end of a drop still counts, or its files would go with the next one.
     for request in [LinkRequest.launch, .cancelDrop] {
       guard case .refused(LinkRefusal.notReady.rawValue) = try await link.ask(request) else {
@@ -396,7 +403,7 @@ struct ManagerLinkTests {
     }
     // The other way round.
     let (first, second) = try OwnedDescriptor.socketPair()
-    let link = ManagerLink(first) { _ in }
+    let link = ManagerLink(first, later: ManualTime().later) { _ in }
     let laterManager = RecordSocket(
       second, bodyLength: { _ in 0 },
       onRecord: { socket, record throws(EngineError) in
@@ -417,25 +424,37 @@ struct ManagerLinkTests {
   @Test func theManagersReasonArrivesBeforeTheLauncherGivesUp() async throws {
     let (one, other) = try OwnedDescriptor.socketPair()
     let time = ManualTime()
-    let stopped = Pending<Void>()
+    let stopped = Mutex(false)
     let held = Mutex<LauncherConnection.Reply?>(nil)
     let manager = LauncherConnection(
       one, later: time.later,
       onRequest: { _, reply in
-        reply.whenLate { stopped.finish(.success(())) }
+        reply.whenLate { stopped.withLock { $0 = true } }
         held.withLock { $0 = reply }
       }, onEnd: {})
-    let link = ManagerLink(other) { _ in }
-    let asked = Task { try await link.ask(.launch) }
+    let link = ManagerLink(other, later: time.later) { _ in }
+    let start = SuspendingClock.now
+    let asked = link.begin(LinkRequest.launch)
+    let hasAnswer = Mutex(false)
+    asked.whenFinished { _ in hasAnswer.withLock { $0 = true } }
     while held.withLock({ $0 == nil }) { try await Task.sleep(for: .milliseconds(1)) }
-    // The manager's time is up `margin` before the launcher's own.
-    time.pass(LinkLimits.android - LinkLimits.margin)
-    guard case .refused(LinkRefusal.notReady.rawValue) = try await asked.value else {
+    // One timer is the launcher's own. The manager's is what was left on arrival,
+    // less its margin. The rest is rounding on both sides.
+    let spent = SuspendingClock.now - start + .milliseconds(30)
+    let limits = time.limits.filter { $0 != LinkLimits.android }
+    let limit = try #require(limits.first)
+    let most = LinkLimits.android - LinkLimits.margin
+    #expect(limits.count == 1 && limit <= most && limit >= most - spent)
+    time.pass(limit - ManualTime.tick)
+    // The refusal goes out right before the work stops, in the same step.
+    #expect(!stopped.withLock { $0 } && !hasAnswer.withLock { $0 })
+    time.pass(ManualTime.tick)
+    #expect(stopped.withLock { $0 })
+    guard case .refused(LinkRefusal.notReady.rawValue) = try await asked.value() else {
       Issue.record("The launcher should get the manager's reason.")
       return
     }
-    // The work behind it stops too, and its late answer does nothing.
-    try await stopped.value()
+    // The late answer of that work does nothing.
     held.withLock { $0 }?(.done)
     withExtendedLifetime(manager) {}
   }
@@ -500,8 +519,8 @@ struct ManagerLinkTests {
       }, onEnd: { ended.continuation.finish() })
     let sent = Mutex<UInt64>(0)
     let blocked = AsyncStream.makeStream(of: Void.self)
-    // It blocks once the socket is full, so not on Swift's own threads.
-    DispatchQueue.global().async {
+    // It blocks once the socket is full.
+    Thread.detachNewThread {
       defer { blocked.continuation.finish() }
       var id: UInt64 = 0
       while true {

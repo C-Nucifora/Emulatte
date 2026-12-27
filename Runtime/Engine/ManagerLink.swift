@@ -385,10 +385,21 @@ public final class ManagerLink: Sendable {
 
   private let requests = Requests()
   private let socket: RecordSocket
+  private let later: Later
 
   /// `onEnd` is called once, on a private queue. The manager ends the link when
   /// Android stops, or when it no longer trusts this launcher.
-  public init(_ descriptor: OwnedDescriptor, onEnd: @escaping @Sendable (EngineError) -> Void) {
+  public convenience init(
+    _ descriptor: OwnedDescriptor, onEnd: @escaping @Sendable (EngineError) -> Void
+  ) {
+    self.init(descriptor, later: runLater, onEnd: onEnd)
+  }
+
+  init(
+    _ descriptor: OwnedDescriptor, later: @escaping Later,
+    onEnd: @escaping @Sendable (EngineError) -> Void
+  ) {
+    self.later = later
     socket = RecordSocket(
       descriptor,
       onRecord: { [requests] _, record throws(EngineError) in try requests.answer(record) },
@@ -438,7 +449,7 @@ public final class ManagerLink: Sendable {
     let pending = Pending<LinkAnswer>()
     let limit = limit ?? request.limit
     post(request, deadline: limit.map { .now + $0 }) { pending.finish($0) }
-    if let limit { pending.expire(after: limit, "Emulatte") }
+    if let limit { pending.expire(after: limit, "Emulatte", later) }
     return pending
   }
 

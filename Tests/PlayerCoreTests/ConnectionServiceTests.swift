@@ -14,12 +14,8 @@
       _ name: String, within limit: Duration = .seconds(30),
       isManager: @escaping @Sendable (audit_token_t) -> Bool = { _ in true }
     ) async throws -> OwnedDescriptor {
-      // Blocks until the service answers, so not on Swift's own threads.
-      try await withCheckedThrowingContinuation { continuation in
-        DispatchQueue.global().async {
-          continuation.resume(
-            with: Result { try ConnectionService.connect(to: name, within: limit, isManager: isManager) })
-        }
+      try await onOwnThread {
+        try ConnectionService.connect(to: name, within: limit, isManager: isManager)
       }
     }
 
@@ -47,14 +43,9 @@
       let service = try ConnectionService { request in kinds.withLock { $0.append(request.kind) } }
       for kind in [ConnectionService.Kind.report, .link] {
         await #expect(throws: EngineError.disconnected) {
-          try await withCheckedThrowingContinuation { continuation in
-            DispatchQueue.global().async {
-              continuation.resume(
-                with: Result {
-                  _ = try ConnectionService.connect(
-                    to: service.name, for: kind, within: .seconds(30)) { _ in true }
-                })
-            }
+          try await onOwnThread {
+            _ = try ConnectionService.connect(
+              to: service.name, for: kind, within: .seconds(30)) { _ in true }
           }
         }
       }
@@ -120,8 +111,11 @@
         (id, UInt32(32), true),  // Version 0
         (id, 24, true), (id, 36, true), (id, 1024, true), (id, 32, false), (id + 1, 32, true),
       ] {
-        #expect(
-          player_send_test_message(service.port, inbox, id, size, reply, false) == KERN_SUCCESS)
+        // The port holds five. The next one waits until the service has read some.
+        let sent = try await onOwnThread { [inbox] in
+          player_send_test_message(service.port, inbox, id, size, reply, false)
+        }
+        #expect(sent == KERN_SUCCESS)
       }
       // The queue is in order, so this answer comes after all of them.
       _ = try await connect(service.name)

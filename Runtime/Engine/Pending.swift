@@ -79,7 +79,12 @@ public final class Pending<Value: Sendable>: Sendable {
 
   @discardableResult
   public func expire(after limit: Duration, _ command: String) -> Self {
-    runLater(limit) { [weak self] in
+    expire(after: limit, command, runLater)
+  }
+
+  @discardableResult
+  func expire(after limit: Duration, _ command: String, _ later: Later) -> Self {
+    later(limit) { [weak self] in
       self?.finish(.failure(.noReply(command: command)))
     }
     return self

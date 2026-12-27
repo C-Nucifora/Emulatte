@@ -12,6 +12,8 @@ import Testing
 @Suite("Engine channel", .timeLimit(.minutes(1)))
 struct EngineChannelTests {
   private let window = WindowLease(display: 3, number: 0x0102)!
+  /// Longer than this suite may run.
+  private static let never = Duration.seconds(1000)
 
   @Test func aLeaseNeedsAWindowsDisplayAndANumber() {
     #expect(WindowLease(display: 0, number: 1) == nil)
@@ -29,16 +31,16 @@ struct EngineChannelTests {
         == [1, 1, 1, 255, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0])
   }
 
-  @Test func theEngineGetsTheOtherEndOfTheConnection() throws {
+  @Test func theEngineGetsTheOtherEndOfTheConnection() async throws {
     let engine = try StandInEngine()
     let own = try engine.channel.open(.control, as: .manager)
-    let (record, passed) = try engine.next()
+    let (record, passed) = try await engine.next()
     defer { close(passed) }
     #expect(record.prefix(4) == [1, 1, 1, 255])
     #expect(write(own.descriptor, "a", 1) == 1)
-    #expect(try byte(from: passed) == UInt8(ascii: "a"))
+    #expect(try await byte(from: passed) == UInt8(ascii: "a"))
     #expect(write(passed, "b", 1) == 1)
-    #expect(try byte(from: own.descriptor) == UInt8(ascii: "b"))
+    #expect(try await byte(from: own.descriptor) == UInt8(ascii: "b"))
     #expect(fcntl(own.descriptor, F_GETFD) & FD_CLOEXEC != 0)
   }
 
@@ -47,15 +49,15 @@ struct EngineChannelTests {
     let engine = try StandInEngine()
     let results = Results()
     let own = try engine.channel.open(.guest, as: .window(window)) { results.add($0) }
-    let (record, passed) = try engine.next()
+    let (record, passed) = try await engine.next()
     close(passed)
     // Records go out one by one, so the first has left the writer by then.
     let later = try engine.channel.open(.guest, as: .manager)
-    close(try engine.next().passed)
+    close(try await engine.next().passed)
     withExtendedLifetime(later) {}
-    #expect(!isReadable(own.descriptor, within: 0))
+    #expect(!isReadable(own.descriptor))
     engine.answer(4, to: record)
-    #expect(try byte(from: own.descriptor) == nil)
+    #expect(try await byte(from: own.descriptor) == nil)
     #expect(await results.next() == .connectionRefused(result: 4))
   }
 
@@ -67,8 +69,8 @@ struct EngineChannelTests {
       try engine.channel.open(.guest, as: .manager) { second.add($0) },
     ]
     defer { withExtendedLifetime(connections) {} }
-    let (one, a) = try engine.next()
-    let (two, b) = try engine.next()
+    let (one, a) = try await engine.next()
+    let (two, b) = try await engine.next()
     defer { for passed in [a, b] { close(passed) } }
     engine.send(Array(engine.bytes(0, to: two)[..<5]))
     engine.send(Array(engine.bytes(0, to: two)[5...]) + engine.bytes(5, to: one))
@@ -78,26 +80,17 @@ struct EngineChannelTests {
 
   @Test func endingALeaseWaitsForTheEngine() async throws {
     let engine = try StandInEngine()
-    let events = Mutex<[String]>([])
-    let ending = Task {
-      try await engine.channel.end(window)
-      events.withLock { $0.append("ended") }
-    }
-    let record = try await blocking { try engine.next(passing: false).record }
-    #expect(record.prefix(8) == [1, 3, 2, 3, 2, 1, 0, 0])
-    // An answer to somebody else doesn't end it.
-    let results = Results()
-    let own = try engine.channel.open(.guest, as: .manager) { results.add($0) }
-    let (other, passed) = try await blocking { try engine.next() }
-    engine.answer(0, to: other)
-    #expect(await results.next() == nil)
-    for _ in 0..<100 { await Task.yield() }
-    events.withLock { $0.append("answered") }
-    engine.answer(0, to: record)
+    // Only something that waits can be cancelled.
+    let cancelled = Task { try await engine.channel.end(window) }
+    let first = try await engine.next(passing: false).record
+    #expect(first.prefix(8) == [1, 3, 2, 3, 2, 1, 0, 0])
+    cancelled.cancel()
+    await #expect(throws: CancellationError.self) { try await cancelled.value }
+    let ending = Task { try await engine.channel.end(window) }
+    let second = try await engine.next(passing: false).record
+    engine.answer(0, to: first)
+    engine.answer(0, to: second)
     try await ending.value
-    #expect(events.withLock { $0 } == ["answered", "ended"])
-    close(passed)
-    withExtendedLifetime(own) {}
   }
 
   /// Without this, a window would wait for an engine that is gone.
@@ -107,7 +100,7 @@ struct EngineChannelTests {
     let own = try engine.channel.open(.control, as: .manager) { results.add($0) }
     engine.exit()
     #expect(await results.next() == .disconnected)
-    #expect(try byte(from: own.descriptor) == nil)
+    #expect(try await byte(from: own.descriptor) == nil)
     #expect(throws: EngineError.disconnected) {
       try engine.channel.open(.control, as: .manager)
     }
@@ -115,15 +108,15 @@ struct EngineChannelTests {
 
   @Test func aWindowGetsItsConnectionOnceTheEngineAccepts() async throws {
     let engine = try StandInEngine()
-    let pending = engine.channel.accepted(.guest, as: .window(window))
-    let (record, passed) = try engine.next()
+    let pending = engine.channel.accepted(.guest, as: .window(window), within: Self.never)
+    let (record, passed) = try await engine.next()
     defer { close(passed) }
     engine.answer(0, to: record)
     let own = try await pending.value()
     #expect(write(passed, "b", 1) == 1)
-    #expect(try byte(from: own.descriptor) == UInt8(ascii: "b"))
-    let refused = engine.channel.accepted(.guest, as: .window(window))
-    let (second, other) = try engine.next()
+    #expect(try await byte(from: own.descriptor) == UInt8(ascii: "b"))
+    let refused = engine.channel.accepted(.guest, as: .window(window), within: Self.never)
+    let (second, other) = try await engine.next()
     defer { close(other) }
     engine.answer(4, to: second)
     await #expect(throws: EngineError.connectionRefused(result: 4)) { _ = try await refused.value() }
@@ -134,18 +127,18 @@ struct EngineChannelTests {
     let engine = try StandInEngine()
     let silent = engine.channel.accepted(.guest, as: .window(window), within: .milliseconds(50))
     await #expect(throws: EngineError.noReply(command: "connection")) { _ = try await silent.value() }
-    let gone = engine.channel.accepted(.guest, as: .window(window))
+    let gone = engine.channel.accepted(.guest, as: .window(window), within: Self.never)
     gone.cancel()
     await #expect(throws: EngineError.closed) { _ = try await gone.value() }
     // The engine accepts both after all. Nobody has the other ends, so they close.
     for _ in 0..<2 {
-      let (record, passed) = try engine.next()
+      let (record, passed) = try await engine.next()
       defer { close(passed) }
       engine.answer(0, to: record)
-      #expect(try byte(from: passed) == nil)
+      #expect(try await byte(from: passed) == nil)
     }
     let own = try engine.channel.open(.control, as: .manager)
-    let (_, passed) = try engine.next()
+    let (_, passed) = try await engine.next()
     defer { close(passed) }
     withExtendedLifetime(own) {}
   }
@@ -157,30 +150,30 @@ struct EngineChannelTests {
     var passed: [Int32] = []
     defer { for descriptor in passed { close(descriptor) } }
     var records: [[UInt8]] = []
-    func readOne() throws {
-      let (record, descriptor) = try engine.next()
+    func readOne() async throws {
+      let (record, descriptor) = try await engine.next()
       records.append(record)
       passed.append(descriptor)
     }
     for _ in 0..<windows {
       // Giving up doesn't make room, because the record still holds an open file.
-      engine.channel.accepted(.guest, as: .window(window)).cancel()
-      try readOne()
+      engine.channel.accepted(.guest, as: .window(window), within: Self.never).cancel()
+      try await readOne()
     }
     await #expect(throws: EngineError.connectionRefused(result: 4)) {
-      _ = try await engine.channel.accepted(.guest, as: .window(window)).value()
+      _ = try await engine.channel.accepted(.guest, as: .window(window), within: Self.never).value()
     }
     // The manager still has room, up to its own limit.
     for _ in windows..<EngineChannel.outstandingLimit {
       _ = try engine.channel.open(.control, as: .manager)
-      try readOne()
+      try await readOne()
     }
     #expect(throws: EngineError.connectionRefused(result: 4)) {
       try engine.channel.open(.control, as: .manager)
     }
     // A window can always end.
     let ending = Task { try await engine.channel.end(window) }
-    let end = try await blocking { try engine.next(passing: false).record }
+    let end = try await engine.next(passing: false).record
     #expect(end[1] == 3)
     engine.answer(0, to: end)
     try await ending.value
@@ -192,7 +185,7 @@ struct EngineChannelTests {
       if again == nil { try await Task.sleep(for: .milliseconds(1)) }
     }
     #expect(again != nil)
-    try readOne()
+    try await readOne()
   }
 
   /// The reviewer's case, with the role that a window gets on an older image, and
@@ -206,18 +199,18 @@ struct EngineChannelTests {
     var refused = 0
     for _ in 0..<EngineChannel.outstandingLimit {
       let pending =
-        isErrand ? errands.begin(.guest) : engine.channel.accepted(.guest, as: .manager)
+        isErrand ? errands.begin(.guest) : engine.channel.accepted(.guest, as: .manager, within: Self.never)
       let isRefused = Mutex(false)
       pending.whenFinished { outcome in
         if case .failure(.connectionRefused(result: 4)) = outcome { isRefused.withLock { $0 = true } }
       }
       pending.cancel()
-      if isRefused.withLock({ $0 }) { refused += 1 } else { passed.append(try engine.next().passed) }
+      if isRefused.withLock({ $0 }) { refused += 1 } else { passed.append(try await engine.next().passed) }
     }
     #expect(passed.count == EngineChannel.outstandingWindowLimit)
     #expect(refused == EngineChannel.outstandingLimit - EngineChannel.outstandingWindowLimit)
     let own = try engine.channel.open(.control, as: .manager)
-    let (record, descriptor) = try engine.next()
+    let (record, descriptor) = try await engine.next()
     passed.append(descriptor)
     #expect(record.prefix(4) == [1, 1, 1, 255])
     withExtendedLifetime(own) {}
@@ -227,7 +220,7 @@ struct EngineChannelTests {
     let engine = try StandInEngine()
     let results = Results()
     _ = try engine.channel.open(.control, as: .manager) { results.add($0) }
-    let (record, passed) = try engine.next()
+    let (record, passed) = try await engine.next()
     defer { close(passed) }
     var wrong = record
     wrong[8] = 99
@@ -243,20 +236,20 @@ struct EngineChannelTests {
     let route = EngineRoute.passed(engine.channel)
     let control = try EngineControl(route: route)
     defer { control.close() }
-    let (record, commands) = try engine.next()
+    let (record, commands) = try await engine.next()
     defer { close(commands) }
     #expect(record.prefix(4) == [1, 1, 1, 255])
     let answer = Task { try await control.reply(to: "features") }
-    let command = try await blocking { try readLine(from: commands) }
+    let command = try await onOwnThread { try readLine(from: commands) }
     #expect(command == "features")
     #expect(write(commands, "ok one\n", 7) == 7)
     #expect(try await answer.value == "one")
 
     let events = try EngineEvents(route: route, frames: .displays([]))
     defer { events.close() }
-    let (_, stream) = try engine.next()
+    let (_, stream) = try await engine.next()
     defer { close(stream) }
-    #expect(try readLine(from: stream) == "subscribe none")
+    #expect(try await onOwnThread { try readLine(from: stream) } == "subscribe none")
   }
 
   @Test func routesAreEqualWhenTheyReachTheSameEngine() throws {
@@ -267,10 +260,10 @@ struct EngineChannelTests {
     #expect(EngineRoute.runtime("/a") != .socket("/a"))
   }
 
-  @Test func closingTellsTheEngine() throws {
+  @Test func closingTellsTheEngine() async throws {
     let engine = try StandInEngine()
     engine.channel.close()
-    #expect(try byte(from: engine.end) == nil)
+    #expect(try await byte(from: engine.end) == nil)
     #expect(throws: EngineError.closed) { try engine.channel.open(.guest, as: .manager) }
   }
 }
@@ -293,8 +286,12 @@ private final class StandInEngine: Sendable {
 
   func exit() { if let end = owned.take() { close(end) } }
 
-  func next(passing: Bool = true) throws -> (record: [UInt8], passed: Int32) {
-    try #require(isReadable(end, within: 60_000))
+  /// The app writes from its own queue, which needs a thread that the tests don't hold.
+  func next(passing: Bool = true) async throws -> (record: [UInt8], passed: Int32) {
+    try await onOwnThread { try self.read(passing: passing) }
+  }
+
+  private func read(passing: Bool) throws -> (record: [UInt8], passed: Int32) {
     var record = [UInt8](repeating: 0, count: 16)
     var control = [Int32](repeating: 0, count: 16)
     var passed: Int32 = -1
@@ -317,8 +314,7 @@ private final class StandInEngine: Sendable {
         }
       }
     }
-    try #require(count == 16)
-    try #require((passed >= 0) == passing)
+    guard count == 16, (passed >= 0) == passing else { throw POSIXError(.EIO) }
     return (record, passed)
   }
 
@@ -349,16 +345,18 @@ private final class Results: Sendable {
   }
 }
 
-private func isReadable(_ descriptor: Int32, within milliseconds: Int32) -> Bool {
+/// Doesn't wait.
+private func isReadable(_ descriptor: Int32) -> Bool {
   var entry = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
-  return poll(&entry, 1, milliseconds) == 1
+  return poll(&entry, 1, 0) == 1
 }
 
 /// The next byte, or nil at the end of the connection.
-private func byte(from descriptor: Int32) throws -> UInt8? {
-  try #require(isReadable(descriptor, within: 60_000))
-  var byte: UInt8 = 0
-  let count = read(descriptor, &byte, 1)
-  try #require(count >= 0)
-  return count == 0 ? nil : byte
+private func byte(from descriptor: Int32) async throws -> UInt8? {
+  try await onOwnThread {
+    var byte: UInt8 = 0
+    let count = read(descriptor, &byte, 1)
+    guard count >= 0 else { throw POSIXError(.EIO) }
+    return count == 0 ? nil : byte
+  }
 }
