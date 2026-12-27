@@ -74,6 +74,8 @@ final class LauncherHost: Sendable {
   private let owner: LauncherOwner
   private let channel: EngineChannel
   private let guest: GuestClient
+  /// For the manager itself. What `guest` asks counts towards the launchers.
+  private let own: GuestClient
   private let panels: WindowPanels<UUID>
   private let processes = Processes()
   private let launchers = Mutex<[UUID: Launcher]>([:])
@@ -86,12 +88,18 @@ final class LauncherHost: Sendable {
   /// Where launchers ask.
   var name: String? { service.withLock { $0?.name } }
 
-  init(session: UUID, owner: LauncherOwner, channel: EngineChannel, control: EngineControl) throws {
+  /// `onStall` hears, on any thread, when the engine stops answering what frees a
+  /// panel and when it answers again.
+  init(
+    session: UUID, owner: LauncherOwner, channel: EngineChannel, control: EngineControl,
+    onStall: @escaping @Sendable (Bool) -> Void
+  ) throws {
     self.session = session
     self.owner = owner
     self.channel = channel
-    guest = GuestClient(route: .passed(channel))
-    panels = WindowPanels { [processes] lease in
+    guest = GuestClient(route: .passed(LauncherErrands(channel)))
+    own = GuestClient(route: .passed(channel))
+    panels = WindowPanels(onStall: onStall) { [processes] lease in
       // No step has a limit. A command that was sent can still reach the engine
       // after we stop waiting, and would then hit the next window. Each ends when
       // the engine answers or goes.
@@ -210,6 +218,8 @@ final class LauncherHost: Sendable {
         reply(.refused(Self.refusal(for: error)))
       }
     }
+    // The launcher has its answer then and waits no longer.
+    if let task { reply.whenLate { task.cancel() } }
     if case .importFile = request, let task {
       launcher.drop.onEnd(of: drop) { task.cancel() }
     }
@@ -222,6 +232,7 @@ final class LauncherHost: Sendable {
     let app = launcher.app
     switch request {
     case .freePanels:
+      if await panels.isStalled { throw LinkRefusal.engineStalled }
       let apps = try await guest.list().apps
       guard apps.contains(where: { $0.package == app.package && $0.activity == app.activity })
       else { throw LinkRefusal.notInstalled }
@@ -248,7 +259,7 @@ final class LauncherHost: Sendable {
         .connection(
           try await panels.run(for: launcher.id) { [self] lease in
             try checkLock(of: lease, launcher)
-            let known = try await keepsWindowsApart()
+            let known = try await keepsWindowsApart(asking: guest)
             guard let role = ConnectionRole.guest(of: lease, hasWindowPort: known) else {
               throw LinkRefusal.notReady
             }
@@ -304,16 +315,14 @@ final class LauncherHost: Sendable {
   }
 
   /// Asks Android once what its image can do, before the first launcher needs it.
-  func learnImage() async { _ = try? await keepsWindowsApart(within: GuestClient.usualLimit) }
+  func learnImage() async { _ = try? await keepsWindowsApart(asking: own) }
 
   /// An older image has one port for everybody. That is no reason to refuse its
   /// windows, but Diagnostics says so.
-  private func keepsWindowsApart(
-    within limit: Duration = LinkLimits.imageAnswers
-  ) async throws -> Bool {
+  private func keepsWindowsApart(asking client: GuestClient) async throws -> Bool {
     if let known = isolatesWindows { return known }
     // An error is no answer. Never take it for an older image.
-    guard let image = try? await guest.answering(within: limit).imageFeatures() else {
+    guard let image = try? await client.answering(within: LinkLimits.imageAnswers).imageFeatures() else {
       throw LinkRefusal.notReady
     }
     let isolates = image.contains("window-port")

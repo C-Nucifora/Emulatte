@@ -10,6 +10,13 @@ import Synchronization
 /// must not keep a panel, a quit or a command waiting. Time asleep doesn't count.
 /// `Docs/Design/Admission.md` lists what a person sees.
 public enum LinkLimits {
+  /// The engine answers the commands that free a panel in moments, also under
+  /// load. After this long it counts as not answering, until it does.
+  public static let reclaim = Duration.seconds(10)
+  /// How much sooner than the launcher the manager gives up, so that its reason
+  /// arrives. That covers a busy Mac on both sides of the link.
+  public static let margin = Duration.seconds(2)
+
   /// The engine takes a window's connection at once.
   public static let engineAccepts = Duration.seconds(10)
   /// Longer than the manager's own wait, so that its reason arrives.
@@ -20,8 +27,8 @@ public enum LinkLimits {
   /// normally takes moments. The launcher waits longer, for the reason.
   public static let panelSettles = Duration.seconds(10)
   public static let panel = Duration.seconds(20)
-  /// Asking Android what its image can do, if the start couldn't. Together with
-  /// `engineAccepts` this fits into `connection`.
+  /// Asking Android what its image can do. A start doesn't wait longer for it, and
+  /// a window's first connection asks again if there was no answer.
   public static let imageAnswers = Duration.seconds(5)
 
   /// Without a single byte leaving. Closing the engine's channel stops Android,
@@ -105,7 +112,7 @@ public final class Pending<Value: Sendable>: Sendable {
 }
 
 extension Duration {
-  fileprivate var interval: DispatchTimeInterval {
+  var interval: DispatchTimeInterval {
     let (seconds, attoseconds) = components
     return .nanoseconds(Int(seconds) * 1_000_000_000 + Int(attoseconds / 1_000_000_000))
   }

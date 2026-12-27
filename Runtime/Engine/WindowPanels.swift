@@ -23,11 +23,31 @@ public actor WindowPanels<Link: Hashable & Sendable> {
   private var holders: [Int: Holder] = [:]
   private var lastNumber: UInt32 = 0
   private var lastWork = 0
+  /// Panels whose engine commands are overdue.
+  private var overdue: Set<Int> = []
+  private let reclaimLimit: Duration
+  private let onStall: @Sendable (Bool) -> Void
   private let release: @Sendable (WindowLease) async -> Void
 
   /// `release` ends the lease in the engine and unplugs the panel. It must not
   /// return before the engine has answered or gone.
-  public init(release: @escaping @Sendable (WindowLease) async -> Void) { self.release = release }
+  ///
+  /// An engine that leaves it waiting for `reclaimLimit` has stopped answering.
+  /// `onStall` hears that once, and again when everything overdue has been
+  /// answered. All unplugs share one connection, so more of them can only queue
+  /// behind the first. Handing out other panels meanwhile would use those up too.
+  public init(
+    reclaimLimit: Duration = LinkLimits.reclaim,
+    onStall: @escaping @Sendable (Bool) -> Void = { _ in },
+    release: @escaping @Sendable (WindowLease) async -> Void
+  ) {
+    self.reclaimLimit = reclaimLimit
+    self.onStall = onStall
+    self.release = release
+  }
+
+  /// While true, windows that are open go on, and no new one gets a panel.
+  public var isStalled: Bool { !overdue.isEmpty }
 
   var linkCount: Int { links.count }
 
@@ -48,6 +68,8 @@ public actor WindowPanels<Link: Hashable & Sendable> {
     let deadline = SuspendingClock.now + limit
     while true {
       guard links.contains(link) else { throw LinkRefusal.noPanel }
+      // One that has its panel already may ask again.
+      if isStalled, lease(of: link) == nil { throw LinkRefusal.engineStalled }
       if let own = lease(of: link) {
         guard own.display == display else { throw LinkRefusal.noPanel }
         return own
@@ -61,7 +83,9 @@ public actor WindowPanels<Link: Hashable & Sendable> {
         settled.finish(.success(()))
       }
       settled.expire(after: deadline - SuspendingClock.now, "the last window")
-      do { try await settled.value() } catch is EngineError { throw LinkRefusal.panelBusy }
+      do { try await settled.value() } catch is EngineError {
+        throw isStalled ? LinkRefusal.engineStalled : .panelBusy
+      }
     }
     lastNumber += 1
     guard let lease = WindowLease(display: display, number: lastNumber) else {
@@ -121,6 +145,12 @@ public actor WindowPanels<Link: Hashable & Sendable> {
     if let holder = holders.values.first(where: { $0.link == link }) { await end(holder) }
   }
 
+  private func setOverdue(_ display: Int, _ isOverdue: Bool) {
+    let before = isStalled
+    if isOverdue { overdue.insert(display) } else { overdue.remove(display) }
+    if before != isStalled { onStall(isStalled) }
+  }
+
   private func end(_ holder: Holder) async {
     let lease = holder.lease
     // Another caller may have started this, or even finished it.
@@ -130,7 +160,14 @@ public actor WindowPanels<Link: Hashable & Sendable> {
       holders[lease.display]?.ending = Task { [release] in
         for item in work { item.cancel() }
         for item in work { await item.settled.value }
+        let watch = Task { [reclaimLimit] in
+          do { try await Task.sleep(for: reclaimLimit, clock: .suspending) } catch { return }
+          // The answer can have come while this got its turn.
+          if !Task.isCancelled { self.setOverdue(lease.display, true) }
+        }
         await release(lease)
+        watch.cancel()
+        self.setOverdue(lease.display, false)
       }
     }
     await holders[lease.display]?.ending?.value

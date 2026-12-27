@@ -173,7 +173,6 @@ struct ManagerLinkTests {
     [2, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0],  // Version
     [1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0],  // Kinds
     [1, 9, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0],
-    [1, 1, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0],  // Reserved
     [1, 1, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0],  // Text without a drop
     [1, 7, 0, 0, 1, 0, 16, 0, 1, 0, 0, 0, 0, 0, 0, 0],  // More than 1 MiB
     [1, 7, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0xff],  // Not UTF-8
@@ -238,23 +237,24 @@ struct ManagerLinkTests {
     }
   }
 
+  /// Nobody reads the other end, as when the whole manager hangs.
   @Test func aSilentManagerEndsTheWaitForAConnection() async throws {
-    let held = Mutex<[LauncherConnection.Reply]>([])
-    let pair = try Pair { _, reply in held.withLock { $0.append(reply) } }
+    let (other, end) = try OwnedDescriptor.socketPair()
+    let link = ManagerLink(end) { _ in }
     let start = SuspendingClock.now
     await #expect(throws: EngineError.noReply(command: "Emulatte")) {
-      _ = try await pair.link.begin(LinkRequest.launch, within: .milliseconds(50)).value()
+      _ = try await link.begin(LinkRequest.launch, within: .milliseconds(50)).value()
     }
     #expect(SuspendingClock.now - start < .seconds(5))
     // A blocked thread, as a request to Android uses, ends with `cancel`.
-    let connection = pair.link.begin(ConnectionKind.guest)
+    let connection = link.begin(ConnectionKind.guest)
     DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(20)) { connection.cancel() }
     let ended = Pending<Void>()
     DispatchQueue.global().async {
       do throws(EngineError) { _ = try connection.wait() } catch { ended.finish(.failure(error)) }
     }
     await #expect(throws: EngineError.closed) { try await ended.value() }
-    held.withLock { $0 = [] }
+    withExtendedLifetime(other) {}
   }
 
   /// Fewer requests than the limit, but none of the answers is ever read.
@@ -273,6 +273,48 @@ struct ManagerLinkTests {
       return
     }
     withExtendedLifetime(other) {}
+  }
+
+  @Test func theLaunchersDeadlineCrossesTheLink() {
+    let now = SuspendingClock.now
+    func left(_ limit: Duration?) -> Duration? {
+      LinkRecord.timeLeft(
+        LinkRecord.bytes(of: LinkRequest.guest, id: 1, deadline: limit.map { now + $0 }))
+    }
+    #expect(left(nil) == nil)
+    for limit in [Duration.seconds(20), .seconds(130)] {
+      let found = left(limit) ?? .zero
+      #expect(found <= limit && found > limit - .seconds(5))
+    }
+    // Whatever a launcher writes, the manager never waits longer than this.
+    for value in 1...UInt16.max {
+      let bytes = [UInt8(1), 4] + [UInt8].littleEndian(value) + [UInt8](repeating: 0, count: 12)
+      #expect((LinkRecord.timeLeft(bytes) ?? .zero) <= .seconds(328))
+    }
+  }
+
+  /// The reviewer's case: the manager's own steps fit one by one, but not
+  /// together with everything around them.
+  @Test func theManagersReasonArrivesBeforeTheLauncherGivesUp() async throws {
+    let (one, other) = try OwnedDescriptor.socketPair()
+    let stopped = Pending<Void>()
+    let held = Mutex<LauncherConnection.Reply?>(nil)
+    let manager = LauncherConnection(
+      one, margin: .milliseconds(500),
+      onRequest: { _, reply in
+        reply.whenLate { stopped.finish(.success(())) }
+        held.withLock { $0 = reply }
+      }, onEnd: {})
+    let link = ManagerLink(other) { _ in }
+    let answer = try await link.begin(LinkRequest.guest, within: .seconds(1)).value()
+    guard case .refused(LinkRefusal.notReady.rawValue) = answer else {
+      Issue.record("The launcher should get the manager's reason.")
+      return
+    }
+    // The work behind it stops too, and its late answer does nothing.
+    try await stopped.value()
+    held.withLock { $0 }?(.done)
+    withExtendedLifetime(manager) {}
   }
 
   @Test func anOlderImageUsesTheManagersPort() throws {
@@ -317,6 +359,7 @@ struct ManagerLinkTests {
     #expect(text(4).contains("Too many connections"))
     // The engine and the manager can each be the first to see a lost panel.
     #expect(text(5) == text(LinkRefusal.noPanel.rawValue))
+    #expect(text(24) == "Android has stopped answering. Restart Android to open more windows.")
     for result in UInt8(1)...23 where result != LinkRefusal.locked.rawValue {
       #expect(text(result).contains("again") || [18, 19].contains(result))
       #expect(!text(result).contains("\(result)"))

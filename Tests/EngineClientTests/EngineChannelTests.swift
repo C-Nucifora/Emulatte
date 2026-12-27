@@ -183,6 +183,34 @@ struct EngineChannelTests {
     try readOne()
   }
 
+  /// The reviewer's case, with the role that a window gets on an older image, and
+  /// with the manager's own errands for launchers.
+  @Test(arguments: [false, true])
+  func whatLaunchersCauseNeverUsesTheManagersRoom(isErrand: Bool) async throws {
+    let engine = try StandInEngine()
+    let errands = LauncherErrands(engine.channel)
+    var passed: [Int32] = []
+    defer { for descriptor in passed { close(descriptor) } }
+    var refused = 0
+    for _ in 0..<EngineChannel.outstandingLimit {
+      let pending =
+        isErrand ? errands.begin(.guest) : engine.channel.accepted(.guest, as: .manager)
+      let isRefused = Mutex(false)
+      pending.whenFinished { outcome in
+        if case .failure(.connectionRefused(result: 4)) = outcome { isRefused.withLock { $0 = true } }
+      }
+      pending.cancel()
+      if isRefused.withLock({ $0 }) { refused += 1 } else { passed.append(try engine.next().passed) }
+    }
+    #expect(passed.count == EngineChannel.outstandingWindowLimit)
+    #expect(refused == EngineChannel.outstandingLimit - EngineChannel.outstandingWindowLimit)
+    let own = try engine.channel.open(.control, as: .manager)
+    let (record, descriptor) = try engine.next()
+    passed.append(descriptor)
+    #expect(record.prefix(4) == [1, 1, 1, 255])
+    withExtendedLifetime(own) {}
+  }
+
   @Test func anAnswerToNothingEndsTheChannel() async throws {
     let engine = try StandInEngine()
     let results = Results()

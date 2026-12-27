@@ -1,6 +1,8 @@
 #if canImport(Darwin)
+  import Darwin
   import Dispatch
 #else
+  import Glibc
   // Linux Dispatch does not mark every type as Sendable.
   @preconcurrency import Dispatch
 #endif
@@ -32,6 +34,11 @@ public enum LinkRefusal: UInt8, Error, Sendable {
   case tooMany = 22
   /// The last window of this panel hasn't closed completely.
   case panelBusy = 23
+  /// The engine has stopped answering. Open windows go on.
+  case engineStalled = 24
+
+  public static let stalledText =
+    "Android has stopped answering. Restart Android to open more windows."
 
   /// What a person can do about any refused connection. The engine's own results
   /// are below 16. The number goes to the log.
@@ -45,6 +52,7 @@ public enum LinkRefusal: UInt8, Error, Sendable {
     case (.locked, _): "Android is locked. Unlock it in the Android System window and try again."
     case (.panelBusy, _):
       "The last window on this Android display hasn’t closed yet. Quit this app and open it again."
+    case (.engineStalled, _): stalledText
     // 5 is the engine's word for the same thing.
     case (.noPanel, _), (_, 5):
       "This window is no longer connected to Android. Quit this app and open it again."
@@ -72,7 +80,10 @@ enum LinkRecord {
   /// The guest takes no longer request than this. `Docs/Design/Admission.md` lists it.
   static let maximumText = 1 << 20
 
-  static func bytes(of request: LinkRequest, id: UInt64) -> [UInt8] {
+  /// `deadline` is when the launcher stops waiting, if it does.
+  static func bytes(
+    of request: LinkRequest, id: UInt64, deadline: SuspendingClock.Instant? = nil
+  ) -> [UInt8] {
     let (kind, text): (UInt8, String?) =
       switch request {
       case .freePanels: (1, nil)
@@ -85,13 +96,43 @@ enum LinkRecord {
       case .cancelDrop: (8, nil)
       }
     let body = Array((text ?? "").utf8)
-    return [version, kind, 0, 0] + .littleEndian(UInt32(body.count)) + .littleEndian(id) + body
+    return [version, kind] + .littleEndian(deadline.map(ticks) ?? 0)
+      + .littleEndian(UInt32(body.count)) + .littleEndian(id) + body
+  }
+
+  /// Hundredths of a second on the clock that both processes share. The 16 bits
+  /// repeat after 11 minutes, so they only compare times that are close.
+  private static func ticks(_ instant: SuspendingClock.Instant) -> UInt16 {
+    let left = Int64((instant - .now) / .milliseconds(10))
+    let ticks = UInt16(truncatingIfNeeded: now + left)
+    // 0 says that the launcher waits as long as it takes.
+    return ticks == 0 ? 1 : ticks
+  }
+
+  private static var now: Int64 {
+    var time = timespec()
+    #if canImport(Darwin)
+      // Stops while the Mac sleeps, as SuspendingClock does.
+      clock_gettime(CLOCK_UPTIME_RAW, &time)
+    #else
+      clock_gettime(CLOCK_MONOTONIC, &time)
+    #endif
+    return Int64(time.tv_sec) * 100 + Int64(time.tv_nsec) / 10_000_000
+  }
+
+  /// How long the launcher still waits, or nil without an end. A launcher can
+  /// write anything here. That only makes its own answer come early.
+  static func timeLeft(_ bytes: [UInt8]) -> Duration? {
+    let ticks = UInt16(bytes[2]) | UInt16(bytes[3]) << 8
+    guard ticks != 0 else { return nil }
+    let left = Int16(bitPattern: ticks &- UInt16(truncatingIfNeeded: now))
+    return .milliseconds(max(0, Int(left)) * 10)
   }
 
   /// How much text follows, or nil if a launcher would never send this.
   static func bodyLength(_ bytes: [UInt8]) -> Int? {
     let length = bytes[4..<8].reversed().reduce(0) { $0 << 8 | Int($1) }
-    guard bytes[0] == version, 1...8 ~= bytes[1], bytes[2] == 0, bytes[3] == 0,
+    guard bytes[0] == version, 1...8 ~= bytes[1],
       bytes.recordID != 0, length == 0 || bytes[1] == 7 && length <= maximumText
     else { return nil }
     return length
@@ -132,8 +173,22 @@ public final class LauncherConnection: Sendable {
   /// Answers one request, once, from any thread. Later answers do nothing.
   public final class Reply: Sendable {
     private let send: Mutex<(@Sendable (LinkAnswer) -> Void)?>
+    private let late = Mutex<(@Sendable () -> Void)?>(nil)
 
     init(_ send: @escaping @Sendable (LinkAnswer) -> Void) { self.send = Mutex(send) }
+
+    /// Calls this if the launcher's time runs out first. It has its answer then.
+    public func whenLate(_ stop: @escaping @Sendable () -> Void) { late.withLock { $0 = stop } }
+
+    fileprivate func expire(after limit: Duration) {
+      DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + limit.interval) {
+        [weak self] in
+        guard let self else { return }
+        let isLate = send.withLock { $0 != nil }
+        self(.refused(.notReady))
+        if isLate { late.withLock { $0 }?() }
+      }
+    }
 
     public func callAsFunction(_ answer: LinkAnswer) {
       let send = send.withLock { send in
@@ -169,8 +224,12 @@ public final class LauncherConnection: Sendable {
 
   /// `onRequest` runs on a private queue, in the order of the requests. Answers
   /// can go out in another order. `onEnd` is called once, after the last request.
+  ///
+  /// A request whose launcher is about to give up is refused `margin` before that,
+  /// so the person gets a reason. The time counts from the arrival, and so covers
+  /// everything that `onRequest` does with it.
   public init(
-    _ descriptor: OwnedDescriptor,
+    _ descriptor: OwnedDescriptor, margin: Duration = LinkLimits.margin,
     onRequest: @escaping @Sendable (LinkRequest, Reply) -> Void,
     onEnd: @escaping @Sendable () -> Void
   ) {
@@ -187,6 +246,7 @@ public final class LauncherConnection: Sendable {
         }
         let id = record.bytes.recordID
         let reply = Reply { Self.send($0, id: id, on: socket, waiting) }
+        if let left = LinkRecord.timeLeft(record.bytes) { reply.expire(after: max(.zero, left - margin)) }
         if admission == .refuse { reply(.refused(.tooMany)) } else { onRequest(request, reply) }
       },
       onEnd: { _ in onEnd() })
@@ -284,7 +344,10 @@ public final class ManagerLink: Sendable {
 
   /// Sends a request without waiting. `completion` is called once, on an
   /// arbitrary thread, or never if the manager doesn't answer. `begin` has a limit.
-  public func post(_ request: LinkRequest, completion: @escaping Completion) {
+  public func post(
+    _ request: LinkRequest, deadline: SuspendingClock.Instant? = nil,
+    completion: @escaping Completion
+  ) {
     do throws(EngineError) {
       if case .deliver(let text?) = request, text.isEmpty || text.utf8.count > LinkRecord.maximumText {
         throw .invalidCommand("The text is empty or longer than 1 MiB.")
@@ -297,7 +360,8 @@ public final class ManagerLink: Sendable {
         let id = state.lastID
         state.waiting[id] = (request, completion)
         do throws(EngineError) {
-          try socket.send(LinkRecord.bytes(of: request, id: id), passing: file)
+          try socket.send(
+            LinkRecord.bytes(of: request, id: id, deadline: deadline), passing: file)
         } catch {
           state.waiting[id] = nil
           throw error
@@ -312,8 +376,9 @@ public final class ManagerLink: Sendable {
   /// comes, with any connection in it.
   public func begin(_ request: LinkRequest, within limit: Duration? = nil) -> Pending<LinkAnswer> {
     let pending = Pending<LinkAnswer>()
-    post(request) { pending.finish($0) }
-    if let limit = limit ?? request.limit { pending.expire(after: limit, "Emulatte") }
+    let limit = limit ?? request.limit
+    post(request, deadline: limit.map { .now + $0 }) { pending.finish($0) }
+    if let limit { pending.expire(after: limit, "Emulatte") }
     return pending
   }
 
