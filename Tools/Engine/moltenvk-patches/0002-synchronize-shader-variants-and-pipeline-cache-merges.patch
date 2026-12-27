@@ -1,0 +1,205 @@
+Subject: [PATCH] synchronize shader variants and pipeline cache merges
+
+MoltenVK 458870543b9bcf6b0edd6f90aaa776707b310d96 releases the cache lock
+before looking up macro variants. Give each key one compilation and share
+its Metal library across cache copies. A copy can outlive its source.
+
+Protect each merge source against concurrent inserts. Take both locks
+together when maintenance8 allows concurrent use of the destination.
+Keep the source configuration unchanged even on a duplicate.
+
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.h b/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.h
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.h
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.h
+@@ -576,7 +576,6 @@
+ 										   VkPipelineCreationFeedback* pShaderFeedback,
+ 										   uint64_t startTime);
+ 	VkResult writeDataImpl(size_t* pDataSize, void* pData);
+-	VkResult mergePipelineCachesImpl(uint32_t srcCacheCount, const VkPipelineCache* pSrcCaches);
+ 	void markDirty();
+ 
+ 	std::unordered_map<MVKShaderModuleKey, MVKShaderLibraryCache*> _shaderCache;
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm b/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKPipeline.mm
+@@ -2708,22 +2708,27 @@
+ }
+ 
+ VkResult MVKPipelineCache::mergePipelineCaches(uint32_t srcCacheCount, const VkPipelineCache* pSrcCaches) {
+-	if (!_isMergeInternallySynchronized) {
+-		return mergePipelineCachesImpl(srcCacheCount, pSrcCaches);
+-	} else {
+-		lock_guard<mutex> lock(_shaderCacheLock);
+-		return mergePipelineCachesImpl(srcCacheCount, pSrcCaches);
+-	}
+-}
+-
+-VkResult MVKPipelineCache::mergePipelineCachesImpl(uint32_t srcCacheCount, const VkPipelineCache* pSrcCaches) {
+ 	for (uint32_t srcIdx = 0; srcIdx < srcCacheCount; srcIdx++) {
+ 		MVKPipelineCache* srcPLC = (MVKPipelineCache*)pSrcCaches[srcIdx];
+-		for (auto& srcPair : srcPLC->_shaderCache) {
++		if (srcPLC == this) { continue; }
++
++		// Vulkan normally requires the caller to synchronize the destination.
++		// The source can still be growing. Lock one pair at a time in either direction.
++		unique_lock<mutex> dstLock(_shaderCacheLock, defer_lock);
++		unique_lock<mutex> srcLock(srcPLC->_shaderCacheLock, defer_lock);
++		if (_isMergeInternallySynchronized && !srcPLC->_isExternallySynchronized) {
++			std::lock(dstLock, srcLock);
++		} else if (_isMergeInternallySynchronized) {
++			dstLock.lock();
++		} else if (!srcPLC->_isExternallySynchronized) {
++			srcLock.lock();
++		}
++
++		for (const auto& srcPair : srcPLC->_shaderCache) {
+ 			getShaderLibraryCache(srcPair.first)->merge(srcPair.second);
+ 		}
++		markDirty();
+ 	}
+-	markDirty();
+ 
+ 	return VK_SUCCESS;
+ }
+@@ -2965,7 +2970,7 @@
+ 	MVKVulkanAPIDeviceObject(device),
+ 	_isExternallySynchronized(getEnabledPipelineCreationCacheControlFeatures().pipelineCreationCacheControl &&
+ 							  mvkIsAnyFlagEnabled(pCreateInfo->flags, VK_PIPELINE_CACHE_CREATE_EXTERNALLY_SYNCHRONIZED_BIT)),
+-	_isMergeInternallySynchronized(getEnabledPipelineCreationCacheControlFeatures().pipelineCreationCacheControl &&
++	_isMergeInternallySynchronized(getEnabledMaintenance8Features().maintenance8 &&
+ 								   mvkIsAnyFlagEnabled(pCreateInfo->flags, VK_PIPELINE_CACHE_CREATE_INTERNALLY_SYNCHRONIZED_MERGE_BIT_KHR)) {
+ 
+ 	readData(pCreateInfo);
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.h b/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.h
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.h
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.h
+@@ -23,6 +23,7 @@
+ #include "MVKCodec.h"
+ #include "MVKSmallVector.h"
+ #include <MoltenVKShaderConverter/SPIRVToMSLConverter.h>
++#include <memory>
+ #include <mutex>
+ 
+ #import <Metal/Metal.h>
+@@ -83,9 +84,8 @@
+  * Metal function constants. Those specialization constants are turned into macros, and
+  * when specialized, we have to *recompile* the MTLLibrary from source.
+  *
+- * To keep the details transparent to users, when specialization on macro occurs,
+- * MVKShaderLibrary creates specialized variants (each one also a MVKShaderLibrary) behind
+- * the scene and cache them in a map according to the macro-value mapping.
++ * Each set of macro values identifies one compiled Metal library. Cache merges copy
++ * the map and share its entries so either cache can outlive the other.
+  */
+ class MVKShaderLibrary : public MVKBaseDeviceObject {
+ 
+@@ -157,8 +157,14 @@
+ 
+ 	/** When true, representing a library created with source, but never specialized */
+ 	bool _maySpecializeWithMacro;
+-	/** Can only be populated when _maySpecializeWithMacro is true */
+-	std::map<std::vector<std::pair<uint32_t, MVKShaderMacroValue>>, MVKShaderLibrary *> _specializationVariants;
++
++	struct SpecializationVariant {
++		std::once_flag compileOnce;
++		id<MTLLibrary> library = nil;
++		~SpecializationVariant() { [library release]; }
++	};
++	mutable std::mutex _specializationLock;
++	std::map<std::vector<std::pair<uint32_t, MVKShaderMacroValue>>, std::shared_ptr<SpecializationVariant>> _specializationVariants;
+ };
+ 
+ 
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.mm b/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.mm
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKShaderModule.mm
+@@ -19,6 +19,7 @@
+ #include "MVKShaderModule.h"
+ #include "MVKPipeline.h"
+ #include "MVKFoundation.h"
++#include <algorithm>
+ #include <sys/stat.h>
+ 
+ using namespace std;
+@@ -98,14 +99,20 @@
+ 		if (!spec_list.empty()) {
+ 			// Sort the specialization list before it is used as a key to index the variants
+ 			std::sort(spec_list.begin(), spec_list.end());
+-			auto entry = _specializationVariants.find(spec_list);
+-			if (entry != _specializationVariants.end()) {
+-				lib = entry->second->_mtlLibrary;
+-			} else {
+-				MVKShaderLibrary *new_mvklib = new MVKShaderLibrary(_owner, _shaderConversionResultInfo, _compressedMSL, &spec_list);
+-				_specializationVariants[spec_list] = new_mvklib;
+-				lib = new_mvklib->_mtlLibrary;
++			shared_ptr<SpecializationVariant> variant;
++			{
++				lock_guard<mutex> lock(_specializationLock);
++				auto& entry = _specializationVariants[spec_list];
++				if (!entry) { entry = make_shared<SpecializationVariant>(); }
++				variant = entry;
+ 			}
++
++			// Only callers requesting the same macros wait for this compilation.
++			call_once(variant->compileOnce, [&] {
++				MVKShaderLibrary specialized(_owner, _shaderConversionResultInfo, _compressedMSL, &spec_list);
++				variant->library = [specialized._mtlLibrary retain];
++			});
++			lib = variant->library;
+ 		}
+ 	}
+ 
+@@ -271,16 +278,12 @@
+ 
+ MVKShaderLibrary::MVKShaderLibrary(const MVKShaderLibrary& other) :
+ 	MVKBaseDeviceObject(other._device),
+-	_owner(other._owner),
+-	_maySpecializeWithMacro(other._maySpecializeWithMacro),
+-	_specializationVariants(other._specializationVariants) {
+-
+-	_mtlLibrary = [other._mtlLibrary retain];
+-	_shaderConversionResultInfo = other._shaderConversionResultInfo;
+-	_compressedMSL = other._compressedMSL;
++	_mtlLibrary(nil) {
++	*this = other;
+ }
+ 
+ MVKShaderLibrary& MVKShaderLibrary::operator=(const MVKShaderLibrary& other) {
++	if (this == &other) { return *this; }
+ 	if (_mtlLibrary != other._mtlLibrary) {
+ 		[_mtlLibrary release];
+ 		_mtlLibrary = [other._mtlLibrary retain];
+@@ -288,6 +291,9 @@
+ 	_owner = other._owner;
+ 	_shaderConversionResultInfo = other._shaderConversionResultInfo;
+ 	_compressedMSL = other._compressedMSL;
++	_maySpecializeWithMacro = other._maySpecializeWithMacro;
++	scoped_lock lock(_specializationLock, other._specializationLock);
++	_specializationVariants = other._specializationVariants;
+ 	return *this;
+ }
+ 
+@@ -309,10 +315,6 @@
+ 
+ MVKShaderLibrary::~MVKShaderLibrary() {
+ 	[_mtlLibrary release];
+-
+-	for (auto& item: _specializationVariants) {
+-		delete item.second;
+-	}
+ }
+ 
+ 
+@@ -379,8 +381,10 @@
+ // Merge another shader library cache with this one. Handle null input.
+ void MVKShaderLibraryCache::merge(MVKShaderLibraryCache* other) {
+ 	if ( !other ) { return; }
+-	for (auto& otherPair : other->_shaderLibraries) {
+-		if ( !findShaderLibrary(&otherPair.first) ) {
++	for (const auto& otherPair : other->_shaderLibraries) {
++		// findShaderLibrary would align the source configuration with the destination.
++		if (std::none_of(_shaderLibraries.begin(), _shaderLibraries.end(),
++						 [&](const auto& pair) { return pair.first.matches(otherPair.first); })) {
+ 			_shaderLibraries.emplace_back(otherPair.first, new MVKShaderLibrary(*otherPair.second));
+ 			_shaderLibraries.back().second->_owner = _owner;
+ 		}

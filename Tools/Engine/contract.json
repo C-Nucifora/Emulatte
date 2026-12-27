@@ -20,6 +20,7 @@
     "min-rollback": {"status": "updates", "variants": ["avo-vmm"], "app": "main", "smoke": "main", "releaseRequired": true},
     "motion": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"], "app": "main", "sim": true},
     "output-gain": {"status": "audio", "app": "main", "smoke": "main", "variants": ["avo-vmm", "avo-vmm-dev"]},
+    "parallel-pipelines": {"status": "locked", "variants": ["avo-vmm", "avo-vmm-dev"]},
     "passed-connections": {"status": "admission", "variants": ["avo-vmm", "avo-vmm-dev"], "app": "main", "smoke": "main"},
     "private-folders": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"]},
     "private-sound": {"status": "locked", "variants": ["avo-vmm", "avo-vmm-dev"]},
@@ -140,7 +141,7 @@
       "status": "main", "app": "main",
       "args": ["<images> --runtime <dir> --instance <dir> --data-size-gib <GiB> --cpus <count> --mem <MiB> --display <widthxheight> --refresh-rate <Hz> --no-microphone --exit-on-reboot"],
       "options": ["--label <label>", "--gpu gfxstream --gfxstream-dir <dir>", "--avb-key <file>", "--avb-min-rollback <index>", "--cameras back|front", "--return-free-memory", "--allow-local-network", "--return-free-space", "--output-gain <gain>", "--output-muted", "--connections-stdin"],
-      "engineOnly": ["--userdata", "--disks", "--density", "--timeout", "--properties", "--hwc", "--shared-dir", "--bluetooth", "--init-boot", "--cellular", "--cpu-clusters", "--hardware", "--support-dir", "--verbose", "--allow-host-loopback"]
+      "engineOnly": ["--userdata", "--disks", "--density", "--timeout", "--properties", "--hwc", "--shared-dir", "--bluetooth", "--init-boot", "--cellular", "--cpu-clusters", "--hardware", "--support-dir", "--verbose", "--allow-host-loopback", "--parallel-pipelines"]
     },
     "state": {"status": "instances", "args": ["--instance <dir>"], "app": "held"},
     "adopt": {

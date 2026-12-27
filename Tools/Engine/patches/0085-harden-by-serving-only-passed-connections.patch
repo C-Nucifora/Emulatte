@@ -39,7 +39,7 @@ index d72ab2386cc186120c5a52b7c7204aaabd93dc18..2fa007235d6a0d889114e5435da87b05
      static LISTENING: AtomicBool = AtomicBool::new(false);
      if LISTENING.swap(true, Ordering::SeqCst) {
 diff --git a/engine/hvf/vmm/src/cuttlefish.rs b/engine/hvf/vmm/src/cuttlefish.rs
-index 251dc8121ce255aba6b6b96e8daa9f598a7c6733..960eef99ba123d109fcefe391c70ca80d4859068 100644
+index 9df8aeb44b3ebe4153518a4596d37bfd3524649b..f34c7b95c69ce2a9257d4e28d53b21832db1eef1 100644
 --- a/engine/hvf/vmm/src/cuttlefish.rs
 +++ b/engine/hvf/vmm/src/cuttlefish.rs
 @@ -46,9 +46,8 @@ pub struct Options {
@@ -54,7 +54,7 @@ index 251dc8121ce255aba6b6b96e8daa9f598a7c6733..960eef99ba123d109fcefe391c70ca80
      pub runtime: PathBuf,
      /// A separate upstream data disk cannot safely be paired with our metadata.
      pub userdata: Option<PathBuf>,
-@@ -659,9 +658,13 @@ fn app_gone() -> ! {
+@@ -661,9 +660,13 @@ fn app_gone() -> ! {
      power_off("the app closed its connections", Duration::from_secs(30))
  }
  
@@ -70,7 +70,7 @@ index 251dc8121ce255aba6b6b96e8daa9f598a7c6733..960eef99ba123d109fcefe391c70ca80
  }
  
  /// A user build does not expose a root shell. Ask the signed service
-@@ -993,7 +996,6 @@ pub fn run(options: Options) -> Result<(), String> {
+@@ -995,7 +998,6 @@ pub fn run(options: Options) -> Result<(), String> {
  }
  
  fn boot(options: &Options, instance: &Instance, trust: &Trust, misc: &fs::File, renderer: Option<&RenderHost>, bluetooth: Option<&Arc<Bluetooth>>) -> Result<machine::Stop, String> {
@@ -78,7 +78,7 @@ index 251dc8121ce255aba6b6b96e8daa9f598a7c6733..960eef99ba123d109fcefe391c70ca80
      let disks = instance.disks();
      *VERITY.lock().unwrap() = Verity::default();
      let verified = trust.verify_start(instance).map_err(|problem| instance_problem(&options.instance, problem))?;
-@@ -1101,9 +1103,7 @@ fn boot(options: &Options, instance: &Instance, trust: &Trust, misc: &fs::File,
+@@ -1103,9 +1105,7 @@ fn boot(options: &Options, instance: &Instance, trust: &Trust, misc: &fs::File,
      sensors.connect(sensor_ports[0].clone(), sensor_ports[1].clone());
      machine.add_virtio(Box::new(Rng::default()));
      // Guest CID 3 like Cuttlefish's first instance.
@@ -89,7 +89,7 @@ index 251dc8121ce255aba6b6b96e8daa9f598a7c6733..960eef99ba123d109fcefe391c70ca80
      machine.add_virtio(Box::new(vsock));
  
      if let Some(bluetooth) = bluetooth {
-@@ -1146,7 +1146,6 @@ fn boot(options: &Options, instance: &Instance, trust: &Trust, misc: &fs::File,
+@@ -1148,7 +1148,6 @@ fn boot(options: &Options, instance: &Instance, trust: &Trust, misc: &fs::File,
                                   options.display, gnss, sensors.clone(), instance.folder().clone(), options.output.clone());
      machine.add_virtio(Box::new(keyboard));
      control::attach(controls);
@@ -97,7 +97,7 @@ index 251dc8121ce255aba6b6b96e8daa9f598a7c6733..960eef99ba123d109fcefe391c70ca80
      if let Some(channel) = CHANNEL.lock().unwrap().take() {
          channel.serve(|| app_gone())?;
      }
-@@ -1263,6 +1262,17 @@ mod shutdown_tests {
+@@ -1265,6 +1264,17 @@ mod shutdown_tests {
          fs::remove_file(path).unwrap();
      }
  
@@ -116,7 +116,7 @@ index 251dc8121ce255aba6b6b96e8daa9f598a7c6733..960eef99ba123d109fcefe391c70ca80
      fn a_shutdown_waits_for_a_slow_answer() {
          // The service reads the request and only hangs up much later.
 diff --git a/engine/hvf/vmm/src/main.rs b/engine/hvf/vmm/src/main.rs
-index 827bb9395a7ecd4c3f1e70ca723f95209bcfa14c..8d4cb677127f798bd8eadf17b574dbea7a6fe607 100644
+index f0857b0ce1a243c8c449aabe5c048fe04d80a3f2..c2ce2875a4bd058c87598bfd53f36bd542ed3cfd 100644
 --- a/engine/hvf/vmm/src/main.rs
 +++ b/engine/hvf/vmm/src/main.rs
 @@ -7,7 +7,7 @@
@@ -127,7 +127,7 @@ index 827bb9395a7ecd4c3f1e70ca723f95209bcfa14c..8d4cb677127f798bd8eadf17b574dbea
 +//!                       [--shared-dir DIR] [--refresh-rate HZ]
  //!                       [--cellular TYPE:BARS] [--cameras LIST]
  //!                       [--no-microphone] [--cpu-clusters LIST] [--hardware NAME]
- //!                       [--allow-host-loopback] [--allow-local-network] [--return-free-memory] [--return-free-space] [--support-dir DIR]
+ //!                       [--allow-host-loopback] [--allow-local-network] [--return-free-memory] [--return-free-space] [--parallel-pipelines] [--support-dir DIR]
 @@ -54,7 +54,8 @@
  //!
  //! --connections-stdin says that standard input is a Unix stream socket, on
@@ -150,7 +150,7 @@ index 827bb9395a7ecd4c3f1e70ca723f95209bcfa14c..8d4cb677127f798bd8eadf17b574dbea
  //!
  //! --cellular gives the modem a SIM from the start, registered on a network
  //! type (gprs, edge, umts, hspa, lte, nr) with 0..4 signal bars, e.g.
-@@ -140,11 +138,9 @@
+@@ -145,11 +143,9 @@
  //! The instance directory keeps the images and disks of its release (disks-1/;
  //! instance.rs) and the logs:
  //! kernel.log (earlycon, then hvc0), console.log (hvc1, the Android shell)
@@ -165,19 +165,19 @@ index 827bb9395a7ecd4c3f1e70ca723f95209bcfa14c..8d4cb677127f798bd8eadf17b574dbea
  //!
  //! The guest's Wi-Fi and mobile data reach the Mac's network through
  //! user-mode NAT (net.rs).
-@@ -209,9 +205,9 @@ fn version() -> String {
+@@ -214,9 +210,9 @@ fn version() -> String {
  }
  
  const USAGE: &str = "usage: avo-vmm cuttlefish <image dir> --runtime DIR [--instance DIR] [--data-size-gib N] [--label TEXT] [--cpus N] [--mem MiB] \
 -[--display WxH] [--density DPI] [--timeout S] [--properties FILE] [--verbose] [--gpu 2d|gfxstream] [--gfxstream-dir DIR] [--bluetooth CONTROLLER] \
 +[--display WxH] [--density DPI] [--timeout S] [--properties FILE] [--verbose] [--gpu 2d|gfxstream] [--gfxstream-dir DIR] \
  [--hwc client|host] [--shared-dir DIR] [--refresh-rate HZ] [--cellular TYPE:BARS] [--cameras LIST] [--no-microphone] [--cpu-clusters LIST] \
--[--output-gain GAIN] [--output-muted] [--hardware NAME] [--exit-on-reboot] [--connections-stdin] [--allow-host-loopback] [--allow-local-network] [--return-free-memory] [--return-free-space] [--support-dir DIR] --avb-key FILE [--avb-min-rollback INDEX]
-+[--output-gain GAIN] [--output-muted] [--hardware NAME] [--exit-on-reboot] --connections-stdin [--allow-host-loopback] [--allow-local-network] [--return-free-memory] [--return-free-space] [--support-dir DIR] --avb-key FILE [--avb-min-rollback INDEX]
+-[--output-gain GAIN] [--output-muted] [--hardware NAME] [--exit-on-reboot] [--connections-stdin] [--allow-host-loopback] [--allow-local-network] [--return-free-memory] [--return-free-space] [--parallel-pipelines] [--support-dir DIR] --avb-key FILE [--avb-min-rollback INDEX]
++[--output-gain GAIN] [--output-muted] [--hardware NAME] [--exit-on-reboot] --connections-stdin [--allow-host-loopback] [--allow-local-network] [--return-free-memory] [--return-free-space] [--parallel-pipelines] [--support-dir DIR] --avb-key FILE [--avb-min-rollback INDEX]
         avo-vmm state --instance DIR
         avo-vmm update <image dir> | --revert [--if-unstarted N] --instance DIR --avb-key FILE [--label TEXT] [--avb-min-rollback INDEX]
         avo-vmm adopt [--copy] --instance DIR --avb-key FILE [--avb-min-rollback INDEX]";
-@@ -249,7 +245,6 @@ fn parse(args: &[String]) -> Result<Options, String> {
+@@ -254,7 +250,6 @@ fn parse(args: &[String]) -> Result<Options, String> {
      let mut verbose = false;
      let mut properties = None;
      let mut shared_dir = None;
@@ -185,7 +185,7 @@ index 827bb9395a7ecd4c3f1e70ca723f95209bcfa14c..8d4cb677127f798bd8eadf17b574dbea
      let mut avb_key = None;
      let mut avb_min_rollback = 0;
      let mut cellular = None;
-@@ -299,7 +294,8 @@ fn parse(args: &[String]) -> Result<Options, String> {
+@@ -305,7 +300,8 @@ fn parse(args: &[String]) -> Result<Options, String> {
              "--gfxstream-dir" => gfxstream_dir = Some(PathBuf::from(value(i)?)),
              "--hwc" => hwc = Some(value(i)?),
              "--shared-dir" => shared_dir = Some(PathBuf::from(value(i)?)),
@@ -195,16 +195,16 @@ index 827bb9395a7ecd4c3f1e70ca723f95209bcfa14c..8d4cb677127f798bd8eadf17b574dbea
              // The guest would have another one on its disk than it runs.
              "--init-boot" => return Err("--init-boot is only for the developer engine".into()),
              "--avb-key" => avb_key = Some(PathBuf::from(value(i)?)),
-@@ -399,7 +395,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
+@@ -410,7 +406,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
      Ok(Options {
          images, instance, disks, runtime, userdata, data_size_bytes, label: label.unwrap_or("-".into()), cpus, memory_mib, display, density, timeout, verbose,
          properties, gpu, shared_dir, output,
--        bluetooth, avb_key, avb_min_rollback, cellular, cameras, cpu, hardware, microphone, host_loopback, local_network, return_free_memory, return_free_space, support, exit_on_reboot, refresh_rate, connections_stdin,
-+        bluetooth: None, avb_key, avb_min_rollback, cellular, cameras, cpu, hardware, microphone, host_loopback, local_network, return_free_memory, return_free_space, support, exit_on_reboot, refresh_rate, connections_stdin,
+-        bluetooth, avb_key, avb_min_rollback, cellular, cameras, cpu, hardware, microphone, host_loopback, local_network, return_free_memory, return_free_space, parallel_pipelines, support, exit_on_reboot, refresh_rate, connections_stdin,
++        bluetooth: None, avb_key, avb_min_rollback, cellular, cameras, cpu, hardware, microphone, host_loopback, local_network, return_free_memory, return_free_space, parallel_pipelines, support, exit_on_reboot, refresh_rate, connections_stdin,
      })
  }
  
-@@ -568,6 +564,7 @@ mod tests {
+@@ -579,6 +575,7 @@ mod tests {
          assert!(parse(&args(&["--disks"])).is_err(), "needs a value");
          assert_eq!(options.shared_dir, None);
          assert!(parse(&args(&["--init-boot", "/vm/magisk/init_boot.img"])).is_err(), "only what is signed runs");

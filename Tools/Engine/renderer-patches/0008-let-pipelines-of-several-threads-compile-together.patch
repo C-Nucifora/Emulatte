@@ -1,0 +1,293 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Sun, 27 Dec 2026 13:23:56 +1000
+Subject: [PATCH] let pipelines of several threads compile together
+
+A guest process numbers its Vulkan commands, and a decoder gives its number
+up when its command is done. So the commands of one process run one at a
+time, also when several guest threads send them at once. A command that
+makes pipelines takes long, because the driver compiles their shaders in
+it. Godot makes its pipelines on worker threads, several at a time, and on
+the host they were made one after another: a first start waited for the
+compiler with one core busy.
+
+With AVO_PARALLEL_PIPELINES=1 in the environment, vkCreateGraphicsPipelines
+and vkCreateComputePipelines give their number up before they run, as the
+commands that only wait already do (vkQueueWaitIdle, vkWaitForFences,
+vkWaitSemaphores, vkDeviceWaitIdle). The next command of another guest
+thread then starts at once. Without the variable nothing changes. The
+decoder says once in the log that the switch is on.
+
+What such a command reads was made by commands with lower numbers, and the
+guest may not destroy it while the command runs. Its own thread sits in the
+call until the decoder has answered.
+
+sequence_number_test checks LongCommand both ways: without overlap the next
+command finds the first one done, and with it the next command runs while
+the first one still waits for it. It cannot show what the driver does with
+two pipelines at once.
+---
+ .../gfxstream/host/process_resources.h        | 49 ++++++++++++
+ host/tests/sequence_number_test.cpp           | 78 ++++++++++++++++++-
+ host/vulkan/vk_decoder.cpp                    | 30 ++++++-
+ 3 files changed, 152 insertions(+), 5 deletions(-)
+
+diff --git a/host/common/include/gfxstream/host/process_resources.h b/host/common/include/gfxstream/host/process_resources.h
+index e290bd59beacd65c64cf82d90f882be45750861d..66fd9ce0df5554ffe64fbd654306dd6a8abdf5c3 100644
+--- a/host/common/include/gfxstream/host/process_resources.h
++++ b/host/common/include/gfxstream/host/process_resources.h
+@@ -19,6 +19,7 @@
+ #include <atomic>
+ #include <chrono>
+ #include <condition_variable>
++#include <cstdlib>
+ #include <memory>
+ #include <mutex>
+ #include "gfxstream/Compiler.h"
+@@ -106,6 +107,54 @@ class SequenceNumber {
+     std::condition_variable mMoved;
+ };
+ 
++// Whether `value`, what the environment has for AVO_PARALLEL_PIPELINES, turns
++// overlapping pipelines on: "1" and nothing else.
++inline bool pipelinesOverlapFor(const char* value) {
++    return value && value[0] == '1' && value[1] == '\0';
++}
++
++// Whether a command that makes pipelines gives its number up before it runs.
++// Read from the environment once, before the first guest command.
++inline bool pipelinesOverlap() {
++    static const bool overlap = pipelinesOverlapFor(getenv("AVO_PARALLEL_PIPELINES"));
++    return overlap;
++}
++
++// The number of one command that takes long, because the driver compiles
++// shaders in it: vkCreateGraphicsPipelines and vkCreateComputePipelines.
++//
++// A decoder gives its number up when its command is done, so the commands of
++// a guest process run one at a time. A guest that makes pipelines on several
++// threads at once, as Godot does on its worker threads, then has them made
++// one after another here, each waiting for the compiler while the others
++// sleep. With `overlap` the number is given up before the command runs, as
++// it already is for the commands that only wait (vkQueueWaitIdle,
++// vkWaitForFences and the like). The next command of another guest thread
++// starts at once, and pipelines of several threads are made together.
++//
++// What such a command reads, its shader modules, layout, render pass and
++// pipeline cache, was made by commands with lower numbers. Vulkan forbids
++// the guest to destroy any of it while the command runs, and the guest's
++// thread sits in the call until this decoder has answered.
++class LongCommand {
++   public:
++    // `numbered`: the guest numbers its commands at all.
++    LongCommand(SequenceNumber* count, bool numbered, bool overlap)
++        : mCount(numbered ? count : nullptr), mEarly(overlap) {
++        if (mCount && mEarly) mCount->fetch_add(1, std::memory_order_seq_cst);
++    }
++
++    // The command has run and its answer is on its way.
++    void done() {
++        if (mCount && !mEarly) mCount->fetch_add(1, std::memory_order_seq_cst);
++        mCount = nullptr;
++    }
++
++   private:
++    SequenceNumber* mCount;
++    const bool mEarly;
++};
++
+ class ProcessResources {
+    public:
+     // We only allow ProcessResources to be created on the heap, because the pointer to
+diff --git a/host/tests/sequence_number_test.cpp b/host/tests/sequence_number_test.cpp
+index 90f3db51c5fe9d6e0fe9d105a18160012851e8d5..a0c60d1c7c84bb54206c89bf5aed58e397c88083 100644
+--- a/host/tests/sequence_number_test.cpp
++++ b/host/tests/sequence_number_test.cpp
+@@ -14,7 +14,12 @@
+ 
+ // Checks SequenceNumber::waitForTurn() by itself: decoders take their turns
+ // in order whether the wait is short or long, a decoder whose process exits
+-// gives up, and a long wait costs next to no CPU time.
++// gives up, and a long wait costs next to no CPU time. And LongCommand: a
++// command that makes pipelines holds the next one back until it is done, or,
++// with overlap, lets it start at once.
++//
++// It cannot show that the decoder uses LongCommand for the right commands,
++// or what the driver does with two pipelines at once.
+ //
+ //   clang++ -std=c++17 -O2 -I host/common/include -I common/base/include
+ //       host/tests/sequence_number_test.cpp -o sequence_number_test
+@@ -23,14 +28,18 @@
+ #include <unistd.h>
+ 
+ #include <atomic>
++#include <condition_variable>
+ #include <cstdio>
+ #include <cstdlib>
++#include <mutex>
+ #include <thread>
+ #include <vector>
+ 
+ #include "gfxstream/host/process_resources.h"
+ 
++using gfxstream::host::LongCommand;
+ using gfxstream::host::SequenceNumber;
++using gfxstream::host::pipelinesOverlapFor;
+ 
+ #define CHECK(condition)                                                   \
+     do {                                                                   \
+@@ -80,11 +89,78 @@ static void checkOrder(uint32_t decoders, uint32_t commands, uint32_t start) {
+     CHECK(ran - start == commands && count.load() - start == commands);
+ }
+ 
++// Two decoders of one guest process. The first has command 1, which makes a
++// pipeline, and the second has command 2. Returns whether command 2 ran
++// while command 1 was still running.
++//
++// With overlap, command 1 does not end before command 2 has run: if its
++// number were not given up first, both would wait for each other, and the
++// alarm in main() ends the test. Without overlap command 1 just runs, and
++// command 2 has to find it done.
++static bool secondRanDuringFirst(bool overlap) {
++    SequenceNumber count;
++    std::atomic<bool> shouldExit{false};
++    std::mutex mutex;
++    std::condition_variable moved;
++    bool firstRunning = false, firstDone = false, secondRan = false, during = false;
++
++    std::thread first([&] {
++        CHECK(count.waitForTurn(1, shouldExit));
++        LongCommand command(&count, true, overlap);
++        {
++            std::unique_lock<std::mutex> lock(mutex);
++            firstRunning = true;
++            moved.notify_all();
++            if (overlap) moved.wait(lock, [&] { return secondRan; });
++            firstDone = true;
++        }
++        command.done();
++    });
++    std::thread second([&] {
++        {
++            // Its command comes while the first one runs.
++            std::unique_lock<std::mutex> lock(mutex);
++            moved.wait(lock, [&] { return firstRunning; });
++        }
++        CHECK(count.waitForTurn(2, shouldExit));
++        std::lock_guard<std::mutex> lock(mutex);
++        during = !firstDone;
++        secondRan = true;
++        moved.notify_all();
++        count.fetch_add(1, std::memory_order_seq_cst);
++    });
++    first.join();
++    second.join();
++    // Either way both numbers are given up once, and command 3 is next.
++    CHECK(count.load() == 2);
++    return during;
++}
++
+ int main() {
+     // A lost wakeup would leave a decoder asleep until its next look, so the
+     // whole run would take far longer than this.
+     alarm(120);
+ 
++    for (int round = 0; round < 200; round++) {
++        CHECK(!secondRanDuringFirst(false));
++        CHECK(secondRanDuringFirst(true));
++    }
++    // A guest that does not number its commands has no count to move.
++    SequenceNumber unnumbered;
++    LongCommand(&unnumbered, false, true).done();
++    LongCommand(nullptr, true, true).done();
++    LongCommand(&unnumbered, false, false).done();
++    CHECK(unnumbered.load() == 0);
++    // done() counts once.
++    LongCommand twice(&unnumbered, true, false);
++    twice.done();
++    twice.done();
++    CHECK(unnumbered.load() == 1);
++    CHECK(pipelinesOverlapFor("1"));
++    for (const char* off : {"", "0", "10", "yes", "true", " 1"}) CHECK(!pipelinesOverlapFor(off));
++    CHECK(!pipelinesOverlapFor(nullptr));
++    printf("ok   a command that makes pipelines holds the next one back, and with overlap lets it run\n");
++
+     checkOrder(1, 5000, 0);
+     checkOrder(2, 20000, 0);
+     checkOrder(8, 20000, 0);
+diff --git a/host/vulkan/vk_decoder.cpp b/host/vulkan/vk_decoder.cpp
+index 57c2d8398b17f5fb49f33f9541fd8a0f4ee3d97d..db2c03910f97421c1b237bdedeeb823089707f8d 100644
+--- a/host/vulkan/vk_decoder.cpp
++++ b/host/vulkan/vk_decoder.cpp
+@@ -30,6 +30,7 @@
+ 
+ #include "vk_decoder.h"
+ 
++#include <cstdio>
+ #include <cstring>
+ #include <functional>
+ #include <optional>
+@@ -60,6 +61,21 @@ namespace gfxstream {
+ namespace host {
+ namespace vk {
+ 
++// pipelinesOverlap(), and one line in the log when it is on, so that whoever
++// measures a start knows that this renderer takes the switch.
++static bool pipelinesOverlapSaid() {
++    static const bool overlap = [] {
++        const bool on = pipelinesOverlap();
++        if (on) {
++            fprintf(stderr,
++                    "[gpu] pipelines of several guest threads are made at once "
++                    "(AVO_PARALLEL_PIPELINES=1)\n");
++        }
++        return on;
++    }();
++    return overlap;
++}
++
+ class VkDecoder::Impl {
+    public:
+     Impl()
+@@ -5657,6 +5673,10 @@ size_t VkDecoder::Impl::decode(void* buf, size_t len, IOStream* ioStream,
+                         (unsigned long long)createInfoCount, (unsigned long long)pCreateInfos,
+                         (unsigned long long)pAllocator, (unsigned long long)pPipelines);
+                 }
++                // Metal compiles shaders in this command. With AVO_PARALLEL_PIPELINES=1
++                // the next command of another guest thread does not wait for that.
++                LongCommand longCommand(seqnoPtr, m_queueSubmitWithCommandsEnabled,
++                                        pipelinesOverlapSaid());
+                 VkResult vkCreateComputePipelines_VkResult_return = VK_ERROR_OUT_OF_HOST_MEMORY;
+                 if (CC_LIKELY(vk)) {
+                     vkCreateComputePipelines_VkResult_return = m_state->on_vkCreateComputePipelines(
+@@ -5688,8 +5708,7 @@ size_t VkDecoder::Impl::decode(void* buf, size_t len, IOStream* ioStream,
+                         createInfoCount, pCreateInfos, pAllocator, pPipelines);
+                 }
+                 vkReadStream->clearPool();
+-                if (m_queueSubmitWithCommandsEnabled)
+-                    seqnoPtr->fetch_add(1, std::memory_order_seq_cst);
++                longCommand.done();
+                 break;
+             }
+             case OP_vkDestroyPipeline: {
+@@ -7176,6 +7195,10 @@ size_t VkDecoder::Impl::decode(void* buf, size_t len, IOStream* ioStream,
+                         (unsigned long long)createInfoCount, (unsigned long long)pCreateInfos,
+                         (unsigned long long)pAllocator, (unsigned long long)pPipelines);
+                 }
++                // Metal compiles shaders in this command. With AVO_PARALLEL_PIPELINES=1
++                // the next command of another guest thread does not wait for that.
++                LongCommand longCommand(seqnoPtr, m_queueSubmitWithCommandsEnabled,
++                                        pipelinesOverlapSaid());
+                 VkResult vkCreateGraphicsPipelines_VkResult_return = VK_ERROR_OUT_OF_HOST_MEMORY;
+                 if (CC_LIKELY(vk)) {
+                     vkCreateGraphicsPipelines_VkResult_return =
+@@ -7208,8 +7231,7 @@ size_t VkDecoder::Impl::decode(void* buf, size_t len, IOStream* ioStream,
+                         createInfoCount, pCreateInfos, pAllocator, pPipelines);
+                 }
+                 vkReadStream->clearPool();
+-                if (m_queueSubmitWithCommandsEnabled)
+-                    seqnoPtr->fetch_add(1, std::memory_order_seq_cst);
++                longCommand.done();
+                 break;
+             }
+             case OP_vkCreateFramebuffer: {

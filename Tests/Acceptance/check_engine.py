@@ -26,7 +26,7 @@ def sources(revision):
         name = path[len(root):]
         if name in ("main.rs", "control.rs", "features.rs", "cuttlefish.rs", "instance.rs",
                     "avb.rs", "stats.rs", "milestones.rs", "frames.rs", "camera.rs", "modem.rs", "sensors.rs",
-                    "gnss.rs", "link.rs", "identity.rs", "virtio/gpu.rs", "virtio/gpu/render.rs",
+                    "gnss.rs", "link.rs", "identity.rs", "virtio/gpu.rs", "virtio/gpu/render.rs", "virtio/gpu/gfxstream.rs",
                     "virtio/gpu/surfaces.rs", "virtio/sound.rs", "virtio/sound/tap.rs", "virtio/vsock.rs", "passed.rs"):
             source = git("show", f"{revision}:{path}")
             result[name] = without_comments(source.split("mod tests {")[0])
@@ -195,6 +195,36 @@ class EngineTests(unittest.TestCase):
                 self.assertIn("unread: !wanted,", render)
                 reserve = frames.split("fn reserve_frame(")[1].split("\n    }\n")[0]
                 self.assertLess(reserve.index("if !unread && !self.is_read(scanout) {"), reserve.index("self.ensure_surface("))
+
+    def test_pipelines_are_made_at_once_only_on_request(self):
+        if "locked" not in self.stages:
+            self.skipTest("before parallel-pipelines")
+        self.assertIn("--parallel-pipelines", CONTRACT["verbs"]["cuttlefish"]["engineOnly"])
+        self.assertNotIn("--parallel-pipelines", CONTRACT["flags"])
+        for binary, files in self.builds.items():
+            with self.subTest(binary=binary):
+                main, engine, renderer = files["main.rs"], files["cuttlefish.rs"], files["virtio/gpu/gfxstream.rs"]
+                boot = main.split("fn parse(")[1].split("\n}")[0]
+                self.assertIn("let mut parallel_pipelines = false;", boot)
+                arm = boot.split('"--parallel-pipelines" => {')[1].split("}")[0]
+                self.assertEqual(" ".join(arm.split()), "parallel_pipelines = true; i += 1; continue;")
+                self.assertIn("unsafe { render::set_environment(dir, options.parallel_pipelines) };", engine)
+                # The two names the renderer and MoltenVK read, and nothing from the
+                # environment alone: without the flag the renderer's switch is taken out.
+                self.assertIn('pub const PARALLEL_PIPELINES: &str = "AVO_PARALLEL_PIPELINES";', renderer)
+                self.assertIn('pub const MAXIMIZE_COMPILATION: &str = "MVK_CONFIG_SHOULD_MAXIMIZE_CONCURRENT_COMPILATION";', renderer)
+                settings = renderer.split("pub fn pipeline_settings(")[1].split("\n}")[0]
+                self.assertIn("} else if is_set(PARALLEL_PIPELINES) {\n        changes.push((PARALLEL_PIPELINES, None));", settings)
+                self.assertIn("if !is_set(MAXIMIZE_COMPILATION) {", settings)
+                self.assertEqual(renderer.count("pipeline_settings(parallel, "), 1)
+                # The layer times every graphics pipeline for its line about long runs.
+                layer = git("show", f"{self.revisions[binary]}:engine/hvf/vmm/layer/native_astc.c")
+                hook = layer.split("static VkResult CreateGraphicsPipelines(")[1].split("\n}\n")[0]
+                order = ["uint64_t started = now_ms();", "device->create_graphics_pipelines(", "pipelines_made(started, count);"]
+                self.assertEqual(sorted(order, key=hook.index), order)
+                self.assertIn("EXPORT uint64_t avo_layer_pipelines_made(uint64_t state[4], uint64_t started, uint64_t done, uint32_t count) {", layer)
+                for limit in ("#define RUN_GAP_MS 1000", "#define RUN_FIRST_NOTE_MS 3000", "#define RUN_NEXT_NOTE_MS 5000"):
+                    self.assertIn(limit, layer)
 
     def test_event_formats(self):
         for binary, files in self.builds.items():

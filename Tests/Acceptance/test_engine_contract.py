@@ -163,6 +163,25 @@ class SchemaTests(unittest.TestCase):
         for example in passed["errorExamples"]:
             self.assertTrue(example.startswith(passed["errorPrefix"]))
 
+    def test_parallel_pipelines(self):
+        """An engine switch for the lab. It is no flag of the app's (test_arguments holds the
+        app to the flags table), and the renderer's patch reads the variable that the
+        engine's patch sets."""
+        feature = CONTRACT["features"]["parallel-pipelines"]
+        self.assertEqual(feature, {"status": "locked", "variants": ["avo-vmm", "avo-vmm-dev"]})
+        self.assertIn("--parallel-pipelines", CONTRACT["verbs"]["cuttlefish"]["engineOnly"])
+        self.assertNotIn("--parallel-pipelines", CONTRACT["flags"])
+        patches = ROOT / "Tools/Engine"
+        engine, = (patches / "patches").glob("????-add-a-switch-for-pipelines-made-at-once.patch")
+        engine = engine.read_text()
+        renderer = (patches / "renderer-patches/0008-let-pipelines-of-several-threads-compile-together.patch").read_text()
+        self.assertIn('+pub const PARALLEL_PIPELINES: &str = "AVO_PARALLEL_PIPELINES";', engine)
+        self.assertIn('+    static const bool overlap = pipelinesOverlapFor(getenv("AVO_PARALLEL_PIPELINES"));', renderer)
+        # Only the two commands that make pipelines, and each gives its number up once.
+        self.assertEqual(renderer.count("+                LongCommand longCommand(seqnoPtr, m_queueSubmitWithCommandsEnabled,"), 2)
+        self.assertEqual(renderer.count("+                longCommand.done();"), 2)
+        self.assertEqual(renderer.count("-                    seqnoPtr->fetch_add(1, std::memory_order_seq_cst);"), 2)
+
     def test_guarded_revert(self):
         guard = CONTRACT["flags"]["--if-unstarted"]
         self.assertEqual(guard["feature"], "guarded-revert")

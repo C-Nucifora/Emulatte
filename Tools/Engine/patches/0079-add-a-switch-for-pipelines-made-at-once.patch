@@ -1,0 +1,384 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: C-Nucifora <cgnucifora@proton.me>
+Date: Sun, 27 Dec 2026 03:21:57 +0000
+Subject: [PATCH] add a switch for pipelines made at once
+
+---
+ engine/hvf/vmm/layer/native_astc.c            | 67 +++++++++++++++++++
+ engine/hvf/vmm/src/cuttlefish.rs              |  4 +-
+ engine/hvf/vmm/src/features.rs                |  5 +-
+ engine/hvf/vmm/src/main.rs                    | 20 +++++-
+ engine/hvf/vmm/src/virtio/gpu/astc.rs         | 37 ++++++++++
+ engine/hvf/vmm/src/virtio/gpu/gfxstream.rs    | 63 ++++++++++++++++-
+ .../hvf/vmm/src/virtio/gpu/surfaces/real.rs   |  2 +-
+ 7 files changed, 190 insertions(+), 8 deletions(-)
+
+diff --git a/engine/hvf/vmm/layer/native_astc.c b/engine/hvf/vmm/layer/native_astc.c
+index 3859bb7f471f7761f2cbe947412982ddfa4b9dcc..cdbd966067e95cf07f532d3062fec4092267ebe5 100644
+--- a/engine/hvf/vmm/layer/native_astc.c
++++ b/engine/hvf/vmm/layer/native_astc.c
+@@ -50,6 +50,11 @@
+ // Both stand aside where the driver has what they add. Everything else
+ // passes straight through.
+ //
++// It says in the engine's log when making pipelines goes on for long: Metal
++// compiles their shaders then, and a game's first start can show nothing new
++// for as long as that takes. The first line comes after three seconds of it,
++// and one more for every five after that (avo_layer_pipelines_made).
++//
+ // With AVO_VK_TRACE=1 or ~/Library/Logs/Avo/vk-trace.on at the start, it also
+ // writes to the engine's log, each kind once with the time, what the guest's
+ // renderers ask MoltenVK for: images (format, size class, mips, layers, usage,
+@@ -1254,6 +1259,66 @@ static atomic_flag inline_split_logged = ATOMIC_FLAG_INIT;
+ static atomic_flag provoking_logged = ATOMIC_FLAG_INIT;
+ static atomic_flag provoking_device_logged = ATOMIC_FLAG_INIT;
+ 
++// MARK: Pipelines that take long
++
++// A run of pipelines: made one after another or together, with less than
++// RUN_GAP_MS between the end of one and the start of the next. Times are
++// milliseconds of one clock.
++#define RUN_GAP_MS 1000
++#define RUN_FIRST_NOTE_MS 3000
++#define RUN_NEXT_NOTE_MS 5000
++
++// `state` is {when the run began, when its last pipeline was done, how long
++// it had lasted at the last line, pipelines made in it}. Takes in `count`
++// more that were asked for at `started` and done at `done`, and gives how
++// long the run has lasted if a line is due now, or 0. The pipelines of the
++// run so far are then in state[3].
++//
++// Exported for the engine's test of it, which loads the layer by itself
++// (astc.rs). Nothing else calls it from outside.
++EXPORT uint64_t avo_layer_pipelines_made(uint64_t state[4], uint64_t started, uint64_t done, uint32_t count) {
++    if (state[3] == 0 || started > state[1] + RUN_GAP_MS) {
++        state[0] = started;
++        state[1] = started;
++        state[2] = 0;
++        state[3] = 0;
++    }
++    // Pipelines made together end in any order.
++    if (started < state[0]) state[0] = started;
++    if (done > state[1]) state[1] = done;
++    state[3] += count;
++    uint64_t lasted = state[1] - state[0];
++    uint64_t due = state[2] ? state[2] + RUN_NEXT_NOTE_MS : RUN_FIRST_NOTE_MS;
++    if (lasted < due) return 0;
++    state[2] = lasted;
++    return lasted;
++}
++
++static pthread_mutex_t run_lock = PTHREAD_MUTEX_INITIALIZER;
++static uint64_t run_state[4];
++
++static uint64_t now_ms(void) {
++    struct timespec now;
++    clock_gettime(CLOCK_MONOTONIC, &now);
++    return (uint64_t)now.tv_sec * 1000 + (uint64_t)now.tv_nsec / 1000000;
++}
++
++// Says so when making pipelines has gone on for long.
++static void pipelines_made(uint64_t started, uint32_t count) {
++    pthread_mutex_lock(&run_lock);
++    uint64_t lasted = avo_layer_pipelines_made(run_state, started, now_ms(), count);
++    uint64_t made = run_state[3];
++    pthread_mutex_unlock(&run_lock);
++    if (!lasted) return;
++    time_t now = time(NULL);
++    struct tm local;
++    localtime_r(&now, &local);
++    fprintf(stderr,
++            "[gpu %02d:%02d:%02d] making pipelines for %.1f s so far (%llu made): Metal compiles their shaders, and a display can go "
++            "without a new frame until that is done\n",
++            local.tm_hour, local.tm_min, local.tm_sec, (double)lasted / 1000.0, (unsigned long long)made);
++}
++
+ // Fragment stages with inline SPIR-V get their output arrays split, and with
+ // the layer's VK_EXT_provoking_vertex on, pipelines lose their
+ // provoking-vertex state.
+@@ -1277,7 +1342,9 @@ static VkResult CreateGraphicsPipelines(VkDevice handle, VkPipelineCache cache,
+             any = any || unlinked[i].taken;
+         }
+     }
++    uint64_t started = now_ms();
+     VkResult result = device->create_graphics_pipelines(handle, cache, count, made, allocator, out);
++    pipelines_made(started, count);
+     if (device->provoking_vertex) {
+         // Backwards, in case two pipelines share a rasterization state.
+         for (uint32_t i = count; i-- > 0;) relink(unlinked[i]);
+diff --git a/engine/hvf/vmm/src/cuttlefish.rs b/engine/hvf/vmm/src/cuttlefish.rs
+index ab247bb8e1320a6a71bfd1b9c02aa88e78199abb..82489abc7283464d4ea14ddd178c869da92cb59a 100644
+--- a/engine/hvf/vmm/src/cuttlefish.rs
++++ b/engine/hvf/vmm/src/cuttlefish.rs
+@@ -100,6 +100,8 @@ pub struct Options {
+     pub return_free_memory: bool,
+     /// Punch holes in userdata when Android discards sectors.
+     pub return_free_space: bool,
++    /// Pipelines of several guest threads are made at once (gfxstream.rs).
++    pub parallel_pipelines: bool,
+     /// A guest reboot ends the process (EXIT_GUEST_REBOOT) instead of
+     /// building a new machine: the daemon starts Android again its own way.
+     pub exit_on_reboot: bool,
+@@ -873,7 +875,7 @@ pub fn run(options: Options) -> Result<(), String> {
+         GpuMode::TwoD => None,
+         GpuMode::Gfxstream { dir, hwc } => {
+             // SAFETY: no thread has started yet (they all come after this).
+-            unsafe { render::set_environment(dir) };
++            unsafe { render::set_environment(dir, options.parallel_pipelines) };
+             GPU_LOADED.store(true, std::sync::atomic::Ordering::SeqCst);
+             match render::start(dir, options.display, *hwc, options.verbose, &options.support) {
+                 Ok(host) => Some(host),
+diff --git a/engine/hvf/vmm/src/features.rs b/engine/hvf/vmm/src/features.rs
+index 37886e29625b7fe2fae94ecb5d773959dceae7fa..f74050325739358eb8ae70360ed8d69456cbf643 100644
+--- a/engine/hvf/vmm/src/features.rs
++++ b/engine/hvf/vmm/src/features.rs
+@@ -5,7 +5,7 @@
+ //! from before `features` answers with an error, and has none of them.
+ 
+ /// Every word, in alphabetical order.
+-pub const FEATURES: [&str; 23] = [
++pub const FEATURES: [&str; 24] = [
+     // Cameras of `--cameras` tell Android which way they look (virtio/media.rs).
+     "camera-facing",
+     // A frame event means new pixels, so an idle display sends none (frames.rs).
+@@ -38,6 +38,9 @@ pub const FEATURES: [&str; 23] = [
+     "motion",
+     // Speaker gain and mute at launch and on the control socket.
+     "output-gain",
++    // `--parallel-pipelines`: pipelines of several guest threads are made
++    // at once (virtio/gpu/gfxstream.rs).
++    "parallel-pipelines",
+     // `--connections-stdin`: the app passes each connection with a role (passed.rs).
+     "passed-connections",
+     // `--instance` and `--runtime` have to be this user's with mode 0700.
+diff --git a/engine/hvf/vmm/src/main.rs b/engine/hvf/vmm/src/main.rs
+index 2db01b2172c761cdf858c57bdb83f88feff92177..a0c08d376a571c0b8b1813b68800d1631e91df9b 100644
+--- a/engine/hvf/vmm/src/main.rs
++++ b/engine/hvf/vmm/src/main.rs
+@@ -10,7 +10,7 @@
+ //!                       [--shared-dir DIR] [--refresh-rate HZ] [--bluetooth CONTROLLER]
+ //!                       [--init-boot FILE] [--cellular TYPE:BARS] [--cameras LIST]
+ //!                       [--no-microphone] [--cpu-clusters LIST] [--hardware NAME]
+-//!                       [--allow-host-loopback] [--allow-local-network] [--return-free-memory] [--return-free-space] [--support-dir DIR]
++//!                       [--allow-host-loopback] [--allow-local-network] [--return-free-memory] [--return-free-space] [--parallel-pipelines] [--support-dir DIR]
+ //!   avo-vmm state --instance DIR
+ //!   avo-vmm update <image dir> | --revert [--if-unstarted N] --instance DIR [--label TEXT]
+ //!   avo-vmm adopt [--copy] --instance DIR
+@@ -122,6 +122,11 @@
+ //! to load the kernel's virtio_balloon module. Without it the engine keeps
+ //! every page Android ever used.
+ //!
++//! --parallel-pipelines lets pipelines that several guest threads make at
++//! once be made at once on the Mac too, where gfxstream otherwise makes
++//! them one after another (virtio/gpu/gfxstream.rs). It is off unless
++//! given, and is there to measure a game's first start with.
++//!
+ //! --cameras gives Android cameras the daemon feeds (`back,front`, `back`,
+ //! `front` or `none`; camera.rs) in place of the image's emulated ones:
+ //! two virtio-media devices and the external camera HAL. Without it Android
+@@ -202,7 +207,7 @@ fn version() -> String {
+ const USAGE: &str = "usage: avo-vmm cuttlefish <image dir> --runtime DIR [--instance DIR] [--data-size-gib N] [--label TEXT] [--cpus N] [--mem MiB] \
+ [--display WxH] [--density DPI] [--timeout S] [--properties FILE] [--verbose] [--gpu 2d|gfxstream] [--gfxstream-dir DIR] [--bluetooth CONTROLLER] [--init-boot FILE] \
+ [--hwc client|host] [--shared-dir DIR] [--refresh-rate HZ] [--cellular TYPE:BARS] [--cameras LIST] [--no-microphone] [--cpu-clusters LIST] \
+-[--output-gain GAIN] [--output-muted] [--hardware NAME] [--exit-on-reboot] [--connections-stdin] [--allow-host-loopback] [--allow-local-network] [--return-free-memory] [--return-free-space] [--support-dir DIR]
++[--output-gain GAIN] [--output-muted] [--hardware NAME] [--exit-on-reboot] [--connections-stdin] [--allow-host-loopback] [--allow-local-network] [--return-free-memory] [--return-free-space] [--parallel-pipelines] [--support-dir DIR]
+        avo-vmm state --instance DIR
+        avo-vmm update <image dir> | --revert [--if-unstarted N] --instance DIR --avb-key FILE [--label TEXT] [--avb-min-rollback INDEX]
+        avo-vmm adopt [--copy] --instance DIR --avb-key FILE [--avb-min-rollback INDEX]";
+@@ -254,6 +259,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
+     let mut local_network = false;
+     let mut return_free_memory = false;
+     let mut return_free_space = false;
++    let mut parallel_pipelines = false;
+     let mut support = None;
+     let mut refresh_rate = virtio::gpu::edid::DEFAULT_RATE;
+     let (mut gpu, mut gfxstream_dir, mut hwc) = (None, None, None);
+@@ -341,6 +347,11 @@ fn parse(args: &[String]) -> Result<Options, String> {
+                 i += 1;
+                 continue;
+             }
++            "--parallel-pipelines" => {
++                parallel_pipelines = true;
++                i += 1;
++                continue;
++            }
+             "--return-free-memory" => {
+                 return_free_memory = true;
+                 i += 1;
+@@ -386,7 +397,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
+     Ok(Options {
+         images, instance, disks, runtime, userdata, data_size_bytes, label: label.unwrap_or("-".into()), cpus, memory_mib, display, density, timeout, verbose,
+         properties, gpu, shared_dir, output,
+-        bluetooth, init_boot, cellular, cameras, cpu, hardware, microphone, host_loopback, local_network, return_free_memory, return_free_space, support, exit_on_reboot, refresh_rate, connections_stdin,
++        bluetooth, init_boot, cellular, cameras, cpu, hardware, microphone, host_loopback, local_network, return_free_memory, return_free_space, parallel_pipelines, support, exit_on_reboot, refresh_rate, connections_stdin,
+     })
+ }
+ 
+@@ -595,6 +606,9 @@ mod tests {
+         // Returning memory and disk space are separate choices.
+         assert!(!options.return_free_space);
+         assert!(parse(&args(&["--return-free-space"])).unwrap().return_free_space);
++        // Pipelines are made one at a time unless somebody asks.
++        assert!(!options.parallel_pipelines);
++        assert!(parse(&args(&["--parallel-pipelines"])).unwrap().parallel_pipelines);
+         assert!(!options.return_free_memory);
+         assert!(parse(&args(&["--return-free-memory"])).unwrap().return_free_memory);
+         assert_eq!(options.cameras, None);
+diff --git a/engine/hvf/vmm/src/virtio/gpu/astc.rs b/engine/hvf/vmm/src/virtio/gpu/astc.rs
+index 9b3f4d50c68bd72a22d02b252ce00ea444ab4c5b..79919ac28cce7dd8f0ddeb10b75611cb43237b65 100644
+--- a/engine/hvf/vmm/src/virtio/gpu/astc.rs
++++ b/engine/hvf/vmm/src/virtio/gpu/astc.rs
+@@ -120,6 +120,43 @@ mod tests {
+         std::fs::remove_dir_all(&parent).unwrap();
+     }
+ 
++    #[test]
++    fn the_layer_says_when_making_pipelines_takes_long_and_again_every_five_seconds() {
++        // The layer by itself, without a loader or a driver: its bookkeeping
++        // of a run of pipelines. It cannot show that the line is printed or
++        // that the hook is called: that takes a renderer.
++        let parent = std::env::temp_dir().join(format!("avo-astc-run-test-{}", std::process::id()));
++        let dir = install(&parent).unwrap();
++        let path = std::ffi::CString::new(dir.join(LIBRARY).to_str().unwrap()).unwrap();
++        let layer = unsafe { libc::dlopen(path.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
++        assert!(!layer.is_null(), "the layer loads");
++        let symbol = unsafe { libc::dlsym(layer, c"avo_layer_pipelines_made".as_ptr()) };
++        assert!(!symbol.is_null());
++        // SAFETY: uint64_t avo_layer_pipelines_made(uint64_t state[4], uint64_t started, uint64_t done, uint32_t count).
++        let made: unsafe extern "C" fn(*mut u64, u64, u64, u32) -> u64 = unsafe { std::mem::transmute(symbol) };
++        let mut state = [0u64; 4];
++        let mut made = |started: u64, done: u64, count: u32| {
++            let lasted = unsafe { made(state.as_mut_ptr(), started, done, count) };
++            (lasted, state[3])
++        };
++        // Times in milliseconds. Quick pipelines say nothing.
++        assert_eq!(made(10_000, 10_100, 1), (0, 1));
++        assert_eq!(made(10_150, 12_900, 2), (0, 3));
++        // Three seconds of it: the first line.
++        assert_eq!(made(12_950, 13_050, 1), (3_050, 4));
++        // Then nothing for five more.
++        assert_eq!(made(13_100, 17_900, 1), (0, 5));
++        // One that was made together with others and ended later.
++        assert_eq!(made(13_000, 18_100, 1), (8_100, 6));
++        // A gap of a second or less is the same run, a longer one a new run.
++        assert_eq!(made(19_100, 19_150, 1), (0, 7));
++        assert_eq!(made(20_151, 20_200, 1), (0, 1));
++        // One pipeline that takes long by itself.
++        assert_eq!(made(30_000, 34_000, 1), (4_000, 1));
++        assert_eq!(made(34_500, 39_100, 1), (9_100, 2));
++        std::fs::remove_dir_all(&parent).unwrap();
++    }
++
+     #[test]
+     fn the_loader_lists_keep_what_was_there() {
+         assert_eq!(with_item(None, LAYER), LAYER);
+diff --git a/engine/hvf/vmm/src/virtio/gpu/gfxstream.rs b/engine/hvf/vmm/src/virtio/gpu/gfxstream.rs
+index 8bcbf60253156b96e3395653f0739ce861e613ed..cba357e764d2f6ff653eed1754001b6bf2d719c6 100644
+--- a/engine/hvf/vmm/src/virtio/gpu/gfxstream.rs
++++ b/engine/hvf/vmm/src/virtio/gpu/gfxstream.rs
+@@ -298,16 +298,62 @@ impl Library {
+     }
+ }
+ 
++/// The renderer's switch for pipelines made at once (Emulatte's gfxstream
++/// patch reads it once, and says in the log that it did).
++pub const PARALLEL_PIPELINES: &str = "AVO_PARALLEL_PIPELINES";
++/// MoltenVK's setting for Metal to run more compilations at a time. It is
++/// off in MoltenVK by default.
++pub const MAXIMIZE_COMPILATION: &str = "MVK_CONFIG_SHOULD_MAXIMIZE_CONCURRENT_COMPILATION";
++
++/// What to change in the environment for pipelines: a variable and its
++/// value, or None to take it out. `is_set` says what is there already.
++///
++/// A game's first start waits for Metal to compile its shaders, which
++/// happens when a pipeline is made. A guest such as Godot makes pipelines on
++/// several threads at once, but gfxstream runs a guest process's Vulkan
++/// commands one at a time, in the order of their numbers, so the Mac makes
++/// those pipelines one after another. With `parallel` the renderer lets the
++/// next command start while a pipeline is being made, and MoltenVK lets
++/// Metal run as many compilations at a time as it will. A setting of
++/// MoltenVK's that somebody made by hand stays as it is.
++///
++/// Without `parallel` the renderer's switch is taken out, whatever the
++/// environment had: only the flag turns this on.
++pub fn pipeline_settings(parallel: bool, is_set: impl Fn(&str) -> bool) -> Vec<(&'static str, Option<&'static str>)> {
++    let mut changes = Vec::new();
++    if parallel {
++        changes.push((PARALLEL_PIPELINES, Some("1")));
++        if !is_set(MAXIMIZE_COMPILATION) {
++            changes.push((MAXIMIZE_COMPILATION, Some("1")));
++        }
++    } else if is_set(PARALLEL_PIPELINES) {
++        changes.push((PARALLEL_PIPELINES, None));
++    }
++    changes
++}
++
+ /// The environment gfxstream reads at init: the renderer directory (it finds
+ /// MoltenVK's ICD there), MoltenVK as the Vulkan driver (a developer can
+ /// export ANDROID_EMU_VK_ICD=kosmickrisp), the Vulkan loader and Avo's layer
+ /// for it (astc.rs), no window; and Metal's shader cache in Avo's GPU cache
+ /// folder (cache.rs).
+ ///
++/// With `parallel` (`--parallel-pipelines`) also what `pipeline_settings`
++/// says.
++///
+ /// # Safety
+ /// Changes the process environment: call it before any thread starts.
+-pub unsafe fn set_environment(emulator: &Path) {
++pub unsafe fn set_environment(emulator: &Path, parallel: bool) {
+     let defaults = [("ANDROID_EMU_VK_ICD", "moltenvk"), ("ANDROID_EMU_HEADLESS", "1")];
++    for (key, value) in pipeline_settings(parallel, |key| std::env::var_os(key).is_some()) {
++        match value {
++            Some(value) => unsafe { std::env::set_var(key, value) },
++            None => unsafe { std::env::remove_var(key) },
++        }
++    }
++    if parallel {
++        eprintln!("[gpu] --parallel-pipelines: pipelines that several guest threads make at once are made at once here too, if the renderer says so below");
++    }
+     unsafe {
+         std::env::set_var("ANDROID_EMULATOR_LAUNCHER_DIR", emulator);
+         std::env::set_var("ANDROID_EMU_VK_LOADER_PATH", emulator.join("lib64/vulkan/libvulkan.dylib"));
+@@ -395,6 +441,19 @@ mod tests {
+     use super::*;
+     use std::mem::{offset_of, size_of};
+ 
++    #[test]
++    fn pipelines_are_made_at_once_only_when_asked() {
++        let none = |_: &str| false;
++        let all = |_: &str| true;
++        assert_eq!(pipeline_settings(false, none), []);
++        // Not from the environment alone: the flag decides.
++        assert_eq!(pipeline_settings(false, all), [(PARALLEL_PIPELINES, None)]);
++        assert_eq!(pipeline_settings(true, none), [(PARALLEL_PIPELINES, Some("1")), (MAXIMIZE_COMPILATION, Some("1"))]);
++        // What somebody set for MoltenVK by hand stays.
++        assert_eq!(pipeline_settings(true, |key| key == MAXIMIZE_COMPILATION), [(PARALLEL_PIPELINES, Some("1"))]);
++        assert_eq!(pipeline_settings(true, all), [(PARALLEL_PIPELINES, Some("1"))]);
++    }
++
+     #[test]
+     fn structures_match_the_c_header() {
+         assert_eq!((size_of::<Param>(), size_of::<Box3>(), size_of::<ResourceCreateArgs>()), (16, 24, 44));
+@@ -434,7 +493,7 @@ mod tests {
+         let Some(dir) = std::env::var_os("AVO_GFXSTREAM_DIR") else { return };
+         let dir = Path::new(&dir);
+         // SAFETY: only this test reads these variables.
+-        unsafe { set_environment(dir) };
++        unsafe { set_environment(dir, false) };
+         let library = Library::load(dir).unwrap();
+         let callbacks: &'static Callbacks = Box::leak(Box::new(Callbacks::new(|_| {}, false)));
+         library.init(callbacks, (720, 1280)).unwrap();
+diff --git a/engine/hvf/vmm/src/virtio/gpu/surfaces/real.rs b/engine/hvf/vmm/src/virtio/gpu/surfaces/real.rs
+index 6bb0c59377a0547c35fd46cdbc0aab54905c9655..98b7d291ea441e503edfe4a86690abe2805baf77 100644
+--- a/engine/hvf/vmm/src/virtio/gpu/surfaces/real.rs
++++ b/engine/hvf/vmm/src/virtio/gpu/surfaces/real.rs
+@@ -374,7 +374,7 @@ impl Desk {
+         let _ = std::fs::remove_dir_all(&dir);
+         std::fs::create_dir_all(dir.join("Displays")).unwrap();
+         // SAFETY: the only test of this run, before the renderer's threads.
+-        unsafe { render::set_environment(renderer) };
++        unsafe { render::set_environment(renderer, false) };
+         let host = render::start(renderer, displays[0], Hwc::Client, false, &dir).unwrap();
+         assert!(
+             host.surfaces.is_some(),

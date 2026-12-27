@@ -154,7 +154,9 @@ It applies the patches in [renderer-patches](renderer-patches) to gfxstream in o
 | 0006 | Draw counts. The renderer numbers every write to a color buffer, so the engine can tell a buffer that was drawn to from one that was only shown again. See [Draw counts](#draw-counts). |
 | 0007 | `draw_count_test`, which stands in for a guest's Vulkan driver to check 0006, and the count checks in `surface_copy_test`. |
 
-The separate [MoltenVK patch](moltenvk-patches) excludes a DXTn CPU decoder and two Metal decompression kernels on Apple silicon running macOS 15 or later. MoltenVK already uses native 3D compressed textures on this target. Metal still determines which BC formats the GPU supports. See the [Wine credit](../../Docs/Licences.md) for the source history.
+[MoltenVK patch 0001](moltenvk-patches/0001-omit-the-dxtn-fallback-on-apple-silicon.patch) excludes a DXTn CPU decoder and two Metal decompression kernels on Apple silicon running macOS 15 or later. MoltenVK already uses native 3D compressed textures on this target. Metal still determines which BC formats the GPU supports. See the [Wine credit](../../Docs/Licences.md) for the source history.
+
+[MoltenVK patch 0002](moltenvk-patches/0002-synchronize-shader-variants-and-pipeline-cache-merges.patch) protects [shader variants and pipeline cache merges](#shaders-at-a-first-start).
 
 ### Tests in the build
 
@@ -162,7 +164,7 @@ After signing the libraries, the script checks the MoltenVK symbols and embedded
 
 [`bc_3d_test`](../../Tests/Renderer/bc_3d_test.cpp) reports BC, ETC2 and EAC format support. It asks Metal and Vulkan about BC compression on the same GPU and fails if they disagree. If Metal supports BC, the test requires at least one 3D BC1, BC2 or BC3 format to copy to the GPU and back. It checks two mip levels and the padding between rows and slices for each supported format. Compare its output on the same Mac before and after changing MoltenVK.
 
-The gfxstream patches supply `sequence_number_test`, `surface_copy_test` and `draw_count_test`.
+The gfxstream patches supply `sequence_number_test`, `surface_copy_test` and `draw_count_test`. `sequence_number_test` also checks patch 0008's rule for commands that make pipelines, with and without `AVO_PARALLEL_PIPELINES`. It uses no GPU and no driver, so it cannot show what MoltenVK does with two pipelines at once.
 
 `surface_copy_test` loads the library the way the engine does. `draw_count_test` can't. It stands in for a guest's Vulkan driver, and the library exports nothing that reaches the decoder those commands go to. CMake links it with the code the library was made from, and it takes the Vulkan loader and MoltenVK from the new renderer.
 
@@ -555,6 +557,7 @@ The virtual link has no IPv6. The rules cover IPv6 addresses all the same, inclu
 | `--output-muted` | Off | Starts with the speakers muted |
 | `--return-free-memory` | Off | Gives memory that Android has free back to the Mac. See [Free memory](#free-memory) |
 | `--return-free-space` | Off | Gives disk space that Android has freed back to the Mac. See [Free disk space](#free-disk-space) |
+| `--parallel-pipelines` | Off | Lets pipelines that several guest threads make at once be made at once on the Mac. For measuring. See [Shaders at a first start](#shaders-at-a-first-start) |
 | `--support-dir DIR` | `~/Library/Application Support/Emulatte` | The folder whose `Displays` holds the windows' lease files. See [Frames in IOSurfaces](#frames-in-iosurfaces) |
 | `--version` | | Prints the version and the variant, then exits |
 | `--features` | | Prints what the engine supports, then exits. See [Ask what the engine supports](#ask-what-the-engine-supports) |
@@ -728,6 +731,7 @@ Turn an app feature on because the engine lists its word, not because of a versi
 | `min-rollback` | `--avb-min-rollback`. Only in `avo-vmm` |
 | `motion` | The `motion` command |
 | `output-gain` | [Speaker gain and mute](#speaker-gain-and-mute) at launch and on the control socket |
+| `parallel-pipelines` | `--parallel-pipelines`. See [Shaders at a first start](#shaders-at-a-first-start) |
 | `passed-connections` | `--connections-stdin` and the roles. See [Connections from the app](#connections-from-the-app) |
 | `private-folders` | `--instance` and `--runtime` must be yours with mode 0700, or the engine refuses to start |
 | `private-sound` | Nothing Android plays is copied into shared memory, and no `audio playback` event is sent |
@@ -833,6 +837,60 @@ This test needs a renderer and this Mac's GPU, so `cargo test` skips it. It driv
 EMULATTE_RENDERER=/path/to/Emulatte/build/Renderer TMPDIR=/tmp/avo \
     cargo test --locked -p avo-vmm -- --ignored --nocapture surfaces_with_a_renderer
 ```
+
+### Shaders at a first start
+
+A game's first start can show nothing new for many seconds. The Mac compiles the game's shaders then, and it does so when the game makes a pipeline. This section says where that time goes, what `--parallel-pipelines` changes, and what is cached. It comes from reading the sources at our pins. Only the lab can say how long each part takes: [the recipe](../../Tests/Compatibility/shader-start.md).
+
+**The way of one pipeline.** The guest's Vulkan driver sends `vkCreateGraphicsPipelines` to gfxstream. A decoder thread of gfxstream, one for each guest thread, runs it (`VkDecoder::Impl::decode` in `host/vulkan/vk_decoder.cpp`, then `on_vkCreateGraphicsPipelines` in `vk_decoder_global_state.cpp`, which holds no lock during the driver's call). It passes through the engine's layer (`CreateGraphicsPipelines` in `layer/native_astc.c`) into MoltenVK. There, on that same thread and one stage after another:
+
+1. `MVKShaderModule::getMTLFunction` has SPIRV-Cross translate the shader to Metal's language (`MVKShaderModule::convert`).
+2. `MVKShaderLibraryCompiler::newMTLLibrary` asks Metal for a library of that source (`newLibraryWithSource:`) and waits.
+3. `MVKRenderPipelineCompiler::newMTLRenderPipelineState` asks Metal for the pipeline (`newRenderPipelineStateWithDescriptor:`) and waits.
+
+Metal does steps 2 and 3 in its compiler service, a process of its own named `MTLCompilerService`.
+
+**Three things keep it to one at a time.**
+
+- **gfxstream.** A guest process numbers its Vulkan commands, and a decoder starts command n only when command n − 1 is done. Godot makes pipelines on several worker threads at once, and they arrive here one after another, each waiting for the compiler. Our patch 0005 already lets the waiting decoders sleep.
+- **MoltenVK.** Steps 1 and 2 run under the lock of the `VkPipelineCache` that the pipeline was made with (`MVKPipelineCache::getShaderLibrary`), so pipelines that share a cache take turns there. Step 3 is outside it.
+- **Metal.** It runs only so many compilations at a time, unless `MTLDevice.shouldMaximizeConcurrentCompilation` is set. MoltenVK sets it from `MVK_CONFIG_SHOULD_MAXIMIZE_CONCURRENT_COMPILATION`, which is off by default and needs macOS 13.3.
+
+**`--parallel-pipelines`** lifts the first and the third. It is off by default and is there to measure with. The app does not pass it.
+
+- It sets `AVO_PARALLEL_PIPELINES=1` for the renderer. With that, renderer patch 0008 has `vkCreateGraphicsPipelines` and `vkCreateComputePipelines` give their number up before they run, as gfxstream itself does for the commands that only wait (`vkQueueWaitIdle`, `vkWaitForFences`, `vkWaitSemaphores`, `vkDeviceWaitIdle`). The next command of another guest thread starts at once. The renderer says once in the log that it took the switch.
+- It sets `MVK_CONFIG_SHOULD_MAXIMIZE_CONCURRENT_COMPILATION=1`, unless the environment already has a value for it.
+- Without the flag the engine takes `AVO_PARALLEL_PIPELINES` out of the environment, so only the flag turns this on.
+
+What it does not lift is MoltenVK's lock: steps 1 and 2 of pipelines that share a cache still take turns. A game that makes its pipelines on one thread gains nothing.
+
+**Keep the switch in the lab.** MoltenVK patch 0002 fixes two races in 1.4.0.
+
+- `MVKShaderLibrary::getMTLFunction` locks the map of macro variants only while it finds or adds an entry. Threads that ask for the same variant share one compilation. Different variants can compile together.
+- `MVKPipelineCache::mergePipelineCaches` locks each source against concurrent inserts unless the caller handles synchronisation. Vulkan requires the caller to synchronise the destination by default. With internally synchronised merges, MoltenVK takes both locks together to avoid deadlock when two threads merge in opposite directions.
+
+On a Mac, check the results of concurrent specialisations and cache merges on Metal, including reuse after the source cache is destroyed. Run the [game tests](../../Tests/Compatibility/shader-start.md) with the switch off and on before drawing conclusions about speed or stability.
+
+**The log names the stall.** The engine's layer times every graphics pipeline. When pipelines have been made for three seconds with no pause of more than a second, it writes `[gpu 12:01:02] making pipelines for 3.0 s so far (41 made): …`, and again for every five seconds more. Compute pipelines are not counted.
+
+**What is cached, and where.**
+
+| Cache | Holds | Lives | Keyed by | Goes when | Bound |
+| --- | --- | --- | --- | --- | --- |
+| Metal's shader cache | Compiled shaders, steps 2 and 3 | On the Mac, in `<AVO_GPU_CACHE_DIR>/<key>/metal`. The app sets the folder to `GPU` in its cache folder. One for the Mac account, shared by every instance | The key folder: the renderer's `Pkg.Revision`, the Vulkan driver's name, the processor's name and the macOS build. Inside, Metal keys each entry by the shader | Another key's folder goes after 30 days without use, or oldest first when everything is over 2 GiB. The current one is emptied only if it alone is over 2 GiB | 512 MiB for each of Metal's files, 2 GiB in all |
+| MoltenVK's pipeline cache | Translated shader source, step 1 | In the engine's memory. It outlives the engine only as the bytes that the guest asks for (`vkGetPipelineCacheData`) and keeps | MoltenVK's revision, the macOS version and GPU family, and one MoltenVK setting. Other data is ignored | With the guest's copy | The guest's |
+| Android's EGL blob cache | For OpenGL ES apps: ANGLE's programs, with MoltenVK's bytes inside | On the data disk, for each app | The app, and Android's build | With the app's data, or when the image changes | 128 MiB |
+| A game's own cache | For Vulkan games such as Godot's: its SPIR-V and MoltenVK's bytes | In the game's data on the data disk | The game's own | With the game's data | The game's |
+
+Our renderer's `Pkg.Revision` is the fixed word `emulatte.1`, so a new engine or renderer keeps the Mac's cache. A macOS update starts a new one.
+
+- **An engine restart** keeps all four. A warm start skips steps 1 to 3 where the shaders are the same.
+- **An app update** keeps the Mac's cache, and each shader that did not change is found there. What the app does with its own data is the app's.
+- **An image update** keeps the Mac's cache and the games' own caches. Android drops its EGL blob caches when its build changes (not checked here).
+- **A copy of an instance** has the data disk's caches. On the same Mac it also shares the Mac's cache. On another Mac it starts cold there.
+- **Removing an instance** leaves the Mac's cache as it is: the shaders of that instance's apps stay until the folder goes.
+
+The Mac's cache holds compiled shader code of the apps that ran, in any instance, and a `last-used` file with the renderer's path, the processor's name and the macOS build. It holds no account, no file of the person's and no app name. Whoever can read the folder could tell from the shaders which apps ran.
 
 ### Milestones
 
