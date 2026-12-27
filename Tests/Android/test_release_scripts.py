@@ -119,6 +119,7 @@ KEY = make_key()
 DIGEST = hashlib.sha256(KEY).hexdigest()
 SEQUENCE, INDEX = 12, 1796428801
 FLOORS = ("--min-image-sequence", SEQUENCE, "--min-rollback-index", INDEX)
+RELEASE_FEATURES = "verified-boot min-rollback local-network-guard instance-state updates-in-place"
 
 
 def write(path, data="text"):
@@ -126,7 +127,7 @@ def write(path, data="text"):
     path.write_bytes(data if isinstance(data, bytes) else data.encode())
 
 
-def write_engine(path, answer="avo-vmm 0.1.0 release", features="stats verified-boot min-rollback local-network-guard", data=b""):
+def write_engine(path, answer="avo-vmm 0.1.0 release", features="stats " + RELEASE_FEATURES, data=b""):
     """Starts like a Mach-O file. The system can't load it, so the shell runs the rest."""
     script = '\necho $0 >> "$STUBS/ran"\ncase $1 in --version) echo %s ;; --features) echo %s ;; esac\nexit\n' % (answer, features)
     write(path, bytes.fromhex("cffaedfe") + script.encode() + data)
@@ -392,7 +393,14 @@ class VerifyTests(ScriptCase):
         self.fails("so it was not run")
         self.assertFalse((self.stubs / "ran").exists())
 
-    def test_package_refuses_a_developer_engine(self):
+    def test_verify_requires_instance_startup_and_updates(self):
+        engine = self.app / "Contents/Helpers/avo-vmm"
+        for word in ("instance-state", "updates-in-place"):
+            with self.subTest(word):
+                write_engine(engine, features=RELEASE_FEATURES.replace(word, "no-" + word))
+                self.fails("does not list " + word)
+
+    def test_package_requires_a_compatible_release_engine(self):
         write(self.app / "Contents/MacOS/Emulatte")
         (self.app / "Contents/MacOS/Emulatte").chmod(0o755)
         engine = self.folder / "Engine"
@@ -404,9 +412,11 @@ class VerifyTests(ScriptCase):
             ("avo-vmm 0.1.0 release", "verified-boot", "does not list min-rollback"),
             ("avo-vmm 0.1.0 release", "min-rollback verified-boot", "does not list local-network-guard"),
             ("avo-vmm 0.1.0 release", "min-rollback verified-boot no-local-network-guard", "does not list local-network-guard"),
-            ("avo-vmm 0.1.0 release", "min-rollback verified-boot local-network-guard", "The renderer is missing"),
+            ("avo-vmm 0.1.0 release", RELEASE_FEATURES.replace("instance-state", ""), "does not list instance-state"),
+            ("avo-vmm 0.1.0 release", RELEASE_FEATURES.replace("updates-in-place", ""), "does not list updates-in-place"),
+            ("avo-vmm 0.1.0 release", RELEASE_FEATURES, "The renderer is missing"),
         ):
-            with self.subTest(answer):
+            with self.subTest(answer=answer, features=features):
                 write_engine(engine / "avo-vmm", answer, features)
                 result = self.run_script(
                     "package.sh", "--avb-key", self.folder / "key.avbpubkey", "--app", self.app, "--engine", engine, "--renderer", self.folder / "none",

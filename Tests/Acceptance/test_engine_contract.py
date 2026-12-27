@@ -214,12 +214,12 @@ class SwiftSourceTests(unittest.TestCase):
         required = {word for word, item in CONTRACT["features"].items() if item.get("releaseRequired")}
         self.assertCountEqual(words, required)
         network = CONTRACT["flags"]["--allow-local-network"]["feature"]
-        self.assertIn(network, required)
-        boot_required = required - {network}
+        update = CONTRACT["verbs"]["update"]["feature"]
+        boot_required = {item["feature"] for flag, item in CONTRACT["flags"].items()
+                         if flag.startswith("--avb-")}
+        self.assertEqual(required, boot_required | {network, "instance-state", update})
         boot = self.files["VerifiedBoot"]
         self.assertEqual(set(re.findall(r'features\.contains\("([\w-]+)"\)', boot)), boot_required)
-        self.assertEqual({item["feature"] for flag, item in CONTRACT["flags"].items()
-                          if flag.startswith("--avb-")}, boot_required)
         flag = "--avb-min-rollback"
         feature = CONTRACT["flags"][flag]["feature"]
         self.assertIn(f'minimum == nil || features.contains("{feature}")', boot)
@@ -231,6 +231,9 @@ class SwiftSourceTests(unittest.TestCase):
         self.assertIn("arguments += try files.boot.arguments(in: runtime)", self.files["RuntimeConfiguration"])
         if self.held:
             self.assertIn("Self.arguments(key: $0, minimumRollback: minimumRollback)", boot)
+            self.assertIn('let instanceState = "instance-state"', self.files["InstanceState"])
+            self.assertIn(f'let updatesInPlace = "{update}"', self.files["InstanceState"])
+            self.assertIn("guard features.contains(EngineWord.instanceState)", self.files["RuntimeConfiguration"])
             tools = self.files["InstanceTools"]
             self.assertIn("try boot.checkEngine(identity: identity, features: features)", tools)
             self.assertIn("guard features.contains(EngineWord.updatesInPlace)", tools)

@@ -49,19 +49,22 @@ plist_value() {
 # the serial console, obeys the debug ramdisk and starts unsigned images. A
 # release engine from before verified boot doesn't check images either, and one
 # without min-rollback takes older ones. Also require the engine to block local
-# network access by default. This runs the engine.
+# network access by default and support starting and updating an instance.
+# This runs the engine.
 check_release_engine() {
-    local answer features word
+    local answer features word reason
     answer=$("$1" --version </dev/null 2>/dev/null) || answer=
     if [[ $answer =~ ^avo-vmm\ [^[:space:]]+\ release$ ]]; then
         features=$("$1" --features </dev/null 2>/dev/null) || features=
-        for word in verified-boot min-rollback local-network-guard; do
+        for word in verified-boot min-rollback local-network-guard instance-state updates-in-place; do
             if [[ " $features " != *" $word "* ]]; then
-                if [[ $word == local-network-guard ]]; then
-                    echo "$1 does not list $word. Android apps could reach the local network without permission. Rebuild the engine with Tools/Engine/build-avo-vmm.sh."
-                else
-                    echo "$1 does not list $word, so it can start images it should refuse. Build the engine from the current patches with Tools/Engine/build-avo-vmm.sh."
-                fi
+                case $word in
+                    local-network-guard) reason="Android apps could reach the local network without permission." ;;
+                    instance-state) reason="Emulatte cannot start Android with this engine." ;;
+                    updates-in-place) reason="Emulatte cannot update existing Android instances with this engine." ;;
+                    *) reason="The engine can start images it should refuse." ;;
+                esac
+                echo "$1 does not list $word. $reason Rebuild the engine with Tools/Engine/build-avo-vmm.sh."
                 return 1
             fi
         done

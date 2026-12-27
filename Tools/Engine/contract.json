@@ -9,7 +9,7 @@
     "data-size": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"]},
     "guarded-revert": {"status": "guarded", "variants": ["avo-vmm"], "app": "guarded", "smoke": "guarded"},
     "guest-shutdown": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"]},
-    "instance-state": {"status": "instances", "variants": ["avo-vmm", "avo-vmm-dev"], "app": "held", "smoke": "held"},
+    "instance-state": {"status": "instances", "variants": ["avo-vmm", "avo-vmm-dev"], "app": "held", "smoke": "held", "releaseRequired": true},
     "live-microphone": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"]},
     "local-network-guard": {"status": "extended", "variants": ["avo-vmm", "avo-vmm-dev"], "app": "network", "smoke": "network", "releaseRequired": true},
     "loopback-guard": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"]},
@@ -28,7 +28,7 @@
     "subscribe-displays": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"], "app": "main", "sim": true, "smoke": "main"},
     "surface-subscriptions": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"], "app": "main", "smoke": "optional"},
     "surfaces": {"status": "main", "variants": ["avo-vmm", "avo-vmm-dev"], "app": "main", "smoke": "optional"},
-    "updates-in-place": {"status": "updates", "variants": ["avo-vmm"], "app": "held", "smoke": "held"},
+    "updates-in-place": {"status": "updates", "variants": ["avo-vmm"], "app": "held", "smoke": "held", "releaseRequired": true},
     "verified-boot": {"status": "updates", "variants": ["avo-vmm"], "app": "main", "smoke": "main", "releaseRequired": true}
   },
   "samples": {

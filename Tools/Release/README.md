@@ -92,7 +92,7 @@ Once the app can check for Mac updates with Sparkle, publish the [update feed](u
 
 ### What the engine checks today
 
-The release engine checks the images against the supplied Android public key and enforces a minimum rollback index. `package.sh` requires `verified-boot`, `min-rollback` and `local-network-guard`. Two images signed with test keys passed [five command-line boots](../Engine/README.md#test-status), including an update and a manual rollback.
+The release engine checks the images against the supplied Android public key and enforces a minimum rollback index. Both `package.sh` and `verify.sh` check the [engine features](#what-verifysh-checks) that the app needs. Two images signed with test keys passed [five command-line boots](../Engine/README.md#test-status), including an update and a manual rollback.
 
 An earlier engine entered a restart loop when dm-verity found damage it couldn't repair. The release engine now exits with code 78 in that case. We still need to verify this on a running guest.
 
@@ -262,7 +262,7 @@ Launchers copy the app's own program, which breaks once Sparkle is linked into i
 - No unexpected Mach-O, arm64 code in each, and no newer minimum macOS than the app's.
 - The engine calls itself a release one when run with `--version`. `package.sh` checks this first and refuses a developer engine, whatever its file name.
 - The engine lists `verified-boot`, `min-rollback` and `local-network-guard` when run with `--features`. A release engine without the first starts any image, and one without the second starts older ones. The third blocks local network access by default.
-- `verify.sh` does not check `instance-state` or `updates-in-place`. Check them yourself with `avo-vmm --features`. The app needs the first to start Android and the second to update it in place.
+- The engine also lists `instance-state` so the app can start Android and `updates-in-place` so it can update existing instances.
 - The Android public key is there, is well formed and is on the list of files that the app's signature covers. Its SHA-256 is the one in `--avb-digest`. A Developer ID build fails without that option. An ad hoc build only warns.
 - `Info.plist` has the oldest image sequence and rollback index, as whole numbers that aren't swapped, and equal to `--min-image-sequence` and `--min-rollback-index`. A Developer ID build fails without those options. An ad hoc build without the two keys only warns.
 - The app version is text. An ad hoc app without a download address or keys gets a warning when no manifest was supplied.
