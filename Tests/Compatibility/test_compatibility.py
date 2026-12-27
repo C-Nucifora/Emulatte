@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import http.server
+import io
 import json
 import os
 import re
@@ -17,6 +18,8 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest.mock import patch
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 
 COMPAT_DIR = Path(__file__).resolve().parent
@@ -435,6 +438,7 @@ class TestFetcherOffline(unittest.TestCase):
             "/good.apk": b"PK\x03\x04" + b"emulatte-test-payload-" * 512,
             "/good.obb": b"OBB-expansion-payload-" * 400,
             "/resume.apk": bytes(range(256)) * 64,
+            "/reject-range.apk": b"full-file-only",
             "/no-range.apk": b"no-range-support-" * 300,
             "/corrupt.apk": b"this-does-not-match-the-manifest",
             "/corrupt.obb": b"bad-obb-payload",
@@ -459,7 +463,7 @@ class TestFetcherOffline(unittest.TestCase):
                     spec = range_hdr[len("bytes="):].split("-", 1)
                     start = int(spec[0]) if spec[0] else 0
                     end = int(spec[1]) if len(spec) > 1 and spec[1] else len(payload) - 1
-                    if start >= len(payload) or start > end:
+                    if self.path == "/reject-range.apk" or start >= len(payload) or start > end:
                         self.send_response(416)
                         self.send_header("Content-Range", f"bytes */{len(payload)}")
                         self.end_headers()
@@ -581,6 +585,36 @@ class TestFetcherOffline(unittest.TestCase):
         self.assertEqual(dest.read_bytes(), payload)
         self.assertEqual(self.requests_log, [("/no-range.apk", "bytes=512-")])
 
+    def test_retries_a_rejected_range_from_the_start(self):
+        payload = self.files["/reject-range.apk"]
+        entry = self._entry("retry", "/reject-range.apk", payload)
+        self.cache_dir.mkdir()
+        (self.cache_dir / "retry.apk.part").write_bytes(b"old")
+        dest = fetch.fetch_app(entry, self.cache_dir)
+        self.assertEqual(dest.read_bytes(), payload)
+        self.assertEqual(self.requests_log, [("/reject-range.apk", "bytes=3-"), ("/reject-range.apk", None)])
+
+    def test_failed_range_retry_closes_responses_and_reports_the_error(self):
+        entry = self._entry("retry", "/resume.apk", self.files["/resume.apk"])
+        self.cache_dir.mkdir()
+        part = self.cache_dir / "retry.apk.part"
+        for error, message in (
+            (HTTPError(entry["url"], 416, "Range", {}, io.BytesIO()), "HTTP 416"),
+            (URLError("offline"), "Network error.*offline"),
+        ):
+            with self.subTest(error=message):
+                part.write_bytes(b"old")
+                rejected = HTTPError(entry["url"], 416, "Range", {}, io.BytesIO())
+                with patch("urllib.request.urlopen", side_effect=[rejected, error]) as opened:
+                    with self.assertRaisesRegex(fetch.FetchError, message) as failed:
+                        fetch.fetch_app(entry, self.cache_dir)
+                self.assertEqual(opened.call_count, 2)
+                self.assertIs(failed.exception.__cause__, error)
+                self.assertTrue(rejected.closed)
+                if isinstance(error, HTTPError):
+                    self.assertTrue(error.closed)
+                self.assertFalse(part.exists())
+
     def test_refuses_cache_inside_repository(self):
         entry = self._entry("good-app", "/good.apk", self.files["/good.apk"])
         for bad_dir in (REPO_ROOT, REPO_ROOT / "Tests" / "Compatibility" / "cache"):
@@ -673,8 +707,9 @@ class TestFetcherOffline(unittest.TestCase):
                 "sha256": "1" * 64,
             },
         )
-        with self.assertRaises(fetch.FetchError):
+        with self.assertRaisesRegex(fetch.FetchError, "HTTP 404") as failed:
             fetch.fetch_app(missing_obb, self.cache_dir)
+        self.assertTrue(failed.exception.__cause__.closed)
 
         # Tampered cached OBB fails verification even when the APK is intact.
         good_obb = self.files["/good.obb"]

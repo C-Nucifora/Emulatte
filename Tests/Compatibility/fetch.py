@@ -188,23 +188,23 @@ def _download_with_resume(
     if existing_size == expected_size and expected_size > 0:
         return
 
-    headers = {"User-Agent": USER_AGENT}
-    if existing_size > 0:
-        headers["Range"] = f"bytes={existing_size}-"
-
-    request = urllib.request.Request(url, headers=headers)
-    try:
-        response = urllib.request.urlopen(request, timeout=timeout)
-    except urllib.error.HTTPError as exc:
-        if exc.code == 416 and existing_size > 0:
-            part_path.unlink(missing_ok=True)
-            request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    while True:
+        headers = {"User-Agent": USER_AGENT}
+        if existing_size > 0:
+            headers["Range"] = f"bytes={existing_size}-"
+        request = urllib.request.Request(url, headers=headers)
+        try:
             response = urllib.request.urlopen(request, timeout=timeout)
+            break
+        except urllib.error.HTTPError as exc:
+            exc.close()
+            if exc.code != 416 or existing_size == 0:
+                raise FetchError(f"HTTP {exc.code} fetching {url}") from exc
+            # A rejected range gets one request without the partial file.
+            part_path.unlink(missing_ok=True)
             existing_size = 0
-        else:
-            raise FetchError(f"HTTP {exc.code} fetching {url}") from exc
-    except urllib.error.URLError as exc:
-        raise FetchError(f"Network error fetching {url}: {exc.reason}") from exc
+        except urllib.error.URLError as exc:
+            raise FetchError(f"Network error fetching {url}: {exc.reason}") from exc
 
     with response:
         status = getattr(response, "status", response.getcode())
