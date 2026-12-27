@@ -23,7 +23,9 @@ If Emulatte asks for a public key for a development image, check the engine file
 
 ### Running engine
 
-If the engine is already running, choose **Running engine** and select the private **Socket folder** containing `control.sock` and `vsock.sock`. Click **Connect**. Use one display manager per VM. **Disconnect** leaves Android running.
+Use this option in a development build with a developer engine you started separately. Choose **Running engine** and select the private **Socket folder** containing `control.sock` and `vsock.sock`. Click **Connect**. Use one display manager per VM. **Disconnect** leaves Android running.
+
+The current release engine takes its connections directly from Emulatte. For a normal start use **Local engine**. To attach test tools to a disposable release instance, use the [test starter](../Tests/Acceptance/README.md#use-an-engine-without-named-sockets). It opens sockets that other programs running as your Mac user can use.
 
 ### Test a signed download
 
@@ -359,6 +361,42 @@ We sampled the Mac manager's physical footprint about every 200 ms while
 it staged the same update on two fresh instances. The highest sample fell
 from 16.9 GiB to 22 MiB after we released temporary buffers on each read.
 Each build ran once. The VM was off during installation.
+
+## Verified starts on 28 December 2026
+
+On the same M3 Pro, a headless test at `930d6629` used the Mac library to
+install, roll back and update two local Android 17 packages signed with test
+keys. The engine and four graphics libraries matched the ad hoc disk image
+byte for byte. A test entry point supplied settings and called the library
+without opening windows, creating launchers or starting optional sharing.
+Android used six virtual CPUs, 9,216 MiB of memory, a 64 GB disk, the GPU
+renderer and guest revision `ac00caf7`.
+
+We checked for the app list every 100 ms. These are single runs. The clock
+started after installation, which took 41.4 seconds for the first package.
+
+| Start | Time to the app list |
+| --- | ---: |
+| Start a new instance of `17174557.1` | 18.1 seconds |
+| Stage `17174557.2` and go back before booting it | 5.6 seconds |
+| Apply the update again and start `17174557.2` | 5.8 seconds |
+| Restart the confirmed update | 4.9 seconds |
+
+Each boot returned 11 apps twice and shut down cleanly. The boot configuration
+reported green verified boot, a locked device and enforcing SELinux.
+We checked the private control and guest connections, the lease for
+display 0 and the absence of named sockets in the runtime folder.
+Going back restored all 12 original disk files. The confirmed update
+advanced all seven rollback indexes and kept its new disks on restart.
+The instance UUID and device seed stayed the same throughout.
+
+We also tested eight cases on APFS clones of the stopped instance. The test
+supplied the answers to the copy question in code. An unattended start and
+**Cancel** left the clone unchanged. **Open as Original** kept the seed.
+**Open as Copy** gave the clone a new one. Replacing a damaged seed produced
+a notice that survived a restart and stayed gone after dismissal. A missing
+seed was recreated without a notice. These checks included six more clean
+boots and left the source instance unchanged.
 
 We still need to download Android over HTTPS through the unmodified release
 app, complete setup and open an app from a launcher it creates.

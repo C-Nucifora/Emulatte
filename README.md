@@ -30,7 +30,7 @@ The guest is 64-bit only, so apps that ship only 32-bit native code do not run.
 
 The release engine also booted two Android 17 images signed with test keys. On the same M3 Pro, five starts with software rendering covered an [update, a manual rollback, confirmation and a restart](Tools/Engine/README.md#test-status). An ad hoc Mac bundle supplied the engine and GPU renderer for two more starts. Android Settings drew on its own display, resized and reopened on a new display. All seven command-line starts reported verified boot.
 
-A [separate test through the Mac library](Docs/FirstRun.md#verified-starts-on-27-december-2026) started the bundled release engine and listed 11 apps on first boot and again after shutdown and restart. A test program supplied the settings and issued the start command. First use of the unmodified release app still needs testing.
+The [Mac library tests](Docs/FirstRun.md#verified-starts-on-28-december-2026) covered installation, rollback, an update and a restart. The release engine listed 11 apps on each boot. Six more boots checked what happens to device identifiers when opening or repairing a copy. A test program supplied the settings and answers. First use of the unmodified release app still needs testing.
 
 On 26 December 2026 we ran a development image headless from the command line with `avo-vmm-dev` on the same M3 Pro. An Android app could reach the Mac's LAN address over TCP only with `--allow-local-network`. The Mac's `127.0.0.1` stayed closed and public internet addresses answered either way. Without `--return-free-space`, Android reported about 11 MiB of free blocks and about 0.5 GiB after `sm fstrim`. The Mac got none back. In an earlier run with the flag, the data disk's allocation on the Mac fell from about 700 MiB to 184 MiB. The data we kept was intact. The Mac app passes `--return-free-space` only when the engine lists `return-free-space` and the instance has `returnFreeSpace` turned on. The setting is off by default. The app has no switch for it. A PIN lock blocked clipboard reads and log collection until unlock. Status queries still worked. The guest refused a second log request during the cooldown. We didn't test the full one-minute and six-minute waits.
 
@@ -191,7 +191,7 @@ A development build can also inspect a package without starting a VM. A build si
 build/Emulatte.app/Contents/MacOS/Emulatte --inspect /path/to/app.apk
 ```
 
-In a development build, use `--probe <socket-folder>` to list apps and displays on a running guest. Use `--diagnostics <output.zip>` to save [diagnostics](Docs/Privacy.md#diagnostics). Review the archive before sharing it.
+In a development build, `--probe <socket-folder>` lists apps and displays. It needs a developer engine or a disposable release instance started with the [test starter](Tests/Acceptance/README.md#use-an-engine-without-named-sockets). A release engine started by Emulatte has no named sockets. Use `--diagnostics <output.zip>` to save [diagnostics](Docs/Privacy.md#diagnostics). Review the archive before sharing it.
 
 ## Read more
 
