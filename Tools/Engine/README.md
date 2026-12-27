@@ -1444,6 +1444,12 @@ To keep local paths out of the binaries, the engine script remaps the user's hom
 
 ## Test status
 
+On 28 December 2026 we repeated the [signed update check](../../Tests/Acceptance/README.md#check-data-across-a-signed-update) on an M3 Pro. The release engine and gfxstream renderer came from the ad hoc build at `930d6629`. The [test starter](../../Tests/Acceptance/engine_starter.py) at `314c37c3` supplied the connections. We used four virtual CPUs, 4096 MiB of RAM and a 57 GiB sparse data disk.
+
+Android build `17174557.1` stored a three-byte file. The pending update to `17174557.2` grew it to 11 bytes. Reverting restored the original size. Updating again, confirming and restarting preserved the larger size. The rollback index rose from 1796428801 to 1796428802 on confirmation. The service reported the file name and size. We didn't read the contents.
+
+On a sixth boot we ended three successive leases for window 3. Each control stream closed, including when the client left before reading the second reply. The manager's original connection still answered and Android still listed 11 launchable activities. These images use guest service `ac00caf7`, which lacks `window-port`, so we couldn't check the window's guest stream. All six boots reported `boot=green`, reached all four [milestones](#milestones) and powered off cleanly.
+
 On 25 December 2026 an M3 Pro ran the 43-patch release engine from `12b09b42` with software rendering, four virtual CPUs and 4096 MiB of RAM. Two Android 17 `user` images signed with the same test keys carried guest service revision `ac00caf7`. On all five starts the engine reported `boot=green` and all four [milestones](#milestones). Android listed 11 launchable activities each time and shut down cleanly.
 
 | Start | Android build | Time to first app list | Guest service's test file |
