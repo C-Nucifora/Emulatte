@@ -605,10 +605,42 @@ struct InstanceEngineTests {
         try tools.snapshot(of: blank.id, holding: lock, missingDisks: .ask)
       }
       #expect(try store.record(of: blank.id).record == blank)
-      let agreed = try tools.snapshot(of: blank.id, holding: lock, missingDisks: .allow)
+      let agreed = try tools.snapshot(of: blank.id, holding: lock)
       #expect(agreed.state.kind == .none)
       #expect(agreed.record.waiting == nil)
-      #expect(try store.record(of: blank.id).record == agreed.record)
+      #expect(throws: PlayerError.self) { try InstanceEngine.requireImages(in: folder) }
+      #expect(try store.record(of: blank.id).record == blank)
+
+      // A setting saved while checking the images must survive the first start.
+      try store.save(true, as: "camera", of: blank.id)
+      let installed = try tools.willInstall(blank.release, in: agreed)
+      #expect(installed.record.waiting == nil)
+      #expect(installed.record.setting("camera", as: Bool.self) == true)
+      #expect(try store.record(of: blank.id).record == installed.record)
+    }
+  }
+
+  @Test func onlyValidatedSetupCreatesAMissingRecord() throws {
+    try withInstance { tools, first, _, release in
+      let store = tools.store
+      let id = UUID()
+      let folder = store.directory(id)
+      try PlayerPaths.privateDirectory(folder)
+      let lock = try InstanceLock(folder: folder)
+      defer { lock.unlock() }
+      let read = try tools.snapshot(of: id, holding: lock)
+      #expect(try InstanceRecord.read(in: folder) == nil)
+      #expect(throws: PlayerError.self) { try InstanceEngine.requireImages(in: folder) }
+      #expect(try InstanceRecord.read(in: folder) == nil)
+      let installed = try tools.willInstall(first.release, in: read)
+      #expect(installed.record.release == first.release)
+      #expect(try InstanceRecord.read(in: folder) == installed.record)
+
+      // A stale plan must not replace a release selected in the meantime.
+      #expect(throws: PlayerError.self) {
+        try tools.willInstall(InstanceRecord.Release(release), in: read)
+      }
+      #expect(try InstanceRecord.read(in: folder) == installed.record)
     }
   }
 

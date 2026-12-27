@@ -355,6 +355,7 @@ extension InstanceRecord {
 
   static func update(
     in folder: URL, recoveringIn support: URL?,
+    creating initial: InstanceRecord? = nil,
     writeReplacement: (InstanceRecord, URL) throws -> Void = { try $0.write(in: $1) },
     _ change: (inout InstanceRecord) throws -> Void
   ) throws -> InstanceRecord? {
@@ -376,8 +377,8 @@ extension InstanceRecord {
       }
       if replaced { return fresh }
     }
-    guard var record = try read(in: folder) else { return nil }
-    let before = record
+    let before = try read(in: folder)
+    guard var record = before ?? initial else { return nil }
     try change(&record)
     if record != before { try record.write(in: folder) }
     return record

@@ -324,7 +324,7 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
     let lock = try InstanceLock(folder: instance)
     var snapshot = try tools.snapshot(
       of: selected.id, known: source?.knownReleases(for: selected.id) ?? [], holding: lock,
-      missingDisks: images == nil ? .refuse : (confirmNewDisk ? .ask : .allow))
+      missingDisks: images == nil ? .refuse : (confirmNewDisk ? .ask : .inspect))
     try tools.checkOrigin(of: selected.id, snapshot.state)
     if let message = InstanceText.cannotStart(snapshot.state.kind) {
       throw PlayerError(

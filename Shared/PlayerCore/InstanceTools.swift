@@ -91,7 +91,7 @@ public struct InstanceTools: Sendable {
   }
 
   enum MissingDisks {
-    case inspect, allow, refuse, ask
+    case inspect, refuse, ask
   }
 
   /// A launcher can open a saved instance whose image folder is still set.
@@ -100,7 +100,7 @@ public struct InstanceTools: Sendable {
 
   func snapshot(
     of id: UUID, known: [InstanceRecord.Release] = [], holding lock: InstanceLock?,
-    missingDisks: MissingDisks = .allow, revertFinished: Bool = false
+    missingDisks: MissingDisks = .inspect, revertFinished: Bool = false
   ) throws -> InstanceSnapshot {
     guard features.contains(EngineWord.instanceState) else {
       throw PlayerError(InstanceText.engineTooOld)
@@ -111,7 +111,7 @@ public struct InstanceTools: Sendable {
     let state = try engine.state(of: folder)
     if state.kind == .none {
       switch missingDisks {
-      case .allow, .inspect: break
+      case .inspect: break
       case .refuse: throw PlayerError(InstanceText.noDisks(hasSelection: true), damagedInstance: folder)
       case .ask: throw NeedsDiskConfirmation()
       }
@@ -122,8 +122,7 @@ public struct InstanceTools: Sendable {
         if revertFinished && state.kind == .pending { record.returning = nil }
       }
       reconcile(&record)
-      let canSave = state.kind != .none || missingDisks != .inspect
-      if canSave, !opened.saved || record != opened.record {
+      if state.kind != .none, !opened.saved || record != opened.record {
         // A passive read can see the old state after an updater has recorded
         // the new release. Recheck under the lock before saving any change.
         if let lock {
@@ -145,13 +144,22 @@ public struct InstanceTools: Sendable {
       developerEngine: developerEngine, minimumRollback: boot.minimumRollback)
   }
 
-  /// Notes the release that the first start of a new instance installs.
+  /// Only now have the images and storage choice passed their checks. Reconcile
+  /// the latest settings and the first release in one write, even on a new folder.
   func willInstall(_ release: InstanceRecord.Release?, in snapshot: InstanceSnapshot) throws
     -> InstanceSnapshot
   {
-    guard let record = try InstanceRecord.update(in: snapshot.folder, { $0.release = release }) else {
-      throw PlayerError("Emulatte couldn't find this Android instance. Check its folder and try again.")
-    }
+    let changed = PlayerError("This Android instance changed. Check for updates again.")
+    guard snapshot.state.kind == .none else { throw changed }
+    let initial = InstanceRecord(id: snapshot.id, name: "Android", created: snapshot.record.created)
+    guard let record = try InstanceRecord.update(
+      in: snapshot.folder, recoveringIn: nil, creating: initial,
+      { record in
+        guard record.release == snapshot.record.release else { throw changed }
+        record.follow(snapshot.state)
+        record.release = release
+      })
+    else { throw changed }
     return InstanceSnapshot(
       folder: snapshot.folder, record: record, state: snapshot.state,
       engine: features, developerEngine: developerEngine, minimumRollback: boot.minimumRollback)
