@@ -142,10 +142,14 @@ final class LauncherHost: Sendable {
     }
   }
 
-  /// Only for this same program, which `--diagnostics` runs. A launcher has a
-  /// signature of its own and doesn't pass.
+  /// Only for this same program, which `--diagnostics` runs in a development build. A
+  /// launcher has a signature of its own and doesn't pass.
   private func report(to request: ConnectionService.Request) {
-    guard EngineTrust.isSameProgram(request.peer) else { return }
+    guard
+      CommandLineDiagnostics.managerAnswers(
+        isDevelopmentBuild: SystemSignatures().isDevelopmentBuild),
+      EngineTrust.isSameProgram(request.peer)
+    else { return }
     Task {
       var bundle = DiagnosticsBundle(settings: RuntimeConfiguration())
       bundle.passedRoute = .passed(channel)

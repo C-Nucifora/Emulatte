@@ -31,6 +31,7 @@ struct DeveloperFlagTests {
 struct CommandLineDiagnosticsTests {
   @Test func aDevelopmentBuildAsksTheRunningSession() {
     #expect(CommandLineDiagnostics.filesOnlyNotice(isDevelopmentBuild: true) == nil)
+    #expect(CommandLineDiagnostics.managerAnswers(isDevelopmentBuild: true))
   }
 
   @Test func aReleaseBuildSaysItReadsOnlyFiles() throws {
@@ -38,6 +39,8 @@ struct CommandLineDiagnosticsTests {
       CommandLineDiagnostics.filesOnlyNotice(isDevelopmentBuild: false))
     #expect(notice.hasPrefix("This build collects only files on this Mac."))
     #expect(!notice.contains("\n"))
+    // Whoever started the command must not get it from the app that runs either.
+    #expect(!CommandLineDiagnostics.managerAnswers(isDevelopmentBuild: false))
   }
 }
 

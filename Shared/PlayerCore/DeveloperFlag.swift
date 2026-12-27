@@ -25,6 +25,11 @@ public enum CommandLineDiagnostics {
       ? nil
       : "This build collects only files on this Mac. For engine and Android details, use Help > Collect Diagnostics… in Emulatte."
   }
+
+  /// Whether the running app answers a request for a report. The command line sends
+  /// none outside development, but this must not rest on the program that asks. A
+  /// signature says whose code runs and not who started it.
+  public static func managerAnswers(isDevelopmentBuild: Bool) -> Bool { isDevelopmentBuild }
 }
 
 /// The process that was started with `--inspect`, `--probe` or `--diagnostics`.
