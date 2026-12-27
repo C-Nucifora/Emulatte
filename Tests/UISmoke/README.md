@@ -23,10 +23,11 @@ and uses the session's Launch Services and distributed notifications.
 on a separate hosted Mac with no Emulatte settings or data. It launches the
 ad hoc app directly from the read-only disk image with its bundled manifest
 address. The test opens Android Runtime from Applications, checks the folder
-choice after the download check fails and changes the suggested 64 GB to
-128 GB. After quitting and reopening the app, it checks the saved choice.
-Neither launch should create an Android instance, disk or session. The test
-doesn't cover Gatekeeper, a live download or booting Android.
+choice after the download check fails, brings the library forward and
+changes the suggested 64 GB to 128 GB. After quitting and reopening the
+app, it checks the saved choice. Neither launch should create an Android
+instance, disk or session. The test doesn't cover activation from Finder,
+Gatekeeper, a live download or booting Android.
 
 ## What runs
 

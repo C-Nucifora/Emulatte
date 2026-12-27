@@ -118,6 +118,11 @@ def walk(child, driver, probe, first):
     wait("Setup offers a folder, disables download and has no Start Android button", setup)
     if first:
         storage(64)
+        # A launch from the runner's shell can leave the window in the
+        # background. Bring only the verified library forward before opening
+        # its menu, as a click in the window would.
+        tool("hid", "focus", pid)
+        wait("The library is the active window", lambda: tool("hid", "focused", pid) == "yes")
         with obs.pressed(tool, "storage128", pid):
             storage(128)
     else:
