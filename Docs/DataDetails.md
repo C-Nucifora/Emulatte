@@ -18,6 +18,10 @@ Opening **App Info** reads the app's installation dates, granted permissions, ac
 
 Android sends display IDs, sizes, orientation and density to place windows. Emulatte saves window positions and sizes with the monitor's identifier or name and its visible area. It also saves the interface size, the locked shape and **Always on Top**. These go in launcher preferences and in `Window-<bundle-id>.json` files under Application Support/Emulatte.
 
+## Device names
+
+There is nothing to turn off. The shared names include the `EMU_display_<n>` displays, the `Avo` input devices and cameras, and the `cutf_cvm` hardware name. Android keeps its Android ID on the instance's data disk.
+
 ## Typing
 
 You can't turn off input to Android. It receives what you type, click, scroll, touch and press on a game controller in its windows. Dictated and composed text goes to Android too.

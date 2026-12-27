@@ -50,6 +50,10 @@ Android's speaker audio also goes to shared memory that holds about the last ten
 
 You can't turn off the app list. Emulatte reads it even while Android is locked. It makes [Mac apps](DataDetails.md#apps) that Finder, the Dock and Spotlight can show. [Removing Emulatte data](Removal.md) clears the saved list and moves those Mac apps to the Trash.
 
+## What apps learn about the device
+
+There is nothing to turn off. Any app can read device names that are the same on every Emulatte. It can learn what kind of processor your Mac has, and with Mac graphics its graphics processor's name. Android keeps the serial number and IMEI from ordinary apps. All installs share both today, and system apps can read them. Emulatte does not give Android your Mac's computer name, user name or serial number. Other machines see your Mac's network address.
+
 ## What Android can reach
 
 The current engine blocks local network access by default. **Sharing > Local network** lets apps reach nearby devices and services on your Mac's network addresses. Restart Android after turning it on or off for an instance. macOS may ask separately.
