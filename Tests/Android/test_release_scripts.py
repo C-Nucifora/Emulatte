@@ -184,7 +184,7 @@ def make_renderer_sources(folder):
 
 def make_licences(folder):
     for name in ("LICENSE", "NOTICE", "LICENSE-BSD-3-Clause", "README.md"):
-        write(folder / "Engine/avo" / name)
+        write(folder / "Engine/avo" / name, (ROOT / "ThirdParty/AvoEngine" / name).read_bytes())
     write(folder / "Engine/crates/libc-0.2.1/LICENSE-MIT")
     write(folder / "Engine/rust/rustc.txt", "rustc 1.90.0\nhost: aarch64-apple-darwin\nrelease: 1.90.0\n")
     write(folder / "Engine/rust/COPYRIGHT.html")
@@ -298,6 +298,11 @@ class VerifyTests(ScriptCase):
         self.assertRegex(result.stdout, pattern)
         self.assertRegex(result.stdout, r"\d+ check\(s\) failed")
         self.assertEqual(result.returncode, 1)
+
+    def test_verify_rejects_a_changed_engine_notice(self):
+        write(self.app / "Contents/Resources/Licenses/Engine/avo/NOTICE", "another notice")
+        self.seal()
+        self.fails("Engine/avo/NOTICE differs")
 
     def test_good_apps_pass(self):
         result = self.run_script("verify.sh", self.app)
@@ -740,6 +745,13 @@ class PackageTests(ScriptCase):
         self.assertIn("moltenvk-patches-" + MVK_ID, result.stdout)
         self.assertFalse(self.output.exists())
 
+    def test_package_rejects_an_outdated_engine_readme(self):
+        write(self.engine / "licenses/avo/README.md", "previous engine changes")
+        result = self.package("--avb-key", self.key)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("Engine/avo/README.md differs", result.stdout)
+        self.assertFalse(self.output.exists())
+
     def test_package_requires_the_angle_shader_attribution(self):
         angle = self.renderer / "licenses/angle"
         for name in ("LICENSE", "NOTICE"):
@@ -957,6 +969,23 @@ class LicenceTests(unittest.TestCase):
         self.folder = Path(folder.name)
         self.sources = make_renderer_sources(self.folder)
         make_licences(self.folder)
+
+    def test_engine_requires_the_complete_avo_texts(self):
+        self.assertEqual(check_licenses.check(self.folder, self.sources)[0], [])
+        for name in ("LICENSE", "NOTICE", "LICENSE-BSD-3-Clause", "README.md"):
+            path = self.folder / "Engine/avo" / name
+            original = path.read_bytes()
+            for change, contents in (("missing", None), ("empty", b""), ("truncated", original[:-1]),
+                                     ("replaced", bytes([original[0] ^ 1]) + original[1:])):
+                with self.subTest(name=name, change=change):
+                    if contents is None:
+                        path.unlink()
+                    else:
+                        write(path, contents)
+                    problems = check_licenses.check(self.folder, self.sources)[0]
+                    self.assertEqual(len(problems), 1, problems)
+                    self.assertIn("Engine/avo/" + name, problems[0])
+            write(path, original)
 
     def test_rust_compiler_record_must_be_present_and_nonempty(self):
         record = self.folder / "Engine/rust/rustc.txt"

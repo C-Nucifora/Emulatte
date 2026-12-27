@@ -54,9 +54,13 @@ def check_engine(folder, problems):
         problems.append("Engine/INDEX.txt is missing")
         return 0
     lines = index.read_text(encoding="utf-8").splitlines()
+    avo = Path(__file__).resolve().parents[2] / "ThirdParty/AvoEngine"
     for name in ("LICENSE", "NOTICE", "LICENSE-BSD-3-Clause", "README.md"):
-        if not filled(folder / "avo" / name):
+        path = folder / "avo" / name
+        if not filled(path):
             problems.append("Engine/avo/%s is missing" % name)
+        elif path.read_bytes() != (avo / name).read_bytes():
+            problems.append("Engine/avo/%s differs from ThirdParty/AvoEngine/%s" % (name, name))
     if not filled(folder / "rust/rustc.txt"):
         problems.append("Engine/rust/rustc.txt is missing or empty")
 
