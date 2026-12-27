@@ -29,7 +29,7 @@
             try guest.waitForClose()
           },
           test: { client in
-            let name = try await GuestFiles(socketPath: client.socketPath).send(source)
+            let name = try await GuestFiles(route: client.route).send(source)
             #expect(name == "report (1).bin")
           })
       }
@@ -58,7 +58,7 @@
             }
             try guest.reply(#"{"v":1,"ok":true,"name":"file"}"#)
           },
-          test: { client in _ = try await GuestFiles(socketPath: client.socketPath).send(source) })
+          test: { client in _ = try await GuestFiles(route: client.route).send(source) })
       }
       return time.withLock { $0 }
     }
@@ -110,7 +110,7 @@
           test: { client in
             defer { thrown.signal() }
             await expectError(GuestError.rejected("Downloads is full.")) {
-              _ = try await GuestFiles(socketPath: client.socketPath).send(source)
+              _ = try await GuestFiles(route: client.route).send(source)
             }
           })
       }
@@ -132,7 +132,7 @@
             try guest.waitForClose()
           },
           test: { client in
-            let files = GuestFiles(socketPath: client.socketPath) { _ in 1 << 30 }
+            let files = GuestFiles(route: client.route) { _ in 1 << 30 }
             let saved = try await files.receive { name in
               #expect(name == "notes.txt")
               // An unsafe name must not write outside the temporary folder.
@@ -163,7 +163,7 @@
           },
           test: { client in
             let received = Mutex<[Int64]>([])
-            let files = GuestFiles(socketPath: client.socketPath) { _ in 100 }
+            let files = GuestFiles(route: client.route) { _ in 100 }
             _ = try await files.receive(
               progress: { count in received.withLock { $0.append(count) } },
               destination: { offer in
@@ -193,7 +193,7 @@
             try guest.reply(#"{"v":1,"ok":true}"#)
           },
           test: { client in
-            let files = GuestFiles(socketPath: client.socketPath) { _ in 1_000_000 }
+            let files = GuestFiles(route: client.route) { _ in 1_000_000 }
             await expectError(error) {
               _ = try await files.receive { _ in folder.appending(path: "endless") }
             }
@@ -213,7 +213,7 @@
             try guest.waitForClose()
           },
           test: { client in
-            let files = GuestFiles(socketPath: client.socketPath) { _ in 1_000_000 }
+            let files = GuestFiles(route: client.route) { _ in 1_000_000 }
             await expectError(error) {
               _ = try await files.receive { _ in folder.appending(path: "film.mkv") }
             }
@@ -235,7 +235,7 @@
             try guest.waitForClose()
           },
           test: { client in
-            let files = GuestFiles(socketPath: client.socketPath) { _ in nil }
+            let files = GuestFiles(route: client.route) { _ in nil }
             _ = try await files.receive { folder.appending(path: $0) }
           })
         #expect(try Data(contentsOf: folder.appending(path: "notes.txt")) == Data("abcde".utf8))
@@ -256,7 +256,7 @@
             try guest.waitForClose()
           },
           test: { client in
-            let files = GuestFiles(socketPath: client.socketPath) { _ in nil }
+            let files = GuestFiles(route: client.route) { _ in nil }
             await expectError(error) {
               _ = try await files.receive { _ in folder.appending(path: "endless") }
             }
@@ -276,7 +276,7 @@
             try guest.waitForClose()
           },
           test: { client in
-            let files = GuestFiles(socketPath: client.socketPath) { _ in nil }
+            let files = GuestFiles(route: client.route) { _ in nil }
             await expectError(error) {
               _ = try await files.receive { _ in folder.appending(path: "endless") }
             }
@@ -305,7 +305,7 @@
         try await withGuest(
           script: sendsAFile,
           test: { [calls] client in
-            let files = GuestFiles(socketPath: client.socketPath, calls: calls) { _ in 1 << 30 }
+            let files = GuestFiles(route: client.route, calls: calls) { _ in 1 << 30 }
             await expectError(
               PlayerError(
                 "There isn’t enough space available on this disk. Free up space or choose another disk, then try again.")
@@ -325,7 +325,7 @@
         try await withGuest(
           script: sendsAFile,
           test: { [calls] client in
-            let files = GuestFiles(socketPath: client.socketPath, calls: calls) { _ in 1 << 30 }
+            let files = GuestFiles(route: client.route, calls: calls) { _ in 1 << 30 }
             let error = await #expect(throws: GuestFiles.UnfinishedFile.self) {
               _ = try await files.receive { _ in folder.appending(path: "notes.txt") }
             }
@@ -350,7 +350,7 @@
         try await withGuest(
           script: sendsAFile,
           test: { [calls] client in
-            let files = GuestFiles(socketPath: client.socketPath, calls: calls) { _ in 1 << 30 }
+            let files = GuestFiles(route: client.route, calls: calls) { _ in 1 << 30 }
             await expectError(POSIXError(.ENOENT)) {
               _ = try await files.receive { _ in folder.appending(path: "notes.txt") }
             }
@@ -374,7 +374,7 @@
             try guest.waitForClose()
           },
           test: { [calls] client in
-            let files = GuestFiles(socketPath: client.socketPath, calls: calls) { _ in 1 << 30 }
+            let files = GuestFiles(route: client.route, calls: calls) { _ in 1 << 30 }
             let (counts, received) = AsyncStream.makeStream(of: Int64.self)
             let transfer = Task {
               // Ends the wait below if the transfer fails before any progress.
@@ -432,7 +432,7 @@
           try guest.waitForClose()
         },
         test: { client in
-          let saved = try await GuestFiles(socketPath: client.socketPath).receive { _ in
+          let saved = try await GuestFiles(route: client.route).receive { _ in
             Issue.record("A cancelled export asked for a destination.")
             return nil
           }

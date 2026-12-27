@@ -251,8 +251,8 @@ final class TextInputConnection: Sendable {
   static func open(_ guest: GuestClient, port: Int) async throws -> TextInputConnection {
     let connection = TextInputConnection(socket: try GuestSocket())
     let request = try JSONEncoder().encode(Attach(port: port))
-    let first = try await connection.io { [socketPath = guest.socketPath] socket in
-      try socket.connect(path: socketPath)
+    let first = try await connection.io { [route = guest.route] socket in
+      try socket.connect(route)
       try socket.write(Self.framed(request))
       return try Self.receive(from: socket)
     }

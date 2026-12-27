@@ -35,7 +35,7 @@ final class AccessibilityGrant {
 
   convenience init(guest: GuestClient, session: UUID?) {
     self.init(session: session) {
-      guard let record = SessionRecord.current(), record.guest.socketPath == guest.socketPath else {
+      guard let record = SessionRecord.current(), record.guest.route == guest.route else {
         return nil
       }
       return (record.id, record.accessibilityGrant)

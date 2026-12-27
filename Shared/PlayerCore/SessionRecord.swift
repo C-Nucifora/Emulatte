@@ -20,8 +20,8 @@ public struct SessionRecord: Codable, Sendable {
   /// Local engines use one rate for all displays. External engines do not
   /// report their primary refresh rate in the control protocol.
   public let refreshRate: Int?
-  public var controlPath: String { runtime.appending(path: "control.sock").path }
-  public var guest: GuestClient { GuestClient(runtime: runtime) }
+  public var route: EngineRoute { .runtime(runtime.path) }
+  public var guest: GuestClient { GuestClient(route: route) }
 
   public init(runtime: URL, instance: UUID? = nil, refreshRate: Int? = nil) {
     id = UUID()

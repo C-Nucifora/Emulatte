@@ -15,7 +15,7 @@ extension GuestClient {
             returning: Result {
               let channel = FolderChannel(socket: socket)
               let files = try FolderAccess(folder: folder)
-              try socket.connect(path: socketPath)
+              try socket.connect(route)
               try channel.attach(files.root)
               Task { @MainActor in
                 if !socket.isCancelled { connected() }

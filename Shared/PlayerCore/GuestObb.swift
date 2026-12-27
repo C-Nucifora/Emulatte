@@ -114,7 +114,7 @@ extension GuestClient {
     guard let length = Int64(exactly: size) else {
       throw PlayerError("The expansion size does not fit an Android file length.")
     }
-    let files = GuestFiles(socketPath: socketPath)
+    let files = GuestFiles(route: route)
     try await files.sendExpansion(package: package, name: name, size: length) { socket in
       var sent: UInt64 = 0
       var last: Data?

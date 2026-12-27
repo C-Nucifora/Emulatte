@@ -25,7 +25,7 @@ public final class VirtualWindowFrames {
       onFrame: @escaping @MainActor @Sendable (VirtualWindowFrame) -> Void
     ) async throws {
       try await run(
-        socket: GuestSocket(), path: client.socketPath, onReady: onReady, onFrame: onFrame)
+        socket: GuestSocket(), path: client.labSocketPath, onReady: onReady, onFrame: onFrame)
     }
   #endif
 

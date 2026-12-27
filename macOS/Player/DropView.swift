@@ -16,7 +16,7 @@ final class DropView: NSView {
   func attach(
     guest: GuestClient, package: String, display: Int, canDrop: @escaping () -> Bool
   ) {
-    guard let record = SessionRecord.current(), record.guest.socketPath == guest.socketPath else {
+    guard let record = SessionRecord.current(), record.guest.route == guest.route else {
       return
     }
     if offers == nil { offers = GuestOfferSession(guest: guest) }

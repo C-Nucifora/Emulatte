@@ -36,7 +36,7 @@ public struct CameraRequest: Equatable, Sendable {
   public let deviceID: String
   public let facing: EngineCamera
   public let format: EngineCameraFormat
-  public let controlPath: String
+  public let route: EngineRoute
 }
 
 public enum CameraAccess: Sendable {
@@ -82,7 +82,7 @@ public final class CameraSharing {
   private let store: InstanceStore
   private let trustsSavedChoice: Bool
   private var instance: UUID?
-  private var controlPath = ""
+  private var route: EngineRoute?
   private var bootCamera: EngineCamera?
   private var stream: EngineCameraFormat?
   private var running = false
@@ -118,11 +118,11 @@ public final class CameraSharing {
 
   package func forget(_ id: UUID) { chosen.remove(id) }
 
-  public func connect(instance: UUID, controlPath: String, camera: EngineCamera?) {
+  public func connect(instance: UUID, route: EngineRoute, camera: EngineCamera?) {
     // A permission prompt or stream from the previous boot can still be open.
     if self.instance != nil { disconnect() }
     self.instance = instance
-    self.controlPath = controlPath
+    self.route = route
     bootCamera = camera
     halted = false
     settings = .load(instance, store: store)
@@ -282,14 +282,14 @@ public final class CameraSharing {
     guard let deviceID = settings.deviceID, devices.contains(where: { $0.id == deviceID }) else {
       return stop("Connect the selected camera or choose another one.")
     }
-    guard let stream else {
+    guard let stream, let route else {
       return stop("Waiting for an Android app to open the \(settings.facing.rawValue) camera.")
     }
     guard !halted else {
       return stop("Camera sharing stopped. Open the camera in Android again to retry.")
     }
     let request = CameraRequest(
-      deviceID: deviceID, facing: settings.facing, format: stream, controlPath: controlPath)
+      deviceID: deviceID, facing: settings.facing, format: stream, route: route)
     guard request != active else { return }
     stop("Sharing the camera at \(stream.width) × \(stream.height).")
     active = request

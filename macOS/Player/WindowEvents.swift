@@ -26,16 +26,16 @@ final class WindowEvents {
     window.setStreamFailing(!failing.isEmpty)
     if let features { window.engineAnswered(features) }
     if events == nil {
-      let path = window.controlPath
+      let route = window.route
       events = Task { [control = window.control] in
         do {
           let features = try await readFeatures(control)
           try Task.checkCancellation()
           let subscription = FrameSubscription.requesting([], features: features)
           filtered = subscription != .all
-          updateFrames(path: path)
+          updateFrames(route: route)
           try await listen(
-            path: path, subscription: subscription, as: .events, features: features)
+            route: route, subscription: subscription, as: .events, features: features)
         } catch { report(error) }
       }
     }
@@ -47,7 +47,7 @@ final class WindowEvents {
     let id = ObjectIdentifier(window)
     guard windows[id] != nil else { return nil }
     if subscriptions.update(id, showing: window.visibleDisplay) {
-      updateFrames(path: window.controlPath)
+      updateFrames(route: window.route)
     }
     return filtered ? subscriptions.displays : nil
   }
@@ -55,7 +55,7 @@ final class WindowEvents {
   func close(_ window: DisplayWindow) {
     let id = ObjectIdentifier(window)
     windows[id] = nil
-    if subscriptions.update(id, showing: nil) { updateFrames(path: window.controlPath) }
+    if subscriptions.update(id, showing: nil) { updateFrames(route: window.route) }
     if windows.isEmpty {
       events?.cancel()
       events = nil
@@ -66,7 +66,7 @@ final class WindowEvents {
     }
   }
 
-  private func updateFrames(path: String) {
+  private func updateFrames(route: EngineRoute) {
     guard filtered else { return }
     frames?.cancel()
     frames = nil
@@ -79,7 +79,7 @@ final class WindowEvents {
     }
     frames = Task {
       do {
-        try await listen(path: path, subscription: .displays(displays), as: .frames)
+        try await listen(route: route, subscription: .displays(displays), as: .frames)
       } catch { report(error) }
     }
   }
@@ -96,13 +96,13 @@ final class WindowEvents {
   /// window asks for surface frames only after that stream is open, so that
   /// the engine's offer has somewhere to go.
   private func listen(
-    path: String, subscription: FrameSubscription, as kind: Stream,
+    route: EngineRoute, subscription: FrameSubscription, as kind: Stream,
     features: Set<String>? = nil
   ) async throws {
     let framesOnly = kind == .frames
     while !Task.isCancelled {
       do {
-        let stream = try EngineEvents(socketPath: path, frames: subscription)
+        let stream = try EngineEvents(route: route, frames: subscription)
         defer { stream.close() }
         health[kind, default: StreamHealth()].open(at: .now)
         let recovery = Task {

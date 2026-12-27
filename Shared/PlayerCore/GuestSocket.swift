@@ -7,27 +7,17 @@ import Synchronization
 /// thread does I/O. Cancellation and the time limit can interrupt a pending read
 /// or a blocked send.
 final class GuestSocket: Sendable {
-  private let descriptor: Int32
   private enum End { case cancelled, expired }
-  private let end = Mutex<End?>(nil)
-
-  init() throws {
-    let descriptor = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
-    guard descriptor >= 0 else { throw GuestError.transport(errno) }
-    var enabled: Int32 = 1
-    guard fcntl(descriptor, F_SETFD, FD_CLOEXEC) == 0,
-      setsockopt(
-        descriptor, SOL_SOCKET, SO_NOSIGPIPE, &enabled,
-        socklen_t(MemoryLayout.size(ofValue: enabled))) == 0
-    else {
-      let code = errno
-      Darwin.close(descriptor)
-      throw GuestError.transport(code)
-    }
-    self.descriptor = descriptor
+  private struct State {
+    /// Nil until connected. Closed only when the last user of this object is gone.
+    var descriptor: Int32?
+    var end: End?
   }
+  private let state = Mutex(State())
 
-  deinit { Darwin.close(descriptor) }
+  deinit {
+    if let descriptor = state.withLock({ $0.descriptor }) { Darwin.close(descriptor) }
+  }
 
   func cancel() { finish(.cancelled) }
 
@@ -44,34 +34,31 @@ final class GuestSocket: Sendable {
   }
 
   private func finish(_ reason: End) {
-    end.withLock { $0 = $0 ?? reason }
-    // Darwin can report ENOTCONN after the peer closes its write half.
-    // Shut down our writer separately to interrupt a blocked upload.
-    if shutdown(descriptor, SHUT_RDWR) == -1 && errno == ENOTCONN {
-      _ = shutdown(descriptor, SHUT_WR)
+    state.withLock { state in
+      state.end = state.end ?? reason
+      guard let descriptor = state.descriptor else { return }
+      // Darwin can report ENOTCONN after the peer closes its write half.
+      // Shut down our writer separately to interrupt a blocked upload.
+      if shutdown(descriptor, SHUT_RDWR) == -1 && errno == ENOTCONN {
+        _ = shutdown(descriptor, SHUT_WR)
+      }
     }
   }
 
-  func connect(path: String) throws {
-    var address = sockaddr_un()
-    let bytes = Array(path.utf8)
-    guard bytes.count < MemoryLayout.size(ofValue: address.sun_path), !bytes.contains(0)
-    else { throw PlayerError("macOS requires a socket path of at most 103 bytes.") }
-    address.sun_family = sa_family_t(AF_UNIX)
-    address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
-    withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: bytes) }
+  func connect(path: String) throws { try connect(.socket(path)) }
+
+  func connect(_ route: EngineRoute) throws {
     try checkCancellation()
-    let result = withUnsafePointer(to: &address) { pointer in
-      pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-        Darwin.connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
-      }
-    }
-    guard result == 0 else {
-      let code = errno
+    let connection: EngineConnection
+    do {
+      connection = try route.open(.guest)
+    } catch {
       try checkCancellation()
-      throw GuestError.transport(code)
+      throw GuestError.connecting(error)
     }
-    guard EnginePeer.accepts(descriptor) else { throw EngineError.untrustedPeer }
+    state.withLock { $0.descriptor = connection.descriptor }
+    // The end may have come before there was anything to shut down.
+    try checkCancellation()
 
     try write(Data("CONNECT 5701\n".utf8))
     var line = Data()
@@ -90,7 +77,15 @@ final class GuestSocket: Sendable {
     throw GuestError.unavailable
   }
 
+  private func connected() throws -> Int32 {
+    guard let descriptor = state.withLock({ $0.descriptor }) else {
+      throw GuestError.transport(ENOTCONN)
+    }
+    return descriptor
+  }
+
   func write(_ data: Data) throws {
+    let descriptor = try connected()
     try data.withUnsafeBytes { bytes in
       var sent = 0
       while sent < bytes.count {
@@ -108,6 +103,7 @@ final class GuestSocket: Sendable {
   }
 
   func read(_ size: Int) throws -> Data {
+    let descriptor = try connected()
     var data = Data(count: size)
     try data.withUnsafeMutableBytes { bytes in
       var received = 0
@@ -126,18 +122,30 @@ final class GuestSocket: Sendable {
     return data
   }
 
-  var isCancelled: Bool { end.withLock { $0 == .cancelled } }
+  var isCancelled: Bool { state.withLock { $0.end == .cancelled } }
 
   var replyAvailable: Bool {
+    guard let descriptor = try? connected() else { return false }
     var byte: UInt8 = 0
     return recv(descriptor, &byte, 1, MSG_DONTWAIT | MSG_PEEK) > 0
   }
 
   private func checkCancellation() throws {
-    switch end.withLock({ $0 }) {
+    switch state.withLock({ $0.end }) {
     case .cancelled: throw CancellationError()
     case .expired: throw GuestError.transport(ETIMEDOUT)
     case nil: return
+    }
+  }
+}
+
+extension GuestError {
+  /// While Android starts, callers tell these codes from real failures.
+  fileprivate static func connecting(_ error: EngineError) -> any Error {
+    switch error {
+    case .cannotConnect(_, let code), .transport(let code): Self.transport(code)
+    case .disconnected, .closed: Self.transport(ECONNRESET)
+    default: error
     }
   }
 }
