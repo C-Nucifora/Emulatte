@@ -410,14 +410,11 @@ final class A11yWatch {
     }
 
     /** One observed focus, with no text, framework objects or chain of predecessors. */
-    private record Field(int id, A11yNode.Mark mark, int realWindow, int connection,
-            String role, Object input) {
+    private record Field(int id, A11yReader.Editor editor, Object input) {
         // A changed link can renumber the same field. Masking marks alone survive
         // changes to the embedded window or accessibility connection.
         boolean sameEditor(Field other) {
-            return other != null && input == other.input && connection == other.connection
-                    && realWindow == other.realWindow && mark.equals(other.mark)
-                    && role.equals(other.role);
+            return other != null && input == other.input && editor.equals(other.editor);
         }
     }
 
@@ -427,7 +424,8 @@ final class A11yWatch {
 
     // A commit can arrive on a restarted connection before its first published
     // field. Only rule out the input this read began with, never a later one.
-    private void observe(Object input, Field field, A11yTree.Snapshot tree, boolean keepPending) {
+    private void observe(Object input, Field field, A11yReader reader, boolean cut,
+            boolean keepPending) {
         if (input == null || mLostFocus == input) {
             return;
         }
@@ -437,13 +435,12 @@ final class A11yWatch {
                 mLostFocus = input;
             }
             mObserved = field;
-        } else if (!tree.truncated() || tree.focus() != null || (known && tree.nodes().stream()
-                .anyMatch(item -> mObserved.mark().equals(item.node.mark)))) {
+        } else if (!cut || reader.lostFocus(known ? mObserved.editor() : null)) {
             // We reached the old field or saw a different focus. A retry
             // cannot restore this input's claim even if focus moves back.
             mLostFocus = input;
         }
-        if (tree.truncated() && !keepPending && mLostFocus != input) {
+        if (cut && !keepPending && mLostFocus != input) {
             mGap = new FocusGap(input, false);
         }
     }
@@ -472,39 +469,19 @@ final class A11yWatch {
         return old.id();
     }
 
-    /** A window can remember focus after losing it. Require a single visible input focus. */
-    private static A11yTree.Item focused(A11yTree.Snapshot tree) {
-        if (tree.focus() == null) {
+    /** Only a field that also survived pruning can confirm the Mac's focus. */
+    private static A11yTree.Item focused(A11yTree.Snapshot tree, A11yReader.Editor editor) {
+        if (editor == null || tree.focus() == null) {
             return null;
         }
-        A11yTree.Item window = null;
-        for (A11yTree.Item root : tree.roots()) {
-            if (root.node.focused) {
-                if (window != null) {
-                    return null;
-                }
-                window = root;
-            }
-        }
-        if (window == null) {
-            return null;
-        }
-        A11yTree.Item field = null;
         for (A11yTree.Item item : tree.nodes()) {
-            A11yNode node = item.node;
-            // A WebView can report focus along with its editor. Only separate branches compete.
-            if (node.isWindow() || !node.focused || item.hasFocusedDescendant
-                    || node.key.window() != window.node.key.window()) {
-                continue;
+            if (item.id == tree.focus() && item.node.key.equals(editor.key())
+                    && item.target.connection() == editor.connection()
+                    && item.role.equals(editor.role())) {
+                return item;
             }
-            if (field != null || item.id != tree.focus() || !A11yRole.isField(item.role)
-                    || !node.editable || !node.enabled || !node.visible || node.isSecret()
-                    || node.dataSensitive || item.target.connection() < 0) {
-                return null;
-            }
-            field = item;
         }
-        return field;
+        return null;
     }
 
     /** Return before writing so even a blocked socket cannot keep the reader or its graph. */
@@ -532,14 +509,14 @@ final class A11yWatch {
         // reached. A retry can preserve an edit only if it saw the whole field.
         boolean retry = reader.full() && room.retry();
         boolean connected = read.input() != null;
-        A11yTree.Item focus = connected ? focused(complete) : null;
+        A11yReader.Editor editor = connected ? reader.editor() : null;
+        A11yTree.Item focus = focused(complete, editor);
         boolean whole = focus != null && !focus.truncated && !focus.node.partial;
-        Field field = focus == null ? null : new Field(focus.id, focus.node.mark,
-                focus.node.key.realWindow(), focus.target.connection(), focus.role, input);
+        Field field = editor == null ? null : new Field(focus == null ? 0 : focus.id, editor, input);
         if (input != null && !connected) {
             mLostFocus = input;
         } else {
-            observe(input, field, complete, retry && whole);
+            observe(input, field, reader, complete.truncated(), retry && whole);
         }
         if (retry) {
             return null;

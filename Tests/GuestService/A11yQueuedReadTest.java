@@ -503,7 +503,8 @@ final class A11yQueuedReadTest {
 
     private enum Retry {
         RETAIN_SAME, RETAIN_MOVED, PARTIAL_SAME, PARTIAL_MOVED,
-        MISSED_PENDING, MISSED_NEW, MISSED_MOVED, MISSED_RESTART
+        MISSED_PENDING, MISSED_NEW, MISSED_MOVED, MISSED_RESTART,
+        WEB_MISSED, WEB_BLURRED, PRUNED_CONFLICT, PRUNED_SAME, PRUNED_MOVED
     }
 
     private void checkFocus(AccessibilityNodeInfo field) {
@@ -516,9 +517,20 @@ final class A11yQueuedReadTest {
     private void commitAcrossRetry(Retry retry) throws Exception {
         boolean retain = retry == Retry.RETAIN_SAME || retry == Retry.RETAIN_MOVED;
         boolean moved = retry == Retry.RETAIN_MOVED || retry == Retry.PARTIAL_MOVED
-                || retry == Retry.MISSED_MOVED;
-        boolean missed = !retain && retry != Retry.PARTIAL_SAME && retry != Retry.PARTIAL_MOVED;
-        AccessibilityNodeInfo form = new AccessibilityNodeInfo(42, 80, "Form");
+                || retry == Retry.MISSED_MOVED || retry == Retry.PRUNED_MOVED;
+        boolean missed = switch (retry) {
+            case MISSED_PENDING, MISSED_NEW, MISSED_MOVED, MISSED_RESTART, WEB_MISSED -> true;
+            default -> false;
+        };
+        boolean pruned = retry == Retry.PRUNED_SAME || retry == Retry.PRUNED_MOVED;
+        boolean fresh = retry == Retry.MISSED_NEW || retry == Retry.MISSED_MOVED
+                || retry == Retry.WEB_MISSED || retry == Retry.WEB_BLURRED || pruned;
+        boolean lost = moved || retry == Retry.WEB_BLURRED || retry == Retry.PRUNED_CONFLICT;
+        boolean web = retry == Retry.WEB_MISSED || retry == Retry.WEB_BLURRED;
+        AccessibilityNodeInfo form = new AccessibilityNodeInfo(42, 80, "Form") {
+            @Override public String getClassName() { return web ? "android.webkit.WebView" : null; }
+        };
+        form.focused = web;
         AccessibilityNodeInfo city = new AccessibilityNodeInfo(42, 99, "City");
         city.editable = true;
         form.children.addAll(List.of(name, city));
@@ -526,7 +538,7 @@ final class A11yQueuedReadTest {
             switch (++polls) {
                 case 2 -> {
                     checkFocus(name);
-                    if (!missed) {
+                    if (!missed && !web && retry != Retry.PRUNED_CONFLICT) {
                         // The watch still shows Name from the previous input connection.
                         A11yEditor.start(7, 1).connected(7);
                     }
@@ -536,7 +548,7 @@ final class A11yQueuedReadTest {
                             edit = A11yWatch.committing(A11yEditor.current(), 7);
                             check(edit != null);
                         };
-                    } else if (retry != Retry.MISSED_NEW && retry != Retry.MISSED_MOVED) {
+                    } else if (!fresh) {
                         edit = A11yWatch.committing(A11yEditor.current(), 7);
                         check(edit != null);
                     }
@@ -546,6 +558,17 @@ final class A11yQueuedReadTest {
                         form.children.add(new AccessibilityNodeInfo(42, 82, "Extra"));
                     } else {
                         fillBudget(A11yBudget.READ);
+                        if (retry == Retry.WEB_BLURRED) name.focused = false;
+                        if (pruned || retry == Retry.PRUNED_CONFLICT) {
+                            // Android reads the focused fields, but the text allowance
+                            // runs out before one of them gets a Mac node number.
+                            if (!pruned) city.focused = true;
+                            city.onRead = () -> reads.add("City");
+                            for (int i = 0; i < A11yTree.MAX_TEXT_BYTES / A11yTree.MAX_STRING_BYTES; i++) {
+                                form.children.add(pruned ? 0 : 1, new AccessibilityNodeInfo(
+                                        42, 100 + i, "x".repeat(A11yTree.MAX_STRING_BYTES)));
+                            }
+                        }
                         if (missed) form.children.clear();
                         largeRows(form, 13);
                         if (missed) form.children.addAll(List.of(name, city));
@@ -554,10 +577,18 @@ final class A11yQueuedReadTest {
                     schedule().changed(SystemClock.now = 500);
                 }
                 case 3 -> {
-                    check(frames.size() == 0 && reads.size() == (missed ? 0 : 1));
+                    check(frames.size() == 0);
+                    if (pruned || retry == Retry.PRUNED_CONFLICT) {
+                        check(reads.equals(List.of("Name", "City")));
+                        form.children.clear();
+                        form.children.addAll(List.of(name, city));
+                        city.onRead = () -> {};
+                    } else {
+                        check(reads.size() == (missed ? 0 : 1));
+                    }
                     name.onRead = () -> {};
                     form.onRead = () -> {};
-                    if (missed && retry != Retry.MISSED_RESTART) {
+                    if ((missed && retry != Retry.MISSED_RESTART) || pruned) {
                         check(A11yWatch.committing(A11yEditor.current(), 7) == null);
                     }
                     check(schedule().next() == (retain ? 1_000 : 600));
@@ -576,9 +607,11 @@ final class A11yQueuedReadTest {
                 case 4 -> {
                     checkFocus(moved ? city : name);
                     check(schedule().next() == 1_000);
-                    if (retry == Retry.MISSED_NEW || retry == Retry.MISSED_MOVED) {
+                    if (fresh) {
                         edit = A11yWatch.committing(A11yEditor.current(), 7);
-                        check((edit == null) == moved);
+                        if ((edit == null) != lost) {
+                            throw new AssertionError("wrong focus after " + retry);
+                        }
                     }
                     if (edit != null) edit.confirmed();
                     reads.clear();
@@ -597,7 +630,7 @@ final class A11yQueuedReadTest {
         } finally {
             busy.forEach(A11yBudget.Read::close);
         }
-        boolean live = !moved && retry != Retry.MISSED_PENDING;
+        boolean live = !lost && retry != Retry.MISSED_PENDING;
         check(polls == 5 && bridge.clears == 2);
         if (!reads.equals(List.of(live ? "edit" : "click"))
                 || SystemClock.now != (live ? 700 : 1_000)) {

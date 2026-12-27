@@ -74,6 +74,8 @@ final class A11yNode {
     boolean enabled = true;
     boolean focusable;
     boolean focused;
+    /** Android left part of this subtree unread, before any text or frame limits. */
+    boolean missingChildren;
     boolean selected;
     boolean editable;
     boolean multiLine;

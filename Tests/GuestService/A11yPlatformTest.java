@@ -24,6 +24,7 @@ final class A11yPlatformTest {
         BRIDGE.onServiceConnected();
         try {
             readLimit();
+            webFocus();
             metadata();
             headers();
             windows();
@@ -92,6 +93,59 @@ final class A11yPlatformTest {
             }
         });
         check(read().contains("\"truncated\":true") && calls[0] == 2_499);
+    }
+
+    private static final class Web extends AccessibilityNodeInfo {
+        Web(int view) {
+            super(42, view, "Web");
+            focused = true;
+        }
+
+        @Override public String getClassName() { return "android.webkit.WebView"; }
+    }
+
+    /** Distinguish a missing nested frame from another page taking focus. */
+    private static void webFocus() {
+        Web page = new Web(61);
+        Web frame = new Web(62);
+        AccessibilityNodeInfo field = new AccessibilityNodeInfo(42, 63, "City");
+        field.editable = field.focused = true;
+        frame.children.add(field);
+        page.children.add(frame);
+        AccessibilityNodeInfo root = new AccessibilityNodeInfo(42, 66, "Form");
+        root.children.add(page);
+        show(root);
+        A11yEditor editor = A11yEditor.start(7, 1);
+        editor.connected(7);
+        try {
+            A11yReader first = new A11yReader(BRIDGE);
+            check(!first.read(7, new A11yRead(7)).truncated());
+            A11yReader.Editor previous = first.editor();
+            check(previous != null && previous.key().view() == field.id);
+
+            // A rejected child cuts the walk below the same focused page.
+            AccessibilityNodeInfo missing = new AccessibilityNodeInfo(43, 64, "missing");
+            page.children.set(0, missing);
+            A11yReader same = new A11yReader(BRIDGE);
+            check(same.read(7, new A11yRead(7)).truncated());
+            check(same.editor() == null && !same.lostFocus(previous));
+            Web other = new Web(65);
+            other.children.add(missing);
+            root.children.set(0, other);
+            A11yReader different = new A11yReader(BRIDGE);
+            check(different.read(7, new A11yRead(7)).truncated());
+            check(different.editor() == null && different.lostFocus(previous));
+
+            // A cut in a sibling cannot explain focus on a page with no children.
+            page.children.clear();
+            root.children.set(0, page);
+            root.children.add(missing);
+            A11yReader empty = new A11yReader(BRIDGE);
+            check(empty.read(7, new A11yRead(7)).truncated());
+            check(empty.editor() == null && empty.lostFocus(previous));
+        } finally {
+            editor.finish();
+        }
     }
 
     private static void metadata() {

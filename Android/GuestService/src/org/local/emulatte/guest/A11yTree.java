@@ -39,7 +39,6 @@ final class A11yTree {
         final List<Item> children = new ArrayList<>();
         String role;
         boolean truncated;
-        boolean hasFocusedDescendant;
         String label;
         String paneTitle;
         String containerTitle;
@@ -463,7 +462,6 @@ final class A11yTree {
         for (Item child : item.children) {
             Integer found = innerFocus(child);
             if (found != null) {
-                item.hasFocusedDescendant = true;
                 focus = found;
             }
         }

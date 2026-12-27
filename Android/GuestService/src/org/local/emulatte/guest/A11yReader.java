@@ -68,6 +68,10 @@ final class A11yReader {
     private boolean mFull;
     private boolean mStopped;
     private final Set<A11yNode.Key> mSeen = new HashSet<>();
+    private int mFocusedWindow = A11yNode.UNKNOWN;
+    private boolean mConflict;
+    private A11yNode.Mark mIncompleteWeb;
+    private Editor mEditor;
     private int mViewsRead;
     private boolean mCut;
     /** The app of the window being read let a call time out. */
@@ -126,7 +130,89 @@ final class A11yReader {
         for (A11yNode window : windows) {
             hint(window);
         }
-        return stopped() ? null : read.build(windows, mIds, mCut, number);
+        A11yTree.Snapshot tree = stopped() ? null : read.build(windows, mIds, mCut, number);
+        if (tree != null && read.input() != null) {
+            // Masking is known now. Inspect the original views, including those
+            // that did not fit in the outgoing tree.
+            for (A11yNode window : windows) {
+                if (!window.focused) {
+                    continue;
+                }
+                if (mFocusedWindow != A11yNode.UNKNOWN) {
+                    mConflict = true;
+                    break;
+                }
+                mFocusedWindow = window.key.window();
+                for (A11yNode child : window.children) {
+                    findFocus(child, null, tree.truncated());
+                }
+            }
+        }
+        return tree;
+    }
+
+    /** No text, node handles or Mac IDs. A field can be read without ever getting an ID. */
+    record Editor(A11yNode.Key key, A11yNode.Mark mark, int connection, String role,
+            A11yNode.Mark web) {}
+
+    Editor editor() {
+        return mConflict ? null : mEditor;
+    }
+
+    /** A partial walk can miss the editor altogether, even inside a focused WebView. */
+    boolean lostFocus(Editor previous) {
+        if (mConflict || previous == null) {
+            return mConflict;
+        }
+        return (mFocusedWindow != A11yNode.UNKNOWN && mFocusedWindow != previous.key().window())
+                || (mIncompleteWeb != null && !mIncompleteWeb.equals(previous.web()))
+                || (mEditor == null && mSeen.contains(previous.key()));
+    }
+
+    // Only innermost focus counts. A WebView and its editor can both report
+    // focus, but two focused siblings disagree even if only one fits on the wire.
+    private boolean findFocus(A11yNode node, A11yNode.Mark web, boolean cut) {
+        if (node.hidesChildren() || (!node.focused && node.children.isEmpty())) {
+            return false;
+        }
+        // A cut can leave descendants unvisited by A11yTree's masking pass.
+        boolean secret = node.isSecret() || (cut && mIds.isSecret(node));
+        String role = A11yRole.of(node);
+        boolean isWeb = "web".equals(role);
+        // The same page can have several nested web areas. Even its first
+        // frame can be missing on a later walk, leaving just the outer view.
+        if (isWeb && web == null) {
+            web = node.mark;
+        }
+        if (!secret) {
+            boolean inner = false;
+            for (A11yNode child : node.children) {
+                inner |= findFocus(child, web, cut);
+            }
+            if (inner) {
+                return true;
+            }
+        }
+        if (!node.focused || !node.visible) {
+            return false;
+        }
+        if (mEditor != null || mIncompleteWeb != null || secret || !node.enabled
+                || node.dataSensitive) {
+            mConflict = true;
+        } else if (isWeb && cut && node.missingChildren) {
+            mIncompleteWeb = web;
+        } else if (node.editable && A11yRole.isField(role)
+                && node.handle instanceof AccessibilityNodeInfo info) {
+            int connection = info.getConnectionId();
+            if (connection < 0) {
+                mConflict = true;
+            } else {
+                mEditor = new Editor(node.key, node.mark, connection, role, web);
+            }
+        } else {
+            mConflict = true;
+        }
+        return true;
     }
 
     /**
@@ -240,6 +326,8 @@ final class A11yReader {
                 }
             }
         }
+        node.missingChildren |= node.children.size() != count;
+        parent.missingChildren |= node.missingChildren;
     }
 
     private static boolean accepts(A11yNode parent, AccessibilityNodeInfo info,
