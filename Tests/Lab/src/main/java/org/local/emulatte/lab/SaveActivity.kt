@@ -166,7 +166,7 @@ class SaveActivity : Activity() {
 
     private fun reopen(): String {
         val sides = files.keys.filter { it.startsWith("side-") }
-        check(sides.size == 40) { "${sides.size} side files, not 40" }
+        check(sides.size == 56) { "${sides.size} side files, not 56" }
         val times = mutableListOf<Long>()
         try {
             repeat(100) { round ->
@@ -175,8 +175,8 @@ class SaveActivity : Activity() {
                 val save = open("save.txt", "wt")
                 val text = "round $round " + "x".repeat(round * 100)
                 write(save, text)
-                // The kernel passes on 12 closes at a time. This one is behind 40, so the
-                // open below comes first.
+                // Android passes on 32 closes at a time. This one is behind 56, so the open
+                // below should come first. One app may have 64 files open.
                 others.forEach { it.close() }
                 save.close()
                 val start = SystemClock.elapsedRealtime()

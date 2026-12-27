@@ -70,13 +70,13 @@ Use a disposable instance and erase it afterwards.
 
    ```sh
    cd "$LAB/shared"
-   for name in save passed held complete locked-sync {locked,cancelled}-{w,wt,rwt} side-{01..40}; do
+   for name in save passed held complete locked-sync {locked,cancelled}-{w,wt,rwt} side-{01..56}; do
      echo original > "$name.txt"
    done
    ls | wc -l
    ```
 
-   It must print `51`.
+   It must print `67`.
 
 7. In the Mac app open **Sharing > Shared folder**. Click **Choose Folder…**, select
    `shared` and click **Share Folder**.
@@ -84,7 +84,7 @@ Use a disposable instance and erase it afterwards.
 8. Choose **Android > Show Android System** in the Mac app and open the checks. They
    appear in that window. Click **Choose folder**,
    open **Mac** in the picker's menu and allow access to the folder. The line
-   `PASS folder: 51 files` must appear.
+   `PASS folder: 67 files` must appear.
 
    ```sh
    adb -s "$SERIAL" logcat -c
@@ -96,9 +96,9 @@ Use a disposable instance and erase it afterwards.
 Click the buttons in this order. Wait for `PASS` or `FAIL` before the next one.
 The newest line is at the top. Keep the app open until the end.
 
-1. **Reopen under load** closes 40 saved files, then `save.txt`, and opens `save.txt`
-   again at once. It does that 100 times. Android's kernel passes on 12 closes at a time,
-   so the open should overtake the close.
+1. **Reopen under load** closes 56 saved files, then `save.txt`, and opens `save.txt`
+   again at once. It does that 100 times. Android passes on 32 closes at a time, so 25
+   have to wait, `save.txt` last, and the open should overtake it.
 2. **Pass a descriptor** gives a half saved file to a second process and closes its own
    copy. It cancels one open of the file after half a second. The next open must fail
    after two seconds and the one after that at once. Then the second process finishes
@@ -158,7 +158,7 @@ ls -A | wc -l
 | `held.txt` on the Mac while the save is held | `original` | Anything else |
 | `complete:` | `complete` | The save was lost |
 | `passed:` and `held:` | `half of it, and the rest` | A part is missing |
-| Last number | `51` | A higher one means that an unfinished save was left behind |
+| Last number | `67` | A higher one means that an unfinished save was left behind |
 
 Report the lines in `results.txt`, the longest reopen time and any line that did not
 pass. If a check says that a file `was used before`, make the files again.
@@ -166,17 +166,28 @@ pass. If a check says that a file `was used before`, make the files again.
 ## Prove that the first check needs the wait
 
 `PASS reopen` proves the wait only if an open does overtake a close. The order comes from
-Android's sources, and nobody has seen it on a real guest. To see it, use a guest service
-from before the wait. Install it, restart Android as in step 4 of the set-up, make the
-files again and press **Reopen under load**.
+Android's sources, and nobody has seen it on a real guest. To see it, use the guest service
+that the Android guest workflow built from `89e070b9`, before the wait. Run
+52032395088 keeps its APKs until 27 March 2027. Both services have version code 1, so
+Android takes the older one as a reinstall.
 
-```sh
-(cd "$SOURCE" && gh run download 52032395088 --name emulatte-lab --dir "$LAB/before")
-adb -s "$SERIAL" install -r --allow-persistent "$LAB/before/EmulatteGuestService-lab.apk"
-```
+1. Fetch and install only the older guest service. Keep the lab app and the Mac app.
+   The commit it prints must start with `89e070b9`.
 
-It must say `FAIL reopen` with `refused after`. If it passes, the check says nothing about
-the wait. Report that with both times.
+   ```sh
+   (cd "$SOURCE" && gh run download 52032395088 --name emulatte-lab --dir "$LAB/before")
+   cat "$LAB/before/source-commit.txt"
+   adb -s "$SERIAL" install -r --allow-persistent "$LAB/before/EmulatteGuestService-lab.apk"
+   ```
+
+2. Stop Android in the Mac app and start it again, connect `adb` again and unlock Android.
+3. Make the files again as in step 6 of the set-up. Share the folder, open the checks and
+   choose the folder again, as in steps 7 and 8.
+4. Click **Reopen under load**. It must say `FAIL reopen` with `refused after`. If it
+   passes, the first check says nothing about the wait. Report that with both times.
+
+Then install `$LAB/apks/EmulatteGuestService-lab.apk` in the same way and restart Android,
+or erase the instance.
 
 ## Clean up
 
