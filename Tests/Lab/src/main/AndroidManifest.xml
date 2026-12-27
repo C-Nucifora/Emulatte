@@ -22,5 +22,8 @@
         <activity android:name=".AudioActivity" android:exported="true"/>
         <activity android:name=".FileActivity" android:exported="true"
             android:taskAffinity="org.local.emulatte.lab.file"/>
+        <activity android:name=".SaveActivity" android:exported="true"
+            android:taskAffinity="org.local.emulatte.lab.save"/>
+        <service android:name=".HolderService" android:exported="false" android:process=":holder"/>
     </application>
 </manifest>
