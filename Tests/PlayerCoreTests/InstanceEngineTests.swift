@@ -263,7 +263,13 @@ struct InstanceEngineTests {
   /// the command is cancelled. Nothing here is timed against the load: a helper that the kill
   /// missed writes a file after a minute, and the wait for it to go gives up after half that.
   /// The grace is long enough for the new program to have started before the kill.
-  @Test func aCancelledTaskEndsTheCommand() async throws {
+  @Test func aCancelledTaskEndsTheCommand() async {
+    await #expect(processExitsWith: .success) {
+      try await InstanceEngineTests().cancelCommandUnderLoad()
+    }
+  }
+
+  private func cancelCommandUnderLoad() async throws {
     // In Python, which can unblock the signal. A helper can start with SIGTERM blocked.
     let (engine, folder) = try engine("""
       exec /usr/bin/env python3 -c '

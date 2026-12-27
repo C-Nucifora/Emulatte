@@ -295,7 +295,13 @@ struct RuntimeGatesTests {
 
   /// The kill is due while every Swift thread is held, and it is the only thing that can end this
   /// engine before its ten minutes. No time is measured against the load.
-  @Test func forceStopKillsWhileEverySwiftThreadIsHeld() async throws {
+  @Test func forceStopKillsWhileEverySwiftThreadIsHeld() async {
+    await #expect(processExitsWith: .success) {
+      try await RuntimeGatesTests().forceStopUnderLoad()
+    }
+  }
+
+  private func forceStopUnderLoad() async throws {
     try await withTemporaryFolder { folder in
       let marker = folder.appending(path: "ready")
       let engine = Process()
