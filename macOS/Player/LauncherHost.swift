@@ -11,7 +11,7 @@ import Synchronization
 /// the bundle that the kernel started, and its panel from the lock it holds.
 /// `Docs/Design/Admission.md` has the reasons.
 final class LauncherHost: Sendable {
-  private final class Launcher: Sendable {
+  private final class Launcher: LauncherLink {
     private struct Work {
       var isOver = false
       var last = 0
@@ -79,7 +79,7 @@ final class LauncherHost: Sendable {
   private let watch: AnswerWatch
   private let panels: WindowPanels<UUID>
   private let processes = Processes()
-  private let launchers = Mutex<[UUID: Launcher]>([:])
+  private let launchers = LauncherLinks<Launcher>()
   private let service = Mutex<ConnectionService?>(nil)
   private let windowPort = Mutex<Bool?>(nil)
 
@@ -116,8 +116,9 @@ final class LauncherHost: Sendable {
     }
     let service = try ConnectionService { [weak self] request in
       guard let self else { return }
+      let number = launchers.next()
       // Reads whole files, so one launcher must not hold up the others.
-      DispatchQueue.global(qos: .userInitiated).async { self.check(request) }
+      DispatchQueue.global(qos: .userInitiated).async { self.check(request, number) }
     }
     self.service.withLock { $0 = service }
   }
@@ -125,25 +126,18 @@ final class LauncherHost: Sendable {
   /// Ends every link. The launchers see that and quit.
   func stop() {
     service.withLock { $0 = nil }
-    let open = launchers.withLock { launchers in
-      defer { launchers = [:] }
-      return launchers.values.map(\.self)
-    }
-    for launcher in open { launcher.close() }
+    launchers.closeAll()
   }
 
   /// Its lock is free already, but its panel is not until the engine has let go.
-  func exited(_ process: pid_t) {
-    let gone = launchers.withLock { $0.values.filter { $0.process == process } }
-    for launcher in gone { launcher.close() }
-  }
+  func exited(_ process: pid_t) { launchers.close(process: process) }
 
   // MARK: Admission
 
   /// Dropping the request refuses it.
-  private func check(_ request: ConnectionService.Request) {
+  private func check(_ request: ConnectionService.Request, _ number: Int) {
     switch request.kind {
-    case .link: admit(request)
+    case .link: admit(request, number)
     case .report: report(to: request)
     }
   }
@@ -167,7 +161,7 @@ final class LauncherHost: Sendable {
     }
   }
 
-  private func admit(_ request: ConnectionService.Request) {
+  private func admit(_ request: ConnectionService.Request, _ number: Int) {
     let process = request.peer.process
     guard let bundle = NSRunningApplication(processIdentifier: process)?.bundleURL,
       let program = try? AppLauncher.program,
@@ -177,14 +171,15 @@ final class LauncherHost: Sendable {
     else { return }
     let launcher = Launcher(process: process, app: app)
     let id = launcher.id
-    launchers.withLock { $0[id] = launcher }
+    guard launchers.open(launcher, number: number) else { return }
     launcher.opened(
       LauncherConnection(
         own, onRequest: { [weak self] in self?.receive($0, from: launcher, reply: $1) },
         onEnd: { [weak self] in self?.ended(launcher) }))
     Task {
       await panels.add(id)
-      // The host may have stopped meanwhile, and then nobody else would close this.
+      // The host may have stopped meanwhile, or the launcher may have a newer link.
+      // Then nobody else would close this.
       let isOpen = service.withLock { $0 != nil }
       if !isOpen || launcher.isOver || !request.accept(other) {
         launcher.close()
@@ -195,7 +190,7 @@ final class LauncherHost: Sendable {
 
   private func ended(_ launcher: Launcher) {
     launcher.close()
-    launchers.withLock { $0[launcher.id] = nil }
+    launchers.ended(launcher)
     Task { await panels.close(launcher.id) }
   }
 
