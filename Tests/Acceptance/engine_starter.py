@@ -67,7 +67,11 @@ def serve(channel, engine, listeners):
                     if kind == "end":
                         result = channel.end_lease(display, lease)
                         leases[display] += 1
-                        connection.sendall(result.encode() + b"\n")
+                        try:
+                            connection.sendall(result.encode() + b"\n")
+                        except ConnectionError:
+                            # Only the client left. Keep the engine channel open.
+                            pass
                     else:
                         result = channel.give(connection, *key.data, lease)
                 if result != "accepted":

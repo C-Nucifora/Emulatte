@@ -24,9 +24,15 @@ import passed
 channel = socket.socket(fileno=0)
 windows = {{}}
 leases = passed.Leases()
+reply = threading.Event()
+reply.set()
 def answer(purpose, connection):
     with connection, connection.makefile("rw") as stream:
         for line in stream:
+            if line == "hold\\n":
+                reply.clear()
+            if line == "resume\\n":
+                reply.set()
             stream.write(f"{{line.strip()}} {{purpose}}\\n")
             stream.flush()
             if line == "stop\\n":
@@ -39,6 +45,8 @@ while (given := passed.receive(channel, leases)) is not None:
                 old.shutdown(socket.SHUT_RDWR)
             except OSError:
                 pass  # Its client left, and the thread closed it.
+        if not reply.wait(20):
+            raise TimeoutError("Waiting to release the lease reply")
         passed.accept_end(channel, connection)
         continue
     if role == "window":
@@ -111,6 +119,29 @@ class StarterTests(unittest.TestCase):
             other.sendall(b"hello\n")
             self.assertTrue(other.recv(100))
         self.assertIn("('guest', 'window', 3)", self.ask("window-3-vsock.sock"))
+
+    def test_leaving_before_the_lease_reply_keeps_the_engine_running(self):
+        self.start("--window", "3")
+        self.assertIn("manager", self.ask("control.sock"))
+        with socket.socket(socket.AF_UNIX) as manager, socket.socket(socket.AF_UNIX) as old:
+            for client, name in ((manager, "control.sock"), (old, "window-3-control.sock")):
+                client.settimeout(20)
+                client.connect(str(self.runtime / name))
+            with manager.makefile() as replies, old.makefile() as window:
+                manager.sendall(b"hold\n")
+                self.assertIn("hold", replies.readline())
+                old.sendall(b"hello\n")
+                self.assertIn("window", window.readline())
+                with socket.socket(socket.AF_UNIX) as end:
+                    end.settimeout(20)
+                    end.connect(str(self.runtime / "window-3-end.sock"))
+                    self.assertEqual(window.readline(), "")
+                # Only let the engine reply after the client has gone.
+                manager.sendall(b"resume\n")
+                self.assertIn("resume", replies.readline())
+            self.assertIn("window", self.ask("window-3-vsock.sock"))
+            self.assertEqual(self.ask("window-3-end.sock", ""), "accepted")
+            self.assertIn("manager", self.ask("control.sock"))
 
     def test_a_signal_closes_the_channel_and_waits_for_the_engine(self):
         for number in (signal.SIGTERM, signal.SIGINT):

@@ -91,14 +91,22 @@ takes the display lock. Without `--runtime`, it looks for a single engine
 with a control socket in a private folder. An app-managed release engine
 has no such socket.
 
-Three checks of the window route need a running guest that lists `window-port`:
+For the three window checks, use a guest that lists `window-port`.
+Start the engine through the starter with `--window 3`. This opens the
+sockets only. With Android unlocked and port 3 free, send
+`display 3 720 1280 60` on the manager's `control.sock`. Check that
+`displays` on the manager's `vsock.sock` shows the new panel. On each guest
+connection, wait for the reply to `CONNECT 5701` before sending the request.
 
-1. Send `CONNECT 5701` on `window-3-vsock.sock` and then `install`. The guest
+1. Send `install` on `window-3-vsock.sock`. The guest
    answers `unknown operation`, because it is on port 5702.
 2. Connect again and send `displays`. A refused request doesn't affect the next
    connection.
 3. Start `displays.watch` on `window-3-vsock.sock` and `subscribe 3` on
-   `window-3-control.sock`. Connect to `window-3-end.sock`. Both streams close.
+   `window-3-control.sock`. Connect to `window-3-end.sock`. Expect `accepted`
+   and both streams to close. The manager connection stays open even if the
+   client leaves before reading that reply. Remove the panel with
+   `display 3 off` on the manager's `control.sock`.
 
 ### Accessibility stream and field samples
 
