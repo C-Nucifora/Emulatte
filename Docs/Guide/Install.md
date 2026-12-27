@@ -19,9 +19,11 @@ If you already have the files, open **Installer** and click **Choose Files…**,
 
 1. Check the package name, version and **Requested permissions**. Android checks the app signature during installation. The signature doesn't cover extra game data. Only install an XAPK if you trust the source of those files.
 2. Start or resume Android if prompted. Click **Install…**.
-3. In **Android System**, unlock Android if necessary. Android may ask whether to allow Emulatte Guest Service to install apps. Choose the one-time option if offered, then confirm the app itself.
+3. In **Android System**, unlock Android if necessary. Android may ask whether to allow Emulatte Guest Service to install apps. One-time approval covers this installation. If **Game data** lists files to copy, see below. Confirm the app itself.
 4. Wait for any game data to finish copying. When you see **Installed**, click **Show Applications** if offered. Double-click the app to open it.
 
 If the question disappears behind another window, click **Show Android System**. Right-click inside that window to go back if another Android app covers the question.
+
+Copying extra game files requires ongoing permission for Emulatte Guest Service under **Install unknown apps**. Android still asks you to confirm each installation. If you prefer one-time approval, choose a package that doesn't need extra files. If copying stops, follow the [game data instructions](InstallProblems.md).
 
 [Fix an installation problem](InstallProblems.md) · [Use app windows](Windows.md) · [User guide](README.md)
