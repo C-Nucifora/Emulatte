@@ -1,4 +1,7 @@
+// The standalone window driver builds the launcher files without the engine or quit handling.
+#if canImport(EngineClient)
 import Dispatch
+import EngineClient
 import Synchronization
 
 /// Tries leftover launchers again, one attempt at a time.
@@ -58,18 +61,31 @@ public final class LauncherCleanup {
   /// busy machine can use up any time before the work has even begun.
   struct Deadline {
     let isOver: @Sendable () -> Bool
-    let wait: @Sendable () async throws -> Void
+    /// Calls its argument once the time is up, and returns what calls that off.
+    let whenOver: @Sendable (@escaping @Sendable () -> Void) -> @Sendable () -> Void
 
     init(isOver: @escaping @Sendable () -> Bool, wait: @escaping @Sendable () async throws -> Void) {
       self.isOver = isOver
-      self.wait = wait
+      whenOver = { act in
+        let task = Task {
+          do {
+            try await wait()
+            try Task.checkCancellation()
+          } catch { return }
+          act()
+        }
+        return { task.cancel() }
+      }
     }
 
-    /// Time asleep doesn't count.
+    /// Time asleep doesn't count. A queue counts it, so that quit doesn't wait for Swift's threads.
     init(after limit: Duration) {
       let end = SuspendingClock.now + limit
       isOver = { end <= SuspendingClock.now }
-      wait = { try await Task.sleep(until: end, clock: .suspending) }
+      whenOver = { act in
+        let timer = QueueDeadline(after: end - SuspendingClock.now, act)
+        return { timer.cancel() }
+      }
     }
   }
 
@@ -104,20 +120,14 @@ public final class LauncherCleanup {
 
   private func waitForEnd(until deadline: Deadline?) async {
     guard let attempt = current else { return }
-    let (ended, end) = AsyncStream.makeStream(of: Void.self)
-    waiting.append { end.finish() }
-    let timer = deadline.map { deadline in
-      Task {
-        do {
-          try await deadline.wait()
-          try Task.checkCancellation()
-        } catch { return }
-        attempt.invalidate()
-        end.finish()
-      }
+    let end = FirstAnswer<Void>()
+    waiting.append { end.give(.success(())) }
+    let callOff = deadline?.whenOver {
+      attempt.invalidate()
+      end.give(.success(()))
     }
-    for await _ in ended {}
-    timer?.cancel()
+    await end.value(cancelled: ())
+    callOff?()
   }
 
   private func start(_ snapshot: LauncherLedger, _ work: Work) {
@@ -166,25 +176,21 @@ public final class LauncherOwnershipScan {
     guard stop == nil, !deadline.isOver() else { return false }
     let stopped = Mutex(false)
     let wanted: @Sendable () -> Bool = { !stopped.withLock { $0 } && !deadline.isOver() }
-    let (answers, answer) = AsyncStream.makeStream(of: Bool.self)
+    let answer = FirstAnswer<Bool>()
     stop = {
       stopped.withLock { $0 = true }
-      answer.finish()
+      answer.give(.success(false))
     }
-    let timer = Task {
-      do { try await deadline.wait() } catch { return }
-      answer.finish()
-    }
+    let callOff = deadline.whenOver { answer.give(.success(false)) }
     defer {
-      timer.cancel()
+      callOff()
       abandon()
       stop = nil
     }
     DispatchQueue.global(qos: .userInitiated).async {
-      if wanted() { answer.yield(scan(wanted)) }
-      answer.finish()
+      answer.give(.success(wanted() && scan(wanted)))
     }
-    for await absent in answers { return absent && wanted() }
-    return false
+    return await answer.value(cancelled: false) && wanted()
   }
 }
+#endif

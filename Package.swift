@@ -24,7 +24,7 @@ let package = Package(
       name: "AccessibilityBridge", dependencies: ["PlayerCore", "PlayerInput"],
       path: "Runtime/Accessibility", exclude: ["README.md"]),
     .target(name: "PlayerWindows", dependencies: ["RecordIO"], path: "Runtime/Windows"),
-    .target(name: "AppLaunchers", dependencies: ["FileLocks"], path: "Runtime/Launchers"),
+    .target(name: "AppLaunchers", dependencies: ["EngineClient", "FileLocks"], path: "Runtime/Launchers"),
     .target(name: "Lifecycle", path: "Runtime/Lifecycle"),
     .target(
       name: "ConnectionBroker", path: "Runtime/Connections", linkerSettings: [.linkedLibrary("bsm")]),
@@ -38,6 +38,9 @@ let package = Package(
         "RecordIO", "PlayerCore", "APKInspector", "EngineClient", "FrameDisplay", "PlayerInput", "AppLaunchers",
         "PlayerWindows", "Lifecycle", "GameControls", "AccessibilityBridge", "WindowCapture",
       ], path: "macOS/Player"),
+    .executableTarget(
+      name: "DeadlineProbe", dependencies: ["AppLaunchers", "EngineClient", "TestSupport"],
+      path: "Tests/DeadlineProbe"),
     .executableTarget(
       name: "SurfaceProbe",
       dependencies: [
@@ -89,7 +92,7 @@ let package = Package(
   package.products = []
   package.targets.removeAll { target in
     switch target.name {
-    case "TestSupport", "RecordIO", "Lifecycle", "LifecycleTests", "PlayerWindows", "WindowTests",
+    case "TestSupport", "DeadlineProbe", "RecordIO", "Lifecycle", "LifecycleTests", "PlayerWindows", "WindowTests",
       "GameControlsTests", "EngineClient", "PlayerInputTests", "LauncherTests":
       break
     case "APKInspector":
@@ -124,7 +127,7 @@ let package = Package(
     case "EngineClientTests":
       target.exclude = ["SurfacePeerTests.swift"]
     case "AppLaunchers":
-      target.dependencies = []
+      target.dependencies = ["EngineClient"]
       target.exclude = [
         "AppLauncher.swift", "LauncherBundle.swift", "LauncherIcon.swift", "LauncherTools.swift",
         "MacAppNames.swift",
