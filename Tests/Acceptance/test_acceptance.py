@@ -28,12 +28,13 @@ class AcceptanceTests(unittest.TestCase):
         self.addCleanup(self.sim.__exit__)
         self.output = self.runtime / "report"
 
+    def arguments(self, *options):
+        return ["--output", str(self.output), "--seconds", "0.15", "--size", "96x80",
+                "--resize", "80x96", "--timeout", "1", "--startup-timeout", "1", *options]
+
     def invoke(self, *options):
-        return subprocess.run(
-            [sys.executable, "-B", str(SCRIPT), "--output", str(self.output),
-             "--seconds", "0.15", "--size", "96x80",
-             "--resize", "80x96", "--timeout", "1", "--startup-timeout", "1", *options],
-            text=True, capture_output=True, timeout=15)
+        return subprocess.run([sys.executable, "-B", str(SCRIPT), *self.arguments(*options)],
+                              text=True, capture_output=True, timeout=15)
 
     def run_cli(self, *options, expected=0):
         result = self.invoke("--runtime", str(self.runtime), *options)
@@ -94,10 +95,17 @@ class AcceptanceTests(unittest.TestCase):
 
     def test_all_and_measurements(self):
         self.need_ring()
-        report = self.run_cli("--all", "--allow-accessibility", "--port", "3",
-                              "--hz", "75", "--tap", "0", "1",
-                              "--activity", "local.emulatte.lime/local.emulatte.lime.DisplayActivity",
-                              "--text", "A")
+        # In this process, so that the launch timings come from stepped frames. On a live
+        # clock a late reader can lose the transition frame.
+        output = io.StringIO()
+        frames = LaunchFrames(self.sim, keep_painting=True)
+        with redirect_stdout(output), patch("launch.observe", frames.observe):
+            status = main(self.arguments(
+                "--runtime", str(self.runtime), "--all", "--allow-accessibility", "--port", "3",
+                "--hz", "75", "--tap", "0", "1", "--activity",
+                "local.emulatte.lime/local.emulatte.lime.DisplayActivity", "--text", "A"))
+        self.assertEqual(status, 0, output.getvalue())
+        report = json.loads((self.output / "report.json").read_text())
         cases = report["checks"]
         self.assertEqual(set(cases), set(CHECKS) | {"cleanup"})
         self.assertEqual({name for name, row in cases.items()

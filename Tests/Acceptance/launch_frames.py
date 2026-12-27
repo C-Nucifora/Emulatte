@@ -7,12 +7,19 @@ from launch import observe
 
 
 class LaunchFrames:
-    def __init__(self, sim):
+    """With `keep_painting`, only a launched display waits, and only until its
+    launch has been observed. The other checks of a whole run need live frames."""
+
+    def __init__(self, sim, *, keep_painting=False):
         self.sim = sim
-        # Pause periodic repainting before attach. Commands still publish
+        self.keep_painting = keep_painting
+        # Stop periodic repainting before the launch. Commands still publish
         # synchronously, so the reader cannot lose a slot to a busy host.
         with sim.lock:
-            sim.paused = time.monotonic()
+            if keep_painting:
+                sim.hold_launches = True
+            else:
+                sim.paused = time.monotonic()
 
     def observe(self, engine, start, before, row, seconds, *, size=None, final_window=None):
         screen = self.sim.screens[engine.port]
@@ -40,6 +47,8 @@ class LaunchFrames:
                     attached = engine.port in self.sim.screens
                     if attached:
                         self.sim.paint(screen)
+                        if self.keep_painting:
+                            screen.next_frame = None
                 if not attached:
                     # An observation callback unplugged this port. Consume
                     # any replacement layout before the removal.
@@ -58,5 +67,12 @@ class LaunchFrames:
                 raise TimeoutError("End of launch sample")
             return item
 
-        with patch.object(engine, "event", event):
-            return observe(engine, start, before, row, seconds, size=size, final_window=final_window)
+        try:
+            with patch.object(engine, "event", event):
+                return observe(engine, start, before, row, seconds,
+                               size=size, final_window=final_window)
+        finally:
+            if self.keep_painting:
+                with self.sim.lock:
+                    screen.next_frame = time.monotonic()
+                    self.sim.changed.set()

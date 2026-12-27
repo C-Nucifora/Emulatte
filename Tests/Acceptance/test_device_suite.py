@@ -141,8 +141,10 @@ class DeviceTests(unittest.TestCase):
         self.start()
         apk = self.root / "test.apk"
         apk.write_bytes(b"test")
-        rows = self.run_suite("--interactive", "--apk", str(apk), "--install-package",
-                              "org.example.app", "--shutdown", "locked")
+        frames = LaunchFrames(self.sim, keep_painting=True)
+        with patch("launch.observe", frames.observe):
+            rows = self.run_suite("--interactive", "--apk", str(apk), "--install-package",
+                                  "org.example.app", "--shutdown", "locked")
         readme = (Path(__file__).resolve().parents[2] / "Android/GuestService/README.md").read_text()
         table = readme.split("| `op` | Request fields |")[1].split("\n\n")[0]
         documented = set(re.findall(r"^\| `([\w.]+)`", table, re.M))

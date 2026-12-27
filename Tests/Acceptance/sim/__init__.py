@@ -288,6 +288,7 @@ class Simulator(Android):
         self.screens = {}
         self.generation = 0
         self.paused = None
+        self.hold_launches = False
         self.locked = False
         self.commands = []
         self.clipboard = None
@@ -482,6 +483,9 @@ class Simulator(Android):
                 screen.pattern = behaviour != "blank"
                 screen.transition = screen.pattern
                 self.paint(screen)
+                if self.hold_launches:
+                    # The test paints the next frame itself, once this one has been read.
+                    screen.next_frame = None
                 self.changed.set()
                 return {}
             raise ValueError("Unknown activity or display")
