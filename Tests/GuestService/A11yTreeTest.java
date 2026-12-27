@@ -1,6 +1,8 @@
 package org.local.emulatte.guest;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.function.Consumer;
 
@@ -560,7 +562,7 @@ final class A11yTreeTest {
             }
             check(build(many).truncated());
             equal(A11yTree.MAX_NODES, build(many).nodes().size());
-            many = java.util.Arrays.copyOf(many, many.length - 1);
+            many = Arrays.copyOf(many, many.length - 1);
             check(!build(many).truncated());
 
             A11yNode top = text(1, "x");
@@ -572,7 +574,7 @@ final class A11yTreeTest {
             }
             equal(A11yTree.MAX_DEPTH, build(top).nodes().size());
             check(!build(top).truncated());
-            last.children.add(text(99, "x"));
+            last.children.add(text(999, "x"));
             equal(A11yTree.MAX_DEPTH, build(top).nodes().size());
             check(build(top).truncated());
 
@@ -584,13 +586,125 @@ final class A11yTreeTest {
             equal(1 + A11yTree.MAX_TEXT_BYTES / A11yTree.MAX_STRING_BYTES,
                     build(wordy).nodes().size());
         });
+        test("limit: the last node spends only the text left for the snapshot", () -> {
+            // Leave 100 bytes for a node that has far more in every field.
+            A11yNode[] nodes = new A11yNode[A11yTree.MAX_TEXT_BYTES / A11yTree.MAX_STRING_BYTES + 2];
+            int last = nodes.length - 2;
+            for (int i = 0; i < last; i++) {
+                nodes[i] = text(i + 1, "x".repeat(A11yTree.MAX_STRING_BYTES - (i == 0 ? 100 : 0)));
+            }
+            nodes[last + 1] = text(last + 2, "Little room");
+            String emoji = "😀".repeat(100);
+            for (String start : List.of("", "a", "é", "語")) {
+                A11yNode node = nodes[last] = text(last + 1, start + emoji);
+                node.hint = node.state = node.tooltip = node.containerTitle = "é".repeat(100);
+                node.customActions.add(new A11yNode.CustomAction(0x7f000001, "Archive"));
+                node.addLink(0, start.length() + 2, () -> true);
+                A11yTree.Snapshot tree = build(nodes);
+                A11yTree.Item item = tree.nodes().get(last + 1);
+                check(tree.truncated() && item.truncated && item.node == node);
+                int room = 100 - start.getBytes(StandardCharsets.UTF_8).length;
+                equal(start + emoji.substring(0, room / 4 * 2), item.value);
+                check(sent(tree) <= A11yTree.MAX_TEXT_BYTES);
+                check(sent(tree) > A11yTree.MAX_TEXT_BYTES - 4);
+                check(item.customActions.isEmpty() && node.offeredLinks == 0);
+            }
+        });
+        test("limit: an action needs room for itself and some of its label", () -> {
+            A11yNode[] nodes = new A11yNode[A11yTree.MAX_TEXT_BYTES / A11yTree.MAX_STRING_BYTES + 1];
+            int last = nodes.length - 1;
+            for (int i = 0; i < last; i++) {
+                nodes[i] = text(i + 1, "x".repeat(A11yTree.MAX_STRING_BYTES - (i == 0 ? 102 : 0)));
+            }
+            // Each action costs 40 bytes besides its label.
+            for (int left : new int[] {3, 4, 8, 49}) {
+                A11yNode node = nodes[last] = text(last + 1, "x".repeat(102 - 40 - left));
+                node.addLink(0, 1, () -> true);
+                node.customActions.add(new A11yNode.CustomAction(0x7f000001, "😀😀"));
+                A11yTree.Snapshot tree = build(nodes);
+                A11yTree.Item item = tree.nodes().get(last + 1);
+                equal(switch (left) {
+                    case 3 -> "";
+                    case 4 -> "😀";
+                    case 8 -> "😀😀";
+                    default -> "😀😀x";
+                }, String.join("", item.customActions.stream().map(A11yNode.CustomAction::label).toList()));
+                equal(left == 49 ? 1 : 0, node.offeredLinks);
+                equal(left < 49, item.truncated);
+                check(sent(tree) <= A11yTree.MAX_TEXT_BYTES);
+            }
+        });
+        test("limit: a reply that is too large loses whole nodes from the end", () -> {
+            A11yNode grid = table(1);
+            A11yNode row = cell(2, 0, 0, "rowHeader", "März 😀 語");
+            A11yNode field = cell(3, 0, 1, "cell", "\u0001\"\\");
+            A11yNode label = cell(4, 0, 2, "cell", "Größe");
+            A11yNode column = cell(5, 1, 1, "columnHeader", "合計");
+            column.columnSpan = 1;
+            label.focused = true;
+            field.labeledBy = label.key;
+            grid.children.addAll(List.of(row, field, label, column));
+            A11yNode back = new A11yNode(new A11yNode.Key(2, A11yNode.WINDOW), null);
+            A11yNode front = window(grid);
+            front.focused = true;
+            int previous = 0;
+            for (int limit = whole(front, back); limit > 0; limit--) {
+                A11yTree.Snapshot tree = A11yTree.build(List.of(front, back), new A11yIds(), false);
+                int all = tree.nodes().size();
+                A11yJson.Encoded encoded = A11yJson.encode(tree, limit);
+                A11yTree.Snapshot kept = encoded.snapshot();
+                List<Integer> ids = idsOf(kept);
+                if (!ids.isEmpty()) {
+                    check(Wire.frame(A11yJson.snapshot(Long.MAX_VALUE, encoded.body())).length
+                            <= Integer.BYTES + limit);
+                }
+                equal(ids.size() < all, kept.truncated());
+                equal(kept.truncated(), encoded.body().contains("\"truncated\":true"));
+                check(previous == 0 || ids.size() == previous || ids.size() == previous - 1);
+                previous = ids.size();
+                // Nothing names a node that was left out.
+                check(kept.focus() == null || ids.contains(kept.focus()));
+                equal(ids.contains(5), kept.focus() != null);
+                for (A11yTree.Item item : kept.roots()) {
+                    check(ids.contains(item.id));
+                }
+                for (A11yTree.Item item : kept.nodes()) {
+                    check(item.children.stream().allMatch(child -> ids.contains(child.id)));
+                    for (int id : new int[] {item.labeledBy, item.rowHeader, item.columnHeader}) {
+                        check(id == A11yNode.UNKNOWN || ids.contains(id));
+                    }
+                }
+            }
+            equal(0, previous);
+        });
+        test("limit: the largest text and actions fit the Mac's frame", () -> {
+            // JSON turns each control character into six bytes.
+            A11yNode[] nodes = new A11yNode[A11yTree.MAX_NODES - 1];
+            for (int i = 0; i < nodes.length; i++) {
+                A11yNode node = nodes[i] = text(i + 1, "\u0001".repeat(i % 2 == 0 ? 60 : 120));
+                fill(node);
+            }
+            A11yTree.Snapshot tree = build(nodes);
+            equal(A11yTree.MAX_NODES, tree.nodes().size());
+            A11yJson.Encoded encoded = A11yJson.encode(tree, GuestLimits.REPLY_BYTES);
+            check(encoded.snapshot() == tree);
+            java.io.ByteArrayOutputStream wire = new java.io.ByteArrayOutputStream();
+            encoded.data().write(wire, 91);
+            check(Arrays.equals(wire.toByteArray(), Wire.frame(A11yJson.snapshot(91, encoded.body()))));
+        });
+        test("limit: stop at the size measured on Android", () -> {
+            equal(2_500, A11yTree.MAX_NODES);
+            equal(101, A11yTree.MAX_DEPTH);
+            equal(16_384, A11yTree.MAX_STRING_BYTES);
+            equal(1_048_576, A11yTree.MAX_TEXT_BYTES);
+        });
         test("limit: a long string ends on a whole character", () -> {
             // Four bytes each, after one byte that puts the limit inside a character.
-            String value = "a" + "😀".repeat(1024);
+            String value = "a" + "😀".repeat(4096);
             A11yTree.Snapshot tree = build(text(1, value));
-            equal(1 + 2 * 1023, tree.nodes().get(1).value.length());
+            equal(1 + 2 * 4095, tree.nodes().get(1).value.length());
             check(tree.truncated());
-            check(!build(text(1, "😀".repeat(1024))).truncated());
+            check(!build(text(1, "😀".repeat(4096))).truncated());
         });
 
         test("limit: only the node with shortened text reports truncation", () -> {
@@ -682,7 +796,7 @@ final class A11yTreeTest {
                         if (now >= 500) {
                             check(body.contains("email") && !ids.isSecret(ordinary));
                         }
-                        schedule.finished(now);
+                        schedule.finished(now, 0);
                     }
                     A11yEditor.current().finish();
                 }
@@ -836,7 +950,7 @@ final class A11yTreeTest {
                     equal((accepted + 1) * 1100, now);
                     accepted++;
                 }
-                schedule.finished(now);
+                schedule.finished(now, 0);
             }
             equal(4, accepted);
             A11yEditor.current().finish();
@@ -916,7 +1030,7 @@ final class A11yTreeTest {
                 read.build(List.of(root), ids, false);
                 check(read.accept(schedule, work, ids, now));
                 equal(now >= 500, ids.isSecret(view(1)));
-                schedule.finished(now);
+                schedule.finished(now, 0);
             }
             A11yEditor.current().finish();
             check(!A11yJson.body(A11yTree.build(
@@ -1092,6 +1206,40 @@ final class A11yTreeTest {
             secret.password = false;
             equal(null, build(field, secret).nodes().get(1).label);
         });
+        test("links: compare the whole paragraph without keeping it", () -> {
+            String tail = "x".repeat(200_000);
+            A11yNode node = text(1, "Terms" + tail);
+            node.addLink(0, 5, () -> true);
+            equal(16_384, only(node).value.length());
+            A11yActions.Target shown = A11yActions.Target.from(node, 1);
+            equal(32, shown.paragraph().length);
+            equal(shown, A11yActions.Target.from(node, 1));
+            check(A11yActions.clickLink(shown, node, 1));
+            node.text += "y";
+            check(!A11yActions.clickLink(shown, node, 1));
+            node.text = "Terms" + tail + (char) 0xd800;
+            A11yActions.Target isolated = A11yActions.Target.from(node, 1);
+            node.text = "Terms" + tail + (char) 0xd801;
+            check(!A11yActions.clickLink(isolated, node, 1));
+            node.text = "Terms" + tail;
+            node.links.clear();
+            node.addLink(1, 5, () -> true);
+            check(!shown.equals(A11yActions.Target.from(node, 1)));
+            check(!A11yActions.clickLink(shown, node, 1));
+        });
+        test("links: the same words cannot activate a replacement span or URL", () -> {
+            A11yNode node = text(1, "Read Terms");
+            node.addLink(5, 10, 7, "one", () -> true);
+            only(node);
+            A11yActions.Target target = A11yActions.Target.from(node, 1);
+            check(A11yActions.clickLink(target, node, 1));
+            node.links.clear();
+            node.addLink(5, 10, 8, "one", () -> { throw new AssertionError(); });
+            check(!A11yActions.clickLink(target, node, 1));
+            node.links.clear();
+            node.addLink(5, 10, 7, "two", () -> { throw new AssertionError(); });
+            check(!A11yActions.clickLink(target, node, 1));
+        });
         test("links: two actions keep the paragraph and the app's own action", () -> {
             A11yNode node = text(1, "Read one or two");
             List<String> clicked = new ArrayList<>();
@@ -1113,24 +1261,26 @@ final class A11yTreeTest {
                 return false;
             });
             current.addLink(12, 15, () -> clicked.add("second"));
-            check(A11yActions.clickLink(node, current, 2));
-            check(!A11yActions.clickLink(node, current, 1));
+            A11yActions.Target target = A11yActions.Target.from(node, 1);
+            node.links.clear(); // The target must not need the original callbacks.
+            check(A11yActions.clickLink(target, current, 2));
+            check(!A11yActions.clickLink(target, current, 1));
             current.visible = false;
-            check(!A11yActions.clickLink(node, current, 1));
+            check(!A11yActions.clickLink(target, current, 1));
             current.visible = true;
-            check(!A11yActions.clickLink(node, current, 3));
-            check(!A11yActions.clickLink(node, current, 0x100000001L));
+            check(!A11yActions.clickLink(target, current, 3));
+            check(!A11yActions.clickLink(target, current, 0x100000001L));
             current.password = true;
-            check(!A11yActions.clickLink(node, current, 1));
+            check(!A11yActions.clickLink(target, current, 1));
             current.password = false;
             current.text = "Read xxx or two";
-            check(!A11yActions.clickLink(node, current, 1));
+            check(!A11yActions.clickLink(target, current, 1));
             current.text = node.text;
             current.links.remove(0);
-            check(!A11yActions.clickLink(node, current, 1));
+            check(!A11yActions.clickLink(target, current, 1));
             node.password = true;
             check(only(node).customActions.isEmpty());
-            check(!A11yActions.clickLink(node, current, 1));
+            check(!A11yActions.clickLink(A11yActions.Target.from(node, 1), current, 1));
             equal(List.of("second", "first"), clicked);
         });
         test("metadata: preserve the label relation even when the field has a name", () -> {
@@ -1164,15 +1314,26 @@ final class A11yTreeTest {
             }
         });
         test("metadata: omit ranges outside the transmitted UTF-16 value but keep actions", () -> {
-            A11yNode node = text(1, "😀 " + "x".repeat(4095));
-            node.addLink(4096, 4098, () -> true);
+            A11yNode node = text(1, "😀 " + "x".repeat(16383));
+            node.addLink(16384, 16386, () -> true);
             node.addLink(3, 5, () -> true);
-            node.addLink(4094, 4096, () -> true);
+            node.addLink(16382, 16384, () -> true);
             String body = A11yJson.body(build(node));
             check(body.contains("\"links\":[{\"start\":3,\"end\":5,\"action\":2}]"));
             equal(3, node.offeredLinks);
             node.editable = node.showingHint = true;
             check(!A11yJson.body(build(node)).contains("\"links\""));
+        });
+        test("links: a link near the start of a long text is sent with its range", () -> {
+            String start = "Read the Terms first. ";
+            for (int length : new int[] {9_000, A11yTree.MAX_STRING_BYTES, 20_000}) {
+                A11yNode node = text(1, start + "x".repeat(length - start.length()));
+                node.addLink(9, 14, () -> true);
+                String body = A11yJson.body(build(node));
+                check(body.contains("\"links\":[{\"start\":9,\"end\":14,\"action\":1}]"));
+                check(body.contains("{\"id\":1,\"label\":\"Terms\"}"));
+                equal(length > A11yTree.MAX_STRING_BYTES, body.contains("\"truncated\":true"));
+            }
         });
         test("links: omit either split surrogate boundary without changing action IDs", () -> {
             A11yNode node = text(1, "a😀b");
@@ -1183,7 +1344,7 @@ final class A11yTreeTest {
             check(A11yJson.body(tree).contains("\"links\":[{\"start\":1,\"end\":3,\"action\":3}]"));
             equal(3, tree.nodes().get(1).customActions.size());
             for (int id = 1; id <= 3; id++) {
-                check(A11yActions.clickLink(node, node, id));
+                check(A11yActions.clickLink(A11yActions.Target.from(node, 1), node, id));
             }
         });
         test("metadata: limit Compose descriptions and errors and mask every new field", () -> {
@@ -1195,10 +1356,10 @@ final class A11yTreeTest {
             node.compose = false;
             check(!A11yJson.body(build(node)).contains("roleDescription"));
             node.compose = true;
-            node.error = node.roleDescription = "😀".repeat(1025);
+            node.error = node.roleDescription = "😀".repeat(4097);
             body = A11yJson.body(build(node));
-            check(body.contains("\"error\":\"" + "😀".repeat(1024) + "\""));
-            check(body.contains("\"roleDescription\":\"" + "😀".repeat(1024) + "\""));
+            check(body.contains("\"error\":\"" + "😀".repeat(4096) + "\""));
+            check(body.contains("\"roleDescription\":\"" + "😀".repeat(4096) + "\""));
             check(body.contains("\"truncated\":true"));
             node.error = node.roleDescription = node.text;
             node.addLink(0, 2, () -> true);
@@ -1277,16 +1438,53 @@ final class A11yTreeTest {
             equal(0f, A11yActions.step(0, 100, 2, true, false));
         });
         test("actions: refreshed text has to fit in a snapshot", () -> {
+            A11yNode field = text(1, "short");
+            A11yNode secret = text(2, "short");
+            secret.password = true;
             String full = "é".repeat(A11yTree.MAX_STRING_BYTES / 2);
-            check(A11yActions.canWrite("new", false, full));
-            check(!A11yActions.canWrite("new", false, full + "x"));
-            check(!A11yActions.canWrite("new", true, "x".repeat(4097)));
-            check(A11yActions.canWrite("new", false, null));
+            check(A11yActions.canWrite("new", A11yActions.Target.from(field, 1), full));
+            check(!A11yActions.canWrite("new", A11yActions.Target.from(field, 1), full + "x"));
+            check(!A11yActions.canWrite("new", A11yActions.Target.from(secret, 1), "x".repeat(A11yTree.MAX_STRING_BYTES + 1)));
+            check(A11yActions.canWrite("new", A11yActions.Target.from(field, 1), null));
+        });
+        test("actions: text that was sent only in part cannot be replaced", () -> {
+            A11yNode[] nodes = new A11yNode[A11yTree.MAX_TEXT_BYTES / A11yTree.MAX_STRING_BYTES + 1];
+            int last = nodes.length - 1;
+            for (int i = 0; i < last; i++) {
+                nodes[i] = text(i + 1, "x".repeat(A11yTree.MAX_STRING_BYTES - (i == 0 ? 6 : 0)));
+            }
+            for (boolean password : new boolean[] {false, true}) {
+                // The refreshed text is short, so only the snapshot can tell. Bullets take three
+                // bytes each.
+                for (String text : List.of(password ? "ab" : "abcdef", password ? "abc" : "abcdefg")) {
+                    A11yNode field = nodes[last] = text(last + 1, text);
+                    field.editable = true;
+                    field.password = password;
+                    A11yTree.Snapshot tree = build(nodes);
+                    boolean whole = text.length() == (password ? 2 : 6);
+                    equal(password ? 2 : 6, tree.nodes().get(last + 1).value.length());
+                    equal(!whole, tree.nodes().get(last + 1).truncated);
+                    equal(whole, A11yActions.canWrite("new", A11yActions.Target.from(field, 1), field.text));
+                }
+            }
+            // A description takes the space first, so the field looks empty.
+            A11yNode field = nodes[last] = text(last + 1, "draft");
+            field.editable = true;
+            field.description = "Notes!";
+            equal(null, build(nodes).nodes().get(last + 1).value);
+            check(!A11yActions.canWrite("new", A11yActions.Target.from(field, 1), field.text));
+            // Leaving out something else does not stop an edit.
+            field.description = null;
+            field.hint = "Type here";
+            check(build(nodes).nodes().get(last + 1).truncated);
+            check(A11yActions.canWrite("new", A11yActions.Target.from(field, 1), field.text));
         });
         test("actions: bullets never go back into a password field", () -> {
-            check(!A11yActions.canWrite(BULLETS + "x", true, null));
-            check(A11yActions.canWrite("hunter2", true, BULLETS));
-            check(A11yActions.canWrite(BULLETS, false, "text"));
+            A11yNode field = text(1, "text");
+            check(A11yActions.canWrite(BULLETS, A11yActions.Target.from(field, 1), "text"));
+            field.password = true;
+            check(!A11yActions.canWrite(BULLETS + "x", A11yActions.Target.from(field, 1), null));
+            check(A11yActions.canWrite("hunter2", A11yActions.Target.from(field, 1), BULLETS));
         });
         test("actions: only labelled actions from apps are custom", () -> {
             check(A11yActions.isCustom(0x7f0a0001, "Archive"));
@@ -1411,8 +1609,44 @@ final class A11yTreeTest {
         return window;
     }
 
+    /** Gives a node every field and two custom actions, at their longest. */
+    static void fill(A11yNode node) {
+        node.editable = node.clickable = node.checkable = node.item = true;
+        node.left = node.top = node.right = node.bottom = Integer.MIN_VALUE;
+        node.row = node.column = node.rowSpan = node.columnSpan = Integer.MAX_VALUE;
+        node.range = new A11yNode.Range(-Float.MAX_VALUE, Float.MAX_VALUE, Float.MIN_VALUE);
+        node.actions.addAll(List.of("click", "longClick", "focus", "a11yFocus", "scrollForward",
+                "scrollBackward", "scrollUp", "scrollDown", "scrollLeft", "scrollRight", "setText",
+                "setSelection", "expand", "collapse", "dismiss"));
+        for (int i = 0; i < 2; i++) {
+            node.customActions.add(new A11yNode.CustomAction(Integer.MIN_VALUE, "\u0001"));
+        }
+    }
+
     static A11yTree.Snapshot build(A11yNode... views) {
         return A11yTree.build(List.of(window(views)), new A11yIds(), false);
+    }
+
+    /** The largest reply that these windows can need. */
+    private static int whole(A11yNode... windows) {
+        String body = A11yJson.body(A11yTree.build(List.of(windows), new A11yIds(), false));
+        return Wire.frame(A11yJson.snapshot(Long.MAX_VALUE, body)).length + 10;
+    }
+
+    /** The text of a snapshot as its budget counts it. */
+    private static int sent(A11yTree.Snapshot tree) {
+        int bytes = 0;
+        for (A11yTree.Item item : tree.nodes()) {
+            for (String text : Arrays.asList(item.label, item.value, item.hint, item.state,
+                    item.help, item.error, item.roleDescription, item.paneTitle,
+                    item.containerTitle)) {
+                bytes += text == null ? 0 : text.getBytes(StandardCharsets.UTF_8).length;
+            }
+            for (A11yNode.CustomAction action : item.customActions) {
+                bytes += 40 + action.label().getBytes(StandardCharsets.UTF_8).length;
+            }
+        }
+        return bytes;
     }
 
     private static A11yNode table(long id) {

@@ -243,6 +243,7 @@ final class A11ySession {
                 throw unavailable();
             }
             save(context, sConsent.begin(revision));
+            A11yIds.beginSession();
             sState = State.ON;
         }
     }

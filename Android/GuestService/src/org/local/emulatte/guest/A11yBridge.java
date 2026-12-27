@@ -31,19 +31,18 @@ public final class A11yBridge extends AccessibilityService {
 
     private static final String TAG = "EmulatteGuestService";
     private static final Object LOCK = new Object();
-    /** The connected service, or null. Guarded by {@link #LOCK}. */
-    private static A11yBridge sBridge;
+    /** Change under LOCK and the affected watches lock. Registration already holds watches. */
+    private static volatile A11yBridge sBridge;
 
     volatile A11yIds ids;
+    volatile A11yBudget.Cache cache = A11yBudget.SHARED.new Cache();
     final Set<A11yWatch> watches = new CopyOnWriteArraySet<>();
     /** By display, the nodes of the last snapshot sent, by ID. */
-    final Map<Integer, Map<Integer, A11yNode>> nodes = new ConcurrentHashMap<>();
+    final Map<Integer, Map<Integer, A11yActions.Target>> nodes = new ConcurrentHashMap<>();
 
     /** Returns null if there is no session, even if Android has yet to disconnect the service. */
     static A11yBridge current() {
-        synchronized (LOCK) {
-            return A11ySession.isOpen() ? sBridge : null;
-        }
+        return A11ySession.isOpen() ? sBridge : null;
     }
 
     static A11yBridge require(Context context, String grant) throws RequestException {
@@ -92,9 +91,16 @@ public final class A11yBridge extends AccessibilityService {
             return;
         }
         synchronized (LOCK) {
+            if (sBridge != null && sBridge != this) {
+                sBridge.retireConnection();
+            }
             // One registration epoch per connection, even if Android rebinds this object.
-            ids = A11yIds.forSession();
-            sBridge = this;
+            synchronized (watches) {
+                retireWatches();
+                cache = A11yBudget.SHARED.new Cache();
+                ids = A11yIds.forSession();
+                sBridge = this;
+            }
             LOCK.notifyAll();
         }
     }
@@ -113,14 +119,30 @@ public final class A11yBridge extends AccessibilityService {
 
     private void disconnect() {
         synchronized (LOCK) {
+            retireConnection();
+            LOCK.notifyAll();
+        }
+    }
+
+    /** Called under LOCK. A late unbind must leave a replacement bridge alone. */
+    private void retireConnection() {
+        synchronized (watches) {
             if (sBridge == this) {
                 sBridge = null;
-                LOCK.notifyAll();
             }
+            retireWatches();
         }
+    }
+
+    /** Called under watches, before another connection can publish actions. */
+    private void retireWatches() {
         nodes.clear();
         for (A11yWatch watch : watches) {
-            watch.schedule.wake();
+            watch.revoke();
+        }
+        cache.disconnect();
+        if (ids != null) {
+            ids.disconnect();
         }
     }
 
@@ -163,12 +185,12 @@ public final class A11yBridge extends AccessibilityService {
     public void onInterrupt() {}
 
     /** Returns the node behind an ID the Mac has seen on this display. */
-    A11yNode find(long display, long id) throws RequestException {
-        A11yNode node = null;
+    A11yActions.Target find(long display, long id) throws RequestException {
+        A11yActions.Target node = null;
         if (display == (int) display && id == (int) id) {
             node = nodes.getOrDefault((int) display, Map.of()).get((int) id);
         }
-        if (node == null) {
+        if (node == null || !node.current()) {
             throw stale();
         }
         return node;

@@ -12,7 +12,8 @@ public abstract class AccessibilityService extends Context {
     public final Map<Integer, List<AccessibilityWindowInfo>> windows = new java.util.HashMap<>();
     public Map<Integer, List<AccessibilityWindowInfo>> getWindowsOnAllDisplays() { return windows; }
     public int clears;
-    public void clearCache() { clears++; }
+    public Runnable onClear = () -> {};
+    public boolean clearCache() { clears++; onClear.run(); return true; }
     public void disableSelf() {}
     protected abstract void onServiceConnected();
     public abstract void onAccessibilityEvent(AccessibilityEvent event);

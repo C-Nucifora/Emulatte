@@ -1,7 +1,11 @@
 package org.local.emulatte.guest;
 
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 
 /** The protocol's action names and how sliders use them. Has no Android types. */
@@ -15,6 +19,110 @@ final class A11yActions {
     static final String SET_PROGRESS = "setProgress";
 
     private A11yActions() {}
+
+    /** Keep no framework objects, span callbacks or children between reads. */
+    record Target(A11yNode.Key key, int connection, boolean secret, boolean partial,
+            byte[] paragraph, int[] ranges, Object watch, A11yRead read) {
+        static Target from(A11yNode node, int connection) {
+            return from(node, connection, null);
+        }
+
+        static Target from(A11yNode node, int connection, Object watch) {
+            return from(node, connection, watch, null);
+        }
+
+        static Target from(A11yNode node, int connection, Object watch, A11yRead read) {
+            int[] ranges = null;
+            if (!node.isSecret() && node.offeredLinks != 0) {
+                ranges = new int[2 * node.offeredLinks];
+                for (int i = 0; i < node.offeredLinks; i++) {
+                    A11yNode.InlineLink link = node.links.get(i);
+                    ranges[2 * i] = link.start();
+                    ranges[2 * i + 1] = link.end();
+                }
+            }
+            byte[] binding = ranges != null || (!node.isSecret() && node.wholeLink != null)
+                    ? fingerprint(node, node.offeredLinks) : null;
+            return new Target(node.key, connection, node.isSecret(), node.partial,
+                    binding, ranges, watch, read);
+        }
+
+        boolean current() {
+            return read == null || read.editorCurrent();
+        }
+
+        // A repeated read of the same target can finish during refresh. Check both
+        // reads against the live editor instead of comparing their object identities.
+        @Override public boolean equals(Object other) {
+            return other instanceof Target that && watch == that.watch && key.equals(that.key)
+                    && connection == that.connection && secret == that.secret && partial == that.partial
+                    && Arrays.equals(paragraph, that.paragraph) && Arrays.equals(ranges, that.ranges);
+        }
+
+        @Override public int hashCode() {
+            return Objects.hash(key, connection, secret, partial, Arrays.hashCode(paragraph),
+                    Arrays.hashCode(ranges), watch);
+        }
+
+        int links() {
+            return ranges == null ? 0 : ranges.length / 2;
+        }
+    }
+
+    /** Bind every UTF-16 unit and offered span, including links outside the visible prefix. */
+    private static byte[] fingerprint(A11yNode node, int links) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] block = new byte[2 * Math.min(4096, node.text.length())];
+            update(digest, node.text, block);
+            if (node.wholeLink != null) {
+                update(digest, node.wholeLink, block);
+            }
+            for (int i = 0; i < links; i++) {
+                update(digest, node.links.get(i), block);
+            }
+            return digest.digest();
+        } catch (NoSuchAlgorithmException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    private static void update(MessageDigest digest, A11yNode.InlineLink link, byte[] block) {
+        update(digest, link.start());
+        update(digest, link.end());
+        update(digest, link.spanId());
+        if (link.url() == null) {
+            update(digest, -1);
+        } else {
+            update(digest, link.url(), block);
+        }
+    }
+
+    private static void update(MessageDigest digest, int value) {
+        for (int shift = 24; shift >= 0; shift -= 8) {
+            digest.update((byte) (value >>> shift));
+        }
+    }
+
+    private static void update(MessageDigest digest, String text, byte[] block) {
+        update(digest, text.length());
+        int used = 0;
+        for (int i = 0; i < text.length(); i++) {
+            char unit = text.charAt(i);
+            block[used++] = (byte) (unit >>> 8);
+            block[used++] = (byte) unit;
+            if (used == block.length) {
+                digest.update(block);
+                used = 0;
+            }
+        }
+        digest.update(block, 0, used);
+    }
+
+    static boolean sameLinks(Target shown, A11yNode current) {
+        return !current.isSecret() && current.text != null && current.links.size() >= shown.links()
+                && Arrays.equals(shown.paragraph(), fingerprint(current, shown.links()));
+    }
 
     /** The names to send, in a fixed order for equal input. */
     static List<String> names(A11yNode node, String role) {
@@ -40,16 +148,20 @@ final class A11yActions {
     }
 
     /**
-     * False for text with a bullet in it on its way into a password field. The Mac only ever saw
+     * False for a node whose text the Mac got only in part, because replacing it would lose the
+     * rest. False for text with a bullet in it on its way into a password field. The Mac only ever saw
      * bullets there, so a Mac app that edits what it read would replace the password with them.
      */
-    static boolean canWrite(String text, boolean secret, CharSequence current) {
-        // A queued edit may race an appending writer. Never replace a value we could not send.
-        if (current != null && (current.length() > A11yTree.MAX_STRING_BYTES
-                || A11yTree.prefix(current.toString()).length() != current.length())) {
+    static boolean canWrite(String text, Target shown, CharSequence current) {
+        if (shown.partial()) {
             return false;
         }
-        return !secret || text.indexOf('\u2022') < 0;
+        // A queued edit may race an appending writer. Never replace a value we could not send.
+        if (current != null && (current.length() > A11yTree.MAX_STRING_BYTES
+                || A11yTree.prefix(current.toString(), A11yTree.MAX_STRING_BYTES).length() != current.length())) {
+            return false;
+        }
+        return !shown.secret() || text.indexOf('\u2022') < 0;
     }
 
     /** One twentieth of the range, which is the step Android's own SeekBar takes. */
@@ -62,18 +174,18 @@ final class A11yActions {
     }
 
     /** Match against the refreshed paragraph without letting an edit redirect an old action. */
-    static boolean clickLink(A11yNode shown, A11yNode current, long id) {
-        if (id < 1 || id > shown.offeredLinks || id > current.links.size()
-                || shown.isSecret() || current.isSecret() || !current.enabled || !current.visible
-                || !shown.text.equals(current.text)) {
+    static boolean clickLink(Target shown, A11yNode current, long id) {
+        if (id < 1 || id > shown.links() || id > current.links.size()
+                || shown.secret() || current.isSecret() || !current.enabled || !current.visible
+                || !sameLinks(shown, current)) {
             return false;
         }
-        A11yNode.InlineLink old = shown.links.get((int) id - 1);
+        int at = 2 * ((int) id - 1);
         A11yNode.InlineLink fresh = current.links.get((int) id - 1);
-        if (old.start() != fresh.start() || old.end() != fresh.end()) {
+        if (shown.ranges()[at] != fresh.start() || shown.ranges()[at + 1] != fresh.end()) {
             return false;
         }
-        return fresh.click().getAsBoolean();
+        return shown.current() && fresh.click().getAsBoolean();
     }
 
     /** Android's standard actions have IDs below 0x02000000. All others are custom. */

@@ -7,6 +7,7 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Numbers nodes for one session. A number is never reused, so an old one is stale and cannot reach
@@ -24,7 +25,10 @@ final class A11yIds {
     static final int MAX_TOTAL_SECRETS = 65_536;
 
     private final int mMaxKept;
-    private final Map<A11yNode.Key, Integer> mIds = new HashMap<>();
+    // A view can disappear for a frame and come back as a different control.
+    record Numbered(int id, int connection, boolean linked) {}
+
+    private final Map<A11yNode.Key, Numbered> mIds = new HashMap<>();
     private final Map<Integer, Set<A11yNode.Key>> mShown = new HashMap<>();
 
     // Only numeric marks survive a reconnect. All sessions synchronize on the same store.
@@ -151,10 +155,17 @@ final class A11yIds {
         }
     }
 
-    private int mLast;
+    // Android can rebind the bridge without ending the Mac's grant. Late walks
+    // from a previous grant still use their own counter.
+    private static volatile AtomicInteger sNumbers = new AtomicInteger();
+    private final AtomicInteger mLast;
+
+    static void beginSession() {
+        sNumbers = new AtomicInteger();
+    }
 
     static A11yIds forSession() {
-        return new A11yIds(MAX_KEPT, SECRET_FIELDS);
+        return new A11yIds(MAX_KEPT, SECRET_FIELDS, sNumbers);
     }
 
     A11yIds() {
@@ -162,17 +173,40 @@ final class A11yIds {
     }
 
     A11yIds(int maxKept) {
-        this(maxKept, new Secrets());
+        this(maxKept, new Secrets(), new AtomicInteger());
     }
 
-    private A11yIds(int maxKept, Secrets secret) {
+    private A11yIds(int maxKept, Secrets secret, AtomicInteger numbers) {
         mMaxKept = maxKept;
         mSecret = secret;
         mSession = secret.newSession();
+        mLast = numbers;
     }
 
     synchronized int of(A11yNode.Key key) {
-        return mIds.computeIfAbsent(key, unused -> ++mLast);
+        return mIds.computeIfAbsent(key, unused -> new Numbered(reserve(), -1, false)).id();
+    }
+
+    synchronized Numbered known(A11yNode.Key key) {
+        return mIds.get(key);
+    }
+
+    /** Reserved numbers are never reused, even if the write fails. */
+    int reserve() {
+        return mLast.updateAndGet(Math::incrementExact);
+    }
+
+    /** Only commit the part of the tree actually delivered and accepted. */
+    synchronized void publish(int display, Map<Integer, A11yActions.Target> targets) {
+        Set<A11yNode.Key> keys = new HashSet<>();
+        targets.forEach((id, target) -> {
+            Numbered old = mIds.get(target.key());
+            if (old == null || old.id() != id) {
+                mIds.put(target.key(), new Numbered(id, target.connection(), target.paragraph() != null));
+            }
+            keys.add(target.key());
+        });
+        remember(display, keys);
     }
 
     /**
@@ -196,9 +230,23 @@ final class A11yIds {
         return mSecret.windowCount();
     }
 
+    /** A write blocked on an old connection must not keep all of that session's IDs. */
+    synchronized void disconnect() {
+        mShown.clear();
+        mIds.clear();
+    }
+
     /** Records what a display shows now, and forgets old views once there are too many. */
     synchronized void shown(int display, Collection<A11yNode.Key> keys) {
-        mShown.put(display, new HashSet<>(keys));
+        remember(display, new HashSet<>(keys));
+    }
+
+    private void remember(int display, Set<A11yNode.Key> keys) {
+        if (keys.isEmpty()) {
+            mShown.remove(display);
+        } else {
+            mShown.put(display, keys);
+        }
         if (mIds.size() > mMaxKept) {
             Set<A11yNode.Key> kept = new HashSet<>();
             mShown.values().forEach(kept::addAll);

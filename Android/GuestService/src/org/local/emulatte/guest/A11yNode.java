@@ -45,7 +45,7 @@ final class A11yNode {
 
     record CustomAction(int id, String label) {}
 
-    record InlineLink(int start, int end, BooleanSupplier click) {}
+    record InlineLink(int start, int end, int spanId, String url, BooleanSupplier click) {}
 
     final Key key;
     final Mark mark;
@@ -116,7 +116,10 @@ final class A11yNode {
     final Set<String> actions = new LinkedHashSet<>();
     final List<CustomAction> customActions = new ArrayList<>();
     final List<InlineLink> links = new ArrayList<>();
+    InlineLink wholeLink;
     int offeredLinks;
+    /** The Mac got only part of this node's text, or none, for lack of space. */
+    boolean partial;
 
     /** This node comes directly before {@code before}, or directly after {@code after}. */
     Key before;
@@ -134,13 +137,18 @@ final class A11yNode {
 
     /** A whole link keeps its role. Shorter spans become actions on the paragraph. */
     void addLink(int start, int end, BooleanSupplier click) {
+        addLink(start, end, 0, null, click);
+    }
+
+    void addLink(int start, int end, int spanId, String url, BooleanSupplier click) {
         if (start < 0 || start >= end || end > text.length()) {
             return;
         }
         if (start == 0 && end == text.length()) {
             link = true;
+            wholeLink = new InlineLink(start, end, spanId, url, click);
         } else {
-            links.add(new InlineLink(start, end, click));
+            links.add(new InlineLink(start, end, spanId, url, click));
         }
     }
 

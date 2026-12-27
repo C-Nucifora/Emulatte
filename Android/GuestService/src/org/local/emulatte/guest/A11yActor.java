@@ -14,7 +14,23 @@ import java.util.Map;
 
 /** Performs one action on a node from a watch's last snapshot. */
 final class A11yActor {
-    private A11yActor() {}
+    private final A11yBridge mBridge;
+    private final long mDisplay;
+    private final long mId;
+    private final A11yActions.Target mShown;
+
+    private A11yActor(A11yBridge bridge, long display, long id) throws RequestException {
+        mBridge = bridge;
+        mDisplay = display;
+        mId = id;
+        mShown = bridge.find(display, id);
+    }
+
+    private void checkTarget() throws RequestException {
+        if (!mShown.current() || !mShown.equals(mBridge.find(mDisplay, mId))) {
+            throw A11yBridge.stale();
+        }
+    }
 
     static void act(Context context, Displays displays, JSONObject request) throws RequestException {
         long display = RequestHandler.requireInteger(request, "display");
@@ -25,13 +41,19 @@ final class A11yActor {
         if (!GuestApplication.sharingAllowed(context)) {
             throw new RequestException("Unlock Android first.", "locked");
         }
-        A11yNode shown = bridge.find(display, id);
+        A11yActor actor = new A11yActor(bridge, display, id);
+        A11yActions.Target shown = actor.mShown;
         boolean done;
         try {
-            // Windows have no actions. A copy leaves the snapshot's own node as it was sent.
-            AccessibilityNodeInfo node = shown.handle instanceof AccessibilityNodeInfo info
-                    ? new AccessibilityNodeInfo(info) : null;
-            if (node != null && (!node.refresh() || !isOn(node, shown, display))) {
+            // Android 17 refresh() uses only these three numbers, even for embedded views.
+            if (shown.key().view() == A11yNode.WINDOW) {
+                throw refused();
+            }
+            AccessibilityNodeInfo node = new AccessibilityNodeInfo();
+            node.setConnectionId(shown.connection());
+            node.setSourceNodeId(shown.key().view(), shown.key().realWindow());
+            node.setSealed(true);
+            if (!node.refresh() || !isOn(node, shown, display)) {
                 throw A11yBridge.stale();
             }
             // Refresh can wait for an app while the original session closes.
@@ -39,7 +61,8 @@ final class A11yActor {
                     || !GuestApplication.sharingAllowed(context)) {
                 throw A11yBridge.stale();
             }
-            done = node != null && perform(node, shown, action, request);
+            actor.checkTarget();
+            done = actor.perform(node, action, request);
         } catch (RuntimeException e) {
             // An exception from Android can contain text from an app.
             throw refused();
@@ -58,22 +81,25 @@ final class A11yActor {
     }
 
     /** An app can move to another display, with its views, before the next snapshot of this one. */
-    private static boolean isOn(AccessibilityNodeInfo node, A11yNode shown, long display) {
+    private static boolean isOn(AccessibilityNodeInfo node, A11yActions.Target shown, long display) {
         AccessibilityWindowInfo window = node.getWindow();
         return window != null && window.getDisplayId() == display
-                && shown.key.equals(A11yReader.key(node, window.getId()));
+                && shown.key().equals(A11yReader.key(node, window.getId()));
     }
 
-    private static boolean perform(AccessibilityNodeInfo node, A11yNode shown, Object action,
-            JSONObject request) throws RequestException {
+    private boolean perform(AccessibilityNodeInfo node, Object action, JSONObject request)
+            throws RequestException {
         if (action instanceof JSONObject custom) {
             long id = RequestHandler.requireInteger(custom, "id");
-            if (id > 0 && id <= shown.offeredLinks) {
-                return A11yActions.clickLink(shown, A11yReader.copy(node), id);
+            if (id > 0 && id <= mShown.links()) {
+                A11yNode current = A11yReader.copy(node);
+                checkTarget();
+                return A11yActions.clickLink(mShown, current, id);
             }
             for (AccessibilityAction offered : node.getActionList()) {
                 if (offered.getId() == id
                         && A11yActions.isCustom(offered.getId(), offered.getLabel())) {
+                    checkTarget();
                     return node.performAction(offered.getId());
                 }
             }
@@ -81,6 +107,10 @@ final class A11yActor {
         }
         if (!(action instanceof String name)) {
             throw new RequestException("action must be a name or an object with an id");
+        }
+        if (name.equals("click") && mShown.paragraph() != null
+                && !A11yActions.sameLinks(mShown, A11yReader.copy(node))) {
+            throw A11yBridge.stale();
         }
         return switch (name) {
             case A11yActions.INCREMENT -> adjust(node, true);
@@ -97,7 +127,12 @@ final class A11yActor {
                 Bundle arguments = new Bundle();
                 arguments.putCharSequence(
                         AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
-                yield A11yActions.canWrite(text, shown.isSecret(), node.getText())
+                if (text.indexOf('\u2022') >= 0 && (node.isPassword()
+                        || TextInputRules.isPassword(node.getInputType())
+                        || A11yEditor.current().on((int) mDisplay) != A11yEditor.State.NONE)) {
+                    yield false;
+                }
+                yield A11yActions.canWrite(text, mShown, node.getText())
                         && performOffered(node, AccessibilityNodeInfo.ACTION_SET_TEXT, arguments);
             }
             case "setSelection" -> {
@@ -128,9 +163,11 @@ final class A11yActor {
      * The view can have changed since the snapshot. A disabled button still accepts a click from
      * a service, which no touch could give it, but it stops offering one.
      */
-    private static boolean performOffered(AccessibilityNodeInfo node, int id, Bundle arguments) {
+    private boolean performOffered(AccessibilityNodeInfo node, int id, Bundle arguments)
+            throws RequestException {
         for (AccessibilityAction offered : node.getActionList()) {
             if (offered.getId() == id) {
+                checkTarget();
                 return node.performAction(id, arguments);
             }
         }
@@ -142,17 +179,21 @@ final class A11yActor {
      * how clicks from the Mac work. So this also scrolls the view into sight, which is what the
      * Mac needs. Android's answer to that says whether it scrolled, not whether the view shows.
      */
-    private static boolean show(AccessibilityNodeInfo node) {
-        return node.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS)
-                || node.performAction(AccessibilityAction.ACTION_SHOW_ON_SCREEN.getId())
+    private boolean show(AccessibilityNodeInfo node) throws RequestException {
+        if (node.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS)) {
+            return true;
+        }
+        checkTarget();
+        return node.performAction(AccessibilityAction.ACTION_SHOW_ON_SCREEN.getId())
                 || (node.refresh() && node.isVisibleToUser());
     }
 
-    private static boolean adjust(AccessibilityNodeInfo node, boolean up) {
+    private boolean adjust(AccessibilityNodeInfo node, boolean up) throws RequestException {
         AccessibilityAction scroll = up
                 ? AccessibilityAction.ACTION_SCROLL_FORWARD
                 : AccessibilityAction.ACTION_SCROLL_BACKWARD;
         if (node.getActionList().contains(scroll)) {
+            checkTarget();
             return node.performAction(scroll.getId());
         }
         AccessibilityNodeInfo.RangeInfo range = node.getRangeInfo();
@@ -167,6 +208,7 @@ final class A11yActor {
         }
         Bundle arguments = new Bundle();
         arguments.putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, value);
+        checkTarget();
         return node.performAction(AccessibilityAction.ACTION_SET_PROGRESS.getId(), arguments);
     }
 

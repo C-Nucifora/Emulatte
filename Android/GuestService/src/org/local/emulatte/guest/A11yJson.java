@@ -1,5 +1,12 @@
 package org.local.emulatte.guest;
 
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -7,25 +14,124 @@ import java.util.List;
  * host, where the tests run.
  */
 final class A11yJson {
+    static final int CHUNK_CHARS = 8 << 10;
     private final StringBuilder mOut = new StringBuilder();
+    private boolean mSnapshot;
+    private A11yBudget.Read mRoom;
+    private static final class Full extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+    }
+    private final List<byte[]> mParts = new ArrayList<>();
+    private int mBytes;
 
     private A11yJson() {}
 
-    /** The parts of a snapshot that say whether it differs from the one before. */
+    /** Only these UTF-8 bytes need to live through a blocked write. */
+    record Body(List<byte[]> parts, int bytes) {
+        byte[] digest() {
+            try {
+                MessageDigest digest = MessageDigest.getInstance("SHA-256");
+                parts.forEach(digest::update);
+                return digest.digest();
+            } catch (NoSuchAlgorithmException e) {
+                throw new AssertionError(e);
+            }
+        }
+
+        void write(OutputStream out, long seq) throws IOException {
+            byte[] prefix = prefix(seq).getBytes(StandardCharsets.UTF_8);
+            new DataOutputStream(out).writeInt(prefix.length + bytes + 1);
+            out.write(prefix);
+            for (byte[] part : parts) {
+                out.write(part);
+            }
+            out.write('}');
+            out.flush();
+        }
+    }
+
+    record Encoded(A11yTree.Snapshot snapshot, Body data) {
+        /** Only host tests need the entire text. */
+        String body() {
+            StringBuilder text = new StringBuilder();
+            for (byte[] part : data.parts()) {
+                text.append(new String(part, StandardCharsets.UTF_8));
+            }
+            return text.toString();
+        }
+    }
+
     static String body(A11yTree.Snapshot snapshot) {
+        return encode(snapshot, GuestLimits.REPLY_BYTES).body();
+    }
+
+    /** Encode once in small pieces. Leave out the last nodes if the frame would not fit. */
+    static Encoded encode(A11yTree.Snapshot snapshot, int limit) {
+        return encode(snapshot, limit, null);
+    }
+
+    static Encoded encode(A11yTree.Snapshot snapshot, int limit, A11yBudget.Read room) {
         A11yJson json = new A11yJson();
+        json.mSnapshot = true;
+        json.mRoom = room;
         json.ids("\"roots\":", snapshot.roots());
         json.mOut.append(",\"focus\":").append(snapshot.focus())
                 .append(",\"truncated\":").append(snapshot.truncated()).append(",\"nodes\":[");
-        for (A11yTree.Item item : snapshot.nodes()) {
-            json.separate();
-            json.node(item);
+        // Losing focus on a second pass can replace a short ID with null.
+        int overhead = snapshot(Long.MAX_VALUE, "null]").length();
+        int buffered = json.bytes(0);
+        for (int i = 0; i < snapshot.nodes().size(); i++) {
+            int start = json.mOut.length();
+            int before = json.mBytes;
+            if (i != 0) {
+                json.mOut.append(',');
+            }
+            try {
+                json.node(snapshot.nodes().get(i));
+                buffered = before == json.mBytes ? buffered + json.bytes(start) : json.bytes(0);
+                int size = overhead + json.mBytes + buffered;
+                if (size > limit || (room != null && !room.frame(size))) {
+                    throw new Full();
+                }
+                if (json.mOut.length() >= CHUNK_CHARS) {
+                    json.flush();
+                    buffered = 0;
+                }
+            } catch (Full full) {
+                json.mParts.clear();
+                return encode(snapshot.first(i), limit, room);
+            }
         }
-        return json.mOut.append(']').toString();
+        json.mOut.append(']');
+        json.flush();
+        return new Encoded(snapshot, new Body(json.mParts, json.mBytes));
+    }
+
+    private void flush() {
+        if (mRoom != null && !mRoom.frame(mBytes + bytes(0))) {
+            throw new Full();
+        }
+        byte[] bytes = mOut.toString().getBytes(StandardCharsets.UTF_8);
+        mBytes += bytes.length;
+        mParts.add(bytes);
+        mOut.setLength(0);
+    }
+
+    private int bytes(int start) {
+        int bytes = 0;
+        for (int i = start; i < mOut.length(); i++) {
+            char c = mOut.charAt(i);
+            bytes += c < 0x80 ? 1 : c < 0x800 || Character.isSurrogate(c) ? 2 : 3;
+        }
+        return bytes;
+    }
+
+    private static String prefix(long seq) {
+        return "{\"v\":1,\"ok\":true,\"event\":\"snapshot\",\"seq\":" + seq + ",";
     }
 
     static String snapshot(long seq, String body) {
-        return "{\"v\":1,\"ok\":true,\"event\":\"snapshot\",\"seq\":" + seq + "," + body + "}";
+        return prefix(seq) + body + "}";
     }
 
     static String announce(A11yAnnouncements.Announcement announcement) {
@@ -118,6 +224,9 @@ final class A11yJson {
                 started = true;
             }
             separate();
+            if (mOut.length() >= CHUNK_CHARS) {
+                flush();
+            }
             mOut.append("{\"start\":").append(link.start()).append(",\"end\":").append(link.end())
                     .append(",\"action\":").append(i + 1).append('}');
         }
@@ -189,10 +298,15 @@ final class A11yJson {
         mOut.append('"');
         for (int i = 0; i < value.length(); i++) {
             char c = value.charAt(i);
+            if (mSnapshot && mOut.length() >= CHUNK_CHARS && !Character.isLowSurrogate(c)) {
+                flush();
+            }
             if (c == '"' || c == '\\') {
                 mOut.append('\\').append(c);
             } else if (c < 0x20) {
-                mOut.append(String.format("\\u%04x", (int) c));
+                // A formatter would allocate hundreds of bytes for each one.
+                mOut.append("\\u00").append(Character.forDigit(c >> 4, 16))
+                        .append(Character.forDigit(c & 0xf, 16));
             } else {
                 mOut.append(c);
             }

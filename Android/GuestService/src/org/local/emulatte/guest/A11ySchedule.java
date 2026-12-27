@@ -5,8 +5,17 @@ package org.local.emulatte.guest;
  * Has no Android types.
  */
 final class A11ySchedule {
-    /** The least time from the end of one snapshot to the start of the next. */
+    /**
+     * The least time from the end of one snapshot to the start of the next. It folds a burst of
+     * events into one read and keeps a display to ten reads a second. A read that took longer is
+     * followed by a wait as long as itself, up to {@link #MAX_REST_MS}.
+     */
     static final long INTERVAL_MS = 100;
+    /**
+     * A stalled app can make a read take almost five seconds. Without this the results of clicks
+     * and changes of the lock would then wait as long again.
+     */
+    static final long MAX_REST_MS = 1_000;
     /**
      * Android sends no event when an animation moves a view, so the bounds it cached can be wrong.
      * Once events have stopped for this long, the watch reads everything again without the cache.
@@ -21,8 +30,9 @@ final class A11ySchedule {
     private long mFirstRejected = NEVER;
     private long mDue;
     private long mSettled = NEVER;
-    private boolean mUncached;
+    private long mClick = NEVER;
     private long mAfterClick = NEVER;
+    private boolean mDeferredClick;
     private long mEarliest;
     private long mConfirm = NEVER;
     private A11yNode.Mark mCandidate;
@@ -90,9 +100,16 @@ final class A11ySchedule {
 
     /** A click may change a label asynchronously without a matching accessibility event. */
     synchronized void clicked(long now) {
-        mUncached = true;
+        mClick = Math.min(mClick, now);
         mAfterClick = now + SETTLE_MS;
-        request(now);
+        notifyAll();
+    }
+
+    /** A queued read can cover a click. Leave its settled read and other requests pending. */
+    synchronized boolean takeClick() {
+        boolean pending = mClick != NEVER;
+        mClick = NEVER;
+        return pending;
     }
 
     /** Asks for a snapshot without counting it as a change on the screen. */
@@ -103,23 +120,42 @@ final class A11ySchedule {
 
     /** Returns the work to start now, if any. The caller reports back with {@link #finished}. */
     synchronized Work take(long now) {
+        return take(now, false);
+    }
+
+    synchronized Work take(long now, boolean retryFresh) {
         if (now < next()) {
             return Work.NONE;
         }
         mDue = NEVER;
-        boolean reread = mUncached || now >= mSettled || now >= mAfterClick || now >= mConfirm;
-        mUncached = false;
+        boolean reread = takeClick() || now >= mSettled || now >= mAfterClick || now >= mConfirm;
         if (now >= mSettled) {
             mSettled = NEVER;
         }
         if (now >= mAfterClick) {
             mAfterClick = NEVER;
+            // A retry can outlast the settled read. Park it until delivery so it
+            // cannot keep waking a screen whose action targets still do not fit.
+            mDeferredClick = retryFresh;
         }
         return reread ? Work.REREAD : Work.READ;
     }
 
-    synchronized void finished(long now) {
-        mEarliest = now + INTERVAL_MS;
+    synchronized void delivered(long now) {
+        if (mDeferredClick) {
+            mDeferredClick = false;
+            if (mAfterClick == NEVER) {
+                mAfterClick = now;
+            }
+        }
+    }
+
+    /**
+     * {@code took} is how long the read lasted, in milliseconds, without the time to send it. A
+     * read that failed or whose snapshot was not sent passes 0.
+     */
+    synchronized void finished(long now, long took) {
+        mEarliest = now + Math.max(INTERVAL_MS, Math.min(MAX_REST_MS, took));
     }
 
     /** Waits until there is work, something changes or the idle time is over. */
@@ -142,6 +178,6 @@ final class A11ySchedule {
     /** When the next work is due. Never sooner than the interval allows. */
     synchronized long next() {
         long reread = Math.min(mAfterClick, Math.min(mSettled, mConfirm));
-        return Math.max(mEarliest, Math.min(mDue, reread));
+        return Math.max(mEarliest, Math.min(Math.min(mDue, mClick), reread));
     }
 }

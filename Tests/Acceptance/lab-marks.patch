@@ -68,24 +68,26 @@
      }
 --- a/Android/GuestService/src/org/local/emulatte/guest/A11yWatch.java
 +++ b/Android/GuestService/src/org/local/emulatte/guest/A11yWatch.java
-@@ -178,2 +178,29 @@
-         mBridge.ids.shown(display, keys);
-+        trace(display, "marks", mBridge.ids.additions());
+@@ -280,2 +280,31 @@
+         }
++        trace(display, "marks", mIds.additions());
 +        if (mSeq == 0) {
-+            nodes.values().stream().filter(A11yNode::isWindow)
++            snapshot.nodes().stream().map(item -> item.node).filter(A11yNode::isWindow)
 +                    .forEach(node -> trace(display, "window", node.key.window()));
 +        }
 +        if (work == A11ySchedule.Work.REREAD) {
 +            trace(display, "uncached", mSeq);
 +        }
-+        if (!body.equals(mSent)) {
-+            nodes.forEach((id, node) -> {
++        if (!Arrays.equals(digest, mSent)) {
++            snapshot.nodes().forEach(item -> {
++                int id = item.id;
++                A11yNode node = item.node;
 +                if (node.handle instanceof android.view.accessibility.AccessibilityNodeInfo info
 +                        && "org.local.emulatte.lab".equals(info.getPackageName())) {
 +                    if (node.isSecret()
 +                            && android.util.Log.isLoggable("EmulatteLab", android.util.Log.VERBOSE)) {
 +                        trace(display, "mask " + (mSeq + 1) + " " + id + " "
-+                                + mBridge.ids.labSource(node) + " " + read.labEditor(node),
++                                + mIds.labSource(node) + " " + read.labEditor(node),
 +                                node.focused ? 1 : 0);
 +                    }
 +                    int pid = info.getExtras().getInt("org.local.emulatte.lab.restartPid");
@@ -97,4 +99,4 @@
 +                }
 +            });
 +        }
-         if (!body.equals(mSent)) {
+         trace(display, mFresh ? "freshRead" : "cachedRead", mReadTook);

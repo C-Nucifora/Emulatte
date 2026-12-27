@@ -54,6 +54,7 @@ public class AccessibilityNodeInfo {
     public boolean focused, editable, password;
     public int live;
     public Runnable onRead = () -> {};
+    public Runnable onRefresh = () -> {};
     public AccessibilityNodeInfo refreshed;
     public final List<AccessibilityNodeInfo> children = new ArrayList<>();
     public static int performed;
@@ -64,6 +65,25 @@ public class AccessibilityNodeInfo {
         this.text = text;
     }
 
+    private record Address(int connection, int window, long id) {}
+    private static final java.util.Map<Address, AccessibilityNodeInfo> connections =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    public int connectionId = 1;
+    private int connection;
+    private boolean sealed;
+
+    public AccessibilityNodeInfo() {}
+    public void writeToParcel(android.os.Parcel parcel, int flags) {
+        parcel.size = 256 + (text == null ? 0 : text.length() * 2) + children.size() * 8;
+    }
+    public int getConnectionId() {
+        connections.put(new Address(connectionId, window, id), this);
+        return connectionId;
+    }
+    public void setConnectionId(int id) { connection = id; }
+    public void setSourceNodeId(long source, int real) { id = source; window = real; }
+    public void setSealed(boolean value) { sealed = value; }
+
     public AccessibilityNodeInfo(AccessibilityNodeInfo source) {
         this(source.window, source.id, source.text);
         host = source.host;
@@ -72,13 +92,15 @@ public class AccessibilityNodeInfo {
     }
 
     public boolean refresh() {
-        if (refreshed != null) {
-            host = refreshed.host;
-            outer = refreshed.outer;
-            window = refreshed.window;
-            id = refreshed.id;
-            text = refreshed.text;
-        }
+        AccessibilityNodeInfo source = connections.get(new Address(connection, window, id));
+        if (!sealed || source == null || source.id != id || source.window != window) return false;
+        source.onRefresh.run();
+        refreshed = source.refreshed == null ? source : source.refreshed;
+        host = refreshed.host;
+        outer = refreshed.outer;
+        window = refreshed.window;
+        id = refreshed.id;
+        text = refreshed.text;
         return true;
     }
 
@@ -102,7 +124,7 @@ public class AccessibilityNodeInfo {
     public Bundle getExtras() { return new Bundle(); }
     public List<String> getAvailableExtraData() { return List.of(); }
     public List<AccessibilityAction> getActionList() { return List.of(AccessibilityAction.ACTION_SET_TEXT, AccessibilityAction.ACTION_CLICK); }
-    public String getText() { onRead.run(); return text; }
+    public CharSequence getText() { onRead.run(); return sealed ? refreshed.getText() : text; }
     public boolean isFocused() { return focused; }
     public boolean isPassword() { return password; }
     public boolean isEditable() { return editable; }

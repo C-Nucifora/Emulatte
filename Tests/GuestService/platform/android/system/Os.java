@@ -4,10 +4,16 @@ import java.io.FileDescriptor;
 
 public class Os {
     public static long timeout;
+    public static long writeTimeout;
+    public static Runnable onShutdown;
     public static FileDescriptor shutdown;
 
     public static void setsockoptTimeval(FileDescriptor fd, int level, int option, StructTimeval value)
             throws ErrnoException {
+        if (option == OsConstants.SO_SNDTIMEO && level == OsConstants.SOL_SOCKET) {
+            writeTimeout = value.millis();
+            return;
+        }
         if (option != OsConstants.SO_RCVTIMEO) throw new AssertionError();
         timeout = value.millis();
     }
@@ -15,6 +21,7 @@ public class Os {
     public static void shutdown(FileDescriptor fd, int how) throws ErrnoException {
         if (how != OsConstants.SHUT_RDWR) throw new AssertionError();
         shutdown = fd;
+        if (onShutdown != null) onShutdown.run();
     }
 
     public static FileDescriptor socket(int domain, int type, int protocol) { throw new AssertionError(); }

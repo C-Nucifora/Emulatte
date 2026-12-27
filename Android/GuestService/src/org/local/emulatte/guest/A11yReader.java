@@ -14,22 +14,22 @@ import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction;
 import android.view.accessibility.AccessibilityWindowInfo;
 
-import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Deque;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
+import java.util.function.ToIntFunction;
 
 /** Copies the windows and views of one display into {@link A11yNode} objects. */
 final class A11yReader {
     /**
-     * Most views read for one snapshot. Wrappers count here, so this is well above the limit on
-     * nodes sent. It bounds the calls into an app that never runs out of virtual views.
+     * Most views read for one snapshot. Wrappers count here but are not sent. It bounds the calls
+     * into an app that never runs out of virtual views.
      */
-    private static final int MAX_READ = 6_000;
+    private static final int MAX_READ = A11yTree.MAX_NODES;
     /** The later steps recurse to this depth. */
     private static final int MAX_READ_DEPTH = 100;
 
@@ -61,20 +61,35 @@ final class A11yReader {
             Map.entry(AccessibilityAction.ACTION_DISMISS.getId(), "dismiss"),
             Map.entry(AccessibilityAction.ACTION_SET_PROGRESS.getId(), A11yActions.SET_PROGRESS));
 
-    private record Pending(A11yNode parent, AccessibilityNodeInfo info, int depth) {}
-
     private final A11yBridge mBridge;
+    private final A11yIds mIds;
+    private final A11yBudget.Read mRoom;
+    private final BooleanSupplier mCancelled;
+    private boolean mFull;
+    private boolean mStopped;
     private final Set<A11yNode.Key> mSeen = new HashSet<>();
+    private int mViewsRead;
     private boolean mCut;
     /** The app of the window being read let a call time out. */
     private boolean mHung;
     private boolean mAnyHung;
 
     A11yReader(A11yBridge bridge) {
+        this(bridge, bridge.ids, null, () -> false);
+    }
+
+    A11yReader(A11yBridge bridge, A11yIds ids, A11yBudget.Read room, BooleanSupplier cancelled) {
         mBridge = bridge;
+        mIds = ids;
+        mRoom = room;
+        mCancelled = cancelled;
     }
 
     A11yTree.Snapshot read(int display, A11yRead read) {
+        return read(display, read, item -> mIds.of(item.node.key));
+    }
+
+    A11yTree.Snapshot read(int display, A11yRead read, ToIntFunction<A11yTree.Item> number) {
         List<A11yNode> windows = new ArrayList<>();
         // Android lists windows front to back.
         List<AccessibilityWindowInfo> infos = mBridge.getWindowsOnAllDisplays().get(display);
@@ -83,9 +98,18 @@ final class A11yReader {
             if (isKeyboard(info)) {
                 continue;
             }
+            if (mFull || mViewsRead == MAX_READ || stopped()) {
+                mCut = true;
+                break;
+            }
+            CharSequence title = info.getTitle();
+            if (mRoom != null && !mRoom.view(title == null ? 0 : 2 * title.length())) {
+                mFull = mCut = true;
+                break;
+            }
             A11yNode window = new A11yNode(
                     new A11yNode.Key(info.getId(), A11yNode.WINDOW), null);
-            window.title = string(info.getTitle());
+            window.title = string(title);
             window.focused = info.isFocused();
             Rect bounds = new Rect();
             info.getBoundsInScreen(bounds);
@@ -98,7 +122,7 @@ final class A11yReader {
         for (A11yNode window : windows) {
             hint(window);
         }
-        return read.build(windows, mBridge.ids, mCut);
+        return stopped() ? null : read.build(windows, mIds, mCut, number);
     }
 
     /**
@@ -124,7 +148,7 @@ final class A11yReader {
      * an app that hangs could hold the watch for 5 seconds for each of its views.
      */
     private AccessibilityNodeInfo ask(Supplier<AccessibilityNodeInfo> call) {
-        if (mHung) {
+        if (mHung || mFull || stopped()) {
             return null;
         }
         long start = SystemClock.uptimeMillis();
@@ -134,13 +158,35 @@ final class A11yReader {
             mAnyHung = true;
             mCut = true;
         }
+        if (info != null && mRoom != null) {
+            // Measure what Android actually sent, including extras, children and span data.
+            Parcel parcel = Parcel.obtain();
+            try {
+                info.writeToParcel(parcel, 0);
+                if (!mRoom.view(parcel.dataSize())) {
+                    mFull = mCut = true;
+                    return null;
+                }
+            } finally {
+                parcel.recycle();
+            }
+        }
         return info;
+    }
+
+    private boolean stopped() {
+        mStopped = mStopped || mCancelled.getAsBoolean();
+        return mStopped;
+    }
+
+    boolean full() {
+        return mFull;
     }
 
     private void readViews(A11yNode window, AccessibilityWindowInfo windowInfo) {
         mHung = false;
+        mViewsRead++;
         AccessibilityNodeInfo root = ask(() -> windowInfo.getRoot(PREFETCH));
-        Deque<Pending> pending = new ArrayDeque<>();
         if (root == null) {
             return;
         }
@@ -148,45 +194,45 @@ final class A11yReader {
             mCut = true;
             return;
         }
-        pending.push(new Pending(window, root, 1));
         // Reconnecting to accessibility gives the same window new registration IDs.
         // Keep those for actions and labels, but use the task and root view for masking.
         int rootView = AccessibilityNodeInfo.getAccessibilityViewId(root.getSourceNodeId());
         long host = ((long) windowInfo.getTaskId() << 32) | Integer.toUnsignedLong(rootView);
-        while (!pending.isEmpty()) {
-            Pending next = pending.pop();
-            AccessibilityNodeInfo info = next.info();
-            // An app can build a tree that contains itself.
-            A11yNode.Key key = key(info, window.key.window());
-            if (!mSeen.add(key)) {
-                continue;
-            }
-            if (mSeen.size() > MAX_READ || next.depth() > MAX_READ_DEPTH) {
+        visit(window, root, host, 1);
+    }
+
+    /** Ask for one child at a time. A stack of siblings can hold far more than MAX_READ. */
+    private void visit(A11yNode parent, AccessibilityNodeInfo info, long host, int depth) {
+        A11yNode.Key key = key(info, parent.key.window());
+        if (!mSeen.add(key)) {
+            return;
+        }
+        long leash = parent.isWindow() ? A11yNode.WINDOW
+                : parent.key.realWindow() == key.realWindow() ? parent.mark.field().leash() : parent.key.view();
+        A11yNode.Mark mark = new A11yNode.Mark(host,
+                new A11yNode.Field(leash, key.view()), key.window());
+        A11yNode node = copy(info, new A11yNode(key, info, mark));
+        parent.children.add(node);
+        if (node.hidesChildren()) {
+            return;
+        }
+        int count = info.getChildCount();
+        for (int i = 0; i < count; i++) {
+            if (mHung || mFull || stopped()
+                    || mViewsRead == MAX_READ || depth == MAX_READ_DEPTH) {
                 mCut = true;
-                continue;
+                break;
             }
-            A11yNode parent = next.parent();
-            long leash = parent.isWindow() ? A11yNode.WINDOW
-                    : parent.key.realWindow() == key.realWindow() ? parent.mark.field().leash() : parent.key.view();
-            A11yNode.Mark mark = new A11yNode.Mark(host,
-                    new A11yNode.Field(leash, key.view()), key.window());
-            A11yNode node = copy(info, new A11yNode(key, info, mark));
-            parent.children.add(node);
-            if (node.hidesChildren()) {
-                continue;
-            }
-            int count = Math.min(info.getChildCount(), MAX_READ - mSeen.size());
-            mCut |= count < info.getChildCount();
-            for (int i = count - 1; i >= 0; i--) {
-                int index = i;
-                AccessibilityNodeInfo child = ask(() -> info.getChild(index, PREFETCH));
-                if (child != null) {
-                    boolean leashed = info.getChildId(index) == AccessibilityNodeInfo.LEASHED_NODE_ID;
-                    if (!accepts(node, info, child, leashed)) {
-                        mCut = true;
-                        continue;
-                    }
-                    pending.push(new Pending(node, child, next.depth() + 1));
+            // A missing, duplicate or rejected child still costs a call.
+            mViewsRead++;
+            int index = i;
+            AccessibilityNodeInfo child = ask(() -> info.getChild(index, PREFETCH));
+            if (child != null) {
+                boolean leashed = info.getChildId(i) == AccessibilityNodeInfo.LEASHED_NODE_ID;
+                if (accepts(node, info, child, leashed)) {
+                    visit(node, child, host, depth + 1);
+                } else {
+                    mCut = true;
                 }
             }
         }
@@ -261,8 +307,11 @@ final class A11yReader {
         if (text instanceof Spanned spanned) {
             for (ClickableSpan span : spanned.getSpans(0, text.length(), ClickableSpan.class)) {
                 // Android uses the original span ID to find the link in the app at click time.
+                AccessibilityClickableSpan original = originalSpan(span);
                 node.addLink(spanned.getSpanStart(span), spanned.getSpanEnd(span),
-                        () -> clickSpan(info, span));
+                        original == null ? -1 : original.getOriginalClickableSpanId(),
+                        span instanceof AccessibilityURLSpan url ? url.getURL() : null,
+                        () -> original != null && clickSpan(info, original));
             }
         }
         node.error = string(info.getError());
@@ -343,28 +392,31 @@ final class A11yReader {
         node.bottom = bounds.bottom;
     }
 
-    /** Span.onClick drops Android's result. Send the same action through the refreshed node. */
-    private static boolean clickSpan(AccessibilityNodeInfo info, ClickableSpan span) {
-        int action = Resources.getSystem().getIdentifier(
-                "accessibilityActionClickOnClickableSpan", "id", "android");
-        if (action == 0) {
-            return false;
-        }
-        AccessibilityClickableSpan target;
+    /** Wrappers get new IDs when parceled. Android looks up the original span ID. */
+    private static AccessibilityClickableSpan originalSpan(ClickableSpan span) {
         if (span instanceof AccessibilityClickableSpan clickable) {
-            target = clickable;
-        } else if (span instanceof AccessibilityURLSpan url) {
-            // Android 17 parcels the URL first, then the private clickable span the action needs.
+            return clickable;
+        }
+        if (span instanceof AccessibilityURLSpan url) {
+            // Android 17 parcels the URL first, then the private clickable span.
             Parcel parcel = Parcel.obtain();
             try {
                 url.writeToParcel(parcel, 0);
                 parcel.setDataPosition(0);
                 new URLSpan(parcel);
-                target = new AccessibilityClickableSpan(parcel);
+                return new AccessibilityClickableSpan(parcel);
             } finally {
                 parcel.recycle();
             }
-        } else {
+        }
+        return null;
+    }
+
+    /** Span.onClick drops Android's result. Ask through the refreshed node. */
+    private static boolean clickSpan(AccessibilityNodeInfo info, AccessibilityClickableSpan target) {
+        int action = Resources.getSystem().getIdentifier(
+                "accessibilityActionClickOnClickableSpan", "id", "android");
+        if (action == 0) {
             return false;
         }
         Bundle args = new Bundle();

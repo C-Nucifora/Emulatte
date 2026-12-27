@@ -29,6 +29,7 @@ import java.util.function.BooleanSupplier;
  */
 final class ClipboardWatch {
     private static final long IDLE_POLL_MS = 1_000;
+    /** Ends a watch whose Mac has stopped reading, because only one can run. */
     private static final int WRITE_TIMEOUT_MS = 5_000;
 
     private static final Object sLock = new Object();

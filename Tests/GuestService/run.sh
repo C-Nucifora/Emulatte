@@ -28,9 +28,10 @@ javac --release 17 -encoding UTF-8 -Xlint:all -cp "$work" -d "$work" \
     "$source/ObbRestart.java" "$tests/ObbRestartTest.java" \
     "$source/TextInputTracker.java" "$source/TextInputRules.java" "$source/TextInputOrder.java" \
     "$source/A11yConsent.java" "$source/A11yActions.java" "$source/A11yAnnouncements.java" "$source/A11yIds.java" \
-    "$source/A11yJson.java" "$source/A11yNode.java" "$source/A11yOrder.java" \
+    "$source/A11yBudget.java" "$source/A11yJson.java" "$source/A11yNode.java" "$source/A11yOrder.java" \
     "$source/A11yRole.java" "$source/A11ySchedule.java" "$source/A11yServiceList.java" \
     "$source/A11yTree.java" "$source/A11yEditor.java" "$source/A11yRead.java" "$tests/A11yTreeTest.java" "$tests/A11yStreamTest.java" \
+    "$tests/A11yCostTest.java" \
     "$source/StorageWait.java" "$source/DownloadSpace.java" "$tests/DownloadSpaceTest.java" \
     "$source/DownloadTime.java" "$tests/DownloadTimeTest.java" \
     "$tests/WireTest.java" "$tests/ArgumentsTest.java" "$tests/NotificationMirrorTest.java" \
@@ -44,13 +45,19 @@ javac --release 17 -encoding UTF-8 -Xlint:all -cp "$work" -d "$work" \
     "$source/GuestLink.java" "$tests/GuestLinkTest.java" \
     "$source/LinkWire.java" "$tests/LinkWireTest.java" \
     "$source/Displays.java" "$source/A11yBridge.java" "$source/A11yReader.java" \
-    "$source/A11yWatch.java" "$source/A11yActor.java" "$tests/A11yPlatformTest.java" \
+    "$source/A11yWatch.java" "$source/A11yActor.java" "$tests/A11yPlatformTest.java" "$tests/A11yBudgetTest.java" \
+    "$tests/A11yDeliveryTest.java" \
+    "$tests/A11yQueuedReadTest.java" "$tests/A11yParallelTest.java" \
     "$source/MacFolderLoops.java" "$source/MacFolderProvider.java" \
     "$source/MacFolderSession.java" \
     "$tests/FakeMac.java" "$tests/MacFolderSaveTest.java" "$tests/MacFolderLoopTest.java"
 java -cp "$work" org.local.emulatte.guest.LinkWireTest
 java -cp "$work" org.local.emulatte.guest.VsockServerTest "$work"
 java -cp "$work" org.local.emulatte.guest.A11yPlatformTest
+java -Xmx192m -cp "$work" org.local.emulatte.guest.A11yDeliveryTest
+java -Xmx192m -cp "$work" org.local.emulatte.guest.A11yBudgetTest
+java -Xmx192m -cp "$work" org.local.emulatte.guest.A11yParallelTest
+java -Xmx192m -cp "$work" org.local.emulatte.guest.A11yQueuedReadTest
 java -cp "$work" org.local.emulatte.guest.MacFolderSaveTest
 # Android's heap size sets how many files may be open.
 java -Xmx192m -cp "$work" org.local.emulatte.guest.MacFolderLoopTest
@@ -81,3 +88,5 @@ java -cp "$work" org.local.emulatte.guest.TextInputTest
 java -cp "$work" org.local.emulatte.guest.TextInputOrderTest
 java -cp "$work" org.local.emulatte.guest.A11yTreeTest
 java -cp "$work" org.local.emulatte.guest.A11yStreamTest
+# The service has a 192 MiB heap.
+java -Xmx192m -cp "$work" org.local.emulatte.guest.A11yCostTest

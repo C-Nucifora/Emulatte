@@ -8,12 +8,37 @@ index a4d57d8a..30ed58cc 100644
 +            A11yWatch.trace(display, "focus", event.getEventTime());
 +        }
          long now = SystemClock.elapsedRealtime();
+diff --git a/Android/GuestService/src/org/local/emulatte/guest/A11yReader.java b/Android/GuestService/src/org/local/emulatte/guest/A11yReader.java
+--- a/Android/GuestService/src/org/local/emulatte/guest/A11yReader.java
++++ b/Android/GuestService/src/org/local/emulatte/guest/A11yReader.java
+@@ -116,2 +116,7 @@ final class A11yReader {
+ 
++    /** Every view asked for, sent or not. */
++    int viewsRead() {
++        return mViewsRead;
++    }
++
+     /** True if an app stopped answering, so the snapshot lacks some of its views. */
 diff --git a/Android/GuestService/src/org/local/emulatte/guest/A11yWatch.java b/Android/GuestService/src/org/local/emulatte/guest/A11yWatch.java
 index 9abbe25d..891f9e6a 100644
 --- a/Android/GuestService/src/org/local/emulatte/guest/A11yWatch.java
 +++ b/Android/GuestService/src/org/local/emulatte/guest/A11yWatch.java
-@@ -121,2 +121,20 @@ final class A11yWatch {
+@@ -173,6 +173,9 @@ final class A11yWatch {
+                 try (A11yBudget.Read room = A11yBudget.SHARED.new Read()) {
++                    long queued = SystemClock.uptimeMillis();
+                     if (!enter(room, in)) {
+                         schedule.request(SystemClock.elapsedRealtime());
+                         continue;
+                     }
++                    mBudgetWait = SystemClock.uptimeMillis() - queued;
++                    mFresh = room.fresh();
+                     if (room.reread()) {
+@@ -231,2 +234,24 @@ final class A11yWatch {
  
++    private boolean mFresh;
++    private long mBudgetWait;
++    private long mCompleted;
++
 +    static void trace(int display, String kind, long uptime) {
 +        String tag = "EmulatteLab";
 +        if (!android.os.Build.IS_DEBUGGABLE || "user".equals(android.os.Build.TYPE)
@@ -33,6 +58,22 @@ index 9abbe25d..891f9e6a 100644
 +    }
 +
      private boolean canSend() {
+@@ -325,2 +350,15 @@ final class A11yWatch {
+         }
++        trace(display, mFresh ? "freshRead" : "cachedRead", mReadTook);
++        if (!nodes.isEmpty()) {
++            long completed = SystemClock.uptimeMillis();
++            trace(display, "budgetWait", mBudgetWait);
++            if (mCompleted != 0) {
++                trace(display, "readGap", completed - mCompleted);
++            }
++            mCompleted = completed;
++        }
++        trace(display, "viewsRead", reader.viewsRead());
++        trace(display, "nodesSent", nodes.size());
++        Runtime runtime = Runtime.getRuntime();
++        trace(display, "heapKB", (runtime.totalMemory() - runtime.freeMemory()) / 1024);
+         return new Reply(Arrays.equals(digest, mSent) ? null : body, digest, read, announcements,
 diff --git a/Android/GuestService/src/org/local/emulatte/guest/TextInputService.java b/Android/GuestService/src/org/local/emulatte/guest/TextInputService.java
 index dcee982b..afe301a9 100644
 --- a/Android/GuestService/src/org/local/emulatte/guest/TextInputService.java

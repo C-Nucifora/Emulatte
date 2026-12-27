@@ -1,0 +1,422 @@
+package org.local.emulatte.guest;
+
+import java.util.ArrayDeque;
+import java.util.function.BooleanSupplier;
+
+/**
+ * All watches, including any still returning from an earlier connection. Never hold the monitor
+ * over an Android call or socket write. A wait owns no bytes beyond its last published screen.
+ */
+final class A11yBudget {
+    static final A11yBudget SHARED = new A11yBudget(Runtime.getRuntime().maxMemory());
+    // Allow for building the tree, its 1 MiB of text in UTF-16 and the encoder's working buffers.
+    private static final long WORK = 4L << 20;
+    static final long READ = WORK + (8L << 10) * A11yTree.MAX_NODES;
+
+    private final long mLimit;
+    private final ArrayDeque<Read> mWaiting = new ArrayDeque<>();
+    private final ArrayDeque<Read> mActive = new ArrayDeque<>();
+    private long mOrder;
+    private long mUsed;
+    private long mKept;
+
+    A11yBudget(long heap) {
+        mLimit = heap / 2;
+    }
+
+    synchronized long available() {
+        return mLimit - mUsed;
+    }
+
+    synchronized boolean canGrow(long bytes) {
+        return bytes <= mLimit - READ - mKept;
+    }
+
+    /** One Android cache per connection. A clear affects every walk on the connection. */
+    final class Cache {
+        private long mBytes;
+        private int mWalking;
+        private boolean mClosed;
+        private boolean mReclaiming;
+        private long mEpoch;
+
+        /**
+         * Serialize the local clear with measuring a returned view and handing off its charge.
+         * No budget lock is held over the clear. No cache lock is held while asking an app.
+         */
+        synchronized void clear(BooleanSupplier clear) {
+            synchronized (A11yBudget.this) {
+                if (mClosed) {
+                    return;
+                }
+            }
+            // Do not change either the epoch or the debt on false, an exception or an Error.
+            if (!clear.getAsBoolean()) {
+                throw new IllegalStateException("Accessibility cache unavailable");
+            }
+            synchronized (A11yBudget.this) {
+                mEpoch++;
+                release(mBytes);
+                mBytes = 0;
+            }
+        }
+
+        void disconnect() {
+            synchronized (A11yBudget.this) {
+                mClosed = true;
+                release(mBytes);
+                mBytes = 0;
+            }
+        }
+    }
+
+    private synchronized void release(long bytes) {
+        mUsed -= bytes;
+        notifyAll();
+    }
+
+    /** One reservation from the first Android call until the last write, including failures. */
+    final class Read implements AutoCloseable {
+        private long mPlace;
+        private long mDemand;
+        private Cache mWaitingCache;
+        private long mReserved;
+        private long mSpent = WORK;
+        private long mViews;
+        private boolean mRetry;
+        private boolean mFullReservation;
+        private boolean mCancelled;
+        private Cache mOwner;
+        private BooleanSupplier mClear;
+        private long mEpoch;
+        private long mCache;
+        private boolean mReread;
+        private boolean mFresh;
+        private long mRetained;
+        private long mPrevious;
+        private long mGrowth;
+        // A minimal truncated reply fits in the workspace even after a large view used the rest.
+        private long mFrame = 1024;
+
+        boolean enter(long waitMillis) throws InterruptedException {
+            return enter(waitMillis, null, null, () -> false, READ);
+        }
+
+        /** Remove even a waiter checking consent outside the budget lock. */
+        void cancel() {
+            synchronized (A11yBudget.this) {
+                if (!mCancelled) {
+                    mCancelled = true;
+                    mWaiting.remove(this);
+                    mActive.remove(this);
+                    // A revoked walk needs no more prefetch. Its graph stays charged
+                    // until Android returns and the owner closes this reservation.
+                    if (mOwner != null) {
+                        mOwner.mWalking--;
+                    }
+                    A11yBudget.this.notifyAll();
+                }
+            }
+        }
+
+        private long need() {
+            // Published targets can grow or shrink while a read is waiting.
+            return Math.min(mDemand, mLimit - mKept);
+        }
+
+        /** Can this waiter start now, or after only the reads that passed it finish? */
+        private boolean fits(boolean includeBorrowers) {
+            Cache cache = mWaitingCache;
+            if (cache != null && cache.mReclaiming) {
+                return false;
+            }
+            long free = available();
+            int walking = cache == null ? 0 : cache.mWalking;
+            if (includeBorrowers) {
+                for (Read active : mActive) {
+                    if (active.mPlace > mPlace) {
+                        // Growth already counts against the capacity in need().
+                        free += active.mReserved - active.mGrowth;
+                        if (cache != null && active.mOwner == cache) {
+                            walking--;
+                        }
+                    }
+                }
+            }
+            return free >= need() || (cache != null && walking == 0
+                    && free + cache.mBytes >= need());
+        }
+
+        /** Let smaller reads pass only while an older charge prevents admission.
+         * Once that charge drains, let existing borrowers finish without replacing them. */
+        private boolean turn() {
+            for (Read waiting : mWaiting) {
+                if (waiting == this) {
+                    return fits(false);
+                }
+                if (waiting.fits(true)) {
+                    return false;
+                }
+            }
+            return false;
+        }
+
+        /** Check the queue, free space and reclaimable cache together before sleeping. */
+        boolean enter(long waitMillis, Cache cache, BooleanSupplier clear, BooleanSupplier reread,
+                long last) throws InterruptedException {
+            while (true) {
+                synchronized (A11yBudget.this) {
+                    if (mCancelled) {
+                        return false;
+                    }
+                    if (mPlace == 0) {
+                        mPlace = ++mOrder;
+                        mWaiting.addLast(this);
+                    }
+                    mDemand = Math.max(READ, last);
+                    mWaitingCache = cache;
+                    if (!turn()) {
+                        // A borrower can win the race after a clear. Android may refill the
+                        // cache during the wait, so a fresh read must clear again on admission.
+                        mFresh = false;
+                        if (waitMillis > 0) {
+                            A11yBudget.this.wait(waitMillis);
+                        }
+                        return false;
+                    }
+                    // Claim a click before clearing, never on return from the clear.
+                    // After losing a pressure-only turn, check again on readmission.
+                    if (!mFresh && !mReread) {
+                        mReread = reread.getAsBoolean();
+                    }
+                    long need = need();
+                    if (available() >= need && (!mReread || mFresh)) {
+                        mWaiting.remove(this);
+                        mActive.addLast(this);
+                        mWaitingCache = null;
+                        mFullReservation = need == mLimit - mKept;
+                        mUsed += need;
+                        mReserved = need;
+                        mOwner = cache;
+                        mClear = clear;
+                        if (cache != null) {
+                            cache.mWalking++;
+                            mEpoch = cache.mEpoch;
+                        }
+                        A11yBudget.this.notifyAll();
+                        return true;
+                    }
+                }
+                // Keep our place in line. Recheck after the clear in case another read grew.
+                cache.clear(clear);
+                mFresh = true;
+            }
+        }
+
+        /** A pressure clear alone does not count as an editor confirmation. */
+        boolean reread() {
+            return mReread;
+        }
+
+        boolean fresh() {
+            return mFresh;
+        }
+
+        long required() {
+            // Predict a whole walk even if a concurrent clear freed some earlier copies.
+            return Math.max(READ, WORK + mViews + mFrame - 1024);
+        }
+
+        boolean retry() {
+            return mRetry;
+        }
+
+        /** A large parcel can exceed the estimate. Never wait for more while holding a tree. */
+        private boolean spend(long bytes, boolean frame) {
+            long extra = mSpent + bytes - mReserved;
+            if (extra > 0) {
+                synchronized (A11yBudget.this) {
+                    if (extra > available()) {
+                        // Never wait with the partial tree. A peer's temporary charge may be
+                        // all that prevented this view or frame from fitting on its own.
+                        long capacity = mLimit - mKept;
+                        long copies = mOwner == null ? 0 : mOwner.mBytes;
+                        if (!mFullReservation && mReserved + available() + copies < capacity
+                                && mSpent + bytes - (frame ? mCache : 0) <= capacity) {
+                            mRetry = true;
+                        }
+                        return false;
+                    }
+                    mReserved += extra;
+                    mUsed += extra;
+                }
+            }
+            mSpent += bytes;
+            return true;
+        }
+
+        /** The reader still owns its graph. Only Android's copies from the old epoch are gone. */
+        private void accountClear() {
+            if (mEpoch != mOwner.mEpoch) {
+                mSpent -= mCache;
+                mCache = 0;
+                mEpoch = mOwner.mEpoch;
+            }
+        }
+
+        /** Reuse the space for Android's copies while we still hold the views themselves. */
+        void clearForReply() {
+            synchronized (mOwner) {
+                accountClear();
+                reclaim(true);
+            }
+        }
+
+        /** Do not evict another walk's prefetch. Mid-walk, reclaim only older visits.
+         * Called with the cache lock held. Keep new walks out until the clear finishes. */
+        private boolean reclaim(boolean includeOwn) {
+            synchronized (A11yBudget.this) {
+                if (mCancelled || mOwner.mWalking != 1
+                        || (mOwner.mBytes == 0 && (!includeOwn || mCache == 0))) {
+                    return false;
+                }
+                mOwner.mReclaiming = true;
+            }
+            try {
+                mOwner.clear(mClear);
+                accountClear();
+                // Recheck contention against the space left after the actual clear.
+                mRetry = false;
+                return true;
+            } finally {
+                synchronized (A11yBudget.this) {
+                    mOwner.mReclaiming = false;
+                    A11yBudget.this.notifyAll();
+                }
+            }
+        }
+
+        /** Account for the framework copy, the reader's copy, collections and variable data. */
+        boolean view(int parcelBytes) {
+            synchronized (mOwner) {
+                accountClear();
+                long bytes = 4096L + 4L * parcelBytes;
+                long cached = 1024L + 2L * parcelBytes;
+                if (!spend(bytes, false)) {
+                    if (!reclaim(false)) {
+                        return false;
+                    }
+                    // Android returned this view before the clear. Only our copy survives it.
+                    if (!spend(bytes - cached, false)) {
+                        return false;
+                    }
+                } else {
+                    mCache += cached;
+                }
+                mViews += bytes;
+                return true;
+            }
+        }
+
+        /** Transfer only views measured since the last successful clear. */
+        void cached() {
+            if (mOwner == null) {
+                return;
+            }
+            synchronized (mOwner) {
+                accountClear();
+                synchronized (A11yBudget.this) {
+                    if (!mCancelled) {
+                        mOwner.mWalking--;
+                        A11yBudget.this.notifyAll();
+                    }
+                    if (!mOwner.mClosed) {
+                        mOwner.mBytes += mCache;
+                        mReserved -= mCache;
+                        mSpent -= mCache;
+                    }
+                    mCache = 0;
+                    mOwner = null;
+                }
+            }
+        }
+
+        /** The walk has finished. Even its own cached copies can give the reply more room. */
+        private boolean makeRoomForFrame(long extra) {
+            if (mOwner == null || mSpent + extra <= mReserved) {
+                return spend(extra, true);
+            }
+            synchronized (mOwner) {
+                accountClear();
+                if (spend(extra, true)) {
+                    return true;
+                }
+                return reclaim(true) && spend(extra, true);
+            }
+        }
+
+        /** Reserve the outgoing bytes before allocating them. */
+        boolean frame(int bytes) {
+            // A trimmed second pass reuses the first pass's reservation.
+            long needed = bytes + 64L * (1 + bytes / A11yJson.CHUNK_CHARS);
+            long extra = needed - mFrame;
+            if (extra > 0 && !makeRoomForFrame(extra)) {
+                return false;
+            }
+            mFrame = Math.max(mFrame, needed);
+            return true;
+        }
+
+        /** Both sets count in mUsed through delivery. Only growth needs long-term space. */
+        boolean retain(long bytes, long previous) {
+            synchronized (A11yBudget.this) {
+                long growth = Math.max(0, bytes - previous);
+                if (!canGrow(growth) || bytes + mFrame + mCache > mReserved) {
+                    return false;
+                }
+                mKept += growth;
+                mGrowth = growth;
+                mPrevious = previous;
+                mRetained = bytes;
+                return true;
+            }
+        }
+
+        /** The call that held the graph has returned. Keep only the reply and the new targets. */
+        void sending(boolean changed) {
+            synchronized (A11yBudget.this) {
+                long bytes = changed ? mFrame : 0;
+                release(mReserved - bytes - mRetained);
+                mReserved = bytes + mRetained;
+            }
+        }
+
+        /** Transfer the new targets to the watch. A failed send releases them in close(). */
+        long publish() {
+            synchronized (A11yBudget.this) {
+                long bytes = mRetained;
+                mReserved -= bytes;
+                mKept -= mPrevious + mGrowth - bytes;
+                release(mPrevious);
+                mPrevious = mGrowth = mRetained = 0;
+                return bytes;
+            }
+        }
+
+        @Override public void close() {
+            cached();
+            synchronized (A11yBudget.this) {
+                mWaiting.remove(this);
+                mActive.remove(this);
+                mKept -= mGrowth;
+                release(mReserved);
+                mReserved = mRetained = mGrowth = mPrevious = 0;
+            }
+        }
+    }
+
+    synchronized void forget(long bytes) {
+        mKept -= bytes;
+        release(bytes);
+    }
+}

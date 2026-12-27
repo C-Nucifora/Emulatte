@@ -967,7 +967,7 @@ Only `id`, `role`, `bounds` and `children` are always there. Flags are left out 
 
 | Field | Meaning |
 | --- | --- |
-| `id` | Integer from 1. A view keeps its number across watches until its ID is pruned. Numbers are never reused in a session. |
+| `id` | Integer from 1. A view normally keeps its number until pruning. A changed connection or link binding gets a new number. A link also gets a new number when it returns after an absence or a watch restart. Numbers are never reused in a session, even if Android rebinds the service. |
 | `role` | `window`, `group`, `button`, `checkbox`, `switch`, `radio`, `text`, `heading`, `textField`, `textArea`, `image`, `link`, `slider`, `progress`, `popup`, `tab`, `tabs`, `list`, `grid`, `cell`, `scroll`, `dialog`, `menu`, `menuItem`, `toolbar`, `web` or `unknown` |
 | `bounds` | `[left, top, right, bottom]` in the display's current orientation. `width` and `height` in `displays` do not rotate. |
 | `children` | IDs in traversal order |
@@ -998,7 +998,7 @@ The optional header fields use existing snapshot IDs. They add no display text o
 
 We match column ranges regardless of vertical position, so a table's only column header can apply to cells above it, while HTML searches upwards and to the left. A row header has no header of its own, so “March” does not link to “Month”.
 
-The four additional fields `error`, `labeledBy`, `links` and `roleDescription` are optional. The guest leaves all four off password nodes and never uses a password node as a label source. The two strings each count against the 4 KiB string and 1 MiB snapshot budgets after existing labels, help and actions. If a shortened string would still exceed the remaining budget, the guest omits it and marks the node and snapshot truncated. The label ID refers to one of the existing 1,500 nodes. Each link range refers to one action already charged 40 bytes plus its label. The numeric metadata also counts toward the 16 MiB frame limit.
+The four additional fields `error`, `labeledBy`, `links` and `roleDescription` are optional. The guest leaves all four off password nodes and never uses a password node as a label source. The two strings each count against the 16 KiB string and 1 MiB snapshot budgets after existing labels, help and actions. If a shortened string would still exceed the remaining budget, the guest omits it and marks the node and snapshot truncated. The label ID refers to one of the nodes in the snapshot. Each link range refers to one action already charged 40 bytes plus its label. The numeric metadata also counts toward the 16 MiB frame limit.
 
 A link that covers all the text keeps the `link` role. Links inside a paragraph appear as custom actions named after the linked words. When a range extends beyond the transmitted `value` or either end splits a UTF-16 surrogate pair, the guest omits the range and keeps the action. If no complete ranges remain it omits `links`. The guest checks the text and span range again, then asks [Android to click the refreshed span](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/view/AccessibilityInteractionController.java#1431). If Android cannot find the link, the request fails.
 
@@ -1063,17 +1063,21 @@ The code logs no text, description or value from any app. It logs the class name
 
 | Limit | Value | Reason and effect |
 | --- | --- | --- |
-| Nodes in a snapshot | 1,500 | Keeps snapshots small. The rest are left out. |
-| Depth in a snapshot | 32 | Same. A window is depth 1. Folded layouts do not count. |
-| One string | 4 KiB of UTF-8 | Cut at a whole character. |
-| All text in a snapshot | 1 MiB of UTF-8 | Keeps the escaped frame under the Mac's 16 MiB. Later nodes are left out. Each custom action counts 40 bytes besides its label. |
-| Views read for a snapshot | 6,000 | Ends the reading of an app that never runs out of virtual views. |
+| Nodes in a snapshot | 2,500 | The largest median read took 1,348 ms at 6,000 views. Scaling to 650 ms and rounding down to 500 gives 2,500. The Mac still accepts 6,000. |
+| Depth in a snapshot | 101 | The 100 levels of views that the guest reads, plus the window at depth 1. Folded layouts do not count. |
+| One string | 16 KiB of UTF-8 | As much as the Mac keeps. Cut at a whole character. |
+| One live announcement | 4 KiB of UTF-8 | Speech cannot be skimmed. The element itself still holds up to 16 KiB. |
+| All text in a snapshot | 1 MiB of UTF-8 | Keeps the escaped frame under the Mac's 16 MiB. The last node gets what is left, cut at a whole character, and later nodes are left out. Each custom action counts 40 bytes besides its label. |
+| A whole snapshot frame | 16 MiB | The Mac's limit for one frame. The text budget normally keeps a frame well below it. Otherwise the guest leaves out nodes from the end, along with every reference to them. |
+| Views read for a snapshot | 2,500 | Counts each root and child request, including duplicates, missing views and wrappers. Reads children in order, one at a time. |
+| All accessibility watches | Half the service heap | Covers reads, cached views, action targets, live regions and replies waiting for the Mac. See below. |
 | Depth read | 100 | The later steps recurse to this depth. |
 | Unanswered call | 5 seconds, once per window | Android's own limit for one call to an app. The guest then stops asking for that window's views, sends what it has and tries again. |
-| Snapshot interval | 100 ms | Counted from the end of one to the start of the next. |
+| Snapshot interval | 100 ms, or as long as the last read took if that is longer, up to 1 second | Counted from the end of one to the start of the next. It folds a burst of changes into one read and keeps a display to ten reads a second. A slow read earns an equal rest. Up to a second a read, no screen keeps the guest reading more than half the time. A stalled app can make one read take almost 5 seconds, and clicks, unlocking and keyboard changes must not wait as long again. Only a read that reached the Mac counts, without the time to send it. An app that did not answer, an editor or a lock that changed meanwhile and sleep earn the plain 100 ms. On a screen that takes a second to read, VoiceOver learns of a change one to three seconds after it happens. With a fixed 100 ms it was one to about two. Fast screens are unchanged. |
 | Repeated keyboard changes | 1 second | If reads keep failing for this long after the first rejection, the next retry temporarily masks every field. Other controls remain usable. A slow app or socket can still delay delivery. |
 | Settling time | 500 ms | Android sends no event when an animation moves a view. Once events stop for this long, the guest reads the screen again without Android's cache. After a successful click or custom action it also reads without the cache at the next slot and again after 500 ms, even during animation. This catches delayed label changes without an event. |
-| Idle check | 1 second | The longest time before a watch sees a closed connection, a lock or a removed display. Sharing is also checked just before each snapshot is sent. |
+| Blocked watch write | 5 seconds | The socket timeout applies to each system write. A frame can take longer if the socket keeps accepting some bytes. A failed write ends the watch. A replacement shuts down the old socket immediately. |
+| Idle check | 1 second | The longest time an idle watch waits to check for a closed connection, a lock or a removed display. Sharing is also checked just before each snapshot is sent. |
 | Service connection | 10 seconds | Then `unavailable`. |
 | Service disconnection | 5 seconds | The longest wait before another session may start. |
 | Password marks after reconnect | Until the guest process exits | After Android pauses, an app that restarts on a different screen can rarely reuse a password’s numbers. VoiceOver then reads a secure field with bullets. This hides the control’s text. Close the app from Android’s recent apps and reopen it in a fresh task, or restart Android. Stop Sharing preserves marks to protect passwords that are still revealed. |
@@ -1081,7 +1085,82 @@ The code logs no text, description or value from any app. It logs the class name
 | Numbered views | 100,000 | About 10 MB. Past this, only views in the last snapshot of some display keep their numbers. This does not prune password marks. |
 | Password records across windows | 65,536 | Each exact mark or whole-window rule costs one record. If every record already belongs to a different window, the next untracked password makes the guest mask fields in all untracked windows. Buttons and other controls remain readable. |
 
-The snapshot field `truncated` is true if any of the first seven cut something. A node can also carry its own `truncated` flag. A cut elsewhere in the tree does not set this flag. Do not write a cut `value` back with `setText`. That would lose the rest. The guest also refuses `setText` if the refreshed text exceeds 4 KiB in UTF-8, even if it fit in the last snapshot. It refuses `setText` on a password field if the text has a bullet in it, because that text started from the masked value.
+All watches share one budget, even across a reconnect. The most they can reserve is
+`Runtime.maxMemory() / 2`, or 100,663,296 bytes on a 192 MiB heap and 134,217,728
+on 256 MiB. These are limits on reservations. Android sets the sizes of Java objects,
+prefetches nodes and allocates Binder replies before the service can measure them.
+Measure the actual peak with the [lab checks](../../Tests/Lab/guest-limits.md).
+The session's numbered views and password records have their own limits above.
+
+A first read reserves 4 MiB for working space plus 8 KiB per possible view,
+24,674,304 bytes in all. Four fit in an empty 96 MiB budget, five in 128 MiB.
+Later reads reserve at least that much and more if the previous walk and frame
+needed it, up to the space left after retained data. Two 34 MiB reads fit in
+96 MiB. A smaller screen lowers the next estimate.
+
+Waiting windows keep their last snapshot. A new window gets `ready` and waits
+for its first snapshot. The oldest read that fits goes first. While a slow walk
+or write prevents a large read from fitting, smaller reads can pass it. Once
+only those later reads stand in its way, the guest lets them finish before
+admitting more. This gives the large read a turn even under continuous traffic.
+An outstanding Android call or write can still delay that turn.
+
+Waiters check for a lock, a closed connection and a lost grant at least once
+a second. Replacement removes a waiter
+immediately. A canceled Android call keeps its reservation until it returns.
+Neither reading nor writing holds the budget lock.
+
+The guest charges 4,096 bytes per view plus four times its parcel size, including
+extras and spans. Of that, 1,024 bytes plus twice the parcel size stay charged for
+Android's cache until a clear or disconnect. Repeated visits count again.
+Android [shares one cache per connection](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/accessibilityservice/AccessibilityService.java#2478).
+A click or custom action that succeeds while its window waits makes the queued
+read clear the cache on admission. It keeps its place and the later settled
+read. A click during an admitted clear, walk or write requests a new read.
+If a lock, editor change or lack of space prevents delivery, the next attempt
+still clears the cache. A screen whose targets cannot grow waits for a change,
+the settled read or enough space.
+A read that requires fresh data clears the cache even during another walk.
+A clear to reclaim memory waits for other live walks to finish. Each clear
+starts a new cache generation. Overlapping walks still pay for their own trees
+and carry over only the views measured after the clear. A failed clear frees nothing.
+
+A growing screen can borrow free bytes. A lone walker can reclaim old cached
+copies even while another window is writing. After the walk it can also clear
+its own cached copies for the reply. If another read or write still leaves too
+little room for the next view or encoded block, the watch drops the partial
+tree and rejoins the queue after the usual rest. It tries once with all the
+space left after retained data. This can delay other windows. If the screen
+still exceeds that budget, the watch sends the part that fits and sets
+`truncated`.
+
+Before sending, the guest drops the tree. It keeps the encoded bytes through the
+write, plus 1,024 bytes per snapshot, 320 per action target, 192 per live region,
+two per UTF-16 unit in live text, 64 per linked paragraph and eight per offered link.
+A SHA-256 digest binds links to the full paragraph, offered ranges, original
+Android span IDs and any URLs. The guest keeps none of the text in the target.
+Android 17 [looks up the original span ID](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/text/style/AccessibilityClickableSpan.java#99).
+A changed link binding or connection gets a new node number before the guest
+resolves focus, children, labels and headers. This retires a queued action even
+when all visible text stays the same. If an app reuses every identifier and all
+the same data for a different callback, Android cannot tell the two apart.
+The previous actions stay active until the new snapshot finishes writing.
+The guest then publishes the new targets before checking access again. It drops
+them and resets live regions if that check fails. Identical frames still refresh
+the targets when an edited value now fits. Each action checks access and the
+editor state before and after refreshing the view. It compares the watch, link
+ranges, digest and other target fields before acting.
+Old and new state both count through delivery. Only growth needs space after delivery.
+If that would leave too little room for one read, the watch keeps the old state.
+It retries when that growth fits or a new event signals a possibly smaller screen.
+After delivery, only the targets, live announcement state and a digest remain.
+The guest releases them on lock or close.
+
+The snapshot field `truncated` is true if a limit on nodes, depth, a string, all text, the frame, views read or depth read cut something, or if an app did not answer. A node can also carry its own `truncated` flag. A cut elsewhere in the tree does not set this flag. Do not write a cut `value` back with `setText`. That would lose the rest. The guest refuses `setText` if the last snapshot had only part of the node's text or none of it for lack of space, or if the refreshed text exceeds 16 KiB in UTF-8. It refuses `setText` on a password field if the text has a bullet in it, because that text started from the masked value.
+
+These limits decide how much of a long screen reaches the Mac, not what kind of information does.
+
+An older guest stops at 1,500 nodes, depth 32 and 4 KiB for each string. A newer Mac app shows what it gets. VoiceOver says “incomplete” for each element that the guest shortened. This Mac app keeps everything that a newer guest sends, within its [snapshot budgets](../../Runtime/Accessibility/README.md#snapshot-limits). An older Mac app with those budgets also keeps every node and all text. But it leaves out the links of a text longer than 8,192 UTF-16 units and the rows of a table with more than 1,500. A Mac app from before the budgets has no limits of its own below the 16 MiB frame, so it takes the larger snapshots too, but needs more time and memory for them. The frames have not changed.
 
 #### Android 17 sources
 
@@ -1089,6 +1168,7 @@ The snapshot field `truncated` is true if any of the first seven cut something. 
 - [AccessibilitySecurityPolicy.java](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/accessibility/java/com/android/server/accessibility/AccessibilitySecurityPolicy.java#638) skips a service that does not require `BIND_ACCESSIBILITY_SERVICE`.
 - [AccessibilityManagerService.java](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/accessibility/java/com/android/server/accessibility/AccessibilityManagerService.java#4499) also writes `ACCESSIBILITY_ENABLED` itself after a service connects or goes away.
 - [AccessibilityUserState.java](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/accessibility/java/com/android/server/accessibility/AccessibilityUserState.java#441) forgets that a service crashed once it is off, so a later session can connect it again.
+- [AccessibilityNodeInfo.refresh](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/view/accessibility/AccessibilityNodeInfo.java#1398) asks Android for the current node by connection, real window and source ID. The guest recreates that handle for each action and checks the display and IDs again after refresh.
 - [AccessibilityCache.java](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/view/accessibility/AccessibilityCache.java#212) drops cached nodes only on events that the service receives. That is why it asks for every event type.
 
 The SELinux policy needs no new rule. [service.te](https://android.googlesource.com/platform/system/sepolicy/+/refs/tags/android-17.0.0_r2/public/service.te#68) makes `accessibility_service` an `app_api_service`, which `player_guest_app` can already find. [app.te](https://android.googlesource.com/platform/system/sepolicy/+/refs/tags/android-17.0.0_r2/private/app.te#432) lets apps answer each other over Binder.

@@ -3,20 +3,26 @@ package org.local.emulatte.guest;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.function.ToIntFunction;
 
 /**
  * Turns what Android reported for one display into the tree the Mac gets. Prunes, applies the
  * limits and hides passwords. Has no Android types.
  */
 final class A11yTree {
-    static final int MAX_NODES = 1_500;
-    static final int MAX_DEPTH = 32;
-    static final int MAX_STRING_BYTES = 4 << 10;
+    /** The lab measured 1,348 ms at 6,000 views. Aim for 650 ms per read. */
+    static final int MAX_NODES = 2_500;
+    /** The reader stops at 100 levels of views. The window is one more. */
+    static final int MAX_DEPTH = 101;
+    /** What the Mac keeps of one string. */
+    static final int MAX_STRING_BYTES = 16 << 10;
     /**
      * All text in one snapshot. The Mac accepts frames up to 16 MiB. JSON can turn one byte into
-     * six, so without this 1,500 nodes with long text could exceed that.
+     * six, so without this a few hundred long strings could exceed that.
      */
     static final int MAX_TEXT_BYTES = 1 << 20;
 
@@ -25,7 +31,8 @@ final class A11yTree {
 
     /** One node as sent. */
     static final class Item {
-        final int id;
+        int id;
+        A11yActions.Target target;
         final A11yNode node;
         final List<Item> children = new ArrayList<>();
         String role;
@@ -52,14 +59,32 @@ final class A11yTree {
         List<String> actions;
         final List<A11yNode.CustomAction> customActions = new ArrayList<>();
 
-        Item(int id, A11yNode node) {
-            this.id = id;
+        Item(A11yNode node) {
             this.node = node;
         }
     }
 
     /** {@code nodes} is in pre-order. {@code focus} is null if nothing here has input focus. */
-    record Snapshot(List<Item> roots, List<Item> nodes, Integer focus, boolean truncated) {}
+    record Snapshot(List<Item> roots, List<Item> nodes, Integer focus, boolean truncated) {
+        /**
+         * Only the first nodes, and no reference to another one. A parent comes before its
+         * children, so none of these loses its parent. This changes the items themselves.
+         */
+        Snapshot first(int count) {
+            List<Item> kept = new ArrayList<>(nodes.subList(0, count));
+            Set<Integer> ids = new HashSet<>();
+            kept.forEach(item -> ids.add(item.id));
+            for (Item item : kept) {
+                item.children.removeIf(child -> !ids.contains(child.id));
+                item.labeledBy = ids.contains(item.labeledBy) ? item.labeledBy : A11yNode.UNKNOWN;
+                item.rowHeader = ids.contains(item.rowHeader) ? item.rowHeader : A11yNode.UNKNOWN;
+                item.columnHeader = ids.contains(item.columnHeader)
+                        ? item.columnHeader : A11yNode.UNKNOWN;
+            }
+            return new Snapshot(roots.stream().filter(root -> ids.contains(root.id)).toList(),
+                    kept, ids.contains(focus) ? focus : null, true);
+        }
+    }
 
     private final A11yIds mIds;
     private final List<Item> mItems = new ArrayList<>();
@@ -73,6 +98,11 @@ final class A11yTree {
 
     /** {@code cut} says that the reader already left something out. */
     static Snapshot build(List<A11yNode> windows, A11yIds ids, boolean cut) {
+        return build(windows, ids, cut, item -> ids.of(item.node.key));
+    }
+
+    static Snapshot build(List<A11yNode> windows, A11yIds ids, boolean cut,
+            ToIntFunction<A11yTree.Item> number) {
         A11yOrder.apply(windows);
         A11yTree tree = new A11yTree(ids, cut);
         List<Item> roots = new ArrayList<>();
@@ -80,6 +110,10 @@ final class A11yTree {
         windows.forEach(tree::rememberPasswords);
         for (A11yNode window : windows) {
             tree.add(window, roots, 1);
+        }
+        // Offered links are known now. Assign final numbers before resolving any references.
+        for (Item item : tree.mItems) {
+            item.id = number.applyAsInt(item);
         }
         tree.resolveLabels();
         for (Item item : tree.mItems) {
@@ -118,10 +152,6 @@ final class A11yTree {
             }
             item.labeledBy = source.id;
             if (item.label == null && A11yRole.isField(item.role)) {
-                if (mTextBytes >= MAX_TEXT_BYTES) {
-                    mTruncated = item.truncated = true;
-                    continue;
-                }
                 item.label = nonBlank(item, isBlank(source.node.description)
                         ? source.node.text : source.node.description);
             }
@@ -209,7 +239,7 @@ final class A11yTree {
         if (isBlank(value)) {
             return null;
         }
-        String kept = prefix(value);
+        String kept = prefix(value, MAX_STRING_BYTES);
         int bytes = kept.getBytes(StandardCharsets.UTF_8).length;
         if (kept.length() < value.length() || mTextBytes + bytes > MAX_TEXT_BYTES) {
             mTruncated = item.truncated = true;
@@ -238,7 +268,7 @@ final class A11yTree {
             mTruncated = true;
             return;
         }
-        Item item = new Item(mIds.of(node.key), node);
+        Item item = new Item(node);
         item.role = role;
         node.offeredLinks = 0;
         mItems.add(item);
@@ -283,7 +313,7 @@ final class A11yTree {
         if (node.isSecret()) {
             // Any app-supplied string can contain part of the password, even an action label.
             if (text != null && !text.isEmpty()) {
-                item.value = cut(item, "\u2022".repeat(text.length()));
+                item.value = cutText(item, "\u2022".repeat(text.length()));
             }
         } else {
             describeNonSecret(item, text);
@@ -307,9 +337,9 @@ final class A11yTree {
         A11yNode node = item.node;
         item.label = nonBlank(item, node.description);
         if (A11yRole.isText(item.role)) {
-            item.value = text == null || text.isEmpty() ? null : cut(item, text);
+            item.value = text == null || text.isEmpty() ? null : cutText(item, text);
         } else if (item.label == null) {
-            item.label = nonBlank(item, text);
+            item.label = isBlank(text) ? null : cutText(item, text);
         }
         if (item.label == null) {
             item.label = nonBlank(item, node.title);
@@ -328,49 +358,64 @@ final class A11yTree {
         }
 
         for (A11yNode.CustomAction action : node.customActions) {
-            if (mTextBytes >= MAX_TEXT_BYTES) {
-                mTruncated = item.truncated = true;
+            if (!addAction(item, action.id(), action.label())) {
                 break;
             }
-            mTextBytes += CUSTOM_ACTION_BYTES;
-            item.customActions.add(new A11yNode.CustomAction(
-                    action.id(), cut(item, action.label())));
         }
         // App custom IDs start at 0x02000000. The snapshot budget keeps link IDs below that.
         for (A11yNode.InlineLink link : node.links) {
-            if (mTextBytes >= MAX_TEXT_BYTES) {
-                mTruncated = item.truncated = true;
+            String label = node.text.substring(link.start(), link.end());
+            if (!addAction(item, node.offeredLinks + 1, label)) {
                 break;
             }
-            String label = node.text.substring(link.start(), link.end());
-            mTextBytes += CUSTOM_ACTION_BYTES;
-            item.customActions.add(new A11yNode.CustomAction(
-                    ++node.offeredLinks, cut(item, label)));
+            node.offeredLinks++;
         }
+    }
+
+    /** False once an action and some of its label no longer fit. */
+    private boolean addAction(Item item, int id, String label) {
+        if (MAX_TEXT_BYTES - mTextBytes > CUSTOM_ACTION_BYTES) {
+            mTextBytes += CUSTOM_ACTION_BYTES;
+            String kept = cut(item, label);
+            if (kept != null) {
+                item.customActions.add(new A11yNode.CustomAction(id, kept));
+                return true;
+            }
+        }
+        mTruncated = item.truncated = true;
+        return false;
+    }
+
+    /** The text that an edit would replace. Remembers whether the Mac has seen all of it. */
+    private String cutText(Item item, String text) {
+        String kept = cut(item, text);
+        item.node.partial = kept == null || kept.length() < text.length();
+        return kept;
     }
 
     private String nonBlank(Item item, String value) {
         return isBlank(value) ? null : cut(item, value);
     }
 
+    /** Spends no more than what is left for the whole snapshot. Null if not one character fits. */
     private String cut(Item item, String value) {
-        String kept = prefix(value);
+        String kept = prefix(value, Math.min(MAX_STRING_BYTES, MAX_TEXT_BYTES - mTextBytes));
         if (kept.length() < value.length()) {
             item.truncated = true;
             mTruncated = true;
         }
         mTextBytes += kept.getBytes(StandardCharsets.UTF_8).length;
-        return kept;
+        return kept.isEmpty() ? null : kept;
     }
 
-    /** Shortens a string to the UTF-8 limit without splitting a character. */
-    static String prefix(String value) {
+    /** Shortens a string to this much UTF-8 without splitting a character. */
+    static String prefix(String value, int limit) {
         int bytes = 0;
         int end = 0;
         while (end < value.length()) {
             int c = value.codePointAt(end);
             bytes += c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
-            if (bytes > MAX_STRING_BYTES) {
+            if (bytes > limit) {
                 break;
             }
             end += Character.charCount(c);

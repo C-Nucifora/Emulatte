@@ -23,6 +23,7 @@ final class A11yPlatformTest {
     public static void main(String[] args) throws Exception {
         BRIDGE.onServiceConnected();
         try {
+            readLimit();
             metadata();
             headers();
             windows();
@@ -32,9 +33,15 @@ final class A11yPlatformTest {
             replacement(-1);
             reconnect();
             refresh();
+            settleDuringRefresh();
+            blockedChange();
             watch();
             silentClick();
             announcements();
+            trimmed();
+            unchanged();
+            splitPair();
+            slowScreen();
             normalClose();
             removedDuringRegistration();
             removal();
@@ -58,6 +65,33 @@ final class A11yPlatformTest {
 
     private static String read() {
         return A11yJson.body(new A11yReader(BRIDGE).read(7, new A11yRead(7)));
+    }
+
+    /** Wide trees must not fetch the last siblings of every ancestor in advance. */
+    private static void readLimit() {
+        int[] calls = {0};
+        class Wide extends AccessibilityNodeInfo {
+            Wide(int id) { super(42, id, "branch"); }
+            @Override public int getChildCount() { return 2_500; }
+            @Override public long getChildId(int i) { return i; }
+            @Override public AccessibilityNodeInfo getChild(int i, int flags) {
+                check(++calls[0] < 2_500);
+                return i == 0 && id < 60 ? new Wide((int) id + 1)
+                        : new AccessibilityNodeInfo(42, 100 + calls[0], "leaf");
+            }
+        }
+        show(new Wide(1));
+        A11yTree.Snapshot tree = new A11yReader(BRIDGE).read(7, new A11yRead(7));
+        check(calls[0] == 2_499 && tree.truncated() && tree.nodes().size() == 2_500);
+        check(tree.nodes().get(61).node.key.view() == 160);
+        calls[0] = 0;
+        show(new Wide(1) {
+            @Override public AccessibilityNodeInfo getChild(int i, int flags) {
+                calls[0]++;
+                return this;
+            }
+        });
+        check(read().contains("\"truncated\":true") && calls[0] == 2_499);
     }
 
     private static void metadata() {
@@ -164,27 +198,90 @@ final class A11yPlatformTest {
         check(!read().contains("nested"));
     }
 
+    private static A11yActions.Target target(AccessibilityNodeInfo info, int outer) {
+        return A11yActions.Target.from(new A11yNode(A11yReader.key(info, outer), info),
+                info.getConnectionId());
+    }
+
     private static void refresh() throws Exception {
         AccessibilityNodeInfo info = new AccessibilityNodeInfo(42, 11, "short");
-        BRIDGE.nodes.put(7, Map.of(1, A11yReader.copy(info)));
+        BRIDGE.nodes.put(7, Map.of(1, target(info, 42)));
         info.refreshed = new AccessibilityNodeInfo(43, 11, "another window");
         refused("stale");
         info.refreshed = new AccessibilityNodeInfo(42, 12, "another view");
         refused("stale");
-        info.refreshed = new AccessibilityNodeInfo(42, 11, "é".repeat(2049));
+        info.refreshed = new AccessibilityNodeInfo(42, 11, "é".repeat(8193));
         refused("refused");
         check(AccessibilityNodeInfo.performed == 0);
-        info.refreshed.text = "é".repeat(2048);
+        info.refreshed.text = "é".repeat(8192);
         A11yActor.act(BRIDGE, new Displays(BRIDGE), REQUEST);
         check(AccessibilityNodeInfo.performed == 1);
         AccessibilityNodeInfo inner = new AccessibilityNodeInfo(44, 11, "nested");
         inner.host = 43;
         inner.outer = 42;
-        BRIDGE.nodes.put(7, Map.of(1, new A11yNode(new A11yNode.Key(42, 44, 11), inner)));
+        BRIDGE.nodes.put(7, Map.of(1, target(inner, 42)));
         A11yActor.act(BRIDGE, new Displays(BRIDGE), REQUEST);
         check(AccessibilityNodeInfo.performed == 2);
         inner.outer = 45;
         refused("stale");
+        inner.outer = 42;
+        inner.onRefresh = () -> BRIDGE.nodes.remove(7);
+        refused("stale");
+        check(AccessibilityNodeInfo.performed == 2);
+    }
+
+    /** Android can finish a settle read between refresh and the action. */
+    private static void settleDuringRefresh() throws Exception {
+        AccessibilityNodeInfo info = new AccessibilityNodeInfo(42, 17, "same");
+        BRIDGE.nodes.put(7, Map.of(1, target(info, 42)));
+        info.onRefresh = () -> BRIDGE.nodes.put(7, Map.of(1, target(info, 42)));
+        A11yActor.act(BRIDGE, new Displays(BRIDGE), REQUEST);
+        info.onRefresh = () -> {
+            A11yNode field = new A11yNode(A11yReader.key(info, 42), info);
+            field.password = true;
+            BRIDGE.nodes.put(7, Map.of(1, A11yActions.Target.from(field, info.getConnectionId())));
+        };
+        refused("stale");
+        A11yNode fresh = new A11yNode(A11yReader.key(info, 42), info);
+        BRIDGE.nodes.put(7, Map.of(1, A11yActions.Target.from(fresh, 1, new Object())));
+        info.onRefresh = () -> BRIDGE.nodes.put(7,
+                Map.of(1, A11yActions.Target.from(fresh, 1, new Object())));
+        refused("stale"); // Same IDs on a replacement watch.
+        BRIDGE.nodes.clear();
+    }
+
+    /** During the second write only the first frame can supply action IDs. */
+    private static void blockedChange() throws Exception {
+        SystemClock.now = 0;
+        show(new AccessibilityNodeInfo(42, 18, "first frame"));
+        int[] turns = {0};
+        A11ySession.stop = () -> {
+            if (++turns[0] == 2) {
+                show(new AccessibilityNodeInfo(42, 19, "second frame"));
+                SystemClock.now = 500;
+                BRIDGE.watches.iterator().next().schedule.changed(500);
+            }
+            if (turns[0] == 3) {
+                check(hasTarget(19) && !hasTarget(18));
+                return true;
+            }
+            return false;
+        };
+        ByteArrayOutputStream out = new ByteArrayOutputStream() {
+            @Override public void write(byte[] frame) {
+                String part = new String(frame, StandardCharsets.UTF_8);
+                if (part.contains("second frame")) {
+                    check(hasTarget(18) && !hasTarget(19));
+                }
+                writeBytes(frame);
+            }
+        };
+        A11yWatch.stream(BRIDGE, new Displays(BRIDGE), REQUEST, null, out);
+        check(turns[0] == 3 && out.toString(StandardCharsets.UTF_8).contains("second frame"));
+    }
+
+    private static boolean hasTarget(long view) {
+        return BRIDGE.nodes.get(7).values().stream().anyMatch(t -> t.key().view() == view);
     }
 
     private static void refused(String code) throws Exception {
@@ -511,12 +608,159 @@ final class A11yPlatformTest {
         check(((JSONArray) reply.opt("displays")).length() == 0);
         manager.list(reply);
         check(((JSONArray) reply.opt("displays")).length() == 3);
-        BRIDGE.nodes.put(7, Map.of(1, A11yReader.copy(node)));
+        BRIDGE.nodes.put(7, Map.of(1, target(node, 42)));
         try {
             A11yActor.act(BRIDGE, window, REQUEST);
             throw new AssertionError("acted after the port changed");
         } catch (RequestException expected) {
             check("stale".equals(expected.getCode()));
+        }
+    }
+
+    /**
+     * The watch rests as long as it worked. A guest that slept meanwhile, an app that did not
+     * answer, an editor that changed and a Mac that was slow to receive are not work.
+     */
+    private static void slowScreen() throws Exception {
+        check(rest(false, false, false) == 700);
+        check(rest(true, false, false) == A11ySchedule.INTERVAL_MS);
+        check(rest(false, true, false) == A11ySchedule.INTERVAL_MS);
+        check(rest(false, false, true) == A11ySchedule.INTERVAL_MS);
+    }
+
+    private static long rest(boolean hangs, boolean editorChanges, boolean locks)
+            throws Exception {
+        AccessibilityNodeInfo root = new AccessibilityNodeInfo(42, 610, "slow") {
+            @Override
+            public CharSequence getText() {
+                // The reader asks for the text once in each read.
+                SystemClock.now += 700;
+                SystemClock.asleep += 3_600_000;
+                if (editorChanges) {
+                    A11yEditor.start(7, 0x81);
+                }
+                GuestApplication.locked = locks;
+                return super.getText();
+            }
+
+            @Override
+            public int getChildCount() {
+                return hangs ? 1 : 0;
+            }
+
+            @Override
+            public AccessibilityNodeInfo getChild(int index, int flags) {
+                SystemClock.now += 5_000;
+                return null;
+            }
+        };
+        show(root);
+        long[] rest = {0};
+        int[] turns = {0};
+        SystemClock.now = 0;
+        A11ySession.stop = () -> {
+            if (++turns[0] == 2) {
+                A11yWatch watch = BRIDGE.watches.iterator().next();
+                long now = SystemClock.elapsedRealtime();
+                watch.schedule.changed(now);
+                rest[0] = watch.schedule.next() - now;
+            }
+            return turns[0] > 1;
+        };
+        ByteArrayOutputStream out = new ByteArrayOutputStream() {
+            @Override
+            public void write(byte[] frame) {
+                SystemClock.now += 30_000;
+                writeBytes(frame);
+            }
+        };
+        try {
+            A11yWatch.stream(BRIDGE, new Displays(BRIDGE), REQUEST, null, out);
+        } finally {
+            SystemClock.asleep = 0;
+            GuestApplication.locked = false;
+            A11yEditor.current().finish();
+        }
+        check(out.toString(StandardCharsets.UTF_8).contains("slow") != (editorChanges || locks));
+        return rest[0];
+    }
+
+    /** What did not fit in the reply can be neither acted on nor announced. */
+    /** The Mac gets a screen again only if something on it differs, wherever that is. */
+    private static void unchanged() throws Exception {
+        AccessibilityNodeInfo root = new AccessibilityNodeInfo(42, 700, "one");
+        // More than the watch compares in one go.
+        for (int id = 701; id < 705; id++) {
+            root.children.add(new AccessibilityNodeInfo(42, id, "x".repeat(16_000)));
+        }
+        changesOnce(root, root, "one", "two");
+    }
+
+    /** Two emoji that share their first half, in the place where the watch splits the text. */
+    private static void splitPair() throws Exception {
+        AccessibilityNodeInfo root = new AccessibilityNodeInfo(42, 710, "root");
+        AccessibilityNodeInfo padding = new AccessibilityNodeInfo(42, 711, "x");
+        AccessibilityNodeInfo emoji = new AccessibilityNodeInfo(42, 712, "😀");
+        root.children.addAll(List.of(padding, emoji));
+        show(root);
+        int last = A11yJson.CHUNK_CHARS - 1;
+        padding.text = "x".repeat(1 + last - read().indexOf("😀"));
+        check(read().indexOf("😀") == last);
+        changesOnce(root, emoji, "😀", "😁");
+    }
+
+    private static void changesOnce(AccessibilityNodeInfo root, AccessibilityNodeInfo view,
+            String before, String after) throws Exception {
+        view.text = before;
+        show(root);
+        int[] turns = {0};
+        SystemClock.now = 0;
+        A11ySession.stop = () -> {
+            if (++turns[0] == 3) {
+                view.text = after;
+            }
+            SystemClock.now = (turns[0] - 1) * 1_000L;
+            BRIDGE.watches.iterator().next().schedule.changed(SystemClock.now);
+            return turns[0] > 4;
+        };
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        A11yWatch.stream(BRIDGE, new Displays(BRIDGE), REQUEST, null, out, GuestLimits.REPLY_BYTES);
+        String sent = out.toString(StandardCharsets.UTF_8);
+        check(sent.split("\"event\":\"snapshot\"", -1).length == 3);
+        check(sent.contains('"' + before + '"') && sent.contains('"' + after + '"'));
+    }
+
+    private static void trimmed() throws Exception {
+        SystemClock.now = 0;
+        AccessibilityNodeInfo root = new AccessibilityNodeInfo(42, 600, "first");
+        AccessibilityNodeInfo last = new AccessibilityNodeInfo(42, 601, "last");
+        last.live = 1;
+        root.children.add(last);
+        show(root);
+        // Room for all but the last view.
+        int tooSmall = A11yJson.snapshot(Long.MAX_VALUE, read()).length() - 20;
+        for (boolean fits : new boolean[] {true, false}) {
+            int[] turns = {0};
+            Map<?, ?>[] kept = {null};
+            SystemClock.now = 0;
+            last.text = "last";
+            A11ySession.stop = () -> {
+                if (++turns[0] == 2) {
+                    kept[0] = BRIDGE.nodes.get(7);
+                    last.text = "changed";
+                    BRIDGE.watches.iterator().next().schedule.changed(100);
+                }
+                SystemClock.now = (turns[0] - 1) * 100L;
+                return turns[0] > 2;
+            };
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            A11yWatch.stream(BRIDGE, new Displays(BRIDGE), REQUEST, null, out,
+                    fits ? GuestLimits.REPLY_BYTES : tooSmall);
+            String sent = out.toString(StandardCharsets.UTF_8);
+            check(sent.contains("first") && sent.contains("\"truncated\":" + !fits));
+            check(sent.contains("\"value\":\"last\"") == fits);
+            check(sent.contains("\"announce\"") == fits);
+            check(kept[0].size() == (fits ? 3 : 2));
         }
     }
 
@@ -536,15 +780,18 @@ final class A11yPlatformTest {
                 check(watch.schedule.next() == Long.MAX_VALUE);
                 region.text = "after";
                 watch.schedule.changed(100);
+            } else if (turn == 4) {
+                region.text = "latest";
+                BRIDGE.watches.iterator().next().schedule.changed(300);
             }
             SystemClock.now = (turn - 1) * 100L;
-            return turn > 3;
+            return turn > 4;
         };
         ByteArrayOutputStream out = new ByteArrayOutputStream() {
             @Override
             public void write(byte[] frame) {
                 check(!new String(frame, StandardCharsets.UTF_8).contains("announce")
-                        || reads[0] == 3);
+                        || reads[0] == 4);
                 writeBytes(frame);
                 if (new String(frame, StandardCharsets.UTF_8).contains("after")) {
                     A11yEditor.start(7, 0x81);
@@ -552,8 +799,9 @@ final class A11yPlatformTest {
             }
         };
         A11yWatch.stream(BRIDGE, new Displays(BRIDGE), REQUEST, null, out);
-        // The second snapshot changed the editor. Only the third read may announce.
-        check(reads[0] == 4 && out.toString(StandardCharsets.UTF_8).contains("announce"));
+        // Reject the second snapshot. The third establishes a new baseline after the reset.
+        check(reads[0] == 5 && out.toString(StandardCharsets.UTF_8)
+                .contains("\"event\":\"announce\",\"text\":\"latest\""));
         A11yEditor.current().finish();
     }
 }

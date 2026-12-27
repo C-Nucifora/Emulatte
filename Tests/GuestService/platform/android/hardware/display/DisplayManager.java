@@ -18,7 +18,7 @@ public class DisplayManager {
     }
     public void unregisterDisplayListener(DisplayListener callback) { listener = null; }
 
-    public final Display[] panels = {new Display(0, 0), new Display(7, 3), new Display(12, 4)};
+    public Display[] panels = {new Display(0, 0), new Display(7, 3), new Display(12, 4)};
     public Display[] getDisplays() { return panels; }
     public Display getDisplay(int id) {
         for (Display display : panels) {

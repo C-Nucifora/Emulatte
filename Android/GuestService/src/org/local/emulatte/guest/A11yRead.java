@@ -1,6 +1,7 @@
 package org.local.emulatte.guest;
 
 import java.util.List;
+import java.util.function.ToIntFunction;
 
 /** One watch read, from before the first Android call through the last announcement. */
 final class A11yRead {
@@ -21,22 +22,31 @@ final class A11yRead {
     }
 
     boolean current() {
-        return mMaskAll || mEditor.on(mDisplay) == A11yEditor.current().on(mDisplay);
+        return mMaskAll || editorCurrent();
+    }
+
+    boolean editorCurrent() {
+        return mEditor.on(mDisplay) == A11yEditor.current().on(mDisplay);
     }
 
     A11yTree.Snapshot build(List<A11yNode> windows, A11yIds ids, boolean cut) {
+        return build(windows, ids, cut, item -> ids.of(item.node.key));
+    }
+
+    A11yTree.Snapshot build(List<A11yNode> windows, A11yIds ids, boolean cut,
+            ToIntFunction<A11yTree.Item> number) {
         if (!current()) {
             return null;
         }
         if (mMaskAll) {
             windows.forEach(A11yRead::maskFields);
-            return A11yTree.build(windows, ids, cut);
+            return A11yTree.build(windows, ids, cut, number);
         }
         A11yNode field = mEditor.mark(mDisplay, windows);
         mMatch = field == null ? null : field.mark;
         mImmediate = field != null && (field.compose || field.inputType == 0);
         mCut = cut;
-        return A11yTree.build(windows, ids, cut);
+        return A11yTree.build(windows, ids, cut, number);
     }
 
     private static void maskFields(A11yNode node) {
