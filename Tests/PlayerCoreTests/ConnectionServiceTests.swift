@@ -64,7 +64,7 @@
       await #expect(throws: EngineError.disconnected) { _ = try await connect(service.name) }
     }
 
-    @Test func theEndOfTheServiceEndsTheWait() async throws {
+    @Test func aLateRefusalEndsTheWait() async throws {
       let held = Mutex<ConnectionService.Request?>(nil)
       let service = try ConnectionService { request in held.withLock { $0 = request } }
       let waiting = Task { try await connect(service.name) }
