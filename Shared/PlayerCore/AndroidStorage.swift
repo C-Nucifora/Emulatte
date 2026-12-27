@@ -21,6 +21,20 @@ package struct AndroidStorage {
     InstanceStorage.formatted(Int64(gb) * bytesPerGB)
   }
 
+  package enum DataDisk: Equatable, Sendable {
+    case new
+    case capacity(Int64)
+    case unavailable
+  }
+
+  package static func disk(selected: UUID?, snapshot: InstanceSnapshot?, idle: Bool) -> DataDisk {
+    guard let selected else { return .new }
+    guard let snapshot, snapshot.id == selected else { return .unavailable }
+    if let bytes = snapshot.state.dataSize { return .capacity(bytes) }
+    // A first start can create the disk and exit before the next state read.
+    return idle && snapshot.state.kind == .none ? .new : .unavailable
+  }
+
   static func validate(_ gb: Int) throws {
     guard choicesGB.contains(gb) else {
       throw PlayerError("Choose 16, 32, 64, 128, 256 or 512 GB for Android.")

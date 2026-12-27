@@ -71,7 +71,9 @@ While Android runs and the Runtime page is visible, the app checks space once a 
 
 At setup, **Android storage** lets you choose the total Android shows, including system files. Choose 16, 32, 64, 128, 256 or 512 GB. After the first start, **Storage for apps and data** shows how large the data file can grow on this Mac. On the images tested in the lab, the suggested 64 GB leaves 61.20 GB for that file.
 
-Existing disks keep their size, including across updates. An older 64 GiB data disk is 68,719,476,736 bytes. Finder shows about 68.72 GB. Android continues to show 128 GB total and can report about 60 GB used even on a fresh disk. Old setup choices in GiB don't carry over to the next new instance.
+Existing disks keep their size, including across updates. If Emulatte can’t read the selected disk’s capacity, it shows **Unavailable**. The storage menu returns when you set up a new instance or the engine confirms that the selected instance has no disk yet.
+
+An older 64 GiB data disk is 68,719,476,736 bytes. Finder shows about 68.72 GB. Android continues to show 128 GB total and can report about 60 GB used even on a fresh disk. Old setup choices in GiB don't carry over to the next new instance.
 
 Android 17 adds the filesystem sizes of [`/data` and `/system`](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/os/storage/StorageManager.java#1427) and [rounds up](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/core/java/android/os/FileUtils.java#1406) to a standard size. [StorageStatsService](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-17.0.0_r2/services/usage/java/com/android/server/usage/StorageStatsService.java#269) uses that total through 512 GB. [Settings](https://android.googlesource.com/platform/packages/apps/Settings/+/refs/tags/android-17.0.0_r2/src/com/android/settings/deviceinfo/StorageDashboardFragment.java#389) subtracts free space, including cache Android can reclaim, to show how much is in use.
 

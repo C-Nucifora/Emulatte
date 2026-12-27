@@ -213,7 +213,7 @@ struct RuntimeView: View {
             path(
               RuntimeLabels.current.systemFiles, value: imageFolder,
               empty: session.settings.selection == nil ? nil : "Saved with this instance")
-            DataDiskRow(updates: updates) { newDisk }
+            DataDiskRow(selected: session.settings.selection?.id, updates: updates) { newDisk }
           }
           rendererRow
         } else if Self.acceptsOwnParts {

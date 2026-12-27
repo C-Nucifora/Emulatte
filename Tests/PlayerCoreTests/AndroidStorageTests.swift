@@ -30,6 +30,39 @@ struct AndroidStorageTests {
     }
   }
 
+  private func snapshot(_ line: String) throws -> InstanceSnapshot {
+    InstanceSnapshot(
+      folder: URL(filePath: "/Instances/Android"), record: InstanceRecord(name: "Android"),
+      state: try InstanceState(line: line), engine: [], developerEngine: false)
+  }
+
+  @Test func onlyNewAndDisklessInstancesOfferTheStoragePicker() throws {
+    let empty = try snapshot("state=none")
+    #expect(AndroidStorage.disk(selected: nil, snapshot: nil, idle: true) == .new)
+    #expect(AndroidStorage.disk(selected: empty.id, snapshot: empty, idle: true) == .new)
+    #expect(AndroidStorage.disk(selected: empty.id, snapshot: empty, idle: false) == .unavailable)
+    #expect(AndroidStorage.disk(selected: empty.id, snapshot: nil, idle: true) == .unavailable)
+    #expect(AndroidStorage.disk(selected: UUID(), snapshot: empty, idle: true) == .unavailable)
+  }
+
+  @Test(arguments: [
+    "state=confirmed current=1 boot=orange",
+    "state=pending current=2 previous=1 attempts=0 boot=orange",
+    "state=damaged reason=disks", "state=old-layout", "state=new-layout", "state=future",
+  ])
+  func aMissingSizeDoesNotOfferToResizeTheDisk(_ line: String) throws {
+    let instance = try snapshot(line)
+    #expect(AndroidStorage.disk(selected: instance.id, snapshot: instance, idle: true) == .unavailable)
+  }
+
+  @Test func capacityComesFromTheSelectedInstance() throws {
+    let instance = try snapshot(InstanceStateTests.confirmed())
+    #expect(AndroidStorage.disk(selected: instance.id, snapshot: instance, idle: false) == .capacity(64 << 30))
+    #expect(AndroidStorage.disk(selected: instance.id, snapshot: instance, idle: true) == .capacity(64 << 30))
+    #expect(AndroidStorage.disk(selected: UUID(), snapshot: instance, idle: true) == .unavailable)
+    #expect(AndroidStorage.disk(selected: nil, snapshot: instance, idle: true) == .new)
+  }
+
   @Test(arguments: AndroidStorage.choicesGB)
   func aNewDiskFitsTheRequestedTotal(gb: Int) throws {
     let target = Int64(gb) * 1_000_000_000

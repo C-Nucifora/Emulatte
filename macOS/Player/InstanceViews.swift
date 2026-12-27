@@ -328,18 +328,21 @@ struct StartProgress: View {
   }
 }
 
-/// The size of the data disk, which the engine knows once the instance exists.
 struct DataDiskRow<NewDisk: View>: View {
+  let selected: UUID?
   @ObservedObject var updates: InstanceUpdates
   @ViewBuilder let newDisk: () -> NewDisk
 
   var body: some View {
-    if let bytes = updates.snapshot?.state.dataSize {
-      LabeledContent("Storage for apps and data", value: InstanceStorage.formatted(bytes))
-      Text("The total in Android includes system files. Android may round the total up to a larger size.")
-        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-    } else {
+    switch updates.dataDisk(for: selected) {
+    case .new:
       newDisk()
+    case .capacity(let bytes):
+      LabeledContent("Storage for apps and data", value: InstanceStorage.formatted(bytes))
+      Text("Android adds system files to this capacity and rounds up the total. It can show the difference as used space.")
+        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    case .unavailable:
+      LabeledContent("Storage for apps and data", value: "Unavailable")
     }
   }
 }

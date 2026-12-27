@@ -27,7 +27,7 @@ final class InstanceUpdates: ObservableObject {
   /// instance cannot receive an old confirmation.
   private var boot: (plan: RuntimePlan, settings: RuntimeConfiguration)?
   private var connection: (guest: GuestClient, control: EngineControl)?
-  private var reading: Task<Void, Never>?
+  @Published private var reading: Task<Void, Never>?
   private var answering: Task<Void, Never>?
   private var confirming: Task<Void, Never>?
 
@@ -37,6 +37,12 @@ final class InstanceUpdates: ObservableObject {
 
   var isWaiting: Bool { flow.waiting != nil }
   var previousTooOld: Bool { flow.waiting?.previousTooOld == true }
+
+  func dataDisk(for selected: UUID?) -> AndroidStorage.DataDisk {
+    AndroidStorage.disk(
+      selected: selected, snapshot: problem == nil ? snapshot : nil,
+      idle: boot == nil && reading == nil && !busy)
+  }
 
   private var target: UUID? {
     if let boot { return boot.plan.selection?.id }
@@ -77,12 +83,18 @@ final class InstanceUpdates: ObservableObject {
     }
   }
 
+  private func cancelRead() {
+    guard let reading else { return }
+    reading.cancel()
+    self.reading = nil
+  }
+
   /// Asks the engine about the instance. Call it when the app opens, when the
   /// settings name another instance, and after anything that can change the state.
   func refresh() {
     // An exit or a revert reads its own result before following a new selection.
     guard !busy else { return }
-    reading?.cancel()
+    cancelRead()
     let settings = boot?.settings ?? session.settings
     identity.follow(target)
     if snapshot?.id != target || !settings.isConfigured {
@@ -95,6 +107,7 @@ final class InstanceUpdates: ObservableObject {
     reading = Task { [weak self, source = session.imageSetup?.source, plan = boot?.plan] in
       let result = await Self.read(id, settings, source, running: plan)
       guard let self, !Task.isCancelled, self.target == id else { return }
+      self.reading = nil
       if self.session.settings.executable == settings.executable, case .success(let found) = result {
         self.soundProbe?.cancel()
         self.supportsSound = found?.engine.contains(OutputLevel.feature) == true
@@ -133,7 +146,7 @@ final class InstanceUpdates: ObservableObject {
   }
 
   func engineStarted(_ plan: RuntimePlan, token: UUID) {
-    reading?.cancel()
+    cancelRead()
     boot = (plan, session.settings)
     milestones = []
     bootStarted = nil
@@ -202,7 +215,7 @@ final class InstanceUpdates: ObservableObject {
     connection = nil
     bootStarted = nil
     milestones = []
-    reading?.cancel()
+    cancelRead()
     if !isWaiting { flow = UpdateFlow() }
   }
 
@@ -220,6 +233,7 @@ final class InstanceUpdates: ObservableObject {
     reading = Task { [weak self, source = session.imageSetup?.source] in
       let result = await Self.read(id, settings, source)
       guard let self else { return }
+      self.reading = nil
       self.busy = false
       guard self.target == id else {
         self.refresh()
@@ -345,7 +359,7 @@ final class InstanceUpdates: ObservableObject {
 
   private func revert(automatic: Bool) {
     guard let id = snapshot?.id, target == id, let current = flow.waiting?.current else { return }
-    reading?.cancel()
+    cancelRead()
     busy = true
     let settings = session.settings
     Task { [weak self] in
