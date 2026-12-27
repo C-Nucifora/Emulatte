@@ -161,13 +161,21 @@ if prompt == "Save" {
   }) != nil else { stop("Waiting for Save As \(path.lastPathComponent)") }
 }
 
-// Every panel has its own newly created, randomly named folder. The location
-// pop-up must show that name, even in a compact save panel.
-guard [kAXPopUpButtonRole, kAXMenuButtonRole].contains(where: { role in
-  find(panel, role) { labelled($0, folder.lastPathComponent) } != nil
-})
-else { stop("Waiting for the test folder in the location menu") }
-if prompt == "Send" {
+// The location menu identifies our folder before selection. AppKit can
+// report the exact selected URL even when the menu is no longer exposed.
+let reportURL = URL(fileURLWithPath: home).appendingPathComponent("selected-transfer")
+let selection = try? String(contentsOf: reportURL, encoding: .utf8)
+let selected = prompt == "Send" && selection == path.path
+if !selected {
+  guard [kAXPopUpButtonRole, kAXMenuButtonRole].contains(where: { role in
+    find(panel, role) { labelled($0, folder.lastPathComponent) } != nil
+  }) else {
+    let count = selection.flatMap { $0.hasPrefix("count ") ? $0 : nil } ?? "no match"
+    let send = button(panel, prompt) != nil
+    stop("Waiting for the test folder, selection \(count), \(prompt) enabled \(send)")
+  }
+}
+if prompt == "Send" && !selected {
   let row = fileRow(panel)
   if !row.selected {
     if reading { report("folder", panel) }

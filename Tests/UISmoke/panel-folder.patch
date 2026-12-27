@@ -1,6 +1,6 @@
 --- a/macOS/Player/FileTransfers.swift
 +++ b/macOS/Player/FileTransfers.swift
-@@ -235,4 +235,34 @@
+@@ -235,4 +235,56 @@
    private func present(_ panel: NSSavePanel) async -> Bool {
      guard task?.isCancelled == false else { return false }
 +    // Only the hosted walk supplies a starting folder. AppKit still makes the selection.
@@ -32,10 +32,32 @@
 +      folder.deletingLastPathComponent().path == home,
 +      unlink(ticket.path) == 0
 +    else { fatalError("Unexpected file panel destination") }
++    // The path menu can disappear from Accessibility when an icon is
++    // selected. Report the actual selection from AppKit in that case.
++    @MainActor final class Selection: NSObject, NSOpenSavePanelDelegate {
++      var changed: ([URL]) -> Void = { _ in }
++      func panelSelectionDidChange(_ sender: Any?) {
++        changed((sender as? NSOpenPanel)?.urls ?? [])
++      }
++    }
++    let selection = Selection()
++    let selected = ticket.deletingLastPathComponent().appendingPathComponent("selected-transfer")
++    if let open = panel as? NSOpenPanel {
++      selection.changed = { urls in
++        let result = urls.count == 1 && matches(urls[0]) ? path : "count " + String(urls.count)
++        do { try result.write(to: selected, atomically: true, encoding: .utf8) }
++        catch { fatalError("Cannot report the panel selection") }
++      }
++      open.delegate = selection
++    }
++    defer {
++      withExtendedLifetime(selection) {}
++      try? FileManager.default.removeItem(at: selected)
++    }
 +    panel.directoryURL = folder
      self.panel = panel
      defer { self.panel = nil }
-@@ -240,4 +270,9 @@
+@@ -240,4 +292,9 @@
        panel.begin { continuation.resume(returning: $0) }
        NSApp.activate()
 +    }
