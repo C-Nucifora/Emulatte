@@ -25,9 +25,9 @@ Use a disposable instance and erase it afterwards.
 
    ```sh
    COMMIT=$(git -C "$SOURCE" rev-parse HEAD)
-   RUN=$(gh run list --repo C-Nucifora/Emulatte --workflow guest.yml \
+   RUN=$(cd "$SOURCE" && gh run list --workflow guest.yml \
      --commit "$COMMIT" --status success --limit 1 --json databaseId --jq '.[0].databaseId')
-   gh run download "$RUN" --repo C-Nucifora/Emulatte --name emulatte-lab --dir "$LAB/apks"
+   (cd "$SOURCE" && gh run download "$RUN" --name emulatte-lab --dir "$LAB/apks")
    (cd "$LAB/apks" && shasum -a 256 -c SHA256SUMS && cat source-commit.txt && echo "$COMMIT")
    ```
 
