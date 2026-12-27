@@ -160,6 +160,7 @@ def make_licences(folder):
     for name in ("LICENSE", "NOTICE", "LICENSE-BSD-3-Clause", "README.md"):
         write(folder / "Engine/avo" / name)
     write(folder / "Engine/crates/libc-0.2.1/LICENSE-MIT")
+    write(folder / "Engine/rust/rustc.txt", "rustc 1.90.0\nhost: aarch64-apple-darwin\nrelease: 1.90.0\n")
     write(folder / "Engine/rust/COPYRIGHT.html")
     write(folder / "Engine/rust/vendor/addr2line-0.1.0/LICENSE-MIT")
     write(folder / "Engine/INDEX.txt", "\n".join([
@@ -835,6 +836,18 @@ class LicenceTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
         make_licences(self.folder)
+
+    def test_rust_compiler_record_must_be_present_and_nonempty(self):
+        record = self.folder / "Engine/rust/rustc.txt"
+        for contents in (None, ""):
+            with self.subTest(contents=contents):
+                if contents is None:
+                    record.unlink()
+                else:
+                    write(record, contents)
+                problems = check_licenses.check(self.folder, SOURCES)[0]
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn("Engine/rust/rustc.txt", problems[0])
 
     def test_angle_texts_match_the_shader_and_licence_at_836cc5e2ce69(self):
         angle = ROOT / "ThirdParty/ANGLE"

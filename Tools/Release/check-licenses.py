@@ -63,6 +63,8 @@ def check_engine(folder, problems):
     for name in ("LICENSE", "NOTICE", "LICENSE-BSD-3-Clause", "README.md"):
         if not filled(folder / "avo" / name):
             problems.append("Engine/avo/%s is missing" % name)
+    if not filled(folder / "rust/rustc.txt"):
+        problems.append("Engine/rust/rustc.txt is missing or empty")
 
     crates = block_after(lines, "crates/ covers")
     if not crates:

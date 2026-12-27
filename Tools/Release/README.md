@@ -272,7 +272,7 @@ Launchers copy the app's own program, which breaks once Sparkle is linked into i
 - Libraries and search paths stay inside the bundle or the system. Links are relative and stay inside.
 - No path into the builder's home folder in any file, and no `LSFileQuarantineEnabled`.
 - If there is an update feed, it uses HTTPS and comes with the update key and Sparkle's two signature settings.
-- Every crate and source named in the two licence indexes has its own texts, as does the third-party code inside gfxstream and cereal, and the renderer's pins match [renderer.sources](../Engine/renderer.sources).
+- The engine notices include the Rust compiler record in `rust/rustc.txt`. Each crate and source in the two licence indexes has its licence texts, as does the third-party code inside gfxstream and cereal. The renderer's pins match [renderer.sources](../Engine/renderer.sources).
 - Gatekeeper's verdict.
 
 | Build | `spctl` should say |

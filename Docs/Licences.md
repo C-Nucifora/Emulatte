@@ -52,7 +52,7 @@ The rules behind those words are as follows.
 
 | Component | Upstream | Version or pin | Licence | Our changes | Distributor must |
 | --- | --- | --- | --- | --- | --- |
-| `avo-vmm`, crates `avo-vmm`, `hvf` and `hvf-sys` | [nizwar/avo](https://github.com/nizwar/avo), `engine/hvf` | `8758854f168b`, hash in [avo-source.sh](../Tools/Engine/avo-source.sh) | BSD-3-Clause, as Avo's `NOTICE` and `Cargo.toml` declare. See the [attribution note](../ThirdParty/AvoEngine/README.md). | 43 [patches](../Tools/Engine/patches), our changes under Apache-2.0 | Notice, BSD text, Apache text |
+| `avo-vmm`, crates `avo-vmm`, `hvf` and `hvf-sys` | [nizwar/avo](https://github.com/nizwar/avo), `engine/hvf` | `8758854f168b`, hash in [avo-source.sh](../Tools/Engine/avo-source.sh) | BSD-3-Clause, as Avo's `NOTICE` and `Cargo.toml` declare. See the [attribution note](../ThirdParty/AvoEngine/README.md). | [Engine patches](../Tools/Engine/patches) under Apache-2.0 | Notice, BSD text, Apache text |
 | Vulkan layer inside the engine, C layer | Avo, `engine/hvf/vmm/layer` | Same | BSD-3-Clause, with the engine crates | None | Notice, Text |
 | Vulkan layer inside the engine, `frag_outputs.c` and `.h` | Avo, `guest/gfxsync/src` | Same | Apache-2.0. We apply Avo's root licence, since the files have no header. | None | Text, Notice |
 | smoltcp | [smoltcp-rs/smoltcp](https://github.com/smoltcp-rs/smoltcp) | 0.14.0 | 0BSD | None. The offline build edits its manifest. | Nothing |
@@ -285,7 +285,7 @@ The developer script [fetch.py](../Tests/Compatibility/fetch.py) also downloads 
 
 ## Not established
 
-- Exact Rust standard library version and notices, because the toolchain is not pinned.
+- Which Rust version the first release will use. Each build records its compiler in `Engine/rust/rustc.txt` alongside the standard library notices.
 - Whether patched gfxstream, MoltenVK and goldfish files need a change notice inside each file. New files have copyright lines. Changed upstream files have no notice of the change.
 - Whether the stock notice of the composer module covers every tree in the composer table.
 - Which files in APEX modules hold LGPL code. MediaProvider's use of libfuse, whose library is LGPL, is one place to look. We did not check it.
