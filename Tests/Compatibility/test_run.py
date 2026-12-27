@@ -97,7 +97,7 @@ class ObservationTests(unittest.TestCase):
         self.assertEqual(activity_state(history, 4, "org.example"), "other")
         self.assertEqual(activity_state(history, 4, "org.other"), "permission_prompt")
 
-    def observe(self, events, ring):
+    def observe(self, events, ring, seconds=run.OBSERVE):
         class Display:
             layout = getattr(ring, "layout", None)
 
@@ -111,10 +111,28 @@ class ObservationTests(unittest.TestCase):
 
         display = Display()
         display.ring = ring
-        row = {"first_change_ms": None}
+        row = {"first_change_ms": None, "observe_s": seconds}
         with patch.object(run.time, "monotonic", return_value=1):
             run.observe(display, 1, None, row)
         return row
+
+    def test_slow_start_can_go_blank_between_splash_and_content(self):
+        class Picture:
+            layout = Layout(1, 2, 1, 8, 0, "/test")
+
+            def snapshot(self, sequence, **kwargs):
+                return bytes(6) if sequence == 2 else b"\0\0\0\xff\xff\xff"
+
+        # Launch at 1 s. The splash lasts a second, then the app takes 42 s to draw.
+        events = [(1.25, 1), (2.25, 2), (44.25, 3)]
+        short = self.observe(events.copy(), Picture())
+        long = self.observe(events.copy(), Picture(), 60)
+        self.assertEqual(short["frames"], "blank")
+        self.assertIsNone(short["visible_since_ms"])
+        self.assertEqual(long["frames"], "stable")
+        self.assertEqual(long["visible_since_ms"], 43250)
+        for row in (short, long):
+            self.assertEqual(row["frame_draw_ms"], 250)
 
     def test_delayed_event_cannot_backdate_a_new_picture(self):
         try:
@@ -153,10 +171,12 @@ class ObservationTests(unittest.TestCase):
         self.assertIsNone(empty["frames"])
         same = self.observe(replaced + [(1.12, 1)], Picture())
         self.assertEqual(same["frame_draw_ms"], 120)
+        self.assertEqual(same["visible_since_ms"], 120)
         self.assertEqual(same["frames"], "stable")
 
         late = self.observe([(1.01, 1), (1.3, "frames"), (1 + run.OBSERVE - 0.05, 1)], Picture())
         self.assertEqual(late["frame_draw_ms"], 10)
+        self.assertIsNone(late["visible_since_ms"])
         self.assertEqual(late["frames"], "transition")
 
     def test_overwritten_slot_breaks_visibility_even_if_the_picture_returns(self):
@@ -176,6 +196,7 @@ class ObservationTests(unittest.TestCase):
         self.assertEqual(blank["frames"], "blank")
         back = self.observe(gap + [(1.21, 4)], Overwritten())
         self.assertEqual(back["frame_draw_ms"], 210)
+        self.assertEqual(back["visible_since_ms"], 210)
         self.assertEqual(back["frames"], "stable")
 
 
@@ -283,6 +304,28 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(updated["empty"]["outcome"], "stable")
         self.assertEqual(updated["moving"], rows["moving"])
 
+    def test_observation_length_applies_to_each_new_measurement(self):
+        self.need_ring()
+        self.add("first")
+        self.add("slow", "changing")
+        first = self.invoke("--all")
+        self.assertEqual(first["first"]["observe_s"], run.OBSERVE)
+        with patch.object(run, "observe_frames", wraps=run.observe_frames) as observe:
+            after = self.invoke("--apps", "slow", "--redo", "--observe", "60")
+        self.assertEqual(observe.call_args.args[4], 60)
+        self.assertEqual(observe.call_args.kwargs["final_window"], run.FINAL_WINDOW)
+        self.assertEqual(after["first"], first["first"])
+        self.assertEqual(after["slow"]["observe_s"], 60)
+        self.assertEqual(after["slow"]["frames"], "changing")
+        self.assertEqual(self.invoke("--all"), after)
+        self.assertIn("changing | slow | 96x80 | 60.0 |", (self.output / "results.md").read_text())
+
+    def test_observation_must_fit_the_final_window_and_the_host_clock(self):
+        for seconds in ("-1", "0", "0.1", "nan", "inf", "1e100"):
+            with self.subTest(seconds=seconds), self.assertRaises(SystemExit) as exc:
+                self.invoke("--all", "--observe", seconds)
+            self.assertEqual(exc.exception.code, 2)
+
     def test_resume_and_redo_leave_historical_frame_files_untouched(self):
         self.need_ring()
         self.add("legacy")
@@ -294,11 +337,13 @@ class RunnerTests(unittest.TestCase):
         image.write_bytes(b"old picture")
         temporary.write_bytes(b"old partial picture")
         rows["legacy"]["png"] = "frames/legacy.png"
+        del rows["legacy"]["observe_s"], rows["legacy"]["visible_since_ms"]
         run.save(self.output, rows)
 
         self.assertEqual(self.invoke("--all"), rows)
         report = self.output / "results.md"
         self.assertIn("[PNG](frames/legacy.png)", report.read_text())
+        self.assertIn("stable | legacy | 96x80 | - |", report.read_text())
         updated = self.invoke("--all", "--redo")["legacy"]
         self.assertEqual(updated["outcome"], "stable")
         self.assertIsNone(updated["png"])

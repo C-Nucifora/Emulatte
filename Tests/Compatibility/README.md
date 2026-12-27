@@ -141,8 +141,11 @@ force-stops the package and uninstalls it after a confirmed install.
 - `--timeout 10` gives each socket operation, display lookup loop and adb
   command 10 seconds to respond. The install reply is exempt. The runner
   checks for display changes every 150 ms, as the Mac window does.
-- The runner observes frames for 20 seconds from the launch request.
-  It uses the final 2 seconds to distinguish ongoing changes from startup.
+- `--observe 20` watches frames for 20 seconds from the launch request.
+  The final 2 seconds distinguish ongoing changes from startup. Allow at
+  least 2 seconds. For a slow first launch, try `--observe 60` in a new
+  output folder. Use `--redo` to replace selected rows in an existing report.
+  Changing the duration alone leaves recorded apps untouched.
   Each timestamp belongs to the frame event received by the Mac. If the
   three-slot ring has already reused its slot, the runner skips that event.
   A slow reader can miss the first change.
@@ -184,6 +187,9 @@ Use `--redo` to replace old records.
 The runners share the [launch measurement rules](../Acceptance/README.md#launch-measurements).
 Prefer `draw_ms`. Android reports when the activity drew. The fallback uses
 150 ms of visible content after excluding grey transitions and edge bars.
+A splash can earn a draw time before the screen goes blank. Compare
+`visible_since_ms` with `frame_draw_ms` to see when sustained content
+returned. Either picture can be a loading screen. Check interaction separately.
 
 `results.json` has `schema_version` 1 and a `results` array sorted by ID.
 Each object contains the fields below. A JSON null or a dash in the table
@@ -194,12 +200,14 @@ means the measurement was unavailable or the step did not run.
 | `id`, `package`, `version` | Manifest ID, Android package and pinned version strings. |
 | `sha256` | Expected SHA-256 of the pinned download. A cache failure can mean the file did not match. |
 | `size` | Actual ordered width and height in pixels. |
+| `observe_s` | Requested observation time in seconds. Older reports omit this field. |
 | `port`, `display`, `activity` | Engine port number, Android display ID and launcher activity. The runner picks the pinned activity or the only launcher listed for the package. |
 | `install`, `launch` | Boolean results of the guest requests. Launch success means Android accepted the request. |
 | `install_ms`, `launch_ms` | Elapsed milliseconds for each operation. Install includes archive preparation and confirmation. Launch starts after the connection handshake, just before sending the request. |
 | `first_rgb_change_ms` | First raw RGB change after launch. It can be a transition. |
 | `first_change_ms` | First sustained content change. This equals `frame_draw_ms`. When resuming old reports the runner moves the previous raw value to `first_rgb_change_ms`. |
 | `frame_draw_ms`, `displayed_ms`, `draw_ms` | Sustained picture estimate, Android duration from the package's `Displayed` log, and the preferred duration. A transition alone produces no frame estimate. |
+| `visible_since_ms` | Time from launch to the start of the last continuous stretch of visible content still on screen at the end. Blank, unreadable and retired frames break that stretch. Null if the last picture fails the 150 ms check. Older reports omit this field. |
 | `foreground`, `permission_prompt` | Whether the package or its permission prompt is foreground on the requested display, and whether that was a prompt. Missing or unreadable activity details leave both unknown. |
 | `frames` | `blank` for one solid colour, `transition` for no sustained content, `changing` for content that changes in the final window, otherwise `stable`. |
 | `png` | `null` for new runs. Older records can contain a relative path such as `frames/<id>.png`. |

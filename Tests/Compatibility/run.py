@@ -166,7 +166,7 @@ def resolve(guest, port, attached):
 
 
 def observe(engine, start, before, row):
-    layout, _ = observe_frames(engine, start, before, row, OBSERVE, size=row.get("size"),
+    layout, _ = observe_frames(engine, start, before, row, row["observe_s"], size=row.get("size"),
                                final_window=FINAL_WINDOW)
     return layout is not None
 
@@ -224,7 +224,7 @@ def run_app(args, guest, port, app):
     row = dict(id=app["id"], package=package, version=app["version"], sha256=app["sha256"], port=port,
                display=None, activity=None, install=None, install_ms=None, launch=None,
                launch_ms=None, first_rgb_change_ms=None, first_change_ms=None, frame_draw_ms=None,
-               displayed_ms=None, permission_prompt=None,
+               displayed_ms=None, permission_prompt=None, observe_s=args.observe, visible_since_ms=None,
                draw_ms=None, size=None, foreground=None, frames=None,
                png=None, logcat=None, closed=None, removal="not_attempted", errors=[])
     engine = since = None
@@ -326,19 +326,21 @@ def markdown(records):
     lines = ["# Compatibility results", "", "Outcome | Apps", "--- | ---:"]
     lines.extend(f"{key} | {totals[key]}" for key in sorted(totals))
     lines.append(f"Total apps | {len(records)}")
-    lines.extend(["", "Outcome | App | Size | Install ms | Launch ms | First RGB change ms | "
-                  "Frame draw ms | Displayed ms | Draw ms | Foreground | Frames | Last frame | Removal | "
-                  "Crashes or ANRs | Errors",
-                  "--- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- | --- | --- | ---: | ---:"])
+    timings = (("observe_s", "Observe s"), ("install_ms", "Install ms"), ("launch_ms", "Launch ms"),
+               ("first_rgb_change_ms", "First RGB change ms"), ("frame_draw_ms", "Frame draw ms"),
+               ("visible_since_ms", "Visible since ms"), ("displayed_ms", "Displayed ms"), ("draw_ms", "Draw ms"))
+    header = ["Outcome", "App", "Size", *(name for _, name in timings),
+              "Foreground", "Frames", "Last frame", "Removal", "Crashes or ANRs", "Errors"]
+    align = ["---"] * 3 + ["---:"] * len(timings) + ["---"] * 4 + ["---:"] * 2
+    lines.extend(["", " | ".join(header), " | ".join(align)])
     for row in sorted(records, key=lambda r: (r["outcome"], r["id"])):
         png = f"[PNG]({row['png']})" if row["png"] else None
         size = "x".join(map(str, row["size"])) if row.get("size") else None
         values = [row["outcome"], row["id"], size]
-        values.extend(row.get(key) for key in ("install_ms", "launch_ms", "first_rgb_change_ms",
-                                               "frame_draw_ms", "displayed_ms", "draw_ms",
-                                               "foreground", "frames"))
+        values.extend(row.get(key) for key, _ in timings)
         events = row.get("logcat")
-        values.extend([png, row["removal"], len(events) if events is not None else None, len(row["errors"])])
+        values.extend([row.get("foreground"), row.get("frames"), png, row["removal"],
+                       len(events) if events is not None else None, len(row["errors"])])
         lines.append(" | ".join("-" if v is None else str(v) for v in values))
     return "\n".join(lines) + "\n"
 
@@ -432,11 +434,15 @@ def main(argv=None):
     parser.add_argument("--size", type=dimensions, default="720x1280")
     parser.add_argument("--hz", type=int, default=60)
     parser.add_argument("--timeout", type=float, default=10)
+    parser.add_argument("--observe", type=float, default=OBSERVE, metavar="SECONDS",
+                        help="watch each launch for this long (default %(default)s seconds)")
     args = parser.parse_args(argv)
     if args.parallel < 1 or not 24 <= args.hz <= 240:
         parser.error("Use positive parallelism and 24 to 240 Hz")
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         parser.error("Use a positive finite timeout")
+    if not FINAL_WINDOW <= args.observe <= threading.TIMEOUT_MAX:
+        parser.error(f"Use an observation period of {FINAL_WINDOW} to {int(threading.TIMEOUT_MAX)} seconds")
     try:
         run(args)
     except ERRORS as error:

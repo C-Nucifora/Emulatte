@@ -131,6 +131,8 @@ def observe(engine, start, before, row, seconds, *, size=None, final_window=None
     changing = False
     missed = False
     row.update(first_rgb_change_ms=None, first_change_ms=None, frame_draw_ms=None, frames=None)
+    if final_window is not None:
+        row["visible_since_ms"] = None
     while True:
         deadline = end
         if final_window is None and visible is not None:
@@ -187,6 +189,9 @@ def observe(engine, start, before, row, seconds, *, size=None, final_window=None
             row["frames"] = "blank" if solid else "transition"
         else:
             row["frames"] = "changing" if changing else "stable"
+            # A splash can earn a draw time, disappear, then give way to the app much later.
+            if final_window is not None:
+                row["visible_since_ms"] = round((visible - start) * 1000, 3)
     return last_readable_layout, last
 
 
