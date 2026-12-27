@@ -299,8 +299,9 @@ sends Command-Delete.
 * **Storage for a saved Android.** The hosted Mac checks the suggested 64 GB
   and the free space after downloading Android. It checks a saved 128 GB
   choice and the free space when returning to setup. The simulated engine
-  gives an unreadable answer after the first shutdown and when opening
-  a saved instance. Each time the library shows **Unavailable**. After
+  gives an unreadable answer after the first shutdown, while stopping
+  an update that’s waiting for unlock, and when opening a saved instance.
+  Each time the library shows **Unavailable**. After
   **Check Again** it shows the data disk’s capacity. Neither state offers
   the storage menu.
 * **An update that is confirmed.** Check for Updates and Install Update download

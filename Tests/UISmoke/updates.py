@@ -336,6 +336,8 @@ def walk(driver, program, output, home, stack, *, hosted=False):
                   f"Storage advice without a picker: {row}")
             if downloaded and visible(expected) and visible("setup"):
                 # A first download shows the folder name instead of "Saved with this instance".
+                if expected == "unreadable":
+                    check("capacity" not in row, f"Stale disk capacity after shutdown: {row}")
                 check(row[expected][3] <= row["setup"][1], f"Storage below the setup footer: {row}")
                 break
             if visible("images") and visible("setup"):
@@ -376,24 +378,31 @@ def walk(driver, program, output, home, stack, *, hosted=False):
     check(len(list(instance.glob("disks-*"))) == 1, "A first start makes one folder of disks")
     # The app keeps no copy of the images. The engine has its own.
     check(not (instance / "Images").exists(), "The app copied the images into the instance")
-    if hosted:
-        # A failed read on exit must retire the last known size, even for this same selection.
+
+    problem = "Emulatte couldn’t read the status of this Android instance."
+
+    @contextmanager
+    def unreadable_on_exit():
+        if not hosted:
+            yield
+            return
         capacity = state()["data-size"]
         storage_row("capacity", capacity, downloaded=True)
         unreadable = Path(f"{trace}.unreadable-{instance.name}")
         unreadable.touch(exist_ok=False)
         stack.callback(unreadable.unlink, missing_ok=True)
-    stop()
-    if hosted:
-        problem = "Emulatte couldn’t read the status of this Android instance."
-        wait("Unreadable disk after first shutdown", lambda: enabled("Check Again")
+        yield
+        wait("Unreadable disk after shutdown", lambda: enabled("Check Again")
              and any(problem in text for text in texts(presence=True)))
         storage_row("unreadable", capacity, downloaded=True)
         unreadable.unlink()
         with click("Check Again"):
-            wait("First disk status recovered", lambda: "Check Again" not in buttons()
+            wait("Disk status recovered", lambda: "Check Again" not in buttons()
                  and not any(problem in text for text in texts()))
             storage_row("capacity", capacity, downloaded=True)
+
+    with unreadable_on_exit():
+        stop()
 
     # An update that Android confirms by answering with the new fingerprint.
     with install_update(2):
@@ -423,8 +432,21 @@ def walk(driver, program, output, home, stack, *, hosted=False):
                              lambda snapshot: snapshot["state"] == "pending" and snapshot.get("attempts") == "1"
                              and snapshot["started"] == "yes" and snapshot["previous-label"] == releases.identities[2]
                              and snapshot["label"] == releases.identities[4])
-    wait("Unlock offers Go Back in the library and menu",
-         lambda: any("Unlock Android" in text for text in texts(presence=True)) and rollback_available(4))
+
+    def locked_update():
+        return any("Unlock Android" in text for text in texts(presence=True)) and rollback_available(4)
+
+    wait("Unlock offers Go Back in the library and menu", locked_update)
+    if hosted:
+        # Only a pending update takes the engineExited path on shutdown.
+        with unreadable_on_exit():
+            question = "Stop Android while it starts?"
+            tool("menu", manager, "Stop Android")
+            wait("Stop question during startup", lambda: tool("alert-ready", manager, "Stop Android", question))
+            with observations.pressed(tool, "press", manager, "Stop Android", question):
+                wait("Locked Android stopped", lambda: menu().get("Start Android") and enabled("Start Android"))
+        tool("menu", manager, "Start Android")
+        wait("The same update waits for unlock again", locked_update)
     tool("menu", manager, GO_BACK)
     with observations.pressed(tool, "press", manager, "Go Back"):
         wait("Went back by hand",
@@ -534,11 +556,12 @@ def walk(driver, program, output, home, stack, *, hosted=False):
     check(len(guards) == 2 and guards[0] is not None and guards[1] is None, guards)
     print("Engine starts", [(event["behaviour"], event["pending"]) for event in starts])
     # Release 1, release 2 as an update, release 2 again after the refused one,
-    # release 4 as an update and release 2 after the way back. The refused
+    # release 4 (twice on the hosted Mac) and release 2 after the way back. The refused
     # release never got as far as running. Then come the second instance,
     # the original one again, and the update recovered from the manifest.
+    locked_starts = [True, True] if hosted else [True]
     check([event["pending"] for event in starts] ==
-          [False, True, False, True, False, False, False, True], starts)
+          [False, True, False, *locked_starts, False, False, False, True], starts)
 
     # Keep the selection and permission in the same persistent domain.
     # Launch arguments take precedence over changes made in the library.

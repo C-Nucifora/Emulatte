@@ -95,6 +95,8 @@ final class InstanceUpdates: ObservableObject {
     guard let reading else { return }
     reading.cancel()
     self.reading = nil
+    // An exit read holds the instance busy until it finishes or is superseded.
+    if busy { busy = false }
   }
 
   /// Asks the engine about the instance. Call it when the app opens, when the
@@ -240,17 +242,24 @@ final class InstanceUpdates: ObservableObject {
     let settings = ended.settings
     reading = Task { [weak self, source = session.imageSetup?.source] in
       let result = await Self.read(id, settings, source)
-      guard let self else { return }
+      guard let self, !Task.isCancelled else { return }
       self.reading = nil
       self.busy = false
       guard self.target == id else {
         self.refresh()
         return
       }
-      var state: InstanceState?
-      if case .success(let found?) = result {
+      // Only .exited may advance the pending update. A stale snapshot can
+      // still identify the instance for Go Back, but cannot give its capacity.
+      let state: InstanceState?
+      switch result {
+      case .success(let found):
+        self.problem = nil
         self.snapshot = found
-        state = found.state
+        state = found?.state
+      case .failure(let error):
+        self.problem = error.localizedDescription
+        state = nil
       }
       let actions = self.flow.handle(
         .exited(refusal, stop: stop, androidRan: androidRan, state: state))
@@ -382,6 +391,7 @@ final class InstanceUpdates: ObservableObject {
       }
       switch result {
       case .success(let (refusal, after)):
+        self.problem = nil
         self.snapshot = after
         self.perform(self.flow.handle(.reverted(refusal, state: after.state)))
       case .failure(let error):

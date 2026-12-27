@@ -527,11 +527,19 @@ struct RuntimeView: View {
     }.pickerStyle(.menu)
   }
 
+  private struct StorageKey: Equatable {
+    let selected: UUID?
+    let installing: Bool
+  }
+
   @ViewBuilder private var storageHelp: some View {
+    let key = StorageKey(
+      selected: session.settings.selection?.id, installing: session.imageSetup?.installing == true)
     Text("Android uses space on this Mac as you add apps and data.")
       .accessibilityIdentifier("runtime-footer-growth")
-      .task(id: session.settings.selection?.id) {
-        // Downloading Android creates a record and uses space before the first start.
+      .onChange(of: key, initial: true) {
+        // A failed or cancelled download can keep chunks without changing the selection.
+        guard !key.installing || availableBytes == nil else { return }
         availableBytes = RuntimeConfiguration.availableInstanceSpaceBytes
       }
     if let availableBytes {
