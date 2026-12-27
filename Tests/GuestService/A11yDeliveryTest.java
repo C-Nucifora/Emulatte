@@ -29,6 +29,8 @@ final class A11yDeliveryTest {
         new A11yDeliveryTest().delivery(true);
         new A11yDeliveryTest().editorChange(false);
         new A11yDeliveryTest().editorChange(true);
+        new A11yDeliveryTest().editorFinishedBeforeWrite(2);
+        new A11yDeliveryTest().editorFinishedBeforeWrite(3);
         new A11yDeliveryTest().unchanged();
         new A11yDeliveryTest().typing(false, false);
         new A11yDeliveryTest().typing(true, false);
@@ -151,6 +153,55 @@ final class A11yDeliveryTest {
         };
         stream(out);
         check(turns == 3);
+    }
+
+    /** Stop the editor during preparation or at the final check before writing any bytes. */
+    private void editorFinishedBeforeWrite(int finishAt) throws Exception {
+        AccessibilityNodeInfo link = new AccessibilityNodeInfo(42, 15, "Read Terms") {
+            @Override public CharSequence getText() { return new Paragraph(text, 5, 84); }
+        };
+        show(link);
+        int[] original = {0};
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        A11ySession.stop = () -> {
+            switch (++turns) {
+                case 2 -> {
+                    original[0] = id(15);
+                    out.reset();
+                    link.text = "Read Terms again";
+                    A11yEditor password = A11yEditor.start(7, 0x81);
+                    GuestApplication.onCheck = new Runnable() {
+                        int checks;
+                        @Override public void run() {
+                            if (++checks == finishAt) {
+                                check(password.finish());
+                            }
+                        }
+                    };
+                    next();
+                }
+                case 3 -> {
+                    GuestApplication.onCheck = () -> {};
+                    check(A11yEditor.current().on(7) == A11yEditor.State.NONE);
+                    check(out.size() == 0);
+                    check(bridge.nodes.containsKey(7) && id(15) == original[0]);
+                    link.text = "Read Terms";
+                    try {
+                        actOnLink(original[0]);
+                    } catch (RequestException e) {
+                        throw new AssertionError(e);
+                    }
+                    next();
+                }
+                case 4 -> {
+                    check(out.size() == 0 && id(15) == original[0]);
+                    return true;
+                }
+            }
+            return false;
+        };
+        stream(out);
+        check(turns == 4);
     }
 
     /** The snapshot is visible to the Mac while the post-write permission check runs. */

@@ -201,12 +201,11 @@ final class A11yWatch {
                         mField = null;
                     } else {
                         room.sending(reply.body() != null);
-                        if (canSend() && reply.read().current() && send(reply)) {
+                        if (deliver(reply)) {
                             mKept = room.publish();
                             mNeedsFresh = false;
                             schedule.delivered(SystemClock.elapsedRealtime());
                         } else {
-                            forget();
                             schedule.rejected(SystemClock.elapsedRealtime());
                             mReadTook = 0;
                         }
@@ -434,6 +433,25 @@ final class A11yWatch {
         }
         return new Reply(Arrays.equals(digest, mSent) ? null : body, digest, read, announcements,
                 nodes, snapshot.truncated() ? null : field);
+    }
+
+    private boolean deliver(Reply reply) throws IOException {
+        if (!canSend()) {
+            forget();
+            return false;
+        }
+        if (!reply.read().current()) {
+            // No bytes left the guest. The Mac still has the previous actions,
+            // but this rejected read breaks the chain of focused editors.
+            mField = null;
+            return false;
+        }
+        if (!send(reply)) {
+            // The new frame may already be visible. Neither set of actions is safe.
+            forget();
+            return false;
+        }
+        return true;
     }
 
     private boolean send(Reply reply) throws IOException {
