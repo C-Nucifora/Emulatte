@@ -73,7 +73,7 @@ public final class EngineControl: Sendable {
     return try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { continuation in
         wait.start(continuation) { () throws(EngineError) in
-          try replies.expect(line, { wait.finish($0.mapError { $0 }) }) { socket.send(line) }
+          try replies.expect(line, { wait.finish($0.mapError { $0 }) }) { socket.send(line, onSent: $0) }
         }
       }
     } onCancel: {
@@ -88,15 +88,14 @@ public final class EngineControl: Sendable {
     do throws(EngineError) {
       let line = try command.encoded()
       try replies.expect(line, { result in completion?(result.map { _ in () }) }) {
-        socket.send(line)
+        socket.send(line, onSent: $0)
       }
     } catch {
       completion?(.failure(error))
     }
   }
 
-  /// From now on `watch` times the commands on this connection. The engine reads
-  /// one only after it has finished the last, so the time of each starts then.
+  /// From now on `watch` hears when a command on this connection is overdue.
   public func report(to watch: AnswerWatch) { replies.report(to: watch) }
 
   /// Linux KEY_WAKEUP is idempotent. The power button would toggle the screen.
@@ -117,42 +116,26 @@ final class ReplyQueue: Sendable {
   typealias Completion = @Sendable (Result<String, EngineError>) -> Void
 
   private struct State {
-    var waiting: [(command: String, completion: Completion)] = []
+    var waiting: [(command: String, completion: Completion, time: Int)] = []
     var end: EngineError?
-    var watch: AnswerWatch?
-    /// The command that the engine works on.
-    var timed: Int?
-
-    /// Call this whenever another command comes to the head of the queue.
-    mutating func timeNext() {
-      if let timed { watch?.ended(timed) }
-      timed = waiting.isEmpty ? nil : watch?.began()
-    }
-
-    mutating func takeFirst() -> (command: String, completion: Completion) {
-      defer { timeNext() }
-      return waiting.removeFirst()
-    }
+    var times = AnswerTimes()
   }
 
   private let state = Mutex(State())
 
-  func report(to watch: AnswerWatch) {
-    state.withLock { state in
-      state.watch = watch
-      state.timeNext()
-    }
-  }
+  func report(to watch: AnswerWatch) { state.withLock { $0.times.report(to: watch) } }
 
-  /// Registers a command and sends it in one step, so both stay in order.
+  /// Registers a command and sends it in one step, so both stay in order. `send`
+  /// gets what to call once the command has been written.
   func expect(
-    _ command: String, _ completion: @escaping Completion, send: () -> Void
+    _ command: String, _ completion: @escaping Completion,
+    send: (@escaping @Sendable () -> Void) -> Void
   ) throws(EngineError) {
     try state.withLock { state throws(EngineError) in
       if let end = state.end { throw end }
-      state.waiting.append((command, completion))
-      send()
-      if state.waiting.count == 1 { state.timeNext() }
+      let time = state.times.add(.init(line: command))
+      state.waiting.append((command, completion, time))
+      send { self.state.withLock { $0.times.sent(time) } }
     }
   }
 
@@ -164,7 +147,8 @@ final class ReplyQueue: Sendable {
       guard let first = state.waiting.first else { return nil }
       let output = first.command == OutputLevel.query
       guard output || bytes > LineSocket.lineBytes else { return nil }
-      _ = state.takeFirst()
+      state.waiting.removeFirst()
+      state.times.answered(first.time)
       return (first.completion, output ? .protocolViolation(line: "Reply too long") : .replyTooLarge)
     }
     guard let (complete, error) = failed else { return bytes <= LineSocket.lineBytes }
@@ -175,8 +159,11 @@ final class ReplyQueue: Sendable {
   func receive(_ line: String) throws(EngineError) {
     let isError = line.hasPrefix("error ")
     let isSuccess = line == "ok" || line.hasPrefix("ok ")
-    let next = state.withLock { state in
-      (isSuccess || isError) && !state.waiting.isEmpty ? state.takeFirst() : nil
+    let next = state.withLock { state -> (command: String, completion: Completion, time: Int)? in
+      guard isSuccess || isError, !state.waiting.isEmpty else { return nil }
+      let next = state.waiting.removeFirst()
+      state.times.answered(next.time)
+      return next
     }
     guard let next else { throw .protocolViolation(line: line) }
     next.completion(
@@ -188,10 +175,8 @@ final class ReplyQueue: Sendable {
   func end(_ reason: EngineError) {
     let waiting = state.withLock { state in
       state.end = reason
-      defer {
-        state.waiting = []
-        state.timeNext()
-      }
+      state.times.end()
+      defer { state.waiting = [] }
       return state.waiting
     }
     for entry in waiting { entry.completion(.failure(reason)) }

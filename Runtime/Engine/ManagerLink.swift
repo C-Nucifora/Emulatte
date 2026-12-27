@@ -34,13 +34,13 @@ public enum LinkRefusal: UInt8, Error, Sendable {
   case tooMany = 22
   /// The last window of this panel hasn't closed completely.
   case panelBusy = 23
-  /// The engine has stopped answering. Open windows go on.
+  /// The engine doesn't answer. Open windows go on.
   case engineStalled = 24
   /// The launcher and the manager speak different versions of the link.
   case otherVersion = 25
 
   public static let stalledText =
-    "Android has stopped answering. Restart Android to open more windows."
+    "Android isn’t responding. Wait a moment or restart Android to open more windows."
 
   /// What a person can do about any refused connection. The engine's own results
   /// are below 16. The number goes to the log.
@@ -80,8 +80,9 @@ public enum LinkAnswer: Sendable {
 
 /// The format of the private link. `Docs/Design/Admission.md` has the details.
 ///
-/// Every version keeps the places of the version, the result, the length and the
-/// ID. Either side can then say that the other has another version.
+/// From version 2 on, every version keeps the places of the version, the result,
+/// the length and the ID, and answers another version with `otherVersion`. Version
+/// 1 did neither, and never shipped.
 enum LinkRecord {
   /// 2 added the launcher's deadline.
   static let version: UInt8 = 2

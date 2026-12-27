@@ -50,27 +50,25 @@ public final class EngineChannel: Sendable {
     /// Our copy of the engine's end. Something must own it while it is in flight.
     let passed: OwnedDescriptor?
     let completion: Completion
-    var timed: Int?
+    let time: Int
   }
 
   private final class Requests: Sendable {
     struct State {
       var lastID: UInt64 = 0
       var waiting: [UInt64: Request] = [:]
-      var watch: AnswerWatch?
-
-      mutating func take(_ id: UInt64) -> Request? {
-        let request = waiting.removeValue(forKey: id)
-        if let timed = request?.timed { watch?.ended(timed) }
-        return request
-      }
+      var times = AnswerTimes()
     }
     let state = Mutex(State())
 
     func answer(_ record: RecordSocket.Record) throws(EngineError) {
       let bytes = record.bytes
       let request = state.withLock { state in
-        bytes[0] == EngineChannel.version ? state.take(bytes.recordID) : nil
+        let request =
+          bytes[0] == EngineChannel.version
+          ? state.waiting.removeValue(forKey: bytes.recordID) : nil
+        if let request { state.times.answered(request.time) }
+        return request
       }
       guard let request else {
         throw .protocolViolation(line: bytes.map(String.init).joined(separator: " "))
@@ -81,9 +79,11 @@ public final class EngineChannel: Sendable {
 
     func end(_ reason: EngineError) {
       let waiting = state.withLock { state in
-        state.waiting.keys.compactMap { state.take($0) }
+        state.times.end()
+        defer { state.waiting = [:] }
+        return state.waiting
       }
-      for request in waiting { request.completion(.failure(reason)) }
+      for request in waiting.values { request.completion(.failure(reason)) }
     }
   }
 
@@ -108,9 +108,11 @@ public final class EngineChannel: Sendable {
 
   deinit { socket.close() }
 
-  /// From now on `watch` times each record from when it goes out. Call this once
-  /// the engine has answered, because it sets up Android's devices first.
-  public func report(to watch: AnswerWatch) { requests.state.withLock { $0.watch = watch } }
+  /// From now on `watch` hears when a record is overdue. Call this once the engine
+  /// has answered, because it sets up Android's devices first.
+  public func report(to watch: AnswerWatch) {
+    requests.state.withLock { $0.times.report(to: watch) }
+  }
 
   /// Makes a connection and passes its other end to the engine. The caller owns
   /// the descriptor that this returns.
@@ -197,14 +199,18 @@ public final class EngineChannel: Sendable {
       }
       state.lastID += 1
       let id = state.lastID
-      state.waiting[id] = Request(requester: requester, passed: passed, completion: completion)
+      let time = state.times.add(.other)
+      state.waiting[id] = Request(
+        requester: requester, passed: passed, completion: completion, time: time)
       do throws(EngineError) {
-        try socket.send(Self.record(kind: kind, role: role, id: id), passing: passed)
+        try socket.send(Self.record(kind: kind, role: role, id: id), passing: passed) {
+          [requests] in requests.state.withLock { $0.times.sent(time) }
+        }
       } catch {
         state.waiting[id] = nil
+        state.times.answered(time)
         throw error
       }
-      state.waiting[id]?.timed = state.watch?.began()
     }
   }
 }

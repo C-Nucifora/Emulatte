@@ -32,7 +32,7 @@ public enum LinkLimits {
   public static let imageAnswers = Duration.seconds(5)
 
   /// Without a single byte leaving. Closing the engine's channel stops Android,
-  /// so that one waits longer.
+  /// so that one waits longer. A command that isn't written by then is overdue.
   public static let linkStall = Duration.seconds(10)
   public static let channelStall = Duration.seconds(60)
 

@@ -92,8 +92,8 @@ struct PanelHandoverTests {
     let engine = try SlowEngine()
     defer { engine.stop() }
     let news = Mutex<[Bool]>([])
-    let watch = AnswerWatch(limit: .milliseconds(500)) { isStalled in
-      news.withLock { $0.append(isStalled) }
+    let watch = AnswerWatch(limit: .milliseconds(500)) { operation in
+      news.withLock { $0.append(operation != nil) }
     }
     let panels = await panels(engine, watch: watch)
     for number in 1...15 {

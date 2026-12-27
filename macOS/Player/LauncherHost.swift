@@ -89,11 +89,11 @@ final class LauncherHost: Sendable {
   /// Where launchers ask.
   var name: String? { service.withLock { $0?.name } }
 
-  /// `onStall` hears, on any thread, when the engine stops answering the manager
-  /// and when it answers again.
+  /// `onStall` hears, on any thread, which operation the engine leaves without an
+  /// answer, and nil when it answers again.
   init(
     session: UUID, owner: LauncherOwner, channel: EngineChannel, control: EngineControl,
-    onStall: @escaping @Sendable (Bool) -> Void
+    onStall: @escaping @Sendable (AnswerWatch.Operation?) -> Void
   ) throws {
     self.session = session
     self.owner = owner
