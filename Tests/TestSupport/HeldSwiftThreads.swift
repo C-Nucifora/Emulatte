@@ -11,7 +11,15 @@ private func hold(until release: DispatchSemaphore) {
 /// still had not run after it. Only call this in a separate process. A missed signal can
 /// otherwise prevent every unrelated test in this process from making progress.
 package func whileSwiftThreadsAreHeld<Value>(_ body: () -> Value) -> (value: Value, throughout: Bool) {
-  let width = ProcessInfo.processInfo.activeProcessorCount
+  let active = ProcessInfo.processInfo.activeProcessorCount
+  #if os(Linux)
+    // A container can see six active CPUs on a host with 28. Swift can start
+    // more workers while those six are blocked. Queue a holder for each
+    // configured CPU, but only wait for the active ones before starting.
+    let width = max(active, ProcessInfo.processInfo.processorCount)
+  #else
+    let width = active
+  #endif
   let started = DispatchSemaphore(value: 0)
   let release = DispatchSemaphore(value: 0)
   for _ in 0..<width {
@@ -23,7 +31,7 @@ package func whileSwiftThreadsAreHeld<Value>(_ body: () -> Value) -> (value: Val
   defer { for _ in 0..<width { release.signal() } }
   _ = started.wait(timeout: .now() + 30) // test-wait-ok The caller's thread is its own.
   // Swift may have fewer threads than the Mac has processors, so stop when no more start.
-  for _ in 1..<width {
+  for _ in 1..<active {
     if started.wait(timeout: .now() + 1) == .timedOut { break } // test-wait-ok As above.
   }
   let ran = Mutex(false)
