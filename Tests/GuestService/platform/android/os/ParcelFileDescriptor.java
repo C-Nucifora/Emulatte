@@ -9,9 +9,11 @@ public record ParcelFileDescriptor(FileDescriptor getFileDescriptor) implements 
         return mode.startsWith("rw") ? MODE_READ_WRITE
                 : mode.startsWith("w") ? MODE_WRITE_ONLY : MODE_READ_ONLY;
     }
-    public static ParcelFileDescriptor dup(FileDescriptor descriptor) {
-        throw new AssertionError("unexpected accept");
+    public static boolean dupFails;
+    public static ParcelFileDescriptor dup(FileDescriptor descriptor) throws java.io.IOException {
+        if (dupFails) throw new java.io.IOException();
+        return new ParcelFileDescriptor(descriptor);
     }
-    public int getFd() { throw new AssertionError("unexpected native call"); }
+    public int getFd() { return 3; }
     public void close() {}
 }

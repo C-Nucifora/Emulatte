@@ -20,10 +20,14 @@ public class Os {
     public static FileDescriptor socket(int domain, int type, int protocol) { throw new AssertionError(); }
     public static void bind(FileDescriptor fd, VmSocketAddress address) { throw new AssertionError(); }
     public static void listen(FileDescriptor fd, int backlog) { throw new AssertionError(); }
-    public static FileDescriptor accept(FileDescriptor fd, java.net.InetSocketAddress address) {
-        throw new AssertionError();
+    public static FileDescriptor connection;
+    public static int closed;
+    public static FileDescriptor accept(FileDescriptor fd, java.net.InetSocketAddress address)
+            throws ErrnoException {
+        if (connection == null) throw new ErrnoException();
+        return connection;
     }
-    public static void close(FileDescriptor fd) { throw new AssertionError(); }
+    public static void close(FileDescriptor fd) { closed++; }
 
     public static Runnable onWait;
 

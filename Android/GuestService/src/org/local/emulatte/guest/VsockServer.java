@@ -18,20 +18,28 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
+import java.util.function.IntUnaryOperator;
 
 /** Accepts vsock connections from the host and answers one request on each. */
 final class VsockServer implements Runnable {
     private static final String TAG = "EmulatteGuestService";
+    /** Accepting only starts a thread, so this has to hold no more than a burst. */
     private static final int BACKLOG = 128;
-    private static final long RETRY_DELAY_MS = 5_000;
     private static final long DRAIN_IDLE_MS = 5_000;
 
     private final RequestHandler mHandler;
     private final int mPort;
+    private final IntUnaryOperator mPeerCid;
 
     VsockServer(RequestHandler handler, int port) {
+        this(handler, port, VsockServer::peerCid);
+    }
+
+    /** {@code peerCid} maps a connected socket to the CID at its other end. */
+    VsockServer(RequestHandler handler, int port, IntUnaryOperator peerCid) {
         mPort = port;
         mHandler = handler;
+        mPeerCid = peerCid;
     }
 
     private static native int peerCid(int fd);
@@ -41,17 +49,11 @@ final class VsockServer implements Runnable {
     // prompt.
     @Override
     public void run() {
-        while (true) {
-            try {
-                listen();
-            } catch (Throwable t) {
-                Log.e(TAG, "vsock listener failed, retrying", t);
-            }
-            SystemClock.sleep(RETRY_DELAY_MS);
-        }
+        new ListenerRetry().run(this::listen,
+                t -> Log.e(TAG, "vsock listener failed, retrying", t), SystemClock::sleep);
     }
 
-    private void listen() throws ErrnoException, IOException {
+    private void listen(Runnable accepted) throws ErrnoException, IOException {
         System.loadLibrary("playerguest_jni");
         FileDescriptor listener = Os.socket(
                 OsConstants.AF_VSOCK, OsConstants.SOCK_STREAM | OsConstants.SOCK_CLOEXEC, 0);
@@ -60,30 +62,33 @@ final class VsockServer implements Runnable {
             Os.listen(listener, BACKLOG);
             Log.i(TAG, "listening on vsock port " + mPort);
             while (true) {
-                accept(listener);
+                accept(listener, accepted);
             }
         } finally {
             Os.close(listener);
         }
     }
 
-    private void accept(FileDescriptor listener) throws ErrnoException, IOException {
-        FileDescriptor accepted = Os.accept(listener, (InetSocketAddress) null);
+    /** Calls {@code accepted} once a connection from the host has its own thread. */
+    void accept(FileDescriptor listener, Runnable accepted) throws ErrnoException, IOException {
+        FileDescriptor connection = Os.accept(listener, (InetSocketAddress) null);
         long started = SystemClock.elapsedRealtime();
         ParcelFileDescriptor socket;
         try {
-            socket = ParcelFileDescriptor.dup(accepted);
+            socket = ParcelFileDescriptor.dup(connection);
         } finally {
-            Os.close(accepted);
+            Os.close(connection);
         }
 
-        int cid = peerCid(socket.getFd());
+        int cid = mPeerCid.applyAsInt(socket.getFd());
         if (cid != OsConstants.VMADDR_CID_HOST) {
             Log.w(TAG, "rejected connection from CID " + Integer.toUnsignedString(cid));
             socket.close();
             return;
         }
         new Thread(() -> serve(socket, started), "vsock-connection").start();
+        // Only now does the listener work. One that fails after each accept must still back off.
+        accepted.run();
     }
 
     private void serve(ParcelFileDescriptor socket, long started) {
