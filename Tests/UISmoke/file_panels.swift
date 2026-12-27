@@ -112,22 +112,28 @@ func filePoint(_ panel: AXUIElement, selection: String?) -> Never {
     stop("Waiting for \(path.lastPathComponent) in the open panel")
   }
   let bounds = frame(label)
+  let listFrame = frame(list)
   let panelFrame = frame(panel)
-  let point = CGPoint(x: bounds.midX.rounded(), y: bounds.midY.rounded())
-  guard bounds.contains(point), frame(list).contains(point), panelFrame.contains(point)
-  else { stop("File label outside the visible list") }
+  let visible = bounds.intersection(listFrame).intersection(panelFrame)
+  guard !visible.isEmpty else {
+    let role = value(label, kAXRoleAttribute) as? String ?? "unknown"
+    let group = value(list, kAXRoleAttribute) as? String ?? "unknown"
+    stop("No visible file label. \(role) \(bounds), \(group) \(listFrame), panel \(panelFrame)")
+  }
+  let point = CGPoint(x: visible.midX.rounded(), y: visible.midY.rounded())
+  guard visible.contains(point) else { stop("Clipped file label \(visible)") }
   guard
     let windows = CGWindowListCopyWindowInfo(
       [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]],
     let front = windows.first(where: { windowFrame($0)?.contains(point) == true }),
     front["kCGWindowOwnerPID"] as? pid_t == pid
-  else { stop("Another process covers the file label") }
+  else { stop("Another process covers the file label at \(point), panel \(panelFrame)") }
   // WindowServer can omit titles. In that case require the exact bounds
   // of the focused AX window whose title we already checked.
   if let name = front["kCGWindowName"] as? String, !name.isEmpty {
     guard name == title else { stop("Another window covers the file label") }
   } else if windowFrame(front) != panelFrame {
-    stop("The window over the file label has different bounds")
+    stop("Window over \(point) has bounds \(String(describing: windowFrame(front))), panel \(panelFrame)")
   }
   print(Int(point.x), Int(point.y))
   exit(0)
