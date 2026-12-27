@@ -1,5 +1,4 @@
-/// The first half of a switch between instances. Every check and every question
-/// comes in this order, and all of them before the other Android stops.
+/// Checks before a launcher starts an instance or switches to another one.
 @MainActor
 public enum SwitchPreflight {
   public enum Outcome: Equatable, Sendable {
@@ -11,6 +10,22 @@ public enum SwitchPreflight {
     case superseded
   }
 
+  /// Keep Android Ready can finish before a launcher joins. With nobody
+  /// waiting, finish on this turn. A launcher can also leave before the
+  /// question reaches the run loop. Only recheck when nobody saw it.
+  package static func confirmSetupForLauncher(
+    waiting: @escaping @MainActor () -> Bool,
+    enqueue: (@escaping @MainActor () -> Bool?) async -> Bool?,
+    confirm: @escaping @MainActor () -> Bool
+  ) async -> Bool {
+    while waiting() {
+      let answer = await enqueue { waiting() ? confirm() : nil }
+      if let answer { return answer }
+    }
+    return false
+  }
+
+  /// All checks and questions come before stopping the other Android.
   /// - Parameters:
   ///   - isCurrent: Whether the switch still exists. It can end during any wait.
   ///   - choose: Nil if the person cancelled a question about the instance.

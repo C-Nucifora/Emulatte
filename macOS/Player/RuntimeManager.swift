@@ -960,11 +960,10 @@ final class RuntimeManager: NSObject, ObservableObject {
               return try await worker.value
             }, ask: mayAsk ? askOrigin : nil))
       } catch let question as InstanceTools.NeedsDiskConfirmation {
-        // A launcher may have joined or left during an automatic start.
-        let agreed = await ask {
-          current() && self.waiting.values.contains(where: \.isRunning)
-            && self.confirmNewInstance(storageGB: requested.storageGB)
-        }
+        let agreed = await SwitchPreflight.confirmSetupForLauncher(
+          waiting: { current() && self.waiting.values.contains(where: \.isRunning) },
+          enqueue: { await self.ask($0) },
+          confirm: { self.confirmNewInstance(storageGB: requested.storageGB) })
         if agreed, current() {
           // Take the instance lock again and recheck the files after the question.
           let retry = prepare(confirmed: question.folder)

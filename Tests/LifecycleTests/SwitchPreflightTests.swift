@@ -91,6 +91,44 @@ struct SwitchPreflightTests {
     #expect(try await run(endsDuring: "stop?").outcome == .superseded)
   }
 
+  @Test func anAutomaticStartWithoutALauncherNeedsNoRunLoopTurn() async {
+    let agreed = await SwitchPreflight.confirmSetupForLauncher(
+      waiting: { false },
+      enqueue: { _ in Issue.record("A launcher could join before the automatic start finishes"); return nil },
+      confirm: { Issue.record("Nobody asked to start"); return true })
+    #expect(!agreed)
+  }
+
+  @Test(arguments: [true, false])
+  func onlyAnUnaskedQuestionCanPassToALateLauncher(accept: Bool) async {
+    var waiting = true
+    var turns = 0
+    var questions = 0
+    let agreed = await SwitchPreflight.confirmSetupForLauncher(
+      waiting: { waiting },
+      enqueue: { show in
+        turns += 1
+        // The first launcher leaves before the question runs. Another
+        // arrives after that check but before the task resumes.
+        waiting = turns != 1
+        let answer = show()
+        waiting = turns < 3
+        return answer
+      },
+      confirm: { questions += 1; return accept })
+    #expect(agreed == accept)
+    #expect(turns == 2 && questions == 1)
+  }
+
+  @Test func leavingBeforeTheQuestionDoesNotApproveADisk() async {
+    var waiting = true
+    let agreed = await SwitchPreflight.confirmSetupForLauncher(
+      waiting: { waiting },
+      enqueue: { show in waiting = false; return show() },
+      confirm: { Issue.record("The launcher already left"); return true })
+    #expect(!agreed)
+  }
+
   @Test func silenceEndsWithAnyAnswer() {
     let start = SuspendingClock.now
     var silence = ManagerSilence(at: start)
