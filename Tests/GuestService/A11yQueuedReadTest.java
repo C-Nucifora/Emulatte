@@ -362,11 +362,21 @@ final class A11yQueuedReadTest {
         check(polls == (afterClick ? 5 : 3));
     }
 
-    private enum QueuedEdit { ALONE, OTHER_CLICK, OWN_CLICK, ORDINARY }
+    private enum QueuedEdit { ALONE, OTHER_CLICK, OWN_CLICK, ORDINARY, RESTING, SETTLED }
 
     /** A small read still fits while the editor waits for a larger second walk. */
     private void disconnectWhileWaiting(QueuedEdit work) throws Exception {
         A11yBudget budget = A11yBudget.SHARED;
+        boolean resting = work == QueuedEdit.RESTING || work == QueuedEdit.SETTLED;
+        if (resting) {
+            name.onRead = () -> {
+                if (SystemClock.now == 0) {
+                    // A change during the walk can settle before the screen has rested.
+                    schedule().changed(work == QueuedEdit.SETTLED ? 250 : 650);
+                }
+                SystemClock.now += 700;
+            };
+        }
         for (int i = 0; i < 26; i++) {
             name.children.add(new AccessibilityNodeInfo(42, 82 + i, "Row") {
                 @Override public void writeToParcel(android.os.Parcel parcel, int flags) {
@@ -387,7 +397,7 @@ final class A11yQueuedReadTest {
                         } catch (InterruptedException e) {
                             throw new AssertionError(e);
                         }
-                        SystemClock.now = 100;
+                        SystemClock.now += 100;
                         if (work == QueuedEdit.ORDINARY) {
                             schedule().request(100);
                         }
@@ -395,10 +405,12 @@ final class A11yQueuedReadTest {
                     }
                     case 3 -> {
                         check(reads.size() == 1 && bridge.clears == 0 && schedule().actionPending());
-                        if (work == QueuedEdit.OTHER_CLICK) {
+                        if (resting || work == QueuedEdit.OTHER_CLICK) {
                             otherClick(held);
-                            // The original watch must leave the wait and pick up new work.
-                            schedule().request(100);
+                            // Keep the original deadline if work was already pending.
+                            if (!resting) {
+                                schedule().request(100);
+                            }
                             return false;
                         }
                         A11yEditor.current().disconnected();
@@ -408,6 +420,12 @@ final class A11yQueuedReadTest {
                         held.cached(); // The watch can now fit by clearing the cache.
                     }
                     case 4 -> {
+                        if (resting) {
+                            check(reads.size() == 1 && bridge.clears == 1);
+                            check(!schedule().actionPending() && schedule().next() == 1_400);
+                            SystemClock.now = 1_400;
+                            return false;
+                        }
                         if (work == QueuedEdit.OTHER_CLICK) {
                             return false;
                         }
@@ -421,9 +439,14 @@ final class A11yQueuedReadTest {
                 return false;
             };
             watchField();
-            check(polls == (work == QueuedEdit.OTHER_CLICK ? 5 : 4));
+            check(polls == (resting || work == QueuedEdit.OTHER_CLICK ? 5 : 4));
             check(reads.size() == (work == QueuedEdit.ALONE ? 1 : 2));
-            check(bridge.clears == (work == QueuedEdit.ALONE ? 0 : 1));
+            int clears = switch (work) {
+                case ALONE -> 0;
+                case RESTING, SETTLED -> 2;
+                default -> 1;
+            };
+            check(bridge.clears == clears);
         }
     }
 
@@ -436,7 +459,7 @@ final class A11yQueuedReadTest {
             held.cached();
             held.sending(false);
             // Only the younger borrower now blocks the edit. While it is live, let it drain.
-            click.clicked(100);
+            click.clicked(SystemClock.now);
             check(!press.enter(0, bridge.cache, bridge::clearCache, click::takeClick, 0, click));
             A11yEditor.current().disconnected();
             check(press.enter(0, bridge.cache, bridge::clearCache, click::takeClick, 0, click));

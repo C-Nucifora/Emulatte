@@ -186,13 +186,17 @@ final class A11yWatch {
                 if (mWaitingFor > 0 && A11yBudget.SHARED.canGrow(mWaitingFor)) {
                     schedule.request(SystemClock.elapsedRealtime());
                 }
-                A11ySchedule.Work work = schedule.take(SystemClock.elapsedRealtime(), mNeedsFresh);
+                long now = SystemClock.elapsedRealtime();
+                A11ySchedule.Work work = schedule.take(now, mNeedsFresh);
                 if (work == A11ySchedule.Work.NONE) {
                     schedule.await(SystemClock.elapsedRealtime(), IDLE_MS);
                     continue;
                 }
                 mNeedsFresh |= work == A11ySchedule.Work.REREAD;
-                boolean actionOnly = work == A11ySchedule.Work.EDIT && !mNeedsFresh;
+                // A confirmed edit can wake a resting screen before its ordinary read is due.
+                // If the editor goes away, requeue that work at the original deadline.
+                boolean actionOnly = schedule.resting(now)
+                        || (work == A11ySchedule.Work.EDIT && !mNeedsFresh);
                 try (A11yBudget.Read room = A11yBudget.SHARED.new Read(actionOnly)) {
                     boolean entered = enter(room, in);
                     // A click picked up in the queue still needs its fresh read.

@@ -28,15 +28,15 @@ diff --git a/Android/GuestService/src/org/local/emulatte/guest/A11yReader.java b
 +        boolean labClick;
 +        int labDrain, labDisplaced;
          private long mReserved;
-@@ -392,2 +396,3 @@
+@@ -391,2 +395,3 @@
                              first.mProtected = true;
 +                            first.mLabDisplaced = true; // mDisplacedAt expires before protection does.
                              first.mDisplacedAt = System.nanoTime();
-@@ -396,2 +401,3 @@
+@@ -395,2 +400,3 @@
                          mAdmittedAction = mAction != null;
 +                        labClick = mAdmittedAction && mWaitingSchedule.labClick(true);
                          leaveQueue();
-@@ -401,2 +407,10 @@
+@@ -400,2 +406,10 @@
                          mFullReservation = need == mLimit - mKept;
 +                        // Count only clicks that lose room across this reservation.
 +                        boolean protectedRead = mProtected && !mAdmittedAction;
@@ -47,7 +47,7 @@ diff --git a/Android/GuestService/src/org/local/emulatte/guest/A11yReader.java b
 +                            }
 +                        }
                          mUsed += need;
-@@ -408,2 +422,13 @@
+@@ -407,2 +421,13 @@
                              mEpoch = cache.mEpoch;
 +                        }
 +                        if (protectedRead) {
@@ -82,7 +82,7 @@ diff --git a/Android/GuestService/src/org/local/emulatte/guest/A11yWatch.java b/
 index 9abbe25d..891f9e6a 100644
 --- a/Android/GuestService/src/org/local/emulatte/guest/A11yWatch.java
 +++ b/Android/GuestService/src/org/local/emulatte/guest/A11yWatch.java
-@@ -196,11 +196,18 @@ final class A11yWatch {
+@@ -200,11 +200,18 @@ final class A11yWatch {
                  try (A11yBudget.Read room = A11yBudget.SHARED.new Read(actionOnly)) {
 +                    long queued = SystemClock.uptimeMillis();
                      boolean entered = enter(room, in);
@@ -101,7 +101,7 @@ index 9abbe25d..891f9e6a 100644
 +                        trace(display, "clickDisplaced", room.labDisplaced);
 +                    }
                      if (room.reread()) {
-@@ -363,2 +370,24 @@ final class A11yWatch {
+@@ -367,2 +374,24 @@ final class A11yWatch {
  
 +    private boolean mFresh;
 +    private long mBudgetWait;
@@ -126,7 +126,7 @@ index 9abbe25d..891f9e6a 100644
 +    }
 +
      private boolean canSend() {
-@@ -532,2 +561,15 @@ final class A11yWatch {
+@@ -536,2 +565,15 @@ final class A11yWatch {
          }
 +        trace(display, mFresh ? "freshRead" : "cachedRead", mReadTook);
 +        if (!nodes.isEmpty()) {

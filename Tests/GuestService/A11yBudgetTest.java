@@ -67,6 +67,7 @@ final class A11yBudgetTest {
         editorWake(editor -> editor.connected(7));
         editorWake(editor -> A11yEditor.start(8, 1));
         editorWake(A11yEditor::finish);
+        replacementClickDuringEdit();
         editDuringClear(false, false);
         editDuringClear(true, false);
         editDuringClear(false, true);
@@ -748,6 +749,27 @@ final class A11yBudgetTest {
             A11yEditor.current().finish();
         }
         check(budget.available() == total);
+    }
+
+    /** A late click from a replaced watch needs fresh data but cannot keep an early turn. */
+    private static void replacementClickDuringEdit() throws Exception {
+        A11yBudget budget = new A11yBudget(2 * A11yBudget.READ);
+        A11yBudget.Cache cache = budget.new Cache();
+        A11ySchedule schedule = new A11ySchedule(0);
+        schedule.take(0);
+        schedule.finished(700, 700);
+        boolean[] current = {true};
+        schedule.committed(() -> current[0]);
+        check(schedule.take(800) == A11ySchedule.Work.EDIT);
+        schedule.clicked(801, false);
+        try (A11yBudget.Read edit = budget.new Read(true)) {
+            check(!edit.enter(0, cache, () -> {
+                current[0] = false;
+                return true;
+            }, schedule::takeClick, 0, schedule));
+            check(edit.cancelled() && !edit.admittedAction() && edit.reread());
+        }
+        check(budget.available() == A11yBudget.READ);
     }
 
     /** Losing an editor must cost only the edit its turn, even after a second clear. */

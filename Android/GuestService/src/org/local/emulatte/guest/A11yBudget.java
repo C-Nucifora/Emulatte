@@ -88,7 +88,7 @@ final class A11yBudget {
         private long mDemand;
         private Cache mWaitingCache;
         private A11ySchedule mWaitingSchedule;
-        private boolean mActionOnly;
+        private final boolean mActionOnly;
         private BooleanSupplier mAction;
         private boolean mProtected;
         private long mReserved;
@@ -114,7 +114,7 @@ final class A11yBudget {
             this(false);
         }
 
-        /** Only an edit with no other work due can disappear from the queue. */
+        /** Without the action, the watch would not have queued this read yet. */
         Read(boolean actionOnly) {
             mActionOnly = actionOnly;
         }
@@ -355,10 +355,9 @@ final class A11yBudget {
                             A11yBudget.this.notifyAll();
                             continue;
                         }
-                        // A click can require a fresh read even without owning a turn.
-                        boolean fresh = reread.getAsBoolean();
-                        mActionOnly &= !fresh;
-                        mReread |= fresh || mAction != null;
+                        // A click from a replaced watch requires fresh data but cannot
+                        // keep an early turn alive after the editor disconnects.
+                        mReread |= reread.getAsBoolean() || mAction != null;
                     }
                     long need = need();
                     if (available() >= need && (!mReread || mFresh)) {
