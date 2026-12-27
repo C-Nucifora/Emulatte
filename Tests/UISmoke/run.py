@@ -978,11 +978,17 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
          lambda: commands().count("pause") == 1 and inspect("Lime") == rows[:1])
     quit("Lime")
     wait("Last close paused Android", lambda: commands().count("pause") == 2)
+    offs = [off, f"display {launches['Lime']['port']} off"]
+    wait("Both displays were switched off twice",
+         lambda: all(commands().count(line) == 2 for line in offs))
     lifecycle = [line for line in commands() if line in ("pause", "resume")
                  or (line.startswith("display ") and line.endswith(" off"))]
-    expected = ["pause", "resume", f"display {port} off",
-                f"display {launches['Lime']['port']} off", "pause"]
-    check(lifecycle == expected, f"Unexpected display shutdown order {lifecycle}")
+    # Each display goes off twice, by its launcher and then by the manager. The order of the
+    # launchers' own commands is what this checks, so only the first of each pair counts.
+    first = [line for number, line in enumerate(lifecycle)
+             if line not in offs or line not in lifecycle[:number]]
+    check(first == ["pause", "resume", *offs, "pause"],
+          f"Unexpected display shutdown order {lifecycle}")
     check(json.loads(session.read_text()) == record, "Manager lost the paused session")
 
     def surface_commands():
