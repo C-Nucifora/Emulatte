@@ -97,6 +97,11 @@ func atTimeLimit(_ end: @escaping @Sendable () -> Void) {
 
 /// Waits for something that can't be cancelled, such as a panel that has to be free
 /// before it returns. If this test is cancelled first, it leaves that behind.
+///
+/// What is left can keep a continuation, a task or an actor and suspended state for
+/// as long as the process lives. It holds no thread. If something resumes it later,
+/// it goes on as if nothing had been cancelled. So give it a way to end, such as a
+/// gate that `atTimeLimit` opens, and use this only where there is none.
 func unlessCancelled<Value: Sendable>(
   _ work: @escaping @Sendable () async -> Value
 ) async throws -> Value {

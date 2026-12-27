@@ -198,16 +198,17 @@ struct WindowPanelsTests {
     await panels.add("b")
     _ = await panels.take(3, for: "a")
     let started = Mutex(false)
+    let never = Pending<Void>()
+    atTimeLimit { never.cancel() }
     let delivery = Task {
       try await panels.run(for: "a") { _ in
         started.withLock { $0 = true }
-        do { try await Task.sleep(for: .seconds(1000)) } catch {
+        do { try await never.value() } catch {
           events.withLock { $0.append("stopped") }
           throw error
         }
       }
     }
-    atTimeLimit { delivery.cancel() }
     while !started.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(1)) }
     #expect(await panels.take(3, for: "b") != nil)
     #expect(events.withLock { $0 } == ["stopped", "released"])
@@ -219,8 +220,11 @@ struct WindowPanelsTests {
     let panels = WindowPanels<String> { _ in }
     await panels.add("a")
     _ = await panels.take(1, for: "a")
-    let work = Task { try await panels.run(for: "a") { _ in try await Task.sleep(for: .seconds(1000)) } }
-    atTimeLimit { work.cancel() }
+    // Ends when it is cancelled. The time limit ends it differently, so that a cancel
+    // that never arrives fails this test and doesn't hold it up.
+    let never = Pending<Void>()
+    atTimeLimit { never.cancel() }
+    let work = Task { try await panels.run(for: "a") { _ in try await never.value() } }
     work.cancel()
     await #expect(throws: CancellationError.self) { try await work.value }
     #expect(await panels.lease(of: "a") != nil)
