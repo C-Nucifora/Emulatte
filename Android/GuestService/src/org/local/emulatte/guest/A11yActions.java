@@ -41,10 +41,8 @@ final class A11yActions {
                     ranges[2 * i + 1] = link.end();
                 }
             }
-            byte[] binding = ranges != null || (!node.isSecret() && node.wholeLink != null)
-                    ? fingerprint(node, node.offeredLinks) : null;
             return new Target(node.key, connection, node.isSecret(), node.partial,
-                    binding, ranges, watch, read);
+                    fingerprint(node, node.offeredLinks), ranges, watch, read);
         }
 
         boolean current() {
@@ -69,12 +67,29 @@ final class A11yActions {
         }
     }
 
-    /** Bind every UTF-16 unit and offered span, including links outside the visible prefix. */
+    /** Chromium can expose a link by role alone. Its label can hide the entire text. */
     private static byte[] fingerprint(A11yNode node, int links) {
+        if (node.isSecret()) {
+            return null;
+        }
+        boolean webLink = node.webRole.equals("link") && A11yRole.of(node).equals("link");
+        if (!webLink && node.wholeLink == null && links == 0) {
+            return null;
+        }
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            byte[] block = new byte[2 * Math.min(4096, node.text.length())];
+            int units = length(node.text);
+            if (webLink) {
+                units = Math.max(units, Math.max(length(node.description), length(node.title)));
+            }
+            byte[] block = new byte[2 * Math.min(4096, units)];
             update(digest, node.text, block);
+            if (webLink) {
+                update(digest, -1); // A span would start at a nonnegative offset.
+                update(digest, node.description, block);
+                update(digest, node.title, block);
+                update(digest, node.links.size()); // Refresh checks only the previously offered spans.
+            }
             if (node.wholeLink != null) {
                 update(digest, node.wholeLink, block);
             }
@@ -91,11 +106,7 @@ final class A11yActions {
         update(digest, link.start());
         update(digest, link.end());
         update(digest, link.spanId());
-        if (link.url() == null) {
-            update(digest, -1);
-        } else {
-            update(digest, link.url(), block);
-        }
+        update(digest, link.url(), block);
     }
 
     private static void update(MessageDigest digest, int value) {
@@ -104,7 +115,15 @@ final class A11yActions {
         }
     }
 
+    private static int length(String text) {
+        return text == null ? 0 : text.length();
+    }
+
     private static void update(MessageDigest digest, String text, byte[] block) {
+        if (text == null) {
+            update(digest, -1);
+            return;
+        }
         update(digest, text.length());
         int used = 0;
         for (int i = 0; i < text.length(); i++) {
@@ -120,7 +139,11 @@ final class A11yActions {
     }
 
     static boolean sameLinks(Target shown, A11yNode current) {
-        return !current.isSecret() && current.text != null && current.links.size() >= shown.links()
+        if (shown.paragraph() == null) {
+            // An editor can report Chromium's link role but still act as a field.
+            return !A11yRole.of(current).equals("link");
+        }
+        return current.links.size() >= shown.links()
                 && Arrays.equals(shown.paragraph(), fingerprint(current, shown.links()));
     }
 

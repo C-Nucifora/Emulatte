@@ -1231,6 +1231,44 @@ final class A11yTreeTest {
             secret.password = false;
             equal(null, build(field, secret).nodes().get(1).label);
         });
+        test("links: Chromium can label a link with a pane title and hide the text", () -> {
+            A11yNode node = text(1, "");
+            node.webRole = "link";
+            node.title = "Terms";
+            equal("Terms", only(node).label);
+            A11yActions.Target shown = A11yActions.Target.from(node, 1);
+            equal(32, shown.paragraph().length);
+            equal(0, shown.links());
+            check(A11yActions.sameLinks(shown, node));
+            node.title = "Privacy";
+            check(!A11yActions.sameLinks(shown, node));
+            node.description = "Read";
+            node.text = "x".repeat(A11yTree.MAX_STRING_BYTES) + "a";
+            shown = A11yActions.Target.from(node, 1);
+            node.text += "b";
+            check(!A11yActions.sameLinks(shown, node));
+            shown = A11yActions.Target.from(node, 1);
+            node.addLink(0, 5, () -> true);
+            check(!A11yActions.sameLinks(shown, node));
+        });
+        test("links: a Chromium role cannot turn a plain or masked field into a link", () -> {
+            A11yNode node = text(1, "draft");
+            node.webRole = "link";
+            A11yActions.Target link = A11yActions.Target.from(node, 1);
+            node.editable = true;
+            equal("textField", only(node).role);
+            check(!A11yActions.sameLinks(link, node));
+            A11yActions.Target field = A11yActions.Target.from(node, 1);
+            equal(null, field.paragraph());
+            node.text += "s";
+            equal(field, A11yActions.Target.from(node, 1));
+            check(A11yActions.sameLinks(field, node));
+            node.editable = false;
+            node.text = "draft";
+            node.editorMasked = true;
+            equal(null, A11yActions.Target.from(node, 1).paragraph());
+            check(!A11yActions.sameLinks(link, node));
+        });
         test("links: compare the whole paragraph without keeping it", () -> {
             String tail = "x".repeat(200_000);
             A11yNode node = text(1, "Terms" + tail);

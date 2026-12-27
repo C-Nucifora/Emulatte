@@ -108,7 +108,9 @@ final class A11yActor {
         if (!(action instanceof String name)) {
             throw new RequestException("action must be a name or an object with an id");
         }
-        if (name.equals("click") && mShown.paragraph() != null
+        // A button can become a Chromium link before the next snapshot.
+        if (name.equals("click")
+                && (mShown.paragraph() != null || A11yReader.webRole(node).equals("link"))
                 && !A11yActions.sameLinks(mShown, A11yReader.copy(node))) {
             throw A11yBridge.stale();
         }

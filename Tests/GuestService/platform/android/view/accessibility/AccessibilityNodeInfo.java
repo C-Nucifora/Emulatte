@@ -121,7 +121,7 @@ public class AccessibilityNodeInfo {
     public Object getLeashedParent() { return parent == 0 ? null : this; }
     public long getLeashedParentNodeId() { return parent; }
     public void getBoundsInScreen(android.graphics.Rect rect) {}
-    public Bundle getExtras() { return new Bundle(); }
+    public Bundle getExtras() { return sealed ? refreshed.getExtras() : new Bundle(); }
     public List<String> getAvailableExtraData() { return List.of(); }
     public List<AccessibilityAction> getActionList() { return List.of(AccessibilityAction.ACTION_SET_TEXT, AccessibilityAction.ACTION_CLICK); }
     public CharSequence getText() { onRead.run(); return sealed ? refreshed.getText() : text; }
@@ -137,7 +137,7 @@ public class AccessibilityNodeInfo {
     public AccessibilityNodeInfo getLabeledBy() { return null; }
     public String getClassName() { return null; }
     public String getError() { return null; }
-    public String getContentDescription() { return null; }
+    public String getContentDescription() { return sealed ? refreshed.getContentDescription() : null; }
     public String getPaneTitle() { return null; }
     public String getContainerTitle() { return null; }
     public String getHintText() { return null; }

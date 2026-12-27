@@ -299,9 +299,13 @@ final class A11yReader {
         return copy(info, new A11yNode(key(info, info.getWindowId()), info));
     }
 
+    static String webRole(AccessibilityNodeInfo info) {
+        return plain(info.getExtras().getCharSequence("AccessibilityNodeInfo.chromeRole"));
+    }
+
     private static A11yNode copy(AccessibilityNodeInfo info, A11yNode node) {
         node.className = plain(info.getClassName());
-        node.webRole = plain(info.getExtras().getCharSequence("AccessibilityNodeInfo.chromeRole"));
+        node.webRole = webRole(info);
         node.roleDescription = plain(
                 info.getExtras().getCharSequence("AccessibilityNodeInfo.roleDescription"));
 

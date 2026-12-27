@@ -1,5 +1,6 @@
 package org.local.emulatte.guest;
 
+import android.os.Bundle;
 import android.os.SystemClock;
 import android.text.Spanned;
 import android.text.style.AccessibilityClickableSpan;
@@ -43,6 +44,9 @@ final class A11yDeliveryTest {
         new A11yDeliveryTest().restart(true);
         new A11yDeliveryTest().returningView(false);
         new A11yDeliveryTest().returningView(true);
+        for (WebChange change : WebChange.values()) {
+            new A11yDeliveryTest().webLink(change);
+        }
         for (Change change : Change.values()) {
             new A11yDeliveryTest().link(change);
         }
@@ -342,7 +346,7 @@ final class A11yDeliveryTest {
         try {
             A11yActor.act(bridge, displays, new JSONObject(Map.of("grant", "test", "display", 7,
                     "node", node, "action", action, "text", "replacement")));
-            throw new AssertionError("old action survived renumbering");
+            throw new AssertionError("performed a stale action on node " + node);
         } catch (RequestException expected) {
             check("stale".equals(expected.getCode()));
         }
@@ -581,6 +585,79 @@ final class A11yDeliveryTest {
             bridge.onDestroy();
         }
         check(A11yBudget.SHARED.available() == total);
+    }
+
+    private enum WebChange { SAME, TEXT, LABEL, BUTTON, LINK, ABSENT }
+
+    /** Chromium can offer a click without a span, even when the description is the only label. */
+    private void webLink(WebChange change) throws Exception {
+        class WebNode extends AccessibilityNodeInfo {
+            String role = change == WebChange.LINK ? "button" : "link";
+            String label = "Read";
+
+            WebNode() { super(42, 31, change == WebChange.TEXT ? "Terms" : null); }
+
+            @Override public String getContentDescription() { return label; }
+            @Override public Bundle getExtras() {
+                return new Bundle() {
+                    @Override public CharSequence getCharSequence(String key) {
+                        return key.equals("AccessibilityNodeInfo.chromeRole") ? role : null;
+                    }
+                };
+            }
+        }
+        WebNode node = new WebNode();
+        show(node);
+        int[] first = {0};
+        int before = AccessibilityNodeInfo.performed;
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        A11ySession.stop = () -> {
+            if (++turns == 1) {
+                return false;
+            }
+            if (turns == 2) {
+                first[0] = id(31);
+                String frame = out.toString(StandardCharsets.UTF_8);
+                check(frame.contains("\"label\":\"Read\"") && !frame.contains("Terms"));
+                out.reset();
+                switch (change) {
+                    case SAME -> {}
+                    case TEXT -> node.text = "Privacy";
+                    case LABEL -> node.label = "Buy";
+                    case BUTTON -> node.role = "button";
+                    case LINK -> node.role = "link";
+                    case ABSENT -> show(new AccessibilityNodeInfo(42, 32, "Other"));
+                }
+                if (change != WebChange.SAME && change != WebChange.ABSENT) {
+                    stale(first[0], "click"); // Refresh before the next publication.
+                }
+            } else if (turns == 3 && change == WebChange.ABSENT) {
+                check(!bridge.nodes.get(7).containsKey(first[0]));
+                node.role = "button";
+                node.label = "Buy";
+                show(node);
+            } else {
+                int current = id(31);
+                if (change == WebChange.SAME) {
+                    check(current == first[0] && out.size() == 0);
+                } else {
+                    stale(first[0], "click");
+                    check(current != first[0] && out.toString(StandardCharsets.UTF_8)
+                            .contains("{\"id\":" + current + ",\"role\":\"" + node.role + "\""));
+                }
+                try {
+                    A11yActor.act(bridge, displays, new JSONObject(Map.of("grant", "test",
+                            "display", 7, "node", current, "action", "click")));
+                } catch (RequestException e) {
+                    throw new AssertionError(change.name(), e);
+                }
+                return true;
+            }
+            next();
+            return false;
+        };
+        stream(out);
+        check(AccessibilityNodeInfo.performed == before + 1);
     }
 
     private enum Change { SUFFIX, RANGE, HIDDEN, SPAN, CONNECTION, SIBLING, REJECT }
