@@ -86,6 +86,9 @@ struct AccessibilityBudget {
 }
 
 public struct GuestAccessibilitySnapshot: Decodable, Sendable {
+  /// The most nodes that one snapshot keeps.
+  package static let nodeLimit = AccessibilityBudget.nodeLimit
+
   public let seq: Int
   public let roots: [Int]
   public let focus: Int?

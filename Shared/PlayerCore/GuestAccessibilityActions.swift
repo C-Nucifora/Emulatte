@@ -17,7 +17,6 @@ package struct GuestAccessibilityActions: Sendable {
   }
 
   private static let linkLimit = 64
-  static let linkValueLimit = 8192
   private static let linkLengthLimit = 4096
   // A11yTree.java:266 reserves positive IDs below this for links.
   private static let firstAppActionID = 0x02000000
@@ -28,6 +27,11 @@ package struct GuestAccessibilityActions: Sendable {
   package private(set) var incomplete = false
 
   package init(_ node: GuestAccessibilityNode? = nil) {
+    self.init(node) { _ in }
+  }
+
+  /// `walked` gets the UTF-16 length of each character that the search for link edges visits.
+  init(_ node: GuestAccessibilityNode?, walked: (Int) -> Void) {
     guard let node, node.password != true, node.role != .window else { return }
     let spans = node.links ?? []
     incomplete = node.omittedLinks
@@ -59,18 +63,29 @@ package struct GuestAccessibilityActions: Sendable {
     }
 
     guard !targets.isEmpty, let value = node.value else { return }
-    let units = value.utf16
-    let length = units.count
-    // Many spans can each require walking the same long character to find its boundaries.
-    guard length <= Self.linkValueLimit else {
-      incomplete = true
-      return
-    }
+    let length = value.utf16.count
     // Take the first 64 valid spans by UTF-16 start offset, keeping guest order for ties.
     // Give spare menu slots to links without a child first. Stop before
     // copying any text that won't be used by either navigation path.
     let slots = Self.menuLimit - menu.count
-    var start = value.startIndex
+    // Where each character starts, and where the last one ends. Asking the string about each span
+    // would walk a very long character again every time. This walks the text once.
+    var edges = [(units: 0, index: value.startIndex)]
+    while let last = edges.last, last.index < value.endIndex {
+      let units = value[last.index].utf16.count
+      walked(units)
+      edges.append((last.units + units, value.index(after: last.index)))
+    }
+    func edge(_ matches: (Int) -> Bool) -> Int {
+      // The first edge that matches. Matching edges all come after the others.
+      var low = 0
+      var high = edges.count
+      while low < high {
+        let middle = (low + high) / 2
+        if matches(edges[middle].units) { high = middle } else { low = middle + 1 }
+      }
+      return low
+    }
     for span in spans.sorted(by: { $0.start < $1.start }) {
       guard let action = targets[span.action], span.start >= 0, span.start < span.end,
         span.end <= length else { continue }
@@ -80,40 +95,28 @@ package struct GuestAccessibilityActions: Sendable {
         incomplete = true
         continue
       }
-      let lower = units.index(units.startIndex, offsetBy: span.start)
-      let upper = units.index(lower, offsetBy: size)
-      // Spans are ordered by start. Walk forward from the last aligned start
-      // if Android put this one inside a Swift Character, even inside a surrogate pair.
-      if let exact = String.Index(lower, within: value) {
-        start = exact
-      } else {
-        while start < lower {
-          let next = value.index(after: start)
-          if next > lower { break }
-          start = next
-        }
-      }
-      var end = String.Index(upper, within: value) ?? start
-      while end < upper { value.formIndex(after: &end) }
-      let indices = start..<end
-      let range = NSRange(indices, in: value)
+      // If Android put an end inside a Swift Character, even inside a surrogate pair, take all of it.
+      let start = edges[edge { $0 > span.start } - 1]
+      let end = edges[edge { $0 >= span.end }]
+      let range = NSRange(location: start.units, length: end.units - start.units)
       guard range.length <= Self.linkLengthLimit else {
         incomplete = true
         continue
       }
+      let text = String(value[start.index..<end.index])
       // Android normally sends a single whole-text link as a link control.
       // If it also sends a span, don't make a second stop for the same text.
       let whole = size == length
         && (node.role == .link || (node.role == .text && spans.count == 1))
       if !whole && links.count < Self.linkLimit {
-        links.append(Link(source: span, range: range, text: String(value[indices]), action: action))
+        links.append(Link(source: span, range: range, text: text, action: action))
       } else {
         if !whole { incomplete = true }
         guard menuLinks.count < slots else {
           incomplete = true
           break
         }
-        menuLinks.append(Link(source: span, range: range, text: String(value[indices]), action: action))
+        menuLinks.append(Link(source: span, range: range, text: text, action: action))
       }
     }
     // Keep an Actions menu fallback until VoiceOver navigation is verified on a Mac.

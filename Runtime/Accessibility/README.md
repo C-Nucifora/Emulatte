@@ -192,8 +192,9 @@ headers. Older images omit these fields and keep their original speech.
 Build rows and columns separately when AppKit first asks for each array.
 Update any axes VoiceOver may still hold when a new snapshot arrives.
 The guest can send one cell spanning billions of positions. If a table covers
-more than 1,500 distinct rows or columns, omit that array to avoid allocating
-an object per position. The threshold matches the guest snapshot node limit.
+more than 6,000 distinct rows or columns, stop after the first 6,000 to avoid allocating
+an object per position. The threshold is the snapshot node limit, so only a
+spanning cell can exceed it.
 Counts and direct cell lookup still work. A high index alone costs one entry.
 
 Each Android window with a heading flag offers AppKit’s
@@ -247,11 +248,12 @@ targets the original field. Press it to start typing. The rotor disappears
 when Android clears the last error in that window.
 
 Each inline link needs a matching action and a nonempty UTF-16 range inside
-the value. Skip all links when the value exceeds 8,192 UTF-16 units. Examine
-only the first 1,024 spans in guest order, including invalid spans. When the
-guest sends more, keep named commands and app actions but omit any extra
-link actions from the menu. If an endpoint splits a character, include the
-whole character in the link text and keep the original action ID.
+the value. Examine only the first 1,024 spans in guest order, including
+invalid spans. A node offers at most 128 links in reading order, 64 as
+children and 64 more in Actions. When the guest sends more than 1,024 spans,
+keep named commands and app actions, omit the extra link actions from the
+menu and mark the node incomplete. If an endpoint splits a character, include
+the whole character in the link text and keep the original action ID.
 Skip spans longer than 4,096 UTF-16 units before or after widening.
 Provide up to 64 link children per node, in reading order. Where links
 overlap, the attributed text points to the later child.
@@ -329,10 +331,11 @@ in a burst and retains high priority if any message requested it.
 
 ## Snapshot limits
 
-Android reads up to 6,000 views at depth 100. It visits windows front to
+Android reads up to 2,500 views at depth 100. It visits windows front to
 back, so a separate dialog on top comes before the app beneath it. Android
-sends up to 1,500 nodes at depth 32, with 4 KiB per UTF-8 string and a 1 MiB
-text budget. Each custom action costs another 40 bytes. After 100,000
+sends up to 2,500 nodes at depth 101, with 16 KiB per UTF-8 string and a 1 MiB
+text budget. An older guest stops at 1,500 nodes, depth 32 and 4 KiB.
+Each custom action costs another 40 bytes. After 100,000
 numbered views the guest keeps IDs only for views still shown. It never
 reuses a number.
 
@@ -355,17 +358,18 @@ fields also refuse selection edits. Ordinary typing still works.
 | Custom actions including links | None | 105,000 total | Excess custom actions cannot displace named commands. Labels share the display text budget. |
 | Selection | Any length, only pairs used | Read up to 8 integers | Ignore an oversized selection instead of treating its first two numbers as a selection. |
 | Inline spans examined | 1,024 per node at presentation | 1,024 per node at decode, 105,000 total | Charge invalid spans too. Exceeding either limit marks the snapshot incomplete and disables whole-field replacement throughout it. |
-| Linked value and link length | 8,192 and 4,096 UTF-16 units | Unchanged | Skip links in longer values and spans too long before or after widening. |
+| Value with links | 8,192 UTF-16 units | 16 KiB in UTF-8, as for any string | The old limit bounded walks through one very long character. The Mac now walks the whole text once, wherever its spans start and end, so a long text keeps its links. |
+| Link length | 4,096 UTF-16 units | Unchanged | Skip spans too long before or after widening. |
 | Link children and Actions menu | 64 each per node | Unchanged | Give named commands priority. Extra links may be available only in Actions. |
 | Header repeated in a cell description | Full received text | 100 characters per header | Keep repeated speech brief. Move to the header to hear its full text. |
 | Spoken field error | 200 characters | Unchanged | Keep the rest of the retained error in Help. |
-| Table rows and columns | 1,500 occupied positions per dimension per table | Unchanged | Omit larger arrays. Numeric counts and direct cell lookup remain available. |
+| Table rows and columns | 1,500 occupied positions per dimension per table | 6,000, the node limit | A table keeps its rows however long it is. Only spanning cells can cover more. Stop after the first 6,000. Numeric counts and direct cell lookup remain available. |
 
 Each watch decodes one reply off the main thread, then waits for the main
 thread to apply it before reading the next frame. Separate displays can
 decode concurrently. Android folds a burst of changes into one pending
-read, waits at least 100 ms between reads and checks again after 500 ms
-of quiet for animation changes. Idle watches check the lock and connection
+read, waits at least 100 ms between reads, or as long as the last
+finished read took up to 1 second, and checks again after 500 ms of quiet for animation changes. Idle watches check the lock and connection
 every second. The service waits up to 10 seconds to connect and 5 seconds
 to disconnect. The Mac adds no polling or snapshot throttle.
 The test suites allow one minute per test to catch stalled reads.
@@ -419,7 +423,7 @@ The test suites allow one minute per test to catch stalled reads.
    VoiceOver speaks. Android supplies no level. Use Headings to jump to a
    heading button and press it.
 3. Turn hints off. Read a field, static text and a button whose strings each
-   exceed 4 KiB. Record whether VoiceOver says “incomplete” for each role.
+   exceed 16 KiB. Record whether VoiceOver says “incomplete” for each role.
    Check help for the omission notice. Verify accessibility cannot replace
    or select the field’s text and keyboard edits preserve the unseen suffix.
 4. In Headings, find a group whose only text is in its children. Check that

@@ -949,7 +949,7 @@ struct AccessibilityTests {
     #expect(grid.accessibilityCell(forColumn: 4, row: 7) == nil)
   }
 
-  @Test(arguments: [(0, 1500), (50_000, 1)])
+  @Test(arguments: [(0, 6000), (50_000, 1)])
   func createsOnlyRequestedTableAxes(start: Int, count: Int) throws {
     let tree = makeTree()
     tree.apply(try snapshot("""
@@ -975,7 +975,34 @@ struct AccessibilityTests {
     #expect(grid.accessibilityVisibleRows()?.count == count)
   }
 
-  @Test func keepsOversizedSpansSearchableWithoutExpandingThem() throws {
+  @Test func aLongTableKeepsEveryRowAndItsCells() throws {
+    let count = 1_600
+    let tree = makeTree()
+    let rows = (0..<count).map { row in
+      """
+      {"id":\(2 * row + 2),"role":"group","bounds":[0,0,80,8],"children":[\(2 * row + 3)]},
+      {"id":\(2 * row + 3),"role":"cell","bounds":[0,0,80,8],"children":[],
+       "row":\(row),"rowSpan":\(row == 7 ? 2 : 1),"column":\(row == 7 ? 1 : 0),"columnSpan":1}
+      """
+    }
+    let children = (0..<count).map { String(2 * $0 + 2) }.joined(separator: ",")
+    tree.apply(try snapshot("""
+      {"id":1,"role":"grid","bounds":[0,0,100,80],"children":[\(children)]},
+      \(rows.joined(separator: ","))
+      """))
+    let grid = try #require(tree.roots.first as? AndroidElement)
+    let axes = try #require(grid.accessibilityRows() as? [NSAccessibilityElement])
+    #expect(axes.map { $0.accessibilityIndex() } == Array(0..<count))
+    for (row, axis) in axes.enumerated() {
+      let ids = (axis.accessibilityChildren() as? [AndroidElement])?.map(\.state.id)
+      // The cell of row 7 also covers row 8, one column to the right.
+      #expect(ids == (row == 8 ? [2 * row + 3, 2 * row + 1] : [2 * row + 3]))
+    }
+    let columns = try #require(grid.accessibilityColumns() as? [NSAccessibilityElement])
+    #expect(columns.map { $0.accessibilityChildren()?.count } == [count - 1, 1])
+  }
+
+  @Test func showsTheFirstPositionsOfASpanThatCoversTooMany() throws {
     let tree = makeTree()
     tree.apply(try snapshot("""
       {"id":1,"role":"grid","bounds":[0,0,100,80],"children":[2]},
@@ -984,12 +1011,32 @@ struct AccessibilityTests {
       """))
     let grid = try #require(tree.roots.first as? AndroidElement)
     #expect(grid.accessibilityRowCount() == Int.max)
-    #expect(grid.accessibilityRows() == nil)
-    #expect(grid.accessibilityVisibleRows() == nil)
+    let rows = try #require(grid.accessibilityRows() as? [NSAccessibilityElement])
+    #expect(rows.map { $0.accessibilityIndex() } == Array(0..<6_000))
+    #expect(rows.last?.accessibilityChildren()?.count == 1)
     #expect(grid.accessibilityColumnCount() == 5001)
     #expect(grid.accessibilityColumns()?.count == 1)
     let cell = grid.accessibilityCell(forColumn: 5000, row: Int.max - 1)
     #expect(cell as? AndroidElement === grid.state.children.first)
+  }
+
+  /// One position past the limit once left the table without any rows.
+  @Test(arguments: [5_999, 6_000]) func aLongTableLosesOnlyItsLastRows(span: Int) throws {
+    let tree = makeTree()
+    tree.apply(try snapshot("""
+      {"id":1,"role":"grid","bounds":[0,0,100,80],"children":[2,3]},
+      {"id":2,"role":"cell","bounds":[0,0,80,40],"children":[],
+       "row":0,"rowSpan":\(span),"column":0},
+      {"id":3,"role":"cell","bounds":[0,40,80,80],"children":[],"row":\(span),"column":0}
+      """))
+    let grid = try #require(tree.roots.first as? AndroidElement)
+    let rows = try #require(grid.accessibilityRows() as? [NSAccessibilityElement])
+    #expect(rows.count == 6_000)
+    let last = (rows.last?.accessibilityChildren() as? [AndroidElement])?.map(\.state.id)
+    #expect(last == [span == 5_999 ? 3 : 2])
+    #expect(grid.accessibilityRowCount() == span + 1)
+    let cell = grid.accessibilityCell(forColumn: 0, row: span) as? AndroidElement
+    #expect(cell?.state.id == 3)
   }
 
   @Test func truncationStopsQueuedAndNewEditsUntilTheFieldRecovers() throws {
