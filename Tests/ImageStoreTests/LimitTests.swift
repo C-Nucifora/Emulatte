@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 import Testing
 
@@ -6,6 +7,46 @@ import Testing
 
 @Suite("Package bounds")
 struct LimitTests {
+  #if compiler(>=6.2)
+    @Test func imageReadsReleaseTheirBuffers() async throws {
+      // Isolate the heap counters from tests that install other packages at the same time.
+      let result = try await #require(processExitsWith: .success, observing: [\.standardOutputContent]) {
+        let fixture = try Fixture()
+        let server = try fixture.make()
+        // The fixture's largest chunk is a MiB of random bytes, almost as large compressed.
+        guard let data = server.files.values.max(by: { $0.count < $1.count }) else {
+          throw ImageStoreError.damagedChunk
+        }
+        let path = fixture.root.appending(path: "sample.xz")
+        try data.write(to: path)
+        let file = try FileHandle(forReadingFrom: path)
+        defer { try? file.close() }
+        let digest = SHA256.hash(data: data).hex
+        func allocated() -> Int {
+          var stats = malloc_statistics_t()
+          malloc_zone_statistics(nil, &stats)
+          return stats.size_in_use
+        }
+        // A single worker can read many files before draining its outer pool.
+        try autoreleasepool {
+          let before = allocated()
+          for _ in 0..<24 {
+            guard try matches(file, size: data.count, digest: digest) else {
+              throw ImageStoreError.damagedChunk
+            }
+            try XZ.decode(file, size: 1 << 20) { _ in }
+          }
+          print("retained", allocated() - before)
+        }
+      }
+      let output = String(decoding: result.standardOutputContent, as: UTF8.self)
+      let line = try #require(output.split(separator: "\n").last { $0.hasPrefix("retained ") })
+      let added = try #require(Int(line.dropFirst("retained ".count)))
+      // Retaining even one of the two passes would add about 24 MiB.
+      #expect(added < 12 << 20)
+    }
+  #endif
+
   @Test func envelope() async throws {
     let fixture = try Fixture()
     for (name, limit) in [("manifest.json", 16 << 20), ("manifest.json.sig", 1024)] {

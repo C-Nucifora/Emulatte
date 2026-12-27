@@ -20,6 +20,14 @@ func openPartial(_ url: URL) throws -> FileHandle {
   return handle
 }
 
+extension FileHandle {
+  // Foundation can keep each read alive until the worker drains its pool.
+  // Verification and decoding can run for several GiB without yielding.
+  func readImageBytes(upToCount count: Int) throws -> Data? {
+    try autoreleasepool { try read(upToCount: count) }
+  }
+}
+
 func matches(
   _ input: FileHandle, size: Int, digest: String, progress: (Int) -> Void = { _ in }
 ) throws -> Bool {
@@ -27,7 +35,7 @@ func matches(
   try input.seek(toOffset: 0)
   var hash = SHA256()
   var count = 0
-  while let bytes = try input.read(upToCount: bufferSize) {
+  while let bytes = try input.readImageBytes(upToCount: bufferSize) {
     try Task.checkCancellation()
     hash.update(data: bytes)
     count += bytes.count

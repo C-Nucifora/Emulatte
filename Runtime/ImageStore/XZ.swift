@@ -18,7 +18,7 @@ enum XZ {
     var remaining = size
     while true {
       try Task.checkCancellation()
-      let bytes = try input.read(upToCount: bufferSize) ?? Data()
+      let bytes = try input.readImageBytes(upToCount: bufferSize) ?? Data()
       let final = bytes.isEmpty
       let ended = try bytes.withUnsafeBytes { (source: UnsafeRawBufferPointer) -> Bool in
         stream.src_ptr = source.bindMemory(to: UInt8.self).baseAddress ?? UnsafePointer(output)
@@ -47,7 +47,7 @@ enum XZ {
         return false
       }
       if ended {
-        guard try input.read(upToCount: 1) == nil else { throw ImageStoreError.invalidXZ }
+        guard try input.readImageBytes(upToCount: 1) == nil else { throw ImageStoreError.invalidXZ }
         return
       }
     }
@@ -58,7 +58,7 @@ enum XZ {
   private static func checkMemory(_ file: FileHandle) throws {
     let invalid = ImageStoreError.invalidXZ
     func read(_ count: Int) throws -> [UInt8] {
-      guard let data = try file.read(upToCount: count), data.count == count else { throw invalid }
+      guard let data = try file.readImageBytes(upToCount: count), data.count == count else { throw invalid }
       return Array(data)
     }
     try file.seek(toOffset: 0)
