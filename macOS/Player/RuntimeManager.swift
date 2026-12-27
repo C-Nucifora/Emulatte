@@ -923,16 +923,16 @@ final class RuntimeManager: NSObject, ObservableObject {
     let cameraAuthorized = camera.authorized
     let source = imageSetup?.source
     let requested = settings
-    // A launcher for the selected instance skips the switch checks. Ask only
-    // if the engine finds no disks under lock, even if the last read saw some.
-    let fromLauncher = !waiting.isEmpty
+    // An automatic start and a launcher for the selected instance both skip
+    // the switch checks. Check for missing disks under the instance lock.
+    let needsDiskConsent = !mayAsk || !waiting.isEmpty
     func prepare(
       _ answered: InstanceOrigin.Answered? = nil, diskConfirmed: Bool = false
     ) -> Task<RuntimePlan, Error> {
       let worker = Task.detached(executorPreference: OwnThreadExecutor.shared, priority: .userInitiated) {
         if let answered { try requested.adopt(answered) }
         return try requested.prepare(
-          cameraAuthorized: cameraAuthorized, source: source, confirmNewDisk: fromLauncher && !diskConfirmed)
+          cameraAuthorized: cameraAuthorized, source: source, confirmNewDisk: needsDiskConsent && !diskConfirmed)
       }
       preparing = worker
       return worker
@@ -953,8 +953,10 @@ final class RuntimeManager: NSObject, ObservableObject {
               return try await worker.value
             }, ask: mayAsk ? askOrigin : nil))
       } catch is InstanceTools.NeedsDiskConfirmation {
+        // A launcher may have joined or left during an automatic start.
         let agreed = await ask {
-          current() && self.confirmNewInstance(storageGB: requested.storageGB)
+          current() && self.waiting.values.contains(where: \.isRunning)
+            && self.confirmNewInstance(storageGB: requested.storageGB)
         }
         if agreed, current() {
           // Take the instance lock again and recheck the files after the question.

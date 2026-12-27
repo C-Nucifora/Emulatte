@@ -75,7 +75,7 @@ You can change **Android storage** before and after the download, up to the firs
 
 Existing disks keep their size, including across updates. Emulatte shows **Checking…** while it looks up the capacity and **Preparing…** while it creates a new disk. If it can’t read the capacity, it shows **Unavailable**. The storage menu returns when you set up a new instance or the engine confirms that the selected instance has no disk yet.
 
-If a launcher needs to create a disk, you’ll see the saved storage choice before you confirm. **Set Up Another Android** and **Set Aside and Start Fresh** also show that choice.
+**Keep Android Ready** leaves Android stopped if its disks are missing, even if the download is still available. You can choose the size in **Android Runtime** and click **Start Android**. If you open a saved launcher instead, you’ll see the saved storage choice before you confirm. Cancelling leaves the instance record alone. **Set Up Another Android** and **Set Aside and Start Fresh** also show the storage choice.
 
 When you set an instance aside, its disk stays in the renamed folder. If you restore a different folder while the question is open, Emulatte stops. Click **Show in Finder** to check which folder you want to keep.
 
@@ -216,7 +216,7 @@ Before removal, the app asks the engine for the state again under both app locks
 
 For removal only, an instance refusal (exit 81) naming an old layout, a new layout or damage also goes through these lock checks. A busy reply, an unknown answer or a failed engine launch stops removal. A waiting update blocks removal of an active instance. For a dated folder, the update must still match the one in the question. If Emulatte can’t check a folder, verify that Android has stopped and no update is running before moving it in the Finder.
 
-State queries use the exact folder path, including the date and time for a folder set aside earlier. A passive read can see an update in progress, but only a lock holder may reconcile the record. An install offer names its instance, and a request to go back also names the pending disk number. If the selection changes, an action either finishes on its original target or stops. A late confirmation from a previous boot cannot reach the new one.
+State queries use the exact folder path, including the date and time for a folder set aside earlier. A passive read can see an update in progress, but only a lock holder may reconcile the record. If the engine finds no disks, refreshing the view never creates or rewrites the record. An install offer names its instance, and a request to go back also names the pending disk number. If the selection changes, an action either finishes on its original target or stops. A late confirmation from a previous boot cannot reach the new one.
 
 ## What a start does in each state
 

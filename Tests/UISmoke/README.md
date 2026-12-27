@@ -333,11 +333,13 @@ sends Command-Delete.
   the original UUID through Accessibility, starts release 2 and checks a note
   on its data disk. No third instance appears.
 * **A launcher with missing disks.** On the hosted Mac the driver moves the
-  second instance’s disks and manifest aside and keeps its download. With
-  that Android selected, opening Plum asks about an empty disk and shows the
-  saved 128 GB choice. Cancel closes Plum without changing the record or
-  starting Android. Accepting on the next attempt opens Plum on the second
-  instance with a 116 GiB data disk.
+  second instance’s disks and manifest aside, keeps its download and adds
+  a waiting release to its record. **Keep Android Ready** tries to start
+  that Android and leaves it stopped without asking or preparing a disk.
+  Opening Plum asks about an empty disk and shows the saved 128 GB choice.
+  Cancel closes Plum. The record must stay unchanged through the next
+  disk check. Accepting on the next attempt opens Plum on the second
+  instance with a 116 GiB data disk and the window title from its launcher.
 * **An interrupted update.** Another manager holds the session lock and installs
   release 5 on the first instance. Its waiting note and local package record are
   missing. A failed start refreshes the state, and the signed manifest restores

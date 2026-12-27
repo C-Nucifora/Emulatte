@@ -36,8 +36,11 @@ final class BackgroundActivity {
     let state = session.backgroundState(excluding: pid)
     switch policy.handle(event, in: state) {
     case .none: break
-    // Opening an app is a person's start. Keeping Android ready is not.
-    case .start: session.start(mayAsk: event == .openApp)
+    case .start:
+      // An image folder alone is enough for a manual start. Keeping Android
+      // ready must never create a new instance from it.
+      guard event != .prepare || session.settings.selection != nil else { return }
+      session.start(mayAsk: event == .openApp)
     case .pause, .resume: session.togglePause()
     case .stop: session.requestStop()
     case .cancelPause:

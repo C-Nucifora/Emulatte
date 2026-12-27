@@ -162,11 +162,12 @@ def walk(driver, program, output, home, stack, *, hosted=False):
     settings = dict(mode="managed", executable=ENGINE.as_uri(), avbKey=releases.android.as_uri(),
                     cpus=4, memoryMiB=4096, displayWidth=720, displayHeight=1280, refreshRate=60)
 
-    def launch(executable, configuration=None):
-        arguments = []
+    def launch(executable, configuration=None, *, keep_ready=False):
+        # --wake waits for a launcher and skips the automatic start.
+        arguments = ["-keepAndroidReady", "YES"] if keep_ready else ["--wake"]
         if configuration is not None:
-            arguments = ["-testRuntimeConfiguration", "<" + json.dumps(configuration).encode().hex() + ">"]
-        return start(executable, "--wake", *arguments, "-pauseAfterLastApp", "NO")
+            arguments += ["-testRuntimeConfiguration", "<" + json.dumps(configuration).encode().hex() + ">"]
+        return start(executable, *arguments, "-pauseAfterLastApp", "NO")
 
     def start(*arguments):
         child = subprocess.Popen(arguments, env=env, stdout=log, stderr=log)
@@ -507,24 +508,45 @@ def walk(driver, program, output, home, stack, *, hosted=False):
     if hosted:
         # Keep the download, instance record and launcher, but lose the engine's disks.
         quit_manager()
+        info = plistlib.loads((launcher.parents[1] / "Info.plist").read_bytes())
+        check(info["PlayerInstance"] == second.name and info["PlayerLabel"] == "Plum", info)
         saved_disks = home / "saved-disks"
         saved_disks.mkdir()
         disks, = second.glob("disks-*")
-        disks.rename(saved_disks / disks.name)
-        (second / instances.MANIFEST).rename(saved_disks / instances.MANIFEST)
+        # With the manager gone, move its old lock too. Only a start creates
+        # it again here. A passive check of the selected instance doesn't.
+        manager_lock = support / "Manager.lock"
+        for path in (disks, second / instances.MANIFEST, manager_lock):
+            path.rename(saved_disks / path.name)
+        # Borrow a different release so clearing a waiting update is visible
+        # even on the first read after relaunch.
+        note = second / "Instance.json"
+        saved_record = json.dumps(dict(record(second), waiting=record(instance)["release"])).encode()
+        note.write_bytes(saved_record)
+        engine_log = second / "engine.log"
+        previous_log = engine_log.read_bytes()
         images = support / "TestImageStore/Images"
         cursor = len(events())
         process = launch(program, dict(settings, selection=dict(id=second.name),
-                                       images=images.as_uri(), requestedStorageGB=128))
+                                       images=images.as_uri(), requestedStorageGB=128), keep_ready=True)
         manager = process.pid
         wait("Status item", lambda: tool("status", manager))
-        open_runtime()
-        saved_record = record(second)
 
         def still_stopped():
             check(not session.exists() and len(events()) == cursor, "Android started before confirmation")
+            check(engine_log.read_bytes() == previous_log, "The manager prepared a start before confirmation")
             check(instances.read(second) == ("none", None, None), "Disks appeared before confirmation")
-            check(record(second) == saved_record, "The instance record changed before confirmation")
+            check(note.read_bytes() == saved_record, "The instance record changed before confirmation")
+
+        def automatic_start_finished():
+            still_stopped()
+            check(question not in texts(), "Keep Android Ready asked about an empty disk")
+            return (manager_lock.is_file() and len(json.loads(tool("state", manager))["titles"]) == 1
+                    and not json.loads(tool("sheets", manager))
+                    and (items := menu()).get("✓ Keep Android Ready") and items.get("Start Android"))
+
+        wait("Keep Android Ready tried to start and returned to stopped", automatic_start_finished)
+        open_runtime()
 
         def storage_question():
             still_stopped()
@@ -534,6 +556,10 @@ def walk(driver, program, output, home, stack, *, hosted=False):
 
         def ask():
             wait("Second Android selected and stopped", lambda: installed(second, 5) and question not in texts())
+            # Start can be enabled while the passive read after Cancel is
+            # still in flight. The storage picker waits for its result.
+            storage_row("picker", choice=128)
+            still_stopped()
             child = start(launcher)
             wait("Plum asks before creating a disk with the saved 128 GB choice", storage_question)
             still_stopped()
@@ -551,7 +577,7 @@ def walk(driver, program, output, home, stack, *, hosted=False):
                  and json.loads(session.read_text())["instance"] == second.name
                  and any(event.get("launched") == "Plum" for event in events()[cursor:]))
             wait("Plum's window is on screen", lambda: (row := observations.windows(tool, accepted.pid)[0])
-                 and row["count"] == 1 and row["title"] == "Plum")
+                 and row["count"] == 1 and row["title"] == info["CFBundleName"])
         check(runs(5, second) and state(second)["data-size"] == str(116 << 30),
               "Plum did not start the downloaded release with the confirmed storage size")
         stop(second, launcher=accepted)
