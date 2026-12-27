@@ -1034,10 +1034,16 @@ final class RuntimeManager: NSObject, ObservableObject {
     let alert = NSAlert()
     alert.alertStyle = .warning
     alert.messageText = "Set \(InstanceText.name(of: folder)) aside?"
-    alert.informativeText =
-      "Emulatte renames its folder and starts a new Android with an empty data disk. Your apps and data stay in the renamed folder. Nothing is deleted, so both take up space."
+    let storageGB = settings.storageGB
+    do {
+      alert.informativeText = try InstanceText.setAside(storageGB: storageGB)
+    } catch {
+      self.error = error.localizedDescription
+      return
+    }
     alert.addActions(primary: "Set Aside and Start Fresh")
     guard alert.runModal() == .alertFirstButtonReturn, canChangeInstance,
+      settings.mode == .managed, settings.storageGB == storageGB,
       damagedInstance == folder, settings.selection?.folder == folder, settings.images == images
     else { return }
     do {

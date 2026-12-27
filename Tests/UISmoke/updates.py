@@ -304,9 +304,9 @@ def walk(driver, program, output, home, stack, *, hosted=False):
         return ("Stop" in (names := buttons()) and GO_BACK not in names
                 and (commands := menu()).get("Stop Android") and GO_BACK not in commands)
 
-    def storage_row(expected, capacity=None, *, downloaded=False):
+    def storage_row(expected, capacity=None, *, downloaded=False, choice=64):
         """A grouped form can create rows only as they scroll into view."""
-        arguments = ["storage"] if capacity is None else ["storage", capacity]
+        arguments = ["storage", "choice", choice] if capacity is None else ["storage", capacity]
 
         def read():
             return json.loads(observations.invoke(probe, env, manager, *arguments, reads=reads))
@@ -348,7 +348,7 @@ def walk(driver, program, output, home, stack, *, hosted=False):
                     break
         else:
             raise RuntimeError(f"Storage never showed {expected}: {row}")
-        print("Android storage", "picker with available space" if expected == "picker" else expected)
+        print("Android storage", f"picker with available space for {choice} GB" if expected == "picker" else expected)
         scroll(0)
 
     wait("Status item", lambda: tool("status", manager))
@@ -554,7 +554,8 @@ def walk(driver, program, output, home, stack, *, hosted=False):
     attached_revision = peer.accessibility_revision.upper()
     trace = output / "set-aside.jsonl" if hosted else offline / "engine.jsonl"
     env = dict(env, HOME=str(offline), CFFIXED_USER_HOME=str(offline), SMOKE_TRACE=str(trace))
-    configuration = json.dumps(dict(settings, selection=dict(id=first))).encode()
+    # Keep a non-default setup choice while working with two existing disks.
+    configuration = json.dumps(dict(settings, selection=dict(id=first), requestedStorageGB=128)).encode()
     executable, saved = sharing_manager(program, offline, env, stack, {
         "testRuntimeConfiguration": configuration, permission: revision, revoked: "revoked",
         attached: attached_revision,
@@ -841,6 +842,6 @@ def walk(driver, program, output, home, stack, *, hosted=False):
          and "Download Android" in (names := buttons()) and "Remove Instance…" not in names)
     if hosted:
         import set_aside
-        storage_row("picker")
+        storage_row("picker", choice=128)
         set_aside.walk(manager, tool, wait, sharing_session, events, selected, enabled)
     quit_manager()

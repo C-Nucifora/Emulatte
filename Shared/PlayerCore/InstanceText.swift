@@ -110,6 +110,12 @@ public enum InstanceText {
   static let oldFolder =
     "Emulatte can’t use this folder. It has an older layout."
 
+  package static func setAside(storageGB: Int) throws -> String {
+    try AndroidStorage.validate(storageGB)
+    let size = AndroidStorage.label(storageGB)
+    return "Emulatte keeps your apps and data in the renamed folder and starts a new copy of Android with \(size) of storage. Both copies use space on this Mac."
+  }
+
   package static func selectionFailure(_ failure: Error, usage: InstanceStorage?) -> String {
     let action = (failure as? PlayerError)?.offersRemoval == true
       ? "Once Android has stopped, you can also choose Move to Trash."

@@ -75,6 +75,19 @@ struct AndroidStorageTests {
   }
 
   @Test(arguments: AndroidStorage.choicesGB)
+  func startFreshNamesTheChosenAndroidTotal(gb: Int) throws {
+    let message = try InstanceText.setAside(storageGB: gb)
+    #expect(message.contains(AndroidStorage.label(gb)))
+    #expect(message.contains("keeps your apps and data in the renamed folder"))
+  }
+
+  @Test func startFreshChecksTheSavedChoiceBeforeRenamingAnything() {
+    for invalid in [0, 63, Int.max] {
+      #expect(throws: PlayerError.self) { try InstanceText.setAside(storageGB: invalid) }
+    }
+  }
+
+  @Test(arguments: AndroidStorage.choicesGB)
   func aNewDiskFitsTheRequestedTotal(gb: Int) throws {
     let target = Int64(gb) * 1_000_000_000
     for system: Int64 in [1_177_878_528, 1_180_057_600, 2_000_000_000] {

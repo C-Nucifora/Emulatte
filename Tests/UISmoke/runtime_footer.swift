@@ -5,6 +5,7 @@ import ApplicationServices
 let args = CommandLine.arguments
 let storage = args.count > 2 && args[2] == "storage"
 let capacity = storage && args.count == 4 ? Int64(args[3])!.formatted(.byteCount(style: .file)) : nil
+let choiceGB = storage && args.count == 5 && args[3] == "choice" ? Int64(args[4])! : 64
 let reading = args.count == 2 || storage
 var errors: [String] = []
 
@@ -66,8 +67,8 @@ func visit(_ element: AXUIElement) {
       // Count every menu, even a disabled one or one without a readable label.
       guard let rect = frame(element) else { unavailable() }
       layout["menu-\(layout.count)"] = rect
-      let suggested = Int64(64_000_000_000).formatted(.byteCount(style: .file)) + " (Suggested)"
-      if labels().contains(suggested),
+      let total = (choiceGB * 1_000_000_000).formatted(.byteCount(style: .file))
+      if labels().contains(choiceGB == 64 ? "\(total) (Suggested)" : total),
         attribute(element, kAXEnabledAttribute, required: true) as? Bool == true
       {
         layout["picker"] = rect

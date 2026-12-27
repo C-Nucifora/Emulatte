@@ -116,6 +116,9 @@ def walk(manager, tool, wait, session, events, selected, enabled):
         with obs.pressed(tool, "open-dialog", manager, ACTION + "…"):
             wait("Set Aside names the damaged instance", lambda: tool("alert-ready", manager, ACTION, question)
                  and tool("alert-ready", manager, "Cancel", question))
+            wait("Start Fresh names the saved 128 GB choice", lambda: any(
+                "128 GB of storage" in " ".join(text.split()) and "renamed folder" in text
+                for text in texts(presence=True)))
 
     ask()
     with obs.pressed(tool, "press", manager, "Cancel", question):
@@ -130,6 +133,9 @@ def walk(manager, tool, wait, session, events, selected, enabled):
         check(fresh != original and fresh not in before and not original.exists(), "Reused the old instance")
         wait("Set Aside closed", lambda: question not in texts())
     new_disk = stop(fresh)
+    # The simulated image has no descriptor. The 128 GB choice leaves 125 GB
+    # for data after system files and growth, rounded down to whole GiB.
+    check(new_disk.stat().st_size == 116 << 30, "Start Fresh ignored the confirmed storage size")
     check(marker(new_disk) == bytes(len(MARKER)), "Fresh Android inherited the old data")
 
     remaining = folders() - before - {fresh}
