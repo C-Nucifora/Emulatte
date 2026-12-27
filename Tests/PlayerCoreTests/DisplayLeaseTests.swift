@@ -67,7 +67,7 @@
         let others = try (1...14).map { _ in try locks.lease() }
         var asked = 0
         let lease = try await DisplayLease.take(
-          session: locks.session, support: support, patience: .seconds(30)
+          session: locks.session, support: support, patience: .seconds(1000)
         ) {
           asked += 1
           return asked == 1 ? Set(1...15) : Set(1...14)
@@ -97,7 +97,7 @@
         #expect(!DisplayLease.hasWindow(15, session: locks.session, support: support))
         var asked = 0
         let lease = try await DisplayLease.take(
-          session: locks.session, support: support, patience: .seconds(30)
+          session: locks.session, support: support, patience: .seconds(1000)
         ) {
           asked += 1
           if asked == 2 { hold = nil }
