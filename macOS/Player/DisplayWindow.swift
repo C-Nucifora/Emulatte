@@ -351,9 +351,6 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
     launch(app, guest: guest, initial: nil)
   }
 
-  /// After these the window says that it has no display. It goes on looking.
-  private static let repairs = 3
-
   /// Resolve the port again on every launch. Android can assign a new logical ID.
   private func launch(_ app: GuestApp, guest: GuestClient, initial: DisplayMode?) {
     launched = false
@@ -371,7 +368,7 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
           size = (wanted, initial.rate)
           _ = try await changes.plug(index, wanted, rate: initial.rate)
         }
-        var repairs = 0
+        var repairs = PanelRepairs()
         var looks = 0
         while self?.closing == false {
           try Task.checkCancellation()
@@ -415,12 +412,13 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
             guard self?.paused == false else { continue }
             // A repair came to its end only halfway. No later resize would see that,
             // because this window has asked for the right size already.
-            if let size, repairs < Self.repairs,
+            if let size, let attempt = repairs.next(for: .wrongSize),
               PanelChanges.isHalfRepaired(
                 PanelChanges.Size(width: display.width, height: display.height), wanted: size.0)
             {
-              _ = try await changes.repair(index, size.0, rate: size.rate, attempt: repairs)
-              repairs += 1
+              let outcome = try await changes.repair(
+                index, size.0, rate: size.rate, attempt: attempt)
+              repairs.record(outcome, of: .wrongSize)
               continue
             }
             if initial != nil, display.supportsChanges, let density = self?.density,
@@ -469,10 +467,14 @@ final class DisplayWindow: NSObject, NSWindowDelegate {
           }
           // Android dropped the news of this display, or is only slow. Look for a
           // second between the tries.
-          if let size, self?.paused == false, repairs < Self.repairs, looks.isMultiple(of: 7) {
-            _ = try await changes.repair(index, size.0, rate: size.rate, attempt: repairs)
-            repairs += 1
-            if repairs == Self.repairs {
+          if let size, self?.paused == false, looks.isMultiple(of: 7),
+            let attempt = repairs.next(for: .missing)
+          {
+            let outcome = try await changes.repair(
+              index, size.0, rate: size.rate, attempt: attempt)
+            repairs.record(outcome, of: .missing)
+            // It goes on looking all the same.
+            if repairs.isMissingForLong, self?.displayMissing == false {
               self?.displayMissing = true
               self?.updateMessage()
             }

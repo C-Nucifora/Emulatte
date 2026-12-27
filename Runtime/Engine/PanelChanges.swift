@@ -82,12 +82,14 @@ public struct PanelChanges: Sendable {
   }
 
   /// For a panel that is on in the engine but missing in Android, or there at another
-  /// size. A new size makes the composer report it as connected once more. True once
-  /// Android has it at the right size.
+  /// size. A new size makes the composer report it as connected once more.
   ///
-  /// The same size again is no news, and what the engine has now is unknown here. So
-  /// count `attempt` from 0, and each try begins differently from the last.
-  public func repair(_ port: Int, _ size: Size, rate: Int, attempt: Int) async throws -> Bool {
+  /// It ends with the right size in every case, or a panel that comes late would keep
+  /// the other one. For a wrong size, count `attempt` from 0. The engine can have the
+  /// right one already, and then only the second try is news.
+  public func repair(
+    _ port: Int, _ size: Size, rate: Int, attempt: Int
+  ) async throws -> PanelRepairs.Outcome {
     let awake = stayAwake()
     let turn = try await waitForTurn()
     defer { withExtendedLifetime((awake, turn)) {} }
@@ -96,18 +98,18 @@ public struct PanelChanges: Sendable {
       return try await settle { $0[port] == next }
     }
     // It can have come while this waited. Without an answer there is nothing to go by.
-    guard let panels = try? await listed() else { return false }
+    guard let panels = try? await listed() else { return .unanswered }
     let others = Self.others(than: size)
     switch panels[port] {
-    case size?: return true
-    case nil: if attempt.isMultiple(of: 2), try await !change(to: others[0]) { return false }
+    case size?: return .listed
+    case nil: _ = try await change(to: others[0])
     case let old?:
       // Never the size that Android lists. Its arrival would show nothing.
       if !attempt.isMultiple(of: 2), let news = others.first(where: { $0 != old }) {
         _ = try await change(to: news)
       }
     }
-    return try await change(to: size)
+    return try await change(to: size) ? .listed : .notListed
   }
 
   /// Runs `answered` once the engine has let go of the panel, and returns when
