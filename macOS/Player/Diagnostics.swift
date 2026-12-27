@@ -29,7 +29,11 @@ enum Diagnostics {
         bundle.filesOnly = true
         FileHandle.standardError.write(Data((notice + "\n").utf8))
       } else if let record = SessionRecord.current(), let service = record.service {
-        bundle.report = try? await report(from: service, manager: record.manager)
+        do {
+          bundle.report = try await report(from: service, manager: record.manager)
+        } catch {
+          bundle.reportProblem = error as? DiagnosticsBundle.EngineReport.Problem ?? .noAnswer
+        }
       }
       try await bundle.save(to: output, replacing: flags.contains("--replace"))
     case "--inspect":

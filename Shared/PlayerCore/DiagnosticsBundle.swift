@@ -56,6 +56,8 @@ public struct DiagnosticsBundle: Sendable {
   public var passedRoute: EngineRoute?
   /// From the app, for a process that can't reach the engine itself.
   public var report: EngineReport?
+  /// Why there is no report, for the manifest.
+  public var reportProblem: EngineReport.Problem?
   /// Whether Android keeps each app window to its own display. Nil if unknown.
   public var isolatesWindows: Bool?
   private var route: EngineRoute? { passedRoute ?? runtime.map { .runtime($0.path) } }
@@ -194,6 +196,9 @@ public struct DiagnosticsBundle: Sendable {
     let control = await runtimeState()
     if filesOnly {
       manifest.omitted.append("The command line of this build did not ask the engine or Android.")
+    } else if let reportProblem {
+      manifest.omitted.append(
+        "No engine counters, displays or app list from the running app: \(reportProblem.rawValue).")
     } else if control == nil {
       manifest.omitted.append("Control socket unavailable or no events within \(Self.requestTimeout).")
     }
@@ -660,15 +665,35 @@ extension DiagnosticsBundle {
       self.isolatesWindows = isolatesWindows
     }
 
+    public enum Problem: String, Error {
+      case noAnswer = "no answer"
+      case tooLarge = "reply too large"
+      case tooDeep = "reply nested too deeply"
+      case unreadable = "reply not readable"
+    }
+
     /// Reads until the app closes its end. Stops early at a report that is too long.
-    public init(reading file: FileHandle) throws {
+    public init(reading file: FileHandle) throws(Problem) {
       var data = Data()
-      while data.count <= Self.maximumBytes,
-        let part = try file.read(upToCount: 1 << 16), !part.isEmpty
-      {
-        data += part
+      do {
+        while data.count <= Self.maximumBytes,
+          let part = try file.read(upToCount: 1 << 16), !part.isEmpty
+        {
+          data += part
+        }
+      } catch {
+        throw .noAnswer
       }
-      self = try CheckedJSON(data, bytes: Self.maximumBytes).decode(Self.self)
+      guard !data.isEmpty else { throw .noAnswer }
+      guard data.count <= Self.maximumBytes else { throw .tooLarge }
+      do {
+        self = try CheckedJSON(data, bytes: Self.maximumBytes).decode(Self.self)
+      } catch JSONScan.Failure.tooLarge {
+        // The size has passed, so this is what is left of the guard's limits.
+        throw .tooDeep
+      } catch {
+        throw .unreadable
+      }
     }
   }
 
