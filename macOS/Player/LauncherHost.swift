@@ -109,8 +109,9 @@ final class LauncherHost: Sendable {
       }
     }
     let service = try ConnectionService { [weak self] request in
+      guard let self else { return }
       // Reads whole files, so one launcher must not hold up the others.
-      DispatchQueue.global(qos: .userInitiated).async { self?.check(request) }
+      DispatchQueue.global(qos: .userInitiated).async { self.check(request) }
     }
     self.service.withLock { $0 = service }
   }
