@@ -45,4 +45,27 @@ struct MachineDefaultsTests {
     #expect(result.value == value)
     #expect(result.chosen == chosen)
   }
+
+  /// What is typed, what the number was, and what becomes of it on a Mac that would give 6.
+  @Test(arguments: [
+    ("6", 6, NumberEntry.accepted, 6), ("8", 6, .accepted, 8), ("", 8, .emptied, 6),
+    ("68", 6, .accepted, 68), ("six", 8, .invalid, 8), ("0", 8, .invalid, 8),
+    ("-2", 8, .invalid, 8),
+  ])
+  func aTypedNumber(text: String, before: Int, entry: NumberEntry, after: Int) {
+    var value = before
+    #expect(NumberEntry.apply(text, mac: 6, to: &value) == entry)
+    #expect(value == after)
+  }
+
+  @Test func anEmptiedFieldThatCannotFollowIsInvalid() {
+    var value = 60
+    #expect(NumberEntry.apply("", mac: nil, to: &value) == .invalid)
+    #expect(value == 60)
+  }
+
+  @Test func theNoteSaysWhoseNumberItIs() {
+    #expect(RuntimeLabels.origin(followsMac: true) == "Follows this Mac")
+    #expect(RuntimeLabels.origin(followsMac: false) == "Set by you")
+  }
 }

@@ -3,9 +3,10 @@ struct MachineDefaults: Equatable, Sendable {
   /// What every Mac got before. Nothing follows the Mac below these.
   static let oldCPUs = 4
   static let oldMemoryMiB = 4096
-  /// Past this Android has little use for more, and it keeps what it has touched. It is also
-  /// under the 30,720 MiB that Android can have with the Mac's graphics hardware.
+  /// Past this Android has little use for more, and it keeps what it has touched.
   static let mostMemoryMiB = 16 * 1024
+  /// The most Android can have with the Mac's graphics hardware.
+  static let graphicsMemoryMiB = 30 * 1024
 
   let cpus: Int
   let memoryMiB: Int
@@ -14,7 +15,8 @@ struct MachineDefaults: Equatable, Sendable {
   init(performanceCores: Int, maximumCPUs: Int?, memoryBytes: UInt64) {
     cpus = max(Self.oldCPUs, min(performanceCores, maximumCPUs ?? Self.oldCPUs))
     let quarterGiB = Int((memoryBytes / 4) >> 30)
-    memoryMiB = max(Self.oldMemoryMiB, min(quarterGiB * 1024, Self.mostMemoryMiB))
+    memoryMiB = max(
+      Self.oldMemoryMiB, min(quarterGiB * 1024, Self.mostMemoryMiB, Self.graphicsMemoryMiB))
   }
 
   /// A saved number without a mark is a person's choice, unless it is the old default: nobody
@@ -22,5 +24,22 @@ struct MachineDefaults: Equatable, Sendable {
   static func saved(_ value: Int, chosen: Bool?, old: Int, mac: Int) -> (value: Int, chosen: Bool) {
     let chosen = chosen ?? (value != old)
     return (chosen ? value : mac, chosen)
+  }
+}
+
+/// What one change to the text of a number's field did.
+package enum NumberEntry: Equatable, Sendable {
+  case accepted, emptied, invalid
+
+  /// Puts a typed number into `value`. Emptying a field that can follow this Mac, one that has a
+  /// `mac` number, puts that number there.
+  package static func apply(_ text: String, mac: Int?, to value: inout Int) -> Self {
+    if text.isEmpty, let mac {
+      value = mac
+      return .emptied
+    }
+    guard let number = Int(text), number > 0 else { return .invalid }
+    value = number
+    return .accepted
   }
 }

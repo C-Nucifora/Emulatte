@@ -61,17 +61,19 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
     }
   }
   public var activeRuntime: URL?
-  /// Follows this Mac until a person sets it. Saved as a number either way, so an older build
-  /// still opens the record.
+  /// Follows this Mac unless a person sets another number. Setting this Mac's own number follows
+  /// it again. Saved as a number either way, so an older build still opens the record.
   public var cpus = MachineDefaults.current.cpus {
-    didSet { cpusChosen = true }
+    didSet { cpusChosen = cpus != MachineDefaults.current.cpus }
   }
   public var memoryMiB = MachineDefaults.current.memoryMiB {
-    didSet { memoryChosen = true }
+    didSet { memoryChosen = memoryMiB != MachineDefaults.current.memoryMiB }
   }
   /// Nil in a record saved before these marks.
   private var cpusChosen: Bool?
   private var memoryChosen: Bool?
+  public static var macCPUs: Int { MachineDefaults.current.cpus }
+  public static var macMemoryMiB: Int { MachineDefaults.current.memoryMiB }
   public var cpusFollowMac: Bool { cpusChosen == false }
   public var memoryFollowsMac: Bool { memoryChosen == false }
   // The pinned engine's defaults. Every value is editable in the library.
@@ -91,7 +93,7 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
     let memory = MachineDefaults.saved(
       memoryMiB, chosen: memoryChosen, old: MachineDefaults.oldMemoryMiB, mac: mac.memoryMiB)
     (cpus, memoryMiB) = (cpu.value, memory.value)
-    // After the numbers, which mark themselves chosen.
+    // After the numbers, which mark themselves.
     (cpusChosen, memoryChosen) = (cpu.chosen, memory.chosen)
   }
 
@@ -232,7 +234,7 @@ public struct RuntimeConfiguration: Codable, Equatable, Sendable {
       throw PlayerError(RuntimeLabels.memoryRange(maximum: memory))
     }
     // The engine maps RAM at 2 GiB and the GPU's 64-bit PCI window at 32 GiB.
-    if renderer != nil, memoryMiB > 30 * 1024 {
+    if renderer != nil, memoryMiB > MachineDefaults.graphicsMemoryMiB {
       throw PlayerError(RuntimeLabels.graphicsMemoryLimit)
     }
     guard (64...8192).contains(displayWidth), (64...8192).contains(displayHeight),

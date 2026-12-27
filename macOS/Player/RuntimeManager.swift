@@ -69,6 +69,8 @@ final class RuntimeManager: NSObject, ObservableObject {
 
   // Keep unfinished edits out of defaults. Menu and Dock starts must see them too.
   @Published var invalidNumbers: [RuntimeLabels.Field: String] = [:]
+  /// Fields left empty, which follow this Mac and show its number as a placeholder.
+  @Published var emptiedNumbers: Set<RuntimeLabels.Field> = []
   let imageSetup = ImageSourceModel.configured()
   @Published var settings: RuntimeConfiguration {
     didSet {
