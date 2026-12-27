@@ -261,8 +261,8 @@ struct InstanceEngineTests {
   /// The helper answers the request to stop by becoming another program, which on macOS also gives
   /// it another identity. It leaves a file to show that it did. Every Swift thread is held while
   /// the command is cancelled. Nothing here is timed against the load: a helper that the kill
-  /// missed writes a file after a minute, and the wait for it to go gives up only just before
-  /// that. The grace is long enough for the new program to have started before the kill.
+  /// missed writes a file after a minute, and the wait for it to go gives up after half that.
+  /// The grace is long enough for the new program to have started before the kill.
   @Test func aCancelledTaskEndsTheCommand() async throws {
     // In Python, which can unblock the signal. A helper can start with SIGTERM blocked.
     let (engine, folder) = try engine("""
