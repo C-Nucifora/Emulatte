@@ -968,8 +968,12 @@ def exercise(driver, output, home, stack, send_input, failures, cleanup):
     if send_input:
         profile.unlink()
         profile.parent.rmdir()
+    off = f"display {port} off"
+    # Plum's launcher switches its display off as it closes. The manager does it once more
+    # when the launcher's link ends, and the engine takes that as no change.
+    wait("Plum's display was switched off twice", lambda: commands().count(off) == 2)
     changes = [line for line in commands() if line.startswith(f"display {port} ")]
-    check(changes[1:] == [final, *turns, f"display {port} off"], changes)
+    check(changes[1:] == [final, *turns, off, off], changes)
     wait("Lime stayed open and running",
          lambda: commands().count("pause") == 1 and inspect("Lime") == rows[:1])
     quit("Lime")
