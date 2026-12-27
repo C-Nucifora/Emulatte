@@ -329,18 +329,21 @@ struct StartProgress: View {
 }
 
 struct DataDiskRow<NewDisk: View>: View {
-  let selected: UUID?
-  @ObservedObject var updates: InstanceUpdates
+  let disk: AndroidStorage.DataDisk
   @ViewBuilder let newDisk: () -> NewDisk
 
   var body: some View {
-    switch updates.dataDisk(for: selected) {
+    switch disk {
     case .new:
       newDisk()
     case .capacity(let bytes):
       LabeledContent("Storage for apps and data", value: InstanceStorage.formatted(bytes))
       Text("Android adds system files to this capacity and rounds up the total. It can show the difference as used space.")
         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    case .checking:
+      LabeledContent("Storage for apps and data", value: "Checking…")
+    case .preparing:
+      LabeledContent("Storage for apps and data", value: "Preparing…")
     case .unavailable:
       LabeledContent("Storage for apps and data", value: "Unavailable")
     }

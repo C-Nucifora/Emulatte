@@ -97,7 +97,8 @@ enum Diagnostics {
     session: RuntimeManager? = nil, includeApps: Bool, includeCrashes: Bool
   ) -> DiagnosticsBundle {
     let settings = session?.settings ?? RuntimeConfiguration.saved() ?? RuntimeConfiguration()
-    var bundle = DiagnosticsBundle(settings: settings, snapshot: session?.updates.snapshot)
+    var bundle = session.map { DiagnosticsBundle(settings: settings, disk: $0.updates.dataDisk) }
+      ?? DiagnosticsBundle(settings: settings)
     bundle.includeApps = includeApps
     bundle.includeCrashes = includeCrashes
     bundle.displays = NSScreen.screens.map { screen in

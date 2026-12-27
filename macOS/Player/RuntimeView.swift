@@ -76,7 +76,11 @@ struct RuntimeView: View {
             value: imageFolder, folder: true)
         }
         if needsImage {
-          newDisk.disabled(!session.canChangeInstance)
+          Section {
+            newDisk.disabled(!session.canChangeInstance)
+          } footer: {
+            RuntimeFooter { storageHelp }
+          }
         }
       } else if needsImage {
         AndroidImageSetup {
@@ -213,7 +217,7 @@ struct RuntimeView: View {
             path(
               RuntimeLabels.current.systemFiles, value: imageFolder,
               empty: session.settings.selection == nil ? nil : "Saved with this instance")
-            DataDiskRow(selected: session.settings.selection?.id, updates: updates) { newDisk }
+            DataDiskRow(disk: updates.dataDisk) { newDisk }
           }
           rendererRow
         } else if Self.acceptsOwnParts {
@@ -229,18 +233,9 @@ struct RuntimeView: View {
             Text(Self.teamStatus)
           }
           if session.settings.mode == .managed, !needsImage {
-            if session.settings.selection == nil {
-              Text("Android uses space on this Mac as you add apps and data.")
-                .task(id: session.phase) {
-                  availableBytes = session.phase == .stopped ? RuntimeConfiguration.availableInstanceSpaceBytes : nil
-                }
-              if let availableBytes {
-                Text("About \(InstanceStorage.formatted(availableBytes)) is available for Android on this Mac.")
-                if session.settings.storageGB > availableBytes / AndroidStorage.bytesPerGB {
-                  Text("You can set a higher limit. If the disk fills up, Android waits until you free up space.")
-                }
-              }
-            } else {
+            if updates.dataDisk == .new {
+              storageHelp
+            } else if case .capacity = updates.dataDisk {
               Text(
                 "Choosing a different folder sets up a new copy of Android. To return to your apps and data, choose this instance from the list above."
               )
@@ -530,6 +525,23 @@ struct RuntimeView: View {
         Text(gb == AndroidStorage.suggestedGB ? "\(size) (Suggested)" : size).tag(gb)
       }
     }.pickerStyle(.menu)
+  }
+
+  @ViewBuilder private var storageHelp: some View {
+    Text("Android uses space on this Mac as you add apps and data.")
+      .accessibilityIdentifier("runtime-footer-growth")
+      .task(id: session.settings.selection?.id) {
+        // Downloading Android creates a record and uses space before the first start.
+        availableBytes = RuntimeConfiguration.availableInstanceSpaceBytes
+      }
+    if let availableBytes {
+      Text("About \(InstanceStorage.formatted(availableBytes)) is available for Android on this Mac.")
+        .accessibilityIdentifier("runtime-footer-available")
+      if session.settings.storageGB > availableBytes / AndroidStorage.bytesPerGB {
+        Text("You can set a higher limit. If the disk fills up, Android waits until you free up space.")
+          .accessibilityIdentifier("runtime-footer-space-warning")
+      }
+    }
   }
 
   private func numeric(

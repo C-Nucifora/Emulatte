@@ -24,15 +24,30 @@ package struct AndroidStorage {
   package enum DataDisk: Equatable, Sendable {
     case new
     case capacity(Int64)
+    case checking
+    case preparing
     case unavailable
   }
 
-  package static func disk(selected: UUID?, snapshot: InstanceSnapshot?, idle: Bool) -> DataDisk {
-    guard let selected else { return .new }
-    guard let snapshot, snapshot.id == selected else { return .unavailable }
-    if let bytes = snapshot.state.dataSize { return .capacity(bytes) }
+  package enum Activity { case idle, checking, starting, running }
+
+  package static func disk(
+    selected: UUID?, snapshot: InstanceSnapshot?, activity: Activity
+  ) -> DataDisk {
+    if let selected {
+      guard let snapshot, snapshot.id == selected else {
+        return activity == .checking ? .checking : .unavailable
+      }
+      if let bytes = snapshot.state.dataSize { return .capacity(bytes) }
+      guard snapshot.state.kind == .none else { return .unavailable }
+    }
     // A first start can create the disk and exit before the next state read.
-    return idle && snapshot.state.kind == .none ? .new : .unavailable
+    switch activity {
+    case .idle: return .new
+    case .checking: return .checking
+    case .starting: return .preparing
+    case .running: return .unavailable
+    }
   }
 
   static func validate(_ gb: Int) throws {

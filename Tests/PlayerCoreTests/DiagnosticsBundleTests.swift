@@ -120,6 +120,45 @@ struct DiagnosticsBundleTests {
     }
   }
 
+  @Test func diagnosticsKeepTheStorageChoiceUntilTheFirstStart() async throws {
+    try await withTemporaryFolder { root in
+      let record = InstanceRecord(name: "Downloaded")
+      let snapshot = InstanceSnapshot(
+        folder: InstanceStore(support: root).directory(record.id), record: record,
+        state: try InstanceState(line: "state=none"), engine: [], developerEngine: false)
+      var settings = RuntimeConfiguration()
+      settings.storageGB = 32
+      let fresh = DiagnosticsBundle(settings: settings)
+      settings.selection = InstanceSelection(id: record.id)
+      let downloaded = DiagnosticsBundle(settings: settings, snapshot: snapshot)
+      let checking = DiagnosticsBundle(settings: settings, disk: .checking)
+      let starting = DiagnosticsBundle(settings: settings, disk: .preparing)
+      let unreadable = DiagnosticsBundle(settings: settings, disk: .unavailable)
+      settings.selection = InstanceSelection(id: UUID())
+      let changed = DiagnosticsBundle(settings: settings, snapshot: snapshot)
+      settings.mode = .attach
+      let attached = DiagnosticsBundle(settings: settings, disk: .new)
+      let reports = [fresh, downloaded, checking, starting, unreadable, changed, attached]
+      for (index, report) in reports.enumerated() {
+        var bundle = report
+        bundle.support = root
+        bundle.filesOnly = true
+        let folder = root.appending(path: "report-\(index)")
+        try await bundle.collect(in: folder)
+        let data = try Data(contentsOf: folder.appending(path: "runtime.json"))
+        let runtime = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        if index < 2 {
+          #expect(runtime["storageGB"] as? Int == 32)
+        } else {
+          #expect(runtime["storageGB"] == nil)
+        }
+        let info = try Data(contentsOf: folder.appending(path: "engine.json"))
+        let engine = try #require(JSONSerialization.jsonObject(with: info) as? [String: Any])
+        #expect(engine["data-size"] == nil)
+      }
+    }
+  }
+
   @Test(arguments: ["[", #"{"a":"#])
   func deepDiagnosticsAreSkipped(_ opening: String) async throws {
     try await withTemporaryFolder { root in

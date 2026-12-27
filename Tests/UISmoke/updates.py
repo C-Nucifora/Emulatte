@@ -304,7 +304,7 @@ def walk(driver, program, output, home, stack, *, hosted=False):
         return ("Stop" in (names := buttons()) and GO_BACK not in names
                 and (commands := menu()).get("Stop Android") and GO_BACK not in commands)
 
-    def storage_row(expected, capacity=None):
+    def storage_row(expected, capacity=None, *, downloaded=False):
         """A grouped form can create rows only as they scroll into view."""
         arguments = ["storage"] if capacity is None else ["storage", capacity]
 
@@ -325,10 +325,19 @@ def walk(driver, program, output, home, stack, *, hosted=False):
                         and upper <= row[key][1] < row[key][3] <= lower)
 
             if expected == "picker":
-                if visible("picker"):
+                check("data" not in row, f"Setup referred to saved data: {row}")
+                if visible("picker") and visible("growth") and visible("available"):
+                    check(row["picker"][3] <= row["growth"][1] and row["growth"][3] <= row["available"][1],
+                          f"Storage advice overlaps the picker: {row}")
                     break
                 continue
             check("picker" not in row, f"Unexpected storage picker: {row}")
+            check(not {"growth", "available", "space-warning"}.intersection(row),
+                  f"Storage advice without a picker: {row}")
+            if downloaded and visible(expected) and visible("setup"):
+                # A first download shows the folder name instead of "Saved with this instance".
+                check(row[expected][3] <= row["setup"][1], f"Storage below the setup footer: {row}")
+                break
             if visible("images") and visible("setup"):
                 # Only a complete scan with both neighbours visible can rule out a menu.
                 top, bottom = row["images"][3], row["setup"][1]
@@ -339,7 +348,7 @@ def walk(driver, program, output, home, stack, *, hosted=False):
                     break
         else:
             raise RuntimeError(f"Storage never showed {expected}: {row}")
-        print("Android storage", expected)
+        print("Android storage", "picker with available space" if expected == "picker" else expected)
         scroll(0)
 
     wait("Status item", lambda: tool("status", manager))
@@ -367,7 +376,24 @@ def walk(driver, program, output, home, stack, *, hosted=False):
     check(len(list(instance.glob("disks-*"))) == 1, "A first start makes one folder of disks")
     # The app keeps no copy of the images. The engine has its own.
     check(not (instance / "Images").exists(), "The app copied the images into the instance")
+    if hosted:
+        # A failed read on exit must retire the last known size, even for this same selection.
+        capacity = state()["data-size"]
+        storage_row("capacity", capacity, downloaded=True)
+        unreadable = Path(f"{trace}.unreadable-{instance.name}")
+        unreadable.touch(exist_ok=False)
+        stack.callback(unreadable.unlink, missing_ok=True)
     stop()
+    if hosted:
+        problem = "Emulatte couldn’t read the status of this Android instance."
+        wait("Unreadable disk after first shutdown", lambda: enabled("Check Again")
+             and any(problem in text for text in texts(presence=True)))
+        storage_row("unreadable", capacity, downloaded=True)
+        unreadable.unlink()
+        with click("Check Again"):
+            wait("First disk status recovered", lambda: "Check Again" not in buttons()
+                 and not any(problem in text for text in texts()))
+            storage_row("capacity", capacity, downloaded=True)
 
     # An update that Android confirms by answering with the new fingerprint.
     with install_update(2):
@@ -673,7 +699,6 @@ def walk(driver, program, output, home, stack, *, hosted=False):
         return selected(first) and selection(saved()) == {"id": first}
 
     if hosted:
-        problem = "Emulatte couldn’t read the status of this Android instance."
         wait("Saved instance status unreadable", lambda: still_selected() and enabled("Check Again")
              and any(problem in text for text in texts(presence=True)))
         storage_row("unreadable", capacity)

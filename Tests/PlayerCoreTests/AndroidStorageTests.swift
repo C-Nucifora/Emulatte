@@ -38,11 +38,21 @@ struct AndroidStorageTests {
 
   @Test func onlyNewAndDisklessInstancesOfferTheStoragePicker() throws {
     let empty = try snapshot("state=none")
-    #expect(AndroidStorage.disk(selected: nil, snapshot: nil, idle: true) == .new)
-    #expect(AndroidStorage.disk(selected: empty.id, snapshot: empty, idle: true) == .new)
-    #expect(AndroidStorage.disk(selected: empty.id, snapshot: empty, idle: false) == .unavailable)
-    #expect(AndroidStorage.disk(selected: empty.id, snapshot: nil, idle: true) == .unavailable)
-    #expect(AndroidStorage.disk(selected: UUID(), snapshot: empty, idle: true) == .unavailable)
+    #expect(AndroidStorage.disk(selected: nil, snapshot: nil, activity: .idle) == .new)
+    #expect(AndroidStorage.disk(selected: empty.id, snapshot: empty, activity: .idle) == .new)
+    #expect(AndroidStorage.disk(selected: empty.id, snapshot: empty, activity: .running) == .unavailable)
+    #expect(AndroidStorage.disk(selected: empty.id, snapshot: nil, activity: .idle) == .unavailable)
+    #expect(AndroidStorage.disk(selected: UUID(), snapshot: empty, activity: .idle) == .unavailable)
+  }
+
+  @Test func aFirstStartCannotOfferASecondDisk() throws {
+    let empty = try snapshot("state=none")
+    #expect(AndroidStorage.disk(selected: nil, snapshot: nil, activity: .starting) == .preparing)
+    #expect(AndroidStorage.disk(selected: empty.id, snapshot: empty, activity: .starting) == .preparing)
+    #expect(AndroidStorage.disk(selected: empty.id, snapshot: empty, activity: .checking) == .checking)
+    #expect(AndroidStorage.disk(selected: empty.id, snapshot: nil, activity: .checking) == .checking)
+    #expect(AndroidStorage.disk(selected: UUID(), snapshot: empty, activity: .checking) == .checking)
+    #expect(AndroidStorage.disk(selected: empty.id, snapshot: nil, activity: .starting) == .unavailable)
   }
 
   @Test(arguments: [
@@ -52,15 +62,16 @@ struct AndroidStorageTests {
   ])
   func aMissingSizeDoesNotOfferToResizeTheDisk(_ line: String) throws {
     let instance = try snapshot(line)
-    #expect(AndroidStorage.disk(selected: instance.id, snapshot: instance, idle: true) == .unavailable)
+    #expect(AndroidStorage.disk(selected: instance.id, snapshot: instance, activity: .idle) == .unavailable)
   }
 
   @Test func capacityComesFromTheSelectedInstance() throws {
     let instance = try snapshot(InstanceStateTests.confirmed())
-    #expect(AndroidStorage.disk(selected: instance.id, snapshot: instance, idle: false) == .capacity(64 << 30))
-    #expect(AndroidStorage.disk(selected: instance.id, snapshot: instance, idle: true) == .capacity(64 << 30))
-    #expect(AndroidStorage.disk(selected: UUID(), snapshot: instance, idle: true) == .unavailable)
-    #expect(AndroidStorage.disk(selected: nil, snapshot: instance, idle: true) == .new)
+    for activity: AndroidStorage.Activity in [.idle, .checking, .starting, .running] {
+      #expect(AndroidStorage.disk(selected: instance.id, snapshot: instance, activity: activity) == .capacity(64 << 30))
+    }
+    #expect(AndroidStorage.disk(selected: UUID(), snapshot: instance, activity: .idle) == .unavailable)
+    #expect(AndroidStorage.disk(selected: nil, snapshot: instance, activity: .idle) == .new)
   }
 
   @Test(arguments: AndroidStorage.choicesGB)

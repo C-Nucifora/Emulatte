@@ -38,10 +38,18 @@ final class InstanceUpdates: ObservableObject {
   var isWaiting: Bool { flow.waiting != nil }
   var previousTooOld: Bool { flow.waiting?.previousTooOld == true }
 
-  func dataDisk(for selected: UUID?) -> AndroidStorage.DataDisk {
-    AndroidStorage.disk(
-      selected: selected, snapshot: problem == nil ? snapshot : nil,
-      idle: boot == nil && reading == nil && !busy)
+  var dataDisk: AndroidStorage.DataDisk {
+    let activity: AndroidStorage.Activity
+    if reading != nil || busy {
+      activity = .checking
+    } else if session.phase == .starting || session.phase == .waitingForAndroid {
+      activity = .starting
+    } else {
+      activity = boot == nil && session.phase == .stopped ? .idle : .running
+    }
+    return AndroidStorage.disk(
+      selected: session.settings.selection?.id, snapshot: problem == nil ? snapshot : nil,
+      activity: activity)
   }
 
   private var target: UUID? {

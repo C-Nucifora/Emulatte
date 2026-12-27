@@ -67,7 +67,7 @@ public struct DiagnosticsBundle: Sendable {
     return passedRoute ?? runtime.map { .runtime($0.path) }
   }
   private let settings: RuntimeConfiguration
-  private let dataSize: Int64?
+  private let disk: AndroidStorage.DataDisk
   private let setup = SetupDiagnostics.snapshot
   var support = PlayerPaths.support
   var bundled = BundledRuntime.current
@@ -76,10 +76,14 @@ public struct DiagnosticsBundle: Sendable {
   var reports = URL.libraryDirectory.appending(path: "Logs/DiagnosticReports")
 
   public init(settings: RuntimeConfiguration, snapshot: InstanceSnapshot? = nil) {
+    self.init(
+      settings: settings,
+      disk: AndroidStorage.disk(selected: settings.selection?.id, snapshot: snapshot, activity: .idle))
+  }
+
+  package init(settings: RuntimeConfiguration, disk: AndroidStorage.DataDisk) {
     self.settings = settings
-    // The selected instance can change while its state is being read.
-    dataSize = settings.mode == .managed && snapshot?.id == settings.selection?.id
-      ? snapshot?.state.dataSize : nil
+    self.disk = settings.mode == .managed ? disk : .unavailable
     runtime = settings.mode == .attach ? settings.activeRuntime : nil
   }
 
@@ -502,7 +506,7 @@ extension DiagnosticsBundle {
       renderer: settings.rendererFolder(with: bundled).map { _ in "<renderer>" },
       runtime: runtime.map { _ in "<runtime>" },
       cpus: settings.cpus, memoryMiB: settings.memoryMiB,
-      storageGB: settings.mode == .managed && settings.selection == nil ? settings.storageGB : nil,
+      storageGB: disk == .new ? settings.storageGB : nil,
       returnFreeSpace: record?.setting("features", as: InstanceFeatures.self)?.returnFreeSpace,
       displayWidth: settings.displayWidth, displayHeight: settings.displayHeight,
       refreshRate: settings.refreshRate)
@@ -564,7 +568,7 @@ extension DiagnosticsBundle {
   private func engineInfo() -> Engine {
     var engine = Engine(setup: setup)
     guard settings.mode == .managed else { return engine }
-    engine.dataSize = dataSize
+    if case .capacity(let bytes) = disk { engine.dataSize = bytes }
     if let runtime { engine.windowFailure = Self.windowFailure(in: runtime) }
     if let instance {
       if let data = Self.read(instance.appending(path: EngineExit.file))?.data,

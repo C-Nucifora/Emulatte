@@ -120,8 +120,6 @@ struct ImageSetupView: View {
     } else {
       Text("Android \(offer.version)")
       sizes(offer)
-      Text("Android uses space on this Mac as you add apps and data.")
-        .font(.callout).foregroundStyle(.secondary)
       if offer.leavesInstance {
         Text(
           "This download sets up a new copy of Android. To open your existing apps and data, choose your previous instance from the list above."
