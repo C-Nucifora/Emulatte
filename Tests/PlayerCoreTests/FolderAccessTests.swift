@@ -383,6 +383,23 @@
       }
     }
 
+    /// The new contents are gone after the first attempt, so a second one has nothing to save.
+    @Test func aFailedSyncIsFinal() throws {
+      try withDocument { url, access, id in
+        let handle = try access.open(id, mode: "wt", prepareTruncate: true)
+        try access.truncate(handle) { false }
+        _ = try access.write(handle, offset: 0, data: Data("from Android".utf8))
+        try Data("from the Mac".utf8).write(to: url)
+        #expect(throws: POSIXError(.ESTALE)) { try access.sync(handle) }
+        #expect(throws: POSIXError(.EIO)) { try access.sync(handle) }
+        #expect(throws: POSIXError(.EIO)) {
+          try access.write(handle, offset: 0, data: Data("x".utf8))
+        }
+        try access.abandon(handle)
+        #expect(try Data(contentsOf: url) == Data("from the Mac".utf8))
+      }
+    }
+
     @Test func aSyncedSaveStaysWhenALaterWriteFails() throws {
       try withDocument { url, access, id in
         let handle = try access.open(id, mode: "wt", prepareTruncate: true)

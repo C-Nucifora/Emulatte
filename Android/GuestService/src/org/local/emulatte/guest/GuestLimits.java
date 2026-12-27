@@ -15,6 +15,14 @@ final class GuestLimits {
     /** Files and folders one app can create per share. Half of what the Mac keeps track of. */
     static final int FOLDER_CREATES_PER_APP = 125_000;
 
+    /**
+     * How long an open waits for the app's own close of the same Mac file, which can still be on
+     * its way. Well under the five seconds after which Android calls an app unresponsive.
+     */
+    static final int FOLDER_SAVE_WAIT_MILLIS = 2_000;
+    /** Opens that wait at once. Each holds one of the 15 threads that serve all calls from apps. */
+    static final int FOLDER_SAVE_WAITS = 4;
+
     /** UTF-16 units. macOS shows about 60 characters of a label or title. */
     static final int ALERT_LABEL = 128;
     static final int ALERT_TITLE = 256;

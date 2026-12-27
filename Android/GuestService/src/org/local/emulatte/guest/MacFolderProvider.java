@@ -29,6 +29,11 @@ import java.io.IOException;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Exposes only the folder shared by the current Mac session. */
@@ -38,7 +43,7 @@ public final class MacFolderProvider extends DocumentsProvider {
     private static final Uri DOCUMENTS = Uri.parse("content://" + AUTHORITY + "/document");
     private static final String UNAVAILABLE = "The Mac folder is unavailable.";
     private static final String BUSY =
-            "Another app is still saving this Mac file. Try again when it has finished.";
+            "This Mac file is still being saved. Try again when that has finished.";
     private static final String[] ROOT_COLUMNS = {
         Root.COLUMN_ROOT_ID, Root.COLUMN_DOCUMENT_ID, Root.COLUMN_TITLE, Root.COLUMN_SUMMARY,
         Root.COLUMN_FLAGS, Root.COLUMN_MIME_TYPES
@@ -47,6 +52,10 @@ public final class MacFolderProvider extends DocumentsProvider {
         Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE,
         Document.COLUMN_FLAGS, Document.COLUMN_SIZE, Document.COLUMN_LAST_MODIFIED
     };
+
+    final Semaphore saveWaits = new Semaphore(GuestLimits.FOLDER_SAVE_WAITS);
+    /** Tests change this. */
+    volatile long saveWaitMillis = GuestLimits.FOLDER_SAVE_WAIT_MILLIS;
 
     private Handler mHandler;
 
@@ -240,15 +249,26 @@ public final class MacFolderProvider extends DocumentsProvider {
         if (session == null || storage == null) {
             throw new FileNotFoundException(UNAVAILABLE);
         }
-        try {
-            return new MacFile(session, documentId, mode, access, truncate, signal)
-                    .open(storage, Binder.getCallingUid());
-        } catch (IOException | ErrnoException e) {
-            if (signal != null) {
-                signal.throwIfCanceled();
+        int uid = Binder.getCallingUid();
+        long left = TimeUnit.MILLISECONDS.toNanos(saveWaitMillis);
+        while (true) {
+            MacFile file = new MacFile(session, documentId, mode, access, truncate, signal);
+            try {
+                return file.open(storage, uid);
+            } catch (IOException | ErrnoException e) {
+                if (signal != null) {
+                    signal.throwIfCanceled();
+                }
+                if (!(e instanceof MacFolderSession.BusyException)) {
+                    throw new FileNotFoundException(UNAVAILABLE);
+                }
             }
-            throw new FileNotFoundException(
-                    e instanceof MacFolderSession.BusyException ? BUSY : UNAVAILABLE);
+            long start = System.nanoTime();
+            // A new proxy asks for the size again, which the end of the save can change.
+            if (left <= 0 || !file.awaitOwnSave(left)) {
+                throw new FileNotFoundException(BUSY);
+            }
+            left -= System.nanoTime() - start;
         }
     }
 
@@ -265,10 +285,13 @@ public final class MacFolderProvider extends DocumentsProvider {
         /** Android has no size for the proxy, so no app may get it. */
         private volatile boolean mSizeUnknown;
         /**
-         * A write or the open itself failed, on either side. Then the contents may be incomplete.
+         * A write, a sync or the open itself failed, on either side. Then the contents may be
+         * incomplete.
          * No later write or sync goes through, and the release does not save them.
          */
         private volatile boolean mFailed;
+        /** The caller's own save, if that is why the Mac refused this open. */
+        private CompletableFuture<Void> mOwnSave;
 
         MacFile(MacFolderSession session, String document, String mode, int access,
                 boolean truncate, CancellationSignal signal) {
@@ -282,9 +305,9 @@ public final class MacFolderProvider extends DocumentsProvider {
 
         /**
          * Creates the proxy before it asks the Mac to open the file. Android looks the new proxy up
-         * through the same queue that carries the release of a file an app has just closed, and
-         * the lookup comes second. So an app that saves, closes and opens again has its save on
-         * the Mac by now, and only a real second writer finds the file busy.
+         * through the same queue that carries the release of a file an app has just closed. The
+         * lookup comes second unless many other releases are waiting. So an app that saves,
+         * closes and opens again usually has its save on the Mac by now.
          */
         ParcelFileDescriptor open(StorageManager storage, int uid)
                 throws IOException, ErrnoException {
@@ -300,11 +323,18 @@ public final class MacFolderProvider extends DocumentsProvider {
                 // An open can wait behind another request.
                 synchronized (mSession) {
                     checkAccess("open");
-                    mHandle = mSession.open(mDocument, mMode, mTruncate, uid);
-                    checkAccess("open");
-                    if (mTruncate) {
-                        // This commits the open. A later cancellation applies to subsequent I/O.
-                        mSession.truncate(mHandle, () -> mReleased.get() || cancelled());
+                    try {
+                        mHandle = mSession.open(mDocument, mMode, mTruncate, uid);
+                        checkAccess("open");
+                        if (mTruncate) {
+                            // This commits the open. A later cancellation applies to later I/O.
+                            mSession.truncate(mHandle, mDocument, uid,
+                                    () -> mReleased.get() || cancelled());
+                        }
+                    } catch (MacFolderSession.BusyException e) {
+                        // Decide before that save can end, so another app is always refused.
+                        mOwnSave = mSession.saveBy(uid, mDocument);
+                        throw e;
                     }
                 }
                 opened = true;
@@ -321,6 +351,27 @@ public final class MacFolderProvider extends DocumentsProvider {
                         onRelease();
                     }
                 }
+            }
+        }
+
+        /**
+         * After a busy open. The release that ends the caller's own save can still be on its way.
+         * Returns whether that save has ended.
+         */
+        boolean awaitOwnSave(long nanos) {
+            if (mOwnSave == null || !saveWaits.tryAcquire()) {
+                return false;
+            }
+            try {
+                mOwnSave.get(nanos, TimeUnit.NANOSECONDS);
+                return true;
+            } catch (TimeoutException | ExecutionException e) {
+                return false;
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            } finally {
+                saveWaits.release();
             }
         }
 
@@ -385,25 +436,22 @@ public final class MacFolderProvider extends DocumentsProvider {
                 throw new ErrnoException("write", OsConstants.EBADF);
             }
             requireComplete("write");
-            boolean complete = false;
-            try {
-                // The proxy expects a full write. A host write can complete only part of it.
-                int written = 0;
-                do {
-                    int start = written;
-                    byte[] bytes = start == 0 ? data : Arrays.copyOfRange(data, start, size);
-                    int count = perform("write",
-                            session -> session.write(mHandle, offset + start, size - start, bytes));
-                    if (count == 0 && size > 0) {
-                        throw new ErrnoException("write", OsConstants.EIO);
-                    }
-                    written += count;
-                } while (written < size);
-                complete = true;
-                return written;
-            } finally {
-                mFailed |= !complete;
-            }
+            // Until it has succeeded.
+            mFailed = true;
+            // The proxy expects a full write. A host write can complete only part of it.
+            int written = 0;
+            do {
+                int start = written;
+                byte[] bytes = start == 0 ? data : Arrays.copyOfRange(data, start, size);
+                int count = perform("write",
+                        session -> session.write(mHandle, offset + start, size - start, bytes));
+                if (count == 0 && size > 0) {
+                    throw new ErrnoException("write", OsConstants.EIO);
+                }
+                written += count;
+            } while (written < size);
+            mFailed = false;
+            return written;
         }
 
         private void requireComplete(String operation) throws ErrnoException {
@@ -415,10 +463,13 @@ public final class MacFolderProvider extends DocumentsProvider {
         @Override
         public void onFsync() throws ErrnoException {
             requireComplete("fsync");
+            // An app that gives up after this closes the file like one that has finished.
+            mFailed = true;
             perform("fsync", session -> {
                 session.sync(mHandle);
                 return null;
             });
+            mFailed = false;
         }
 
         @Override
@@ -431,7 +482,8 @@ public final class MacFolderProvider extends DocumentsProvider {
                 return;
             }
             try {
-                if (mFailed) {
+                // An older Mac ends the share on abandon, so send it only if a save is at stake.
+                if (mFailed && mSession.isSaving(handle)) {
                     mSession.abandon(handle);
                 } else {
                     mSession.close(handle);

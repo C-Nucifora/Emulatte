@@ -24,7 +24,7 @@ import java.util.TreeMap;
 /**
  * The Mac's end of a real MacFolderSession. It treats a file that Android replaces as
  * FolderAccess.swift does: the original stays until the handle that emptied it closes, no other
- * handle can write meanwhile, a failed write is final for its handle, and readers see the new
+ * handle can write meanwhile, a failed write or sync is final for its handle, and readers see the new
  * contents. FolderAccessTests.swift checks the real rules.
  */
 final class FakeMac {
@@ -118,10 +118,12 @@ final class FakeMac {
     /** New contents that are not saved yet. */
     private static final class Draft {
         final String owner;
+        final byte[] original;
         byte[] contents = {};
 
-        Draft(String owner) {
+        Draft(String owner, byte[] original) {
             this.owner = owner;
+            this.original = original;
         }
     }
 
@@ -148,7 +150,10 @@ final class FakeMac {
     private final Thread mGuest;
     /** A Mac app from before {@code abandon}. */
     volatile boolean old;
+    /** Runs while the guest waits for the answer to an open. */
+    volatile Runnable onOpen = () -> {};
     private int mNext;
+    private int mRefusals;
 
     /** Shares a folder with {@code document} in it and returns once Android has it. */
     FakeMac(Context context, String document) throws Exception {
@@ -211,6 +216,26 @@ final class FakeMac {
         return new String(mFiles.get("file"), StandardCharsets.UTF_8);
     }
 
+    /** An edit on the Mac, which a save by Android must not undo. */
+    synchronized void edit(String contents) {
+        mFiles.put("file", contents.getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** Returns once the Mac has called a file busy. */
+    synchronized void awaitBusy() throws InterruptedException {
+        for (int i = 0; mRefusals == 0; i++) {
+            check(i < 30, "the Mac refused nothing");
+            wait(1_000);
+        }
+        mRefusals = 0;
+    }
+
+    private static void check(boolean condition, String what) {
+        if (!condition) {
+            throw new AssertionError(what);
+        }
+    }
+
     synchronized int openFiles() {
         return mHandles.size();
     }
@@ -253,6 +278,10 @@ final class FakeMac {
             reply = new JSONObject().put("v", 1).put("ok", false).put("error", "Refused");
             if (refused instanceof Busy) {
                 reply.put("code", "busy");
+                synchronized (this) {
+                    mRefusals++;
+                    notifyAll();
+                }
             }
         }
         mReplies.write(Wire.frame(reply.toString()));
@@ -290,6 +319,7 @@ final class FakeMac {
             if (writes && mDrafts.containsKey(id)) {
                 throw new Busy();
             }
+            onOpen.run();
             String handle = "handle" + mNext++;
             mHandles.put(handle, new Open(id, writes, op.equals("prepare")));
             reply.put("handle", handle);
@@ -307,7 +337,7 @@ final class FakeMac {
                 if (draft != null) {
                     throw new Busy();
                 }
-                mDrafts.put(open.id, new Draft(handle));
+                mDrafts.put(open.id, new Draft(handle, contents));
                 open.pending = false;
             }
             case "size" -> reply.put("size", open.pending ? 0 : contents.length);
@@ -340,28 +370,41 @@ final class FakeMac {
                 reply.put("size", payload.length);
             }
             case "sync" -> {
-                require(!open.failed && !open.stale);
+                boolean failed = open.failed || open.stale;
+                open.failed = true;
+                require(!failed);
                 if (draft != null && !owns) {
                     throw new Busy();
                 }
                 if (owns) {
-                    mFiles.put(open.id, draft.contents);
-                    mDrafts.remove(open.id);
+                    publish(open.id, draft);
                 }
+                open.failed = false;
             }
             case "close", "abandon" -> {
                 mHandles.remove(handle);
-                if (owns) {
-                    mDrafts.remove(open.id);
-                    if (op.equals("abandon") || open.failed) {
-                        mHandles.values().forEach(other -> other.stale |= other.id.equals(open.id));
-                    } else {
-                        mFiles.put(open.id, draft.contents);
-                    }
-                    require(op.equals("abandon") || !open.failed);
+                if (owns && (op.equals("abandon") || open.failed)) {
+                    drop(open.id);
+                    require(op.equals("abandon"));
+                } else if (owns) {
+                    publish(open.id, draft);
                 }
             }
             default -> throw new AssertionError(op);
         }
+    }
+
+    private void drop(String id) {
+        mDrafts.remove(id);
+        mHandles.values().forEach(other -> other.stale |= other.id.equals(id));
+    }
+
+    private void publish(String id, Draft draft) throws IOException {
+        if (mFiles.get(id) != draft.original) {
+            drop(id);
+            throw new IOException();
+        }
+        mFiles.put(id, draft.contents);
+        mDrafts.remove(id);
     }
 }

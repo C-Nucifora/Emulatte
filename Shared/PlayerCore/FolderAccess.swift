@@ -73,7 +73,7 @@ final class FolderAccess {
     var file: FileHandle
     let flags: Int32
     var state: State
-    /// A write failed, so the contents may be incomplete. That is final for this handle.
+    /// A write or a sync failed, so the contents may be incomplete. That is final for this handle.
     var failed = false
 
     var writes: Bool { flags & O_ACCMODE != O_RDONLY }
@@ -489,17 +489,23 @@ final class FolderAccess {
   /// An app that asks for its contents to be on the disk means the file, so they
   /// take the original's place now. Later writes go straight to it.
   func sync(_ handle: String) throws {
-    let (opened, _) = try checked(handle)
-    guard !opened.failed else { throw POSIXError(.EIO) }
-    if let draft = drafts[opened.id] {
-      // Syncing the temporary file alone would lose acknowledged edits on disconnect.
-      guard draft.owner == handle else { throw POSIXError(.EBUSY) }
-      return try publish(opened.id)
+    guard handles[handle]?.failed != true else { throw POSIXError(.EIO) }
+    do {
+      let (opened, _) = try checked(handle)
+      if let draft = drafts[opened.id] {
+        // Syncing the temporary file alone would lose acknowledged edits on disconnect.
+        guard draft.owner == handle else { throw POSIXError(.EBUSY) }
+        return try publish(opened.id)
+      }
+      _ = try Self.io { Int(fsync(opened.file.fileDescriptor)) }
+    } catch {
+      handles[handle]?.failed = true
+      throw error
     }
-    _ = try Self.io { Int(fsync(opened.file.fileDescriptor)) }
   }
 
-  /// Also puts the contents that this handle wrote in the original's place, unless a write failed.
+  /// Also puts the contents that this handle wrote in the original's place, unless a write
+  /// or a sync failed.
   func close(_ handle: String) throws {
     let (opened, replaced) = try release(handle)
     defer { try? opened.file.close() }

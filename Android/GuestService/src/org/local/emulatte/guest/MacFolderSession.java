@@ -18,6 +18,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
 
 /** The Mac opens the connection. Android then sends one file operation at a time. */
@@ -32,6 +33,12 @@ final class MacFolderSession {
     private final FileInputStream mIn;
     private final OutputStream mOut;
     private final MacFolderUsage mUsage = new MacFolderUsage();
+
+    /** New contents that the Mac keeps beside the original until this handle ends the save. */
+    private record Save(String handle, int uid, CompletableFuture<Void> ended) {}
+
+    /** By document. The Mac allows one for each. The session monitor protects all but the end. */
+    private final Map<String, Save> mSaves = new ConcurrentHashMap<>();
 
     // Provider callers hold the session monitor across an operation. The connection thread
     // must always be able to finish that operation, even when the Mac disconnects mid-write.
@@ -125,6 +132,7 @@ final class MacFolderSession {
                 // Already disconnected.
             }
         }
+        mSaves.values().forEach(save -> save.ended().complete(null));
     }
 
     /** Keep reading even when idle so a disconnect immediately removes the root. */
@@ -300,9 +308,36 @@ final class MacFolderSession {
         return handle;
     }
 
-    synchronized void truncate(String handle, BooleanSupplier cancelled) throws IOException {
+    /** Starts a save of the document by the app that opened this handle for it. */
+    synchronized void truncate(String handle, String id, int uid, BooleanSupplier cancelled)
+            throws IOException {
         requireHandle(handle);
         call("truncate", Map.of("handle", handle), reply -> true, null, 0, 0, cancelled);
+        mSaves.put(id, new Save(handle, uid, new CompletableFuture<>()));
+        if (sCurrent != this) {
+            endSave(handle);
+        }
+    }
+
+    /** Completes when this app's unfinished save of the document ends. Null if it has none. */
+    synchronized CompletableFuture<Void> saveBy(int uid, String id) {
+        Save save = mSaves.get(id);
+        return save == null || save.uid() != uid ? null : save.ended();
+    }
+
+    /** Whether closing this handle would put new contents in the original's place. */
+    synchronized boolean isSaving(String handle) {
+        return mSaves.values().stream().anyMatch(save -> save.handle().equals(handle));
+    }
+
+    private void endSave(String handle) {
+        mSaves.values().removeIf(save -> {
+            boolean ends = save.handle().equals(handle);
+            if (ends) {
+                save.ended().complete(null);
+            }
+            return ends;
+        });
     }
 
     synchronized long size(String handle) throws IOException {
@@ -368,20 +403,29 @@ final class MacFolderSession {
     synchronized void sync(String handle) throws IOException {
         requireHandle(handle);
         call("sync", Map.of("handle", handle), reply -> true);
+        endSave(handle);
     }
 
     /** Also saves the new contents of a file that this handle was replacing. */
     synchronized void close(String handle) throws IOException {
         requireHandle(handle);
         mUsage.closed(handle);
-        call("close", Map.of("handle", handle), reply -> true);
+        try {
+            call("close", Map.of("handle", handle), reply -> true);
+        } finally {
+            endSave(handle);
+        }
     }
 
     /** Closes without saving. The Mac keeps the original of a file that was being replaced. */
     synchronized void abandon(String handle) throws IOException {
         requireHandle(handle);
         mUsage.closed(handle);
-        call("abandon", Map.of("handle", handle), reply -> true);
+        try {
+            call("abandon", Map.of("handle", handle), reply -> true);
+        } finally {
+            endSave(handle);
+        }
     }
 
     private void requireHandle(String handle) throws IOException {

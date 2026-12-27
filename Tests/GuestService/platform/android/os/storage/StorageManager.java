@@ -9,17 +9,19 @@ import android.system.ErrnoException;
 import java.io.FileDescriptor;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 /** Hands out proxies in Android's order. */
 public class StorageManager {
-    public final List<ProxyFileDescriptorCallback> files = new ArrayList<>();
+    public final List<ProxyFileDescriptorCallback> files =
+            Collections.synchronizedList(new ArrayList<>());
     /** Runs once Android has made the proxy and before the provider gets it. */
     public Runnable onOpen = () -> {};
     public long size;
     public boolean fails;
 
-    public ParcelFileDescriptor openProxyFileDescriptor(int mode, ProxyFileDescriptorCallback callback,
+    public synchronized ParcelFileDescriptor openProxyFileDescriptor(int mode, ProxyFileDescriptorCallback callback,
             Handler handler) throws IOException {
         if (fails) throw new IOException();
         // The kernel queues the release of a closed file before the lookup of a new one, and
