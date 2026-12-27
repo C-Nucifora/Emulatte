@@ -102,7 +102,8 @@ final class WindowEvents {
     let framesOnly = kind == .frames
     while !Task.isCancelled {
       do {
-        let stream = try EngineEvents(route: route, frames: subscription)
+        // In a launcher this waits for the manager, so not on this actor.
+        let stream = try EngineEvents(try await route.connect(.control), frames: subscription)
         defer { stream.close() }
         health[kind, default: StreamHealth()].open(at: .now)
         let recovery = Task {

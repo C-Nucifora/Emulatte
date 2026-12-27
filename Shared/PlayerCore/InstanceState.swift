@@ -17,6 +17,9 @@ public enum EngineWord {
   public static let guardedRevert = "guarded-revert"
   /// The `milestone` events, if the image sends them.
   public static let milestones = "milestones"
+  /// `--connections-stdin`. The app passes every connection, and the release
+  /// engine has no named sockets.
+  public static let passedConnections = "passed-connections"
 }
 
 /// One line from `avo-vmm state --instance DIR`.

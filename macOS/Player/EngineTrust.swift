@@ -57,6 +57,12 @@ enum EngineTrust {
     }
   }
 
+  /// For a launcher. Whether this process is the copy of Emulatte that made it.
+  static func isManager(_ token: audit_token_t, launcher: [String: Any]?) -> Bool {
+    guard let requirement = launcher?[AppLauncher.managerKey] as? String else { return false }
+    return AppLauncher.isRunning(token, requirement: requirement)
+  }
+
   private static func runs(_ process: Int32, _ requirement: String) -> Bool {
     guard let started = EnginePeer.startTime(of: process) else { return false }
     let verdict = Verdict(process: process, started: started, requirement: requirement)

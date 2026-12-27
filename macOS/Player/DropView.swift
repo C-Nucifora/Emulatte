@@ -1,4 +1,5 @@
 import AppKit
+import EngineClient
 import PlayerCore
 
 /// The content view surrounds InputView. AppKit routes drags here without
@@ -14,12 +15,12 @@ final class DropView: NSView {
   private var progress: NSAlert?
 
   func attach(
-    guest: GuestClient, package: String, display: Int, canDrop: @escaping () -> Bool
+    guest: GuestClient, link: ManagerLink?, package: String, display: Int, canDrop: @escaping () -> Bool
   ) {
     guard let record = SessionRecord.current(), record.guest.route == guest.route else {
       return
     }
-    if offers == nil { offers = GuestOfferSession(guest: guest) }
+    if offers == nil { offers = GuestOfferSession(guest: guest, link: link) }
     target = (record.id, package, display)
     self.canDrop = canDrop
     let promises = NSFilePromiseReceiver.readableDraggedTypes.map { NSPasteboard.PasteboardType($0) }

@@ -1,3 +1,4 @@
+import EngineClient
 import Foundation
 
 public enum GuestOfferError: Error {
@@ -23,19 +24,81 @@ public enum GuestOffer: Sendable {
   }
 }
 
+private struct OfferRequest: Encodable {
+  let v = 1
+  let op = "content.offer"
+  let package: String
+  let display: Int
+  var files: [String]?
+  var text: String?
+}
+
+extension GuestClient {
+  /// Offers text, or files that are in Android Downloads already.
+  package func offer(
+    files: [String]?, text: String?, package: String, display: Int
+  ) async throws {
+    let request = OfferRequest(package: package, display: display, files: files, text: text)
+    try await withSharingRequest(request) { socket in
+      _ = try await SharingReply.read(socket)
+    }
+  }
+}
+
 public actor GuestOfferSession {
   private let guest: GuestClient
+  /// A launcher's way to the manager, which imports and offers for it.
+  private let link: ManagerLink?
   public private(set) var isSupported = true
 
-  public init(guest: GuestClient) { self.guest = guest }
+  public init(guest: GuestClient, link: ManagerLink? = nil) {
+    self.guest = guest
+    self.link = link
+  }
 
   public func send(
     _ content: GuestOffer, package: String, display: Int,
     progress: @escaping @Sendable (Int, String) async -> Void = { _, _ in }
   ) async throws {
+    if let link { return try await send(content, over: link, progress: progress) }
     let files = GuestFiles(route: guest.route)
     try await send(content, package: package, display: display, progress: progress) {
       try await files.send($0)
+    }
+  }
+
+  /// The manager knows the app and its display, so neither goes with this.
+  private func send(
+    _ content: GuestOffer, over link: ManagerLink,
+    progress: @Sendable (Int, String) async -> Void
+  ) async throws {
+    try Task.checkCancellation()
+    switch content {
+    case .text(let text):
+      guard !text.isEmpty else { throw PlayerError("Drop some plain text.") }
+      guard text.utf8.count <= 1 << 20 else {
+        throw PlayerError("The text is longer than 1 MiB.")
+      }
+      try await link.request(.deliver(text: text))
+    case .files(let urls):
+      try GuestOffer.validate(urls)
+      try await withTaskCancellationHandler {
+        do {
+          for (index, url) in urls.enumerated() {
+            await progress(index + 1, url.lastPathComponent)
+            try Task.checkCancellation()
+            try await link.request(.importFile(try GuestFiles.open(url)))
+          }
+          try Task.checkCancellation()
+          try await link.request(.deliver(text: nil))
+        } catch {
+          // Otherwise the files so far would go with the next drop.
+          link.post(.cancelDrop) { _ in }
+          throw error
+        }
+      } onCancel: {
+        link.post(.cancelDrop) { _ in }
+      }
     }
   }
 
@@ -46,11 +109,12 @@ public actor GuestOfferSession {
   ) async throws {
     guard isSupported else { return }
     try Task.checkCancellation()
-    var request = Request(package: package, display: display)
+    var offeredText: String?
+    var offeredFiles: [String]?
     switch content {
     case .text(let text):
       guard !text.isEmpty else { throw PlayerError("Drop some plain text.") }
-      request.text = text
+      offeredText = text
     case .files(let urls):
       try GuestOffer.validate(urls)
       var names: [String] = []
@@ -60,25 +124,42 @@ public actor GuestOfferSession {
         try Task.checkCancellation()
         names.append(try await importFile(url))
       }
-      request.files = names
+      offeredFiles = names
     }
 
     try Task.checkCancellation()
     do {
-      try await guest.withSharingRequest(request) { socket in
-        _ = try await SharingReply.read(socket)
-      }
+      try await guest.offer(
+        files: offeredFiles, text: offeredText, package: package, display: display)
     } catch SharingError.unknownOperation {
       isSupported = false
     }
   }
+}
 
-  private struct Request: Encodable {
-    let v = 1
-    let op = "content.offer"
-    let package: String
-    let display: Int
-    var files: [String]?
-    var text: String?
+extension ManagerLink {
+  /// Asks and turns a refusal into the error that a direct request would give.
+  package func request(_ request: LinkRequest) async throws {
+    if case .refused(let code) = try await ask(request) { throw Self.error(for: code) }
+  }
+
+  /// The panels in use. This also makes sure that Android still lists the app.
+  package func occupiedPanels() async throws -> Set<Int> {
+    switch try await ask(.freePanels) {
+    case .panels(let used): return used
+    case .refused(let code): throw Self.error(for: code)
+    default: throw GuestError.invalidReply
+    }
+  }
+
+  private static func error(for code: UInt8) -> any Error {
+    switch LinkRefusal(rawValue: code) {
+    case .notReady: return GuestError.unavailable
+    case .locked: return GuestError.locked
+    case .notInstalled: return PlayerError("This app is no longer installed in Android.")
+    case .cannotOpen: return GuestOfferError.unsupported
+    case .noPanel: return PlayerError("This window no longer has its Android display. Open the app again.")
+    case .failed, nil: return PlayerError("Android didn’t accept the request.")
+    }
   }
 }

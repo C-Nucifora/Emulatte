@@ -1,6 +1,8 @@
 #if canImport(Darwin)
   import Darwin
+  import Dispatch
 #else
+  @preconcurrency import Dispatch
   import Glibc
 #endif
 
@@ -56,6 +58,21 @@ public enum EngineRoute: Sendable {
   }
 }
 
+extension EngineRoute {
+  /// Opens a connection off the caller's thread, for the main actor in a launcher.
+  public func connect(_ kind: ConnectionKind) async throws -> EngineConnection {
+    try await withCheckedThrowingContinuation { continuation in
+      DispatchQueue.global(qos: .userInitiated).async {
+        do throws(EngineError) {
+          continuation.resume(returning: try open(kind))
+        } catch {
+          continuation.resume(throwing: error)
+        }
+      }
+    }
+  }
+}
+
 extension EngineRoute: Hashable {
   public static func == (one: Self, other: Self) -> Bool {
     switch (one, other) {
@@ -78,5 +95,21 @@ extension EngineChannel: ConnectionSource {
   /// A connection for the manager itself.
   public func open(_ kind: ConnectionKind) throws(EngineError) -> OwnedDescriptor {
     try open(kind, as: .manager)
+  }
+
+  /// Waits until the engine takes connections. That can take long on a first
+  /// start, which is no failure.
+  public func connected(_ kind: ConnectionKind) async throws -> EngineConnection {
+    let answer = AsyncThrowingStream.makeStream(of: Void.self)
+    let own = try open(kind, as: .manager) { result in
+      switch result {
+      case .success: answer.continuation.finish()
+      case .failure(let error): answer.continuation.finish(throwing: error)
+      }
+    }
+    for try await _ in answer.stream {}
+    try Task.checkCancellation()
+    guard let descriptor = own.take() else { throw EngineError.closed }
+    return EngineConnection(passed: descriptor)
   }
 }

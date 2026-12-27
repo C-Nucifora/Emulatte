@@ -65,12 +65,39 @@ public struct GuestFiles: Sendable {
 
   /// Returns the name Android assigned in Downloads.
   public func send(_ source: URL) async throws -> String {
+    try await send {
+      let file = try Self.open(source)
+      return (file, source.lastPathComponent, Self.contentType(of: source))
+    }
+  }
+
+  /// Opens a file for reading, but never through a link.
+  public static func open(_ source: URL) throws -> OwnedDescriptor {
+    guard source.isFileURL else { throw PlayerError("Choose a file on this Mac.") }
+    // O_NONBLOCK lets us inspect a FIFO without waiting for a writer.
+    let fd = Darwin.open(source.path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
+    guard fd >= 0 else { throw fileError() }
+    return OwnedDescriptor(fd)
+  }
+
+  /// Sends a file that a launcher opened. The name comes from the file itself.
+  public func send(_ file: OwnedDescriptor) async throws -> String {
+    try await send {
+      var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+      guard fcntl(file.descriptor, F_GETPATH, &path) == 0 else { throw Self.fileError() }
+      let bytes = path.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
+      let name = URL(filePath: String(decoding: bytes, as: UTF8.self)).lastPathComponent
+      return (file, name, Self.contentType(of: file, name))
+    }
+  }
+
+  private func send(
+    _ source: @escaping @Sendable () throws -> (OwnedDescriptor, String, UTType?)
+  ) async throws -> String {
     try await withSocket { socket in
       let (input, size) = try await Self.io {
-        guard source.isFileURL else { throw PlayerError("Choose a file on this Mac.") }
-        // O_NONBLOCK lets us inspect a FIFO without waiting for a writer.
-        let fd = open(source.path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
-        guard fd >= 0 else { throw Self.fileError() }
+        let (file, name, type) = try source()
+        guard let fd = file.take() else { throw GuestError.transport(EBADF) }
         let input = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         var info = stat()
         guard fstat(fd, &info) == 0 else { throw Self.fileError() }
@@ -79,8 +106,8 @@ public struct GuestFiles: Sendable {
         }
         try socket.connect(route)
         let request = Request(
-          op: "file.import", name: source.lastPathComponent, size: info.st_size,
-          modified: Self.captureTime(of: source, info))
+          op: "file.import", name: name, size: info.st_size,
+          modified: Self.captureTime(type, info))
         try request.write(to: socket)
         return (input, info.st_size)
       }
@@ -101,16 +128,33 @@ public struct GuestFiles: Sendable {
   /// from Recents. A document that somebody has just sent has to be there, however
   /// old it is, and so it gets the time of the transfer.
   ///
-  /// macOS decides what the file is. An image or a movie of any format counts.
-  private static func captureTime(of source: URL, _ info: stat) -> Int64? {
+  /// An image or a movie of any format counts.
+  private static func captureTime(_ type: UTType?, _ info: stat) -> Int64? {
+    guard let type, type.conforms(to: .image) || type.conforms(to: .movie) else { return nil }
+    return FileDate.milliseconds(
+      seconds: info.st_mtimespec.tv_sec, nanoseconds: info.st_mtimespec.tv_nsec)
+  }
+
+  /// macOS decides what the file is.
+  private static func contentType(of source: URL) -> UTType? {
     var file = source
     // A URL remembers what it was asked before.
     file.removeAllCachedResourceValues()
-    guard let type = try? file.resourceValues(forKeys: [.contentTypeKey]).contentType,
-      type.conforms(to: .image) || type.conforms(to: .movie)
-    else { return nil }
-    return FileDate.milliseconds(
-      seconds: info.st_mtimespec.tv_sec, nanoseconds: info.st_mtimespec.tv_nsec)
+    return try? file.resourceValues(forKeys: [.contentTypeKey]).contentType
+  }
+
+  /// The same for a file that a launcher opened. Asking macOS would go through its
+  /// folder, which perhaps only the launcher may read.
+  private static func contentType(of file: OwnedDescriptor, _ name: String) -> UTType? {
+    let suffix = URL(filePath: name).pathExtension
+    if !suffix.isEmpty { return UTType(filenameExtension: suffix) }
+    // The Finder's information starts with the four letters of the type.
+    var info = [UInt8](repeating: 0, count: 32)
+    guard fgetxattr(file.descriptor, "com.apple.FinderInfo", &info, info.count, 0, 0) >= 4 else {
+      return nil
+    }
+    let code = String(decoding: info.prefix(4), as: UTF8.self)
+    return UTType(tag: code, tagClass: UTTagClass(rawValue: "com.apple.ostype"), conformingTo: nil)
   }
 
   func sendExpansion(
