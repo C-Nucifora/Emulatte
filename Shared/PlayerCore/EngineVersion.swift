@@ -113,10 +113,8 @@ public enum EngineExit {
   public static func request(_ process: Process, grace: Duration = grace) {
     guard let send = signals(for: process) else { return }
     send(SIGTERM)
-    _ = Task.detached {
-      try await Task.sleep(for: grace, clock: .suspending)
-      send(SIGKILL)
-    }
+    // Not a task: Force Stop is for when things hang, and Swift's threads may be among them.
+    _ = QueueDeadline(after: grace) { send(SIGKILL) }
   }
 
   #if canImport(Darwin)
@@ -146,13 +144,16 @@ public enum EngineExit {
     let pid = process.processIdentifier
     guard pid > 1 else { return nil }
     #if canImport(Darwin)
-      guard let token = identity(of: process, pid: pid) else { return nil }
+      guard let born = EnginePeer.startTime(of: pid),
+        let token = identity(of: process, pid: pid)
+      else { return nil }
       return { [token] signal in
         guard process.isRunning else { return }
         var target = token
-        // An exec gives the child a new identity, and the old one then reaches nobody.
+        // An exec gives the child a new identity, and the old one then reaches nobody. It keeps
+        // its start time, which a process that was given the same number later does not have.
         if proc_signal_with_audittoken(&target, signal) != 0,
-          var current = identity(of: process, pid: pid)
+          EnginePeer.startTime(of: pid) == born, var current = identity(of: process, pid: pid)
         {
           _ = proc_signal_with_audittoken(&current, signal)
         }

@@ -25,14 +25,9 @@ final class GuestSocket: Sendable {
 
   /// Closes the connection after this long. Cancel the result once the exchange is
   /// over. Pass nil where Android waits for a person, or for the next event.
-  func expire(after timeout: Duration?) -> Task<Void, any Error>? {
-    timeout.map { timeout in
-      Task { [weak self] in
-        // Time the Mac spends asleep doesn't count.
-        try await Task.sleep(for: timeout, clock: .suspending)
-        self?.finish(.expired)
-      }
-    }
+  func expire(after timeout: Duration?) -> QueueDeadline? {
+    // Time the Mac spends asleep doesn't count.
+    timeout.map { QueueDeadline(after: $0) { [weak self] in self?.finish(.expired) } }
   }
 
   private func finish(_ reason: End) {

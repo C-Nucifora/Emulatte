@@ -1,6 +1,7 @@
 import EngineClient
 import Foundation
 import Testing
+import TestSupport
 
 @testable import PlayerCore
 
@@ -291,6 +292,62 @@ struct RuntimeGatesTests {
     }
   }
   #endif
+
+  /// The kill is due while every Swift thread is held, and it is the only thing that can end this
+  /// engine before its ten minutes. No time is measured against the load.
+  @Test func forceStopKillsWhileEverySwiftThreadIsHeld() async throws {
+    try await withTemporaryFolder { folder in
+      let marker = folder.appending(path: "ready")
+      let engine = Process()
+      engine.executableURL = URL(filePath: "/bin/sh")
+      engine.arguments = [
+        "-c", "trap '' TERM; printf '%s' \"$$\" > \"$0.new\" && mv \"$0.new\" \"$0\"; exec sleep 600",
+        marker.path,
+      ]
+      try launchProcess(engine)
+      defer { if engine.isRunning { kill(engine.processIdentifier, SIGKILL) } }
+      let held = try await bounded(.seconds(150)) {
+        try await onOwnThread {
+          _ = try waitForProcessID(in: marker)
+          return whileSwiftThreadsAreHeld {
+            EngineExit.request(engine, grace: .milliseconds(300))
+            let deadline = ContinuousClock.now + .seconds(55)
+            while engine.isRunning, ContinuousClock.now < deadline {
+              usleep(10_000) // test-wait-ok This polls on its own thread.
+            }
+            return !engine.isRunning
+          }
+        }
+      }
+      try #require(held.value)
+      #expect(held.throughout)
+      #expect(engine.terminationReason == .uncaughtSignal && engine.terminationStatus == SIGKILL)
+    }
+  }
+
+  /// The signal that follows the grace finds a helper that has gone. It must reach nothing else.
+  @Test func aLateSignalForAHelperThatExitedReachesNothing() throws {
+    // Each waits for a line. A shell started here can have SIGTERM blocked, so a line ends it.
+    func waiting() throws -> (helper: Process, line: FileHandle) {
+      let process = Process()
+      let input = Pipe()
+      process.executableURL = URL(filePath: "/bin/sh")
+      process.arguments = ["-c", "read line; exit 7"]
+      process.standardInput = input
+      try launchProcess(process)
+      return (process, input.fileHandleForWriting)
+    }
+    let gone = try waiting()
+    let send = try #require(EngineExit.signals(for: gone.helper))
+    try gone.line.write(contentsOf: Data("go\n".utf8))
+    gone.helper.waitUntilExit()
+    let other = try waiting()
+    send(SIGKILL)
+    // Had the late kill reached it, it would have ended by that and not by the line.
+    try other.line.write(contentsOf: Data("go\n".utf8))
+    other.helper.waitUntilExit()
+    #expect(other.helper.terminationReason == .exit && other.helper.terminationStatus == 7)
+  }
 
   @Test(.timeLimit(.minutes(1))) func forceStopEndsAnEngineThatIgnoresTheRequest() async throws {
     let engine = Process()

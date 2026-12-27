@@ -258,68 +258,56 @@ struct InstanceEngineTests {
     #expect(ContinuousClock.now - started < .seconds(10))
   }
 
-  /// Keeps the Swift thread that calls it, which is the point. macOS refuses the wait itself in
-  /// an async closure.
-  private static func hold(until release: DispatchSemaphore) {
-    release.wait() // test-wait-ok Only the thread made for the test releases it.
-  }
-
-  /// The helper answers the request to stop by becoming another program, as `exec` does, which on
-  /// macOS also gives it another identity. Every Swift thread is held while the command is
-  /// cancelled. Nothing here is timed against the load: a helper that the cancel missed writes a
-  /// file after a minute, and the wait for it to go gives up only just before that.
+  /// The helper answers the request to stop by becoming another program, which on macOS also gives
+  /// it another identity. It leaves a file to show that it did. Every Swift thread is held while
+  /// the command is cancelled. Nothing here is timed against the load: a helper that the kill
+  /// missed writes a file after a minute, and the wait for it to go gives up only just before
+  /// that. The grace is long enough for the new program to have started before the kill.
   @Test func aCancelledTaskEndsTheCommand() async throws {
+    // In Python, which can unblock the signal. A helper can start with SIGTERM blocked.
     let (engine, folder) = try engine("""
-      trap 'exec /usr/bin/env python3 -c "import sys, time; time.sleep(60); open(sys.argv[1], \\"w\\")" "$0.outlived"' TERM
-      printf '%s' "$$" > "$0.pid" && mv "$0.pid" "$0.started" || exit 1
-      while :; do sleep 0.05; done
+      exec /usr/bin/env python3 -c '
+      import os, signal, sys, time
+      here = sys.argv[1]
+      def become(*_):
+          os.execv(sys.executable, [sys.executable, "-c", "import sys, time; "
+              "open(sys.argv[1] + \\".became\\", \\"w\\"); time.sleep(60); "
+              "open(sys.argv[1] + \\".outlived\\", \\"w\\")", here])
+      signal.signal(signal.SIGTERM, become)
+      signal.pthread_sigmask(signal.SIG_UNBLOCK, [signal.SIGTERM])
+      with open(here + ".new", "w") as ready:
+          ready.write(str(os.getpid()))
+      os.rename(here + ".new", here + ".started")
+      while True:
+          time.sleep(0.05)
+      ' "$0"
       """)
     defer { try? FileManager.default.removeItem(at: folder) }
     let marker = engine.binary.appendingPathExtension("started")
+    let became = engine.binary.appendingPathExtension("became")
     let outlived = engine.binary.appendingPathExtension("outlived")
-    let (finished, report) = AsyncStream<(Result<Int32, any Error>, endedWhileHeld: Bool)>.makeStream()
-    // A thread of its own does all of this, so that it needs no Swift thread while they are held.
-    Thread.detachNewThread {
-      let command = Task.detached(executorPreference: OwnThreadExecutor.shared) {
-        try engine.run(["update"], timeout: nil, grace: .milliseconds(300)).status
-      }
-      let files = FileManager.default
-      while !files.fileExists(atPath: marker.path) {
-        // The folder goes when the test ends.
-        guard files.fileExists(atPath: folder.path) else { return report.finish() }
-        usleep(10_000) // test-wait-ok This polls on its own thread.
-      }
-      let pid = (try? String(contentsOf: marker, encoding: .utf8)).flatMap { pid_t($0) } ?? 0
-      let width = ProcessInfo.processInfo.activeProcessorCount
-      let held = DispatchSemaphore(value: 0)
-      let release = DispatchSemaphore(value: 0)
-      for _ in 0..<width {
-        Task.detached {
-          held.signal()
-          Self.hold(until: release)
+    let command = Task.detached(executorPreference: OwnThreadExecutor.shared) {
+      try engine.run(["update"], timeout: nil, grace: .seconds(3)).status
+    }
+    // A thread of its own does the rest, so that it needs no Swift thread while they are held.
+    let held = try await bounded(.seconds(150)) {
+      try await onOwnThread {
+        let pid = try waitForProcessID(in: marker)
+        return whileSwiftThreadsAreHeld {
+          command.cancel()
+          let deadline = ContinuousClock.now + .seconds(55)
+          while kill(pid, 0) == 0, ContinuousClock.now < deadline {
+            usleep(10_000) // test-wait-ok This polls on its own thread.
+          }
+          return kill(pid, 0) == -1 && errno == ESRCH
         }
       }
-      for _ in 0..<width {
-        _ = held.wait(timeout: .now() + 30) // test-wait-ok Only the thread made for this waits.
-      }
-      command.cancel()
-      let deadline = ContinuousClock.now + .seconds(55)
-      while kill(pid, 0) == 0, ContinuousClock.now < deadline {
-        usleep(10_000) // test-wait-ok This polls on its own thread.
-      }
-      let ended = pid > 1 && kill(pid, 0) == -1 && errno == ESRCH
-      for _ in 0..<width { release.signal() }
-      Task.detached {
-        report.yield((await command.result, endedWhileHeld: ended))
-        report.finish()
-      }
     }
-    let outcome = try #require(try await bounded(.seconds(150)) {
-      var values = finished.makeAsyncIterator()
-      return await values.next()
-    })
-    #expect(outcome.endedWhileHeld)
-    #expect(throws: CancellationError.self) { try outcome.0.get() }
+    #expect(held.value)
+    #expect(held.throughout)
+    let result = try await bounded { await command.result }
+    #expect(throws: CancellationError.self) { try result.get() }
+    #expect(FileManager.default.fileExists(atPath: became.path))
     #expect(!FileManager.default.fileExists(atPath: outlived.path))
   }
 
