@@ -78,8 +78,8 @@ def walk(manager, tool, wait, events, guest, env, reads):
                 and tool("enabled-button", manager, "Receive a File…"))
 
     def choose(prompt, path):
-        def current():
-            return panel("read", manager, prompt, path)
+        def current(*phase):
+            return panel("read", manager, prompt, path, *phase)
 
         label = "Send Files…" if prompt == "Send" else "Receive a File…"
         wait(f"Sharing ready for {label}", idle)
@@ -92,7 +92,7 @@ def walk(manager, tool, wait, events, guest, env, reads):
                                 and (prompt == "Send" or "Android System" in titles()))
         if state == "folder":
             panel("select", manager, prompt, path)
-            wait("Go to Folder is open", lambda: current() in ("path", "entered"))
+            wait("Go to Folder is open", lambda: current("opening") in ("path", "entered"))
             panel("enter", manager, prompt, path)
             wait("Go to Folder shows the exact path", lambda: current() == "entered")
             panel("go", manager, prompt, path)

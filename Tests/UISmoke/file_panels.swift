@@ -37,17 +37,16 @@ func value(_ item: AXUIElement, _ key: String) -> CFTypeRef? {
 }
 
 func find(
-  _ item: AXUIElement, _ role: String, inList: Bool = false, where matches: (AXUIElement) -> Bool
+  _ item: AXUIElement, _ role: String, where matches: (AXUIElement) -> Bool
 ) -> AXUIElement? {
   guard let current = value(item, kAXRoleAttribute) as? String else { stop("Missing panel role") }
   if current == role, matches(item) { return item }
-  // Only inspect file rows in our own one-file folder. A row with the
-  // suggested name must never stand in for the editable Save As field.
-  if !inList && [kAXTableRole, kAXOutlineRole, kAXBrowserRole, kAXListRole].contains(current) {
+  // A file row must never stand in for the editable Save As field.
+  if [kAXTableRole, kAXOutlineRole, kAXBrowserRole, kAXListRole].contains(current) {
     return nil
   }
   for child in value(item, kAXChildrenAttribute) as? [AXUIElement] ?? [] {
-    if let found = find(child, role, inList: inList, where: matches) { return found }
+    if let found = find(child, role, where: matches) { return found }
   }
   return nil
 }
@@ -64,7 +63,7 @@ func button(_ root: AXUIElement, _ label: String) -> AXUIElement? {
 
 // Use Go to Folder with a complete filename. Select All picked
 // five items even though the visible folder held only the test file.
-func key(_ code: CGKeyCode, flags: CGEventFlags = []) -> Never {
+func key(_ code: CGKeyCode) -> Never {
   var file = stat()
   guard prompt == "Send",
     (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) == [path.lastPathComponent],
@@ -75,7 +74,7 @@ func key(_ code: CGKeyCode, flags: CGEventFlags = []) -> Never {
     let up = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: false)
   else { stop("Cannot select the one test file") }
   for event in [down, up] {
-    event.flags = flags
+    event.flags = []
     event.post(tap: .cghidEventTap)
   }
   exit(0)
@@ -158,14 +157,18 @@ if !selected {
   }
 }
 if prompt == "Send" && !selected {
-  guard [kAXStaticTextRole, kAXTextFieldRole, kAXCellRole, kAXRowRole].contains(where: { role in
-    find(panel, role, inList: true) {
-      labelled($0, path.lastPathComponent) || labelled($0, path.deletingPathExtension().lastPathComponent)
-    } != nil
-  }) else { stop("Waiting for \(path.lastPathComponent) in the open panel") }
-  if reading { report("folder", panel) }
+  if reading {
+    if args.last == "opening" {
+      guard let item = value(app, kAXFocusedUIElementAttribute) else { stop("No focused item") }
+      let field = item as! AXUIElement
+      let role = value(field, kAXRoleAttribute) as? String ?? "unknown"
+      let subrole = value(field, kAXSubroleAttribute) as? String ?? "unknown"
+      stop("Waiting for Go to Folder, focus \(role) \(subrole)")
+    }
+    report("folder", panel)
+  }
   guard args[1] == "select" else { stop("No file selected") }
-  key(5, flags: [.maskCommand, .maskShift])  // Command-Shift-G
+  key(44)  // Typing / opens Go to Folder.
 }
 guard button(panel, prompt) != nil else { stop("Waiting for \(prompt)") }
 report("ready", panel, allowing: [prompt, "Cancel"])
