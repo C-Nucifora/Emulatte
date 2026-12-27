@@ -149,10 +149,11 @@ struct DiagnosticsBundleTests {
         bytes += [UInt8](repeating: 0x20, count: max(0, size - bytes.count))
         // The reader may leave early, so this can fail.
         DispatchQueue.global().async { [bytes] in
-          try? app.write(bytes, within: .seconds(20))
+          try? app.write(bytes, within: .seconds(120))
           app.close()
         }
-        return try .init(from: command)
+        // The size is the question here, and a test Mac can be very busy.
+        return try .init(from: command, within: .seconds(120))
       }
       let reply = try read(#"{"stats":"a"}"#, paddedTo: limit)
       #expect(reply.stats == "a")
