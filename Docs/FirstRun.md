@@ -317,7 +317,7 @@ A test run on the same M3 Pro with 36 GB of memory and macOS 27.0.1 used build `
 7. In three controlled tests the main window reopened at its previous position and size. The earlier move to the built-in display did not recur.
 8. **Get Info** for Markor had no **Language…** row. Emulatte shows it only when Android reports that the app offers a choice of languages. This still needs a check with an app that declares its languages.
 9. The library layout was correct at widths of 820, 930 and 1,200 points, both offline and with Android running.
-10. Android Settings showed "128 GB total, 60 GB used" for a 64 GiB data disk. This is a [display discrepancy](Instances.md#space-on-this-mac) in this build.
+10. Android Settings showed "128 GB total, 60 GB used" for a 64 GiB data disk. That disk alone holds 68.72 GB. Android adds the system files and [rounds the total up](Instances.md#android-storage) to 128 GB. Later builds account for this when creating a disk.
 
 ## Verified starts on 27 December 2026
 
@@ -369,8 +369,9 @@ install, roll back and update two local Android 17 packages signed with test
 keys. The engine and four graphics libraries matched the ad hoc disk image
 byte for byte. A test entry point supplied settings and called the library
 without opening windows, creating launchers or starting optional sharing.
-Android used six virtual CPUs, 9,216 MiB of memory, a 64 GB disk, the GPU
-renderer and guest revision `ac00caf7`.
+Android used six virtual CPUs, 9,216 MiB of memory, the GPU renderer and
+guest revision `ac00caf7`. We chose [64 GB of Android storage](Instances.md#android-storage),
+which gave the instance a 57 GiB data disk.
 
 We checked for the app list every 100 ms. These are single runs. The clock
 started after installation, which took 41.4 seconds for the first package.

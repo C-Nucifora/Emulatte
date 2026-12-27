@@ -71,7 +71,9 @@ While Android runs and the Runtime page is visible, the app checks space once a 
 
 At setup, **Android storage** lets you choose the total Android shows, including system files. Choose 16, 32, 64, 128, 256 or 512 GB. After the first start, **Storage for apps and data** shows how large the data file can grow on this Mac. On the images tested in the lab, the suggested 64 GB leaves 61.20 GB for that file.
 
-Existing disks keep their size, including across updates. If Emulatte can’t read the selected disk’s capacity, it shows **Unavailable**. The storage menu returns when you set up a new instance or the engine confirms that the selected instance has no disk yet.
+You can change **Android storage** before and after the download, up to the first start. When macOS reports how much space is available, it appears below the menu. You can choose a larger total because Android uses space as you add apps and data. If the Mac runs out of space, Android waits for you to free some.
+
+Existing disks keep their size, including across updates. Emulatte shows **Checking…** while it looks up the capacity and **Preparing…** while it creates a new disk. If it can’t read the capacity, it shows **Unavailable**. The storage menu returns when you set up a new instance or the engine confirms that the selected instance has no disk yet. **Set Aside and Start Fresh** shows the storage choice for the new copy before you confirm. The original disk stays in the renamed folder.
 
 An older 64 GiB data disk is 68,719,476,736 bytes. Finder shows about 68.72 GB. Android continues to show 128 GB total and can report about 60 GB used even on a fresh disk. Old setup choices in GiB don't carry over to the next new instance.
 
@@ -81,7 +83,7 @@ At first start Emulatte subtracts the `system` partition's `image_size` from the
 
 Emulatte reads up to 64 KiB of `vbmeta_system.img`, the engine's metadata limit. It uses only the `system` entry. If the size is missing or unusable, Emulatte allows 2,000,000,000 bytes for the system plus the same 1,000,000,000 bytes for updates. It records both numbers in `engine.log`. The largest system image across twelve lab sets was 1,180,057,600 bytes. The extra room allows for larger development builds. If an image exceeds the allowance, Android can round up again. The engine still makes all its usual boot checks.
 
-When the app has an engine reply for the selected instance, **Collect Diagnostics** includes the data disk capacity in bytes as `data-size` in `engine.json`. With no matching reply it leaves the field out. See the [lab checks for 64 GB and 128 GB](../Tests/Lab/README.md#check-android-storage).
+While the storage menu is available, **Collect Diagnostics** records the chosen total as `storageGB` in `runtime.json`. Once the engine reports a capacity for the selected disk, the app records that capacity in bytes as `data-size` in `engine.json`. A failed read leaves both fields out. See the [lab checks for 64 GB and 128 GB](../Tests/Lab/README.md#check-android-storage).
 
 ## The app's record
 

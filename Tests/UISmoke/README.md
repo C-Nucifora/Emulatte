@@ -296,11 +296,13 @@ sends Command-Delete.
   and after the update. The engine's label and
   the app's record both name release 1. The app keeps no copy of the images
   in the instance.
-* **Storage for a saved Android.** The hosted Mac checks for the 64 GB menu
-  before the first start and again after returning to setup. For a saved
-  instance it makes the simulated engine give an unreadable answer. The
-  library shows **Unavailable**. After **Check Again** it shows the data
-  disk’s capacity. Neither state offers the storage menu.
+* **Storage for a saved Android.** The hosted Mac checks the suggested 64 GB
+  and the free space after downloading Android. It checks a saved 128 GB
+  choice and the free space when returning to setup. The simulated engine
+  gives an unreadable answer after the first shutdown and when opening
+  a saved instance. Each time the library shows **Unavailable**. After
+  **Check Again** it shows the data disk’s capacity. Neither state offers
+  the storage menu.
 * **An update that is confirmed.** Check for Updates and Install Update download
   release 2, run `update` and start Android. The guest answers `image.info` with
   the new fingerprint, the app sends one `update-confirm`, and the old folder goes.
@@ -356,8 +358,9 @@ sends Command-Delete.
 * **Set Aside and Start Fresh.** On the hosted Mac, [set_aside.py](set_aside.py)
   downloads the local test images in that same disposable manager. It starts
   and stops Android, marks the data disk and breaks `instance.manifest`.
-  Cancel keeps the selected instance, folder listing and marker intact.
-  Confirming starts a different instance with zeroes where the marker was.
+  The question names the saved 128 GB choice. Cancel keeps the selected
+  instance, folder listing and marker intact. Confirming starts a different
+  instance with a 116 GiB data disk and zeroes where the marker was.
   After shutdown, the dated folder still holds the original files and marker.
   The driver removes the temporary preferences domain when the manager quits.
 * The manager, launchers and simulator exit normally. The driver checks the

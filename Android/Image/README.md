@@ -309,7 +309,7 @@ The player expects zero vbmeta flags and five required one-level chains for `boo
 
 Move the verified image folder to the Mac and choose it in [Android Runtime](../../Docs/FirstRun.md). Supply the trusted Android public key for verified boot. For a repacked development image, use `avo-vmm-dev` and a fresh instance. The x86-64 build host produces the guest. The Mac runs it. The Cuttlefish Linux host package is unnecessary for this path.
 
-At first start the engine copies eight system images into the instance's `disks-<n>` folder. Choose the data disk size before starting. The engine creates blank sparse userdata and metadata partitions for Android to format. Keep the original `userdata.img` with the image set for verification. On subsequent starts the engine reopens the existing disks together.
+Choose [**Android storage**](../../Docs/Instances.md#android-storage) before starting. At first start the engine copies eight system images into the instance's `disks-<n>` folder. It creates blank sparse userdata and metadata partitions for Android to format. Keep the original `userdata.img` with the image set for verification. On subsequent starts the engine reopens the existing disks together.
 
 For a separate command-line check, use a developer engine or start a disposable release instance with the [test starter](../../Tests/Acceptance/README.md#use-an-engine-without-named-sockets). Set `RUNTIME` to the private folder containing `control.sock` and `vsock.sock`. A release engine started by Emulatte has neither socket. Once user 0 unlocks, run the development app's probe from the Mac checkout.
 
