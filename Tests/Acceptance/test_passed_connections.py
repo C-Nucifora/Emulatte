@@ -22,9 +22,12 @@ class PassedConnections(unittest.TestCase):
         self.addCleanup(self.close)
 
     def close(self):
-        with self.channel.socket, self.channel.child:
-            self.channel.socket.shutdown(socket.SHUT_RDWR)
+        # The channel-close test already shut down this end. A second
+        # shutdown can fail with ENOTCONN on macOS. Closing also sends EOF.
+        self.channel.socket.close()
+        with self.channel.child:
             self.engine.join(10)
+            self.assertFalse(self.engine.is_alive())
 
     def connect(self, kind, role, display=passed.NONE, lease=0):
         own, other = socket.socketpair()
